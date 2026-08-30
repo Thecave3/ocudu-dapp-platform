@@ -11,7 +11,11 @@
 #include "../uci_scheduling/uci_allocator.h"
 #include "../ue_context/ue_repository.h"
 #include "grant_params_selector.h"
+#include "ocudu/adt/interval.h"
 #include "ocudu/adt/noop_functor.h"
+#include "ocudu/ran/resource_allocation/rb_interval.h"
+#include "ocudu/ran/sch/sch_mcs.h"
+#include <optional>
 
 namespace ocudu {
 
@@ -26,7 +30,14 @@ struct ue_newtx_dl_grant_request {
   /// Pending newTx bytes to allocate.
   units::bytes pending_bytes;
   /// Whether interleaving VRB-to-PRB mapping is enabled.
-  bool interleaving_enabled;
+  bool interleaving_enabled = false;
+  /// Optional Class-B overrides.
+  std::optional<sch_mcs_index>      dapp_mcs;
+  std::optional<sch_mcs_index>      dapp_max_mcs;
+  std::optional<interval<unsigned>> dapp_prb_limits;
+  std::optional<vrb_interval>       dapp_prb_assign;
+  std::optional<vrb_interval>       dapp_prb_pref;
+  std::optional<uint8_t>            dapp_layers;
 };
 
 /// Request for a reTx DL grant allocation.
@@ -55,6 +66,14 @@ struct ue_newtx_ul_grant_request {
   units::bytes pending_bytes;
   /// Symbols that can be used for PUSCH allocation.
   ofdm_symbol_range allowed_symbols;
+  /// Optional Class-B overrides.
+  std::optional<sch_mcs_index>      dapp_mcs;
+  std::optional<sch_mcs_index>      dapp_max_mcs;
+  std::optional<interval<unsigned>> dapp_prb_limits;
+  std::optional<vrb_interval>       dapp_prb_assign;
+  std::optional<vrb_interval>       dapp_prb_pref;
+  std::optional<uint8_t>            dapp_tpc;
+  std::optional<uint8_t>            dapp_layers;
 };
 
 /// Request for a reTx UL grant allocation.
@@ -114,6 +133,8 @@ class ue_cell_grid_allocator
     dl_msg_alloc*                     pdsch;
     uci_allocation                    uci_alloc;
     std::optional<dl_repetition_info> reps;
+    std::optional<vrb_interval>       dapp_prb_assign;
+    std::optional<vrb_interval>       dapp_prb_pref;
   };
 
   // Parameters of a UL grant using Rel-16 PUSCH repetitions. Occasion 0 is the PUSCH at the PUSCH slot, the rest are
@@ -136,6 +157,9 @@ class ue_cell_grid_allocator
     pdcch_ul_information*             pdcch;
     ul_sched_info*                    pusch;
     std::optional<ul_repetition_info> reps;
+    std::optional<vrb_interval>       dapp_prb_assign;
+    std::optional<vrb_interval>       dapp_prb_pref;
+    std::optional<uint8_t>            dapp_tpc;
   };
 
 public:
@@ -185,6 +209,22 @@ public:
     vrb_interval recommended_vrbs(const vrb_bitmap& used_vrbs, unsigned max_nof_rbs = MAX_NOF_PRBS) const
     {
       const dl_grant_info& grant = grant_info();
+      if (grant.dapp_prb_assign.has_value()) {
+        const auto& a = *grant.dapp_prb_assign;
+        if (a.length() > 0 && a.stop() <= used_vrbs.size() &&
+            used_vrbs.find_lowest(a.start(), a.stop(), true) < 0) {
+          return a;
+        }
+        // Assigned run is not free (retx / avoid / overlap). Fall back so a PDCCH
+        // already reserved in stage 1 is not cancelled.
+      }
+      if (grant.dapp_prb_pref.has_value()) {
+        const auto& p = *grant.dapp_prb_pref;
+        if (p.length() > 0 && p.stop() <= used_vrbs.size() && p.length() <= max_nof_rbs &&
+            used_vrbs.find_lowest(p.start(), p.stop(), true) < 0) {
+          return p;
+        }
+      }
       return compute_newtx_dl_vrbs(grant.cfg, used_vrbs, max_nof_rbs);
     }
 
@@ -223,12 +263,28 @@ public:
     vrb_interval recommended_vrbs(const vrb_bitmap& used_vrbs, unsigned max_nof_rbs = MAX_NOF_PRBS) const
     {
       const ul_grant_info& grant = grant_info();
-      if (grant.reps.has_value()) {
-        // The picked VRBs are repeated on every occasion of the bundle, so they must be free in all of its slots.
-        const vrb_bitmap bundle_used = parent->bundle_used_vrbs(used_vrbs, *grant.user, grant.cfg, *grant.reps);
-        return compute_newtx_ul_vrbs(grant.cfg, bundle_used, max_nof_rbs);
+      // The picked VRBs are repeated on every occasion of a repetition bundle, so they must be free in all of its
+      // slots.
+      const vrb_bitmap free_check_vrbs =
+          grant.reps.has_value() ? parent->bundle_used_vrbs(used_vrbs, *grant.user, grant.cfg, *grant.reps)
+                                 : used_vrbs;
+      if (grant.dapp_prb_assign.has_value()) {
+        const auto& a = *grant.dapp_prb_assign;
+        if (a.length() > 0 && a.stop() <= free_check_vrbs.size() &&
+            free_check_vrbs.find_lowest(a.start(), a.stop(), true) < 0) {
+          return a;
+        }
+        // Assigned run is not free (retx / avoid / overlap). Fall back so a PDCCH
+        // already reserved in stage 1 is not cancelled.
       }
-      return compute_newtx_ul_vrbs(grant.cfg, used_vrbs, max_nof_rbs);
+      if (grant.dapp_prb_pref.has_value()) {
+        const auto& p = *grant.dapp_prb_pref;
+        if (p.length() > 0 && p.stop() <= free_check_vrbs.size() && p.length() <= max_nof_rbs &&
+            free_check_vrbs.find_lowest(p.start(), p.stop(), true) < 0) {
+          return p;
+        }
+      }
+      return compute_newtx_ul_vrbs(grant.cfg, free_check_vrbs, max_nof_rbs);
     }
 
     /// Getters for grant immutable parameters.

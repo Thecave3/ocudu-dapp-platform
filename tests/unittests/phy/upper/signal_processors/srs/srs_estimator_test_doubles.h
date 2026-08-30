@@ -7,6 +7,7 @@
 
 #include "ocudu/phy/upper/signal_processors/srs/srs_estimator.h"
 #include "ocudu/phy/upper/signal_processors/srs/srs_estimator_result.h"
+#include <optional>
 
 namespace ocudu {
 
@@ -33,6 +34,7 @@ public:
   srs_estimator_result estimate(const resource_grid_reader& grid, const srs_estimator_configuration& config) override
   {
     estimate_called = true;
+    last_config     = config;
     return result;
   }
 
@@ -43,9 +45,13 @@ public:
 
   void clear() { estimate_called = false; }
 
+  /// Gets the configuration of the last estimation, if any.
+  const std::optional<srs_estimator_configuration>& get_last_config() const { return last_config; }
+
 private:
-  bool                 estimate_called = false;
-  srs_estimator_result result;
+  bool                                       estimate_called = false;
+  srs_estimator_result                       result;
+  std::optional<srs_estimator_configuration> last_config;
 };
 
 } // namespace ocudu

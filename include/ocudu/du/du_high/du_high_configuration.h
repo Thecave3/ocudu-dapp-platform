@@ -25,12 +25,14 @@
 #include "ocudu/scheduler/config/scheduler_expert_config.h"
 #include "ocudu/scheduler/scheduler_metrics.h"
 #include <map>
+#include <memory>
 #include <optional>
 
 namespace ocudu {
 
 class phy_cell_operation_controller;
 class timer_manager;
+class scheduler_dapp_hook_provider;
 
 namespace ocudu_ntn {
 class ntn_doppler_compensation_handler;
@@ -118,6 +120,8 @@ struct du_high_dependencies {
   /// the controller of cell index i to the MAC as mac_cell_creation_request.phy_cell_op_controller, so MAC cell
   /// start/stop drives the PHY. The DU aborts its setup when a cell has no controller.
   std::vector<phy_cell_operation_controller*> phy_cell_op_controllers;
+  /// Optional construction-time scheduler policy decorator.
+  std::shared_ptr<scheduler_dapp_hook_provider> dapp_hooks;
 };
 
 } // namespace odu

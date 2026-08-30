@@ -8,3 +8,6 @@
 # one user's workflow (e.g., build folders). See also https://git-scm.com/docs/gitignore).
 
 /utils/gdb/python/ocudu/__pycache__
+
+# Python bytecode caches, written when the Python tests and tools run.
+__pycache__/

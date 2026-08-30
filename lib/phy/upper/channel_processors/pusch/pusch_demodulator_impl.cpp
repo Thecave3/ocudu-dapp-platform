@@ -11,6 +11,7 @@
 #include "ocudu/ocuduvec/simd.h"
 #include "ocudu/phy/upper/channel_processors/pusch/pusch_codeword_buffer.h"
 #include "ocudu/phy/upper/channel_processors/pusch/pusch_demodulator_notifier.h"
+#include <cstring>
 
 #if defined(__SSE3__)
 #include <immintrin.h>
@@ -292,6 +293,10 @@ void pusch_demodulator_impl::demodulate(pusch_codeword_buffer&              code
   float    total_noise_var_accumulate = 0.0;
   float    total_evm_accumulate       = 0.0;
 
+  if (capture_symbols_enabled) {
+    captured_count = 0;
+  }
+
   // Process each OFDM symbol.
   for (unsigned i_symbol = config.start_symbol_index, i_symbol_end = config.start_symbol_index + config.nof_symbols;
        i_symbol != i_symbol_end;
@@ -344,6 +349,16 @@ void pusch_demodulator_impl::demodulate(pusch_codeword_buffer&              code
     const re_buffer_reader<cbf16_t>& ch_re = get_ch_data_re(grid, i_symbol, symbol_re_mask, config.rx_ports);
     equalizer->equalize(
         eq_re, eq_noise_vars, ch_re, ch_estimates, span<float>(noise_var_estimates).first(nof_rx_ports), 1.0F);
+
+    // Diagnostic constellation capture (data symbols only).
+    if (capture_symbols_enabled && !config.dmrs_symb_pos.test(i_symbol)) {
+      const std::size_t needed = captured_count + eq_re.size();
+      if (captured_symbols.size() < needed) {
+        captured_symbols.resize(needed);
+      }
+      std::memcpy(captured_symbols.data() + captured_count, eq_re.data(), eq_re.size() * sizeof(cf_t));
+      captured_count += eq_re.size();
+    }
 
     // Revert transform precoding for the entire OFDM symbol.
     if (config.enable_transform_precoding) {

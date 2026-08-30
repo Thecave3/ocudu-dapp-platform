@@ -20,6 +20,8 @@
 
 namespace ocudu {
 
+class scheduler_dapp_hook_provider;
+
 scheduler_expert_config make_custom_scheduler_expert_config(bool enable_csi_rs_pdsch_multiplexing);
 
 /// Configuration of the scheduler test simulator.
@@ -35,7 +37,8 @@ struct scheduler_test_sim_config {
   std::chrono::milliseconds ntn_cs_koffset{0};
   /// \brief Slot the simulation starts at. When unset, it starts at a random slot, so that tests are not tied to one
   /// alignment between the slot indices and the periodic resources. Set it when a test needs that alignment fixed.
-  std::optional<slot_point> start_slot;
+  std::optional<slot_point>                     start_slot;
+  std::shared_ptr<scheduler_dapp_hook_provider> dapp_hooks;
 };
 
 /// Helper class to help setup a scheduler unit test.
@@ -45,9 +48,10 @@ public:
   explicit scheduler_test_simulator(unsigned           tx_rx_delay_                     = 4,
                                     subcarrier_spacing max_scs                          = subcarrier_spacing::kHz15,
                                     bool               enable_csi_rs_pdsch_multiplexing = true);
-  explicit scheduler_test_simulator(const scheduler_expert_config& sched_cfg_,
-                                    unsigned                       tx_rx_delay_ = 4,
-                                    subcarrier_spacing             max_scs      = subcarrier_spacing::kHz15);
+  explicit scheduler_test_simulator(const scheduler_expert_config&                sched_cfg_,
+                                    unsigned                                      tx_rx_delay_ = 4,
+                                    subcarrier_spacing                            max_scs = subcarrier_spacing::kHz15,
+                                    std::shared_ptr<scheduler_dapp_hook_provider> dapp_hooks = {});
   explicit scheduler_test_simulator(const scheduler_test_sim_config& cfg);
   ~scheduler_test_simulator();
 
