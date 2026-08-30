@@ -102,6 +102,13 @@ struct du_low_unit_expert_upper_phy_config {
   /// - \c generic: generic DFT, it does not support all DFT sizes.
   /// \warning An error is thrown if the chosen FFT type does not exist, or if the implementation is not available.
   std::string dft_processor_type = "auto";
+
+  /// \brief ZMQ PUB endpoint for real-time upper-PHY diagnostics (empty disables).
+  ///
+  /// When set (e.g. "tcp://127.0.0.1:5555"), the PHY streams PUSCH equalized
+  /// symbols, CRC results, and SRS channel estimates as OCDG FlatBuffers on ZMQ.
+  /// Empty disables diagnostic publishing.
+  std::string zmq_diag_endpoint;
   /// \brief Acceleration mode for PUSCH.
   ///
   /// Use one of these options:

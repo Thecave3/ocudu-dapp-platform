@@ -78,7 +78,9 @@ public:
                                                            buffer_pool_spy,
                                                            results_notifier,
                                                            max_nof_prb,
-                                                           max_nof_layers);
+                                                           max_nof_layers,
+                                                           cell_id,
+                                                           producer_shard);
 
     buffer_pool_spy.clear();
   }
@@ -133,6 +135,8 @@ protected:
   static constexpr unsigned   pucch_f2_f3_f4_nof_sr        = 1;
   static constexpr unsigned   pucch_f2_f3_f4_nof_csi_part1 = 7;
   static constexpr unsigned   slot_end_symbol_index        = MAX_NSYMB_PER_SLOT - 1;
+  static constexpr uint32_t   cell_id                      = 7;
+  static constexpr uint32_t   producer_shard               = 3;
   static constexpr slot_point slot                         = {0, 9};
 
   const uplink_pdu_slot_repository::pusch_pdu pusch_pdu = {
@@ -503,6 +507,7 @@ TEST_F(UplinkProcessorFixture, pusch_normal_workflow)
 
   // Check the processor has been called and the result notified.
   ASSERT_TRUE(pusch_spy->has_process_method_been_called());
+  EXPECT_EQ(pusch_spy->get_last_cell_id(), cell_id);
   ASSERT_TRUE(results_notifier.has_pusch_data_result_been_notified());
   ASSERT_TRUE(results_notifier.has_pusch_uci_result_been_notified());
 
@@ -697,6 +702,24 @@ TEST_F(UplinkProcessorFixture, rx_symbol_bad_order)
   ASSERT_TRUE(pusch_spy->has_process_method_been_called());
   ASSERT_TRUE(results_notifier.has_pusch_data_result_been_notified());
   ASSERT_TRUE(results_notifier.has_pusch_uci_result_been_notified());
+}
+
+TEST_F(UplinkProcessorFixture, srs_workflow_preserves_cell_and_producer_identity)
+{
+  unique_uplink_pdu_slot_repository repository = ul_processor->get_pdu_slot_repository(slot);
+  repository->add_srs_pdu(srs_pdu);
+  shared_resource_grid grid = repository.release();
+
+  ul_processor->get_slot_processor(slot).handle_rx_symbol(max_nof_symbols - 1, true);
+  ASSERT_TRUE(srs_executor.has_pending_tasks());
+  ASSERT_FALSE(results_notifier.has_srs_result_been_notified());
+
+  srs_executor.run_pending_tasks();
+
+  ASSERT_TRUE(results_notifier.has_srs_result_been_notified());
+  ASSERT_TRUE(srs_spy->get_last_config().has_value());
+  EXPECT_EQ(srs_spy->get_last_config()->cell_id, cell_id);
+  EXPECT_EQ(srs_spy->get_last_config()->producer_shard, producer_shard);
 }
 
 TEST_F(UplinkProcessorFixture, pusch_wrong_slot)

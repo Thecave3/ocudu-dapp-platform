@@ -11,3 +11,6 @@
 
 # Personal agent instructions (see docs/agents/README.md).
 CLAUDE.local.md
+
+# Python bytecode caches, written when the Python tests and tools run.
+__pycache__/

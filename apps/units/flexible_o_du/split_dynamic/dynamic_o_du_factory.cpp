@@ -19,7 +19,8 @@ generate_ru_config(const std::variant<ru_sdr_unit_config, ru_ofh_unit_parsed_con
   if (const auto* ru = std::get_if<ru_sdr_unit_config>(&ru_cfg)) {
     return flexible_o_du_unit_config::ru_config{.config            = ru->metrics_cfg.metrics_cfg,
                                                 .enable_ru_metrics = ru->metrics_cfg.enable_ru_metrics,
-                                                .rx_gain_dB        = static_cast<float>(ru->rx_gain_dB)};
+                                                .rx_gain_dB        = static_cast<float>(ru->rx_gain_dB),
+                                                .srate_MHz         = ru->srate_MHz};
   }
 
   if (const auto* ru = std::get_if<ru_dummy_unit_config>(&ru_cfg)) {
@@ -37,11 +38,13 @@ generate_ru_config(const std::variant<ru_sdr_unit_config, ru_ofh_unit_parsed_con
   return {};
 }
 
-dynamic_o_du_factory::dynamic_o_du_factory(const o_du_high_unit_config& odu_high_cfg,
-                                           const dynamic_o_du_low&      odu_low_cfg_) :
+dynamic_o_du_factory::dynamic_o_du_factory(const o_du_high_unit_config&                           odu_high_cfg,
+                                           const dynamic_o_du_low&                                odu_low_cfg_,
+                                           const std::optional<app_services::dapp_service_config>& dapp_cfg) :
   flexible_o_du_factory(flexible_o_du_unit_config{.odu_high_cfg = odu_high_cfg,
                                                   .du_low_cfg   = odu_low_cfg_.du_low_cfg,
-                                                  .ru_cfg       = generate_ru_config(odu_low_cfg_.ru_cfg)}),
+                                                  .ru_cfg       = generate_ru_config(odu_low_cfg_.ru_cfg),
+                                                  .dapp         = dapp_cfg}),
   odu_low_cfg(odu_low_cfg_)
 {
 }
