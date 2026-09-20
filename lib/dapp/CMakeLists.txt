@@ -64,7 +64,8 @@ endif ()
 if (ENABLE_E3)
   target_sources(ocudu_dapp_runtime PRIVATE
     e3/embedded_agent.cpp
-    e3/management_service.cpp)
+    e3/management_service.cpp
+    e3/portable_data_store.cpp)
   set(E3_SCHEMA ${PROJECT_SOURCE_DIR}/schemas/e3/e3sm-ocudu-dapp-mgmt-v1.asn1)
   # Additional modules carried over the SCTP E3AP endpoint. Every module is
   # compiled into the same asn1c library so the codecs share one runtime.
@@ -250,6 +251,7 @@ if (ENABLE_E3)
       e3/sctp_association_server.cpp
       e3/e3ap_sctp_server.cpp
       e3/zmq_association_server.cpp
+      e3/shared_region.cpp
       e3/telemetry_publisher.cpp
       e3/ran_functions/ran_function.cpp
       e3/ran_functions/management_function.cpp

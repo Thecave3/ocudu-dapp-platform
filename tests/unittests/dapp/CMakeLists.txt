@@ -69,7 +69,7 @@ add_executable(dapp_runtime_test
   lifecycle_test.cpp
   $<TARGET_OBJECTS:dapp_c_abi_compile_test>)
 if (ENABLE_E3)
-  target_sources(dapp_runtime_test PRIVATE embedded_agent_test.cpp)
+  target_sources(dapp_runtime_test PRIVATE embedded_agent_test.cpp portable_data_store_test.cpp)
   # Separate executable: allocator instrumentation must not affect unrelated
   # runtime/lifecycle tests or dynamically loaded fixtures.
   add_executable(dapp_telemetry_allocation_test telemetry_allocation_test.cpp)
