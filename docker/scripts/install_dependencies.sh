@@ -27,6 +27,9 @@ install_dependencies_debian_ubuntu() {
     local -a build_pkgs=(
         cmake make gcc g++ pkg-config
         libfftw3-dev libmbedtls-dev libsctp-dev libyaml-cpp-dev libgtest-dev
+        # the pinned asn1c (third_party/asn1c) is built at configure time; FlatBuffers
+        # generates the upper-PHY diagnostics schema
+        autoconf automake libtool bison flex flatbuffers-compiler libflatbuffers-dev
     )
     # Customer binaries link only the single-precision FFTW, mbedcrypto, SCTP and
     # yaml-cpp shared libraries. Development packages, the mbedTLS TLS/X.509
@@ -115,6 +118,7 @@ install_dependencies_fedora() {
 
     local -a build_pkgs=(
         cmake make libatomic fftw-devel lksctp-tools-devel yaml-cpp-devel mbedtls-devel gtest-devel
+        autoconf automake libtool bison flex flatbuffers-compiler flatbuffers-devel
     )
     local -a run_pkgs=(
         fftw-libs-single lksctp-tools yaml-cpp mbedtls libcap
@@ -154,6 +158,7 @@ install_dependencies_centos() {
 
     local -a build_pkgs=(
         cmake make libatomic fftw-devel lksctp-tools-devel yaml-cpp-devel mbedtls-devel gtest-devel
+        autoconf automake libtool bison flex flatbuffers-compiler flatbuffers-devel
     )
     local -a run_pkgs=(
         fftw-libs-single lksctp-tools yaml-cpp mbedtls
@@ -192,6 +197,7 @@ install_dependencies_redhat() {
 
     local -a build_pkgs=(
         cmake make libatomic fftw-devel lksctp-tools-devel yaml-cpp-devel mbedtls-devel gtest-devel
+        autoconf automake libtool bison flex flatbuffers-compiler flatbuffers-devel
     )
     local -a run_pkgs=(
         fftw-libs-single lksctp-tools yaml-cpp mbedtls libcap libatomic
@@ -230,6 +236,7 @@ install_dependencies_arch() {
 
     local -a build_pkgs=(
         cmake fftw mbedtls3 yaml-cpp lksctp-tools gtest pkgconf
+        autoconf automake libtool bison flex flatbuffers
     )
     local -a run_pkgs=(
         fftw mbedtls3 yaml-cpp lksctp-tools libcap
