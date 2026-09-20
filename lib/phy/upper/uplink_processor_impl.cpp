@@ -328,7 +328,8 @@ void uplink_processor_impl::process_pusch(const uplink_pdu_slot_repository::pusc
   // Try to enqueue asynchronous processing.
   bool success =
       task_executors.pusch_executor.defer([this, data, rm_buffer2 = std::move(rm_buffer), &pdu, stop_token]() mutable {
-        auto task_scope = make_scoped_trace(l1_ul_tracer, "L1.UL.PUSCH.task");
+        pusch_processing_activity slot_activity;
+        auto                      task_scope = make_scoped_trace(l1_ul_tracer, "L1.UL.PUSCH.task");
 
         // Select and configure notifier adaptor.
         // Assume that count_pusch_adaptors will not exceed MAX_PUSCH_PDUS_PER_SLOT.
@@ -337,6 +338,9 @@ void uplink_processor_impl::process_pusch(const uplink_pdu_slot_repository::pusc
             notifier, pdu.pdu.rnti, pdu.pdu.slot, pdu.pdu.harq_id, data, pdu.pdu.n_rapid, [this]() {
               state_machine.on_finish_processing_pdu();
             });
+
+        // Retain the real slot/grid/PDU owner through this task's return, not merely terminal SCH delivery.
+        slot_activity = processor_notifier.acquire_processing_activity();
 
         trace_point tp = l1_ul_tracer.now();
 
