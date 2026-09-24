@@ -532,7 +532,7 @@ void cell_event_manager::handle_ue_crc(slot_point sl_rx, const ul_crc_pdu_indica
   }
 
   // Notify metrics handler.
-  metrics.handle_crc_indication(sl_rx, crc, outcome.tbs);
+  metrics.handle_crc_indication(sl_rx, crc, outcome.tbs, ue_cc->last_ul_crc_metrics());
 }
 
 void cell_event_manager::handle_positioning_measurement_request(const positioning_measurement_request::cell_info& req)
