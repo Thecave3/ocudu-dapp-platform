@@ -231,7 +231,7 @@ Upper-PHY options under `expert_phy`:
 
 | Option | Values | Effect |
 | --- | --- | --- |
-| `pusch_acceleration_mode` | `auto`, `enabled`, `disabled` | Selects the CUDA resident PUSCH demodulator/decoder path when available. |
+| `pusch_acceleration_mode` | `auto`, `enabled`, `disabled` | Selects the CUDA resident PUSCH demodulator/decoder path when available. The GPU channel estimator follows `pusch_channel_estimator_td_strategy` (default `interpolate`), as the CPU estimator does. |
 | `ul_cuda_visible_grid_mode` | `auto`, `managed`, `pinned` | Selects UL resource-grid memory. `auto` uses managed memory where the CPU and GPU share it (integrated GPUs such as DGX Spark and Jetson Thor, and fully coherent links such as GH200/GB200 NVLink-C2C) and pinned host memory on discrete PCIe GPUs; `managed` requires a CUDA managed grid suitable for direct OFH-to-PUSCH GPU processing. |
 | `srs_acceleration_mode` | `auto`, `enabled`, `disabled` | Selects the CUDA SRS estimator when available. |
 | `pdsch_acceleration_mode` | `auto`, `enabled`, `disabled` | Selects the CUDA PDSCH block processor when the PDSCH processor type is `auto` or `flexible`. On a discrete CUDA device, `auto` prefers host unless the downlink grid is placed in managed memory (`dl_cuda_visible_grid_mode: managed`, or `auto` on a fully coherent platform) or `OCUDU_PDSCH_AUTO_ENABLE_DISCRETE=1`; use `enabled` to require CUDA. With a managed downlink grid the GPU PDSCH maps its symbols into the grid on the device. |
@@ -243,7 +243,7 @@ Split-8 SDR lower-PHY options under `ru_sdr.expert_cfg`:
 
 | Option | Values | Effect |
 | --- | --- | --- |
-| `low_phy_tx_acceleration_mode` | `auto`, `enabled`, `disabled` | Selects CUDA lower-PHY TX baseband processing. |
+| `low_phy_tx_acceleration_mode` | `auto`, `enabled`, `disabled` | Selects CUDA lower-PHY TX baseband processing. The modulator reads the downlink grid directly on the device only on fully coherent parts (GH200 class); elsewhere, including GB10 and discrete GPUs, it stages the host grid every slot and logs `Lower-PHY TX GPU path selected: host resource-grid staging fallback.` once. |
 | `low_phy_rx_acceleration_mode` | `auto`, `enabled`, `disabled` | Selects CUDA PUxCH RX OFDM demodulation. |
 | `low_phy_prach_demodulation_acceleration_mode` | `auto`, `enabled`, `disabled` | Selects CUDA PRACH OFDM demodulation in the lower PHY. |
 
@@ -597,6 +597,18 @@ its pattern matches nothing, so a suite that was built selectively, or a target
 that failed to build, produces a run that reports success while executing
 nothing at all.
 
+Build every target the validation uses first: a target that was not built drops out of a `ctest -R` run.
+
+```bash
+cmake --build build -j 8 --target \
+  ofdm_demodulator_cuda_test ofdm_prach_demodulator_cuda_test pdxch_baseband_modulator_cuda_test \
+  ldpc_encoder_gpu_cpu_test ldpc_decoder_gpu_cpu_test prach_detector_cuda_test prach_detector_geometry_test \
+  vkfft_kernel_cache_test pusch_gpu_cpu_comparison_test pdsch_gpu_e2e_test pusch_e2e_pipeline_test \
+  pusch_resident_dematch_scramble_test srs_estimator_cuda_test srs_estimator_gpu_latency_benchmark \
+  srs_estimator_gpu_sensitivity_sweep srs_estimator_gpu_thread_safety_test ofh_iq_compression_cuda_test \
+  pusch_resident_dapp_adapter_test
+```
+
 CUDA PHY subset:
 
 ```bash
@@ -625,6 +637,10 @@ This registers 16 tests, all of which must pass. The pattern matches the
 gtest-discovered cases of `ofh_iq_compression_cuda_test`, so that target has to
 have been built; the placeholder CMake registers in its place is named
 `ofh_iq_compression_cuda_test_NOT_BUILT` and does not match this pattern.
+
+Together, the two subsets cover the field-derived regressions: CPU/GPU PUSCH parity with 400 Hz CFO and time
+interpolation, synchronous-path post-equalization SINR, PDSCH grid equivalence for every redundancy version under
+limited-buffer rate matching, codebook-precoded PDSCH on host and managed grids, and the OFH compression cases.
 
 Total CUDA-focused tests available in this build:
 
