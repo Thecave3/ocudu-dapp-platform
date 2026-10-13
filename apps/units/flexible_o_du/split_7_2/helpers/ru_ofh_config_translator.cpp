@@ -126,6 +126,7 @@ static void generate_config(ru_ofh_configuration&                            out
                                                   ofh_cell_cfg.cell.compression_bitwidth_prach};
     sector_cfg.dl_fs_offset                    = ofh_cell_cfg.cell.fs_offset_dl;
     sector_cfg.ul_fs_offset                    = ofh_cell_cfg.cell.fs_offset_ul;
+    sector_cfg.compression_acceleration_mode   = ofh_cell_cfg.cell.compression_acceleration_mode;
 
     if (ofh_cell_cfg.vlan_tag_cp.has_value()) {
       sector_cfg.vlan_cfg_cp =
