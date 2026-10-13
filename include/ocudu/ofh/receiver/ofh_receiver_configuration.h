@@ -13,6 +13,7 @@
 #include "ocudu/ran/bs_channel_bandwidth.h"
 #include "ocudu/ran/cyclic_prefix.h"
 #include <optional>
+#include <string>
 
 namespace ocudu {
 namespace ofh {
@@ -43,6 +44,8 @@ struct receiver_config {
   ru_compression_params ul_compression_params;
   /// PRACH compression parameters.
   ru_compression_params prach_compression_params;
+  /// Open Fronthaul IQ compression/decompression acceleration mode.
+  std::string compression_acceleration_mode = "auto";
   /// Uplink static compression header flag.
   bool is_uplink_static_compr_hdr_enabled = true;
   /// O-RAN FS_Offset of the uplink and PRACH IQ full scale (O-RAN.WG4.CUS, clause 8.1.3.1).

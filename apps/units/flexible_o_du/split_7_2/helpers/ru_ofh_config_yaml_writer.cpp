@@ -93,6 +93,7 @@ static void fill_ru_ofh_base_cell_section(YAML::Node node, const ru_ofh_unit_bas
   node["compr_bitwidth_dl"]          = config.compression_bitwidth_dl;
   node["compr_method_prach"]         = config.compression_method_prach;
   node["compr_bitwidth_prach"]       = config.compression_bitwidth_prach;
+  node["compression_acceleration_mode"] = config.compression_acceleration_mode;
   node["enable_ul_static_compr_hdr"] = config.is_uplink_static_comp_hdr_enabled;
   node["enable_dl_static_compr_hdr"] = config.is_downlink_static_comp_hdr_enabled;
   node["cplane_prach_fft_len"]       = translate_c_plane_prach_fft_len(config.c_plane_prach_fft_len);
