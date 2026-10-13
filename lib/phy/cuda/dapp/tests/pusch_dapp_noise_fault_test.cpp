@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc
 // SPDX-License-Identifier: BSD-3-Clause-Clear
 // Link-wrapped CUDA submission. No kernels, memory transfers or GPU allocation.
-#include "pusch_e2e.h"
+#include "../pusch_e2e_dapp.h"
 #include "../../src/pusch_e2e_internal.cuh"
 #include <cstdio>
 #include <stdexcept>

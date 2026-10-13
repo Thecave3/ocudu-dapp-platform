@@ -568,7 +568,7 @@ public:
     diagnostic_timing_enabled.store(enabled, std::memory_order_release);
   }
 
-  resident_dapp_diagnostic_timing diagnostic_timing(uint32_t completion_slot) const noexcept override
+  inline_receiver_diagnostic_timing diagnostic_timing(uint32_t completion_slot) const noexcept override
   {
     if (completion_slot >= timings.size()) {
       return {};

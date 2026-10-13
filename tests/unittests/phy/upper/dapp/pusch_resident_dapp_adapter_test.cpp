@@ -1,9 +1,10 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
 // SPDX-License-Identifier: BSD-3-Clause-Clear
 
-#include "../support/pusch_test_grid.h"
-#include "../support/resource_grid_test_doubles.h"
+#include "../../support/pusch_test_grid.h"
+#include "../../support/resource_grid_test_doubles.h"
 #include "apps/services/dapp/dapp_service.h"
+#include "pusch_dapp_inline_receiver.h"
 #include "ocudu/dapp/abi/v1/metric_catalog.h"
 #include "ocudu/dapp/runtime/artifact_verifier.h"
 #include "ocudu/dapp/runtime/class_c_process_supervisor.h"
@@ -1067,7 +1068,7 @@ TEST(pusch_resident_dapp_adapter, accelerated_receiver_uses_dapp_output_and_exis
   ASSERT_TRUE(demodulator);
   ASSERT_TRUE(demodulator->supports_resident_mode());
   auto dapp = std::make_shared<resident_receiver_spy>();
-  ASSERT_TRUE(demodulator->install_resident_dapp(dapp));
+  ASSERT_TRUE(demodulator->install_inline_receiver(std::make_shared<pusch_dapp_inline_receiver>(dapp)));
   demodulator->enable_resident_mode();
   demodulator->enable_symbol_capture();
 
@@ -1120,7 +1121,7 @@ TEST(pusch_resident_dapp_adapter, accelerated_re_index_cache_tracks_exact_sparse
   auto demodulator = factory->create();
   ASSERT_TRUE(demodulator);
   auto dapp = std::make_shared<resident_receiver_spy>();
-  ASSERT_TRUE(demodulator->install_resident_dapp(dapp));
+  ASSERT_TRUE(demodulator->install_inline_receiver(std::make_shared<pusch_dapp_inline_receiver>(dapp)));
   demodulator->enable_resident_mode();
 
   auto       config = make_config();
@@ -1189,7 +1190,7 @@ TEST(pusch_resident_dapp_adapter, accelerated_receiver_failure_matches_same_stre
   auto dapp       = std::make_shared<resident_receiver_spy>();
   dapp->fill_byte = 0x7e;
   dapp->result    = {OCUDU_DAPP_INVALID_OUTPUT_V1, true};
-  ASSERT_TRUE(guarded->install_resident_dapp(dapp));
+  ASSERT_TRUE(guarded->install_inline_receiver(std::make_shared<pusch_dapp_inline_receiver>(dapp)));
 
   auto config          = make_config();
   config.nof_tx_layers = 2;
@@ -1238,7 +1239,7 @@ TEST(pusch_resident_dapp_adapter, accelerated_equalizer_rejoins_resident_demappi
   auto demodulator = factory->create();
   ASSERT_TRUE(demodulator);
   auto dapp = std::make_shared<resident_equalizer_spy>();
-  ASSERT_TRUE(demodulator->install_resident_dapp(dapp));
+  ASSERT_TRUE(demodulator->install_inline_receiver(std::make_shared<pusch_dapp_inline_receiver>(dapp)));
   demodulator->enable_resident_mode();
 
   auto config    = make_config();
@@ -1276,7 +1277,7 @@ TEST(pusch_resident_dapp_adapter, accelerated_equalizer_failure_matches_same_str
   auto dapp       = std::make_shared<resident_equalizer_spy>();
   dapp->fill_byte = 0x7e;
   dapp->result    = {OCUDU_DAPP_INVALID_OUTPUT_V1, true};
-  ASSERT_TRUE(guarded->install_resident_dapp(dapp));
+  ASSERT_TRUE(guarded->install_inline_receiver(std::make_shared<pusch_dapp_inline_receiver>(dapp)));
 
   auto config    = make_config();
   config.rb_mask = crb_bitmap(nof_prb);
@@ -1335,7 +1336,7 @@ TEST(pusch_resident_dapp_adapter, accelerated_channel_estimator_rejoins_resident
                                          std::chrono::microseconds(100),
                                          1.0e-6F);
   ASSERT_TRUE(dapp);
-  ASSERT_TRUE(demodulator->install_resident_dapp(dapp));
+  ASSERT_TRUE(demodulator->install_inline_receiver(std::make_shared<pusch_dapp_inline_receiver>(dapp)));
   demodulator->enable_resident_mode();
 
   auto config    = make_config();
@@ -1383,7 +1384,7 @@ TEST(pusch_resident_dapp_adapter, accelerated_channel_estimator_failure_matches_
                                          100us,
                                          1.0e-6F);
   ASSERT_TRUE(dapp);
-  ASSERT_TRUE(guarded->install_resident_dapp(dapp));
+  ASSERT_TRUE(guarded->install_inline_receiver(std::make_shared<pusch_dapp_inline_receiver>(dapp)));
 
   auto config          = make_config();
   config.nof_tx_layers = 2;
@@ -2284,7 +2285,7 @@ void run_packaged_cuda_dapp(const char*       artifact_name,
                                              150us,
                                              1.0e-6F);
   ASSERT_TRUE(resident);
-  ASSERT_TRUE(demodulator->install_resident_dapp(resident));
+  ASSERT_TRUE(demodulator->install_inline_receiver(std::make_shared<pusch_dapp_inline_receiver>(resident)));
   demodulator->enable_resident_mode();
   ASSERT_EQ(point->activate(*created.instance), OCUDU_DAPP_OK_V1);
 

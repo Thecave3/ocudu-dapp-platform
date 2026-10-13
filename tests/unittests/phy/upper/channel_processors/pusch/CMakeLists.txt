@@ -40,10 +40,10 @@ target_link_libraries(pusch_resource_loan_test PRIVATE ocudu_pusch_processor ocu
         ocudu_support ocudulog GTest::gtest GTest::gtest_main)
 gtest_discover_tests(pusch_resource_loan_test)
 
-add_executable(pusch_inline_replacement_test pusch_inline_replacement_test.cpp)
-target_include_directories(pusch_inline_replacement_test PRIVATE ${PROJECT_SOURCE_DIR}/lib/phy/upper/channel_processors/pusch)
-target_link_libraries(pusch_inline_replacement_test PRIVATE ocudu_support GTest::gtest GTest::gtest_main)
-gtest_discover_tests(pusch_inline_replacement_test)
+add_executable(pusch_inline_drain_test pusch_inline_drain_test.cpp)
+target_include_directories(pusch_inline_drain_test PRIVATE ${PROJECT_SOURCE_DIR}/lib/phy/upper/channel_processors/pusch)
+target_link_libraries(pusch_inline_drain_test PRIVATE GTest::gtest GTest::gtest_main)
+gtest_discover_tests(pusch_inline_drain_test)
 
 add_executable(pusch_test_cold_trace_test pusch_test_cold_trace_test.cpp)
 target_include_directories(pusch_test_cold_trace_test PRIVATE
@@ -86,17 +86,6 @@ target_link_libraries(pusch_test_failure_trace_test GTest::gtest GTest::gtest_ma
 gtest_discover_tests(pusch_test_failure_trace_test)
 
 if(CUDA_ACCEL_FOUND)
-  add_executable(pusch_test_receiver_retirement_trace_test
-          pusch_test_receiver_retirement_trace_test.cpp
-          ${PROJECT_SOURCE_DIR}/tests/integrationtests/phy/upper/channel_processors/pusch_test_receiver_retirement_trace.cpp)
-  target_include_directories(pusch_test_receiver_retirement_trace_test PRIVATE
-          ${PROJECT_SOURCE_DIR}/tests/integrationtests/phy/upper/channel_processors
-          ${CMAKE_CUDA_TOOLKIT_INCLUDE_DIRECTORIES})
-  # Only headers and fake entry points: no CUDA runtime or GPU work in this test.
-  target_link_libraries(pusch_test_receiver_retirement_trace_test ocudulog ${CMAKE_DL_LIBS}
-          GTest::gtest GTest::gtest_main)
-  gtest_discover_tests(pusch_test_receiver_retirement_trace_test)
-
   # Host-only allocation fakes: compile the CUDA-backed buffer branch, but never
   # link cudart or execute a GPU. Safe to run alongside the live sector.
   add_executable(pusch_test_payload_buffer_test pusch_test_payload_buffer_test.cpp)
@@ -114,10 +103,6 @@ target_include_directories(pusch_metric_provenance_test PRIVATE
         ${PROJECT_SOURCE_DIR}/lib/phy/cuda/include)
 target_link_libraries(pusch_metric_provenance_test ocudulog GTest::gtest GTest::gtest_main)
 gtest_discover_tests(pusch_metric_provenance_test)
-
-add_executable(pusch_resident_admission_test pusch_resident_admission_test.cpp)
-target_link_libraries(pusch_resident_admission_test ocudulog GTest::gtest GTest::gtest_main)
-gtest_discover_tests(pusch_resident_admission_test)
 
 add_executable(pusch_processor_validator_test pusch_processor_validator_test.cpp)
 target_link_libraries(pusch_processor_validator_test

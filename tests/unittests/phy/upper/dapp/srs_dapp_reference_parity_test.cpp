@@ -15,7 +15,7 @@
 
 #include "srs_dapp_test_occasions.h"
 #ifdef ENABLE_CUDA
-#include "../../../../lib/phy/upper/phy_acceleration_resource_grid_factory.h"
+#include "../../../../../lib/phy/upper/phy_acceleration_resource_grid_factory.h"
 #endif
 #include "ocudu/dapp/runtime/artifact_verifier.h"
 #include "ocudu/dapp/runtime/module_loader.h"

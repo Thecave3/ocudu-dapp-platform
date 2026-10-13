@@ -56,9 +56,9 @@ public:
 
   bool is_resident_mode_enabled() const override { return base->is_resident_mode_enabled(); }
 
-  bool install_resident_dapp(std::shared_ptr<pusch_resident_dapp> dapp) override
+  bool install_inline_receiver(std::shared_ptr<pusch_inline_receiver> receiver) override
   {
-    return base->install_resident_dapp(std::move(dapp));
+    return base->install_inline_receiver(std::move(receiver));
   }
 
   resident_softbit_buffer get_resident_softbits() const override { return base->get_resident_softbits(); }
@@ -86,19 +86,19 @@ public:
     return base->report_deferred_sinr(demodulator_notifier);
   }
 
-  void report_deferred_dapp_completion() override { base->report_deferred_dapp_completion(); }
+  void report_deferred_inline_receiver_completion() override { base->report_deferred_inline_receiver_completion(); }
 
-  void enable_resident_dapp_diagnostic_timing(bool enabled) override
+  void enable_inline_receiver_diagnostic_timing(bool enabled) override
   {
-    base->enable_resident_dapp_diagnostic_timing(enabled);
+    base->enable_inline_receiver_diagnostic_timing(enabled);
   }
 
-  resident_dapp_diagnostic_timing get_resident_dapp_diagnostic_timing(unsigned completion_slot) const override
+  inline_receiver_diagnostic_timing get_inline_receiver_diagnostic_timing(unsigned completion_slot) const override
   {
-    return base->get_resident_dapp_diagnostic_timing(completion_slot);
+    return base->get_inline_receiver_diagnostic_timing(completion_slot);
   }
 
-  // Forward constellation capture (see dapp demodulator_decorator — base no-ops break PUSCH.SYM).
+  // Forward the constellation capture: the base no-ops would leave the PUSCH symbol diagnostics empty.
   void enable_symbol_capture() override { base->enable_symbol_capture(); }
   void disable_symbol_capture() override { base->disable_symbol_capture(); }
   span<const std::complex<float>> get_captured_symbols() const override { return base->get_captured_symbols(); }

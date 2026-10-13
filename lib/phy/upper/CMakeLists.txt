@@ -12,15 +12,6 @@ if(CUDA_ACCEL_FOUND)
     target_link_libraries(ocudu_cuda_grid_snapshot PRIVATE CUDA::cudart)
     add_to_exported_libs(ocudu_cuda_grid_snapshot)
 endif()
-# Both the CUDA demodulator and native dApp adapters use this cold-path
-# helper. Keep it independent of the adapters' channel-processor dependency
-# so static linkage has no reverse dependency on the adapter archive.
-add_library(ocudu_native_control_context STATIC dapp/native_cuda_control_context.cpp)
-if(CUDA_ACCEL_FOUND)
-    target_compile_definitions(ocudu_native_control_context PRIVATE ENABLE_CUDA)
-    target_link_libraries(ocudu_native_control_context PRIVATE CUDA::cuda_driver)
-endif()
-add_to_exported_libs(ocudu_native_control_context)
 
 add_subdirectory(channel_coding)
 add_subdirectory(channel_modulation)

@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
 // SPDX-License-Identifier: BSD-3-Clause-Clear
 
-#include "../support/resource_grid_test_doubles.h"
-#include "phy_tap_test_doubles.h"
+#include "../../support/resource_grid_test_doubles.h"
+#include "../phy_tap_test_doubles.h"
 #include "ocudu/dapp/use_cases/v1/spectrum.h"
 #include "ocudu/dapp/use_cases/v1/srs_isac.h"
 #include "ocudu/phy/upper/dapp/upper_phy_dapp_data_router.h"

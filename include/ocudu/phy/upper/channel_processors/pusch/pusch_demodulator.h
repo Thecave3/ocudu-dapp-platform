@@ -28,7 +28,7 @@ class pusch_resource_loan_provider;
 class pusch_codeword_buffer;
 class pusch_demodulator_notifier;
 class resource_grid_reader;
-class pusch_resident_dapp;
+class pusch_inline_receiver;
 
 /// \brief PUSCH demodulator interface.
 ///
@@ -42,7 +42,7 @@ class pusch_demodulator
 public:
   /// Parameters defining the demodulation procedure of a PUSCH transmission.
   struct configuration {
-    /// DU-local cell identifier used for dApp invocation attribution.
+    /// DU-local cell identifier, used to attribute the inline receiver invocations.
     uint32_t cell_id = 0;
     /// Radio Network Temporary Identifier, see parameter \f$n_{RNTI}\f$ in TS38.211 Section 6.3.1.1.
     rnti_t rnti;
@@ -140,8 +140,9 @@ public:
   /// \brief Checks if resident accelerator mode is currently enabled.
   virtual bool is_resident_mode_enabled() const { return false; }
 
-  /// Installs one pre-bound resident Class-A adapter during dependency construction.
-  virtual bool install_resident_dapp(std::shared_ptr<pusch_resident_dapp>) { return false; }
+  /// \brief Installs an inline receiver during dependency construction, before any demodulation.
+  /// \return True if the demodulator supports inline receivers and bound this one.
+  virtual bool install_inline_receiver(std::shared_ptr<pusch_inline_receiver>) { return false; }
 
   /// \brief Gets resident softbit buffer information from the last demodulation.
   virtual resident_softbit_buffer get_resident_softbits() const { return {}; }
@@ -182,14 +183,15 @@ public:
   /// \return SINR readback time in microseconds.
   virtual float report_deferred_sinr(pusch_demodulator_notifier& notifier) { return 0; }
 
-  /// Reports the completed resident dApp boundary after accelerator synchronization.
-  virtual void report_deferred_dapp_completion() {}
+  /// Reports the device completion of the last grant to its inline receiver, after accelerator synchronization.
+  virtual void report_deferred_inline_receiver_completion() {}
 
-  /// Enables opt-in resident dApp stage diagnostics. This must be configured before concurrent processing starts.
-  virtual void enable_resident_dapp_diagnostic_timing(bool) {}
+  /// Enables the opt-in stage diagnostics of the inline receiver. This must be configured before concurrent processing
+  /// starts.
+  virtual void enable_inline_receiver_diagnostic_timing(bool) {}
 
   /// Returns opaque stage timing tokens for a fixed resident completion slot.
-  virtual resident_dapp_diagnostic_timing get_resident_dapp_diagnostic_timing(unsigned) const { return {}; }
+  virtual inline_receiver_diagnostic_timing get_inline_receiver_diagnostic_timing(unsigned) const { return {}; }
 
   /// \brief Enable equalized-symbol capture for the next demodulation (constellation diagnostics).
   ///

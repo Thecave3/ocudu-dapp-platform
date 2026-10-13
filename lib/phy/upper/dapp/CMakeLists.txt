@@ -1,6 +1,15 @@
 # SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
 # SPDX-License-Identifier: BSD-3-Clause-Clear
 
+# Cold-path capture of the native CUDA control context the dApp receivers run in. Kept independent of the adapters'
+# channel-processor dependency so static linkage has no reverse dependency on the adapter archive.
+add_library(ocudu_native_control_context STATIC native_cuda_control_context.cpp)
+if(CUDA_ACCEL_FOUND)
+    target_compile_definitions(ocudu_native_control_context PRIVATE ENABLE_CUDA)
+    target_link_libraries(ocudu_native_control_context PRIVATE CUDA::cuda_driver)
+endif()
+add_to_exported_libs(ocudu_native_control_context)
+
 add_library(ocudu_phy_dapp_adapters STATIC
         native_pusch_dapp_demodulator_target.cpp
         native_receiver_resident_adapter.cpp
@@ -26,11 +35,15 @@ target_link_libraries(ocudu_phy_dapp_adapters PRIVATE ocudu_native_control_conte
 if(CUDA_ACCEL_FOUND)
     target_sources(ocudu_phy_dapp_adapters PRIVATE
             class_c_cuda_export_pool.cpp
+            pusch_dapp_inline_receiver.cpp
+            pusch_resident_dapp_cuda.cu
             srs_channel_estimate_cuda.cu
             srs_dapp_channel_estimator_cuda.cu
             srs_channel_estimate_tensor_adapter.cpp)
     target_compile_definitions(ocudu_phy_dapp_adapters PRIVATE ENABLE_CUDA)
+    target_include_directories(ocudu_phy_dapp_adapters PRIVATE ${CMAKE_SOURCE_DIR}/lib/phy/cuda/dapp)
     target_link_libraries(ocudu_phy_dapp_adapters PUBLIC CUDA::cudart CUDA::cuda_driver)
+    target_link_libraries(ocudu_phy_dapp_adapters PRIVATE ocudu_phy_cuda)
     # Each CUDA translation unit is self-contained; keep the static archive
     # directly linkable from ordinary C++ targets without a device-link step.
     set_target_properties(ocudu_phy_dapp_adapters PROPERTIES CUDA_SEPARABLE_COMPILATION OFF)
