@@ -7,6 +7,7 @@
 #include "ocudu/dapp/runtime/native_worker.h"
 #include "ocudu/dapp/runtime/pusch_route_table.h"
 #include "ocudu/phy/upper/channel_processors/pusch/pusch_demodulator.h"
+#include "ocudu/phy/upper/channel_processors/pusch/pusch_inline_receiver.h"
 #include <array>
 #include <chrono>
 #include <cstddef>
@@ -22,24 +23,7 @@ enum class pusch_resident_dapp_mode : uint8_t { inactive, channel_estimator, equ
 inline constexpr uint32_t pusch_resident_dapp_completion_slots = 3;
 
 /// Host-owned resident buffers exposed at the accelerated PUSCH replacement boundary.
-struct pusch_resident_dapp_buffers {
-  const void*     grid_cbf16{};
-  const uint32_t* data_re_indices{};
-  void*           equalized_cf32{};
-  void*           post_eq_noise_f32{};
-  void*           llrs_f16{};
-  uint32_t        nof_grid_ports{};
-  uint32_t        nof_grid_symbols{};
-  uint32_t        nof_grid_subcarriers{};
-  uint32_t        nof_data_re{};
-  uint32_t        device_ordinal{};
-  uint32_t        completion_slot{};
-  uint64_t        execution_stream{};
-  /// Complete, untransformed codeword and every host stream that may consume this grant's buffers.
-  /// Required only for completion-aware receivers; ordinary receivers ignore these appended fields.
-  resident_softbit_buffer codeword{};
-  std::array<void*, 3> consumer_streams{};
-};
+using pusch_resident_dapp_buffers = pusch_inline_receiver_buffers;
 
 /// Per-lane adapter from OCUDU's accelerated receiver storage to the stable Class-A ABI.
 class pusch_resident_dapp
@@ -124,7 +108,7 @@ public:
   /// Enables benchmark-only stage timing. Configure this before concurrent invocation begins.
   virtual void enable_diagnostic_timing(bool) noexcept {}
   /// Returns opaque timing tokens for the specified fixed completion slot.
-  virtual resident_dapp_diagnostic_timing diagnostic_timing(uint32_t) const noexcept { return {}; }
+  virtual inline_receiver_diagnostic_timing diagnostic_timing(uint32_t) const noexcept { return {}; }
 };
 
 /// Builds a fixed-capacity CUDA adapter. Returns null when CUDA support is not compiled.

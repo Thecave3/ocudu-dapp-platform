@@ -3,6 +3,9 @@
 
 #include "ocudu/phy/upper/dapp/pusch_dapp_demodulator.h"
 #include "../signal_processors/dmrs_helper.h"
+#ifdef ENABLE_CUDA
+#include "pusch_dapp_inline_receiver.h"
+#endif // ENABLE_CUDA
 #include "ocudu/dapp/runtime/abi_validation.h"
 #include "ocudu/phy/support/resource_grid_reader.h"
 #include "ocudu/phy/upper/channel_modulation/channel_modulation_factories.h"
@@ -157,9 +160,12 @@ public:
                                                  limits.demodulator_deadline,
                                                  limits.noise_variance_floor,
                                                  limits.channel_estimator_deadline);
+#ifdef ENABLE_CUDA
       if (resident) {
-        static_cast<void>(fallback->install_resident_dapp(std::move(resident)));
+        static_cast<void>(
+            fallback->install_inline_receiver(std::make_shared<pusch_dapp_inline_receiver>(std::move(resident))));
       }
+#endif // ENABLE_CUDA
     }
   }
 
@@ -228,15 +234,15 @@ public:
   {
     return fallback->report_deferred_sinr(notifier);
   }
-  void report_deferred_dapp_completion() override { fallback->report_deferred_dapp_completion(); }
+  void report_deferred_inline_receiver_completion() override { fallback->report_deferred_inline_receiver_completion(); }
   void finish_resident_consumers() override { fallback->finish_resident_consumers(); }
-  void enable_resident_dapp_diagnostic_timing(bool enabled) override
+  void enable_inline_receiver_diagnostic_timing(bool enabled) override
   {
-    fallback->enable_resident_dapp_diagnostic_timing(enabled);
+    fallback->enable_inline_receiver_diagnostic_timing(enabled);
   }
-  resident_dapp_diagnostic_timing get_resident_dapp_diagnostic_timing(unsigned completion_slot) const override
+  inline_receiver_diagnostic_timing get_inline_receiver_diagnostic_timing(unsigned completion_slot) const override
   {
-    return fallback->get_resident_dapp_diagnostic_timing(completion_slot);
+    return fallback->get_inline_receiver_diagnostic_timing(completion_slot);
   }
 
   // Constellation diagnostics: must forward to the GPU/layer_select fallback. Without these

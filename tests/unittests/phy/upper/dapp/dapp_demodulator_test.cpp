@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
 // SPDX-License-Identifier: BSD-3-Clause-Clear
 
-#include "../support/resource_grid_test_doubles.h"
+#include "../../support/resource_grid_test_doubles.h"
 #include "ocudu/dapp/runtime/native_hook_point.h"
 #include "ocudu/phy/upper/channel_modulation/channel_modulation_factories.h"
 #include "ocudu/phy/upper/channel_processors/pusch/factories.h"

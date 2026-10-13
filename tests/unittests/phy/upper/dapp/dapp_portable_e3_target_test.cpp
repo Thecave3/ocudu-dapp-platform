@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
 // SPDX-License-Identifier: BSD-3-Clause-Clear
 
-#include "../support/resource_grid_test_doubles.h"
+#include "../../support/resource_grid_test_doubles.h"
 #include "ocudu/dapp/e3/portable_data_store.h"
 #include "ocudu/dapp/ipc/class_c_metadata.h"
 #include "ocudu/phy/upper/dapp/upper_phy_dapp_portable_e3_target.h"

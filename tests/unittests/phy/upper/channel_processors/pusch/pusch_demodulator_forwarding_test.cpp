@@ -38,7 +38,7 @@ public:
   bool             used_device_grid() const override { return device; }
   bool             used_owned_device_grid() const override { return owned; }
   bool             discarded_inline_input() const override { return discarded; }
-  void             report_deferred_dapp_completion() override { ++completion_calls; }
+  void             report_deferred_inline_receiver_completion() override { ++completion_calls; }
   float            get_last_grid_staging_us() const override { return 17.0F; }
   float            get_last_demod_sync_us() const override { return 23.0F; }
   void             enable_symbol_capture() override { ++enables; }
@@ -130,7 +130,7 @@ TEST(pusch_demodulator_forwarding, completion_notification_does_not_release_cons
   chain_fixture f(true, true);
   unsigned      releases{};
   f.gpu->loan = {&releases, [](void* owner) noexcept { ++*static_cast<unsigned*>(owner); }};
-  f.chain->report_deferred_dapp_completion();
+  f.chain->report_deferred_inline_receiver_completion();
   EXPECT_EQ(f.gpu->completion_calls, 1U);
   EXPECT_EQ(releases, 0U);
   EXPECT_TRUE(f.gpu->loan);

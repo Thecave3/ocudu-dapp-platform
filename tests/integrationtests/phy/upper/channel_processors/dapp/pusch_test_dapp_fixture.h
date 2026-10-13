@@ -3,7 +3,7 @@
 #pragma once
 
 #include "apps/services/dapp/dapp_service.h"
-#include "pxsch_bler_test_factories.h"
+#include "../pxsch_bler_test_factories.h"
 #include "ocudu/dapp/abi/v1/metric_catalog.h"
 #include "ocudu/dapp/runtime/instance_manager.h"
 #include "ocudu/dapp/use_cases/v1/receiver_completion.h"

@@ -4,21 +4,17 @@
 // Portions of this file may implement 3GPP specifications, which may be subject to additional licensing requirements.
 
 #include "pusch_demodulator_gpu_impl.h"
-#include "../../dapp/native_cuda_control_context.h"
 #include "../../channel_coding/ldpc/cuda/cuda_rt_utils.h"
-#include "../../dapp/pusch_resident_dapp_cuda.h"
 #include "../../phy_acceleration_runtime_options.h"
 #include "cuda/pusch_sch_llr_compactor.h"
 #include "pusch_acceleration_runtime_options.h"
-#include "pusch_demodulator_gpu_stats.h"
 #include "pusch_demodulation_metrics.h"
-#include "pusch_inline_replacement.h"
+#include "pusch_demodulator_gpu_stats.h"
+#include "pusch_inline_drain.h"
 #include "pusch_metric_readback_completion.h"
 #include "ocudu/ocudulog/ocudulog.h"
 #include "ocudu/phy/upper/channel_processors/pusch/pusch_codeword_buffer.h"
 #include "ocudu/phy/upper/channel_processors/pusch/pusch_demodulator_notifier.h"
-#include "ocudu/phy/upper/dapp/pusch_dapp_demodulator.h"
-#include "ocudu/phy/upper/dapp/pusch_resident_dapp.h"
 #include "ocudu/ran/dmrs/dmrs.h"
 #include "ocudu/ran/resource_block.h"
 #include "ocudu/ran/sch/sch_dmrs_power.h"
@@ -195,42 +191,6 @@ inline void sanitize_stats_in_place(pusch_demodulator_notifier::demodulation_sta
       stats.epre_dB = v;
     }
   }
-}
-
-/// \brief Post-EQ SINR from equalized noise variances (scheduler-facing CSI).
-///
-/// When a Class-A equalizer dApp runs inline, the host skips the conventional
-/// E2E SINR D2H and the resident CE stub leaves CSI empty. Derive SINR from the
-/// same post-EQ noise tensor used by soft demap: SINR_dB = -10 log10(mean σ²),
-/// i.e. SINR under an assumed unit signal power. Reference Class-A estimators
-/// publish physical post-equalization disturbance in that normalization, so no
-/// calibration is required by default.
-///
-/// A positive default used by the older self-fit-residual estimator is unsafe
-/// with the physical-noise contract: closed-loop PUSCH power control interprets
-/// the inflated SINR as excess link margin and repeatedly commands the UE down.
-/// Keep an explicit override for legacy/vendor modules with a documented noise
-/// convention, but never apply an empirical offset to every Class-A module.
-inline bool post_eq_sinr_db_from_mean_noise(float mean, float& sinr_db)
-{
-  static const float host_convention_cal_db = []() {
-    if (const char* env = std::getenv("OCUDU_DAPP_UL_SINR_CAL_DB")) {
-      char*       end   = nullptr;
-      const float value = std::strtof(env, &end);
-      if (end != env && std::isfinite(value) && value >= -20.0f && value <= 20.0f) {
-        return value;
-      }
-    }
-    return 0.0f;
-  }();
-
-  // Per-RE erasure filtering is performed on device before reduction. Do not
-  // filter the rounded mean again: a mean near 1e5 may round to that boundary.
-  if (!std::isfinite(mean) || mean <= 0.0f) {
-    return false;
-  }
-  sinr_db          = -convert_power_to_dB(mean) + host_convention_cal_db;
-  return std::isfinite(sinr_db);
 }
 
 static unsigned pusch_gpu_e2e_timing_warn_us()
@@ -1154,11 +1114,6 @@ pusch_demodulator_gpu_impl::pusch_demodulator_gpu_impl(
     } else {
       ocudulog::fetch_basic_logger("PHY").debug("E2E Msg3 transform warmup complete");
     }
-    // Resolve the dApp metric kernels at setup, using an empty input. Never read
-    // uninitialized data and never defer first-launch setup to a live grant.
-    if (pusch_e2e_dapp_noise_async(e2e_handle_, nullptr, 0, stream_) != NR_LDPC_SUCCESS) {
-      ocudulog::fetch_basic_logger("PHY").warning("PUSCH dApp noise reduction warmup failed");
-    }
     cudaStreamSynchronizeYielding(stream_);
   } else if (gpu_available_) {
     cudaStreamSynchronizeYielding(stream_);
@@ -1167,7 +1122,7 @@ pusch_demodulator_gpu_impl::pusch_demodulator_gpu_impl(
 
 void pusch_demodulator_gpu_impl::ensure_eq_diag_resources()
 {
-  // Host pinned + completion event are required for every capture path (NeuralEq D2H and E2E tap).
+  // Host pinned + completion event are required for every capture path (inline receiver D2H and E2E tap).
   // Device tap buffers are only needed for conventional E2E set_eq_output — allocate best-effort.
   const std::size_t capacity = MAX_CAPTURE_EQ_SYMBOLS;
   const std::size_t eq_bytes = capacity * sizeof(std::complex<float>);
@@ -1193,7 +1148,7 @@ void pusch_demodulator_gpu_impl::ensure_eq_diag_resources()
       static_cast<void>(cudaGetLastError());
     }
   }
-  // E2E conventional tap buffers (optional for NeuralEq path).
+  // E2E conventional tap buffers (optional for the inline receiver path).
   if (d_eq_diag_ == nullptr) {
     if (cudaMalloc(&d_eq_diag_, eq_bytes) != cudaSuccess) {
       d_eq_diag_ = nullptr;
@@ -1376,7 +1331,7 @@ span<const std::complex<float>> pusch_demodulator_gpu_impl::get_captured_symbols
 void pusch_demodulator_gpu_impl::wait_captured_symbols()
 {
   // Off slot-critical path (decoder pre-join). Prefer async D2H completion, then force a
-  // blocking copy from the device EQ buffer for this slot (NeuralEq d_symbols_ or E2E tap).
+  // blocking copy from the device EQ buffer for this slot (inline receiver d_symbols_ or E2E tap).
   if (!capture_requested_slot_ && !eq_diag_queued_ && last_capture_src_ == nullptr && last_nof_eq_re_ == 0 &&
       last_e2e_eq_count_ == 0 && captured_eq_host_.empty()) {
     return;
@@ -1420,12 +1375,12 @@ void pusch_demodulator_gpu_impl::wait_captured_symbols()
   capture_requested_slot_ = false;
   // Rate-limited so we can see empty captures without spamming every slot.
   ocudulog::fetch_basic_logger("PHY").debug(
-      "constellation capture empty after wait: queued={} count={} last_nof_eq={} last_e2e={} dapp_inline={}",
+      "constellation capture empty after wait: queued={} count={} last_nof_eq={} last_e2e={} inline_receiver={}",
       eq_diag_queued_,
       eq_diag_count_,
       last_nof_eq_re_,
       last_e2e_eq_count_,
-      last_dapp_inline_);
+      last_inline_replaced_);
 }
 
 pusch_demodulator_gpu_impl::~pusch_demodulator_gpu_impl()
@@ -1433,12 +1388,12 @@ pusch_demodulator_gpu_impl::~pusch_demodulator_gpu_impl()
   if (stream_ != nullptr) {
     cudaStreamSynchronizeYielding(stream_);
   }
-  if (resident_dapp_) {
+  if (inline_receiver_) {
     // The hook slot can retain this adapter beyond the demodulator lifetime. Do not leave it
     // holding a completion token for an event owned and destroyed below.
-    resident_dapp_->on_completion(nullptr);
+    inline_receiver_->on_completion(nullptr);
   }
-  resident_dapp_.reset();
+  inline_receiver_.reset();
 
   // Free device memory.
   if (d_symbols_)
@@ -1643,7 +1598,7 @@ void pusch_demodulator_gpu_impl::demodulate(pusch_codeword_buffer&              
   // Admission precedes even host-vector resets: an earlier receiver or diagnostic stream may still own them.
   // The dependency loan normally prevents reentry. Fail closed here as well; never overwrite pending tensors
   // or carry a completed neural acceptance descriptor into a later baseline/CE/EQ grant.
-  if (resident_dapp_ && !resident_dapp_->begin_grant()) {
+  if (inline_receiver_ && !inline_receiver_->begin_grant()) {
     gpu_llrs_valid_         = false;
     host_codeword_written_  = false;
     inline_input_discarded_ = true;
@@ -1656,9 +1611,9 @@ void pusch_demodulator_gpu_impl::demodulate(pusch_codeword_buffer&              
   gpu_llrs_valid_                    = false;
   last_device_grid_used_             = false;
   last_owned_device_grid_used_       = false;
-  last_dapp_inline_                  = false;
-  last_dapp_post_eq_noise_valid_     = false;
-  last_dapp_evm_valid_               = false;
+  last_inline_replaced_               = false;
+  last_inline_post_eq_noise_valid_    = false;
+  last_inline_evm_valid_              = false;
   last_common_pilot_csi_             = false;
   last_nof_eq_re_                    = 0;
   last_capture_src_                  = nullptr;
@@ -2888,42 +2843,6 @@ void pusch_demodulator_gpu_impl::process_gpu_e2e(pusch_codeword_buffer&         
     cudaEventRecord(prof_kernel_start_, stream_);
   }
 
-  // Give a resident full-receiver dApp first authority over the prepared grid, RE indices,
-  // inherited stream and caller-owned FP16 output. Overwrite permission is independent of
-  // successful output: a partial/uncertain submission can fail AND forbid conventional recovery.
-  pusch_inline_replacement replacement;
-  bool dapp_inline_used         = false;
-  bool dapp_post_eq_noise_valid = false;
-  bool dapp_eq_symbols_valid    = false;
-  auto demodulate_equalized     = [&]() {
-    // PUSCH data scrambling (TS 38.211 §6.3.1.1): c_init = n_RNTI·2^15 + q·2^14 + n_ID.
-    // Slot index is NOT part of data scrambling (only DMRS). Passing n_s into
-    // scrambler_configure() injects (n_s&0x1F)<<4 into c_init and yields ~100% UL CRC
-    // even when the Class-A equalizer symbols are correct — which is exactly the OTA
-    // "DAPP-EQ ok but all NOK" failure mode. Match the working GPU E2E path (n_s=0).
-    nr_scrambling_config_t scr_cfg{};
-    scr_cfg.n_RNTI = static_cast<uint16_t>(config.rnti);
-    scr_cfg.n_ID   = config.n_id;
-    scr_cfg.q      = 0;
-    scr_cfg.n_s    = 0;
-    status         = scrambler_configure(scr_handle_, &scr_cfg);
-    if (status == NR_LDPC_SUCCESS) {
-      status = scrambler_generate_sequence(scr_handle_, static_cast<int>(num_llrs), stream_);
-    }
-    if (status != NR_LDPC_SUCCESS) {
-      return false;
-    }
-    const int demod_status = modulator_soft_demod_descramble_half(mod_handle_,
-                                                                  static_cast<cuFloatComplex*>(d_symbols_),
-                                                                  static_cast<float*>(d_noise_vars_),
-                                                                  scrambler_get_sequence_ptr(scr_handle_),
-                                                                  d_llrs_half_[buf_idx],
-                                                                  static_cast<int>(nof_re * nof_tx_layers),
-                                                                  mod_order,
-                                                                  stream_);
-    status                 = demod_status == 0 ? NR_LDPC_SUCCESS : NR_LDPC_ERROR_CUDA_FAILED;
-    return demod_status == 0;
-  };
   // Opt-in common feedback for controlled baseline/full-receiver comparisons.
   // Select channel_estimator SINR explicitly in the sector configuration; never
   // relabel pilot SINR as post-EQ. Unsupported receiver grants remain conventional.
@@ -2935,153 +2854,152 @@ void pusch_demodulator_gpu_impl::process_gpu_e2e(pusch_codeword_buffer&         
                            : config.dc_position.has_value() ? -2 : -1;
   const bool common_pilot_admitted = common_pilot_csi &&
       pusch_e2e_validate_pilot_metrics(e2e_handle_, d_grid_cbf16_, pilot_dc) == NR_LDPC_SUCCESS;
-  if (resident_dapp_) {
-    // Per-UE routing: one route per grant, before the mode is chosen.
-    resident_dapp_->select_route(resident_dapp_->resolve_route(config.cell_id, to_underlying(config.rnti)));
-  }
-  const pusch_resident_dapp_mode resident_mode =
-      resident_dapp_ ? resident_dapp_->mode_with_pilot_admission(common_pilot_csi, common_pilot_admitted)
-                     : pusch_resident_dapp_mode::inactive;
-  if (resident_mode != pusch_resident_dapp_mode::inactive) {
-    const pusch_resident_dapp_buffers buffers{.grid_cbf16           = d_grid_cbf16_,
-                                              .data_re_indices      = reinterpret_cast<const uint32_t*>(d_re_indices_),
-                                              .equalized_cf32       = resident_mode != pusch_resident_dapp_mode::receiver ||
-                                                                              capture_symbols_enabled_ || capture_requested_slot_
-                                                                          ? d_symbols_
-                                                                          : nullptr,
-                                              .post_eq_noise_f32    = d_noise_vars_,
-                                              .llrs_f16             = d_llrs_half_[buf_idx],
-                                              .nof_grid_ports       = nof_rx_ports,
-                                              .nof_grid_symbols     = nof_symbols,
-                                              .nof_grid_subcarriers = nof_subcarriers,
-                                              .nof_data_re          = static_cast<uint32_t>(nof_re),
-                                              .device_ordinal       = 0,
-                                              .completion_slot      = static_cast<uint32_t>(buf_idx),
-                                              .execution_stream     = reinterpret_cast<uintptr_t>(stream_),
-                                              .codeword = {.data = d_llrs_half_[buf_idx],
-                                                           .nof_softbits = num_llrs,
-                                                           .execution_context = static_cast<void*>(stream_),
-                                                           .completion_token = static_cast<void*>(kernel_complete_[buf_idx]),
-                                                           .valid = gpu_resident_mode_ && !compact_sch_llrs,
-                                                           .n_id = config.n_id,
-                                                           .rnti = static_cast<uint16_t>(config.rnti),
-                                                           .buffer_index = buf_idx},
-                                              .consumer_streams = {static_cast<void*>(stream_),
-                                                                   static_cast<void*>(h2d_stream_),
-                                                                   static_cast<void*>(d2h_stream_)}};
-    if (resident_mode == pusch_resident_dapp_mode::channel_estimator) {
-      const auto invoked = resident_dapp_->invoke_channel_estimator(buffers, config);
-      replacement.invoked(invoked);
-      if (invoked.status == OCUDU_DAPP_OK_V1 && !invoked.invoke_fallback) {
-        if (config.nof_tx_layers <= 2) {
-          const bool eq_ok =
-              launch_pusch_resident_ce_equalizer(static_cast<const uint32_t*>(d_grid_cbf16_),
-                                                 static_cast<const float2*>(resident_dapp_->channel_estimates_cf32()),
-                                                 resident_dapp_->channel_noise_f32(),
-                                                 reinterpret_cast<const uint32_t*>(d_re_indices_),
-                                                 static_cast<float2*>(d_symbols_),
-                                                 static_cast<float*>(d_noise_vars_),
-                                                 nof_rx_ports,
-                                                 nof_tx_layers,
-                                                 nof_symbols,
-                                                 nof_subcarriers,
-                                                 static_cast<uint32_t>(nof_re),
-                                                 stream_);
-          if (eq_ok) {
-            // Stash EQ availability even if soft-demod later fails — pre-join force-D2H needs this.
-            last_nof_eq_re_   = static_cast<std::size_t>(nof_re) * static_cast<std::size_t>(nof_tx_layers);
-            last_capture_src_ = d_symbols_;
-            last_capture_n_   = last_nof_eq_re_;
-            // Async constellation D2H in parallel with soft-demod (sibling stream).
-            queue_eq_symbol_d2h(d_symbols_, last_nof_eq_re_);
-          }
-          dapp_inline_used = eq_ok && demodulate_equalized();
-          // The first equalization's demapper variance has already been consumed
-          // by soft demodulation on this stream. If the CE supplied a distinct
-          // scheduler disturbance, recompute only the post-EQ reporting buffer
-          // after soft demodulation. This keeps MMSE/LLRs calibrated while making
-          // scheduler SINR include channel-estimation error, without a host copy.
-          if (dapp_inline_used) {
-            if (const float* scheduler_noise = resident_dapp_->channel_scheduler_noise_f32();
-                scheduler_noise != nullptr) {
-              dapp_inline_used = launch_pusch_resident_ce_scheduler_noise(
-                  static_cast<const float2*>(resident_dapp_->channel_estimates_cf32()),
-                  scheduler_noise,
-                  reinterpret_cast<const uint32_t*>(d_re_indices_),
-                  static_cast<float*>(d_noise_vars_),
-                  nof_rx_ports,
-                  nof_tx_layers,
-                  nof_symbols,
-                  nof_subcarriers,
-                  static_cast<uint32_t>(nof_re),
-                  stream_);
-            }
-          }
-          status                   = dapp_inline_used ? NR_LDPC_SUCCESS : NR_LDPC_ERROR_CUDA_FAILED;
-          dapp_post_eq_noise_valid = dapp_inline_used;
-          dapp_eq_symbols_valid    = dapp_inline_used;
-        }
-      }
-    } else if (resident_mode == pusch_resident_dapp_mode::equalizer) {
-      const auto invoked = resident_dapp_->invoke_equalizer(buffers, config);
-      replacement.invoked(invoked);
-      if (invoked.status == OCUDU_DAPP_OK_V1 && !invoked.invoke_fallback) {
-        // Stash EQ availability even if soft-demod later fails — pre-join force-D2H needs this.
-        last_nof_eq_re_   = static_cast<std::size_t>(nof_re) * static_cast<std::size_t>(nof_tx_layers);
-        last_capture_src_ = d_symbols_;
-        last_capture_n_   = last_nof_eq_re_;
-        // NeuralEq path: EQ already enqueued on stream_; async D2H overlaps soft-demod/LDPC.
-        queue_eq_symbol_d2h(d_symbols_, last_nof_eq_re_);
-        dapp_inline_used         = demodulate_equalized();
-        dapp_post_eq_noise_valid = dapp_inline_used;
-        dapp_eq_symbols_valid    = dapp_inline_used;
-      }
-    } else if (resident_mode == pusch_resident_dapp_mode::receiver) {
-      const auto invoked = resident_dapp_->invoke_receiver(buffers, config);
-      replacement.invoked(invoked);
-      if (invoked.status == OCUDU_DAPP_OK_V1 && !invoked.invoke_fallback) {
-        // Same PUSCH data c_init as demodulate_equalized / GPU E2E (n_s must be 0).
-        nr_scrambling_config_t scr_cfg{};
-        scr_cfg.n_RNTI = static_cast<uint16_t>(config.rnti);
-        scr_cfg.n_ID   = config.n_id;
-        scr_cfg.q      = 0;
-        scr_cfg.n_s    = 0;
-        status         = scrambler_configure(scr_handle_, &scr_cfg);
-        if (status == NR_LDPC_SUCCESS) {
-          status = scrambler_descramble_llr_half_inplace(
-              scr_handle_, d_llrs_half_[buf_idx], static_cast<int>(num_llrs), stream_);
-        }
-        dapp_inline_used         = status == NR_LDPC_SUCCESS;
-        dapp_post_eq_noise_valid = dapp_inline_used && resident_dapp_->receiver_post_eq_noise_valid();
-        dapp_eq_symbols_valid    = dapp_inline_used && resident_dapp_->receiver_equalized_symbols_valid();
-        if (dapp_eq_symbols_valid) {
-          last_nof_eq_re_   = static_cast<std::size_t>(nof_re) * static_cast<std::size_t>(nof_tx_layers);
-          last_capture_src_ = d_symbols_;
-          last_capture_n_   = last_nof_eq_re_;
-          // Existing bounded optional diagnostic tap: stream-ordered, caller-owned
-          // symbols, no synchronous telemetry work or stale baseline constellation.
-          queue_eq_symbol_d2h(d_symbols_, last_nof_eq_re_);
-        }
-      }
+
+  // Demodulator operations the inline receiver completes its part with, on this stream.
+  class inline_receiver_services final : public pusch_inline_receiver_services
+  {
+  public:
+    inline_receiver_services(pusch_demodulator_gpu_impl& demod_,
+                             const configuration&        config_,
+                             int                         buf_idx_,
+                             size_t                      num_llrs_,
+                             size_t                      nof_eq_symbols_,
+                             int                         mod_order_,
+                             nr_ldpc_status_t&           status_) :
+      demod(demod_),
+      cfg(config_),
+      buf_idx(buf_idx_),
+      num_llrs(num_llrs_),
+      nof_eq_symbols(nof_eq_symbols_),
+      mod_order(mod_order_),
+      status(status_)
+    {
     }
-  }
 
-  if (!dapp_inline_used) {
-    replacement.continuation_failed();
-  }
-  if (resident_dapp_ && !resident_dapp_->on_inline_output_enqueued(static_cast<uint32_t>(buf_idx), dapp_inline_used)) {
-    replacement.continuation_failed();
-    dapp_inline_used = false;
-    // Any accepted constellation must follow the receiver that supplied the
-    // final LLRs. Invalidate the failed tap; selected replacement failures are drained/discarded below.
-    last_capture_src_ = nullptr;
-    last_capture_n_ = 0;
-    eq_diag_queued_ = false;
-    eq_diag_host_valid_ = false;
-    eq_diag_count_ = 0;
-  }
+    bool demodulate_equalized() override
+    {
+      if (!configure_scrambling()) {
+        return false;
+      }
+      status = scrambler_generate_sequence(demod.scr_handle_, static_cast<int>(num_llrs), demod.stream_);
+      if (status != NR_LDPC_SUCCESS) {
+        return false;
+      }
+      const int demod_status = modulator_soft_demod_descramble_half(demod.mod_handle_,
+                                                                    static_cast<cuFloatComplex*>(demod.d_symbols_),
+                                                                    static_cast<float*>(demod.d_noise_vars_),
+                                                                    scrambler_get_sequence_ptr(demod.scr_handle_),
+                                                                    demod.d_llrs_half_[buf_idx],
+                                                                    static_cast<int>(nof_eq_symbols),
+                                                                    mod_order,
+                                                                    demod.stream_);
+      status                 = demod_status == 0 ? NR_LDPC_SUCCESS : NR_LDPC_ERROR_CUDA_FAILED;
+      return demod_status == 0;
+    }
 
-  if (replacement.must_discard()) {
+    bool descramble_llrs() override
+    {
+      if (!configure_scrambling()) {
+        return false;
+      }
+      status = scrambler_descramble_llr_half_inplace(
+          demod.scr_handle_, demod.d_llrs_half_[buf_idx], static_cast<int>(num_llrs), demod.stream_);
+      return status == NR_LDPC_SUCCESS;
+    }
+
+    void capture_equalized_symbols() override
+    {
+      // The size is kept even if the soft demodulation fails later: the pre-join forced copy needs it.
+      demod.last_nof_eq_re_   = nof_eq_symbols;
+      demod.last_capture_src_ = demod.d_symbols_;
+      demod.last_capture_n_   = nof_eq_symbols;
+      // Asynchronous copy on the sibling stream, in parallel with the soft demodulation.
+      demod.queue_eq_symbol_d2h(demod.d_symbols_, nof_eq_symbols);
+    }
+
+    void discard_captured_symbols() override
+    {
+      demod.last_capture_src_   = nullptr;
+      demod.last_capture_n_     = 0;
+      demod.eq_diag_queued_     = false;
+      demod.eq_diag_host_valid_ = false;
+      demod.eq_diag_count_      = 0;
+    }
+
+  private:
+    /// \brief Configures the PUSCH data scrambling (TS 38.211 Section 6.3.1.1): c_init = n_RNTI·2^15 + q·2^14 + n_ID.
+    ///
+    /// The slot index is NOT part of the data scrambling (only of the DM-RS). Passing n_s to scrambler_configure()
+    /// injects (n_s & 0x1F) << 4 into c_init and fails every CRC even with correct equalized symbols. This matches the
+    /// conventional GPU path (n_s = 0).
+    bool configure_scrambling()
+    {
+      nr_scrambling_config_t scr_cfg{};
+      scr_cfg.n_RNTI = static_cast<uint16_t>(cfg.rnti);
+      scr_cfg.n_ID   = cfg.n_id;
+      scr_cfg.q      = 0;
+      scr_cfg.n_s    = 0;
+      status         = scrambler_configure(demod.scr_handle_, &scr_cfg);
+      return status == NR_LDPC_SUCCESS;
+    }
+
+    pusch_demodulator_gpu_impl& demod;
+    const configuration&        cfg;
+    int                         buf_idx;
+    size_t                      num_llrs;
+    size_t                      nof_eq_symbols;
+    int                         mod_order;
+    nr_ldpc_status_t&           status;
+  };
+
+  // Give the inline receiver first authority over the prepared grid, RE indices, stream and caller-owned FP16 output.
+  // Overwrite permission is independent of successful output: a partial or uncertain submission can fail AND forbid
+  // the conventional recovery.
+  pusch_inline_receiver_result inline_result;
+  if (inline_receiver_) {
+    const pusch_inline_receiver_buffers buffers{
+        .grid_cbf16           = d_grid_cbf16_,
+        .data_re_indices      = reinterpret_cast<const uint32_t*>(d_re_indices_),
+        .equalized_cf32       = d_symbols_,
+        .post_eq_noise_f32    = d_noise_vars_,
+        .llrs_f16             = d_llrs_half_[buf_idx],
+        .nof_grid_ports       = nof_rx_ports,
+        .nof_grid_symbols     = nof_symbols,
+        .nof_grid_subcarriers = nof_subcarriers,
+        .nof_data_re          = static_cast<uint32_t>(nof_re),
+        .device_ordinal       = 0,
+        .completion_slot      = static_cast<uint32_t>(buf_idx),
+        .execution_stream     = reinterpret_cast<uintptr_t>(stream_),
+        .codeword             = {.data              = d_llrs_half_[buf_idx],
+                                 .nof_softbits      = num_llrs,
+                                 .execution_context = static_cast<void*>(stream_),
+                                 .completion_token  = static_cast<void*>(kernel_complete_[buf_idx]),
+                                 .valid             = gpu_resident_mode_ && !compact_sch_llrs,
+                                 .n_id              = config.n_id,
+                                 .rnti              = static_cast<uint16_t>(config.rnti),
+                                 .buffer_index      = buf_idx},
+        .consumer_streams     = {
+            static_cast<void*>(stream_), static_cast<void*>(h2d_stream_), static_cast<void*>(d2h_stream_)}};
+    inline_receiver_services services(*this,
+                                      config,
+                                      buf_idx,
+                                      num_llrs,
+                                      static_cast<size_t>(nof_re) * static_cast<size_t>(nof_tx_layers),
+                                      mod_order,
+                                      status);
+    inline_result =
+        inline_receiver_->process(buffers,
+                                  config,
+                                  {.common_pilot_csi_requested = common_pilot_csi,
+                                   .common_pilot_csi_admitted  = common_pilot_admitted,
+                                   .capture_requested          = capture_symbols_enabled_ || capture_requested_slot_},
+                                  services);
+  }
+  bool       inline_replaced            = inline_result.replaced;
+  bool       inline_post_eq_noise_valid = inline_result.post_eq_noise_valid;
+  const bool inline_equalized_valid     = inline_result.equalized_symbols_valid;
+
+  if (inline_result.discard) {
     // Exceptional path only. Module work, staging and optional constellation copies must all finish
     // before returning the direct-grid hold or allowing this demodulator's storage to be reused.
     const bool drained = drain_inline_streams(std::array<cudaStream_t, 3>{stream_, h2d_stream_, d2h_stream_},
@@ -3093,15 +3011,15 @@ void pusch_demodulator_gpu_impl::process_gpu_e2e(pusch_codeword_buffer&         
       // uncertain storage or manufacture a completion event. Completion-required modules remain disabled.
       report_fatal_error("PUSCH failed inline receiver could not be fenced; refusing unsafe buffer reuse.");
     }
-    resident_dapp_->on_completion(nullptr);
-    resident_dapp_->receiver_consumers_returned();
+    inline_receiver_->on_completion(nullptr);
+    inline_receiver_->on_consumers_returned();
     grid_hold.drop();
     gpu_llrs_valid_ = false;
     host_codeword_written_ = false;
     last_metrics_submission_ok_ = false;
-    last_dapp_inline_ = false;
-    last_dapp_post_eq_noise_valid_ = false;
-    last_dapp_evm_valid_ = false;
+    last_inline_replaced_            = false;
+    last_inline_post_eq_noise_valid_ = false;
+    last_inline_evm_valid_           = false;
     last_resident_llrs_ = nullptr;
     last_num_llrs_ = 0;
     last_capture_src_ = nullptr;
@@ -3118,17 +3036,17 @@ void pusch_demodulator_gpu_impl::process_gpu_e2e(pusch_codeword_buffer&         
   }
 
   // Conventional GPU E2E: optionally mirror equalized symbols for constellation (ai-ran set_eq_output tap).
-  // Zero cost when capture is off (NULL pointers). NeuralEq / dApp-inline path already queued D2H from d_symbols_.
-  const bool want_e2e_eq_tap = !dapp_inline_used && capture_symbols_enabled_;
+  // Zero cost when capture is off (NULL pointers). An inline receiver already queued its D2H from d_symbols_.
+  const bool want_e2e_eq_tap = !inline_replaced && capture_symbols_enabled_;
   if (want_e2e_eq_tap) {
     configure_e2e_eq_tap(true);
   } else {
     configure_e2e_eq_tap(false);
   }
 
-  // Run the conventional E2E kernel unless the dApp produced the complete pre-descrambling
+  // Run the conventional E2E kernel unless the inline receiver produced the complete pre-descrambling
   // result and OCUDU successfully appended scrambling reversal.
-  if (!dapp_inline_used && config.enable_transform_precoding) {
+  if (!inline_replaced && config.enable_transform_precoding) {
     int dft_size         = static_cast<int>(config.rb_mask.count()) * NOF_SUBCARRIERS_PER_RB;
     int nof_data_symbols = (dft_size > 0) ? static_cast<int>(nof_re / static_cast<unsigned>(dft_size)) : 0;
 
@@ -3140,10 +3058,10 @@ void pusch_demodulator_gpu_impl::process_gpu_e2e(pusch_codeword_buffer&         
                                                          dft_size,
                                                          nof_data_symbols,
                                                          stream_);
-  } else if (!dapp_inline_used && config.nof_tx_layers == 1) {
+  } else if (!inline_replaced && config.nof_tx_layers == 1) {
     status = pusch_e2e_process_full_gpu_optimized(
         e2e_handle_, d_grid_cbf16_, d_llrs_half_[buf_idx], d_re_indices_, static_cast<int>(nof_re), stream_);
-  } else if (!dapp_inline_used) {
+  } else if (!inline_replaced) {
     status = pusch_e2e_process_full_gpu_optimized_mimo_half(
         e2e_handle_, d_grid_cbf16_, d_llrs_half_[buf_idx], d_re_indices_, static_cast<int>(nof_re), stream_);
   }
@@ -3158,10 +3076,10 @@ void pusch_demodulator_gpu_impl::process_gpu_e2e(pusch_codeword_buffer&         
   us_eq              = us_since(t_eq0);
   const auto t_post0 = std::chrono::steady_clock::now();
 
-  if (!dapp_inline_used && status != NR_LDPC_SUCCESS) {
+  if (!inline_replaced && status != NR_LDPC_SUCCESS) {
     cudaStreamSynchronizeYielding(stream_);
-    if (resident_dapp_) {
-      resident_dapp_->on_completion(nullptr);
+    if (inline_receiver_) {
+      inline_receiver_->on_completion(nullptr);
     }
     cudaError_t cuda_status = cudaGetLastError();
     ocudulog::fetch_basic_logger("PHY").warning(
@@ -3177,9 +3095,9 @@ void pusch_demodulator_gpu_impl::process_gpu_e2e(pusch_codeword_buffer&         
   if (common_pilot_admitted) {
     // This must precede grid_hold.commit(): its completion event is the grid's
     // lifetime boundary. Refreshing after it would read an already-reusable grid.
-    const auto pilot_status = dapp_inline_used
-        ? pusch_e2e_process_pilot_metrics_with_dc(e2e_handle_, d_grid_cbf16_, pilot_dc, stream_)
-        : pusch_e2e_refresh_pilot_metrics_with_dc(e2e_handle_, d_grid_cbf16_, pilot_dc, stream_);
+    const auto pilot_status =
+        inline_replaced ? pusch_e2e_process_pilot_metrics_with_dc(e2e_handle_, d_grid_cbf16_, pilot_dc, stream_)
+                        : pusch_e2e_refresh_pilot_metrics_with_dc(e2e_handle_, d_grid_cbf16_, pilot_dc, stream_);
     last_common_pilot_csi_ = pilot_status == NR_LDPC_SUCCESS;
     common_pilot_failed = !last_common_pilot_csi_;
     // No CPU rerun, invented SINR, or overwriting already-produced LLRs on a
@@ -3422,7 +3340,7 @@ void pusch_demodulator_gpu_impl::process_gpu_e2e(pusch_codeword_buffer&         
   //
   // Resident no-UCI path (default on; OCUDU_PUSCH_SINR_SIDE_STREAM=0 disables): route the tiny SINR
   // readback copies to d2h_stream_ so the compute stream goes straight from the demod
-  // kernels to the decoder's kernels. Skip when Class-A dApp produced LLRs inline.
+  // kernels to the decoder's kernels. Skip when an inline receiver produced the LLRs.
   static const bool sinr_side_stream = []() {
     const char* v = std::getenv("OCUDU_PUSCH_SINR_SIDE_STREAM");
     return (v == nullptr) || (v[0] != '0');
@@ -3434,29 +3352,26 @@ void pusch_demodulator_gpu_impl::process_gpu_e2e(pusch_codeword_buffer&         
   last_metrics_fence_recorded_ = false;
   bool producer_event_recorded = false;
   bool noise_metrics_failed = false;
-  bool dapp_evm_valid = false;
-  if (dapp_inline_used && (dapp_post_eq_noise_valid || dapp_eq_symbols_valid)) {
+  bool inline_evm_valid        = false;
+  if (inline_replaced && (inline_post_eq_noise_valid || inline_equalized_valid)) {
     // Same compute stream as the producer: the existing completion fence covers
-    // reduction and readback for both immediate and deferred stats. The dApp's
-    // equalized symbols add decision-directed EVM with the baseline's QAM
-    // convention in the same pass. No reporting-time allocation, full tensor D2H
-    // or additional synchronization.
+    // reduction and readback for both immediate and deferred stats.
     const unsigned count = nof_re * nof_tx_layers;
-    if (pusch_e2e_dapp_metrics_async(e2e_handle_,
-                                     dapp_post_eq_noise_valid ? static_cast<const float*>(d_noise_vars_) : nullptr,
-                                     dapp_eq_symbols_valid ? static_cast<const float2*>(d_symbols_) : nullptr,
-                                     count,
-                                     static_cast<unsigned>(mod_order),
-                                     stream_) != NR_LDPC_SUCCESS) {
-      dapp_post_eq_noise_valid = false;
+    if (!inline_receiver_->enqueue_metrics(inline_post_eq_noise_valid ? static_cast<const float*>(d_noise_vars_)
+                                                                      : nullptr,
+                                           inline_equalized_valid ? d_symbols_ : nullptr,
+                                           count,
+                                           static_cast<unsigned>(mod_order),
+                                           stream_)) {
+      inline_post_eq_noise_valid = false;
       noise_metrics_failed = true;
       static_cast<void>(cudaGetLastError());
     } else {
-      dapp_evm_valid = dapp_eq_symbols_valid;
+      inline_evm_valid = inline_equalized_valid;
     }
-    last_metrics_submission_ok_ = dapp_post_eq_noise_valid || dapp_evm_valid;
+    last_metrics_submission_ok_ = inline_post_eq_noise_valid || inline_evm_valid;
   }
-  if (!dapp_inline_used || last_common_pilot_csi_) {
+  if (!inline_replaced || last_common_pilot_csi_) {
     last_metrics_submission_ok_ = false;
     if (resident_skip_sync && sinr_side_stream && (d2h_stream_ != nullptr) && kernel_complete_[buf_idx] &&
         d2h_complete_[buf_idx]) {
@@ -3477,7 +3392,7 @@ void pusch_demodulator_gpu_impl::process_gpu_e2e(pusch_codeword_buffer&         
     last_metrics_submission_ok_ = false;
   }
 
-  // PHASE 2.2: Record kernel completion event for async D2H / dApp coordination.
+  // PHASE 2.2: Record kernel completion event for async D2H / inline receiver coordination.
   // Side-stream SINR path already recorded kernel_complete_ above.
   if (kernel_complete_[buf_idx]) {
     bool event_ok = producer_event_recorded;
@@ -3494,16 +3409,16 @@ void pusch_demodulator_gpu_impl::process_gpu_e2e(pusch_codeword_buffer&         
     if (!last_sinr_on_side_stream_) {
       last_metrics_fence_recorded_ = event_ok;
     }
-    if (resident_dapp_) {
-      resident_dapp_->on_completion(event_ok ? static_cast<void*>(kernel_complete_[buf_idx]) : nullptr);
+    if (inline_receiver_) {
+      inline_receiver_->on_completion(event_ok ? static_cast<void*>(kernel_complete_[buf_idx]) : nullptr);
     }
-  } else if (resident_dapp_) {
+  } else if (inline_receiver_) {
     cudaStreamSynchronizeYielding(stream_);
-    resident_dapp_->on_completion(nullptr);
+    inline_receiver_->on_completion(nullptr);
   }
 
   // Conventional E2E constellation D2H: wait on kernel_complete, copy d_eq_diag_ on sibling stream
-  // (overlaps LDPC on main stream). Skip if NeuralEq already queued D2H from d_symbols_.
+  // (overlaps LDPC on main stream). Skip if an inline receiver already queued D2H from d_symbols_.
   if (want_e2e_eq_tap && d_eq_diag_ != nullptr) {
     const std::size_t nof_eq = static_cast<std::size_t>(nof_re) * static_cast<std::size_t>(std::max(1U, nof_tx_layers));
     last_e2e_eq_count_       = nof_eq;
@@ -3519,13 +3434,13 @@ void pusch_demodulator_gpu_impl::process_gpu_e2e(pusch_codeword_buffer&         
   last_n_id_                     = config.n_id;
   last_rnti_                     = static_cast<uint16_t>(config.rnti);
   gpu_llrs_valid_                = true;
-  last_dapp_inline_              = dapp_inline_used;
-  last_dapp_post_eq_noise_valid_ = dapp_inline_used && dapp_post_eq_noise_valid;
-  last_dapp_evm_valid_           = dapp_inline_used && dapp_evm_valid;
-  // Preserve last_nof_eq_re_ if EQ was already stashed above (NeuralEq / CE-EQ). Only overwrite
-  // when dApp-inline succeeded so deferred SINR still has a size; do NOT zero it when soft-demod
+  last_inline_replaced_            = inline_replaced;
+  last_inline_post_eq_noise_valid_ = inline_replaced && inline_post_eq_noise_valid;
+  last_inline_evm_valid_           = inline_replaced && inline_evm_valid;
+  // Preserve last_nof_eq_re_ if EQ was already stashed above by an inline receiver. Only overwrite
+  // when the inline receiver succeeded so deferred SINR still has a size; do NOT zero it when soft-demod
   // falls back — constellation force-D2H still needs the EQ buffer size.
-  if (dapp_inline_used) {
+  if (inline_replaced) {
     last_nof_eq_re_ = static_cast<std::size_t>(nof_re) * static_cast<std::size_t>(nof_tx_layers);
   }
 
@@ -3555,7 +3470,8 @@ void pusch_demodulator_gpu_impl::process_gpu_e2e(pusch_codeword_buffer&         
     // Host wall breakdown for the resident async path (kernels still in flight).
     ocudulog::fetch_basic_logger("PHY").info(
         "PUSCH demod phase rnti=0x{:x} prep={:.1f}us cfg={:.1f}us(kind={}) h2d={:.1f}us eq={:.1f}us "
-        "post={:.1f}us total={:.1f}us transform_precoding={} dapp={} direct_grid={} re_idx_cached={} compact={}",
+        "post={:.1f}us total={:.1f}us transform_precoding={} inline_receiver={} direct_grid={} re_idx_cached={} "
+        "compact={}",
         static_cast<unsigned>(config.rnti),
         us_prep,
         us_cfg,
@@ -3565,7 +3481,7 @@ void pusch_demodulator_gpu_impl::process_gpu_e2e(pusch_codeword_buffer&         
         us_post,
         us_since(t_demod0),
         config.enable_transform_precoding,
-        dapp_inline_used,
+        inline_replaced,
         use_device_grid_reader,
         re_indices_on_device,
         compact_sch_llrs);
@@ -3591,8 +3507,8 @@ void pusch_demodulator_gpu_impl::process_gpu_e2e(pusch_codeword_buffer&         
     }
 
     // Read SINR/EPRE/RSRP/TA from pinned memory (async D2H already complete after event sync).
-    // Class-A dApp inline: derive post-EQ SINR from d_noise_vars_ (E2E SINR path skipped).
-    if (dapp_inline_used) {
+    // Inline receiver: derive the post-EQ SINR from d_noise_vars_ (E2E SINR path skipped).
+    if (inline_replaced) {
       notifier.on_end_stats(read_completed_inline_stats());
     } else if (last_metrics_submission_ok_) {
       float gpu_sinr_db      = pusch_e2e_post_eq_sinr_get_result(e2e_handle_);
@@ -3956,12 +3872,15 @@ void pusch_demodulator_gpu_impl::finalize_resident_uci()
   }
 }
 
-bool pusch_demodulator_gpu_impl::install_resident_dapp(std::shared_ptr<pusch_resident_dapp> dapp)
+bool pusch_demodulator_gpu_impl::install_inline_receiver(std::shared_ptr<pusch_inline_receiver> receiver)
 {
-  if (!dapp || resident_dapp_ || !stream_) return false;
-  auto context = capture_native_cuda_control_context(reinterpret_cast<uintptr_t>(stream_));
-  if (!context || !dapp->bind_control_context(std::move(context))) return false;
-  resident_dapp_ = std::move(dapp);
+  if (!receiver || inline_receiver_ || !stream_) {
+    return false;
+  }
+  if (!receiver->bind(static_cast<void*>(stream_), static_cast<void*>(e2e_handle_))) {
+    return false;
+  }
+  inline_receiver_ = std::move(receiver);
   return true;
 }
 
@@ -3984,9 +3903,9 @@ float pusch_demodulator_gpu_impl::report_deferred_sinr(pusch_demodulator_notifie
     notifier.on_end_stats({});
     return 0.0F;
   }
-  // Class-A equalizer dApp inline: E2E SINR D2H was skipped; after decoder
+  // Inline receiver: E2E SINR D2H was skipped; after decoder
   // stream sync, derive CSI from post-EQ noise for CRC / scheduler feedback.
-  if (last_dapp_inline_) {
+  if (last_inline_replaced_) {
     notifier.on_end_stats(read_completed_inline_stats());
     return 0.0F;
   }
@@ -4019,27 +3938,24 @@ pusch_demodulator_notifier::demodulation_stats pusch_demodulator_gpu_impl::read_
     return {};
   }
   // No getters before the immediate/deferred caller has checked completion.
-  float post_eq_sinr = NAN;
-  if (last_dapp_post_eq_noise_valid_) {
-    static_cast<void>(post_eq_sinr_db_from_mean_noise(pusch_e2e_dapp_noise_get_mean(e2e_handle_), post_eq_sinr));
-  }
-  auto stats = make_pusch_e2e_demodulation_stats(
+  const float post_eq_sinr = last_inline_post_eq_noise_valid_ ? inline_receiver_->get_post_eq_sinr_dB() : NAN;
+  auto        stats        = make_pusch_e2e_demodulation_stats(
       post_eq_sinr,
       last_common_pilot_csi_ ? pusch_e2e_channel_estimator_sinr_get_result(e2e_handle_) : NAN,
       last_common_pilot_csi_ ? pusch_e2e_epre_get_result(e2e_handle_) : NAN,
       last_common_pilot_csi_ ? pusch_e2e_rsrp_get_result(e2e_handle_) : NAN,
       last_common_pilot_csi_ ? pusch_e2e_ta_get_result(e2e_handle_) : NAN,
       last_common_pilot_csi_ ? pusch_e2e_cfo_get_result(e2e_handle_) : NAN,
-      last_dapp_evm_valid_ ? pusch_e2e_evm_get_result(e2e_handle_) : NAN);
+      last_inline_evm_valid_ ? pusch_e2e_evm_get_result(e2e_handle_) : NAN);
   stats = select_pusch_inline_demodulation_stats(
-      stats, true, last_common_pilot_csi_, last_dapp_post_eq_noise_valid_, last_dapp_evm_valid_);
+      stats, true, last_common_pilot_csi_, last_inline_post_eq_noise_valid_, last_inline_evm_valid_);
   sanitize_stats_in_place(stats, last_rnti_);
   return stats;
 }
 
-void pusch_demodulator_gpu_impl::report_deferred_dapp_completion()
+void pusch_demodulator_gpu_impl::report_deferred_inline_receiver_completion()
 {
-  if (resident_dapp_ != nullptr && last_buf_ >= 0) {
-    resident_dapp_->observe_inline_completion(static_cast<uint32_t>(last_buf_));
+  if (inline_receiver_ != nullptr && last_buf_ >= 0) {
+    inline_receiver_->on_device_completion(static_cast<unsigned>(last_buf_));
   }
 }

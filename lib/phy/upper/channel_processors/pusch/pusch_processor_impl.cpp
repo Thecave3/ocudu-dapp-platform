@@ -930,13 +930,13 @@ void pusch_processor_impl::process_data(span<uint8_t>                          d
                                       this,
                                       use_resident_sch_with_uci,
                                       notify_resident_uci,
-                                      nof_harq_ack = pdu.uci.nof_harq_ack,
+                                      nof_harq_ack  = pdu.uci.nof_harq_ack,
                                       nof_csi_part1 = pdu.uci.nof_csi_part1,
                                       resident_stats_deferred,
                                       decoder_ptr = decoder.get(),
                                       &sinr_readback_us,
                                       publish_symbols](bool accepted) {
-        demodulator.report_deferred_dapp_completion();
+        demodulator.report_deferred_inline_receiver_completion();
         if (!accepted) {
           notifier_adaptor.discard_resident_outputs(nof_harq_ack, nof_csi_part1);
           return;

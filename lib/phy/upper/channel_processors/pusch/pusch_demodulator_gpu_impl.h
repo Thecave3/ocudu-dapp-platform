@@ -21,7 +21,7 @@
 #include "ocudu/phy/upper/channel_processors/pusch/factories.h"
 #include "ocudu/phy/upper/channel_processors/pusch/pusch_demodulator.h"
 #include "ocudu/phy/upper/channel_processors/pusch/pusch_demodulator_notifier.h"
-#include "ocudu/phy/upper/dapp/pusch_resident_dapp.h"
+#include "ocudu/phy/upper/channel_processors/pusch/pusch_inline_receiver.h"
 #include "ocudu/phy/upper/equalization/channel_equalizer.h"
 #include "ocudu/phy/upper/equalization/dynamic_ch_est_list.h"
 #include "ocudu/phy/upper/equalization/modular_ch_est_list.h"
@@ -103,11 +103,11 @@ public:
   void enable_symbol_capture() override;
   void disable_symbol_capture() override;
   /// Non-blocking when D2H is not ready (returns empty). Prefer late fetch from
-  /// decoder pre-join callback, after kernels have finished — same pattern as ai-ran.
+  /// decoder pre-join callback, after kernels have finished.
   span<const std::complex<float>> get_captured_symbols() const override;
   void                            wait_captured_symbols() override;
 
-  bool install_resident_dapp(std::shared_ptr<pusch_resident_dapp> dapp) override;
+  bool install_inline_receiver(std::shared_ptr<pusch_inline_receiver> receiver) override;
 
   // See interface for documentation.
   resident_softbit_buffer get_resident_softbits() const override
@@ -126,13 +126,13 @@ public:
             .n_id              = last_n_id_,
             .rnti              = last_rnti_,
             .buffer_index      = static_cast<int>(last_buf_)};
-    return resident_dapp_ ? resident_dapp_->receiver_softbits(current) : current;
+    return inline_receiver_ ? inline_receiver_->get_softbits(current) : current;
   }
 
   void finish_resident_consumers() override
   {
-    if (resident_dapp_) {
-      resident_dapp_->receiver_consumers_returned();
+    if (inline_receiver_) {
+      inline_receiver_->on_consumers_returned();
     }
   }
 
@@ -188,16 +188,17 @@ public:
 
   /// \brief Report deferred SINR after decoder sync (no GPU sync needed).
   float report_deferred_sinr(pusch_demodulator_notifier& notifier) override;
-  void  report_deferred_dapp_completion() override;
-  void  enable_resident_dapp_diagnostic_timing(bool enabled) override
+  void  report_deferred_inline_receiver_completion() override;
+  void  enable_inline_receiver_diagnostic_timing(bool enabled) override
   {
-    if (resident_dapp_) {
-      resident_dapp_->enable_diagnostic_timing(enabled);
+    if (inline_receiver_) {
+      inline_receiver_->enable_diagnostic_timing(enabled);
     }
   }
-  resident_dapp_diagnostic_timing get_resident_dapp_diagnostic_timing(unsigned completion_slot) const override
+  inline_receiver_diagnostic_timing get_inline_receiver_diagnostic_timing(unsigned completion_slot) const override
   {
-    return resident_dapp_ ? resident_dapp_->diagnostic_timing(completion_slot) : resident_dapp_diagnostic_timing{};
+    return inline_receiver_ ? inline_receiver_->get_diagnostic_timing(completion_slot)
+                            : inline_receiver_diagnostic_timing{};
   }
 
 private:
@@ -287,9 +288,9 @@ private:
   std::vector<float> accumulated_noise_vars_;
   size_t             accumulated_count_ = 0;
 
-  /// Constellation diagnostic capture — async D2H of equalized symbols (ai-ran style).
+  /// Constellation diagnostic capture — async D2H of equalized symbols.
   /// Sources:
-  ///  * NeuralEq / Class-A EQ: D2H from `d_symbols_` after dApp EQ enqueue
+  ///  * Inline receiver equalization: D2H from `d_symbols_` after the equalization is enqueued
   ///  * Conventional GPU E2E: `pusch_e2e_set_eq_output` mirrors into `d_eq_diag_`, then D2H
   ///  * CPU EQ path: host `accumulated_symbols_` (no D2H)
   /// D2H runs on `d2h_stream_` in parallel with soft-demod/LDPC — never stalls the main stream.
@@ -455,15 +456,17 @@ private:
   pusch_codeblock_decoder_cuda_batch* batch_decoder_ = nullptr;
 
   /// Flag indicating GPU-resident mode (skip D2H copy of LLRs).
-  bool                                 gpu_resident_mode_ = false;
-  std::shared_ptr<pusch_resident_dapp> resident_dapp_;
-  bool                                 last_dapp_inline_ = false;
-  /// True only when the last inline dApp produced every post-EQ noise sample.
-  bool last_dapp_post_eq_noise_valid_ = false;
-  /// True only when the last inline dApp's equalized symbols were reduced into the EVM mailbox.
-  bool last_dapp_evm_valid_ = false;
+  bool gpu_resident_mode_ = false;
+  /// Inline receiver, if installed.
+  std::shared_ptr<pusch_inline_receiver> inline_receiver_;
+  /// True when the inline receiver replaced the conventional demodulation of the last grant.
+  bool last_inline_replaced_ = false;
+  /// True only when the inline receiver of the last grant produced every post-EQ noise sample.
+  bool last_inline_post_eq_noise_valid_ = false;
+  /// True only when the equalized symbols of the inline receiver of the last grant were reduced into the EVM mailbox.
+  bool                                           last_inline_evm_valid_ = false;
   pusch_demodulator_notifier::demodulation_stats read_completed_inline_stats() const;
-  /// Number of post-EQ noise samples written for the last Class-A dApp inline equalize
+  /// Number of post-EQ noise samples written by the last inline receiver equalization
   /// (`nof_data_re * nof_tx_layers`). Used by deferred CSI so OLLA gets real UL SINR.
   size_t last_nof_eq_re_ = 0;
 

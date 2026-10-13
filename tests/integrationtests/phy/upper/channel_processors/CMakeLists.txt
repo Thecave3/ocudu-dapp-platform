@@ -145,7 +145,7 @@ if(CUDA_ACCEL_FOUND)
   if(TARGET ocudu_dapp_app_service AND TARGET ocudu-dapp-preflight)
     # Test-only receipt/query diagnostics. Internal C++ symbols are pinned to
     # this host build; an ABI name drift fails the link, never changes dispatch.
-    target_sources(pusch_e2e_pipeline_test PRIVATE pusch_test_receiver_retirement_trace.cpp pusch_test_receiver_capture.cpp)
+    target_sources(pusch_e2e_pipeline_test PRIVATE dapp/pusch_test_receiver_retirement_trace.cpp dapp/pusch_test_receiver_capture.cpp)
     target_link_options(pusch_e2e_pipeline_test PRIVATE
       -Wl,--wrap=cudaStreamQuery
       -Wl,--wrap=_ZN5ocudu4dapp17native_hook_point24invoke_receiver_deferredEjRK28ocudu_dapp_receiver_input_v1R29ocudu_dapp_receiver_output_v1RNS0_22native_receiver_ticketERSt10shared_ptrINS0_13native_workerEE

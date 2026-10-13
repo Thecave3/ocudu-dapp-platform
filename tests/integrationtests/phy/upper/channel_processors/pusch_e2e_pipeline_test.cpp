@@ -17,9 +17,9 @@
 #include "pusch_test_failure_trace.h"
 #include "pusch_test_pooled_processor.h"
 #ifdef OCUDU_PUSCH_TEST_DAPP
-#include "pusch_test_dapp_fixture.h"
-#include "pusch_test_receiver_retirement_trace.h"
-#include "pusch_test_receiver_capture.h"
+#include "dapp/pusch_test_dapp_fixture.h"
+#include "dapp/pusch_test_receiver_capture.h"
+#include "dapp/pusch_test_receiver_retirement_trace.h"
 #include "ocudu/dapp/runtime/artifact_verifier.h"
 #endif
 #include "ocudu/ocuduvec/bit.h"

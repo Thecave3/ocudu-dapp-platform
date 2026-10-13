@@ -42,9 +42,9 @@ public:
 
   bool is_resident_mode_enabled() const override { return accelerated_demodulator->is_resident_mode_enabled(); }
 
-  bool install_resident_dapp(std::shared_ptr<pusch_resident_dapp> dapp) override
+  bool install_inline_receiver(std::shared_ptr<pusch_inline_receiver> receiver) override
   {
-    return accelerated_demodulator->install_resident_dapp(std::move(dapp));
+    return accelerated_demodulator->install_inline_receiver(std::move(receiver));
   }
 
   resident_softbit_buffer get_resident_softbits() const override
@@ -75,16 +75,19 @@ public:
     return accelerated_demodulator->report_deferred_sinr(notifier);
   }
 
-  void report_deferred_dapp_completion() override { accelerated_demodulator->report_deferred_dapp_completion(); }
-
-  void enable_resident_dapp_diagnostic_timing(bool enabled) override
+  void report_deferred_inline_receiver_completion() override
   {
-    accelerated_demodulator->enable_resident_dapp_diagnostic_timing(enabled);
+    accelerated_demodulator->report_deferred_inline_receiver_completion();
   }
 
-  resident_dapp_diagnostic_timing get_resident_dapp_diagnostic_timing(unsigned completion_slot) const override
+  void enable_inline_receiver_diagnostic_timing(bool enabled) override
   {
-    return accelerated_demodulator->get_resident_dapp_diagnostic_timing(completion_slot);
+    accelerated_demodulator->enable_inline_receiver_diagnostic_timing(enabled);
+  }
+
+  inline_receiver_diagnostic_timing get_inline_receiver_diagnostic_timing(unsigned completion_slot) const override
+  {
+    return accelerated_demodulator->get_inline_receiver_diagnostic_timing(completion_slot);
   }
 
   // Forward constellation capture to both paths (the resident GPU receiver is the active one over the air).

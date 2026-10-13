@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc
 // SPDX-License-Identifier: BSD-3-Clause-Clear
 
-#include "pusch_e2e.h"
-#include "pusch_e2e_internal.cuh"
+#include "pusch_e2e_dapp.h"
+#include "../src/pusch_e2e_internal.cuh"
 #include "pusch_equalized_metrics.h"
 #include <cmath>
 
