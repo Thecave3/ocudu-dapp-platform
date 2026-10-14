@@ -195,11 +195,13 @@ uint64_t pdsch_block_processor_gpu_impl::get_nof_host_fallbacks()
 pdsch_block_processor_gpu_impl::pdsch_block_processor_gpu_impl(std::unique_ptr<pdsch_tb_encoder_gpu>  tb_encoder_,
                                                                int                                    nvcuda_device_id,
                                                                std::unique_ptr<pdsch_block_processor> host_fallback_,
-                                                               bool device_grid_mapping) :
+                                                               bool device_grid_mapping,
+                                                               bool host_while_gpu_out_of_use_) :
   tb_encoder(std::move(tb_encoder_)),
   device_id_(nvcuda_device_id),
   gpu_mapper_disabled(is_gpu_mapper_disabled(nvcuda_device_id, device_grid_mapping)),
-  host_fallback(std::move(host_fallback_))
+  host_fallback(std::move(host_fallback_)),
+  host_while_gpu_out_of_use(host_while_gpu_out_of_use_)
 {
   ocudu_assert(tb_encoder, "Invalid GPU TB encoder.");
   ocudu_assert(tb_encoder->is_gpu_available(), "GPU not available.");
@@ -216,6 +218,11 @@ pdsch_block_processor_gpu_impl::pdsch_block_processor_gpu_impl(std::unique_ptr<p
   const size_t     offsets_bytes      = max_mapper_offsets * sizeof(uint32_t);
   if (cudaMalloc(&d_mapper_re_offsets, offsets_bytes) == cudaSuccess) {
     d_mapper_re_offsets_capacity = offsets_bytes;
+  }
+  cudaEvent_t offsets_event = nullptr;
+  if (h_mapper_re_offsets.reserve(max_mapper_offsets) &&
+      (cudaEventCreateWithFlags(&offsets_event, cudaEventDisableTiming) == cudaSuccess)) {
+    re_offsets_uploaded = offsets_event;
   }
 
   // Pre-allocate max device-grid scratch (4 ports × full slot grid) so the first
@@ -241,6 +248,10 @@ pdsch_block_processor_gpu_impl::~pdsch_block_processor_gpu_impl()
     d_mapper_re_offsets_capacity = 0;
   }
   cached_mapper_re_offsets.clear();
+  if (re_offsets_uploaded != nullptr) {
+    cudaEventDestroy(static_cast<cudaEvent_t>(re_offsets_uploaded));
+    re_offsets_uploaded = nullptr;
+  }
   if (gpu_mapper_start_event != nullptr) {
     cudaEventDestroy(static_cast<cudaEvent_t>(gpu_mapper_start_event));
     gpu_mapper_start_event = nullptr;
@@ -277,6 +288,16 @@ pdsch_block_processor_gpu_impl::configure_new_transmission(span<const uint8_t>  
                last_i_cb,
                segment_buffer->get_nof_codeblocks());
 
+  // While the work of a timed-out GPU wait is pending, the GPU stays unused: the host block processor takes the whole
+  // transmission, or, in the forced GPU mode, the transmission is dropped.
+  dropped = false;
+  if (!tb_encoder->is_gpu_usable()) {
+    cached_encode_valid = false;
+    if (host_fallback && host_while_gpu_out_of_use) {
+      return host_fallback->configure_new_transmission(data, i_cw, config, segment_buffer_, start_i_cb_, cb_batch_len);
+    }
+  }
+
   // Reset state.
   batch_processed                 = false;
   read_offset                     = 0;
@@ -292,6 +313,10 @@ pdsch_block_processor_gpu_impl::configure_new_transmission(span<const uint8_t>  
     batch_nof_symbols += segment_buffer->get_rm_length(cb) / mod_order;
   }
 
+  if (!tb_encoder->is_gpu_usable()) {
+    drop_transmission("the GPU is out of use after a GPU wait timed out");
+  }
+
   return *this;
 }
 
@@ -301,8 +326,31 @@ bool pdsch_block_processor_gpu_impl::can_reuse_cached_encode(const pdsch_tb_enco
          (cached_tb_size == transport_block.size()) && (cached_segment_buf == segment_buffer) && (cached_cfg == cfg);
 }
 
+void pdsch_block_processor_gpu_impl::drop_transmission(const char* reason)
+{
+  if (!dropped) {
+    const unsigned count = ++nof_dropped_transmissions;
+    if (is_gpu_failure_count_logged(count)) {
+      ocudulog::fetch_basic_logger("PHY").error(
+          "CUDA PDSCH: the transmission was dropped because {} ({} drops so far)", reason, count);
+    }
+  }
+  dropped                         = true;
+  batch_processed                 = true;
+  total_symbols                   = batch_nof_symbols;
+  current_slice_uses_symbol_cache = false;
+  cached_encode_valid             = false;
+  cached_symbols_left             = 0;
+  // Zero symbols put no energy on the dropped resource elements.
+  symbols_buffer.assign(total_symbols, ci8_t());
+}
+
 bool pdsch_block_processor_gpu_impl::supports_device_grid_mapping() const
 {
+  // A dropped transmission maps its zero symbols on the host.
+  if (dropped) {
+    return false;
+  }
   // The precoded device mappers take any matrix with no more layers than ports.
   return !gpu_mapper_disabled && (nof_layers >= 1) && (nof_layers <= PDSCH_PRECODING_MAX_LAYERS) &&
          (nof_layers <= nof_ports) && (nof_ports <= PDSCH_PRECODING_MAX_PORTS);
@@ -418,10 +466,25 @@ bool pdsch_block_processor_gpu_impl::map_ports_in_order(span<const uint32_t>    
   bool re_offsets_on_device = (cached_mapper_re_offsets.size() == re_offsets.size()) &&
                               (std::memcmp(cached_mapper_re_offsets.data(), re_offsets.data(), offsets_bytes) == 0);
   if (!re_offsets_on_device) {
-    if (cudaMemcpyAsync(d_mapper_re_offsets, re_offsets.data(), offsets_bytes, cudaMemcpyHostToDevice, stream) !=
+    // The upload goes through pinned staging, which the previous upload may still read.
+    if ((re_offsets_uploaded == nullptr) || (h_mapper_re_offsets.size() < re_offsets.size())) {
+      return false;
+    }
+    if (re_offsets_upload_recorded && !tb_encoder->wait_for_recorded_work(re_offsets_uploaded, "RE offset staging")) {
+      return false;
+    }
+    re_offsets_upload_recorded = false;
+    std::memcpy(h_mapper_re_offsets.data(), re_offsets.data(), offsets_bytes);
+    if (cudaMemcpyAsync(
+            d_mapper_re_offsets, h_mapper_re_offsets.data(), offsets_bytes, cudaMemcpyHostToDevice, stream) !=
         cudaSuccess) {
       return false;
     }
+    if (cudaEventRecord(static_cast<cudaEvent_t>(re_offsets_uploaded), stream) != cudaSuccess) {
+      static_cast<void>(cudaGetLastError());
+      return false;
+    }
+    re_offsets_upload_recorded = true;
     cached_mapper_re_offsets.resize(re_offsets.size());
     std::memcpy(cached_mapper_re_offsets.data(), re_offsets.data(), offsets_bytes);
   }
@@ -462,6 +525,11 @@ bool pdsch_block_processor_gpu_impl::map_ports_in_order(span<const uint32_t>    
                                                                    nof_grid_re_per_port,
                                                                    device_weights);
     if (result_symbols == 0) {
+      // The device mapping declines and the host mapping takes the symbols: those of the host fallback, which produces
+      // the rejected transmission bit-exactly, or, without one, the zero symbols of the dropped transmission.
+      if (!host_fallback) {
+        drop_transmission("the GPU encode into the device grid failed");
+      }
       return false;
     }
 
@@ -491,8 +559,8 @@ bool pdsch_block_processor_gpu_impl::map_ports_in_order(span<const uint32_t>    
     return true;
   }
 
-  if (!batch_processed) {
-    process_batch_gpu();
+  if (!batch_processed && !process_batch_gpu()) {
+    return false;
   }
 
   // Symbols produced by the host fallback are not device resident: let the caller map them on the host.
@@ -549,7 +617,7 @@ bool pdsch_block_processor_gpu_impl::map_ports_in_order(span<const uint32_t>    
 
   if (timing_enabled) {
     cudaEventRecord(static_cast<cudaEvent_t>(gpu_mapper_stop_event), stream);
-    cudaEventSynchronizeYielding(static_cast<cudaEvent_t>(gpu_mapper_stop_event));
+    static_cast<void>(cuda_event_wait_bounded(static_cast<cudaEvent_t>(gpu_mapper_stop_event)));
     float elapsed_ms = 0.0F;
     cudaEventElapsedTime(
         &elapsed_ms, static_cast<cudaEvent_t>(gpu_mapper_start_event), static_cast<cudaEvent_t>(gpu_mapper_stop_event));
@@ -629,10 +697,28 @@ pdsch_tb_encoder_gpu::config pdsch_block_processor_gpu_impl::make_encoder_config
   return cfg;
 }
 
-void pdsch_block_processor_gpu_impl::process_batch_gpu()
+bool pdsch_block_processor_gpu_impl::reject_gpu_encode(const char* reason)
+{
+  // Never serve stale symbols: the host block processor produces the batch bit-exactly, or, without one, the
+  // transmission is dropped.
+  cached_encode_valid = false;
+  cached_symbols_left = 0;
+  if (host_fallback) {
+    process_batch_host_fallback();
+    return true;
+  }
+  drop_transmission(reason);
+  return false;
+}
+
+bool pdsch_block_processor_gpu_impl::process_batch_gpu()
 {
   if (batch_processed) {
-    return;
+    return !dropped;
+  }
+  if (!tb_encoder->is_gpu_usable()) {
+    drop_transmission("the GPU is out of use after a GPU wait timed out");
+    return false;
   }
 
   unsigned first_symbol_offset     = 0;
@@ -646,26 +732,21 @@ void pdsch_block_processor_gpu_impl::process_batch_gpu()
     // Cache-disabled reference path: preserve one encode/download per configured CB batch.
     tb_encoder->set_defer_symbol_download(device_grid_mapping_requested);
     unsigned result_symbols = tb_encoder->encode(transport_block, cfg);
+    // An encode that failed returns no symbols.
     if (first_symbol_offset + total_symbols > result_symbols) {
-      cached_encode_valid = false;
-      cached_symbols_left = 0;
-      process_batch_host_fallback();
-      return;
+      return reject_gpu_encode("the GPU encode failed");
     }
 
-    ocudu_assert(first_symbol_offset + total_symbols <= result_symbols,
-                 "GPU TB encoder returned {} symbols, but requested slice [{}:{})",
-                 result_symbols,
-                 first_symbol_offset,
-                 first_symbol_offset + total_symbols);
-
     symbols_buffer.resize(total_symbols);
-    tb_encoder->get_symbols(symbols_buffer, first_symbol_offset, total_symbols);
+    if (!tb_encoder->get_symbols(symbols_buffer, first_symbol_offset, total_symbols)) {
+      drop_transmission("the GPU symbols did not arrive in time");
+      return false;
+    }
 
     cached_encode_valid = false;
     cached_symbols_left = 0;
     batch_processed     = true;
-    return;
+    return true;
   }
 
   unsigned result_symbols = cached_nof_symbols;
@@ -674,17 +755,16 @@ void pdsch_block_processor_gpu_impl::process_batch_gpu()
     tb_encoder->set_defer_symbol_download(device_grid_mapping_requested);
     result_symbols = tb_encoder->encode(transport_block, cfg);
     if (first_symbol_offset + total_symbols > result_symbols) {
-      // The GPU encoder rejected the transmission (zero symbols): never serve stale symbols.
-      cached_encode_valid = false;
-      cached_symbols_left = 0;
-      process_batch_host_fallback();
-      return;
+      return reject_gpu_encode("the GPU encode failed");
     }
 
     cached_symbols_buffer.resize(result_symbols);
     cached_symbols_host_valid = false;
     if (!device_grid_mapping_requested && !is_symbol_d2h_deferred()) {
-      tb_encoder->get_symbols(cached_symbols_buffer, 0, result_symbols);
+      if (!tb_encoder->get_symbols(cached_symbols_buffer, 0, result_symbols)) {
+        drop_transmission("the GPU symbols did not arrive in time");
+        return false;
+      }
       cached_symbols_host_valid = true;
     }
 
@@ -697,11 +777,10 @@ void pdsch_block_processor_gpu_impl::process_batch_gpu()
     cached_symbols_left = result_symbols;
   }
 
-  ocudu_assert(first_symbol_offset + total_symbols <= result_symbols,
-               "GPU TB encoder returned {} symbols, but requested slice [{}:{})",
-               result_symbols,
-               first_symbol_offset,
-               first_symbol_offset + total_symbols);
+  if (first_symbol_offset + total_symbols > result_symbols) {
+    drop_transmission("the cached GPU encode does not cover the codeblock batch");
+    return false;
+  }
   current_slice_uses_symbol_cache = true;
 
   if (cached_symbols_left <= total_symbols) {
@@ -712,6 +791,7 @@ void pdsch_block_processor_gpu_impl::process_batch_gpu()
   }
 
   batch_processed = true;
+  return true;
 }
 
 void pdsch_block_processor_gpu_impl::process_batch_host_fallback()
@@ -760,7 +840,7 @@ void pdsch_block_processor_gpu_impl::process_batch_host_fallback()
 
 span<const ci8_t> pdsch_block_processor_gpu_impl::pop_symbols(unsigned block_size)
 {
-  // Process batch on first call.
+  // Process batch on first call. A failure drops the transmission, which then serves zero symbols.
   if (!batch_processed) {
     process_batch_gpu();
   }
@@ -770,9 +850,12 @@ span<const ci8_t> pdsch_block_processor_gpu_impl::pop_symbols(unsigned block_siz
                block_size,
                total_symbols - read_offset);
 
-  if (current_slice_uses_symbol_cache && !cached_symbols_host_valid) {
-    tb_encoder->get_symbols(cached_symbols_buffer, 0, cached_nof_symbols);
-    cached_symbols_host_valid = true;
+  if (!dropped && current_slice_uses_symbol_cache && !cached_symbols_host_valid) {
+    if (tb_encoder->get_symbols(cached_symbols_buffer, 0, cached_nof_symbols)) {
+      cached_symbols_host_valid = true;
+    } else {
+      drop_transmission("the GPU symbols did not arrive in time");
+    }
   }
 
   // Return view of symbols.

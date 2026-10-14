@@ -835,17 +835,22 @@ private:
   }
 
 public:
-  void get_symbols(span<ci8_t> symbols, unsigned offset, unsigned count) override
+  bool get_symbols(span<ci8_t> symbols, unsigned offset, unsigned count) override
   {
-    if (!gpu_available_ || count == 0) {
-      return;
+    if (!gpu_available_) {
+      return false;
+    }
+    if (count == 0) {
+      return true;
     }
 
     // NOTE: Context switch removed - using inherited context.
 
     // Wait for GPU completion using event with yielding (RT-friendly).
     // Event was recorded at end of encode() after the optional full D2H copy.
-    cudaEventSynchronizeYielding(completion_event_);
+    if (!check_gpu_wait(cuda_event_wait_bounded(completion_event_), "encode")) {
+      return false;
+    }
     collect_timing_stats();
 
     if (symbols_pinned_valid_) {
@@ -854,7 +859,7 @@ public:
       std::memcpy(symbols.data(),
                   h_symbols_pinned_ + offset * 2, // 2 bytes per symbol
                   count * sizeof(ci8_t));
-      return;
+      return true;
     }
 
     cudaMemcpyAsync(h_symbols_pinned_ + offset * 2,
@@ -862,11 +867,29 @@ public:
                     count * sizeof(ci8_t),
                     cudaMemcpyDeviceToHost,
                     stream_);
-    cudaStreamSynchronizeYielding(stream_);
+    if (!check_gpu_wait(cuda_stream_wait_bounded(stream_), "symbol readback")) {
+      return false;
+    }
     std::memcpy(symbols.data(), h_symbols_pinned_ + offset * 2, count * sizeof(ci8_t));
     if (count == num_symbols_) {
       symbols_pinned_valid_ = true;
     }
+    return true;
+  }
+
+  bool wait_for_recorded_work(void* event, const char* stage) override
+  {
+    return check_gpu_wait(cuda_event_wait_bounded(static_cast<cudaEvent_t>(event)), stage);
+  }
+
+  bool is_gpu_usable() override
+  {
+    cuda_gpu_wait_quarantine::state state = gpu_wait_quarantine_->poll();
+    if (state == cuda_gpu_wait_quarantine::state::back_on_gpu) {
+      ocudulog::fetch_basic_logger("PHY").warning(
+          "CUDA PDSCH: the GPU work of the timed-out waits has finished; encoding on the GPU again");
+    }
+    return state != cuda_gpu_wait_quarantine::state::off_gpu;
   }
 
   void get_symbols_float(span<cf_t> symbols, unsigned offset, unsigned count) override
@@ -881,14 +904,16 @@ public:
     static_assert(sizeof(cf_t) == sizeof(cuFloatComplex), "cf_t and cuFloatComplex must have same size");
 
     // Wait for completion and copy (RT-friendly yielding sync).
-    cudaEventSynchronize(completion_event_);
+    if (!check_gpu_wait(cuda_event_wait_bounded(completion_event_), "encode")) {
+      return;
+    }
     collect_timing_stats();
     cudaMemcpyAsync(symbols.data(),
                     reinterpret_cast<cuFloatComplex*>(d_symbols_) + offset,
                     count * sizeof(cuFloatComplex),
                     cudaMemcpyDeviceToHost,
                     stream_);
-    cudaStreamSynchronizeYielding(stream_);
+    check_gpu_wait(cuda_stream_wait_bounded(stream_), "float symbol readback");
   }
 
   void* get_device_symbols() const override { return d_symbols_; }
@@ -902,8 +927,9 @@ public:
     if (!gpu_available_) {
       return;
     }
-    cudaEventSynchronizeYielding(completion_event_);
-    collect_timing_stats();
+    if (check_gpu_wait(cuda_event_wait_bounded(completion_event_), "encode")) {
+      collect_timing_stats();
+    }
   }
 
   unsigned get_num_symbols() const override { return num_symbols_; }
@@ -920,7 +946,7 @@ private:
     if (!tb_input_copy_pending_) {
       return true;
     }
-    if (cudaEventSynchronizeYielding(tb_input_copied_event_) != cudaSuccess) {
+    if (!check_gpu_wait(cuda_event_wait_bounded(tb_input_copied_event_), "input staging reuse")) {
       return false;
     }
     tb_input_copy_pending_ = false;
@@ -942,8 +968,7 @@ private:
     // preserves staging-buffer correctness for that experimental path, at the cost of waiting for the whole graph
     // before the next submission can overwrite the pinned input. The default non-graph path records immediately after
     // H2D and retains encode overlap.
-    if (!record_tb_input_copied()) {
-      (void)cudaStreamSynchronizeYielding(stream_);
+    if (!record_tb_input_copied() && check_gpu_wait(cuda_stream_wait_bounded(stream_), "input staging reuse")) {
       tb_input_copy_pending_ = false;
     }
   }
@@ -1236,7 +1261,14 @@ private:
     }
 
     // Shape change: reconfigure in place (no create, no buffer grow when RT-locked).
-    if (tb_encoder_configure(resident_tb_encoder_, &tb_cfg) != NR_LDPC_SUCCESS) {
+    nr_ldpc_status_t configure_status = tb_encoder_configure(resident_tb_encoder_, &tb_cfg);
+    if (configure_status == NR_LDPC_ERROR_TIMEOUT) {
+      // The LDPC encoder waited for its previous table upload on this lane's stream.
+      check_gpu_wait(cudaErrorTimeout, "configuration");
+      resident_cfg_valid_ = false;
+      return nullptr;
+    }
+    if (configure_status != NR_LDPC_SUCCESS) {
       // A failed configure leaves the resident encoder partially reconfigured: the cached shape no longer describes
       // it, so the next transmission must configure it again instead of hitting the exact/shape fast paths.
       resident_cfg_valid_ = false;
@@ -1373,8 +1405,44 @@ private:
     gpu_available_ = false;
   }
 
+  /// \brief Handles the status of a GPU wait on this encoder's stream.
+  /// \return True if the wait completed. A timeout takes the encoders sharing the quarantine off the GPU and is logged
+  /// on the first occurrence and whenever the count doubles.
+  bool check_gpu_wait(cudaError_t status, const char* stage)
+  {
+    if (status == cudaSuccess) {
+      return true;
+    }
+    if (status != cudaErrorTimeout) {
+      static_cast<void>(cudaGetLastError());
+      return false;
+    }
+    unsigned count = gpu_wait_quarantine_->on_wait_timeout(stream_);
+    if (is_gpu_failure_count_logged(count)) {
+      ocudulog::fetch_basic_logger("PHY").error(
+          "CUDA PDSCH: GPU wait timed out ({}); the PDSCH is dropped and encoding leaves the GPU until the GPU work "
+          "finishes ({} timeouts so far)",
+          stage,
+          count);
+    }
+    return false;
+  }
+
   bool gpu_available_ = false;
 
+  /// Keeps the encoder off the GPU after a GPU wait timed out, until the work that timed out has finished.
+  std::shared_ptr<cuda_gpu_wait_quarantine> gpu_wait_quarantine_ = std::make_shared<cuda_gpu_wait_quarantine>();
+
+public:
+  /// Shares the quarantine of other encoders, so that one stuck GPU takes them all off it.
+  void share_gpu_wait_quarantine(std::shared_ptr<cuda_gpu_wait_quarantine> quarantine)
+  {
+    if (quarantine) {
+      gpu_wait_quarantine_ = std::move(quarantine);
+    }
+  }
+
+private:
   // CUDA context and stream.
   CUdevice     device_              = 0;
   CUcontext    context_             = nullptr;
@@ -1428,12 +1496,14 @@ private:
 
 } // namespace
 
-std::unique_ptr<pdsch_tb_encoder_gpu> ocudu::create_pdsch_tb_encoder_cuda()
+std::unique_ptr<pdsch_tb_encoder_gpu>
+ocudu::create_pdsch_tb_encoder_cuda(std::shared_ptr<cuda_gpu_wait_quarantine> gpu_wait_quarantine)
 {
   auto encoder = std::make_unique<pdsch_tb_encoder_gpu_impl>();
   if (!encoder->is_gpu_available()) {
     return nullptr;
   }
+  encoder->share_gpu_wait_quarantine(std::move(gpu_wait_quarantine));
   return encoder;
 }
 

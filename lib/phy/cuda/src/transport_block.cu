@@ -1601,8 +1601,10 @@ nr_ldpc_status_t tb_encoder_configure(tb_encoder_handle_t handle,
         }
     }
 
-    // Configure LDPC encoder (fast encoder)
+    // Configure LDPC encoder (fast encoder). A failure, a timeout included, must stop the encode: the tables of the
+    // previous configuration would otherwise encode this transport block.
     status = ldpc_encoder_configure(handle->ldpc_enc, &handle->tb_cfg.ldpc_cfg);
+    if (status != NR_LDPC_SUCCESS) return status;
 
     // Calculate per-CB rate-matched lengths per 3GPP TS 38.212 Section 5.4.2.1
     // Use CPU-provided values if available for multi-CB consistency
