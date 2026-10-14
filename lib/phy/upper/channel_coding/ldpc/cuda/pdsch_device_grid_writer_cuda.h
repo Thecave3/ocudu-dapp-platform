@@ -111,6 +111,9 @@ public:
 private:
   void* get_next_grid_ready_event_locked();
 
+  /// Forgets the recorded device mappings and their events; the next mapping clears the device grid first.
+  void forget_device_mappings_locked();
+
   resource_grid_writer* host_writer;
   grid_allocation_mode  allocation_mode         = grid_allocation_mode::device;
   void*                 d_grid_bf16             = nullptr;

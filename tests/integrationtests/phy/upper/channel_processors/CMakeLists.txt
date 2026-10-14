@@ -85,7 +85,7 @@ if(CUDA_ACCEL_FOUND)
   target_include_directories(pdsch_gpu_e2e_test PRIVATE
           ${CMAKE_SOURCE_DIR}/lib/phy/upper
           ${CMAKE_SOURCE_DIR}/lib/phy/upper/channel_coding/ldpc)
-  target_link_libraries(pdsch_gpu_e2e_test ocudu_ldpc_cuda ocudu_ofh_compression CUDA::cudart)
+  target_link_libraries(pdsch_gpu_e2e_test ocudu_ldpc_cuda ocudu_ofh_compression CUDA::cudart CUDA::cuda_driver)
   target_compile_definitions(pdsch_gpu_e2e_test PRIVATE ENABLE_CUDA)
   # Device-grid PDSCH mapping, identity and codebook precoding. Discrete GPUs enable the device mapper only on request
   # (OCUDU_PDSCH_DIRECT_DEVICE_GRID, or a block processor created for device grid mapping), so these run in a process

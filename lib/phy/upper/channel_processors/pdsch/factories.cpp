@@ -515,45 +515,65 @@ namespace {
 class pdsch_block_processor_factory_accelerated : public pdsch_block_processor_factory
 {
 public:
-  pdsch_block_processor_factory_accelerated(int cuda_device_id_, bool device_grid_mapping_) :
+  pdsch_block_processor_factory_accelerated(int                                            cuda_device_id_,
+                                            bool                                           device_grid_mapping_,
+                                            std::shared_ptr<pdsch_block_processor_factory> host_fallback_factory_) :
     nvcuda_device_id(cuda_device_id_),
     device_grid_mapping(device_grid_mapping_),
-    // Host chain for transmissions the GPU encoder rejects (e.g. above its preallocated capacity), so that a rejected
-    // transmission is still produced bit-exactly instead of leaving stale symbols.
-    host_fallback_factory(create_pdsch_block_processor_factory_sw(create_ldpc_encoder_factory_sw("auto"),
-                                                                  create_ldpc_rate_matcher_factory_sw(),
-                                                                  create_pseudo_random_generator_sw_factory(),
-                                                                  create_modulation_mapper_factory()))
+    // The caller's host chain takes the transmissions while the GPU is out of use after a wait timed out. Without
+    // one (the forced GPU mode) those are dropped, but a transmission the GPU encoder rejects (e.g. above its
+    // preallocated capacity) is still produced bit-exactly by a default host chain.
+    host_while_gpu_out_of_use(host_fallback_factory_ != nullptr),
+    host_fallback_factory(host_fallback_factory_
+                              ? std::move(host_fallback_factory_)
+                              : create_pdsch_block_processor_factory_sw(create_ldpc_encoder_factory_sw("auto"),
+                                                                        create_ldpc_rate_matcher_factory_sw(),
+                                                                        create_pseudo_random_generator_sw_factory(),
+                                                                        create_modulation_mapper_factory()))
   {
   }
 
   std::unique_ptr<pdsch_block_processor> create() override
   {
-    auto tb_encoder = create_pdsch_tb_encoder_cuda();
+    auto tb_encoder = create_pdsch_tb_encoder_cuda(gpu_wait_quarantine);
     if (!tb_encoder || !tb_encoder->is_gpu_available()) {
       return nullptr;
     }
-    std::unique_ptr<pdsch_block_processor> host_fallback =
-        host_fallback_factory ? host_fallback_factory->create() : nullptr;
+    std::unique_ptr<pdsch_block_processor> host_fallback;
+    if (host_fallback_factory) {
+      host_fallback = host_fallback_factory->create();
+      if (!host_fallback) {
+        return nullptr;
+      }
+    }
     return std::make_unique<pdsch_block_processor_gpu_impl>(
-        std::move(tb_encoder), nvcuda_device_id, std::move(host_fallback), device_grid_mapping);
+        std::move(tb_encoder), nvcuda_device_id, std::move(host_fallback), device_grid_mapping, host_while_gpu_out_of_use);
   }
 
 private:
   int                                            nvcuda_device_id;
   bool                                           device_grid_mapping;
+  bool                                           host_while_gpu_out_of_use;
   std::shared_ptr<pdsch_block_processor_factory> host_fallback_factory;
+  /// \brief Quarantine shared by the encoders of every block processor this factory creates.
+  ///
+  /// A GPU that stops making progress usually stalls every encoder stream, so the first timeout takes them all off the
+  /// GPU instead of costing one timeout per encoder.
+  std::shared_ptr<cuda_gpu_wait_quarantine> gpu_wait_quarantine = std::make_shared<cuda_gpu_wait_quarantine>();
 };
 
 } // namespace
 
-std::shared_ptr<pdsch_block_processor_factory>
-ocudu::create_pdsch_block_processor_factory_accelerated(int nvcuda_device_id, bool device_grid_mapping)
+std::shared_ptr<pdsch_block_processor_factory> ocudu::create_pdsch_block_processor_factory_accelerated(
+    int                                            nvcuda_device_id,
+    bool                                           device_grid_mapping,
+    std::shared_ptr<pdsch_block_processor_factory> host_fallback_factory)
 {
   if (!is_pdsch_tb_encoder_gpu_available()) {
     return nullptr;
   }
-  return std::make_shared<pdsch_block_processor_factory_accelerated>(nvcuda_device_id, device_grid_mapping);
+  return std::make_shared<pdsch_block_processor_factory_accelerated>(
+      nvcuda_device_id, device_grid_mapping, std::move(host_fallback_factory));
 }
 
 bool ocudu::is_pdsch_block_processor_acceleration_available()
@@ -563,8 +583,10 @@ bool ocudu::is_pdsch_block_processor_acceleration_available()
 
 #else // ENABLE_CUDA
 
-std::shared_ptr<pdsch_block_processor_factory>
-ocudu::create_pdsch_block_processor_factory_accelerated(int /*nvcuda_device_id*/, bool /*device_grid_mapping*/)
+std::shared_ptr<pdsch_block_processor_factory> ocudu::create_pdsch_block_processor_factory_accelerated(
+    int /*nvcuda_device_id*/,
+    bool /*device_grid_mapping*/,
+    std::shared_ptr<pdsch_block_processor_factory> /*host_fallback_factory*/)
 {
   return nullptr;
 }

@@ -18,6 +18,7 @@
 
 #pragma once
 
+#include "cuda/cuda_rt_utils.h"
 #include "cuda/pdsch_tb_encoder_cuda.h"
 #include "ocudu/phy/upper/channel_coding/ldpc/ldpc_segmenter_tx.h"
 #include "ocudu/phy/upper/channel_processors/pdsch/pdsch_block_processor.h"
@@ -33,15 +34,21 @@ public:
   ///
   /// \param tb_encoder_    GPU-accelerated transport block encoder.
   /// \param host_fallback_ Optional host block processor that produces the symbols of a transmission the GPU encoder
-  ///                       rejects (for example a transport block above the preallocated GPU capacity). Without it, a
-  ///                       rejected transmission is a fatal error rather than a silently wrong symbol stream.
+  ///                       rejects or fails (for example a transport block above the preallocated GPU capacity).
+  ///                       Without it, such a transmission is dropped.
   /// \param device_grid_mapping True to map the modulated symbols into device grids on the GPU (the downlink grids are
   ///                            CUDA-visible managed grids). False leaves it to the platform: integrated GPUs map on
   ///                            the device, discrete GPUs on the host. Environment overrides apply in both cases.
+  /// \param host_while_gpu_out_of_use True to let the host fallback take every transmission while the GPU is out of use
+  ///                                  after a GPU wait timed out; false drops them, as in the forced GPU mode.
   explicit pdsch_block_processor_gpu_impl(std::unique_ptr<pdsch_tb_encoder_gpu>  tb_encoder_,
-                                          int                                    nvcuda_device_id    = 0,
-                                          std::unique_ptr<pdsch_block_processor> host_fallback_      = nullptr,
-                                          bool                                   device_grid_mapping = false);
+                                          int                                    nvcuda_device_id         = 0,
+                                          std::unique_ptr<pdsch_block_processor> host_fallback_           = nullptr,
+                                          bool                                   device_grid_mapping      = false,
+                                          bool                                   host_while_gpu_out_of_use = true);
+
+  /// Gets the number of transmissions dropped because the GPU did not produce their symbols.
+  unsigned get_nof_dropped_transmissions() const { return nof_dropped_transmissions; }
 
   /// Frees GPU device-mapper scratch buffers.
   ~pdsch_block_processor_gpu_impl() override;
@@ -92,10 +99,19 @@ private:
   // See interface for documentation.
   void* get_device_grid_mapping_stream() const override;
 
-  /// Processes transport block using GPU.
-  void process_batch_gpu();
+  /// \brief Processes transport block using GPU.
+  /// \return False if the GPU did not produce the symbols; the transmission is then dropped.
+  bool process_batch_gpu();
+
+  /// \brief Drops the current transmission: it maps zero symbols, so no PDSCH energy goes on air for it.
+  ///
+  /// Logged on the first drop and whenever the count doubles.
+  void drop_transmission(const char* reason);
 
   /// Produces the current CB batch symbols with the host fallback processor after the GPU encoder rejected it.
+  /// Handles a GPU encode without the symbols of the batch; returns true if the host fallback produced them.
+  bool reject_gpu_encode(const char* reason);
+
   void process_batch_host_fallback();
 
   /// Builds the full-TB encoder configuration and reports this CB batch's first symbol.
@@ -113,6 +129,12 @@ private:
   /// True when the current CB batch symbols come from the host fallback (no device-resident symbols).
   bool host_fallback_active = false;
 
+  /// True if the current transmission is dropped.
+  bool dropped = false;
+
+  /// Number of dropped transmissions.
+  unsigned nof_dropped_transmissions = 0;
+
   /// CUDA device ID this block processor binds to.
   int device_id_ = 0;
   /// Device grid mapping turned off (environment, or a host-placed grid on a discrete GPU); fixed at construction.
@@ -120,6 +142,8 @@ private:
 
   /// Host block processor used when the GPU encoder rejects a transmission (optional).
   std::unique_ptr<pdsch_block_processor> host_fallback;
+  /// Whether the host fallback takes the transmissions while the GPU is out of use.
+  bool host_while_gpu_out_of_use = true;
 
   /// Pointer to the transport block data.
   span<const uint8_t> transport_block;
@@ -200,6 +224,14 @@ private:
   void*                 d_mapper_re_offsets          = nullptr;
   size_t                d_mapper_re_offsets_capacity = 0;
   std::vector<uint32_t> cached_mapper_re_offsets;
+
+  /// \brief Pinned staging of the RE-offset upload.
+  ///
+  /// A copy from pageable memory can block until the stream drains. \c re_offsets_uploaded marks the end of the last
+  /// upload, so that the host does not rewrite the staging while the copy still reads it.
+  cuda_pinned_host_buffer<uint32_t> h_mapper_re_offsets;
+  void*                             re_offsets_uploaded        = nullptr;
+  bool                              re_offsets_upload_recorded = false;
 
   /// CUDA events for optional GPU device-mapper timing.
   void* gpu_mapper_start_event = nullptr;

@@ -12,6 +12,7 @@
  */
 
 #include "ldpc_encoder.h"
+#include "../include/cuda_gpu_wait_timeout.h"
 #include <cuda_runtime.h>
 #include <algorithm>
 #include <cstdio>
@@ -2641,7 +2642,12 @@ nr_ldpc_status_t ldpc_encoder_configure(ldpc_encoder_handle_t handle, const nr_l
     // Wait for the previous upload to have consumed the staging buffer before
     // overwriting it. Without this the host would race its own in-flight DMA.
     if (enc->tables_upload_pending && (enc->tables_uploaded != nullptr)) {
-        CHECK_NVFAILURE_LDPC(cudaEventSynchronize(enc->tables_uploaded));
+        cudaError_t wait_status = ocudu_cuda_event_wait_bounded(enc->tables_uploaded);
+        if (wait_status == cudaErrorTimeout) {
+            // The previous upload is stuck; the staging stays pending and the caller stops using the GPU.
+            return NR_LDPC_ERROR_TIMEOUT;
+        }
+        CHECK_NVFAILURE_LDPC(wait_status);
         enc->tables_upload_pending = false;
     }
 
