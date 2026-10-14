@@ -15,7 +15,10 @@
 #include "ocudu/phy/support/resource_grid_reader.h"
 #include "ocudu/phy/support/support_factories.h"
 #include "ocudu/phy/upper/channel_coding/channel_coding_factories.h"
+#include "ocudu/phy/upper/channel_coding/ldpc/ldpc_segmenter_buffer.h"
+#include "ocudu/phy/upper/channel_coding/ldpc/ldpc_segmenter_tx.h"
 #include "ocudu/phy/upper/channel_processors/pdsch/factories.h"
+#include "ocudu/phy/upper/channel_processors/pdsch/pdsch_block_processor.h"
 #include "ocudu/phy/upper/channel_processors/pdsch/pdsch_processor.h"
 #include "ocudu/phy/upper/dmrs_mapping.h"
 #include "ocudu/phy/upper/signal_processors/pdsch/factories.h"
@@ -30,7 +33,9 @@
 #include "ocudu/ran/sch/tbs_calculator.h"
 #include "ocudu/support/error_handling.h"
 #include "ocudu/support/executors/inline_task_executor.h"
+#include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
@@ -47,6 +52,7 @@
 #include "cuda/pdsch_device_grid_writer_cuda.h"
 #include "cuda/pdsch_resource_grid_mapper_cuda.h"
 #include "resource_grid_cuda_visible_impl.h"
+#include <cuda.h>
 #include <cuda_runtime.h>
 #endif
 
@@ -1545,7 +1551,7 @@ public:
   {
     return 0;
   }
-  void                get_symbols(span<ci8_t> /**/, unsigned /**/, unsigned /**/) override {}
+  bool                get_symbols(span<ci8_t> /**/, unsigned /**/, unsigned /**/) override { return false; }
   void                get_symbols_float(span<cf_t> /**/, unsigned /**/, unsigned /**/) override {}
   void*               get_device_symbols() const override { return nullptr; }
   const int8_t*       get_device_symbols_int8() const override { return nullptr; }
@@ -1555,6 +1561,8 @@ public:
   unsigned            get_num_symbols() const override { return 0; }
   const timing_stats& get_last_timing_stats() const override { return stats; }
   bool                is_gpu_available() const override { return true; }
+  bool                is_gpu_usable() override { return true; }
+  bool                wait_for_recorded_work(void* /**/, const char* /**/) override { return true; }
 
 private:
   timing_stats stats = {};
@@ -2259,6 +2267,244 @@ TEST(PdschGpuRealGridMapper, SupportedResidentMappingsMatchHostMapper)
     cudaFree(d_symbols);
   }
 }
+
+namespace {
+
+/// \brief Holds the work queued on a stream behind a gate until the test releases it, as a stuck GPU would.
+///
+/// The gate word lives in mapped host memory and the host releases it with a plain store: a release written by another
+/// stream could share a hardware queue with a gated stream and never run.
+class pdsch_stream_gate
+{
+public:
+  explicit pdsch_stream_gate(void* stream_) : stream(static_cast<cudaStream_t>(stream_))
+  {
+    void* host_word   = nullptr;
+    void* device_word = nullptr;
+    supported         = (stream != nullptr) &&
+                (cudaHostAlloc(&host_word, sizeof(uint32_t), cudaHostAllocMapped) == cudaSuccess) &&
+                (cudaHostGetDevicePointer(&device_word, host_word, 0) == cudaSuccess);
+    if (supported) {
+      gate_word  = static_cast<volatile uint32_t*>(host_word);
+      *gate_word = 0;
+      supported  = cuStreamWaitValue32(reinterpret_cast<CUstream>(stream),
+                                      reinterpret_cast<CUdeviceptr>(device_word),
+                                      1U,
+                                      CU_STREAM_WAIT_VALUE_EQ) == CUDA_SUCCESS;
+    }
+  }
+
+  /// \note Freeing the gate word synchronizes the device, so every gate must be released before any is destroyed.
+  ~pdsch_stream_gate()
+  {
+    release();
+    if (stream != nullptr) {
+      (void)cudaStreamSynchronize(stream);
+    }
+    if (gate_word != nullptr) {
+      (void)cudaFreeHost(const_cast<uint32_t*>(gate_word));
+    }
+  }
+
+  pdsch_stream_gate(const pdsch_stream_gate&)            = delete;
+  pdsch_stream_gate& operator=(const pdsch_stream_gate&) = delete;
+
+  void release()
+  {
+    if (gate_word != nullptr) {
+      *gate_word = 1;
+    }
+  }
+
+  bool supported = false;
+
+private:
+  cudaStream_t       stream    = nullptr;
+  volatile uint32_t* gate_word = nullptr;
+};
+
+/// Reads every symbol a block processor serves for the configured transmission.
+std::vector<ci8_t> pop_all_symbols(resource_grid_mapper::symbol_buffer& buffer)
+{
+  std::vector<ci8_t> symbols;
+  while (!buffer.empty()) {
+    span<const ci8_t> block = buffer.pop_symbols(buffer.get_max_block_size());
+    symbols.insert(symbols.end(), block.begin(), block.end());
+  }
+  return symbols;
+}
+
+bool has_energy(span<const ci8_t> symbols)
+{
+  return std::any_of(symbols.begin(), symbols.end(), [](ci8_t symbol) { return symbol != ci8_t(); });
+}
+
+} // namespace
+
+// A stuck GPU must not hold the PDSCH worker for ever, nor put stale symbols on air. The transmission whose wait times
+// out is dropped: it serves zero symbols. Until the stuck work has finished, the auto mode encodes on the host without
+// waiting and the forced mode drops; afterwards, the GPU encodes again.
+TEST(PdschGpuWaitTimeout, StuckEncodeIsDroppedAndTheHostTakesOverUntilTheGpuDrains)
+{
+  if (!is_pdsch_block_processor_acceleration_available()) {
+    GTEST_SKIP() << "GPU PDSCH block processing is not available.";
+  }
+
+  std::shared_ptr<crc_calculator_factory>    crc_factory       = create_crc_calculator_factory_sw("auto");
+  std::shared_ptr<ldpc_segmenter_tx_factory> segmenter_factory = create_ldpc_segmenter_tx_factory_sw(crc_factory);
+  ASSERT_NE(segmenter_factory, nullptr);
+  std::unique_ptr<ldpc_segmenter_tx> segmenter = segmenter_factory->create();
+  ASSERT_NE(segmenter, nullptr);
+
+  std::shared_ptr<pdsch_block_processor_factory> host_factory = create_cpu_pdsch_block_processor_factory();
+  std::shared_ptr<pdsch_block_processor_factory> auto_factory =
+      create_pdsch_block_processor_factory_accelerated(0, /* device_grid_mapping = */ false, host_factory);
+  std::shared_ptr<pdsch_block_processor_factory> forced_factory = create_pdsch_block_processor_factory_accelerated(0);
+  ASSERT_NE(auto_factory, nullptr);
+  ASSERT_NE(forced_factory, nullptr);
+  std::unique_ptr<pdsch_block_processor> host_processor   = host_factory->create();
+  std::unique_ptr<pdsch_block_processor> auto_processor   = auto_factory->create();
+  std::unique_ptr<pdsch_block_processor> forced_processor = forced_factory->create();
+  ASSERT_NE(host_processor, nullptr);
+  ASSERT_NE(auto_processor, nullptr);
+  ASSERT_NE(forced_processor, nullptr);
+
+  // One QPSK codeblock of random data.
+  static constexpr unsigned nof_re    = 1200;
+  static constexpr unsigned tbs_bytes = 100;
+  std::vector<uint8_t>      tb(tbs_bytes);
+  std::mt19937              rgen(0x5eed);
+  std::generate(tb.begin(), tb.end(), [&rgen]() { return static_cast<uint8_t>(rgen() & 0xff); });
+  segmenter_config             segmentation = {.transport_block_size = units::bytes(tbs_bytes),
+                                               .base_graph           = ldpc_base_graph_type::BG2,
+                                               .rv                   = 0,
+                                               .mod                  = modulation_scheme::QPSK,
+                                               .nof_layers           = 1,
+                                               .nof_ch_symbols       = nof_re};
+  const ldpc_segmenter_buffer& segments     = segmenter->new_transmission(segmentation);
+  const unsigned               nof_cbs      = segments.get_nof_codeblocks();
+
+  pdsch_block_processor::configuration config = {};
+  config.rnti                                 = to_rnti(0x4601);
+  config.modulation                           = modulation_scheme::QPSK;
+  config.rv                                   = 0;
+  config.n_id                                 = 1;
+  config.scrambling_id                        = 1;
+  config.ldpc_base_graph                      = ldpc_base_graph_type::BG2;
+  config.nof_re_pdsch                         = nof_re;
+  config.Nref                                 = units::bits(0);
+  config.nof_layers                           = 1;
+  config.nof_ports                            = 1;
+
+  auto encode = [&](pdsch_block_processor& processor, void** stream = nullptr) {
+    resource_grid_mapper::symbol_buffer& buffer =
+        processor.configure_new_transmission(tb, 0, config, segments, 0, nof_cbs);
+    if (stream != nullptr) {
+      *stream = buffer.get_device_grid_mapping_stream();
+    }
+    return pop_all_symbols(buffer);
+  };
+
+  const std::vector<ci8_t> reference = encode(*host_processor);
+  ASSERT_EQ(reference.size(), nof_re);
+  ASSERT_TRUE(has_energy(reference));
+
+  // Healthy GPU encodes.
+  void* auto_stream   = nullptr;
+  void* forced_stream = nullptr;
+  ASSERT_EQ(encode(*auto_processor, &auto_stream), reference);
+  ASSERT_EQ(encode(*forced_processor, &forced_stream), reference);
+  ASSERT_NE(auto_stream, nullptr);
+  ASSERT_NE(forced_stream, nullptr);
+
+  {
+    pdsch_stream_gate auto_gate(auto_stream);
+    pdsch_stream_gate forced_gate(forced_stream);
+    if (!auto_gate.supported || !forced_gate.supported) {
+      GTEST_SKIP() << "CUDA stream memory operations on mapped host memory are not supported by this device.";
+    }
+
+    // The transmission in flight is dropped after the timeout.
+    auto start   = std::chrono::steady_clock::now();
+    auto stuck   = encode(*auto_processor);
+    auto elapsed = std::chrono::steady_clock::now() - start;
+    EXPECT_EQ(stuck.size(), nof_re);
+    EXPECT_FALSE(has_energy(stuck));
+    EXPECT_LT(elapsed, std::chrono::seconds(2));
+
+    // While the stuck work is pending, the auto mode encodes on the host without waiting.
+    void* fallback_stream = auto_stream;
+    start                 = std::chrono::steady_clock::now();
+    EXPECT_EQ(encode(*auto_processor, &fallback_stream), reference);
+    EXPECT_LT(std::chrono::steady_clock::now() - start, std::chrono::milliseconds(50));
+    EXPECT_EQ(fallback_stream, nullptr) << "the host block processor has no device stream";
+
+    // The forced mode drops instead: once its own wait has timed out, further transmissions are dropped at once.
+    EXPECT_FALSE(has_energy(encode(*forced_processor)));
+    start = std::chrono::steady_clock::now();
+    EXPECT_FALSE(has_energy(encode(*forced_processor)));
+    EXPECT_LT(std::chrono::steady_clock::now() - start, std::chrono::milliseconds(50));
+
+    // Release both gates before either is destroyed: freeing a gate synchronizes the device.
+    auto_gate.release();
+    forced_gate.release();
+  }
+
+  // Once the stuck work has finished, the GPU encodes again.
+  auto               deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+  void*              stream   = nullptr;
+  std::vector<ci8_t> symbols;
+  do {
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    symbols = encode(*auto_processor, &stream);
+  } while ((stream == nullptr) && (std::chrono::steady_clock::now() < deadline));
+  EXPECT_NE(stream, nullptr) << "the GPU was not used again";
+  EXPECT_EQ(symbols, reference);
+  EXPECT_EQ(encode(*forced_processor), reference);
+}
+
+// A PDSCH sidecar mapping that never finishes must not stall every later slot. The slot whose wait times out is
+// dropped, and its mappings are forgotten: the next slot neither waits for them nor copies a grid they may still write.
+TEST(PdschGpuWaitTimeout, StuckSidecarMappingIsForgotten)
+{
+  std::shared_ptr<resource_grid_factory> grid_factory = create_resource_grid_factory();
+  ASSERT_NE(grid_factory, nullptr);
+  std::unique_ptr<resource_grid> host_grid = grid_factory->create(1, MAX_NSYMB_PER_SLOT, 12 * 52);
+  ASSERT_NE(host_grid, nullptr);
+  host_grid->set_all_zero();
+
+  pdsch_device_grid_writer_cuda writer(host_grid->get_writer());
+  if (!writer.supports_device_grid_mapping()) {
+    GTEST_SKIP() << "The PDSCH device-grid writer could not allocate its device grid.";
+  }
+
+  cudaStream_t stream = nullptr;
+  ASSERT_EQ(cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking), cudaSuccess);
+  {
+    pdsch_stream_gate gate(stream);
+    if (!gate.supported) {
+      GTEST_SKIP() << "CUDA stream memory operations on mapped host memory are not supported by this device.";
+    }
+
+    // A mapping queued behind the gate.
+    ASSERT_TRUE(writer.prepare_device_grid_mapping(stream));
+    ASSERT_TRUE(writer.on_device_grid_mapping_enqueued(stream));
+
+    auto start = std::chrono::steady_clock::now();
+    EXPECT_FALSE(writer.materialize_nonzero_device_grid_to_host());
+    EXPECT_LT(std::chrono::steady_clock::now() - start, std::chrono::seconds(2));
+
+    // The next slot does not wait for the forgotten mapping.
+    start = std::chrono::steady_clock::now();
+    writer.rebind(host_grid->get_writer());
+    EXPECT_TRUE(writer.materialize_nonzero_device_grid_to_host());
+    EXPECT_LT(std::chrono::steady_clock::now() - start, std::chrono::milliseconds(50));
+
+    gate.release();
+  }
+  EXPECT_EQ(cudaStreamDestroy(stream), cudaSuccess);
+}
+
 #endif
 
 namespace {

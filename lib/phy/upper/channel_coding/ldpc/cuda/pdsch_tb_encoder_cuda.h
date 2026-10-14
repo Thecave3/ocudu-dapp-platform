@@ -26,6 +26,8 @@
 
 namespace ocudu {
 
+class cuda_gpu_wait_quarantine;
+
 /// \brief GPU-accelerated PDSCH Transport Block encoder.
 ///
 /// Performs the complete PDSCH TX chain on GPU from raw transport block bytes
@@ -170,7 +172,9 @@ public:
   /// \param[out] symbols Output buffer for ci8_t symbols.
   /// \param[in]  offset  Starting symbol offset.
   /// \param[in]  count   Number of symbols to copy.
-  virtual void get_symbols(span<ci8_t> symbols, unsigned offset, unsigned count) = 0;
+  /// \return False if the symbols are not known to be complete, for example because the wait for the encode timed
+  /// out. The content of \c symbols is then unspecified.
+  virtual bool get_symbols(span<ci8_t> symbols, unsigned offset, unsigned count) = 0;
 
   /// \brief Get modulated symbols from GPU as cf_t (float).
   ///
@@ -219,11 +223,25 @@ public:
 
   /// \brief Check if GPU is available.
   virtual bool is_gpu_available() const = 0;
+
+  /// \brief Tells, without waiting, whether the encoder can use the GPU.
+  ///
+  /// False while the work of a GPU wait that timed out is still pending, in this encoder or in the encoders sharing its
+  /// quarantine.
+  virtual bool is_gpu_usable() = 0;
+
+  /// \brief Waits, for at most the GPU wait timeout, for an event recorded on the execution context.
+  ///
+  /// A timeout takes the encoder off the GPU like a timeout of its own waits. \c stage names the wait for the log.
+  /// \return True if the event completed.
+  virtual bool wait_for_recorded_work(void* event, const char* stage) = 0;
 };
 
 /// \brief Create GPU-accelerated PDSCH TB encoder using CUDA.
+/// \param[in] gpu_wait_quarantine Quarantine shared with the other encoders, or nullptr for an own one.
 /// \return Unique pointer to TB encoder, or nullptr if GPU not available.
-std::unique_ptr<pdsch_tb_encoder_gpu> create_pdsch_tb_encoder_cuda();
+std::unique_ptr<pdsch_tb_encoder_gpu>
+create_pdsch_tb_encoder_cuda(std::shared_ptr<cuda_gpu_wait_quarantine> gpu_wait_quarantine = nullptr);
 
 /// \brief Check if GPU PDSCH TB encoding is available.
 bool is_pdsch_tb_encoder_gpu_available();

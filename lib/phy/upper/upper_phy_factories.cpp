@@ -1509,8 +1509,16 @@ ocudu::create_downlink_processor_factory_sw(const downlink_processor_factory_sw_
           phy_acceleration_resource_grid_direction::downlink,
           parse_cuda_visible_grid_mode(config.dl_cuda_visible_grid_mode, "downlink"),
           config.nvcuda_device_id);
-      auto accelerated_factory =
-          create_pdsch_block_processor_factory_accelerated(config.nvcuda_device_id, device_grid_mapping);
+      // In the auto mode, host block processors take the transmissions while the GPU is out of use after a GPU wait
+      // timed out. The forced mode has no host path for them: they are dropped.
+      std::shared_ptr<pdsch_block_processor_factory> host_fallback_factory;
+      if (!pdsch_acceleration_requested) {
+        host_fallback_factory = create_pdsch_block_processor_factory_sw(
+            ldpc_enc_factory, ldpc_rm_factory, pdsch_scrambling_factory, pdsch_mod_mapper_factory);
+        report_fatal_error_if_not(host_fallback_factory, "Invalid SW PDSCH block processor factory for the GPU path.");
+      }
+      auto accelerated_factory = create_pdsch_block_processor_factory_accelerated(
+          config.nvcuda_device_id, device_grid_mapping, host_fallback_factory);
       report_fatal_error_if_not(accelerated_factory, "Invalid accelerated PDSCH block processor factory.");
       // The DM-RS of a device-mapped grid is generated and mapped on the device as well.
       if (device_grid_mapping) {

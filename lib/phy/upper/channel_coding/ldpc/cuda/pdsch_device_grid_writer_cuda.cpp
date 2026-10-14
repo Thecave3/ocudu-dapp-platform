@@ -54,7 +54,12 @@ pdsch_device_grid_writer_cuda::~pdsch_device_grid_writer_cuda()
 
 void pdsch_device_grid_writer_cuda::rebind(resource_grid_writer& host_writer_)
 {
-  (void)synchronize_device_grid_ready();
+  // Mappings that did not finish within the GPU wait timeout are forgotten, so that every later slot does not wait for
+  // them again. The next mapping clears the device grid first.
+  if (!synchronize_device_grid_ready()) {
+    std::lock_guard<std::mutex> lock(grid_ready_mutex);
+    forget_device_mappings_locked();
+  }
   host_writer = &host_writer_;
   resize(host_writer->get_nof_ports(), host_writer->get_nof_symbols(), host_writer->get_nof_subc());
 }
@@ -213,18 +218,30 @@ bool pdsch_device_grid_writer_cuda::synchronize_device_grid_ready() const
 {
   std::lock_guard<std::mutex> lock(grid_ready_mutex);
   if (clear_event_recorded && (clear_event != nullptr) &&
-      (cudaEventSynchronizeYielding(static_cast<cudaEvent_t>(clear_event)) != cudaSuccess)) {
+      (cuda_event_wait_bounded(static_cast<cudaEvent_t>(clear_event)) != cudaSuccess)) {
+    static_cast<void>(cudaGetLastError());
     return false;
   }
   if (!grid_ready_recorded || pending_grid_ready_events.empty()) {
     return true;
   }
   for (void* event : pending_grid_ready_events) {
-    if (cudaEventSynchronizeYielding(static_cast<cudaEvent_t>(event)) != cudaSuccess) {
+    if (cuda_event_wait_bounded(static_cast<cudaEvent_t>(event)) != cudaSuccess) {
+      static_cast<void>(cudaGetLastError());
       return false;
     }
   }
   return true;
+}
+
+void pdsch_device_grid_writer_cuda::forget_device_mappings_locked()
+{
+  pending_grid_ready_events.clear();
+  grid_ready_event        = nullptr;
+  clear_event_recorded    = false;
+  device_grid_cleared     = false;
+  grid_ready_recorded     = false;
+  device_grid_has_mapping = false;
 }
 
 bool pdsch_device_grid_writer_cuda::materialize_nonzero_device_grid_to_host()
@@ -236,6 +253,9 @@ bool pdsch_device_grid_writer_cuda::materialize_nonzero_device_grid_to_host()
     }
   }
   if (!synchronize_device_grid_ready()) {
+    // The grid may still be written by the stuck mapping: none of it is copied, and the mappings are forgotten.
+    std::lock_guard<std::mutex> lock(grid_ready_mutex);
+    forget_device_mappings_locked();
     return false;
   }
 
@@ -271,12 +291,7 @@ bool pdsch_device_grid_writer_cuda::materialize_nonzero_device_grid_to_host()
 
   {
     std::lock_guard<std::mutex> lock(grid_ready_mutex);
-    pending_grid_ready_events.clear();
-    grid_ready_event        = nullptr;
-    clear_event_recorded    = false;
-    device_grid_cleared     = false;
-    grid_ready_recorded     = false;
-    device_grid_has_mapping = false;
+    forget_device_mappings_locked();
   }
   return true;
 }
