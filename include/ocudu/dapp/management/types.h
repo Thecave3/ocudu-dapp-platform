@@ -130,6 +130,20 @@ struct interface_record {
   };
   /// Set for the PRACH detector, whose Class-A profile replaces the PUSCH one.
   std::optional<prach_profile> prach;
+  /// Admission envelope of the channel emulator (ocudu_dapp_channel_emulator_profile_v1).
+  struct channel_emulator_profile {
+    uint32_t max_nof_ports{};
+    uint32_t max_nof_subcarriers{};
+    uint32_t direction_mask{};
+    bool     operator==(const channel_emulator_profile& other) const noexcept
+    {
+      return max_nof_ports == other.max_nof_ports && max_nof_subcarriers == other.max_nof_subcarriers &&
+             direction_mask == other.direction_mask;
+    }
+    bool operator!=(const channel_emulator_profile& other) const noexcept { return !(*this == other); }
+  };
+  /// Set for the channel emulator, whose Class-A profile replaces the PUSCH one.
+  std::optional<channel_emulator_profile> channel_emulator;
 };
 
 struct package_record {

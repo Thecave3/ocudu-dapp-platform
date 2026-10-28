@@ -11,10 +11,6 @@
 extern "C" {
 #endif
 
-/// Use-case interface ids are allocated in sequence, one use-case header each. This id is allocated to a
-/// control-plane package outside this tree, which registers no hook point; no use case takes it.
-#define OCUDU_DAPP_INTERFACE_ID_ALLOCATED_OUT_OF_TREE_V1 0x00010008u
-
 /// Canonical schema and tensor layout shared by sensing producers and scheduler consumers.
 #define OCUDU_DAPP_CONTEXT_INTERFERENCE_MAP_V1 0x00010001u
 #define OCUDU_DAPP_LAYOUT_PRB_INTERFERENCE_U8_V1 0x00010001u

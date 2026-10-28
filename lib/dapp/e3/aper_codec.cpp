@@ -11,6 +11,7 @@ extern "C" {
 #include "CellInfoResult.h"
 #include "CellPrachConfig.h"
 #include "CellTddPattern.h"
+#include "ChannelEmulatorProfile.h"
 #include "ConfigDescriptor.h"
 #include "ConfigEntry.h"
 #include "ConfigQuery.h"
@@ -1091,6 +1092,12 @@ void set_interface_record(InterfaceRecord_t& destination, const interface_record
     destination.prachProfile->formatMask        = source.prach->format_mask;
     destination.prachProfile->restrictedSetMask = source.prach->restricted_set_mask;
   }
+  if (source.channel_emulator) {
+    destination.channelEmulatorProfile                 = make_asn<ChannelEmulatorProfile_t>();
+    destination.channelEmulatorProfile->maxPorts       = source.channel_emulator->max_nof_ports;
+    destination.channelEmulatorProfile->maxSubcarriers = source.channel_emulator->max_nof_subcarriers;
+    destination.channelEmulatorProfile->directionMask  = source.channel_emulator->direction_mask;
+  }
 }
 
 interface_record read_interface_record(const InterfaceRecord_t& source)
@@ -1156,6 +1163,17 @@ interface_record read_interface_record(const InterfaceRecord_t& source)
                                             static_cast<uint32_t>(profile.formatMask),
                                             static_cast<uint32_t>(profile.restrictedSetMask)};
   }
+  std::optional<interface_record::channel_emulator_profile> channel_emulator;
+  if (source.channelEmulatorProfile != nullptr) {
+    const auto& profile = *source.channelEmulatorProfile;
+    if (profile.maxPorts < 1 || profile.maxPorts > 8 || profile.maxSubcarriers < 1 || profile.maxSubcarriers > 3300 ||
+        profile.directionMask < 1 || profile.directionMask > 7) {
+      throw std::runtime_error("invalid channel emulator profile");
+    }
+    channel_emulator = interface_record::channel_emulator_profile{static_cast<uint32_t>(profile.maxPorts),
+                                                                  static_cast<uint32_t>(profile.maxSubcarriers),
+                                                                  static_cast<uint32_t>(profile.directionMask)};
+  }
   return {static_cast<uint32_t>(source.interfaceId),
           static_cast<uint16_t>(source.interfaceMajor),
           static_cast<uint16_t>(source.interfaceMinor),
@@ -1167,7 +1185,8 @@ interface_record read_interface_record(const InterfaceRecord_t& source)
           requirement,
           state,
           srs,
-          prach};
+          prach,
+          channel_emulator};
 }
 
 void set_package_record(PackageRecord_t& destination, const package_record& source)

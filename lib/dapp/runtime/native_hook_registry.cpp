@@ -179,9 +179,9 @@ native_hook_registry_result native_hook_registry::resolve(const std::vector<mana
     bound_interfaces.push_back(interface);
   }
   if (resolved.empty()) {
-    // Control-plane packages (e.g. channel-emul 0x00010008) advertise only
-    // optional interfaces the RU/PHY never registers. Activate still runs
-    // module start/stop + E3 config; apply stays in the RU hook.
+    // Control-plane packages advertise only optional interfaces for which the
+    // host registers no hook point. Activate still runs module start/stop and
+    // the E3 configuration.
     if (unavailable_optional_interfaces.size() == interfaces.size()) {
       return result(OCUDU_DAPP_OK_V1);
     }

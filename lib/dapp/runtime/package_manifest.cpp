@@ -6,6 +6,7 @@
 #include "ocudu/dapp/abi/v1/base.h"
 #include "ocudu/dapp/runtime/package_provenance.h"
 #include "ocudu/dapp/runtime/package_signature.h"
+#include "ocudu/dapp/use_cases/v1/channel_emulator.h"
 #include "ocudu/dapp/use_cases/v1/channel_estimator.h"
 #include "ocudu/dapp/use_cases/v1/prach_detector.h"
 #include "ocudu/dapp/use_cases/v1/srs_channel_estimator.h"
@@ -212,7 +213,8 @@ std::optional<interface_record> parse_interface(const json& value)
                                                                 "capabilities",
                                                                 "pusch_profile",
                                                                 "srs_profile",
-                                                                "prach_profile"};
+                                                                "prach_profile",
+                                                                "channel_emulator_profile"};
   if (!has_only_fields(value, fields) || !value.contains("interface_id") || !value.contains("major") ||
       !value.contains("minor") || !value.contains("class") || !value.contains("placements") ||
       !value.contains("threading") || !value.at("interface_id").is_number_unsigned() ||
@@ -349,12 +351,40 @@ std::optional<interface_record> parse_interface(const json& value)
     }
   }
   // Every Class-A interface declares the profile of its use case, and only that one.
-  const bool class_a        = *dapp_class == OCUDU_DAPP_CLASS_A_INLINE_V1;
-  const bool srs_estimator  = interface_id == OCUDU_DAPP_INTERFACE_SRS_CHANNEL_ESTIMATOR_V1;
-  const bool prach_detector = interface_id == OCUDU_DAPP_INTERFACE_PRACH_DETECTOR_V1;
-  if (((srs_estimator || prach_detector) && !class_a) ||
-      pusch.has_value() != (class_a && !srs_estimator && !prach_detector) ||
-      srs.has_value() != (class_a && srs_estimator) || prach.has_value() != (class_a && prach_detector)) {
+  std::optional<interface_record::channel_emulator_profile> channel_emulator;
+  if (value.contains("channel_emulator_profile")) {
+    static constexpr std::initializer_list<const char*> profile_fields = {
+        "max_ports", "max_subcarriers", "direction_mask"};
+    const auto& profile = value.at("channel_emulator_profile");
+    if (!profile.is_object() || !has_only_fields(profile, profile_fields)) {
+      return std::nullopt;
+    }
+    for (const char* field : profile_fields) {
+      if (!profile.contains(field) || !profile.at(field).is_number_unsigned() ||
+          profile.at(field).get<uint64_t>() > UINT32_MAX) {
+        return std::nullopt;
+      }
+    }
+    channel_emulator = interface_record::channel_emulator_profile{profile.at("max_ports").get<uint32_t>(),
+                                                                  profile.at("max_subcarriers").get<uint32_t>(),
+                                                                  profile.at("direction_mask").get<uint32_t>()};
+    constexpr uint32_t all_directions = (1U << OCUDU_DAPP_CHANNEL_EMULATOR_DIRECTION_COUNT_V1) - 1U;
+    if (channel_emulator->max_nof_ports == 0 ||
+        channel_emulator->max_nof_ports > OCUDU_DAPP_CHANNEL_EMULATOR_MAX_PORTS_V1 ||
+        channel_emulator->max_nof_subcarriers == 0 ||
+        channel_emulator->max_nof_subcarriers > OCUDU_DAPP_CHANNEL_EMULATOR_MAX_SUBCARRIERS_V1 ||
+        channel_emulator->direction_mask == 0 || (channel_emulator->direction_mask & ~all_directions) != 0) {
+      return std::nullopt;
+    }
+  }
+  const bool class_a                    = *dapp_class == OCUDU_DAPP_CLASS_A_INLINE_V1;
+  const bool srs_estimator              = interface_id == OCUDU_DAPP_INTERFACE_SRS_CHANNEL_ESTIMATOR_V1;
+  const bool prach_detector             = interface_id == OCUDU_DAPP_INTERFACE_PRACH_DETECTOR_V1;
+  const bool channel_emulator_interface = interface_id == OCUDU_DAPP_INTERFACE_CHANNEL_EMULATOR_V1;
+  if (((srs_estimator || prach_detector || channel_emulator_interface) && !class_a) ||
+      pusch.has_value() != (class_a && !srs_estimator && !prach_detector && !channel_emulator_interface) ||
+      srs.has_value() != (class_a && srs_estimator) || prach.has_value() != (class_a && prach_detector) ||
+      channel_emulator.has_value() != (class_a && channel_emulator_interface)) {
     return std::nullopt;
   }
   return interface_record{static_cast<uint32_t>(interface_id),
@@ -368,7 +398,8 @@ std::optional<interface_record> parse_interface(const json& value)
                           requirement,
                           binding_state::unbound,
                           srs,
-                          prach};
+                          prach,
+                          channel_emulator};
 }
 
 package_manifest_result

@@ -5,6 +5,7 @@
 #include "ocudu/dapp/runtime/native_hook_point.h"
 #include "ocudu/dapp/runtime/native_hook_slot.h"
 #include "ocudu/dapp/runtime/native_instance.h"
+#include "ocudu/dapp/use_cases/v1/channel_emulator.h"
 #include "ocudu/dapp/use_cases/v1/prach_detector.h"
 #include "ocudu/dapp/use_cases/v1/srs_channel_estimator.h"
 #include <array>
@@ -74,6 +75,11 @@ instance_create_result create_class_a_srs_fixture(fixture_control& control)
 instance_create_result create_class_a_prach_fixture(fixture_control& control)
 {
   return native_instance::create(load_fixture(DAPP_CLASS_A_PRACH_FIXTURE), host_api(&control), &control);
+}
+
+instance_create_result create_class_a_channel_fixture(fixture_control& control)
+{
+  return native_instance::create(load_fixture(DAPP_CLASS_A_CHANNEL_FIXTURE), host_api(&control), &control);
 }
 
 instance_create_result create_class_b_fixture(fixture_control& control)
@@ -741,6 +747,145 @@ struct prach_invocation_fixture {
   ocudu_dapp_prach_detector_input_v1    input{};
   ocudu_dapp_prach_detector_output_v1   output{};
 };
+
+/// A host uplink slot of two ports and 24 subcarriers, every symbol, in a strided buffer (padding between symbols
+/// and ports), with a mirror.
+struct channel_invocation_fixture {
+  static constexpr uint32_t ports = 2, symbols = 14, subcarriers = 24, symbol_stride = 25, port_stride = 14 * 25 + 3;
+
+  explicit channel_invocation_fixture(uint32_t worker_id) :
+    grid(ports * port_stride, 0x3f803f80U), mirror(ports * port_stride, 0U)
+  {
+    metadata.struct_size                  = sizeof(metadata);
+    metadata.abi_major                    = OCUDU_DAPP_ABI_MAJOR_V1;
+    metadata.direction                    = OCUDU_DAPP_CHANNEL_EMULATOR_UPLINK_V1;
+    metadata.nof_ports                    = ports;
+    metadata.nof_symbols                  = symbols;
+    metadata.nof_subcarriers              = subcarriers;
+    metadata.nof_symbols_per_slot         = 14;
+    metadata.slot_count                   = 7;
+    metadata.subcarrier_spacing_hz        = 30e3;
+    metadata.slot_duration_s              = 5e-4;
+    metadata.grid_subcarrier_step         = 1.0;
+    metadata.nof_grid_subcarriers         = subcarriers;
+    input.invocation.struct_size          = sizeof(input.invocation);
+    input.invocation.abi_major            = OCUDU_DAPP_ABI_MAJOR_V1;
+    input.invocation.worker_id            = worker_id;
+    input.channel.struct_size             = sizeof(input.channel);
+    input.channel.abi_major               = OCUDU_DAPP_ABI_MAJOR_V1;
+    input.channel.metadata_schema_id      = OCUDU_DAPP_METADATA_CHANNEL_EMULATOR_V1;
+    input.channel.metadata_schema_version = 1;
+    input.channel.metadata                = {&metadata, sizeof(metadata), 0};
+    input.grid                            = view(grid.data(),
+                      OCUDU_DAPP_LAYOUT_CHANNEL_EMULATOR_GRID_CBF16_V1,
+                      OCUDU_DAPP_ACCESS_READ_V1 | OCUDU_DAPP_ACCESS_WRITE_V1,
+                      1);
+    output.mirror =
+        view(mirror.data(), OCUDU_DAPP_LAYOUT_CHANNEL_EMULATOR_MIRROR_CBF16_V1, OCUDU_DAPP_ACCESS_WRITE_V1, 2);
+  }
+
+  static ocudu_dapp_tensor_view_v1 view(uint32_t* data, uint32_t layout, uint32_t access, uint64_t allocation)
+  {
+    ocudu_dapp_tensor_view_v1 tensor{};
+    tensor.struct_size           = sizeof(tensor);
+    tensor.abi_major             = OCUDU_DAPP_ABI_MAJOR_V1;
+    tensor.domain                = OCUDU_DAPP_MEM_HOST_V1;
+    tensor.backend_id            = OCUDU_DAPP_BACKEND_HOST_V1;
+    tensor.element_type          = OCUDU_DAPP_ELEMENT_CBF16_V1;
+    tensor.rank                  = 3;
+    tensor.access                = access | OCUDU_DAPP_ACCESS_HOST_VISIBLE_V1;
+    tensor.allocation_id         = allocation;
+    tensor.allocation_generation = 1;
+    tensor.lease_token           = 1;
+    tensor.native_handle         = reinterpret_cast<uintptr_t>(data);
+    tensor.layout_id             = layout;
+    tensor.layout_version        = 1;
+    tensor.dimensions[0]         = ports;
+    tensor.dimensions[1]         = symbols;
+    tensor.dimensions[2]         = subcarriers;
+    tensor.byte_strides[0]       = port_stride * sizeof(uint32_t);
+    tensor.byte_strides[1]       = symbol_stride * sizeof(uint32_t);
+    tensor.byte_strides[2]       = sizeof(uint32_t);
+    tensor.byte_length           = ports * port_stride * sizeof(uint32_t);
+    return tensor;
+  }
+
+  std::vector<uint32_t>                   grid;
+  std::vector<uint32_t>                   mirror;
+  ocudu_dapp_channel_emulator_metadata_v1 metadata{};
+  ocudu_dapp_channel_emulator_input_v1    input{};
+  ocudu_dapp_channel_emulator_output_v1   output{};
+};
+
+TEST(dapp_native_instance, channel_emulator_worker_processes_the_strided_grid_in_place)
+{
+  fixture_control control;
+  auto            created = create_class_a_channel_fixture(control);
+  ASSERT_TRUE(created);
+  advance_to_active(*created.instance);
+  auto worker = created.instance->create_worker(OCUDU_DAPP_INTERFACE_CHANNEL_EMULATOR_V1, 6);
+  ASSERT_TRUE(worker) << worker.detail;
+  EXPECT_EQ(worker.worker->backend_id(), OCUDU_DAPP_BACKEND_HOST_V1);
+
+  // Every element of the tensor is halved in place and mirrored; the padding is untouched.
+  channel_invocation_fixture call(6);
+  EXPECT_TRUE(worker.worker->invoke(call.input, call.output));
+  EXPECT_EQ(control.data_invocations.load(std::memory_order_relaxed), 1U);
+  for (uint32_t port = 0; port != call.ports; ++port) {
+    for (uint32_t symbol = 0; symbol != call.symbols; ++symbol) {
+      for (uint32_t k = 0; k != call.subcarriers; ++k) {
+        const size_t index = port * call.port_stride + symbol * call.symbol_stride + k;
+        EXPECT_EQ(call.grid[index], 0x3f003f00U);
+        EXPECT_EQ(call.mirror[index], 0x3f003f00U);
+      }
+    }
+  }
+  EXPECT_EQ(call.grid[call.subcarriers], 0x3f803f80U);
+
+  // Outside the profile (PRACH, three ports, more subcarriers) and malformed requests do not reach the module.
+  const auto reason_count = [&](class_a_fallback_reason reason) {
+    return created.instance->health().class_a_fallbacks.reasons[static_cast<std::size_t>(reason)];
+  };
+  {
+    channel_invocation_fixture prach(6);
+    prach.metadata.direction = OCUDU_DAPP_CHANNEL_EMULATOR_PRACH_V1;
+    EXPECT_EQ(worker.worker->invoke(prach.input, prach.output).status, OCUDU_DAPP_UNSUPPORTED_V1);
+    EXPECT_EQ(reason_count(class_a_fallback_reason::unsupported_allocation), 1U);
+  }
+  const auto invalid = {
+      +[](channel_invocation_fixture& call) { call.input.grid.layout_id = 0; },
+      +[](channel_invocation_fixture& call) { call.input.grid.access = OCUDU_DAPP_ACCESS_READ_V1; },
+      +[](channel_invocation_fixture& call) { call.input.grid.byte_strides[2] = 8; },
+      +[](channel_invocation_fixture& call) { call.input.grid.dimensions[1] = 13; },
+      +[](channel_invocation_fixture& call) {
+        call.output.mirror.layout_id = OCUDU_DAPP_LAYOUT_CHANNEL_EMULATOR_GRID_CBF16_V1;
+      },
+      +[](channel_invocation_fixture& call) { call.output.mirror.domain = OCUDU_DAPP_MEM_ACCELERATOR_DEVICE_V1; },
+  };
+  for (const auto corrupt : invalid) {
+    channel_invocation_fixture call_invalid(6);
+    corrupt(call_invalid);
+    EXPECT_EQ(worker.worker->invoke(call_invalid.input, call_invalid.output).status, OCUDU_DAPP_INVALID_INPUT_V1);
+  }
+  EXPECT_EQ(reason_count(class_a_fallback_reason::invalid_input), invalid.size());
+  {
+    channel_invocation_fixture malformed(6);
+    malformed.metadata.nof_symbols_per_slot = 13;
+    EXPECT_EQ(worker.worker->invoke(malformed.input, malformed.output).status, OCUDU_DAPP_UNSUPPORTED_V1);
+    EXPECT_EQ(reason_count(class_a_fallback_reason::unsupported_metadata), 1U);
+  }
+  EXPECT_EQ(control.data_invocations.load(std::memory_order_relaxed), 1U);
+
+  // A module that swaps the host-owned mirror produced an invalid output.
+  control.replace_data_output.store(true, std::memory_order_relaxed);
+  channel_invocation_fixture replaced(6);
+  const auto                 result = worker.worker->invoke(replaced.input, replaced.output);
+  EXPECT_NE(result.status, OCUDU_DAPP_OK_V1);
+  EXPECT_TRUE(result.invoke_fallback);
+  worker.worker.reset();
+  EXPECT_TRUE(created.instance->drain(std::chrono::steady_clock::now() + 100ms));
+  EXPECT_TRUE(created.instance->unload());
+}
 
 TEST(dapp_native_instance, prach_detector_worker_invokes_the_module_with_validated_tensors)
 {

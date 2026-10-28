@@ -85,6 +85,16 @@
         "restricted_set_mask": {"type": "integer", "minimum": 1, "maximum": 7}
       }
     },
+    "channel_emulator_profile": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["max_ports", "max_subcarriers", "direction_mask"],
+      "properties": {
+        "max_ports": {"type": "integer", "minimum": 1, "maximum": 8},
+        "max_subcarriers": {"type": "integer", "minimum": 1, "maximum": 3300},
+        "direction_mask": {"type": "integer", "minimum": 1, "maximum": 7}
+      }
+    },
     "interface": {
       "type": "object",
       "additionalProperties": false,
@@ -103,7 +113,8 @@
         "capabilities": {"type": "integer", "minimum": 0},
         "pusch_profile": {"$ref": "#/$defs/pusch_profile"},
         "srs_profile": {"$ref": "#/$defs/srs_profile"},
-        "prach_profile": {"$ref": "#/$defs/prach_profile"}
+        "prach_profile": {"$ref": "#/$defs/prach_profile"},
+        "channel_emulator_profile": {"$ref": "#/$defs/channel_emulator_profile"}
       }
     }
   }

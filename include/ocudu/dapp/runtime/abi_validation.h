@@ -28,8 +28,8 @@ enum class validation_error {
 };
 
 /// True for the Class-A (inline L1) interfaces this host implements. Their use-case profile is
-/// ocudu_dapp_srs_profile_v1 for the SRS channel estimator, ocudu_dapp_prach_profile_v1 for the PRACH detector and
-/// ocudu_dapp_pusch_profile_v1 otherwise.
+/// ocudu_dapp_srs_profile_v1 for the SRS channel estimator, ocudu_dapp_prach_profile_v1 for the PRACH detector,
+/// ocudu_dapp_channel_emulator_profile_v1 for the channel emulator and ocudu_dapp_pusch_profile_v1 otherwise.
 bool is_class_a_interface(uint32_t interface_id) noexcept;
 
 validation_error validate_tensor_view(const ocudu_dapp_tensor_view_v1& view) noexcept;

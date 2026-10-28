@@ -87,6 +87,13 @@ PrachProfile ::= SEQUENCE {
   ...
 }
 
+ChannelEmulatorProfile ::= SEQUENCE {
+  maxPorts          INTEGER (1..8),
+  maxSubcarriers    INTEGER (1..3300),
+  directionMask     INTEGER (1..7),
+  ...
+}
+
 InterfaceRecord ::= SEQUENCE {
   interfaceId      INTEGER (1..4294967295),
   interfaceMajor   INTEGER (0..65535),
@@ -100,7 +107,8 @@ InterfaceRecord ::= SEQUENCE {
   bindingRequirement BindingRequirement OPTIONAL,
   bindingState       BindingState OPTIONAL,
   srsProfile         SrsProfile OPTIONAL,
-  prachProfile       PrachProfile OPTIONAL
+  prachProfile       PrachProfile OPTIONAL,
+  channelEmulatorProfile ChannelEmulatorProfile OPTIONAL
 }
 
 PackageRecord ::= SEQUENCE {

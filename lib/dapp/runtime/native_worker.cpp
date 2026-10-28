@@ -227,6 +227,7 @@ struct native_worker::implementation {
   std::optional<ocudu_dapp_pusch_profile_v1>     pusch_profile;
   std::optional<ocudu_dapp_srs_profile_v1>        srs_profile;
   std::optional<ocudu_dapp_prach_profile_v1>      prach_profile;
+  std::optional<ocudu_dapp_channel_emulator_profile_v1> channel_emulator_profile;
   uint32_t                                       selected_backend{};
   void*                                          host_context{};
   std::shared_ptr<native_control_context>         control_context;
@@ -492,6 +493,9 @@ native_worker_create_result native_worker::create(native_instance& owner, uint32
         implementation_->srs_profile = *static_cast<const ocudu_dapp_srs_profile_v1*>(descriptor->use_case_profile);
       } else if (interface_id == OCUDU_DAPP_INTERFACE_PRACH_DETECTOR_V1) {
         implementation_->prach_profile = *static_cast<const ocudu_dapp_prach_profile_v1*>(descriptor->use_case_profile);
+      } else if (interface_id == OCUDU_DAPP_INTERFACE_CHANNEL_EMULATOR_V1) {
+        implementation_->channel_emulator_profile =
+            *static_cast<const ocudu_dapp_channel_emulator_profile_v1*>(descriptor->use_case_profile);
       } else {
         implementation_->pusch_profile = *static_cast<const ocudu_dapp_pusch_profile_v1*>(descriptor->use_case_profile);
       }
@@ -632,6 +636,32 @@ native_invocation_result native_worker::invoke(const ocudu_dapp_prach_detector_i
         return valid_output_tensor(output.detections) && same_tensor_storage(detections_storage, output.detections) &&
                (energy_storage.struct_size == 0 ? output.window_energy.struct_size == 0
                                                 : same_tensor_storage(energy_storage, output.window_energy));
+      });
+}
+
+native_invocation_result native_worker::invoke(const ocudu_dapp_channel_emulator_input_v1& input,
+                                               ocudu_dapp_channel_emulator_output_v1&      output) noexcept
+{
+  if (state->bound_interface_id != OCUDU_DAPP_INTERFACE_CHANNEL_EMULATOR_V1 || !state->channel_emulator_profile) {
+    return {OCUDU_DAPP_INVALID_INPUT_V1, true};
+  }
+  if (!valid_invocation(input.invocation, state->bound_worker_id)) {
+    state->incident_source->record(class_a_fallback_reason::invalid_input);
+    return {OCUDU_DAPP_INVALID_INPUT_V1, true};
+  }
+  if (const auto reason = classify_channel_emulator_input(*state->channel_emulator_profile, input, output)) {
+    state->incident_source->record(*reason);
+    return {*reason == class_a_fallback_reason::invalid_input ? OCUDU_DAPP_INVALID_INPUT_V1 : OCUDU_DAPP_UNSUPPORTED_V1,
+            true};
+  }
+  const auto  mirror_storage = output.mirror;
+  const auto* api            = static_cast<const ocudu_dapp_channel_emulator_interface_v1*>(state->interface_vtable);
+  return state->call(
+      input.invocation,
+      [&]() { return api->invoke(state->worker_context, &input, &output); },
+      [&]() {
+        return mirror_storage.struct_size == 0 ? output.mirror.struct_size == 0
+                                               : same_tensor_storage(mirror_storage, output.mirror);
       });
 }
 

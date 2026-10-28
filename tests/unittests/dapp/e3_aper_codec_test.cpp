@@ -6,6 +6,7 @@
 #include "ocudu/dapp/e3/management_service.h"
 #include "ocudu/dapp/e3/portable_data_store.h"
 #include "ocudu/dapp/runtime/pusch_route_table.h"
+#include "ocudu/dapp/use_cases/v1/channel_emulator.h"
 #include "ocudu/dapp/use_cases/v1/prach_detector.h"
 #include "ocudu/dapp/use_cases/v1/srs_channel_estimator.h"
 #include "ocudu/scheduler/dapp/quiet_reservation.h"
@@ -513,6 +514,11 @@ TEST(dapp_e3_aper_codec, roundtrips_inventory_and_management_payloads)
   prach_detector.srs.reset();
   prach_detector.prach = interface_record::prach_profile{4, 257, 1};
   package.interfaces.push_back(prach_detector);
+  interface_record channel_emulator = prach_detector;
+  channel_emulator.interface_id     = OCUDU_DAPP_INTERFACE_CHANNEL_EMULATOR_V1;
+  channel_emulator.prach.reset();
+  channel_emulator.channel_emulator = interface_record::channel_emulator_profile{4, 3300, 7};
+  package.interfaces.push_back(channel_emulator);
   package.compatible = true;
   std::fill(package.content_digest.begin(), package.content_digest.end(), 0x5a);
   package.signature_status = package_signature_status::verified;
@@ -588,6 +594,12 @@ TEST(dapp_e3_aper_codec, roundtrips_inventory_and_management_payloads)
   EXPECT_FALSE(prach_detector_decoded.srs);
   ASSERT_TRUE(prach_detector_decoded.prach);
   EXPECT_EQ(*prach_detector_decoded.prach, (interface_record::prach_profile{4, 257, 1}));
+  EXPECT_FALSE(prach_detector_decoded.channel_emulator);
+  const auto& channel_emulator_decoded = decoded_inventory.packages[0].interfaces[4];
+  EXPECT_FALSE(channel_emulator_decoded.pusch);
+  EXPECT_FALSE(channel_emulator_decoded.prach);
+  ASSERT_TRUE(channel_emulator_decoded.channel_emulator);
+  EXPECT_EQ(*channel_emulator_decoded.channel_emulator, (interface_record::channel_emulator_profile{4, 3300, 7}));
   EXPECT_EQ(decoded_inventory.instances[0].state, OCUDU_DAPP_STATE_ACTIVE_V1);
   EXPECT_EQ(decoded_inventory.instances[0].interfaces[0].requirement, binding_requirement::optional);
   EXPECT_EQ(decoded_inventory.instances[0].interfaces[0].state, binding_state::unavailable);

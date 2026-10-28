@@ -635,6 +635,11 @@ void print_interface(const interface_record& interface, std::string_view indent)
               << std::hex << interface.prach->format_mask << " restricted-set-mask=0x"
               << interface.prach->restricted_set_mask << std::dec << '\n';
   }
+  if (interface.channel_emulator) {
+    std::cout << indent << "  channel-emulator-profile max-ports=" << interface.channel_emulator->max_nof_ports
+              << " max-subcarriers=" << interface.channel_emulator->max_nof_subcarriers << " direction-mask=0x"
+              << std::hex << interface.channel_emulator->direction_mask << std::dec << '\n';
+  }
 }
 
 void print_operation(const operation_result& result, std::string_view indent)

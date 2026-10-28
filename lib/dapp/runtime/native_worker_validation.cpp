@@ -360,6 +360,64 @@ classify_prach_detector_input(const ocudu_dapp_prach_profile_v1&         profile
   return std::nullopt;
 }
 
+std::optional<class_a_fallback_reason>
+classify_channel_emulator_input(const ocudu_dapp_channel_emulator_profile_v1& profile,
+                                const ocudu_dapp_channel_emulator_input_v1&   input,
+                                const ocudu_dapp_channel_emulator_output_v1&  output) noexcept
+{
+  constexpr uint32_t wrapper_minimum =
+      offsetof(ocudu_dapp_typed_metadata_v1, metadata) + sizeof(input.channel.metadata);
+  constexpr uint32_t metadata_minimum = offsetof(ocudu_dapp_channel_emulator_metadata_v1, reserved);
+  const auto&        wrapper          = input.channel;
+  if (wrapper.struct_size < wrapper_minimum || wrapper.abi_major != OCUDU_DAPP_ABI_MAJOR_V1 ||
+      wrapper.metadata_schema_id != OCUDU_DAPP_METADATA_CHANNEL_EMULATOR_V1 || wrapper.metadata_schema_version != 1 ||
+      wrapper.metadata.data == nullptr || wrapper.metadata.size < metadata_minimum) {
+    return class_a_fallback_reason::unsupported_metadata;
+  }
+  const auto& channel = *static_cast<const ocudu_dapp_channel_emulator_metadata_v1*>(wrapper.metadata.data);
+  if (channel.struct_size < metadata_minimum || channel.abi_major != OCUDU_DAPP_ABI_MAJOR_V1 || channel.flags != 0 ||
+      channel.direction >= OCUDU_DAPP_CHANNEL_EMULATOR_DIRECTION_COUNT_V1 || channel.nof_ports == 0 ||
+      channel.nof_symbols == 0 || channel.nof_subcarriers == 0 ||
+      (channel.nof_symbols_per_slot != 12 && channel.nof_symbols_per_slot != 14) ||
+      (channel.direction != OCUDU_DAPP_CHANNEL_EMULATOR_PRACH_V1 &&
+       channel.first_symbol + channel.nof_symbols > channel.nof_symbols_per_slot) ||
+      !std::isfinite(channel.subcarrier_spacing_hz) || !(channel.subcarrier_spacing_hz > 0.0) ||
+      !std::isfinite(channel.slot_duration_s) || !(channel.slot_duration_s > 0.0) ||
+      !std::isfinite(channel.carrier_frequency_hz) || channel.carrier_frequency_hz < 0.0 ||
+      !std::isfinite(channel.grid_subcarrier_first) || !std::isfinite(channel.grid_subcarrier_step) ||
+      !(channel.grid_subcarrier_step > 0.0) || channel.nof_grid_subcarriers == 0) {
+    return class_a_fallback_reason::unsupported_metadata;
+  }
+  // The grid is processed in place: readable and writable, a 4-byte subcarrier stride, the metadata's shape. A
+  // mirror, when present, has the grid's shape and memory.
+  const auto& grid = input.grid;
+  if (!use_case_tensor(grid,
+                       OCUDU_DAPP_ELEMENT_CBF16_V1,
+                       OCUDU_DAPP_LAYOUT_CHANNEL_EMULATOR_GRID_CBF16_V1,
+                       {channel.nof_ports, channel.nof_symbols, channel.nof_subcarriers},
+                       true) ||
+      (grid.access & OCUDU_DAPP_ACCESS_READ_V1) == 0 || grid.byte_strides[2] != sizeof(uint32_t)) {
+    return class_a_fallback_reason::invalid_input;
+  }
+  if (output.mirror.struct_size != 0 &&
+      (!use_case_tensor(output.mirror,
+                        OCUDU_DAPP_ELEMENT_CBF16_V1,
+                        OCUDU_DAPP_LAYOUT_CHANNEL_EMULATOR_MIRROR_CBF16_V1,
+                        {channel.nof_ports, channel.nof_symbols, channel.nof_subcarriers},
+                        true) ||
+       output.mirror.byte_strides[2] != sizeof(uint32_t) || !same_memory(grid, output.mirror))) {
+    return class_a_fallback_reason::invalid_input;
+  }
+  if (channel.nof_ports > profile.max_nof_ports) {
+    return class_a_fallback_reason::unsupported_rx_ports;
+  }
+  if ((profile.direction_mask & (1U << channel.direction)) == 0 ||
+      channel.nof_subcarriers > profile.max_nof_subcarriers) {
+    return class_a_fallback_reason::unsupported_allocation;
+  }
+  return std::nullopt;
+}
+
 class_a_fallback_reason status_reason(ocudu_dapp_status_v1 status) noexcept
 {
   switch (status) {
@@ -557,6 +615,8 @@ const ocudu_dapp_worker_api_v1* get_worker_api(const ocudu_dapp_interface_descri
       return &static_cast<const ocudu_dapp_srs_channel_estimator_interface_v1*>(descriptor.interface_vtable)->worker;
     case OCUDU_DAPP_INTERFACE_PRACH_DETECTOR_V1:
       return &static_cast<const ocudu_dapp_prach_detector_interface_v1*>(descriptor.interface_vtable)->worker;
+    case OCUDU_DAPP_INTERFACE_CHANNEL_EMULATOR_V1:
+      return &static_cast<const ocudu_dapp_channel_emulator_interface_v1*>(descriptor.interface_vtable)->worker;
     case OCUDU_DAPP_INTERFACE_EQUALIZER_V1:
       return &static_cast<const ocudu_dapp_equalizer_interface_v1*>(descriptor.interface_vtable)->worker;
     case OCUDU_DAPP_INTERFACE_RECEIVER_V1:
@@ -583,6 +643,9 @@ bool valid_interface_callback(const ocudu_dapp_interface_descriptor_v1& descript
              nullptr;
     case OCUDU_DAPP_INTERFACE_PRACH_DETECTOR_V1:
       return static_cast<const ocudu_dapp_prach_detector_interface_v1*>(descriptor.interface_vtable)->invoke != nullptr;
+    case OCUDU_DAPP_INTERFACE_CHANNEL_EMULATOR_V1:
+      return static_cast<const ocudu_dapp_channel_emulator_interface_v1*>(descriptor.interface_vtable)->invoke !=
+             nullptr;
     case OCUDU_DAPP_INTERFACE_EQUALIZER_V1:
       return static_cast<const ocudu_dapp_equalizer_interface_v1*>(descriptor.interface_vtable)->invoke != nullptr;
     case OCUDU_DAPP_INTERFACE_RECEIVER_V1:

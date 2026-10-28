@@ -8,6 +8,7 @@
 
 #include "ocudu/dapp/abi/v1/module.h"
 #include "ocudu/dapp/runtime/instance_runtime.h"
+#include "ocudu/dapp/use_cases/v1/channel_emulator.h"
 #include "ocudu/dapp/use_cases/v1/channel_estimator.h"
 #include "ocudu/dapp/use_cases/v1/equalizer.h"
 #include "ocudu/dapp/use_cases/v1/prach_detector.h"
@@ -54,6 +55,13 @@ std::optional<class_a_fallback_reason>
 classify_prach_detector_input(const ocudu_dapp_prach_profile_v1&         profile,
                               const ocudu_dapp_prach_detector_input_v1&  input,
                               const ocudu_dapp_prach_detector_output_v1& output) noexcept;
+
+/// Checks a channel emulator invocation: a malformed request is invalid_input, well-formed elements outside the
+/// module's declared profile are unsupported_allocation (directions, subcarriers) or unsupported_rx_ports.
+std::optional<class_a_fallback_reason>
+classify_channel_emulator_input(const ocudu_dapp_channel_emulator_profile_v1& profile,
+                                const ocudu_dapp_channel_emulator_input_v1&   input,
+                                const ocudu_dapp_channel_emulator_output_v1&  output) noexcept;
 
 class_a_fallback_reason status_reason(ocudu_dapp_status_v1 status) noexcept;
 

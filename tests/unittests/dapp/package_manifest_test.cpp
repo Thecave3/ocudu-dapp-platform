@@ -10,6 +10,7 @@
 #include "ocudu/dapp/runtime/instance_manager.h"
 #include "ocudu/dapp/runtime/native_hook_point.h"
 #include "ocudu/dapp/runtime/package_manifest.h"
+#include "ocudu/dapp/use_cases/v1/channel_emulator.h"
 #include "ocudu/dapp/use_cases/v1/prach_detector.h"
 #include "ocudu/dapp/use_cases/v1/spectrum.h"
 #include "ocudu/dapp/use_cases/v1/srs_channel_estimator.h"
@@ -700,6 +701,58 @@ TEST(dapp_package_manifest, parses_and_bounds_the_srs_channel_estimator_profile)
   auto pusch                             = document;
   pusch["interfaces"][0]["interface_id"] = OCUDU_DAPP_INTERFACE_CHANNEL_ESTIMATOR_V1;
   expect_rejected(pusch);
+}
+
+TEST(dapp_package_manifest, parses_and_bounds_the_channel_emulator_profile)
+{
+  auto document                                         = valid_manifest();
+  document["interfaces"][0]["interface_id"]             = OCUDU_DAPP_INTERFACE_CHANNEL_EMULATOR_V1;
+  document["interfaces"][0]["class"]                    = "A";
+  document["interfaces"][0]["threading"]                = "per_worker";
+  document["interfaces"][0]["channel_emulator_profile"] = {
+      {"max_ports", 8}, {"max_subcarriers", 3300}, {"direction_mask", 7}};
+  temporary_manifest manifest(document);
+  auto               parsed = read_package_manifest(DAPP_TEST_CATALOG, manifest.filename);
+  ASSERT_TRUE(parsed) << parsed.detail;
+  const auto& interface = parsed.package->interfaces[0];
+  ASSERT_TRUE(interface.channel_emulator);
+  EXPECT_FALSE(interface.pusch);
+  EXPECT_FALSE(interface.prach);
+  EXPECT_EQ(*interface.channel_emulator, (interface_record::channel_emulator_profile{8, 3300, 7}));
+
+  const auto expect_rejected = [](json invalid) {
+    temporary_manifest rejected(invalid);
+    EXPECT_FALSE(read_package_manifest(DAPP_TEST_CATALOG, rejected.filename)) << invalid.dump();
+  };
+  for (const auto& [field, value] : std::initializer_list<std::pair<const char*, int>>{{"max_ports", 0},
+                                                                                       {"max_ports", 9},
+                                                                                       {"max_subcarriers", 0},
+                                                                                       {"max_subcarriers", 3301},
+                                                                                       {"direction_mask", 0},
+                                                                                       {"direction_mask", 8},
+                                                                                       {"direction_mask", -1}}) {
+    auto invalid                                                = document;
+    invalid["interfaces"][0]["channel_emulator_profile"][field] = value;
+    expect_rejected(invalid);
+  }
+  auto unknown_field                                                  = document;
+  unknown_field["interfaces"][0]["channel_emulator_profile"]["flags"] = 0;
+  expect_rejected(unknown_field);
+  // The channel emulator carries exactly its own profile.
+  auto missing = document;
+  missing["interfaces"][0].erase("channel_emulator_profile");
+  expect_rejected(missing);
+  auto with_pusch                              = missing;
+  with_pusch["interfaces"][0]["pusch_profile"] = {{"max_prb", 275},
+                                                  {"max_rx_ports", 64},
+                                                  {"max_layers", 2},
+                                                  {"modulation_mask", 15},
+                                                  {"dmrs_type_mask", 3},
+                                                  {"flags", 0}};
+  expect_rejected(with_pusch);
+  auto not_class_a                      = document;
+  not_class_a["interfaces"][0]["class"] = "C";
+  expect_rejected(not_class_a);
 }
 
 TEST(dapp_package_manifest, parses_and_bounds_the_prach_detector_profile)
