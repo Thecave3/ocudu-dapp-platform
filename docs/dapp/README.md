@@ -72,6 +72,7 @@ guides reference. The remaining guides are references for one aspect each:
 | [runtime_catalog.md](runtime_catalog.md) | Signed native-package admission without restarting; trust and lifecycle boundaries |
 | [pusch_routing.md](pusch_routing.md) | Several CE/EQ/RX dApps active at once, each UE's PUSCH routed to one of them or to the stock receiver over E3 |
 | [srs_channel_estimator.md](srs_channel_estimator.md) | The Class-A SRS channel estimator: contract, backends, profile, metrics, datasets from `srs.channel` |
+| [prach_detector.md](prach_detector.md) | The Class-A PRACH detector: contract, backends, profile, enabling it in a gNB, metrics |
 | [receiver_metric_qualification.md](receiver_metric_qualification.md) | Comparable CUDA receiver metrics, scheduler adaptation counters, and controlled OTA qualification |
 | [e3_wire.md](e3_wire.md) | Carriers (local socket, E3AP over SCTP, E3 data profile), APER layout, telemetry streams, interop notes |
 | [e3_system_design.md](e3_system_design.md) | Runtime architecture, timing classes, composition |

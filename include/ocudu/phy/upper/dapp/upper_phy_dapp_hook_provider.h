@@ -11,6 +11,7 @@ namespace ocudu {
 
 class dmrs_pusch_estimator_factory;
 class phy_tap;
+class prach_detector_factory;
 class pusch_dapp_channel_estimator_target;
 class pusch_demodulator_factory;
 class srs_estimator_factory;
@@ -55,6 +56,13 @@ public:
   /// Class-C SRS publication then observes whichever estimate was produced. \p max_nof_prb is the uplink bandwidth.
   virtual std::shared_ptr<srs_estimator_factory>
   decorate_srs_estimator(std::shared_ptr<srs_estimator_factory> fallback, unsigned nof_lanes, unsigned max_nof_prb) = 0;
+
+  /// \brief Decorates every PRACH detector with the Class-A PRACH detector hook.
+  ///
+  /// The module replaces \p fallback for the occasions it serves. \p nof_lanes is the PRACH executor concurrency, the
+  /// number of detections that run at once.
+  virtual std::shared_ptr<prach_detector_factory>
+  decorate_prach_detector(std::shared_ptr<prach_detector_factory> fallback, unsigned nof_lanes) = 0;
 
   /// Wraps one per-cell/per-shard legacy PHY tap with the dApp resource-grid publication adapter.
   virtual std::unique_ptr<phy_tap> wrap_phy_tap(upper_phy_dapp_producer_context context,

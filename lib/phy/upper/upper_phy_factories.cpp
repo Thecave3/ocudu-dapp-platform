@@ -829,6 +829,14 @@ create_ul_processor_factory(const upper_phy_factory_configuration& config,
                                            config.prach_acceleration_mode,
                                            use_prach_acceleration ? "CUDA" : "host");
 
+  // The Class-A PRACH hook decorates each detector, OCUDU's (host or CUDA) detector remaining the fallback; the pool
+  // below creates one detector per concurrent PRACH worker, each on its own lane.
+  if (dependencies.dapp_hooks) {
+    prach_factory = dependencies.dapp_hooks->decorate_prach_detector(
+        std::move(prach_factory), dependencies.executors.prach_executor.max_concurrency);
+    report_fatal_error_if_not(prach_factory, "Invalid dApp-decorated PRACH detector factory.");
+  }
+
   // Create PRACH detector pool factory if more than one thread is used.
   if (dependencies.executors.prach_executor.max_concurrency > 1) {
     prach_factory = create_prach_detector_pool_factory(std::move(prach_factory),

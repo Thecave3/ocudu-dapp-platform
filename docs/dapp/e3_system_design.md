@@ -62,7 +62,8 @@ Working version **v1**.
 
 Interface ids (v1 references): spectrum `0x00010001`, SRS–ISAC `0x00010002`,
 CE `0x00010003`, EQ `0x00010004`, RX `0x00010005`, scheduler `0x00010006`,
-SRS channel estimator `0x00010007`.
+SRS channel estimator `0x00010007`, PRACH detector `0x00010009` (`0x00010008` is
+allocated out of tree, `OCUDU_DAPP_INTERFACE_ID_ALLOCATED_OUT_OF_TREE_V1`).
 
 ## Package admission path
 

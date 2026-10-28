@@ -4,7 +4,9 @@
 #include "ocudu/dapp/use_cases/v1/spectrum.h"
 #include "ocudu/dapp/use_cases/v1/srs_isac.h"
 #include "ocudu/phy/support/resource_grid_reader.h"
+#include "ocudu/phy/upper/channel_processors/prach/factories.h"
 #include "ocudu/phy/upper/channel_processors/pusch/factories.h"
+#include "ocudu/phy/upper/dapp/prach_dapp_detector.h"
 #include "ocudu/phy/upper/dapp/pusch_dapp_channel_estimator.h"
 #include "ocudu/phy/upper/dapp/pusch_dapp_demodulator.h"
 #include "ocudu/phy/upper/dapp/srs_dapp_channel_estimator.h"
@@ -453,11 +455,13 @@ public:
                                     std::shared_ptr<pusch_dapp_channel_estimator_target> channel_estimator_,
                                     std::shared_ptr<pusch_dapp_demodulator_target>       demodulator_,
                                     uint32_t                                             nof_srs_lanes_,
-                                    std::shared_ptr<srs_dapp_channel_estimator_target>   srs_channel_estimator_) :
+                                    std::shared_ptr<srs_dapp_channel_estimator_target>   srs_channel_estimator_,
+                                    std::shared_ptr<prach_dapp_detector_target>          prach_detector_) :
     router(std::move(router_)),
     channel_estimator(std::move(channel_estimator_)),
     demodulator(std::move(demodulator_)),
     srs_channel_estimator(std::move(srs_channel_estimator_)),
+    prach_detector(std::move(prach_detector_)),
     nof_srs_lanes(nof_srs_lanes_)
   {
   }
@@ -531,6 +535,18 @@ public:
     return router ? std::make_shared<srs_estimator_factory_decorator>(std::move(fallback), router, lanes) : fallback;
   }
 
+  std::shared_ptr<prach_detector_factory> decorate_prach_detector(std::shared_ptr<prach_detector_factory> fallback,
+                                                                  unsigned nof_lanes) override
+  {
+    if (!fallback || !prach_detector) {
+      return fallback;
+    }
+    return create_prach_dapp_detector_factory(std::move(fallback),
+                                              prach_detector,
+                                              create_prach_generator_factory_sw(),
+                                              {.nof_lanes = std::max(nof_lanes, 1U)});
+  }
+
   std::unique_ptr<phy_tap> wrap_phy_tap(upper_phy_dapp_producer_context context,
                                         std::unique_ptr<phy_tap>        fallback) override
   {
@@ -545,6 +561,7 @@ private:
   std::shared_ptr<pusch_dapp_channel_estimator_target> channel_estimator;
   std::shared_ptr<pusch_dapp_demodulator_target>       demodulator;
   std::shared_ptr<srs_dapp_channel_estimator_target>   srs_channel_estimator;
+  std::shared_ptr<prach_dapp_detector_target>          prach_detector;
   uint32_t                                             nof_srs_lanes{};
 };
 
@@ -555,13 +572,15 @@ ocudu::create_upper_phy_dapp_hook_provider(std::shared_ptr<upper_phy_dapp_data_r
                                            std::shared_ptr<pusch_dapp_channel_estimator_target> channel_estimator,
                                            std::shared_ptr<pusch_dapp_demodulator_target>       demodulator,
                                            uint32_t                                             nof_srs_lanes,
-                                           std::shared_ptr<srs_dapp_channel_estimator_target>   srs_channel_estimator)
+                                           std::shared_ptr<srs_dapp_channel_estimator_target>   srs_channel_estimator,
+                                           std::shared_ptr<prach_dapp_detector_target>          prach_detector)
 {
-  return router || channel_estimator || demodulator || srs_channel_estimator
+  return router || channel_estimator || demodulator || srs_channel_estimator || prach_detector
              ? std::make_shared<upper_phy_dapp_hook_provider_impl>(std::move(router),
                                                                    std::move(channel_estimator),
                                                                    std::move(demodulator),
                                                                    nof_srs_lanes,
-                                                                   std::move(srs_channel_estimator))
+                                                                   std::move(srs_channel_estimator),
+                                                                   std::move(prach_detector))
              : nullptr;
 }

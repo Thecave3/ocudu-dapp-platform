@@ -268,3 +268,9 @@ span<const cf_t> prach_generator_impl::generate(const prach_generator::configura
 
   return generate_y_u_v_short(get_sequence_number_short(root_sequence_index), cyclic_shift);
 }
+
+unsigned ocudu::prach_get_sequence_number(unsigned root_sequence_index, bool long_preamble)
+{
+  return long_preamble ? prach_generator_impl::get_sequence_number_long(root_sequence_index)
+                       : prach_generator_impl::get_sequence_number_short(root_sequence_index);
+}

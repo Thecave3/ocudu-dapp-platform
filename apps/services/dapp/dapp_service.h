@@ -174,6 +174,8 @@ struct dapp_service_config {
   /// active at once, each serving the UEs the E3 route table sends it.
   unsigned                                  pusch_route_slots{1};
   uint32_t                                  nof_srs_lanes{};
+  /// Lanes of the Class-A PRACH detector hook: the PRACH executor concurrency.
+  uint32_t                                  nof_prach_lanes{1};
   uint32_t                                  nof_scheduler_lanes{};
   uint32_t                                  max_scheduler_ul_prbs_avoided{};
   std::chrono::nanoseconds                  scheduler_deadline{std::chrono::microseconds(100)};

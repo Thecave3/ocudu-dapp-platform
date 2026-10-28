@@ -79,6 +79,9 @@ derive_dapp_service_config(app_services::dapp_service_config               confi
         return std::max(acc, cell.nof_uplink_producer_shards);
       });
   config.nof_srs_lanes = std::max<uint32_t>(execution.srs_executor.max_concurrency, max_uplink_producer_shards);
+  // The PRACH detector pool holds one detector per concurrent PRACH worker; without a pool the detections run one at
+  // a time.
+  config.nof_prach_lanes = std::max<uint32_t>(execution.prach_executor.max_concurrency, 1U);
   config.nof_scheduler_lanes =
       std::accumulate(high_cells.begin(), high_cells.end(), 0U, [](unsigned count, const odu::du_cell_config& cell) {
         return count + cell.rrm_policy_members.size() + 2;

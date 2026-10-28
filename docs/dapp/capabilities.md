@@ -53,6 +53,7 @@ message layout: [e3_wire.md](e3_wire.md); operations:
 |------|-------|------------------|-----------|-----------|
 | PUSCH CE / EQ / RX | A | Inline, enqueue-bound; completion tracked with soft wall budgets | In-process only | Replaces one L1 stage; conventional stage remains fallback |
 | SRS channel estimator | A | Inline on the SRS executor; completion tracked with a soft wall | In-process only | Replaces the SRS estimator; the host estimator remains fallback |
+| PRACH detector | A | Inline on the PRACH executor; completion tracked with a soft wall | In-process only | Replaces the PRACH detector; the host or CUDA detector remains fallback |
 | Scheduler policy | B | Complete boundary ~100 µs including validation and commit | In-process | Bounded intents under host allow flags; host stays the oracle |
 | Spectrum / SRS-ISAC observation | C | Open-loop; producer never waits | Native or supervised process | Publishes results into host caches; quiet requests need host grant |
 | Management and telemetry | E3 | Off the real-time path (management executors) | Local socket, SCTP | Full lifecycle/config/model/RAN control; push and pull observation |
@@ -73,7 +74,11 @@ A fourth Class-A interface replaces the SRS channel estimator
 (`srs_channel_estimator.h`, `0x00010007`): SRS pilots and reference sequences
 in, the wideband channel matrix, noise, EPRE, RSRP and time alignment out. Its
 contract, profile and metrics are in
-[srs_channel_estimator.md](srs_channel_estimator.md); the rest of this section
+[srs_channel_estimator.md](srs_channel_estimator.md). A fifth replaces the
+PRACH detector (`prach_detector.h`, `0x00010009`): the PRACH symbols of each
+port and the root sequences in, per-preamble detection, timing advance, metric
+and power out; see [prach_detector.md](prach_detector.md). The id `0x00010008`
+is allocated out of tree (`common.h`). The rest of this section
 describes the PUSCH interfaces.
 
 All three consume the same inputs — the received resource grid plus typed

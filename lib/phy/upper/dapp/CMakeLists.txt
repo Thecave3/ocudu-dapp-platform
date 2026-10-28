@@ -15,6 +15,7 @@ add_library(ocudu_phy_dapp_adapters STATIC
         native_receiver_resident_adapter.cpp
         pusch_dapp_channel_estimator.cpp
         pusch_dapp_demodulator.cpp
+        prach_dapp_detector.cpp
         pusch_resident_dapp.cpp
         resource_grid_tensor_adapter.cpp
         srs_dapp_channel_estimator.cpp
@@ -32,9 +33,13 @@ target_link_libraries(ocudu_phy_dapp_adapters PUBLIC
         ocudu_signal_processors
         ocudu_phy_support)
 target_link_libraries(ocudu_phy_dapp_adapters PRIVATE ocudu_native_control_context)
+if(OCUDU_DAPP_PRACH_PROFILE)
+    set_property(SOURCE prach_dapp_detector.cpp APPEND PROPERTY COMPILE_DEFINITIONS OCUDU_DAPP_PRACH_PROFILE)
+endif()
 if(CUDA_ACCEL_FOUND)
     target_sources(ocudu_phy_dapp_adapters PRIVATE
             class_c_cuda_export_pool.cpp
+            prach_dapp_detector_cuda.cu
             pusch_dapp_inline_receiver.cpp
             pusch_resident_dapp_cuda.cu
             srs_channel_estimate_cuda.cu
