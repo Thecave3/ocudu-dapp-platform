@@ -7,6 +7,7 @@
 #include "ocudu/dapp/runtime/package_manifest.h"
 #include "ocudu/dapp/use_cases/v1/channel_emulator.h"
 #include "ocudu/dapp/use_cases/v1/prach_detector.h"
+#include "ocudu/dapp/use_cases/v1/pucch_detector.h"
 #include "ocudu/dapp/use_cases/v1/scheduler.h"
 #include "ocudu/dapp/use_cases/v1/srs_channel_estimator.h"
 #include <algorithm>
@@ -737,7 +738,11 @@ std::vector<interface_record> instance_manager::describe_interfaces(const ocudu_
     std::optional<interface_record::srs_profile>   srs;
     std::optional<interface_record::prach_profile>            prach;
     std::optional<interface_record::channel_emulator_profile> channel_emulator;
-    if (source.use_case_profile != nullptr && source.interface_id == OCUDU_DAPP_INTERFACE_CHANNEL_EMULATOR_V1) {
+    std::optional<interface_record::pucch_profile>            pucch;
+    if (source.use_case_profile != nullptr && source.interface_id == OCUDU_DAPP_INTERFACE_PUCCH_DETECTOR_V1) {
+      const auto& profile = *static_cast<const ocudu_dapp_pucch_profile_v1*>(source.use_case_profile);
+      pucch = interface_record::pucch_profile{profile.max_nof_rx_ports, profile.format_mask, profile.max_nof_prb};
+    } else if (source.use_case_profile != nullptr && source.interface_id == OCUDU_DAPP_INTERFACE_CHANNEL_EMULATOR_V1) {
       const auto& profile = *static_cast<const ocudu_dapp_channel_emulator_profile_v1*>(source.use_case_profile);
       channel_emulator    = interface_record::channel_emulator_profile{
           profile.max_nof_ports, profile.max_nof_subcarriers, profile.direction_mask};
@@ -771,7 +776,8 @@ std::vector<interface_record> instance_manager::describe_interfaces(const ocudu_
                       binding_state::unbound,
                       srs,
                       prach,
-                      channel_emulator});
+                      channel_emulator,
+                      pucch});
   }
   return result;
 }

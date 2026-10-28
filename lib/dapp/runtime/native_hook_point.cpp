@@ -117,6 +117,10 @@ ocudu_dapp_status_v1 native_hook_point::stage_locked(native_instance&           
   activation = gate;
   selected_backend.store(backend, std::memory_order_release);
   selected_profile_flags.store(profile_flags, std::memory_order_release);
+  const native_profile_limits limits = workers.front()->profile_limits();
+  selected_max_nof_rx_ports.store(limits.max_nof_rx_ports, std::memory_order_release);
+  selected_format_mask.store(limits.format_mask, std::memory_order_release);
+  selected_max_nof_prb.store(limits.max_nof_prb, std::memory_order_release);
   selected_receiver_completion.store(receiver_completion, std::memory_order_release);
   is_bound.store(true, std::memory_order_release);
   for (uint32_t lane = 0; lane != lanes.size(); ++lane) {
@@ -168,6 +172,9 @@ ocudu_dapp_status_v1 native_hook_point::clear_locked(const std::shared_ptr<nativ
     is_bound.store(false, std::memory_order_release);
     selected_backend.store(OCUDU_DAPP_BACKEND_HOST_V1, std::memory_order_release);
     selected_profile_flags.store(0, std::memory_order_release);
+    selected_max_nof_rx_ports.store(0, std::memory_order_release);
+    selected_format_mask.store(0, std::memory_order_release);
+    selected_max_nof_prb.store(0, std::memory_order_release);
     selected_receiver_completion.store(false, std::memory_order_release);
     activation.reset();
   }
@@ -218,6 +225,13 @@ native_invocation_result native_hook_point::invoke(uint32_t                     
 native_invocation_result native_hook_point::invoke(uint32_t                                    lane,
                                                    const ocudu_dapp_channel_emulator_input_v1& input,
                                                    ocudu_dapp_channel_emulator_output_v1&      output) noexcept
+{
+  return dispatch(lane, [&](native_hook_slot& slot) { return slot.invoke(input, output); });
+}
+
+native_invocation_result native_hook_point::invoke(uint32_t                                  lane,
+                                                   const ocudu_dapp_pucch_detector_input_v1& input,
+                                                   ocudu_dapp_pucch_detector_output_v1&      output) noexcept
 {
   return dispatch(lane, [&](native_hook_slot& slot) { return slot.invoke(input, output); });
 }

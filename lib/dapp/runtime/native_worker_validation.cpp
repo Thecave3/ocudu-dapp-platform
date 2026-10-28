@@ -418,6 +418,236 @@ classify_channel_emulator_input(const ocudu_dapp_channel_emulator_profile_v1& pr
   return std::nullopt;
 }
 
+namespace {
+
+bool read_pucch_metadata(const ocudu_dapp_typed_metadata_v1&           wrapper,
+                         const ocudu_dapp_pucch_detector_metadata_v1*& metadata) noexcept
+{
+  constexpr uint32_t wrapper_minimum  = offsetof(ocudu_dapp_typed_metadata_v1, metadata) + sizeof(wrapper.metadata);
+  constexpr uint32_t metadata_minimum = offsetof(ocudu_dapp_pucch_detector_metadata_v1, reserved);
+  if (wrapper.struct_size < wrapper_minimum || wrapper.abi_major != OCUDU_DAPP_ABI_MAJOR_V1 ||
+      wrapper.metadata_schema_id != OCUDU_DAPP_METADATA_PUCCH_DETECTOR_V1 || wrapper.metadata_schema_version != 1 ||
+      wrapper.metadata.data == nullptr || wrapper.metadata.size < metadata_minimum) {
+    return false;
+  }
+  metadata = static_cast<const ocudu_dapp_pucch_detector_metadata_v1*>(wrapper.metadata.data);
+  return metadata->struct_size >= metadata_minimum && metadata->abi_major == OCUDU_DAPP_ABI_MAJOR_V1;
+}
+
+bool sequence_format(uint32_t format) noexcept
+{
+  return format == OCUDU_DAPP_PUCCH_FORMAT_0_V1 || format == OCUDU_DAPP_PUCCH_FORMAT_1_V1;
+}
+
+/// Codeword length E of a format 2, 3 or 4 reception, as per TS 38.212 Table 6.3.1.4-1, with \p nof_data_symbols
+/// symbols without DM-RS; zero when the reception has no valid length.
+uint32_t pucch_codeword_length(const ocudu_dapp_pucch_detector_metadata_v1& pucch, uint32_t nof_data_symbols) noexcept
+{
+  const uint32_t bits_per_symbol = (pucch.flags & OCUDU_DAPP_PUCCH_FLAG_PI2_BPSK_V1) != 0 ? 1U : 2U;
+  switch (pucch.format) {
+    case OCUDU_DAPP_PUCCH_FORMAT_2_V1:
+      // Eight data subcarriers per PRB, QPSK.
+      return 16U * pucch.nof_prb * pucch.nof_symbols;
+    case OCUDU_DAPP_PUCCH_FORMAT_3_V1:
+      return OCUDU_DAPP_PUCCH_SUBCARRIERS_PER_PRB_V1 * pucch.nof_prb * nof_data_symbols * bits_per_symbol;
+    case OCUDU_DAPP_PUCCH_FORMAT_4_V1: {
+      const uint32_t spread = OCUDU_DAPP_PUCCH_SUBCARRIERS_PER_PRB_V1 * nof_data_symbols * bits_per_symbol;
+      return pucch.occ_length != 0 && spread % pucch.occ_length == 0 ? spread / pucch.occ_length : 0;
+    }
+    default:
+      return 0;
+  }
+}
+
+/// The reception is one the PUCCH configuration of TS 38.211 Section 6.3.2 and TS 38.213 Section 9.2 can produce.
+bool consistent_pucch_metadata(const ocudu_dapp_pucch_detector_metadata_v1& pucch) noexcept
+{
+  constexpr uint32_t known_flags = OCUDU_DAPP_PUCCH_FLAG_INTRA_SLOT_HOPPING_V1 | OCUDU_DAPP_PUCCH_FLAG_PI2_BPSK_V1 |
+                                   OCUDU_DAPP_PUCCH_FLAG_ADDITIONAL_DMRS_V1 | OCUDU_DAPP_PUCCH_FLAG_EXTENDED_CP_V1;
+  constexpr uint32_t known_symbol_flags = OCUDU_DAPP_PUCCH_SYMBOL_DMRS_V1 | OCUDU_DAPP_PUCCH_SYMBOL_SECOND_HOP_V1;
+  if (pucch.format >= OCUDU_DAPP_PUCCH_FORMAT_COUNT_V1 || (pucch.flags & ~known_flags) != 0 ||
+      (pucch.subcarrier_spacing_hz != 15000U && pucch.subcarrier_spacing_hz != 30000U &&
+       pucch.subcarrier_spacing_hz != 60000U && pucch.subcarrier_spacing_hz != 120000U) ||
+      pucch.nof_rx_ports == 0 || pucch.nof_rx_ports > OCUDU_DAPP_PUCCH_MAX_RX_PORTS_V1) {
+    return false;
+  }
+  const bool sequence = sequence_format(pucch.format);
+  const bool short_format =
+      pucch.format == OCUDU_DAPP_PUCCH_FORMAT_0_V1 || pucch.format == OCUDU_DAPP_PUCCH_FORMAT_2_V1;
+  const bool multi_prb = pucch.format == OCUDU_DAPP_PUCCH_FORMAT_2_V1 || pucch.format == OCUDU_DAPP_PUCCH_FORMAT_3_V1;
+  const bool data_formats =
+      pucch.format == OCUDU_DAPP_PUCCH_FORMAT_3_V1 || pucch.format == OCUDU_DAPP_PUCCH_FORMAT_4_V1;
+  const bool     hopping      = (pucch.flags & OCUDU_DAPP_PUCCH_FLAG_INTRA_SLOT_HOPPING_V1) != 0;
+  const uint32_t slot_symbols = (pucch.flags & OCUDU_DAPP_PUCCH_FLAG_EXTENDED_CP_V1) != 0 ? 12U : 14U;
+  const uint32_t min_symbols  = short_format ? 1U : 4U;
+  const uint32_t max_symbols  = short_format ? 2U : 14U;
+  if (pucch.nof_symbols < min_symbols || pucch.nof_symbols > max_symbols || pucch.start_symbol_index >= slot_symbols ||
+      pucch.nof_symbols > slot_symbols - pucch.start_symbol_index || pucch.nof_prb == 0 ||
+      pucch.nof_prb > (multi_prb ? OCUDU_DAPP_PUCCH_MAX_PRBS_V1 : 1U) ||
+      (!data_formats &&
+       (pucch.flags & (OCUDU_DAPP_PUCCH_FLAG_PI2_BPSK_V1 | OCUDU_DAPP_PUCCH_FLAG_ADDITIONAL_DMRS_V1))) ||
+      (short_format && hopping && pucch.nof_symbols != 2) || hopping != (pucch.second_hop_prb != UINT32_MAX)) {
+    return false;
+  }
+  // Format 4 alone spreads by an OCC.
+  if (pucch.format == OCUDU_DAPP_PUCCH_FORMAT_4_V1
+          ? (pucch.occ_length != 2 && pucch.occ_length != 4) || pucch.occ_index >= pucch.occ_length
+          : pucch.occ_length != 0 || pucch.occ_index != 0) {
+    return false;
+  }
+
+  // Per-symbol flags: the second hop starts at the middle symbol (the second for the short formats), and DM-RS as per
+  // TS 38.211 Sections 6.4.1.3.1 (format 1, even offsets), 6.4.1.3.2 (format 2, every symbol) and 6.4.1.3.3 (formats
+  // 3 and 4, as flagged).
+  const uint32_t hop_symbol       = short_format ? 1U : pucch.nof_symbols / 2U;
+  uint32_t       nof_dmrs_symbols = 0;
+  for (uint32_t symbol = 0; symbol != OCUDU_DAPP_PUCCH_MAX_SYMBOLS_V1; ++symbol) {
+    const uint8_t flags = pucch.symbol_flags[symbol];
+    if (symbol >= pucch.nof_symbols) {
+      if (flags != 0) {
+        return false;
+      }
+      continue;
+    }
+    const bool dmrs       = (flags & OCUDU_DAPP_PUCCH_SYMBOL_DMRS_V1) != 0;
+    const bool second_hop = (flags & OCUDU_DAPP_PUCCH_SYMBOL_SECOND_HOP_V1) != 0;
+    nof_dmrs_symbols += dmrs ? 1U : 0U;
+    if ((flags & ~known_symbol_flags) != 0 || second_hop != (hopping && symbol >= hop_symbol)) {
+      return false;
+    }
+    if ((pucch.format == OCUDU_DAPP_PUCCH_FORMAT_0_V1 && dmrs) ||
+        (pucch.format == OCUDU_DAPP_PUCCH_FORMAT_1_V1 && dmrs != (symbol % 2 == 0)) ||
+        (pucch.format == OCUDU_DAPP_PUCCH_FORMAT_2_V1 && !dmrs)) {
+      return false;
+    }
+  }
+  if (data_formats && (nof_dmrs_symbols == 0 || nof_dmrs_symbols >= pucch.nof_symbols)) {
+    return false;
+  }
+
+  // Entries: one UE, except the UEs multiplexed on a format 1 resource by initial cyclic shift and time-domain OCC.
+  if (pucch.nof_entries == 0 ||
+      pucch.nof_entries > (pucch.format == OCUDU_DAPP_PUCCH_FORMAT_1_V1 ? OCUDU_DAPP_PUCCH_MAX_ENTRIES_V1 : 1U)) {
+    return false;
+  }
+  if (sequence) {
+    // Format 1 OCCs as per TS 38.211 Table 6.3.2.4.1-1: one per data symbol of the (first) hop.
+    const uint32_t nof_occ = pucch.nof_symbols / (hopping ? 4U : 2U);
+    uint32_t       used[OCUDU_DAPP_PUCCH_SUBCARRIERS_PER_PRB_V1]{};
+    for (uint32_t index = 0; index != pucch.nof_entries; ++index) {
+      const auto& entry = pucch.entries[index];
+      if (entry.nof_harq_ack > 2 || entry.sr_opportunity > 1 ||
+          entry.initial_cyclic_shift >= OCUDU_DAPP_PUCCH_SUBCARRIERS_PER_PRB_V1) {
+        return false;
+      }
+      if (pucch.format == OCUDU_DAPP_PUCCH_FORMAT_0_V1) {
+        if (entry.time_domain_occ != 0 || (entry.nof_harq_ack == 0 && entry.sr_opportunity == 0)) {
+          return false;
+        }
+        continue;
+      }
+      const uint32_t occ_bit = 1U << entry.time_domain_occ;
+      if (entry.time_domain_occ >= nof_occ || (used[entry.initial_cyclic_shift] & occ_bit) != 0) {
+        return false;
+      }
+      used[entry.initial_cyclic_shift] |= occ_bit;
+    }
+    return pucch.nof_codeword_bits == 0;
+  }
+  const uint32_t length = pucch_codeword_length(pucch, pucch.nof_symbols - nof_dmrs_symbols);
+  return length != 0 && pucch.nof_codeword_bits == length && length <= OCUDU_DAPP_PUCCH_MAX_CODEWORD_BITS_V1;
+}
+
+} // namespace
+
+std::optional<class_a_fallback_reason>
+classify_pucch_detector_input(const ocudu_dapp_pucch_profile_v1&         profile,
+                              const ocudu_dapp_pucch_detector_input_v1&  input,
+                              const ocudu_dapp_pucch_detector_output_v1& output) noexcept
+{
+  const ocudu_dapp_pucch_detector_metadata_v1* pucch = nullptr;
+  if (!read_pucch_metadata(input.pucch, pucch) || !consistent_pucch_metadata(*pucch)) {
+    return class_a_fallback_reason::unsupported_metadata;
+  }
+  const bool     sequence    = sequence_format(pucch->format);
+  const uint64_t subcarriers = static_cast<uint64_t>(pucch->nof_prb) * OCUDU_DAPP_PUCCH_SUBCARRIERS_PER_PRB_V1;
+  const bool     decisions   = sequence ? use_case_tensor(output.decisions,
+                                                    OCUDU_DAPP_ELEMENT_F32_V1,
+                                                    OCUDU_DAPP_LAYOUT_PUCCH_DECISIONS_F32_V1,
+                                                    {pucch->nof_entries, OCUDU_DAPP_PUCCH_DECISION_FIELD_COUNT_V1},
+                                                    true)
+                                        : use_case_tensor(output.decisions,
+                                                    OCUDU_DAPP_ELEMENT_F32_V1,
+                                                    OCUDU_DAPP_LAYOUT_PUCCH_CHANNEL_STATE_F32_V1,
+                                                    {OCUDU_DAPP_PUCCH_DECISION_FIELD_COUNT_V1},
+                                                    true);
+  // Soft bits come with the coded formats only.
+  const bool soft_bits = sequence ? output.soft_bits.struct_size == 0
+                                  : use_case_tensor(output.soft_bits,
+                                                    OCUDU_DAPP_ELEMENT_F32_V1,
+                                                    OCUDU_DAPP_LAYOUT_PUCCH_SOFT_BITS_F32_V1,
+                                                    {pucch->nof_codeword_bits},
+                                                    true) &&
+                                        same_memory(input.rx_symbols, output.soft_bits);
+  if (!use_case_tensor(input.rx_symbols,
+                       OCUDU_DAPP_ELEMENT_CF32_V1,
+                       OCUDU_DAPP_LAYOUT_PUCCH_RX_PORT_SYMBOL_SUBCARRIER_CF32_V1,
+                       {pucch->nof_rx_ports, pucch->nof_symbols, subcarriers},
+                       false) ||
+      !use_case_tensor(input.reference,
+                       OCUDU_DAPP_ELEMENT_CF32_V1,
+                       OCUDU_DAPP_LAYOUT_PUCCH_REFERENCE_SYMBOL_SUBCARRIER_CF32_V1,
+                       {pucch->nof_symbols, subcarriers},
+                       false) ||
+      !decisions || !soft_bits || !same_memory(input.rx_symbols, input.reference) ||
+      !same_memory(input.rx_symbols, output.decisions)) {
+    return class_a_fallback_reason::invalid_input;
+  }
+  if (pucch->nof_rx_ports > profile.max_nof_rx_ports) {
+    return class_a_fallback_reason::unsupported_rx_ports;
+  }
+  if ((profile.format_mask & (1U << pucch->format)) == 0 || pucch->nof_prb > profile.max_nof_prb) {
+    return class_a_fallback_reason::unsupported_allocation;
+  }
+  return std::nullopt;
+}
+
+bool valid_pucch_detector_output(const ocudu_dapp_pucch_detector_input_v1&  input,
+                                 const ocudu_dapp_pucch_detector_output_v1& output) noexcept
+{
+  const auto& pucch = *static_cast<const ocudu_dapp_pucch_detector_metadata_v1*>(input.pucch.metadata.data);
+  const auto* rows  = reinterpret_cast<const float*>(
+      static_cast<uintptr_t>(output.decisions.native_handle + output.decisions.byte_offset));
+  const bool     sequence = sequence_format(pucch.format);
+  const uint32_t nof_rows = sequence ? pucch.nof_entries : 1U;
+  for (uint32_t row = 0; row != nof_rows; ++row) {
+    const float* fields = rows + static_cast<size_t>(row) * OCUDU_DAPP_PUCCH_DECISION_FIELD_COUNT_V1;
+    for (uint32_t column = OCUDU_DAPP_PUCCH_DECISION_SINR_DB_V1; column != OCUDU_DAPP_PUCCH_DECISION_FIELD_COUNT_V1;
+         ++column) {
+      if (std::isinf(fields[column])) {
+        return false;
+      }
+    }
+    if (!sequence) {
+      continue;
+    }
+    const float detected = fields[OCUDU_DAPP_PUCCH_DECISION_DETECTED_V1];
+    const float metric   = fields[OCUDU_DAPP_PUCCH_DECISION_METRIC_V1];
+    if ((detected != 0.0F && detected != 1.0F) || !std::isfinite(metric) || metric < 0.0F ||
+        (detected == 1.0F && metric < 1.0F) || !std::isfinite(fields[OCUDU_DAPP_PUCCH_DECISION_HARQ_ACK_0_V1]) ||
+        !std::isfinite(fields[OCUDU_DAPP_PUCCH_DECISION_HARQ_ACK_1_V1]) ||
+        !std::isfinite(fields[OCUDU_DAPP_PUCCH_DECISION_SR_V1])) {
+      return false;
+    }
+  }
+  if (sequence) {
+    return true;
+  }
+  const auto* soft_bits = reinterpret_cast<const float*>(
+      static_cast<uintptr_t>(output.soft_bits.native_handle + output.soft_bits.byte_offset));
+  return std::none_of(soft_bits, soft_bits + pucch.nof_codeword_bits, [](float value) { return std::isnan(value); });
+}
+
 class_a_fallback_reason status_reason(ocudu_dapp_status_v1 status) noexcept
 {
   switch (status) {
@@ -617,6 +847,8 @@ const ocudu_dapp_worker_api_v1* get_worker_api(const ocudu_dapp_interface_descri
       return &static_cast<const ocudu_dapp_prach_detector_interface_v1*>(descriptor.interface_vtable)->worker;
     case OCUDU_DAPP_INTERFACE_CHANNEL_EMULATOR_V1:
       return &static_cast<const ocudu_dapp_channel_emulator_interface_v1*>(descriptor.interface_vtable)->worker;
+    case OCUDU_DAPP_INTERFACE_PUCCH_DETECTOR_V1:
+      return &static_cast<const ocudu_dapp_pucch_detector_interface_v1*>(descriptor.interface_vtable)->worker;
     case OCUDU_DAPP_INTERFACE_EQUALIZER_V1:
       return &static_cast<const ocudu_dapp_equalizer_interface_v1*>(descriptor.interface_vtable)->worker;
     case OCUDU_DAPP_INTERFACE_RECEIVER_V1:
@@ -646,6 +878,8 @@ bool valid_interface_callback(const ocudu_dapp_interface_descriptor_v1& descript
     case OCUDU_DAPP_INTERFACE_CHANNEL_EMULATOR_V1:
       return static_cast<const ocudu_dapp_channel_emulator_interface_v1*>(descriptor.interface_vtable)->invoke !=
              nullptr;
+    case OCUDU_DAPP_INTERFACE_PUCCH_DETECTOR_V1:
+      return static_cast<const ocudu_dapp_pucch_detector_interface_v1*>(descriptor.interface_vtable)->invoke != nullptr;
     case OCUDU_DAPP_INTERFACE_EQUALIZER_V1:
       return static_cast<const ocudu_dapp_equalizer_interface_v1*>(descriptor.interface_vtable)->invoke != nullptr;
     case OCUDU_DAPP_INTERFACE_RECEIVER_V1:

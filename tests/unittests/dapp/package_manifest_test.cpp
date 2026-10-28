@@ -12,6 +12,7 @@
 #include "ocudu/dapp/runtime/package_manifest.h"
 #include "ocudu/dapp/use_cases/v1/channel_emulator.h"
 #include "ocudu/dapp/use_cases/v1/prach_detector.h"
+#include "ocudu/dapp/use_cases/v1/pucch_detector.h"
 #include "ocudu/dapp/use_cases/v1/spectrum.h"
 #include "ocudu/dapp/use_cases/v1/srs_channel_estimator.h"
 #include "ocudu/dapp/use_cases/v1/srs_isac.h"
@@ -753,6 +754,60 @@ TEST(dapp_package_manifest, parses_and_bounds_the_channel_emulator_profile)
   auto not_class_a                      = document;
   not_class_a["interfaces"][0]["class"] = "C";
   expect_rejected(not_class_a);
+}
+
+TEST(dapp_package_manifest, parses_and_bounds_the_pucch_detector_profile)
+{
+  auto document                              = valid_manifest();
+  document["interfaces"][0]["interface_id"]  = OCUDU_DAPP_INTERFACE_PUCCH_DETECTOR_V1;
+  document["interfaces"][0]["class"]         = "A";
+  document["interfaces"][0]["threading"]     = "per_worker";
+  document["interfaces"][0]["pucch_profile"] = {{"max_rx_ports", 4}, {"format_mask", 31}, {"max_prb", 16}};
+  temporary_manifest manifest(document);
+  auto               parsed = read_package_manifest(DAPP_TEST_CATALOG, manifest.filename);
+  ASSERT_TRUE(parsed) << parsed.detail;
+  const auto& interface = parsed.package->interfaces[0];
+  ASSERT_TRUE(interface.pucch);
+  EXPECT_FALSE(interface.pusch);
+  EXPECT_FALSE(interface.prach);
+  EXPECT_EQ(*interface.pucch, (interface_record::pucch_profile{4, 31, 16}));
+
+  const auto expect_rejected = [](json invalid) {
+    temporary_manifest rejected(invalid);
+    EXPECT_FALSE(read_package_manifest(DAPP_TEST_CATALOG, rejected.filename)) << invalid.dump();
+  };
+  for (const auto& [field, value] : std::initializer_list<std::pair<const char*, int>>{{"max_rx_ports", 0},
+                                                                                       {"max_rx_ports", 9},
+                                                                                       {"format_mask", 0},
+                                                                                       {"format_mask", 32},
+                                                                                       {"max_prb", 0},
+                                                                                       {"max_prb", 17},
+                                                                                       {"format_mask", -1}}) {
+    auto invalid                                     = document;
+    invalid["interfaces"][0]["pucch_profile"][field] = value;
+    expect_rejected(invalid);
+  }
+  auto unknown_field                                       = document;
+  unknown_field["interfaces"][0]["pucch_profile"]["flags"] = 0;
+  expect_rejected(unknown_field);
+  auto incomplete = document;
+  incomplete["interfaces"][0]["pucch_profile"].erase("max_prb");
+  expect_rejected(incomplete);
+  // The PUCCH detector carries exactly its own profile.
+  auto missing = document;
+  missing["interfaces"][0].erase("pucch_profile");
+  expect_rejected(missing);
+  auto with_prach                              = missing;
+  with_prach["interfaces"][0]["prach_profile"] = {
+      {"max_rx_ports", 8}, {"format_mask", 257}, {"restricted_set_mask", 1}};
+  expect_rejected(with_prach);
+  auto not_class_a                      = document;
+  not_class_a["interfaces"][0]["class"] = "C";
+  expect_rejected(not_class_a);
+  // The PRACH detector does not take the PUCCH profile.
+  auto prach                             = document;
+  prach["interfaces"][0]["interface_id"] = OCUDU_DAPP_INTERFACE_PRACH_DETECTOR_V1;
+  expect_rejected(prach);
 }
 
 TEST(dapp_package_manifest, parses_and_bounds_the_prach_detector_profile)

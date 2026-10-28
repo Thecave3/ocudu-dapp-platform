@@ -43,6 +43,8 @@ public:
                                   ocudu_dapp_prach_detector_output_v1&      output) noexcept;
   native_invocation_result invoke(const ocudu_dapp_channel_emulator_input_v1& input,
                                   ocudu_dapp_channel_emulator_output_v1&      output) noexcept;
+  native_invocation_result invoke(const ocudu_dapp_pucch_detector_input_v1& input,
+                                  ocudu_dapp_pucch_detector_output_v1&      output) noexcept;
   native_invocation_result invoke(const ocudu_dapp_equalizer_input_v1& input,
                                   ocudu_dapp_equalizer_output_v1&      output) noexcept;
   native_invocation_result invoke(const ocudu_dapp_receiver_input_v1& input,

@@ -12,6 +12,7 @@
 #include "ocudu/dapp/use_cases/v1/channel_estimator.h"
 #include "ocudu/dapp/use_cases/v1/equalizer.h"
 #include "ocudu/dapp/use_cases/v1/prach_detector.h"
+#include "ocudu/dapp/use_cases/v1/pucch_detector.h"
 #include "ocudu/dapp/use_cases/v1/receiver.h"
 #include "ocudu/dapp/use_cases/v1/scheduler.h"
 #include "ocudu/dapp/use_cases/v1/spectrum.h"
@@ -62,6 +63,22 @@ std::optional<class_a_fallback_reason>
 classify_channel_emulator_input(const ocudu_dapp_channel_emulator_profile_v1& profile,
                                 const ocudu_dapp_channel_emulator_input_v1&   input,
                                 const ocudu_dapp_channel_emulator_output_v1&  output) noexcept;
+
+/// Checks a PUCCH detector invocation: a malformed request is invalid_input, a reception the PUCCH configuration
+/// cannot produce is unsupported_metadata, and a well-formed reception outside the module's declared profile is
+/// unsupported_rx_ports or unsupported_allocation (formats, PRBs).
+std::optional<class_a_fallback_reason>
+classify_pucch_detector_input(const ocudu_dapp_pucch_profile_v1&         profile,
+                              const ocudu_dapp_pucch_detector_input_v1&  input,
+                              const ocudu_dapp_pucch_detector_output_v1& output) noexcept;
+
+/// \brief Checks the values a PUCCH detector wrote to host-readable outputs of a classified invocation.
+///
+/// Formats 0 and 1: every decision row has DETECTED in {0, 1}, finite bit columns, a finite non-negative METRIC (at
+/// least 1 on a detected row) and no infinite channel-state column. Formats 2, 3 and 4: no infinite channel-state
+/// column and no NaN soft bit.
+bool valid_pucch_detector_output(const ocudu_dapp_pucch_detector_input_v1&  input,
+                                 const ocudu_dapp_pucch_detector_output_v1& output) noexcept;
 
 class_a_fallback_reason status_reason(ocudu_dapp_status_v1 status) noexcept;
 

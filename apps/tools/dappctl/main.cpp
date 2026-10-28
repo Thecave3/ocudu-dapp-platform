@@ -640,6 +640,11 @@ void print_interface(const interface_record& interface, std::string_view indent)
               << " max-subcarriers=" << interface.channel_emulator->max_nof_subcarriers << " direction-mask=0x"
               << std::hex << interface.channel_emulator->direction_mask << std::dec << '\n';
   }
+  if (interface.pucch) {
+    std::cout << indent << "  pucch-profile max-rx-ports=" << interface.pucch->max_nof_rx_ports << " format-mask=0x"
+              << std::hex << interface.pucch->format_mask << std::dec << " max-prb=" << interface.pucch->max_nof_prb
+              << '\n';
+  }
 }
 
 void print_operation(const operation_result& result, std::string_view indent)

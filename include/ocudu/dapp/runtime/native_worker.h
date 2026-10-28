@@ -8,6 +8,7 @@
 #include "ocudu/dapp/use_cases/v1/channel_estimator.h"
 #include "ocudu/dapp/use_cases/v1/equalizer.h"
 #include "ocudu/dapp/use_cases/v1/prach_detector.h"
+#include "ocudu/dapp/use_cases/v1/pucch_detector.h"
 #include "ocudu/dapp/use_cases/v1/receiver.h"
 #include "ocudu/dapp/use_cases/v1/receiver_completion.h"
 #include "ocudu/dapp/use_cases/v1/scheduler.h"
@@ -45,6 +46,13 @@ struct native_receiver_ticket {
 /// Number of worker states intentionally retained after unsafe destruction with pending receiver work.
 std::size_t quarantined_native_receiver_worker_count() noexcept;
 
+/// Admission limits of the bound use case's profile, for adapters that skip requests outside it; zero without one.
+struct native_profile_limits {
+  uint32_t max_nof_rx_ports{};
+  uint32_t format_mask{};
+  uint32_t max_nof_prb{};
+};
+
 /// One host-owned module context bound to one PHY worker and one interface.
 class native_worker
 {
@@ -58,6 +66,8 @@ public:
   uint32_t backend_id() const noexcept;
   /// Flags of the bound use case's profile (the PRACH detector's OCUDU_DAPP_PRACH_PROFILE_* bits); 0 without one.
   uint32_t profile_flags() const noexcept;
+  /// Limits of the bound use case's profile (the PUCCH detector's); zero without one.
+  native_profile_limits profile_limits() const noexcept;
   bool receiver_completion_required() const noexcept;
   unsigned pending_receiver_completions() const noexcept;
 
@@ -84,6 +94,8 @@ public:
                                   ocudu_dapp_prach_detector_output_v1&      output) noexcept;
   native_invocation_result invoke(const ocudu_dapp_channel_emulator_input_v1& input,
                                   ocudu_dapp_channel_emulator_output_v1&      output) noexcept;
+  native_invocation_result invoke(const ocudu_dapp_pucch_detector_input_v1& input,
+                                  ocudu_dapp_pucch_detector_output_v1&      output) noexcept;
   native_invocation_result invoke(const ocudu_dapp_equalizer_input_v1& input,
                                   ocudu_dapp_equalizer_output_v1&      output) noexcept;
   native_invocation_result invoke(const ocudu_dapp_receiver_input_v1& input,

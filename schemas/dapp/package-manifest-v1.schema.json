@@ -95,6 +95,16 @@
         "direction_mask": {"type": "integer", "minimum": 1, "maximum": 7}
       }
     },
+    "pucch_profile": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["max_rx_ports", "format_mask", "max_prb"],
+      "properties": {
+        "max_rx_ports": {"type": "integer", "minimum": 1, "maximum": 8},
+        "format_mask": {"type": "integer", "minimum": 1, "maximum": 31},
+        "max_prb": {"type": "integer", "minimum": 1, "maximum": 16}
+      }
+    },
     "interface": {
       "type": "object",
       "additionalProperties": false,
@@ -114,7 +124,8 @@
         "pusch_profile": {"$ref": "#/$defs/pusch_profile"},
         "srs_profile": {"$ref": "#/$defs/srs_profile"},
         "prach_profile": {"$ref": "#/$defs/prach_profile"},
-        "channel_emulator_profile": {"$ref": "#/$defs/channel_emulator_profile"}
+        "channel_emulator_profile": {"$ref": "#/$defs/channel_emulator_profile"},
+        "pucch_profile": {"$ref": "#/$defs/pucch_profile"}
       }
     }
   }

@@ -94,6 +94,13 @@ ChannelEmulatorProfile ::= SEQUENCE {
   ...
 }
 
+PucchProfile ::= SEQUENCE {
+  maxRxPorts        INTEGER (1..8),
+  formatMask        INTEGER (1..31),
+  maxPrb            INTEGER (1..16),
+  ...
+}
+
 InterfaceRecord ::= SEQUENCE {
   interfaceId      INTEGER (1..4294967295),
   interfaceMajor   INTEGER (0..65535),
@@ -108,7 +115,8 @@ InterfaceRecord ::= SEQUENCE {
   bindingState       BindingState OPTIONAL,
   srsProfile         SrsProfile OPTIONAL,
   prachProfile       PrachProfile OPTIONAL,
-  channelEmulatorProfile ChannelEmulatorProfile OPTIONAL
+  channelEmulatorProfile ChannelEmulatorProfile OPTIONAL,
+  pucchProfile       PucchProfile OPTIONAL
 }
 
 PackageRecord ::= SEQUENCE {

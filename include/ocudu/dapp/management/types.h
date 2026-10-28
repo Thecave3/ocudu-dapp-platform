@@ -144,6 +144,20 @@ struct interface_record {
   };
   /// Set for the channel emulator, whose Class-A profile replaces the PUSCH one.
   std::optional<channel_emulator_profile> channel_emulator;
+  /// Admission envelope of the PUCCH detector (ocudu_dapp_pucch_profile_v1).
+  struct pucch_profile {
+    uint32_t max_nof_rx_ports{};
+    uint32_t format_mask{};
+    uint32_t max_nof_prb{};
+    bool     operator==(const pucch_profile& other) const noexcept
+    {
+      return max_nof_rx_ports == other.max_nof_rx_ports && format_mask == other.format_mask &&
+             max_nof_prb == other.max_nof_prb;
+    }
+    bool operator!=(const pucch_profile& other) const noexcept { return !(*this == other); }
+  };
+  /// Set for the PUCCH detector, whose Class-A profile replaces the PUSCH one.
+  std::optional<pucch_profile> pucch;
 };
 
 struct package_record {

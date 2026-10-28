@@ -53,6 +53,13 @@ public:
   uint32_t backend_id() const noexcept { return selected_backend.load(std::memory_order_acquire); }
   /// Profile flags of the bound package's use case (native_worker::profile_flags); 0 when unbound.
   uint32_t profile_flags() const noexcept { return selected_profile_flags.load(std::memory_order_acquire); }
+  /// Profile limits of the bound package's use case (native_worker::profile_limits); zero when unbound.
+  native_profile_limits profile_limits() const noexcept
+  {
+    return {selected_max_nof_rx_ports.load(std::memory_order_acquire),
+            selected_format_mask.load(std::memory_order_acquire),
+            selected_max_nof_prb.load(std::memory_order_acquire)};
+  }
   bool receiver_completion_required() const noexcept
   {
     return selected_receiver_completion.load(std::memory_order_acquire);
@@ -81,6 +88,9 @@ public:
   native_invocation_result invoke(uint32_t                                    lane,
                                   const ocudu_dapp_channel_emulator_input_v1& input,
                                   ocudu_dapp_channel_emulator_output_v1&      output) noexcept;
+  native_invocation_result invoke(uint32_t                                  lane,
+                                  const ocudu_dapp_pucch_detector_input_v1& input,
+                                  ocudu_dapp_pucch_detector_output_v1&      output) noexcept;
   native_invocation_result
   invoke(uint32_t lane, const ocudu_dapp_equalizer_input_v1& input, ocudu_dapp_equalizer_output_v1& output) noexcept;
   native_invocation_result
@@ -124,6 +134,9 @@ private:
   std::atomic<bool>                              is_bound{};
   std::atomic<uint32_t>                          selected_backend{OCUDU_DAPP_BACKEND_HOST_V1};
   std::atomic<uint32_t>                          selected_profile_flags{};
+  std::atomic<uint32_t>                          selected_max_nof_rx_ports{};
+  std::atomic<uint32_t>                          selected_format_mask{};
+  std::atomic<uint32_t>                          selected_max_nof_prb{};
   std::atomic<bool>                              selected_receiver_completion{};
   /// 0 = unrestricted; else (1u << OCUDU_DAPP_BACKEND_*) bits allowed for bind.
   std::atomic<uint32_t>                          allowed_backends{0};

@@ -7,6 +7,7 @@
 #include "ocudu/dapp/runtime/native_instance.h"
 #include "ocudu/dapp/use_cases/v1/channel_emulator.h"
 #include "ocudu/dapp/use_cases/v1/prach_detector.h"
+#include "ocudu/dapp/use_cases/v1/pucch_detector.h"
 #include "ocudu/dapp/use_cases/v1/srs_channel_estimator.h"
 #include <array>
 #include <cmath>
@@ -80,6 +81,11 @@ instance_create_result create_class_a_prach_fixture(fixture_control& control)
 instance_create_result create_class_a_channel_fixture(fixture_control& control)
 {
   return native_instance::create(load_fixture(DAPP_CLASS_A_CHANNEL_FIXTURE), host_api(&control), &control);
+}
+
+instance_create_result create_class_a_pucch_fixture(fixture_control& control)
+{
+  return native_instance::create(load_fixture(DAPP_CLASS_A_PUCCH_FIXTURE), host_api(&control), &control);
 }
 
 instance_create_result create_class_b_fixture(fixture_control& control)
@@ -1007,6 +1013,300 @@ TEST(dapp_native_instance, prach_detector_profile_and_contract_are_checked_befor
   // A module that swaps the host-owned output storage produced an invalid output.
   control.replace_data_output.store(true, std::memory_order_relaxed);
   prach_invocation_fixture call(6);
+  const auto               replaced = worker.worker->invoke(call.input, call.output);
+  EXPECT_NE(replaced.status, OCUDU_DAPP_OK_V1);
+  EXPECT_TRUE(replaced.invoke_fallback);
+  worker.worker.reset();
+  EXPECT_TRUE(created.instance->drain(std::chrono::steady_clock::now() + 100ms));
+  EXPECT_TRUE(created.instance->unload());
+}
+
+/// A PUCCH reception with host tensors the test owns. Format 1 (the default): 14 symbols, one port, two UEs on initial
+/// cyclic shifts 0 and 3; the received symbols are twice the reference, so the fixture detects the first UE only.
+struct pucch_invocation_fixture {
+  explicit pucch_invocation_fixture(uint32_t worker_id) :
+    rx(OCUDU_DAPP_PUCCH_MAX_RX_PORTS_V1 * OCUDU_DAPP_PUCCH_MAX_SYMBOLS_V1 * OCUDU_DAPP_PUCCH_MAX_PRBS_V1 * 12),
+    reference(OCUDU_DAPP_PUCCH_MAX_SYMBOLS_V1 * OCUDU_DAPP_PUCCH_MAX_PRBS_V1 * 12),
+    decisions(OCUDU_DAPP_PUCCH_MAX_ENTRIES_V1 * OCUDU_DAPP_PUCCH_DECISION_FIELD_COUNT_V1),
+    soft_bits(OCUDU_DAPP_PUCCH_MAX_CODEWORD_BITS_V1)
+  {
+    metadata.struct_size                     = sizeof(metadata);
+    metadata.abi_major                       = OCUDU_DAPP_ABI_MAJOR_V1;
+    metadata.format                          = OCUDU_DAPP_PUCCH_FORMAT_1_V1;
+    metadata.subcarrier_spacing_hz           = 30000;
+    metadata.nof_rx_ports                    = 1;
+    metadata.nof_symbols                     = 14;
+    metadata.nof_prb                         = 1;
+    metadata.second_hop_prb                  = UINT32_MAX;
+    metadata.nof_entries                     = 2;
+    metadata.entries[0].nof_harq_ack         = 1;
+    metadata.entries[1].nof_harq_ack         = 1;
+    metadata.entries[1].initial_cyclic_shift = 3;
+    for (uint32_t symbol = 0; symbol != metadata.nof_symbols; symbol += 2) {
+      metadata.symbol_flags[symbol] = OCUDU_DAPP_PUCCH_SYMBOL_DMRS_V1;
+    }
+    input.invocation.struct_size        = sizeof(input.invocation);
+    input.invocation.abi_major          = OCUDU_DAPP_ABI_MAJOR_V1;
+    input.invocation.invocation_id      = worker_id + 400;
+    input.invocation.worker_id          = worker_id;
+    input.invocation.cell_id            = 2;
+    input.pucch.struct_size             = sizeof(input.pucch);
+    input.pucch.abi_major               = OCUDU_DAPP_ABI_MAJOR_V1;
+    input.pucch.metadata_schema_id      = OCUDU_DAPP_METADATA_PUCCH_DETECTOR_V1;
+    input.pucch.metadata_schema_version = 1;
+    input.pucch.metadata                = {&metadata, sizeof(metadata), 0};
+    build();
+  }
+
+  /// Turns the reception into a format 2 one: two symbols, two PRBs, 64 codeword bits.
+  void make_format2()
+  {
+    metadata.format            = OCUDU_DAPP_PUCCH_FORMAT_2_V1;
+    metadata.nof_symbols       = 2;
+    metadata.nof_prb           = 2;
+    metadata.nof_entries       = 1;
+    metadata.nof_codeword_bits = 64;
+    std::fill(std::begin(metadata.symbol_flags), std::end(metadata.symbol_flags), 0);
+    metadata.symbol_flags[0] = OCUDU_DAPP_PUCCH_SYMBOL_DMRS_V1;
+    metadata.symbol_flags[1] = OCUDU_DAPP_PUCCH_SYMBOL_DMRS_V1;
+    build();
+  }
+
+  /// Fills the reference and the received symbols, and describes the tensors of the reception.
+  void build()
+  {
+    const uint32_t subcarriers = metadata.nof_prb * 12;
+    const uint32_t nof_res     = metadata.nof_symbols * subcarriers;
+    for (uint32_t index = 0; index != nof_res; ++index) {
+      const float phase = static_cast<float>(M_PI) * static_cast<float>(index * index % 24) / 12.0F;
+      reference[index]  = {std::cos(phase), std::sin(phase)};
+      rx[index]         = {2.0F * reference[index].real, 2.0F * reference[index].imag};
+    }
+    const bool sequence = metadata.format <= OCUDU_DAPP_PUCCH_FORMAT_1_V1;
+    input.rx_symbols    = srs_invocation_fixture::tensor(rx.data(),
+                                                      OCUDU_DAPP_ELEMENT_CF32_V1,
+                                                      sizeof(complex32),
+                                                      OCUDU_DAPP_ACCESS_READ_V1,
+                                                      OCUDU_DAPP_LAYOUT_PUCCH_RX_PORT_SYMBOL_SUBCARRIER_CF32_V1,
+                                                      {metadata.nof_rx_ports, metadata.nof_symbols, subcarriers},
+                                                      1);
+    input.reference     = srs_invocation_fixture::tensor(reference.data(),
+                                                     OCUDU_DAPP_ELEMENT_CF32_V1,
+                                                     sizeof(complex32),
+                                                     OCUDU_DAPP_ACCESS_READ_V1,
+                                                     OCUDU_DAPP_LAYOUT_PUCCH_REFERENCE_SYMBOL_SUBCARRIER_CF32_V1,
+                                                     {metadata.nof_symbols, subcarriers},
+                                                     2);
+    output.decisions =
+        sequence ? srs_invocation_fixture::tensor(decisions.data(),
+                                                  OCUDU_DAPP_ELEMENT_F32_V1,
+                                                  sizeof(float),
+                                                  OCUDU_DAPP_ACCESS_WRITE_V1,
+                                                  OCUDU_DAPP_LAYOUT_PUCCH_DECISIONS_F32_V1,
+                                                  {metadata.nof_entries, OCUDU_DAPP_PUCCH_DECISION_FIELD_COUNT_V1},
+                                                  3)
+                 : srs_invocation_fixture::tensor(decisions.data(),
+                                                  OCUDU_DAPP_ELEMENT_F32_V1,
+                                                  sizeof(float),
+                                                  OCUDU_DAPP_ACCESS_WRITE_V1,
+                                                  OCUDU_DAPP_LAYOUT_PUCCH_CHANNEL_STATE_F32_V1,
+                                                  {OCUDU_DAPP_PUCCH_DECISION_FIELD_COUNT_V1},
+                                                  3);
+    output.soft_bits = sequence ? ocudu_dapp_tensor_view_v1{}
+                                : srs_invocation_fixture::tensor(soft_bits.data(),
+                                                                 OCUDU_DAPP_ELEMENT_F32_V1,
+                                                                 sizeof(float),
+                                                                 OCUDU_DAPP_ACCESS_WRITE_V1,
+                                                                 OCUDU_DAPP_LAYOUT_PUCCH_SOFT_BITS_F32_V1,
+                                                                 {metadata.nof_codeword_bits},
+                                                                 4);
+  }
+
+  float field(uint32_t row, uint32_t column) const
+  {
+    return decisions[static_cast<size_t>(row) * OCUDU_DAPP_PUCCH_DECISION_FIELD_COUNT_V1 + column];
+  }
+
+  ocudu_dapp_pucch_detector_metadata_v1 metadata{};
+  std::vector<complex32>                rx;
+  std::vector<complex32>                reference;
+  std::vector<float>                    decisions;
+  std::vector<float>                    soft_bits;
+  ocudu_dapp_pucch_detector_input_v1    input{};
+  ocudu_dapp_pucch_detector_output_v1   output{};
+};
+
+TEST(dapp_native_instance, pucch_detector_worker_invokes_the_module_with_validated_tensors)
+{
+  fixture_control control;
+  auto            created = create_class_a_pucch_fixture(control);
+  ASSERT_TRUE(created);
+  advance_to_active(*created.instance);
+  auto worker = created.instance->create_worker(OCUDU_DAPP_INTERFACE_PUCCH_DETECTOR_V1, 5);
+  ASSERT_TRUE(worker) << worker.detail;
+  EXPECT_EQ(worker.worker->backend_id(), OCUDU_DAPP_BACKEND_HOST_V1);
+  EXPECT_EQ(worker.worker->profile_limits().format_mask,
+            (1U << OCUDU_DAPP_PUCCH_FORMAT_1_V1) | (1U << OCUDU_DAPP_PUCCH_FORMAT_2_V1));
+  EXPECT_EQ(worker.worker->profile_limits().max_nof_rx_ports, 2U);
+  EXPECT_EQ(worker.worker->profile_limits().max_nof_prb, 4U);
+
+  pucch_invocation_fixture call(5);
+  EXPECT_TRUE(worker.worker->invoke(call.input, call.output));
+  EXPECT_EQ(control.data_invocations.load(std::memory_order_relaxed), 1U);
+  EXPECT_FLOAT_EQ(call.field(0, OCUDU_DAPP_PUCCH_DECISION_DETECTED_V1), 1.0F);
+  EXPECT_NEAR(call.field(0, OCUDU_DAPP_PUCCH_DECISION_METRIC_V1), 2.0F, 1e-4F);
+  EXPECT_FLOAT_EQ(call.field(1, OCUDU_DAPP_PUCCH_DECISION_DETECTED_V1), 0.0F);
+  EXPECT_LT(call.field(1, OCUDU_DAPP_PUCCH_DECISION_METRIC_V1), 1.0F);
+  EXPECT_TRUE(std::isnan(call.field(0, OCUDU_DAPP_PUCCH_DECISION_SINR_DB_V1)));
+  EXPECT_EQ(created.instance->health().input_cell_bitmap, uint32_t{1} << 2U);
+
+  // Format 2: the module writes the soft bits of the codeword.
+  pucch_invocation_fixture coded(5);
+  coded.make_format2();
+  EXPECT_TRUE(worker.worker->invoke(coded.input, coded.output));
+  EXPECT_FLOAT_EQ(coded.soft_bits[0], 2.0F * coded.reference[0].real);
+  EXPECT_FLOAT_EQ(coded.soft_bits[47], 2.0F * coded.reference[47].real);
+  EXPECT_FLOAT_EQ(coded.soft_bits[63], 2.0F * coded.reference[15].real);
+
+  // The PUCCH input does not reach the worker of another interface, nor another interface's input this worker.
+  EXPECT_FALSE(created.instance->create_worker(OCUDU_DAPP_INTERFACE_PRACH_DETECTOR_V1, 7));
+  srs_invocation_fixture srs(5);
+  EXPECT_EQ(worker.worker->invoke(srs.input, srs.output).status, OCUDU_DAPP_INVALID_INPUT_V1);
+  EXPECT_EQ(control.data_invocations.load(std::memory_order_relaxed), 2U);
+  worker.worker.reset();
+  EXPECT_TRUE(created.instance->drain(std::chrono::steady_clock::now() + 100ms));
+  EXPECT_TRUE(created.instance->unload());
+}
+
+TEST(dapp_native_instance, pucch_detector_profile_and_contract_are_checked_around_the_module_callback)
+{
+  fixture_control control;
+  auto            created = create_class_a_pucch_fixture(control);
+  ASSERT_TRUE(created);
+  advance_to_active(*created.instance);
+  auto worker = created.instance->create_worker(OCUDU_DAPP_INTERFACE_PUCCH_DETECTOR_V1, 5);
+  ASSERT_TRUE(worker) << worker.detail;
+  const auto reason_count = [&](class_a_fallback_reason reason) {
+    return created.instance->health().class_a_fallbacks.reasons[static_cast<std::size_t>(reason)];
+  };
+
+  // The profile admits two rx ports, formats 1 and 2, and four PRBs.
+  {
+    pucch_invocation_fixture call(5);
+    call.metadata.nof_rx_ports = 3;
+    call.build();
+    EXPECT_EQ(worker.worker->invoke(call.input, call.output).status, OCUDU_DAPP_UNSUPPORTED_V1);
+    EXPECT_EQ(reason_count(class_a_fallback_reason::unsupported_rx_ports), 1U);
+  }
+  {
+    pucch_invocation_fixture call(5);
+    call.metadata.format      = OCUDU_DAPP_PUCCH_FORMAT_0_V1;
+    call.metadata.nof_symbols = 2;
+    call.metadata.nof_entries = 1;
+    std::fill(std::begin(call.metadata.symbol_flags), std::end(call.metadata.symbol_flags), 0);
+    call.build();
+    EXPECT_EQ(worker.worker->invoke(call.input, call.output).status, OCUDU_DAPP_UNSUPPORTED_V1);
+    pucch_invocation_fixture wide(5);
+    wide.make_format2();
+    wide.metadata.nof_prb           = 5;
+    wide.metadata.nof_codeword_bits = 160;
+    wide.build();
+    EXPECT_EQ(worker.worker->invoke(wide.input, wide.output).status, OCUDU_DAPP_UNSUPPORTED_V1);
+    EXPECT_EQ(reason_count(class_a_fallback_reason::unsupported_allocation), 2U);
+  }
+  {
+    pucch_invocation_fixture call(5);
+    call.metadata.nof_rx_ports = 2;
+    call.build();
+    EXPECT_TRUE(worker.worker->invoke(call.input, call.output));
+    EXPECT_EQ(control.data_invocations.load(std::memory_order_relaxed), 1U);
+  }
+  // Receptions the PUCCH configuration cannot produce, and tensors that disagree with the metadata.
+  const auto malformed = {
+      +[](pucch_invocation_fixture& call) { call.metadata.format = OCUDU_DAPP_PUCCH_FORMAT_COUNT_V1; },
+      +[](pucch_invocation_fixture& call) { call.metadata.nof_symbols = 3; },
+      +[](pucch_invocation_fixture& call) { call.metadata.start_symbol_index = 1; },
+      +[](pucch_invocation_fixture& call) { call.metadata.nof_prb = 2; },
+      +[](pucch_invocation_fixture& call) { call.metadata.subcarrier_spacing_hz = 1250; },
+      +[](pucch_invocation_fixture& call) { call.metadata.flags = 1U << 4U; },
+      +[](pucch_invocation_fixture& call) { call.metadata.flags = OCUDU_DAPP_PUCCH_FLAG_PI2_BPSK_V1; },
+      +[](pucch_invocation_fixture& call) { call.metadata.flags = OCUDU_DAPP_PUCCH_FLAG_INTRA_SLOT_HOPPING_V1; },
+      +[](pucch_invocation_fixture& call) { call.metadata.symbol_flags[1] = OCUDU_DAPP_PUCCH_SYMBOL_DMRS_V1; },
+      +[](pucch_invocation_fixture& call) { call.metadata.symbol_flags[13] = OCUDU_DAPP_PUCCH_SYMBOL_SECOND_HOP_V1; },
+      +[](pucch_invocation_fixture& call) { call.metadata.nof_entries = 0; },
+      +[](pucch_invocation_fixture& call) { call.metadata.nof_entries = OCUDU_DAPP_PUCCH_MAX_ENTRIES_V1 + 1; },
+      +[](pucch_invocation_fixture& call) { call.metadata.entries[1].initial_cyclic_shift = 0; },
+      +[](pucch_invocation_fixture& call) { call.metadata.entries[1].initial_cyclic_shift = 12; },
+      +[](pucch_invocation_fixture& call) { call.metadata.entries[1].time_domain_occ = 7; },
+      +[](pucch_invocation_fixture& call) { call.metadata.entries[0].nof_harq_ack = 3; },
+      +[](pucch_invocation_fixture& call) { call.metadata.nof_codeword_bits = 4; },
+      +[](pucch_invocation_fixture& call) { call.metadata.occ_length = 2; },
+      +[](pucch_invocation_fixture& call) {
+        call.make_format2();
+        call.metadata.nof_codeword_bits = 32;
+      },
+      +[](pucch_invocation_fixture& call) {
+        call.make_format2();
+        call.metadata.symbol_flags[1] = 0;
+      },
+      +[](pucch_invocation_fixture& call) {
+        call.input.pucch.metadata_schema_id = OCUDU_DAPP_METADATA_PRACH_DETECTOR_V1;
+      },
+      +[](pucch_invocation_fixture& call) { call.metadata.struct_size = 8; },
+  };
+  for (const auto corrupt : malformed) {
+    pucch_invocation_fixture call(5);
+    corrupt(call);
+    EXPECT_EQ(worker.worker->invoke(call.input, call.output).status, OCUDU_DAPP_UNSUPPORTED_V1);
+  }
+  EXPECT_EQ(reason_count(class_a_fallback_reason::unsupported_metadata), malformed.size());
+  const auto invalid = {
+      +[](pucch_invocation_fixture& call) { call.input.rx_symbols.layout_id = 0; },
+      +[](pucch_invocation_fixture& call) { call.input.rx_symbols.element_type = OCUDU_DAPP_ELEMENT_F32_V1; },
+      +[](pucch_invocation_fixture& call) { call.input.rx_symbols.dimensions[1] = 13; },
+      +[](pucch_invocation_fixture& call) { call.input.reference.dimensions[1] = 24; },
+      +[](pucch_invocation_fixture& call) { call.output.decisions.dimensions[0] = 1; },
+      +[](pucch_invocation_fixture& call) {
+        call.output.decisions.layout_id = OCUDU_DAPP_LAYOUT_PUCCH_CHANNEL_STATE_F32_V1;
+      },
+      +[](pucch_invocation_fixture& call) { call.output.decisions.access = OCUDU_DAPP_ACCESS_READ_V1; },
+      +[](pucch_invocation_fixture& call) { call.output.decisions.domain = OCUDU_DAPP_MEM_ACCELERATOR_DEVICE_V1; },
+      // A soft-bit output on a sequence format.
+      +[](pucch_invocation_fixture& call) { call.output.soft_bits = call.output.decisions; },
+      // A coded format without its soft-bit output, or with the wrong length.
+      +[](pucch_invocation_fixture& call) {
+        call.make_format2();
+        call.output.soft_bits = {};
+      },
+      +[](pucch_invocation_fixture& call) {
+        call.make_format2();
+        call.output.soft_bits.dimensions[0] = 63;
+      },
+  };
+  for (const auto corrupt : invalid) {
+    pucch_invocation_fixture call(5);
+    corrupt(call);
+    EXPECT_EQ(worker.worker->invoke(call.input, call.output).status, OCUDU_DAPP_INVALID_INPUT_V1);
+  }
+  EXPECT_EQ(reason_count(class_a_fallback_reason::invalid_input), invalid.size());
+  EXPECT_EQ(control.data_invocations.load(std::memory_order_relaxed), 1U);
+
+  // A non-finite metric, or a NaN soft bit, is an invalid output.
+  control.invalid_data_output.store(true, std::memory_order_relaxed);
+  {
+    pucch_invocation_fixture call(5);
+    const auto               result = worker.worker->invoke(call.input, call.output);
+    EXPECT_EQ(result.status, OCUDU_DAPP_INVALID_OUTPUT_V1);
+    EXPECT_TRUE(result.invoke_fallback);
+    pucch_invocation_fixture coded(5);
+    coded.make_format2();
+    EXPECT_EQ(worker.worker->invoke(coded.input, coded.output).status, OCUDU_DAPP_INVALID_OUTPUT_V1);
+  }
+  control.invalid_data_output.store(false, std::memory_order_relaxed);
+
+  // A module that swaps the host-owned output storage produced an invalid output.
+  control.replace_data_output.store(true, std::memory_order_relaxed);
+  pucch_invocation_fixture call(5);
   const auto               replaced = worker.worker->invoke(call.input, call.output);
   EXPECT_NE(replaced.status, OCUDU_DAPP_OK_V1);
   EXPECT_TRUE(replaced.invoke_fallback);

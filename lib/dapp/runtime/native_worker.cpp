@@ -228,6 +228,7 @@ struct native_worker::implementation {
   std::optional<ocudu_dapp_srs_profile_v1>        srs_profile;
   std::optional<ocudu_dapp_prach_profile_v1>      prach_profile;
   std::optional<ocudu_dapp_channel_emulator_profile_v1> channel_emulator_profile;
+  std::optional<ocudu_dapp_pucch_profile_v1>            pucch_profile;
   uint32_t                                       selected_backend{};
   void*                                          host_context{};
   std::shared_ptr<native_control_context>         control_context;
@@ -397,6 +398,14 @@ uint32_t native_worker::profile_flags() const noexcept
   return state->prach_profile ? state->prach_profile->flags : 0U;
 }
 
+native_profile_limits native_worker::profile_limits() const noexcept
+{
+  if (!state->pucch_profile) {
+    return {};
+  }
+  return {state->pucch_profile->max_nof_rx_ports, state->pucch_profile->format_mask, state->pucch_profile->max_nof_prb};
+}
+
 std::size_t ocudu::dapp::quarantined_native_receiver_worker_count() noexcept
 {
   return quarantined_receiver_workers.load(std::memory_order_relaxed);
@@ -428,9 +437,10 @@ native_worker_create_result native_worker::create(native_instance& owner, uint32
       ((interface_id == OCUDU_DAPP_INTERFACE_SPECTRUM_V1 || interface_id == OCUDU_DAPP_INTERFACE_SRS_ISAC_V1) &&
        descriptor->dapp_class == OCUDU_DAPP_CLASS_C_OPEN_LOOP_V1) ||
       (interface_id == OCUDU_DAPP_INTERFACE_SCHEDULER_V1 && descriptor->dapp_class == OCUDU_DAPP_CLASS_B_DEADLINE_V1);
-  // The PUSCH, SRS and PRACH resident-accelerator capabilities share bit 0.
+  // The PUSCH, SRS, PRACH and PUCCH resident-accelerator capabilities share bit 0.
   static_assert(OCUDU_DAPP_PUSCH_CAP_RESIDENT_ACCELERATOR_V1 == OCUDU_DAPP_SRS_CAP_RESIDENT_ACCELERATOR_V1);
   static_assert(OCUDU_DAPP_PUSCH_CAP_RESIDENT_ACCELERATOR_V1 == OCUDU_DAPP_PRACH_CAP_RESIDENT_ACCELERATOR_V1);
+  static_assert(OCUDU_DAPP_PUSCH_CAP_RESIDENT_ACCELERATOR_V1 == OCUDU_DAPP_PUCCH_CAP_RESIDENT_ACCELERATOR_V1);
   const bool resident_accelerator =
       class_a_interface && (descriptor->capability_bits & OCUDU_DAPP_PUSCH_CAP_RESIDENT_ACCELERATOR_V1) != 0;
   // Class-A residency determines the tensor-memory contract. Class-B always
@@ -493,6 +503,8 @@ native_worker_create_result native_worker::create(native_instance& owner, uint32
         implementation_->srs_profile = *static_cast<const ocudu_dapp_srs_profile_v1*>(descriptor->use_case_profile);
       } else if (interface_id == OCUDU_DAPP_INTERFACE_PRACH_DETECTOR_V1) {
         implementation_->prach_profile = *static_cast<const ocudu_dapp_prach_profile_v1*>(descriptor->use_case_profile);
+      } else if (interface_id == OCUDU_DAPP_INTERFACE_PUCCH_DETECTOR_V1) {
+        implementation_->pucch_profile = *static_cast<const ocudu_dapp_pucch_profile_v1*>(descriptor->use_case_profile);
       } else if (interface_id == OCUDU_DAPP_INTERFACE_CHANNEL_EMULATOR_V1) {
         implementation_->channel_emulator_profile =
             *static_cast<const ocudu_dapp_channel_emulator_profile_v1*>(descriptor->use_case_profile);
@@ -662,6 +674,40 @@ native_invocation_result native_worker::invoke(const ocudu_dapp_channel_emulator
       [&]() {
         return mirror_storage.struct_size == 0 ? output.mirror.struct_size == 0
                                                : same_tensor_storage(mirror_storage, output.mirror);
+      });
+}
+
+native_invocation_result native_worker::invoke(const ocudu_dapp_pucch_detector_input_v1& input,
+                                               ocudu_dapp_pucch_detector_output_v1&      output) noexcept
+{
+  if (state->bound_interface_id != OCUDU_DAPP_INTERFACE_PUCCH_DETECTOR_V1 || !state->pucch_profile) {
+    return {OCUDU_DAPP_INVALID_INPUT_V1, true};
+  }
+  if (!valid_invocation(input.invocation, state->bound_worker_id)) {
+    state->incident_source->record(class_a_fallback_reason::invalid_input);
+    return {OCUDU_DAPP_INVALID_INPUT_V1, true};
+  }
+  if (const auto reason = classify_pucch_detector_input(*state->pucch_profile, input, output)) {
+    state->incident_source->record(*reason);
+    return {*reason == class_a_fallback_reason::invalid_input ? OCUDU_DAPP_INVALID_INPUT_V1 : OCUDU_DAPP_UNSUPPORTED_V1,
+            true};
+  }
+  const auto  decisions_storage = output.decisions;
+  const auto  soft_bits_storage = output.soft_bits;
+  const auto* api               = static_cast<const ocudu_dapp_pucch_detector_interface_v1*>(state->interface_vtable);
+  // A host module completes its work in the call, so its results are checked here; an accelerator module's work is
+  // queued on the execution stream, and the adapter checks its results after the stream completes.
+  const bool check_values = state->selected_backend == OCUDU_DAPP_BACKEND_HOST_V1;
+  return state->call(
+      input.invocation,
+      [&]() { return api->invoke(state->worker_context, &input, &output); },
+      [&]() {
+        if (!valid_output_tensor(output.decisions) || !same_tensor_storage(decisions_storage, output.decisions) ||
+            (soft_bits_storage.struct_size == 0 ? output.soft_bits.struct_size != 0
+                                                : !same_tensor_storage(soft_bits_storage, output.soft_bits))) {
+          return false;
+        }
+        return !check_values || valid_pucch_detector_output(input, output);
       });
 }
 

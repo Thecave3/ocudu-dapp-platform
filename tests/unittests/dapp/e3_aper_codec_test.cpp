@@ -8,6 +8,7 @@
 #include "ocudu/dapp/runtime/pusch_route_table.h"
 #include "ocudu/dapp/use_cases/v1/channel_emulator.h"
 #include "ocudu/dapp/use_cases/v1/prach_detector.h"
+#include "ocudu/dapp/use_cases/v1/pucch_detector.h"
 #include "ocudu/dapp/use_cases/v1/srs_channel_estimator.h"
 #include "ocudu/scheduler/dapp/quiet_reservation.h"
 #include <chrono>
@@ -519,6 +520,11 @@ TEST(dapp_e3_aper_codec, roundtrips_inventory_and_management_payloads)
   channel_emulator.prach.reset();
   channel_emulator.channel_emulator = interface_record::channel_emulator_profile{4, 3300, 7};
   package.interfaces.push_back(channel_emulator);
+  interface_record pucch_detector = channel_emulator;
+  pucch_detector.interface_id     = OCUDU_DAPP_INTERFACE_PUCCH_DETECTOR_V1;
+  pucch_detector.channel_emulator.reset();
+  pucch_detector.pucch = interface_record::pucch_profile{4, 31, 16};
+  package.interfaces.push_back(pucch_detector);
   package.compatible = true;
   std::fill(package.content_digest.begin(), package.content_digest.end(), 0x5a);
   package.signature_status = package_signature_status::verified;
@@ -600,6 +606,12 @@ TEST(dapp_e3_aper_codec, roundtrips_inventory_and_management_payloads)
   EXPECT_FALSE(channel_emulator_decoded.prach);
   ASSERT_TRUE(channel_emulator_decoded.channel_emulator);
   EXPECT_EQ(*channel_emulator_decoded.channel_emulator, (interface_record::channel_emulator_profile{4, 3300, 7}));
+  EXPECT_FALSE(channel_emulator_decoded.pucch);
+  const auto& pucch_detector_decoded = decoded_inventory.packages[0].interfaces[5];
+  EXPECT_FALSE(pucch_detector_decoded.pusch);
+  EXPECT_FALSE(pucch_detector_decoded.channel_emulator);
+  ASSERT_TRUE(pucch_detector_decoded.pucch);
+  EXPECT_EQ(*pucch_detector_decoded.pucch, (interface_record::pucch_profile{4, 31, 16}));
   EXPECT_EQ(decoded_inventory.instances[0].state, OCUDU_DAPP_STATE_ACTIVE_V1);
   EXPECT_EQ(decoded_inventory.instances[0].interfaces[0].requirement, binding_requirement::optional);
   EXPECT_EQ(decoded_inventory.instances[0].interfaces[0].state, binding_state::unavailable);

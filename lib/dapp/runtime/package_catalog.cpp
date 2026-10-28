@@ -53,7 +53,7 @@ bool same_interfaces(const std::vector<interface_record>& left, const std::vecto
         left[index].requirement != right[index].requirement || left[index].threading != right[index].threading ||
         left[index].capability_bits != right[index].capability_bits || left[index].pusch != right[index].pusch ||
         left[index].srs != right[index].srs || left[index].prach != right[index].prach ||
-        left[index].channel_emulator != right[index].channel_emulator) {
+        left[index].channel_emulator != right[index].channel_emulator || left[index].pucch != right[index].pucch) {
       return false;
     }
   }

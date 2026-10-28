@@ -49,6 +49,7 @@ extern "C" {
 #include "OperationResult.h"
 #include "PackageRecord.h"
 #include "PrachProfile.h"
+#include "PucchProfile.h"
 #include "PuschProfile.h"
 #include "PuschRouteBinding.h"
 #include "PuschRouteEntry.h"
@@ -1098,6 +1099,12 @@ void set_interface_record(InterfaceRecord_t& destination, const interface_record
     destination.channelEmulatorProfile->maxSubcarriers = source.channel_emulator->max_nof_subcarriers;
     destination.channelEmulatorProfile->directionMask  = source.channel_emulator->direction_mask;
   }
+  if (source.pucch) {
+    destination.pucchProfile             = make_asn<PucchProfile_t>();
+    destination.pucchProfile->maxRxPorts = source.pucch->max_nof_rx_ports;
+    destination.pucchProfile->formatMask = source.pucch->format_mask;
+    destination.pucchProfile->maxPrb     = source.pucch->max_nof_prb;
+  }
 }
 
 interface_record read_interface_record(const InterfaceRecord_t& source)
@@ -1174,6 +1181,17 @@ interface_record read_interface_record(const InterfaceRecord_t& source)
                                                                   static_cast<uint32_t>(profile.maxSubcarriers),
                                                                   static_cast<uint32_t>(profile.directionMask)};
   }
+  std::optional<interface_record::pucch_profile> pucch;
+  if (source.pucchProfile != nullptr) {
+    const auto& profile = *source.pucchProfile;
+    if (profile.maxRxPorts < 1 || profile.maxRxPorts > 8 || profile.formatMask < 1 || profile.formatMask > 31 ||
+        profile.maxPrb < 1 || profile.maxPrb > 16) {
+      throw std::runtime_error("invalid PUCCH profile");
+    }
+    pucch = interface_record::pucch_profile{static_cast<uint32_t>(profile.maxRxPorts),
+                                            static_cast<uint32_t>(profile.formatMask),
+                                            static_cast<uint32_t>(profile.maxPrb)};
+  }
   return {static_cast<uint32_t>(source.interfaceId),
           static_cast<uint16_t>(source.interfaceMajor),
           static_cast<uint16_t>(source.interfaceMinor),
@@ -1186,7 +1204,8 @@ interface_record read_interface_record(const InterfaceRecord_t& source)
           state,
           srs,
           prach,
-          channel_emulator};
+          channel_emulator,
+          pucch};
 }
 
 void set_package_record(PackageRecord_t& destination, const package_record& source)
