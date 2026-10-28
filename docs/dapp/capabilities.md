@@ -77,9 +77,11 @@ contract, profile and metrics are in
 [srs_channel_estimator.md](srs_channel_estimator.md). A fifth replaces the
 PRACH detector (`prach_detector.h`, `0x00010009`): the PRACH symbols of each
 port and the root sequences in, per-preamble detection, timing advance, metric
-and power out; see [prach_detector.md](prach_detector.md). The id `0x00010008`
-is allocated out of tree (`common.h`). The rest of this section
-describes the PUSCH interfaces.
+and power out; see [prach_detector.md](prach_detector.md). A sixth is the
+channel emulator at the radio-unit seam (`channel_emulator.h`, `0x00010008`):
+the uplink and downlink slot grids and the PRACH windows, processed in place by
+a simulated propagation channel; see [channel_emulator.md](channel_emulator.md).
+The rest of this section describes the PUSCH interfaces.
 
 All three consume the same inputs — the received resource grid plus typed
 PUSCH and DM-RS metadata — and differ in how much of the chain they own and

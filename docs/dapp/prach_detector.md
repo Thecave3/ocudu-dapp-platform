@@ -21,9 +21,7 @@ Typical uses:
   gNB's detector sees, so its detections and latency compare one to one.
 
 The interface is `OCUDU_DAPP_INTERFACE_PRACH_DETECTOR_V1` (`0x00010009`),
-declared in `include/ocudu/dapp/use_cases/v1/prach_detector.h`. The id
-`0x00010008` is allocated out of tree
-(`OCUDU_DAPP_INTERFACE_ID_ALLOCATED_OUT_OF_TREE_V1` in `common.h`).
+declared in `include/ocudu/dapp/use_cases/v1/prach_detector.h`.
 The SDK ships reference implementations for both backends
 (`ref_prach_zc_oscfar_cpu`, `ref_prach_zc_oscfar_cuda`: Zadoff-Chu correlation
 with an ordered-statistic CFAR).

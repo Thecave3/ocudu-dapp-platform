@@ -13,6 +13,7 @@
 #include "ocudu/dapp/runtime/native_hook_registry.h"
 #include "ocudu/dapp/runtime/package_manifest.h"
 #include "ocudu/dapp/runtime/prepared_output.h"
+#include "ocudu/dapp/use_cases/v1/channel_emulator.h"
 #include "ocudu/dapp/use_cases/v1/channel_estimator.h"
 #include "ocudu/dapp/use_cases/v1/equalizer.h"
 #include "ocudu/dapp/use_cases/v1/receiver.h"
@@ -28,6 +29,7 @@
 #include "ocudu/ran/resource_block.h"
 #include "ocudu/ran/srs/srs_information.h"
 #include "ocudu/ran/srs/srs_resource_configuration.h"
+#include "ocudu/ru/channel_emulator_hook.h"
 #include "ocudu/scheduler/dapp/scheduler_dapp_context.h"
 #include "ocudu/scheduler/dapp/scheduler_dapp_policy.h"
 #include "ocudu/scheduler/result/sched_result_grid.h"
@@ -1073,6 +1075,28 @@ struct dapp_service::implementation {
 
 namespace {
 
+/// Adapts the channel-emulator hook point (one lane per direction) to the RU hook's target.
+class native_channel_emulator_target final : public channel_emulator_target
+{
+public:
+  explicit native_channel_emulator_target(std::shared_ptr<dapp::native_hook_point> point_) : point(std::move(point_)) {}
+
+  bool     active() const noexcept override { return point->active(); }
+  uint32_t backend_id() const noexcept override { return point->backend_id(); }
+  uint32_t worker_id(uint32_t lane) const noexcept override { return point->worker_id(lane); }
+
+  bool invoke(uint32_t                                    lane,
+              const ocudu_dapp_channel_emulator_input_v1& input,
+              ocudu_dapp_channel_emulator_output_v1&      output) noexcept override
+  {
+    const auto result = point->invoke(lane, input, output);
+    return result.status == OCUDU_DAPP_OK_V1 && !result.invoke_fallback;
+  }
+
+private:
+  std::shared_ptr<dapp::native_hook_point> point;
+};
+
 std::shared_ptr<dapp::native_hook_point> add_point(const std::shared_ptr<dapp::native_hook_registry>& registry,
                                                    uint32_t                                           interface_id,
                                                    uint32_t                                           nof_lanes,
@@ -1117,7 +1141,8 @@ bool build_hook_topology(const std::shared_ptr<dapp::native_hook_registry>&     
   auto sched    = add_point(registry, OCUDU_DAPP_INTERFACE_SCHEDULER_V1, config.nof_scheduler_lanes, detail);
   auto srs_ce   = add_point(registry, OCUDU_DAPP_INTERFACE_SRS_CHANNEL_ESTIMATOR_V1, config.nof_srs_lanes, detail);
   auto prach    = add_point(registry, OCUDU_DAPP_INTERFACE_PRACH_DETECTOR_V1, config.nof_prach_lanes, detail);
-  if (!spectrum || !srs || !sched || !srs_ce || !prach) {
+  auto channel  = add_point(registry, OCUDU_DAPP_INTERFACE_CHANNEL_EMULATOR_V1, nof_channel_emulator_lanes, detail);
+  if (!spectrum || !srs || !sched || !srs_ce || !prach || !channel) {
     return false;
   }
   // One point per route-table slot of each Class-A PUSCH hook; slot 0 is the single-owner point.
@@ -1154,6 +1179,11 @@ bool build_hook_topology(const std::shared_ptr<dapp::native_hook_registry>&     
   }
   srs_ce->set_allowed_backend_mask(class_a_hook_backends);
   prach->set_allowed_backend_mask(class_a_hook_backends);
+  // The channel emulator processes the RU's grids, which live where the L1 runs.
+  channel->set_allowed_backend_mask(class_a_hook_backends);
+  channel_emulator_hook::get().attach(
+      std::make_shared<native_channel_emulator_target>(channel),
+      config.cells.empty() ? 0.0 : static_cast<double>(config.cells.front().rf_center_frequency_hz));
   sched->set_allowed_backend_mask(class_b_hook_backends);
   spectrum->set_allowed_backend_mask(class_c_hook_backends);
   srs->set_allowed_backend_mask(class_c_hook_backends);

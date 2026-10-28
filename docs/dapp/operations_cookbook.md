@@ -145,15 +145,15 @@ bytes inside the APER envelope — nothing per-sample is re-encoded.
 
 ## 7. Drive a controlled channel without moving hardware
 
-When the RU-seam channel plugin is loaded at launch
-(`OCUDU_CHANNEL_EMULATOR_LIB`/`_ARGS`), the channel-emulation dApp is its E3
-control plane: `activate`/`deactivate` maps to the plugin's live enable, and
-model, LOS, Doppler speed, delay spread, update period and bulk gain are
-`configSet` keys applied without a restart:
+A channel-emulator dApp (`OCUDU_DAPP_INTERFACE_CHANNEL_EMULATOR_V1`, see
+[channel_emulator.md](channel_emulator.md)) bound at the RU seam processes the
+uplink and downlink slot grids and the PRACH windows: `activate`/`deactivate`
+switches it on and off, and its channel parameters are `configSet` keys applied
+without a restart. With the SDK reference (flat Rayleigh fading and AWGN):
 
 ```bash
 dctl config set --instance <CHAN_ID> --config-generation <N> \
-     --set "model=f64:1" --set "los=bool:true" --set "ue_speed_kmh=f64:3"
+     --set "ue_speed_kmh=f64:30" --set "noise_floor_db=f64:-30"
 ```
 
 Live UEs ride through a model switch; RACH also passes through the emulated

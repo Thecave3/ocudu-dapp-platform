@@ -8,6 +8,7 @@ target_include_directories(ocudu_dapp_app_service PUBLIC ${CMAKE_SOURCE_DIR})
 target_link_libraries(ocudu_dapp_app_service PUBLIC
         ocudu_dapp_runtime
         ocudu_phy_dapp_adapters
+        ocudu_ru_channel_emulator
         ocudu_sched)
 
 add_library(ocudu_dapp_app_config STATIC

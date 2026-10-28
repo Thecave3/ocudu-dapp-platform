@@ -73,6 +73,7 @@ guides reference. The remaining guides are references for one aspect each:
 | [pusch_routing.md](pusch_routing.md) | Several CE/EQ/RX dApps active at once, each UE's PUSCH routed to one of them or to the stock receiver over E3 |
 | [srs_channel_estimator.md](srs_channel_estimator.md) | The Class-A SRS channel estimator: contract, backends, profile, metrics, datasets from `srs.channel` |
 | [prach_detector.md](prach_detector.md) | The Class-A PRACH detector: contract, backends, profile, enabling it in a gNB, metrics |
+| [channel_emulator.md](channel_emulator.md) | The Class-A channel emulator at the radio-unit seam: contract, both splits, backends, profile, enabling it |
 | [receiver_metric_qualification.md](receiver_metric_qualification.md) | Comparable CUDA receiver metrics, scheduler adaptation counters, and controlled OTA qualification |
 | [e3_wire.md](e3_wire.md) | Carriers (local socket, E3AP over SCTP, E3 data profile), APER layout, telemetry streams, interop notes |
 | [e3_system_design.md](e3_system_design.md) | Runtime architecture, timing classes, composition |
