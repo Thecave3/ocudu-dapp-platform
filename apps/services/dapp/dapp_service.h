@@ -176,6 +176,8 @@ struct dapp_service_config {
   uint32_t                                  nof_srs_lanes{};
   /// Lanes of the Class-A PRACH detector hook: the PRACH executor concurrency.
   uint32_t                                  nof_prach_lanes{1};
+  /// Lanes of the Class-A PUCCH detector hook: the PUCCH executor concurrency.
+  uint32_t                                  nof_pucch_lanes{1};
   uint32_t                                  nof_scheduler_lanes{};
   uint32_t                                  max_scheduler_ul_prbs_avoided{};
   std::chrono::nanoseconds                  scheduler_deadline{std::chrono::microseconds(100)};

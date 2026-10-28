@@ -16,6 +16,7 @@ add_library(ocudu_phy_dapp_adapters STATIC
         pusch_dapp_channel_estimator.cpp
         pusch_dapp_demodulator.cpp
         prach_dapp_detector.cpp
+        pucch_dapp_detector.cpp
         pusch_resident_dapp.cpp
         resource_grid_tensor_adapter.cpp
         srs_dapp_channel_estimator.cpp

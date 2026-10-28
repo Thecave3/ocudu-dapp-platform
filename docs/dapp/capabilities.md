@@ -54,6 +54,7 @@ message layout: [e3_wire.md](e3_wire.md); operations:
 | PUSCH CE / EQ / RX | A | Inline, enqueue-bound; completion tracked with soft wall budgets | In-process only | Replaces one L1 stage; conventional stage remains fallback |
 | SRS channel estimator | A | Inline on the SRS executor; completion tracked with a soft wall | In-process only | Replaces the SRS estimator; the host estimator remains fallback |
 | PRACH detector | A | Inline on the PRACH executor; completion tracked with a soft wall | In-process only | Replaces the PRACH detector; the host or CUDA detector remains fallback |
+| PUCCH detector | A | Inline on the PUCCH executor; completion tracked with a soft wall | In-process only | Replaces PUCCH detection and demodulation; the host processor remains fallback and decodes the UCI |
 | Scheduler policy | B | Complete boundary ~100 µs including validation and commit | In-process | Bounded intents under host allow flags; host stays the oracle |
 | Spectrum / SRS-ISAC observation | C | Open-loop; producer never waits | Native or supervised process | Publishes results into host caches; quiet requests need host grant |
 | Management and telemetry | E3 | Off the real-time path (management executors) | Local socket, SCTP | Full lifecycle/config/model/RAN control; push and pull observation |
@@ -81,6 +82,11 @@ and power out; see [prach_detector.md](prach_detector.md). A sixth is the
 channel emulator at the radio-unit seam (`channel_emulator.h`, `0x00010008`):
 the uplink and downlink slot grids and the PRACH windows, processed in place by
 a simulated propagation channel; see [channel_emulator.md](channel_emulator.md).
+A seventh replaces the detection and demodulation of the PUCCH receiver
+(`pucch_detector.h`, `0x0001000A`), for every format: the resource elements of
+the PUCCH resource and its reference sequences in, the per-UE decisions of
+formats 0 and 1 or the soft bits of formats 2 to 4 out, with the host
+descrambling and decoding the UCI; see [pucch_detector.md](pucch_detector.md).
 The rest of this section describes the PUSCH interfaces.
 
 All three consume the same inputs — the received resource grid plus typed

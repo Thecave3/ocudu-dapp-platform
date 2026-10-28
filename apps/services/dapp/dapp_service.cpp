@@ -21,6 +21,7 @@
 #include "ocudu/dapp/use_cases/v1/spectrum.h"
 #include "ocudu/dapp/use_cases/v1/srs_isac.h"
 #include "ocudu/phy/upper/dapp/prach_dapp_detector.h"
+#include "ocudu/phy/upper/dapp/pucch_dapp_detector.h"
 #include "ocudu/phy/upper/dapp/pusch_dapp_channel_estimator.h"
 #include "ocudu/phy/upper/dapp/pusch_dapp_demodulator.h"
 #include "ocudu/phy/upper/dapp/srs_dapp_channel_estimator.h"
@@ -908,8 +909,8 @@ bool valid_config(const dapp_service_config& config) noexcept
   if (config.catalog_root.empty() || config.native_preflight_helper.empty() || !signature_policy_valid ||
       config.native_preflight_timeout.count() <= 0 || config.native_preflight_timeout > std::chrono::minutes(1) ||
       config.cells.empty() || config.nof_pusch_lanes == 0 || config.nof_srs_lanes == 0 || config.nof_prach_lanes == 0 ||
-      config.nof_scheduler_lanes == 0 || config.maximum_transactions == 0 || config.maximum_queued_jobs == 0 ||
-      config.maximum_transactions > 65536 || config.maximum_queued_jobs > 4096 ||
+      config.nof_pucch_lanes == 0 || config.nof_scheduler_lanes == 0 || config.maximum_transactions == 0 ||
+      config.maximum_queued_jobs == 0 || config.maximum_transactions > 65536 || config.maximum_queued_jobs > 4096 ||
       config.maximum_retained_jobs < config.maximum_queued_jobs || config.maximum_retained_jobs > 65536 ||
       config.package_manifests.size() > 256 || process.ring_slots < 2 || process.ring_slots > 64 ||
       process.payload_capacity_bytes < 64 * 1024 || process.payload_capacity_bytes > 64 * 1024 * 1024 ||
@@ -1142,7 +1143,8 @@ bool build_hook_topology(const std::shared_ptr<dapp::native_hook_registry>&     
   auto srs_ce   = add_point(registry, OCUDU_DAPP_INTERFACE_SRS_CHANNEL_ESTIMATOR_V1, config.nof_srs_lanes, detail);
   auto prach    = add_point(registry, OCUDU_DAPP_INTERFACE_PRACH_DETECTOR_V1, config.nof_prach_lanes, detail);
   auto channel  = add_point(registry, OCUDU_DAPP_INTERFACE_CHANNEL_EMULATOR_V1, nof_channel_emulator_lanes, detail);
-  if (!spectrum || !srs || !sched || !srs_ce || !prach || !channel) {
+  auto pucch    = add_point(registry, OCUDU_DAPP_INTERFACE_PUCCH_DETECTOR_V1, config.nof_pucch_lanes, detail);
+  if (!spectrum || !srs || !sched || !srs_ce || !prach || !channel || !pucch) {
     return false;
   }
   // One point per route-table slot of each Class-A PUSCH hook; slot 0 is the single-owner point.
@@ -1159,8 +1161,8 @@ bool build_hook_topology(const std::shared_ptr<dapp::native_hook_registry>&     
   }
 
   // Per-hook backend policy follows the *data path* each hook is wired into:
-  //   Class-A CE/EQ/RX, SRS CE and PRACH — host adapters use HOST tensors;
-  //     accelerated PUSCH, SRS and PRACH use CUDA device tensors. When CUDA is in backend_mask,
+  //   Class-A CE/EQ/RX, SRS CE, PRACH and PUCCH — host adapters use HOST tensors;
+  //     accelerated PUSCH, SRS, PRACH and PUCCH use CUDA device tensors. When CUDA is in backend_mask,
   //     acceleration is the primary Class-A path → only CUDA packages may bind
   //     those hooks.
   //   Class-B scheduler — always host-record intents (CPU backend packages).
@@ -1179,6 +1181,7 @@ bool build_hook_topology(const std::shared_ptr<dapp::native_hook_registry>&     
   }
   srs_ce->set_allowed_backend_mask(class_a_hook_backends);
   prach->set_allowed_backend_mask(class_a_hook_backends);
+  pucch->set_allowed_backend_mask(class_a_hook_backends);
   // The channel emulator processes the RU's grids, which live where the L1 runs.
   channel->set_allowed_backend_mask(class_a_hook_backends);
   channel_emulator_hook::get().attach(
@@ -1293,8 +1296,9 @@ bool build_hook_topology(const std::shared_ptr<dapp::native_hook_registry>&     
       create_native_pusch_dapp_demodulator_target(std::move(eq_slots), std::move(rx_slots), pusch_routes);
   auto srs_ce_target = create_native_srs_dapp_channel_estimator_target(std::move(srs_ce));
   auto prach_target  = create_native_prach_dapp_detector_target(std::move(prach));
-  if (!ce_target || !demod_target || !srs_ce_target || !prach_target) {
-    detail = "unable to create the Class-A PUSCH, SRS and PRACH targets";
+  auto pucch_target  = create_native_pucch_dapp_detector_target(std::move(pucch));
+  if (!ce_target || !demod_target || !srs_ce_target || !prach_target || !pucch_target) {
+    detail = "unable to create the Class-A PUSCH, SRS, PRACH and PUCCH targets";
     return false;
   }
   upper_phy_provider                         = create_upper_phy_dapp_hook_provider(std::move(router.router),
@@ -1302,7 +1306,8 @@ bool build_hook_topology(const std::shared_ptr<dapp::native_hook_registry>&     
                                                            std::move(demod_target),
                                                            config.nof_srs_lanes,
                                                            std::move(srs_ce_target),
-                                                           std::move(prach_target));
+                                                           std::move(prach_target),
+                                                           std::move(pucch_target));
   auto                      scheduler_target = create_native_scheduler_dapp_target(sched);
   scheduler_dapp_guardrails sched_guardrails{};
   sched_guardrails.max_ul_prbs_avoided     = config.max_scheduler_ul_prbs_avoided;

@@ -1238,6 +1238,14 @@ create_ul_processor_factory(const upper_phy_factory_configuration& config,
       pucch_dmrs_factory, pucch_detector_fact, pucch_demod_factory, uci_dec_factory, channel_estimate_dimensions);
   report_fatal_error_if_not(pucch_factory, "Invalid PUCCH processor factory.");
 
+  // The Class-A PUCCH hook decorates each processor, OCUDU's processor remaining the fallback; the pool below creates
+  // one processor per concurrent PUCCH worker, each on its own lane.
+  if (dependencies.dapp_hooks) {
+    pucch_factory = dependencies.dapp_hooks->decorate_pucch_processor(
+        std::move(pucch_factory), uci_dec_factory, dependencies.executors.pucch_executor.max_concurrency);
+    report_fatal_error_if_not(pucch_factory, "Invalid dApp-decorated PUCCH processor factory.");
+  }
+
   // Create PUCCH processor pool factory if more than one thread is used.
   if (dependencies.executors.pucch_executor.max_concurrency > 1) {
     pucch_factory = create_pucch_processor_pool_factory(std::move(pucch_factory),

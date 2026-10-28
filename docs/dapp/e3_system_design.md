@@ -63,7 +63,7 @@ Working version **v1**.
 Interface ids (v1 references): spectrum `0x00010001`, SRS–ISAC `0x00010002`,
 CE `0x00010003`, EQ `0x00010004`, RX `0x00010005`, scheduler `0x00010006`,
 SRS channel estimator `0x00010007`, channel emulator `0x00010008`, PRACH detector
-`0x00010009`.
+`0x00010009`, PUCCH detector `0x0001000A`.
 
 ## Package admission path
 

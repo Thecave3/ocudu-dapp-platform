@@ -12,6 +12,8 @@ namespace ocudu {
 class dmrs_pusch_estimator_factory;
 class phy_tap;
 class prach_detector_factory;
+class pucch_processor_factory;
+class uci_decoder_factory;
 class pusch_dapp_channel_estimator_target;
 class pusch_demodulator_factory;
 class srs_estimator_factory;
@@ -63,6 +65,16 @@ public:
   /// number of detections that run at once.
   virtual std::shared_ptr<prach_detector_factory>
   decorate_prach_detector(std::shared_ptr<prach_detector_factory> fallback, unsigned nof_lanes) = 0;
+
+  /// \brief Decorates every PUCCH processor with the Class-A PUCCH detector hook.
+  ///
+  /// The module replaces the detection and demodulation of \p fallback for the receptions it serves; the UCI of
+  /// formats 2, 3 and 4 is decoded with a decoder of \p decoder_factory. \p nof_lanes is the PUCCH executor
+  /// concurrency, the number of receptions processed at once.
+  virtual std::shared_ptr<pucch_processor_factory>
+  decorate_pucch_processor(std::shared_ptr<pucch_processor_factory> fallback,
+                           std::shared_ptr<uci_decoder_factory>     decoder_factory,
+                           unsigned                                 nof_lanes) = 0;
 
   /// Wraps one per-cell/per-shard legacy PHY tap with the dApp resource-grid publication adapter.
   virtual std::unique_ptr<phy_tap> wrap_phy_tap(upper_phy_dapp_producer_context context,

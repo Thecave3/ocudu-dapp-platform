@@ -26,19 +26,25 @@ add_executable(dapp_hook_provider_test
         dapp_hook_provider_test.cpp
         dapp_prach_detector_test.cpp
         dapp_process_target_test.cpp
+        dapp_pucch_detector_test.cpp
         dapp_srs_channel_estimator_test.cpp)
 if(ENABLE_E3)
   target_sources(dapp_hook_provider_test PRIVATE dapp_portable_e3_target_test.cpp)
 endif()
 if(CUDA_ACCEL_FOUND)
-  # The PRACH adapter test exchanges device tensors with the CUDA path.
+  # The PRACH and PUCCH adapter tests exchange device tensors with the CUDA path.
   target_link_libraries(dapp_hook_provider_test CUDA::cudart)
-  set_source_files_properties(dapp_prach_detector_test.cpp PROPERTIES COMPILE_DEFINITIONS ENABLE_CUDA)
+  set_source_files_properties(dapp_prach_detector_test.cpp dapp_pucch_detector_test.cpp
+          PROPERTIES COMPILE_DEFINITIONS ENABLE_CUDA)
 endif()
 target_link_libraries(dapp_hook_provider_test
         ocudu_phy_dapp_adapters
         ocudu_phy_support
         ocudu_srs_estimator
+        ocudu_channel_equalizer
+        ocudu_transform_precoding
+        ocudu_short_block
+        ocudu_dft
         ocudu_support
         ocudulog
         GTest::gtest
@@ -80,6 +86,27 @@ if(CUDA_ACCEL_FOUND)
   target_compile_definitions(prach_dapp_reference_parity_test PRIVATE ENABLE_CUDA)
 endif()
 gtest_discover_tests(prach_dapp_reference_parity_test PROPERTIES RESOURCE_LOCK ocudu_cuda_device)
+
+# Parity of a PUCCH detector dApp that reproduces OCUDU's receiver, served through the adapter, with OCUDU's PUCCH
+# processor (skipped unless the module named by OCUDU_DAPP_PUCCH_REFERENCE_MODULE or
+# OCUDU_DAPP_PUCCH_REFERENCE_CUDA_MODULE, or found at its default path, exists).
+add_executable(pucch_dapp_reference_parity_test pucch_dapp_reference_parity_test.cpp)
+target_link_libraries(pucch_dapp_reference_parity_test
+        ocudu_phy_dapp_adapters
+        ocudu_dapp_runtime
+        ocudu_phy_support
+        ocudu_channel_equalizer
+        ocudu_transform_precoding
+        ocudu_short_block
+        ocudu_dft
+        ocudulog
+        GTest::gtest
+        GTest::gtest_main)
+if(CUDA_ACCEL_FOUND)
+  target_link_libraries(pucch_dapp_reference_parity_test CUDA::cudart)
+  target_compile_definitions(pucch_dapp_reference_parity_test PRIVATE ENABLE_CUDA)
+endif()
+gtest_discover_tests(pucch_dapp_reference_parity_test PROPERTIES RESOURCE_LOCK ocudu_cuda_device)
 
 # Golden vectors for SRS channel-estimator dApps (the SDK's reference parity tests read them).
 add_executable(srs_dapp_channel_estimator_vectors srs_dapp_channel_estimator_vectors.cpp)
