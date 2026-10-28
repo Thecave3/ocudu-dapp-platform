@@ -7,6 +7,7 @@
 #include "ocudu/dapp/runtime/package_provenance.h"
 #include "ocudu/dapp/runtime/package_signature.h"
 #include "ocudu/dapp/use_cases/v1/channel_estimator.h"
+#include "ocudu/dapp/use_cases/v1/prach_detector.h"
 #include "ocudu/dapp/use_cases/v1/srs_channel_estimator.h"
 #include <algorithm>
 #include <array>
@@ -210,7 +211,8 @@ std::optional<interface_record> parse_interface(const json& value)
                                                                 "binding",
                                                                 "capabilities",
                                                                 "pusch_profile",
-                                                                "srs_profile"};
+                                                                "srs_profile",
+                                                                "prach_profile"};
   if (!has_only_fields(value, fields) || !value.contains("interface_id") || !value.contains("major") ||
       !value.contains("minor") || !value.contains("class") || !value.contains("placements") ||
       !value.contains("threading") || !value.at("interface_id").is_number_unsigned() ||
@@ -319,11 +321,40 @@ std::optional<interface_record> parse_interface(const json& value)
       return std::nullopt;
     }
   }
+  std::optional<interface_record::prach_profile> prach;
+  if (value.contains("prach_profile")) {
+    static constexpr std::initializer_list<const char*> profile_fields = {
+        "max_rx_ports", "format_mask", "restricted_set_mask"};
+    const auto& profile = value.at("prach_profile");
+    if (!profile.is_object() || !has_only_fields(profile, profile_fields)) {
+      return std::nullopt;
+    }
+    for (const char* field : profile_fields) {
+      if (!profile.contains(field) || !profile.at(field).is_number_unsigned() ||
+          profile.at(field).get<uint64_t>() > UINT32_MAX) {
+        return std::nullopt;
+      }
+    }
+    prach                            = interface_record::prach_profile{profile.at("max_rx_ports").get<uint32_t>(),
+                                            profile.at("format_mask").get<uint32_t>(),
+                                            profile.at("restricted_set_mask").get<uint32_t>()};
+    constexpr uint32_t all_formats   = (1U << OCUDU_DAPP_PRACH_FORMAT_COUNT_V1) - 1U;
+    constexpr uint32_t all_set_types = (1U << OCUDU_DAPP_PRACH_UNRESTRICTED_V1) |
+                                       (1U << OCUDU_DAPP_PRACH_RESTRICTED_TYPE_A_V1) |
+                                       (1U << OCUDU_DAPP_PRACH_RESTRICTED_TYPE_B_V1);
+    if (prach->max_nof_rx_ports == 0 || prach->max_nof_rx_ports > OCUDU_DAPP_PRACH_MAX_RX_PORTS_V1 ||
+        prach->format_mask == 0 || (prach->format_mask & ~all_formats) != 0 || prach->restricted_set_mask == 0 ||
+        (prach->restricted_set_mask & ~all_set_types) != 0) {
+      return std::nullopt;
+    }
+  }
   // Every Class-A interface declares the profile of its use case, and only that one.
-  const bool class_a = *dapp_class == OCUDU_DAPP_CLASS_A_INLINE_V1;
-  const bool srs_estimator = interface_id == OCUDU_DAPP_INTERFACE_SRS_CHANNEL_ESTIMATOR_V1;
-  if ((srs_estimator && !class_a) || pusch.has_value() != (class_a && !srs_estimator) ||
-      srs.has_value() != (class_a && srs_estimator)) {
+  const bool class_a        = *dapp_class == OCUDU_DAPP_CLASS_A_INLINE_V1;
+  const bool srs_estimator  = interface_id == OCUDU_DAPP_INTERFACE_SRS_CHANNEL_ESTIMATOR_V1;
+  const bool prach_detector = interface_id == OCUDU_DAPP_INTERFACE_PRACH_DETECTOR_V1;
+  if (((srs_estimator || prach_detector) && !class_a) ||
+      pusch.has_value() != (class_a && !srs_estimator && !prach_detector) ||
+      srs.has_value() != (class_a && srs_estimator) || prach.has_value() != (class_a && prach_detector)) {
     return std::nullopt;
   }
   return interface_record{static_cast<uint32_t>(interface_id),
@@ -336,7 +367,8 @@ std::optional<interface_record> parse_interface(const json& value)
                           pusch,
                           requirement,
                           binding_state::unbound,
-                          srs};
+                          srs,
+                          prach};
 }
 
 package_manifest_result

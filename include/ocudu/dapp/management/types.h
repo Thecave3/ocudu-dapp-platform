@@ -116,6 +116,20 @@ struct interface_record {
   binding_state                state{binding_state::unbound};
   /// Set for the SRS channel estimator, whose Class-A profile replaces the PUSCH one.
   std::optional<srs_profile> srs;
+  /// Admission envelope of the PRACH detector (ocudu_dapp_prach_profile_v1).
+  struct prach_profile {
+    uint32_t max_nof_rx_ports{};
+    uint32_t format_mask{};
+    uint32_t restricted_set_mask{};
+    bool     operator==(const prach_profile& other) const noexcept
+    {
+      return max_nof_rx_ports == other.max_nof_rx_ports && format_mask == other.format_mask &&
+             restricted_set_mask == other.restricted_set_mask;
+    }
+    bool operator!=(const prach_profile& other) const noexcept { return !(*this == other); }
+  };
+  /// Set for the PRACH detector, whose Class-A profile replaces the PUSCH one.
+  std::optional<prach_profile> prach;
 };
 
 struct package_record {

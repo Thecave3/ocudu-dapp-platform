@@ -6,6 +6,7 @@
 #include "instance_runtime.h"
 #include "ocudu/dapp/use_cases/v1/channel_estimator.h"
 #include "ocudu/dapp/use_cases/v1/equalizer.h"
+#include "ocudu/dapp/use_cases/v1/prach_detector.h"
 #include "ocudu/dapp/use_cases/v1/receiver.h"
 #include "ocudu/dapp/use_cases/v1/receiver_completion.h"
 #include "ocudu/dapp/use_cases/v1/scheduler.h"
@@ -54,6 +55,8 @@ public:
   uint32_t interface_id() const noexcept;
   uint32_t worker_id() const noexcept;
   uint32_t backend_id() const noexcept;
+  /// Flags of the bound use case's profile (the PRACH detector's OCUDU_DAPP_PRACH_PROFILE_* bits); 0 without one.
+  uint32_t profile_flags() const noexcept;
   bool receiver_completion_required() const noexcept;
   unsigned pending_receiver_completions() const noexcept;
 
@@ -76,6 +79,8 @@ public:
                                   ocudu_dapp_channel_estimator_output_v1&      output) noexcept;
   native_invocation_result invoke(const ocudu_dapp_srs_channel_estimator_input_v1& input,
                                   ocudu_dapp_srs_channel_estimator_output_v1&      output) noexcept;
+  native_invocation_result invoke(const ocudu_dapp_prach_detector_input_v1& input,
+                                  ocudu_dapp_prach_detector_output_v1&      output) noexcept;
   native_invocation_result invoke(const ocudu_dapp_equalizer_input_v1& input,
                                   ocudu_dapp_equalizer_output_v1&      output) noexcept;
   native_invocation_result invoke(const ocudu_dapp_receiver_input_v1& input,

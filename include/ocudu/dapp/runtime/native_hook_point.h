@@ -51,6 +51,8 @@ public:
   uint32_t lane_count() const noexcept { return static_cast<uint32_t>(lanes.size()); }
   uint32_t worker_id(uint32_t lane) const noexcept { return first_worker + lane; }
   uint32_t backend_id() const noexcept { return selected_backend.load(std::memory_order_acquire); }
+  /// Profile flags of the bound package's use case (native_worker::profile_flags); 0 when unbound.
+  uint32_t profile_flags() const noexcept { return selected_profile_flags.load(std::memory_order_acquire); }
   bool receiver_completion_required() const noexcept
   {
     return selected_receiver_completion.load(std::memory_order_acquire);
@@ -73,6 +75,9 @@ public:
   native_invocation_result invoke(uint32_t                                         lane,
                                   const ocudu_dapp_srs_channel_estimator_input_v1& input,
                                   ocudu_dapp_srs_channel_estimator_output_v1&      output) noexcept;
+  native_invocation_result invoke(uint32_t                                  lane,
+                                  const ocudu_dapp_prach_detector_input_v1& input,
+                                  ocudu_dapp_prach_detector_output_v1&      output) noexcept;
   native_invocation_result
   invoke(uint32_t lane, const ocudu_dapp_equalizer_input_v1& input, ocudu_dapp_equalizer_output_v1& output) noexcept;
   native_invocation_result
@@ -115,6 +120,7 @@ private:
   std::shared_ptr<native_activation_gate>        activation;
   std::atomic<bool>                              is_bound{};
   std::atomic<uint32_t>                          selected_backend{OCUDU_DAPP_BACKEND_HOST_V1};
+  std::atomic<uint32_t>                          selected_profile_flags{};
   std::atomic<bool>                              selected_receiver_completion{};
   /// 0 = unrestricted; else (1u << OCUDU_DAPP_BACKEND_*) bits allowed for bind.
   std::atomic<uint32_t>                          allowed_backends{0};

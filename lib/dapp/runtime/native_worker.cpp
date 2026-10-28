@@ -8,6 +8,7 @@
 #include "ocudu/dapp/runtime/abi_validation.h"
 #include "ocudu/dapp/runtime/guarded_call.h"
 #include "ocudu/dapp/runtime/native_instance.h"
+#include "ocudu/dapp/runtime/prach_probe.h"
 #include "ocudu/dapp/runtime/prepared_output.h"
 #include "ocudu/ran/gnb_constants.h"
 #include <algorithm>
@@ -225,6 +226,7 @@ struct native_worker::implementation {
   uint64_t                                       interface_capabilities{};
   std::optional<ocudu_dapp_pusch_profile_v1>     pusch_profile;
   std::optional<ocudu_dapp_srs_profile_v1>        srs_profile;
+  std::optional<ocudu_dapp_prach_profile_v1>      prach_profile;
   uint32_t                                       selected_backend{};
   void*                                          host_context{};
   std::shared_ptr<native_control_context>         control_context;
@@ -389,6 +391,11 @@ uint32_t native_worker::backend_id() const noexcept
   return state->selected_backend;
 }
 
+uint32_t native_worker::profile_flags() const noexcept
+{
+  return state->prach_profile ? state->prach_profile->flags : 0U;
+}
+
 std::size_t ocudu::dapp::quarantined_native_receiver_worker_count() noexcept
 {
   return quarantined_receiver_workers.load(std::memory_order_relaxed);
@@ -420,8 +427,9 @@ native_worker_create_result native_worker::create(native_instance& owner, uint32
       ((interface_id == OCUDU_DAPP_INTERFACE_SPECTRUM_V1 || interface_id == OCUDU_DAPP_INTERFACE_SRS_ISAC_V1) &&
        descriptor->dapp_class == OCUDU_DAPP_CLASS_C_OPEN_LOOP_V1) ||
       (interface_id == OCUDU_DAPP_INTERFACE_SCHEDULER_V1 && descriptor->dapp_class == OCUDU_DAPP_CLASS_B_DEADLINE_V1);
-  // The PUSCH and SRS resident-accelerator capabilities share bit 0.
+  // The PUSCH, SRS and PRACH resident-accelerator capabilities share bit 0.
   static_assert(OCUDU_DAPP_PUSCH_CAP_RESIDENT_ACCELERATOR_V1 == OCUDU_DAPP_SRS_CAP_RESIDENT_ACCELERATOR_V1);
+  static_assert(OCUDU_DAPP_PUSCH_CAP_RESIDENT_ACCELERATOR_V1 == OCUDU_DAPP_PRACH_CAP_RESIDENT_ACCELERATOR_V1);
   const bool resident_accelerator =
       class_a_interface && (descriptor->capability_bits & OCUDU_DAPP_PUSCH_CAP_RESIDENT_ACCELERATOR_V1) != 0;
   // Class-A residency determines the tensor-memory contract. Class-B always
@@ -482,6 +490,8 @@ native_worker_create_result native_worker::create(native_instance& owner, uint32
     if (descriptor->use_case_profile != nullptr) {
       if (interface_id == OCUDU_DAPP_INTERFACE_SRS_CHANNEL_ESTIMATOR_V1) {
         implementation_->srs_profile = *static_cast<const ocudu_dapp_srs_profile_v1*>(descriptor->use_case_profile);
+      } else if (interface_id == OCUDU_DAPP_INTERFACE_PRACH_DETECTOR_V1) {
+        implementation_->prach_profile = *static_cast<const ocudu_dapp_prach_profile_v1*>(descriptor->use_case_profile);
       } else {
         implementation_->pusch_profile = *static_cast<const ocudu_dapp_pusch_profile_v1*>(descriptor->use_case_profile);
       }
@@ -587,6 +597,41 @@ native_invocation_result native_worker::invoke(const ocudu_dapp_srs_channel_esti
         return valid_output_tensor(output.channel_matrix) && valid_output_tensor(output.measurements) &&
                same_tensor_storage(channel_storage, output.channel_matrix) &&
                same_tensor_storage(measurements_storage, output.measurements);
+      });
+}
+
+native_invocation_result native_worker::invoke(const ocudu_dapp_prach_detector_input_v1& input,
+                                               ocudu_dapp_prach_detector_output_v1&      output) noexcept
+{
+  OCUDU_DAPP_PRACH_PROBE(runtime_entered);
+  if (state->bound_interface_id != OCUDU_DAPP_INTERFACE_PRACH_DETECTOR_V1 || !state->prach_profile) {
+    return {OCUDU_DAPP_INVALID_INPUT_V1, true};
+  }
+  if (!valid_invocation(input.invocation, state->bound_worker_id)) {
+    state->incident_source->record(class_a_fallback_reason::invalid_input);
+    return {OCUDU_DAPP_INVALID_INPUT_V1, true};
+  }
+  if (const auto reason = classify_prach_detector_input(*state->prach_profile, input, output)) {
+    state->incident_source->record(*reason);
+    return {*reason == class_a_fallback_reason::invalid_input ? OCUDU_DAPP_INVALID_INPUT_V1 : OCUDU_DAPP_UNSUPPORTED_V1,
+            true};
+  }
+  OCUDU_DAPP_PRACH_PROBE(input_validated);
+  const auto  detections_storage = output.detections;
+  const auto  energy_storage     = output.window_energy;
+  const auto* api                = static_cast<const ocudu_dapp_prach_detector_interface_v1*>(state->interface_vtable);
+  return state->call(
+      input.invocation,
+      [&]() {
+        OCUDU_DAPP_PRACH_PROBE(module_entered);
+        const auto status = api->invoke(state->worker_context, &input, &output);
+        OCUDU_DAPP_PRACH_PROBE(module_returned);
+        return status;
+      },
+      [&]() {
+        return valid_output_tensor(output.detections) && same_tensor_storage(detections_storage, output.detections) &&
+               (energy_storage.struct_size == 0 ? output.window_energy.struct_size == 0
+                                                : same_tensor_storage(energy_storage, output.window_energy));
       });
 }
 

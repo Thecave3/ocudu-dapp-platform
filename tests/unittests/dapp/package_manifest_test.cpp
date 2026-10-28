@@ -10,6 +10,7 @@
 #include "ocudu/dapp/runtime/instance_manager.h"
 #include "ocudu/dapp/runtime/native_hook_point.h"
 #include "ocudu/dapp/runtime/package_manifest.h"
+#include "ocudu/dapp/use_cases/v1/prach_detector.h"
 #include "ocudu/dapp/use_cases/v1/spectrum.h"
 #include "ocudu/dapp/use_cases/v1/srs_channel_estimator.h"
 #include "ocudu/dapp/use_cases/v1/srs_isac.h"
@@ -699,6 +700,60 @@ TEST(dapp_package_manifest, parses_and_bounds_the_srs_channel_estimator_profile)
   auto pusch                             = document;
   pusch["interfaces"][0]["interface_id"] = OCUDU_DAPP_INTERFACE_CHANNEL_ESTIMATOR_V1;
   expect_rejected(pusch);
+}
+
+TEST(dapp_package_manifest, parses_and_bounds_the_prach_detector_profile)
+{
+  auto document                              = valid_manifest();
+  document["interfaces"][0]["interface_id"]  = OCUDU_DAPP_INTERFACE_PRACH_DETECTOR_V1;
+  document["interfaces"][0]["class"]         = "A";
+  document["interfaces"][0]["threading"]     = "per_worker";
+  document["interfaces"][0]["prach_profile"] = {{"max_rx_ports", 8}, {"format_mask", 257}, {"restricted_set_mask", 1}};
+  temporary_manifest manifest(document);
+  auto               parsed = read_package_manifest(DAPP_TEST_CATALOG, manifest.filename);
+  ASSERT_TRUE(parsed) << parsed.detail;
+  const auto& interface = parsed.package->interfaces[0];
+  ASSERT_TRUE(interface.prach);
+  EXPECT_FALSE(interface.pusch);
+  EXPECT_FALSE(interface.srs);
+  EXPECT_EQ(*interface.prach, (interface_record::prach_profile{8, 257, 1}));
+
+  const auto expect_rejected = [](json invalid) {
+    temporary_manifest rejected(invalid);
+    EXPECT_FALSE(read_package_manifest(DAPP_TEST_CATALOG, rejected.filename)) << invalid.dump();
+  };
+  for (const auto& [field, value] : std::initializer_list<std::pair<const char*, int>>{{"max_rx_ports", 0},
+                                                                                       {"max_rx_ports", 9},
+                                                                                       {"format_mask", 0},
+                                                                                       {"format_mask", 2048},
+                                                                                       {"restricted_set_mask", 0},
+                                                                                       {"restricted_set_mask", 8},
+                                                                                       {"format_mask", -1}}) {
+    auto invalid                                     = document;
+    invalid["interfaces"][0]["prach_profile"][field] = value;
+    expect_rejected(invalid);
+  }
+  auto unknown_field                                       = document;
+  unknown_field["interfaces"][0]["prach_profile"]["flags"] = 0;
+  expect_rejected(unknown_field);
+  auto incomplete = document;
+  incomplete["interfaces"][0]["prach_profile"].erase("restricted_set_mask");
+  expect_rejected(incomplete);
+  // The PRACH detector carries exactly its own profile.
+  auto missing = document;
+  missing["interfaces"][0].erase("prach_profile");
+  expect_rejected(missing);
+  auto with_srs                            = document;
+  with_srs["interfaces"][0]["srs_profile"] = {
+      {"max_rx_ports", 8}, {"max_tx_ports", 4}, {"max_sequence_length", 1632}, {"comb_mask", 3}};
+  expect_rejected(with_srs);
+  auto not_class_a                      = document;
+  not_class_a["interfaces"][0]["class"] = "C";
+  expect_rejected(not_class_a);
+  // The SRS estimator does not take the PRACH profile.
+  auto srs                             = document;
+  srs["interfaces"][0]["interface_id"] = OCUDU_DAPP_INTERFACE_SRS_CHANNEL_ESTIMATOR_V1;
+  expect_rejected(srs);
 }
 
 TEST(dapp_package_manifest, rejects_ambiguous_or_unsafe_authority_records)

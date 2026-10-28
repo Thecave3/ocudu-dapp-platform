@@ -4,6 +4,7 @@
 #include "ocudu/dapp/abi/v1/module.h"
 #include "ocudu/dapp/use_cases/v1/channel_estimator.h"
 #include "ocudu/dapp/use_cases/v1/equalizer.h"
+#include "ocudu/dapp/use_cases/v1/prach_detector.h"
 #include "ocudu/dapp/use_cases/v1/pusch_metadata.h"
 #include "ocudu/dapp/use_cases/v1/receiver.h"
 #include "ocudu/dapp/use_cases/v1/scheduler.h"
@@ -27,6 +28,10 @@ _Static_assert(sizeof(ocudu_dapp_srs_channel_estimator_metadata_v1) == 152, "SRS
 _Static_assert(offsetof(ocudu_dapp_srs_channel_estimator_metadata_v1, max_time_alignment_s) == 112,
                "SRS metadata: max_time_alignment_s is 8-byte aligned");
 _Static_assert(sizeof(ocudu_dapp_srs_profile_v1) == 64, "SRS profile layout is frozen in v1");
+_Static_assert(sizeof(ocudu_dapp_prach_detector_metadata_v1) == 368, "PRACH metadata layout is frozen in v1");
+_Static_assert(offsetof(ocudu_dapp_prach_detector_metadata_v1, cyclic_prefix_s) == 320,
+               "PRACH metadata: cyclic_prefix_s is 8-byte aligned");
+_Static_assert(sizeof(ocudu_dapp_prach_profile_v1) == 64, "PRACH profile layout is frozen in v1");
 
 uint32_t ocudu_dapp_c_abi_compile_test(void)
 {
@@ -37,5 +42,7 @@ uint32_t ocudu_dapp_c_abi_compile_test(void)
                     sizeof(ocudu_dapp_scheduler_interface_v1) + sizeof(ocudu_dapp_pusch_metadata_v1) +
                     sizeof(ocudu_dapp_dmrs_metadata_v1) + sizeof(ocudu_dapp_spectrum_slot_metadata_v1) +
                     sizeof(ocudu_dapp_srs_isac_metadata_v1) + sizeof(ocudu_dapp_srs_channel_estimator_interface_v1) +
-                    sizeof(ocudu_dapp_srs_channel_estimator_metadata_v1) + sizeof(ocudu_dapp_srs_profile_v1));
+                    sizeof(ocudu_dapp_srs_channel_estimator_metadata_v1) + sizeof(ocudu_dapp_srs_profile_v1) +
+                    sizeof(ocudu_dapp_prach_detector_interface_v1) + sizeof(ocudu_dapp_prach_detector_metadata_v1) +
+                    sizeof(ocudu_dapp_prach_profile_v1));
 }

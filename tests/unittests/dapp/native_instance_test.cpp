@@ -5,11 +5,14 @@
 #include "ocudu/dapp/runtime/native_hook_point.h"
 #include "ocudu/dapp/runtime/native_hook_slot.h"
 #include "ocudu/dapp/runtime/native_instance.h"
+#include "ocudu/dapp/use_cases/v1/prach_detector.h"
 #include "ocudu/dapp/use_cases/v1/srs_channel_estimator.h"
 #include <array>
+#include <cmath>
 #include <gtest/gtest.h>
 #include <initializer_list>
 #include <thread>
+#include <vector>
 
 using namespace ocudu::dapp;
 using namespace std::chrono_literals;
@@ -66,6 +69,11 @@ instance_create_result create_class_a_fixture(fixture_control& control)
 instance_create_result create_class_a_srs_fixture(fixture_control& control)
 {
   return native_instance::create(load_fixture(DAPP_CLASS_A_SRS_FIXTURE), host_api(&control), &control);
+}
+
+instance_create_result create_class_a_prach_fixture(fixture_control& control)
+{
+  return native_instance::create(load_fixture(DAPP_CLASS_A_PRACH_FIXTURE), host_api(&control), &control);
 }
 
 instance_create_result create_class_b_fixture(fixture_control& control)
@@ -628,6 +636,233 @@ TEST(dapp_native_instance, srs_channel_estimator_profile_and_contract_are_checke
   control.replace_data_output.store(true, std::memory_order_relaxed);
   srs_invocation_fixture call(6);
   const auto             replaced = worker.worker->invoke(call.input, call.output);
+  EXPECT_NE(replaced.status, OCUDU_DAPP_OK_V1);
+  EXPECT_TRUE(replaced.invoke_fallback);
+  worker.worker.reset();
+  EXPECT_TRUE(created.instance->drain(std::chrono::steady_clock::now() + 100ms));
+  EXPECT_TRUE(created.instance->unload());
+}
+
+/// A PRACH occasion monitoring two preambles, with host tensors the test owns. The received sequence is twice the
+/// first root, so the fixture detects preamble 0 only.
+struct prach_invocation_fixture {
+  explicit prach_invocation_fixture(uint32_t worker_id) : rx(8 * 12 * 839), roots(64 * 839), detections(64 * 8)
+  {
+    metadata.struct_size           = sizeof(metadata);
+    metadata.abi_major             = OCUDU_DAPP_ABI_MAJOR_V1;
+    metadata.format                = OCUDU_DAPP_PRACH_FORMAT_B4_V1;
+    metadata.subcarrier_spacing_hz = 30000;
+    metadata.nof_rx_ports          = 1;
+    metadata.nof_symbols           = 12;
+    metadata.sequence_length       = 139;
+    metadata.nof_preamble_indices  = 2;
+    metadata.nof_shifts_per_root   = 1;
+    metadata.nof_roots             = 64;
+    for (uint32_t root = 0; root != 64; ++root) {
+      metadata.root_u[root] = root + 1;
+    }
+    metadata.cyclic_prefix_s            = 936.0 / (139.0 * 30000.0 * 16.0);
+    metadata.max_time_advance_s         = 1e-6;
+    input.invocation.struct_size        = sizeof(input.invocation);
+    input.invocation.abi_major          = OCUDU_DAPP_ABI_MAJOR_V1;
+    input.invocation.invocation_id      = worker_id + 300;
+    input.invocation.worker_id          = worker_id;
+    input.invocation.cell_id            = 3;
+    input.prach.struct_size             = sizeof(input.prach);
+    input.prach.abi_major               = OCUDU_DAPP_ABI_MAJOR_V1;
+    input.prach.metadata_schema_id      = OCUDU_DAPP_METADATA_PRACH_DETECTOR_V1;
+    input.prach.metadata_schema_version = 1;
+    input.prach.metadata                = {&metadata, sizeof(metadata), 0};
+    build();
+  }
+
+  /// Fills the roots and the received sequence, and describes the tensors of the occasion in the metadata.
+  void build()
+  {
+    const uint32_t length = metadata.sequence_length;
+    for (uint32_t root = 0; root != metadata.nof_roots; ++root) {
+      for (uint32_t k = 0; k != length; ++k) {
+        // Zadoff-Chu-like phases keep the roots nearly orthogonal.
+        const float phase                             = static_cast<float>(M_PI * (root + 1) * k * (k + 1) / length);
+        roots[static_cast<size_t>(root) * length + k] = {std::cos(phase), std::sin(phase)};
+      }
+    }
+    for (uint32_t k = 0; k != length; ++k) {
+      rx[k] = {2.0F * roots[k].real, 2.0F * roots[k].imag};
+    }
+    input.rx_symbols     = srs_invocation_fixture::tensor(rx.data(),
+                                                      OCUDU_DAPP_ELEMENT_CF32_V1,
+                                                      sizeof(complex32),
+                                                      OCUDU_DAPP_ACCESS_READ_V1,
+                                                      OCUDU_DAPP_LAYOUT_PRACH_RX_PORT_SYMBOL_SUBCARRIER_CF32_V1,
+                                                          {metadata.nof_rx_ports, metadata.nof_symbols, length},
+                                                      1);
+    input.root_sequences = srs_invocation_fixture::tensor(roots.data(),
+                                                          OCUDU_DAPP_ELEMENT_CF32_V1,
+                                                          sizeof(complex32),
+                                                          OCUDU_DAPP_ACCESS_READ_V1,
+                                                          OCUDU_DAPP_LAYOUT_PRACH_ROOT_SEQUENCES_CF32_V1,
+                                                          {metadata.nof_roots, length},
+                                                          2);
+    output.detections =
+        srs_invocation_fixture::tensor(detections.data(),
+                                       OCUDU_DAPP_ELEMENT_F32_V1,
+                                       sizeof(float),
+                                       OCUDU_DAPP_ACCESS_WRITE_V1,
+                                       OCUDU_DAPP_LAYOUT_PRACH_DETECTIONS_F32_V1,
+                                       {metadata.nof_preamble_indices, OCUDU_DAPP_PRACH_DETECTION_FIELD_COUNT_V1},
+                                       3);
+  }
+
+  /// Turns the occasion into a format-0 one with N_CS = 15: 55 preambles per root, two roots.
+  void make_long(uint32_t restricted_set)
+  {
+    metadata.format                = OCUDU_DAPP_PRACH_FORMAT_0_V1;
+    metadata.subcarrier_spacing_hz = 1250;
+    metadata.nof_symbols           = 1;
+    metadata.sequence_length       = 839;
+    metadata.restricted_set        = restricted_set;
+    metadata.zero_correlation_zone = 1;
+    metadata.cyclic_shift_length   = 15;
+    metadata.nof_shifts_per_root   = 55;
+    metadata.nof_roots             = 2;
+    build();
+  }
+
+  float field(uint32_t row, uint32_t column) const
+  {
+    return detections[static_cast<size_t>(row) * OCUDU_DAPP_PRACH_DETECTION_FIELD_COUNT_V1 + column];
+  }
+
+  ocudu_dapp_prach_detector_metadata_v1 metadata{};
+  std::vector<complex32>                rx;
+  std::vector<complex32>                roots;
+  std::vector<float>                    detections;
+  ocudu_dapp_prach_detector_input_v1    input{};
+  ocudu_dapp_prach_detector_output_v1   output{};
+};
+
+TEST(dapp_native_instance, prach_detector_worker_invokes_the_module_with_validated_tensors)
+{
+  fixture_control control;
+  auto            created = create_class_a_prach_fixture(control);
+  ASSERT_TRUE(created);
+  advance_to_active(*created.instance);
+  auto worker = created.instance->create_worker(OCUDU_DAPP_INTERFACE_PRACH_DETECTOR_V1, 6);
+  ASSERT_TRUE(worker) << worker.detail;
+  EXPECT_EQ(worker.worker->backend_id(), OCUDU_DAPP_BACKEND_HOST_V1);
+
+  prach_invocation_fixture call(6);
+  EXPECT_TRUE(worker.worker->invoke(call.input, call.output));
+  EXPECT_EQ(control.data_invocations.load(std::memory_order_relaxed), 1U);
+  EXPECT_FLOAT_EQ(call.field(0, OCUDU_DAPP_PRACH_DETECTION_DETECTED_V1), 1.0F);
+  EXPECT_NEAR(call.field(0, OCUDU_DAPP_PRACH_DETECTION_METRIC_V1), 2.0F, 1e-4F);
+  EXPECT_FLOAT_EQ(call.field(1, OCUDU_DAPP_PRACH_DETECTION_DETECTED_V1), 0.0F);
+  EXPECT_LT(call.field(1, OCUDU_DAPP_PRACH_DETECTION_METRIC_V1), 1.0F);
+  EXPECT_TRUE(std::isnan(call.field(0, OCUDU_DAPP_PRACH_DETECTION_POWER_DB_V1)));
+  EXPECT_EQ(created.instance->health().input_cell_bitmap, uint32_t{1} << 3U);
+
+  // The PRACH input does not reach the worker of another interface, nor another interface's input this worker.
+  EXPECT_FALSE(created.instance->create_worker(OCUDU_DAPP_INTERFACE_SRS_CHANNEL_ESTIMATOR_V1, 7));
+  srs_invocation_fixture srs(6);
+  EXPECT_EQ(worker.worker->invoke(srs.input, srs.output).status, OCUDU_DAPP_INVALID_INPUT_V1);
+  EXPECT_EQ(control.data_invocations.load(std::memory_order_relaxed), 1U);
+  worker.worker.reset();
+  EXPECT_TRUE(created.instance->drain(std::chrono::steady_clock::now() + 100ms));
+  EXPECT_TRUE(created.instance->unload());
+}
+
+TEST(dapp_native_instance, prach_detector_profile_and_contract_are_checked_before_module_callback)
+{
+  fixture_control control;
+  auto            created = create_class_a_prach_fixture(control);
+  ASSERT_TRUE(created);
+  advance_to_active(*created.instance);
+  auto worker = created.instance->create_worker(OCUDU_DAPP_INTERFACE_PRACH_DETECTOR_V1, 6);
+  ASSERT_TRUE(worker) << worker.detail;
+  const auto reason_count = [&](class_a_fallback_reason reason) {
+    return created.instance->health().class_a_fallbacks.reasons[static_cast<std::size_t>(reason)];
+  };
+
+  // The profile admits two rx ports, formats 0 and B4, and unrestricted sets.
+  {
+    prach_invocation_fixture call(6);
+    call.metadata.nof_rx_ports = 3;
+    call.build();
+    EXPECT_EQ(worker.worker->invoke(call.input, call.output).status, OCUDU_DAPP_UNSUPPORTED_V1);
+    EXPECT_EQ(reason_count(class_a_fallback_reason::unsupported_rx_ports), 1U);
+  }
+  {
+    prach_invocation_fixture call(6);
+    call.metadata.format      = OCUDU_DAPP_PRACH_FORMAT_C0_V1;
+    call.metadata.nof_symbols = 1;
+    call.build();
+    EXPECT_EQ(worker.worker->invoke(call.input, call.output).status, OCUDU_DAPP_UNSUPPORTED_V1);
+    prach_invocation_fixture restricted(6);
+    restricted.make_long(OCUDU_DAPP_PRACH_RESTRICTED_TYPE_A_V1);
+    EXPECT_EQ(worker.worker->invoke(restricted.input, restricted.output).status, OCUDU_DAPP_UNSUPPORTED_V1);
+    EXPECT_EQ(reason_count(class_a_fallback_reason::unsupported_allocation), 2U);
+  }
+  {
+    prach_invocation_fixture call(6);
+    call.make_long(OCUDU_DAPP_PRACH_UNRESTRICTED_V1);
+    call.metadata.nof_rx_ports = 2;
+    call.build();
+    EXPECT_TRUE(worker.worker->invoke(call.input, call.output));
+    EXPECT_EQ(control.data_invocations.load(std::memory_order_relaxed), 1U);
+  }
+  // Occasions the PRACH configuration cannot produce, and tensors that disagree with the metadata.
+  const auto malformed = {
+      +[](prach_invocation_fixture& call) { call.metadata.sequence_length = 839; },
+      +[](prach_invocation_fixture& call) { call.metadata.nof_symbols = 11; },
+      +[](prach_invocation_fixture& call) { call.metadata.subcarrier_spacing_hz = 1250; },
+      +[](prach_invocation_fixture& call) { call.metadata.nof_shifts_per_root = 2; },
+      +[](prach_invocation_fixture& call) { call.metadata.nof_roots = 63; },
+      +[](prach_invocation_fixture& call) { call.metadata.start_preamble_index = 63; },
+      +[](prach_invocation_fixture& call) { call.metadata.nof_preamble_indices = 0; },
+      +[](prach_invocation_fixture& call) { call.metadata.root_u[1] = 0; },
+      +[](prach_invocation_fixture& call) { call.metadata.root_u[63] = 139; },
+      +[](prach_invocation_fixture& call) { call.metadata.restricted_set = OCUDU_DAPP_PRACH_RESTRICTED_TYPE_A_V1; },
+      +[](prach_invocation_fixture& call) { call.metadata.format = OCUDU_DAPP_PRACH_FORMAT_COUNT_V1; },
+      +[](prach_invocation_fixture& call) { call.metadata.flags = 1; },
+      +[](prach_invocation_fixture& call) { call.metadata.max_time_advance_s = std::nan(""); },
+      +[](prach_invocation_fixture& call) { call.input.prach.metadata_schema_id = OCUDU_DAPP_METADATA_PUSCH_V1; },
+  };
+  for (const auto corrupt : malformed) {
+    prach_invocation_fixture call(6);
+    corrupt(call);
+    EXPECT_EQ(worker.worker->invoke(call.input, call.output).status, OCUDU_DAPP_UNSUPPORTED_V1);
+  }
+  EXPECT_EQ(reason_count(class_a_fallback_reason::unsupported_metadata), malformed.size());
+  const auto invalid = {
+      +[](prach_invocation_fixture& call) { call.input.rx_symbols.layout_id = 0; },
+      +[](prach_invocation_fixture& call) { call.input.rx_symbols.element_type = OCUDU_DAPP_ELEMENT_F32_V1; },
+      +[](prach_invocation_fixture& call) { call.input.rx_symbols.dimensions[1] = 11; },
+      +[](prach_invocation_fixture& call) { call.input.root_sequences.dimensions[0] = 63; },
+      +[](prach_invocation_fixture& call) { call.output.detections.dimensions[1] = 5; },
+      +[](prach_invocation_fixture& call) { call.output.detections.access = OCUDU_DAPP_ACCESS_READ_V1; },
+      +[](prach_invocation_fixture& call) { call.output.detections.domain = OCUDU_DAPP_MEM_ACCELERATOR_DEVICE_V1; },
+      // A window energy output with the CF32 rx tensor.
+      +[](prach_invocation_fixture& call) { call.output.window_energy = call.output.detections; },
+      // The in-place CBF16 rx tensor, to a module whose profile does not declare it.
+      +[](prach_invocation_fixture& call) {
+        call.input.rx_symbols.element_type    = OCUDU_DAPP_ELEMENT_CBF16_V1;
+        call.input.rx_symbols.layout_id       = OCUDU_DAPP_LAYOUT_PRACH_RX_PORT_SYMBOL_SUBCARRIER_CBF16_V1;
+        call.input.rx_symbols.byte_strides[2] = sizeof(uint32_t);
+      },
+  };
+  for (const auto corrupt : invalid) {
+    prach_invocation_fixture call(6);
+    corrupt(call);
+    EXPECT_EQ(worker.worker->invoke(call.input, call.output).status, OCUDU_DAPP_INVALID_INPUT_V1);
+  }
+  EXPECT_EQ(reason_count(class_a_fallback_reason::invalid_input), invalid.size());
+  EXPECT_EQ(control.data_invocations.load(std::memory_order_relaxed), 1U);
+
+  // A module that swaps the host-owned output storage produced an invalid output.
+  control.replace_data_output.store(true, std::memory_order_relaxed);
+  prach_invocation_fixture call(6);
+  const auto               replaced = worker.worker->invoke(call.input, call.output);
   EXPECT_NE(replaced.status, OCUDU_DAPP_OK_V1);
   EXPECT_TRUE(replaced.invoke_fallback);
   worker.worker.reset();

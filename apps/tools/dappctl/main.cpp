@@ -630,6 +630,11 @@ void print_interface(const interface_record& interface, std::string_view indent)
               << " max-sequence-length=" << interface.srs->max_sequence_length << " comb-mask=0x" << std::hex
               << interface.srs->comb_mask << std::dec << '\n';
   }
+  if (interface.prach) {
+    std::cout << indent << "  prach-profile max-rx-ports=" << interface.prach->max_nof_rx_ports << " format-mask=0x"
+              << std::hex << interface.prach->format_mask << " restricted-set-mask=0x"
+              << interface.prach->restricted_set_mask << std::dec << '\n';
+  }
 }
 
 void print_operation(const operation_result& result, std::string_view indent)

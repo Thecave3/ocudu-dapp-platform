@@ -179,11 +179,11 @@ bool consistent_srs_metadata(const ocudu_dapp_srs_channel_estimator_metadata_v1&
   return true;
 }
 
-bool srs_tensor(const ocudu_dapp_tensor_view_v1& tensor,
-                uint32_t                         element_type,
-                uint32_t                         layout_id,
-                std::initializer_list<uint64_t>  dimensions,
-                bool                             output) noexcept
+bool use_case_tensor(const ocudu_dapp_tensor_view_v1& tensor,
+                     uint32_t                         element_type,
+                     uint32_t                         layout_id,
+                     std::initializer_list<uint64_t>  dimensions,
+                     bool                             output) noexcept
 {
   if (!(output ? valid_output_tensor(tensor) : valid_input_tensor(tensor)) || tensor.element_type != element_type ||
       tensor.layout_id != layout_id || tensor.layout_version != 1 || tensor.rank != dimensions.size()) {
@@ -215,26 +215,26 @@ classify_srs_channel_estimator_input(const ocudu_dapp_srs_profile_v1&           
   if (!read_srs_metadata(input.srs, srs) || !consistent_srs_metadata(*srs)) {
     return class_a_fallback_reason::unsupported_metadata;
   }
-  if (!srs_tensor(input.rx_symbols,
-                  OCUDU_DAPP_ELEMENT_CF32_V1,
-                  OCUDU_DAPP_LAYOUT_SRS_RX_SET_PORT_SYMBOL_PILOT_CF32_V1,
-                  {srs->nof_pilot_sets, srs->nof_rx_ports, srs->nof_symbols, srs->sequence_length},
-                  false) ||
-      !srs_tensor(input.reference_symbols,
-                  OCUDU_DAPP_ELEMENT_CF32_V1,
-                  OCUDU_DAPP_LAYOUT_SRS_REFERENCE_TX_PILOT_CF32_V1,
-                  {srs->nof_tx_ports, srs->sequence_length},
-                  false) ||
-      !srs_tensor(output.channel_matrix,
-                  OCUDU_DAPP_ELEMENT_CF32_V1,
-                  OCUDU_DAPP_LAYOUT_SRS_CHANNEL_MATRIX_RX_TX_CF32_V1,
-                  {srs->nof_rx_ports, srs->nof_tx_ports},
-                  true) ||
-      !srs_tensor(output.measurements,
-                  OCUDU_DAPP_ELEMENT_F32_V1,
-                  OCUDU_DAPP_LAYOUT_SRS_MEASUREMENTS_F32_V1,
-                  {OCUDU_DAPP_SRS_MEASUREMENT_COUNT_V1},
-                  true) ||
+  if (!use_case_tensor(input.rx_symbols,
+                       OCUDU_DAPP_ELEMENT_CF32_V1,
+                       OCUDU_DAPP_LAYOUT_SRS_RX_SET_PORT_SYMBOL_PILOT_CF32_V1,
+                       {srs->nof_pilot_sets, srs->nof_rx_ports, srs->nof_symbols, srs->sequence_length},
+                       false) ||
+      !use_case_tensor(input.reference_symbols,
+                       OCUDU_DAPP_ELEMENT_CF32_V1,
+                       OCUDU_DAPP_LAYOUT_SRS_REFERENCE_TX_PILOT_CF32_V1,
+                       {srs->nof_tx_ports, srs->sequence_length},
+                       false) ||
+      !use_case_tensor(output.channel_matrix,
+                       OCUDU_DAPP_ELEMENT_CF32_V1,
+                       OCUDU_DAPP_LAYOUT_SRS_CHANNEL_MATRIX_RX_TX_CF32_V1,
+                       {srs->nof_rx_ports, srs->nof_tx_ports},
+                       true) ||
+      !use_case_tensor(output.measurements,
+                       OCUDU_DAPP_ELEMENT_F32_V1,
+                       OCUDU_DAPP_LAYOUT_SRS_MEASUREMENTS_F32_V1,
+                       {OCUDU_DAPP_SRS_MEASUREMENT_COUNT_V1},
+                       true) ||
       !same_memory(input.rx_symbols, input.reference_symbols) ||
       !same_memory(input.rx_symbols, output.channel_matrix) || !same_memory(input.rx_symbols, output.measurements)) {
     return class_a_fallback_reason::invalid_input;
@@ -247,6 +247,114 @@ classify_srs_channel_estimator_input(const ocudu_dapp_srs_profile_v1&           
   }
   if (srs->sequence_length > profile.max_sequence_length ||
       (profile.comb_mask & (srs->comb_size == 2 ? OCUDU_DAPP_SRS_COMB_2_V1 : OCUDU_DAPP_SRS_COMB_4_V1)) == 0) {
+    return class_a_fallback_reason::unsupported_allocation;
+  }
+  return std::nullopt;
+}
+
+namespace {
+
+bool read_prach_metadata(const ocudu_dapp_typed_metadata_v1&           wrapper,
+                         const ocudu_dapp_prach_detector_metadata_v1*& metadata) noexcept
+{
+  constexpr uint32_t wrapper_minimum  = offsetof(ocudu_dapp_typed_metadata_v1, metadata) + sizeof(wrapper.metadata);
+  constexpr uint32_t metadata_minimum = offsetof(ocudu_dapp_prach_detector_metadata_v1, reserved);
+  if (wrapper.struct_size < wrapper_minimum || wrapper.abi_major != OCUDU_DAPP_ABI_MAJOR_V1 ||
+      wrapper.metadata_schema_id != OCUDU_DAPP_METADATA_PRACH_DETECTOR_V1 || wrapper.metadata_schema_version != 1 ||
+      wrapper.metadata.data == nullptr || wrapper.metadata.size < metadata_minimum) {
+    return false;
+  }
+  metadata = static_cast<const ocudu_dapp_prach_detector_metadata_v1*>(wrapper.metadata.data);
+  return metadata->struct_size >= metadata_minimum && metadata->abi_major == OCUDU_DAPP_ABI_MAJOR_V1;
+}
+
+/// The occasion is one the PRACH configuration of TS 38.211 Section 6.3.3 can produce.
+bool consistent_prach_metadata(const ocudu_dapp_prach_detector_metadata_v1& prach) noexcept
+{
+  // Sequence repetitions of each format, as per TS 38.211 Tables 6.3.3.1-1 and 6.3.3.1-2.
+  static constexpr uint32_t symbols[OCUDU_DAPP_PRACH_FORMAT_COUNT_V1] = {1, 2, 4, 4, 2, 4, 6, 2, 12, 1, 4};
+  if (prach.format >= OCUDU_DAPP_PRACH_FORMAT_COUNT_V1 || prach.flags != 0) {
+    return false;
+  }
+  const bool     long_preamble = prach.format <= OCUDU_DAPP_PRACH_FORMAT_3_V1;
+  const uint32_t length =
+      long_preamble ? OCUDU_DAPP_PRACH_LONG_SEQUENCE_LENGTH_V1 : OCUDU_DAPP_PRACH_SHORT_SEQUENCE_LENGTH_V1;
+  const bool valid_scs =
+      long_preamble ? prach.subcarrier_spacing_hz == (prach.format == OCUDU_DAPP_PRACH_FORMAT_3_V1 ? 5000U : 1250U)
+                    : (prach.subcarrier_spacing_hz == 15000U || prach.subcarrier_spacing_hz == 30000U ||
+                       prach.subcarrier_spacing_hz == 60000U || prach.subcarrier_spacing_hz == 120000U);
+  const uint32_t shifts = prach.cyclic_shift_length == 0 ? 1U
+                                                         : std::min(OCUDU_DAPP_PRACH_MAX_PREAMBLES_V1,
+                                                                    length / std::max(prach.cyclic_shift_length, 1U));
+  // Restricted sets apply to the long sequence only (TS 38.211 Section 6.3.3.1).
+  if (prach.sequence_length != length || !valid_scs || prach.nof_symbols != symbols[prach.format] ||
+      prach.nof_rx_ports == 0 || prach.nof_rx_ports > OCUDU_DAPP_PRACH_MAX_RX_PORTS_V1 ||
+      prach.restricted_set > OCUDU_DAPP_PRACH_RESTRICTED_TYPE_B_V1 ||
+      (!long_preamble && prach.restricted_set != OCUDU_DAPP_PRACH_UNRESTRICTED_V1) ||
+      prach.root_sequence_index >= length - 1 || prach.zero_correlation_zone > 15 ||
+      prach.cyclic_shift_length >= length || shifts == 0 || prach.nof_shifts_per_root != shifts ||
+      prach.nof_roots != (OCUDU_DAPP_PRACH_MAX_PREAMBLES_V1 + shifts - 1) / shifts ||
+      prach.nof_roots > OCUDU_DAPP_PRACH_MAX_ROOTS_V1 ||
+      prach.start_preamble_index >= OCUDU_DAPP_PRACH_MAX_PREAMBLES_V1 || prach.nof_preamble_indices == 0 ||
+      prach.nof_preamble_indices > OCUDU_DAPP_PRACH_MAX_PREAMBLES_V1 - prach.start_preamble_index ||
+      !std::isfinite(prach.cyclic_prefix_s) || !(prach.cyclic_prefix_s > 0.0) ||
+      !std::isfinite(prach.max_time_advance_s) || !(prach.max_time_advance_s > 0.0)) {
+    return false;
+  }
+  return std::all_of(
+      prach.root_u, prach.root_u + prach.nof_roots, [length](uint32_t u) { return u != 0 && u < length; });
+}
+
+} // namespace
+
+std::optional<class_a_fallback_reason>
+classify_prach_detector_input(const ocudu_dapp_prach_profile_v1&         profile,
+                              const ocudu_dapp_prach_detector_input_v1&  input,
+                              const ocudu_dapp_prach_detector_output_v1& output) noexcept
+{
+  const ocudu_dapp_prach_detector_metadata_v1* prach = nullptr;
+  if (!read_prach_metadata(input.prach, prach) || !consistent_prach_metadata(*prach)) {
+    return class_a_fallback_reason::unsupported_metadata;
+  }
+  // The CBF16 rx tensor is the PRACH buffer in place: accelerator memory, 4-byte subcarrier stride, for a module that
+  // declares it.
+  const bool cbf16_rx = input.rx_symbols.element_type == OCUDU_DAPP_ELEMENT_CBF16_V1;
+  if (cbf16_rx && ((profile.flags & OCUDU_DAPP_PRACH_PROFILE_CBF16_RX_V1) == 0 ||
+                   input.rx_symbols.domain == OCUDU_DAPP_MEM_HOST_V1 || input.rx_symbols.rank != 3 ||
+                   input.rx_symbols.byte_strides[2] != sizeof(uint32_t))) {
+    return class_a_fallback_reason::invalid_input;
+  }
+  if (!use_case_tensor(input.rx_symbols,
+                       cbf16_rx ? OCUDU_DAPP_ELEMENT_CBF16_V1 : OCUDU_DAPP_ELEMENT_CF32_V1,
+                       cbf16_rx ? OCUDU_DAPP_LAYOUT_PRACH_RX_PORT_SYMBOL_SUBCARRIER_CBF16_V1
+                                : OCUDU_DAPP_LAYOUT_PRACH_RX_PORT_SYMBOL_SUBCARRIER_CF32_V1,
+                       {prach->nof_rx_ports, prach->nof_symbols, prach->sequence_length},
+                       false) ||
+      !use_case_tensor(input.root_sequences,
+                       OCUDU_DAPP_ELEMENT_CF32_V1,
+                       OCUDU_DAPP_LAYOUT_PRACH_ROOT_SEQUENCES_CF32_V1,
+                       {prach->nof_roots, prach->sequence_length},
+                       false) ||
+      !use_case_tensor(output.detections,
+                       OCUDU_DAPP_ELEMENT_F32_V1,
+                       OCUDU_DAPP_LAYOUT_PRACH_DETECTIONS_F32_V1,
+                       {prach->nof_preamble_indices, OCUDU_DAPP_PRACH_DETECTION_FIELD_COUNT_V1},
+                       true) ||
+      !same_memory(input.rx_symbols, input.root_sequences) || !same_memory(input.rx_symbols, output.detections)) {
+    return class_a_fallback_reason::invalid_input;
+  }
+  // The window energy output comes with the CBF16 rx tensor only.
+  if (cbf16_rx ? !use_case_tensor(output.window_energy, OCUDU_DAPP_ELEMENT_F32_V1,
+                                  OCUDU_DAPP_LAYOUT_PRACH_WINDOW_ENERGY_F32_V1, {1}, true) ||
+                     !same_memory(input.rx_symbols, output.window_energy)
+               : output.window_energy.struct_size != 0) {
+    return class_a_fallback_reason::invalid_input;
+  }
+  if (prach->nof_rx_ports > profile.max_nof_rx_ports) {
+    return class_a_fallback_reason::unsupported_rx_ports;
+  }
+  if ((profile.format_mask & (1U << prach->format)) == 0 ||
+      (profile.restricted_set_mask & (1U << prach->restricted_set)) == 0) {
     return class_a_fallback_reason::unsupported_allocation;
   }
   return std::nullopt;
@@ -447,6 +555,8 @@ const ocudu_dapp_worker_api_v1* get_worker_api(const ocudu_dapp_interface_descri
       return &static_cast<const ocudu_dapp_channel_estimator_interface_v1*>(descriptor.interface_vtable)->worker;
     case OCUDU_DAPP_INTERFACE_SRS_CHANNEL_ESTIMATOR_V1:
       return &static_cast<const ocudu_dapp_srs_channel_estimator_interface_v1*>(descriptor.interface_vtable)->worker;
+    case OCUDU_DAPP_INTERFACE_PRACH_DETECTOR_V1:
+      return &static_cast<const ocudu_dapp_prach_detector_interface_v1*>(descriptor.interface_vtable)->worker;
     case OCUDU_DAPP_INTERFACE_EQUALIZER_V1:
       return &static_cast<const ocudu_dapp_equalizer_interface_v1*>(descriptor.interface_vtable)->worker;
     case OCUDU_DAPP_INTERFACE_RECEIVER_V1:
@@ -471,6 +581,8 @@ bool valid_interface_callback(const ocudu_dapp_interface_descriptor_v1& descript
     case OCUDU_DAPP_INTERFACE_SRS_CHANNEL_ESTIMATOR_V1:
       return static_cast<const ocudu_dapp_srs_channel_estimator_interface_v1*>(descriptor.interface_vtable)->invoke !=
              nullptr;
+    case OCUDU_DAPP_INTERFACE_PRACH_DETECTOR_V1:
+      return static_cast<const ocudu_dapp_prach_detector_interface_v1*>(descriptor.interface_vtable)->invoke != nullptr;
     case OCUDU_DAPP_INTERFACE_EQUALIZER_V1:
       return static_cast<const ocudu_dapp_equalizer_interface_v1*>(descriptor.interface_vtable)->invoke != nullptr;
     case OCUDU_DAPP_INTERFACE_RECEIVER_V1:

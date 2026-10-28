@@ -47,6 +47,7 @@ extern "C" {
 #include "ModelControl.h"
 #include "OperationResult.h"
 #include "PackageRecord.h"
+#include "PrachProfile.h"
 #include "PuschProfile.h"
 #include "PuschRouteBinding.h"
 #include "PuschRouteEntry.h"
@@ -1084,6 +1085,12 @@ void set_interface_record(InterfaceRecord_t& destination, const interface_record
     destination.srsProfile->maxSequenceLength = source.srs->max_sequence_length;
     destination.srsProfile->combMask          = source.srs->comb_mask;
   }
+  if (source.prach) {
+    destination.prachProfile                    = make_asn<PrachProfile_t>();
+    destination.prachProfile->maxRxPorts        = source.prach->max_nof_rx_ports;
+    destination.prachProfile->formatMask        = source.prach->format_mask;
+    destination.prachProfile->restrictedSetMask = source.prach->restricted_set_mask;
+  }
 }
 
 interface_record read_interface_record(const InterfaceRecord_t& source)
@@ -1138,6 +1145,17 @@ interface_record read_interface_record(const InterfaceRecord_t& source)
                                         static_cast<uint32_t>(profile.maxSequenceLength),
                                         static_cast<uint32_t>(profile.combMask)};
   }
+  std::optional<interface_record::prach_profile> prach;
+  if (source.prachProfile != nullptr) {
+    const auto& profile = *source.prachProfile;
+    if (profile.maxRxPorts < 1 || profile.maxRxPorts > 8 || profile.formatMask < 1 || profile.formatMask > 2047 ||
+        profile.restrictedSetMask < 1 || profile.restrictedSetMask > 7) {
+      throw std::runtime_error("invalid PRACH profile");
+    }
+    prach = interface_record::prach_profile{static_cast<uint32_t>(profile.maxRxPorts),
+                                            static_cast<uint32_t>(profile.formatMask),
+                                            static_cast<uint32_t>(profile.restrictedSetMask)};
+  }
   return {static_cast<uint32_t>(source.interfaceId),
           static_cast<uint16_t>(source.interfaceMajor),
           static_cast<uint16_t>(source.interfaceMinor),
@@ -1148,7 +1166,8 @@ interface_record read_interface_record(const InterfaceRecord_t& source)
           pusch,
           requirement,
           state,
-          srs};
+          srs,
+          prach};
 }
 
 void set_package_record(PackageRecord_t& destination, const package_record& source)

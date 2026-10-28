@@ -6,6 +6,7 @@
 #include "ocudu/dapp/e3/management_service.h"
 #include "ocudu/dapp/e3/portable_data_store.h"
 #include "ocudu/dapp/runtime/pusch_route_table.h"
+#include "ocudu/dapp/use_cases/v1/prach_detector.h"
 #include "ocudu/dapp/use_cases/v1/srs_channel_estimator.h"
 #include "ocudu/scheduler/dapp/quiet_reservation.h"
 #include <chrono>
@@ -507,6 +508,11 @@ TEST(dapp_e3_aper_codec, roundtrips_inventory_and_management_payloads)
   srs_estimator.pusch.reset();
   srs_estimator.srs = interface_record::srs_profile{8, 4, 1632, 3};
   package.interfaces.push_back(srs_estimator);
+  interface_record prach_detector = srs_estimator;
+  prach_detector.interface_id     = OCUDU_DAPP_INTERFACE_PRACH_DETECTOR_V1;
+  prach_detector.srs.reset();
+  prach_detector.prach = interface_record::prach_profile{4, 257, 1};
+  package.interfaces.push_back(prach_detector);
   package.compatible = true;
   std::fill(package.content_digest.begin(), package.content_digest.end(), 0x5a);
   package.signature_status = package_signature_status::verified;
@@ -576,6 +582,12 @@ TEST(dapp_e3_aper_codec, roundtrips_inventory_and_management_payloads)
   EXPECT_FALSE(srs_estimator_decoded.pusch);
   ASSERT_TRUE(srs_estimator_decoded.srs);
   EXPECT_EQ(*srs_estimator_decoded.srs, (interface_record::srs_profile{8, 4, 1632, 3}));
+  EXPECT_FALSE(srs_estimator_decoded.prach);
+  const auto& prach_detector_decoded = decoded_inventory.packages[0].interfaces[3];
+  EXPECT_FALSE(prach_detector_decoded.pusch);
+  EXPECT_FALSE(prach_detector_decoded.srs);
+  ASSERT_TRUE(prach_detector_decoded.prach);
+  EXPECT_EQ(*prach_detector_decoded.prach, (interface_record::prach_profile{4, 257, 1}));
   EXPECT_EQ(decoded_inventory.instances[0].state, OCUDU_DAPP_STATE_ACTIVE_V1);
   EXPECT_EQ(decoded_inventory.instances[0].interfaces[0].requirement, binding_requirement::optional);
   EXPECT_EQ(decoded_inventory.instances[0].interfaces[0].state, binding_state::unavailable);

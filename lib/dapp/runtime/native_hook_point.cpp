@@ -98,10 +98,11 @@ ocudu_dapp_status_v1 native_hook_point::stage_locked(native_instance&           
 
   const uint32_t backend = workers.front()->backend_id();
   const bool receiver_completion = workers.front()->receiver_completion_required();
-  if (std::any_of(
-          workers.begin(), workers.end(), [backend, receiver_completion](const auto& worker) {
-            return worker->backend_id() != backend || worker->receiver_completion_required() != receiver_completion;
-          })) {
+  const uint32_t profile_flags       = workers.front()->profile_flags();
+  if (std::any_of(workers.begin(), workers.end(), [backend, receiver_completion, profile_flags](const auto& worker) {
+        return worker->backend_id() != backend || worker->receiver_completion_required() != receiver_completion ||
+               worker->profile_flags() != profile_flags;
+      })) {
     return OCUDU_DAPP_CONFLICT_V1;
   }
   // Gate package backend against the L1 data path this hook is wired into
@@ -115,6 +116,7 @@ ocudu_dapp_status_v1 native_hook_point::stage_locked(native_instance&           
 
   activation = gate;
   selected_backend.store(backend, std::memory_order_release);
+  selected_profile_flags.store(profile_flags, std::memory_order_release);
   selected_receiver_completion.store(receiver_completion, std::memory_order_release);
   is_bound.store(true, std::memory_order_release);
   for (uint32_t lane = 0; lane != lanes.size(); ++lane) {
@@ -165,6 +167,7 @@ ocudu_dapp_status_v1 native_hook_point::clear_locked(const std::shared_ptr<nativ
   if (!draining) {
     is_bound.store(false, std::memory_order_release);
     selected_backend.store(OCUDU_DAPP_BACKEND_HOST_V1, std::memory_order_release);
+    selected_profile_flags.store(0, std::memory_order_release);
     selected_receiver_completion.store(false, std::memory_order_release);
     activation.reset();
   }
@@ -201,6 +204,13 @@ native_invocation_result native_hook_point::invoke(uint32_t                     
 native_invocation_result native_hook_point::invoke(uint32_t                                         lane,
                                                    const ocudu_dapp_srs_channel_estimator_input_v1& input,
                                                    ocudu_dapp_srs_channel_estimator_output_v1&      output) noexcept
+{
+  return dispatch(lane, [&](native_hook_slot& slot) { return slot.invoke(input, output); });
+}
+
+native_invocation_result native_hook_point::invoke(uint32_t                                  lane,
+                                                   const ocudu_dapp_prach_detector_input_v1& input,
+                                                   ocudu_dapp_prach_detector_output_v1&      output) noexcept
 {
   return dispatch(lane, [&](native_hook_slot& slot) { return slot.invoke(input, output); });
 }

@@ -10,6 +10,7 @@
 #include "ocudu/dapp/runtime/instance_runtime.h"
 #include "ocudu/dapp/use_cases/v1/channel_estimator.h"
 #include "ocudu/dapp/use_cases/v1/equalizer.h"
+#include "ocudu/dapp/use_cases/v1/prach_detector.h"
 #include "ocudu/dapp/use_cases/v1/receiver.h"
 #include "ocudu/dapp/use_cases/v1/scheduler.h"
 #include "ocudu/dapp/use_cases/v1/spectrum.h"
@@ -46,6 +47,13 @@ std::optional<class_a_fallback_reason>
 classify_srs_channel_estimator_input(const ocudu_dapp_srs_profile_v1&                  profile,
                                      const ocudu_dapp_srs_channel_estimator_input_v1&  input,
                                      const ocudu_dapp_srs_channel_estimator_output_v1& output) noexcept;
+
+/// Checks a PRACH detector invocation: a malformed request is invalid_input, a well-formed occasion outside the
+/// module's declared profile is the matching unsupported_* reason.
+std::optional<class_a_fallback_reason>
+classify_prach_detector_input(const ocudu_dapp_prach_profile_v1&         profile,
+                              const ocudu_dapp_prach_detector_input_v1&  input,
+                              const ocudu_dapp_prach_detector_output_v1& output) noexcept;
 
 class_a_fallback_reason status_reason(ocudu_dapp_status_v1 status) noexcept;
 

@@ -80,6 +80,13 @@ SrsProfile ::= SEQUENCE {
   ...
 }
 
+PrachProfile ::= SEQUENCE {
+  maxRxPorts        INTEGER (1..8),
+  formatMask        INTEGER (1..2047),
+  restrictedSetMask INTEGER (1..7),
+  ...
+}
+
 InterfaceRecord ::= SEQUENCE {
   interfaceId      INTEGER (1..4294967295),
   interfaceMajor   INTEGER (0..65535),
@@ -92,7 +99,8 @@ InterfaceRecord ::= SEQUENCE {
   ...,
   bindingRequirement BindingRequirement OPTIONAL,
   bindingState       BindingState OPTIONAL,
-  srsProfile         SrsProfile OPTIONAL
+  srsProfile         SrsProfile OPTIONAL,
+  prachProfile       PrachProfile OPTIONAL
 }
 
 PackageRecord ::= SEQUENCE {

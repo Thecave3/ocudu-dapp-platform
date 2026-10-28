@@ -53,6 +53,9 @@ add_library(ocudu_dapp_runtime STATIC
   runtime/quiescence_tracker.cpp)
 
 target_include_directories(ocudu_dapp_runtime PUBLIC ${PROJECT_SOURCE_DIR}/include)
+if (OCUDU_DAPP_PRACH_PROFILE)
+  set_property(SOURCE runtime/native_worker.cpp APPEND PROPERTY COMPILE_DEFINITIONS OCUDU_DAPP_PRACH_PROFILE)
+endif ()
 target_link_libraries(ocudu_dapp_runtime PUBLIC ocudu_dapp_management ${CMAKE_DL_LIBS})
 
 if (NOT DISABLE_MBEDTLS)

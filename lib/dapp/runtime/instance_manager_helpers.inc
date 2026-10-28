@@ -59,7 +59,7 @@
         left[index].dapp_class != right[index].dapp_class ||
         left[index].placement_mask != right[index].placement_mask || left[index].threading != right[index].threading ||
         left[index].capability_bits != right[index].capability_bits || left[index].pusch != right[index].pusch ||
-        left[index].srs != right[index].srs ||
+        left[index].srs != right[index].srs || left[index].prach != right[index].prach ||
         (compare_binding_policy && left[index].requirement != right[index].requirement)) {
       return false;
     }

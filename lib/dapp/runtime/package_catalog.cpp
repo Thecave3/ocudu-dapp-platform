@@ -52,7 +52,7 @@ bool same_interfaces(const std::vector<interface_record>& left, const std::vecto
         left[index].placement_mask != right[index].placement_mask ||
         left[index].requirement != right[index].requirement || left[index].threading != right[index].threading ||
         left[index].capability_bits != right[index].capability_bits || left[index].pusch != right[index].pusch ||
-        left[index].srs != right[index].srs) {
+        left[index].srs != right[index].srs || left[index].prach != right[index].prach) {
       return false;
     }
   }

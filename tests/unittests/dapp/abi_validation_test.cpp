@@ -4,6 +4,7 @@
 #include "fixtures/fixture_common.h"
 #include "ocudu/dapp/runtime/abi_validation.h"
 #include "ocudu/dapp/use_cases/v1/channel_estimator.h"
+#include "ocudu/dapp/use_cases/v1/prach_detector.h"
 #include "ocudu/dapp/use_cases/v1/pusch_metadata.h"
 #include "ocudu/dapp/use_cases/v1/srs_channel_estimator.h"
 #include <gtest/gtest.h>
@@ -44,6 +45,12 @@ void destroy_worker(void*, void*) {}
 
 ocudu_dapp_status_v1
 invoke_channel_estimator(void*, const ocudu_dapp_channel_estimator_input_v1*, ocudu_dapp_channel_estimator_output_v1*)
+{
+  return OCUDU_DAPP_OK_V1;
+}
+
+ocudu_dapp_status_v1
+invoke_prach_detector(void*, const ocudu_dapp_prach_detector_input_v1*, ocudu_dapp_prach_detector_output_v1*)
 {
   return OCUDU_DAPP_OK_V1;
 }
@@ -259,6 +266,68 @@ TEST(dapp_abi_validation, srs_channel_estimator_requires_class_a_and_its_own_pro
     interface.use_case_profile = &invalid;
     EXPECT_EQ(validate_module_descriptor(&module), validation_error::invalid_dimensions);
   }
+  interface.use_case_profile = &profile;
+  interface.dapp_class       = OCUDU_DAPP_CLASS_C_OPEN_LOOP_V1;
+  EXPECT_EQ(validate_module_descriptor(&module), validation_error::invalid_dimensions);
+
+  interface.dapp_class = OCUDU_DAPP_CLASS_A_INLINE_V1;
+  api.invoke           = nullptr;
+  EXPECT_EQ(validate_module_descriptor(&module), validation_error::missing_callback);
+}
+
+TEST(dapp_abi_validation, prach_detector_requires_class_a_and_its_own_profile)
+{
+  ocudu_dapp_worker_api_v1 worker{};
+  worker.struct_size            = sizeof(worker);
+  worker.abi_major              = OCUDU_DAPP_ABI_MAJOR_V1;
+  worker.create_worker_context  = create_worker;
+  worker.destroy_worker_context = destroy_worker;
+  ocudu_dapp_prach_detector_interface_v1 api{worker, invoke_prach_detector, {}};
+
+  ocudu_dapp_prach_profile_v1 profile{};
+  profile.struct_size         = sizeof(profile);
+  profile.abi_major           = OCUDU_DAPP_ABI_MAJOR_V1;
+  profile.profile_id          = OCUDU_DAPP_PRACH_PROFILE_V1;
+  profile.max_nof_rx_ports    = OCUDU_DAPP_PRACH_MAX_RX_PORTS_V1;
+  profile.format_mask         = (1U << OCUDU_DAPP_PRACH_FORMAT_COUNT_V1) - 1U;
+  profile.restricted_set_mask = 1U << OCUDU_DAPP_PRACH_UNRESTRICTED_V1;
+
+  ocudu_dapp_module_v1 module{};
+  populate_valid_module(&module);
+  auto interface             = module.interfaces[0];
+  module.interfaces          = &interface;
+  interface.interface_id     = OCUDU_DAPP_INTERFACE_PRACH_DETECTOR_V1;
+  interface.interface_major  = 1;
+  interface.interface_vtable = &api;
+  interface.dapp_class       = OCUDU_DAPP_CLASS_A_INLINE_V1;
+  interface.threading        = OCUDU_DAPP_THREADING_PER_WORKER_V1;
+  interface.use_case_profile = &profile;
+  EXPECT_EQ(validate_module_descriptor(&module), validation_error::none);
+  EXPECT_TRUE(is_class_a_interface(OCUDU_DAPP_INTERFACE_PRACH_DETECTOR_V1));
+
+  // The profile is mandatory, and it is the PRACH profile.
+  interface.use_case_profile = nullptr;
+  EXPECT_EQ(validate_module_descriptor(&module), validation_error::invalid_dimensions);
+  for (const auto corrupt :
+       {+[](ocudu_dapp_prach_profile_v1& value) { value.profile_id = OCUDU_DAPP_SRS_PROFILE_V1; },
+        +[](ocudu_dapp_prach_profile_v1& value) { value.struct_size = offsetof(ocudu_dapp_prach_profile_v1, flags); },
+        +[](ocudu_dapp_prach_profile_v1& value) { value.max_nof_rx_ports = 0; },
+        +[](ocudu_dapp_prach_profile_v1& value) { value.max_nof_rx_ports = 9; },
+        +[](ocudu_dapp_prach_profile_v1& value) { value.format_mask = 0; },
+        +[](ocudu_dapp_prach_profile_v1& value) { value.format_mask = 1U << OCUDU_DAPP_PRACH_FORMAT_COUNT_V1; },
+        +[](ocudu_dapp_prach_profile_v1& value) { value.restricted_set_mask = 0; },
+        +[](ocudu_dapp_prach_profile_v1& value) { value.restricted_set_mask = 8; },
+        +[](ocudu_dapp_prach_profile_v1& value) { value.flags = OCUDU_DAPP_PRACH_PROFILE_CBF16_RX_V1 << 1U; }}) {
+    auto invalid = profile;
+    corrupt(invalid);
+    interface.use_case_profile = &invalid;
+    EXPECT_EQ(validate_module_descriptor(&module), validation_error::invalid_dimensions);
+  }
+  // The in-place CBF16 rx tensor is the one profile flag.
+  auto in_place              = profile;
+  in_place.flags             = OCUDU_DAPP_PRACH_PROFILE_CBF16_RX_V1;
+  interface.use_case_profile = &in_place;
+  EXPECT_EQ(validate_module_descriptor(&module), validation_error::none);
   interface.use_case_profile = &profile;
   interface.dapp_class       = OCUDU_DAPP_CLASS_C_OPEN_LOOP_V1;
   EXPECT_EQ(validate_module_descriptor(&module), validation_error::invalid_dimensions);
