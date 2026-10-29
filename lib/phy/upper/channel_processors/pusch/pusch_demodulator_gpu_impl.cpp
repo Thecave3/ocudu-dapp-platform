@@ -51,11 +51,18 @@ constexpr int   HOST_LLR_MAX  = log_likelihood_ratio::max().to_int();
 /// Receive ports the resident PUSCH buffers are reserved for: the most a PUSCH processor accepts.
 constexpr unsigned MAX_PUSCH_GPU_RX_PORTS = 8;
 
-/// Host LLR steps per natural-log unit when the device FP16 LLRs become INT8 soft bits. OCUDU's software demappers
-/// use 120 steps over 20 (64QAM) to 24 (QPSK) nats, about 6 per nat. With 4 per nat the soft bits saturate rarely, and
-/// the short-block HARQ-ACK detector, whose validity test is not scale-invariant, then rejects correct HARQ-ACK payloads:
-/// HARQ-ACK on PUSCH needs about 2 dB more SNR at 1 % error than with 8 per nat, which costs the UL-SCH nothing.
-constexpr float HOST_LLR_STEPS_PER_NAT = 8.0F;
+/// Host LLR steps per natural-log unit when the device FP16 LLRs become INT8 soft bits, for QPSK and for QAM. Swept
+/// over 4 to 16 steps per nat (5 PRB, TDL-B, OCUDU's and a neural receiver): the UL-SCH BLER after the first and after
+/// four soft-combined transmissions is within 0.05 dB of its optimum with 6 for QPSK (higher scales saturate the HARQ
+/// combining) and 8 for 16QAM to 256QAM. OCUDU's software demappers use about 5 (QPSK) and 6 (QAM).
+constexpr float HOST_LLR_STEPS_PER_NAT_QPSK = 6.0F;
+constexpr float HOST_LLR_STEPS_PER_NAT_QAM  = 8.0F;
+
+inline bool host_llr_qpsk(modulation_scheme modulation)
+{
+  return (modulation == modulation_scheme::PI_2_BPSK) || (modulation == modulation_scheme::BPSK) ||
+         (modulation == modulation_scheme::QPSK);
+}
 
 inline int clamp_host_llr(int value)
 {
@@ -479,10 +486,10 @@ static void build_resident_compaction_re_indices(std::vector<int>&              
                csi_part1_re_indices.size());
 }
 
-/// Precomputed LUT mapping FP16 bit patterns to clamped INT8 (HOST_LLR_STEPS_PER_NAT scale).
-/// 64KB table, initialized once on first use. Eliminates per-element FP16 bit
+/// Precomputed LUTs mapping FP16 bit patterns to clamped INT8, one per host LLR scale (QAM, QPSK).
+/// 2 x 64KB, initialized once on first use. Eliminates per-element FP16 bit
 /// manipulation in the non-GPU-resident D2H LLR conversion path.
-alignas(64) static int8_t fp16_to_int8_lut[65536];
+alignas(64) static int8_t fp16_to_int8_lut[2][65536];
 static bool fp16_lut_initialized = false;
 
 void init_fp16_to_int8_lut()
@@ -501,12 +508,19 @@ void init_fp16_to_int8_lut()
     } else {
       val = (sign ? -1.0f : 1.0f) * (1.0f + mant / 1024.0f) * std::pow(2.0f, static_cast<float>(exp) - 15.0f);
     }
-    float scaled           = val * HOST_LLR_STEPS_PER_NAT;
-    int   clamped          = static_cast<int>(std::round(scaled));
-    clamped                = clamp_host_llr(clamped);
-    fp16_to_int8_lut[bits] = static_cast<int8_t>(clamped);
+    const float steps_per_nat[2] = {HOST_LLR_STEPS_PER_NAT_QAM, HOST_LLR_STEPS_PER_NAT_QPSK};
+    for (unsigned lut = 0; lut != 2; ++lut) {
+      fp16_to_int8_lut[lut][bits] =
+          static_cast<int8_t>(clamp_host_llr(static_cast<int>(std::round(val * steps_per_nat[lut]))));
+    }
   }
   fp16_lut_initialized = true;
+}
+
+/// The FP16-to-INT8 LUT of a modulation.
+const int8_t* host_llr_lut(modulation_scheme modulation)
+{
+  return fp16_to_int8_lut[host_llr_qpsk(modulation) ? 1 : 0];
 }
 
 } // namespace
@@ -1827,7 +1841,8 @@ void pusch_demodulator_gpu_impl::process_gpu_batch(pusch_codeword_buffer&      c
       } else {
         fp16_val = (sign ? -1.0f : 1.0f) * (1.0f + mant / 1024.0f) * std::pow(2.0f, static_cast<float>(exp) - 15.0f);
       }
-      float scaled  = fp16_val * HOST_LLR_STEPS_PER_NAT;
+      float scaled  = fp16_val * (host_llr_qpsk(config.modulation) ? HOST_LLR_STEPS_PER_NAT_QPSK
+                                                                   : HOST_LLR_STEPS_PER_NAT_QAM);
       int   clamped = static_cast<int>(std::round(scaled));
       clamped       = clamp_host_llr(clamped);
       block[i]      = log_likelihood_ratio(static_cast<int8_t>(clamped));
@@ -1849,6 +1864,7 @@ void pusch_demodulator_gpu_impl::process_gpu_e2e(pusch_codeword_buffer&         
   if (enable_path_tracing_) {
     ocudulog::fetch_basic_logger("PHY").info("[PUSCH GPU E2E] Entering process_gpu_e2e");
   }
+  resident_uci_modulation_ = config.modulation;
   // Host-side demod sub-phases (steady_clock). Complements the aggregate "demod=" wall time.
   const auto t_demod0 = std::chrono::steady_clock::now();
   auto       us_since = [](std::chrono::steady_clock::time_point t0) {
@@ -3052,8 +3068,9 @@ void pusch_demodulator_gpu_impl::process_gpu_e2e(pusch_codeword_buffer&         
       break;
     }
 
+    const int8_t* lut = host_llr_lut(config.modulation);
     for (size_t i = 0; i < block_size; ++i) {
-      block[i] = log_likelihood_ratio(fp16_to_int8_lut[h_llrs_half[offset + i]]);
+      block[i] = log_likelihood_ratio(lut[h_llrs_half[offset + i]]);
     }
 
     static_bit_buffer<pusch_constants::MAX_NOF_BITS_PER_OFDM_SYMBOL> dummy_seq(block_size);
@@ -3279,7 +3296,7 @@ void pusch_demodulator_gpu_impl::finalize_resident_uci()
     gpu_harq_ack_decoded_ = true;
   } else {
     for (size_t i = 0; i < harq_llrs_half_size; ++i) {
-      h_harq_ack_llrs_[i] = log_likelihood_ratio(fp16_to_int8_lut[harq_llrs_half[i]]);
+      h_harq_ack_llrs_[i] = log_likelihood_ratio(host_llr_lut(resident_uci_modulation_)[harq_llrs_half[i]]);
     }
     need_host_uci_llrs = need_host_uci_llrs || !h_harq_ack_llrs_.empty();
   }
@@ -3296,7 +3313,7 @@ void pusch_demodulator_gpu_impl::finalize_resident_uci()
     gpu_csi_part1_decoded_ = true;
   } else {
     for (size_t i = 0; i < csi_llrs_half_size; ++i) {
-      h_csi_part1_llrs_[i] = log_likelihood_ratio(fp16_to_int8_lut[csi_llrs_half[i]]);
+      h_csi_part1_llrs_[i] = log_likelihood_ratio(host_llr_lut(resident_uci_modulation_)[csi_llrs_half[i]]);
     }
     need_host_uci_llrs = need_host_uci_llrs || !h_csi_part1_llrs_.empty();
   }

@@ -372,6 +372,8 @@ private:
   /// Flag indicating compact UCI payloads are valid for the last demodulation.
   bool gpu_uci_decoded_valid_ = false;
   bool gpu_harq_ack_decoded_  = false;
+  /// Modulation of the last resident demodulation, for the host conversion of its UCI LLRs.
+  modulation_scheme resident_uci_modulation_ = modulation_scheme::QPSK;
   bool gpu_csi_part1_decoded_ = false;
   bool gpu_uci_demux_pending_ = false;
   /// True when the last slot's SINR readback copies were routed to d2h_stream_
