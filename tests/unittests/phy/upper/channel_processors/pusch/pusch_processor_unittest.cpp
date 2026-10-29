@@ -20,7 +20,10 @@
 #include "ocudu/ran/sch/sch_dmrs_power.h"
 #include "fmt/ostream.h"
 #include <gtest/gtest.h>
+#include <algorithm>
+#include <cstdlib>
 #include <random>
+#include <vector>
 
 using namespace ocudu;
 
@@ -482,7 +485,17 @@ TEST_P(PuschProcessorFixture, PuschProcessorUnittest)
   if (pdu.uci.nof_harq_ack > 0) {
     const uci_decoder_spy::entry_t& uci_dec_entry = uci_dec_spy->get_entries()[uci_decoder_idx++];
     {
-      error_type<std::string> compare_result = compare_sequences(span<const log_likelihood_ratio>(demux_entry.harq_ack),
+      // Short-block (3 to 11 bit) HARQ-ACK soft bits reach the decoder with a saturating gain of 4.
+      std::vector<log_likelihood_ratio> expected_harq_ack(demux_entry.harq_ack.begin(), demux_entry.harq_ack.end());
+      if ((pdu.uci.nof_harq_ack >= 3) && (pdu.uci.nof_harq_ack <= 11)) {
+        const int llr_max = log_likelihood_ratio::max().to_int();
+        for (log_likelihood_ratio& llr : expected_harq_ack) {
+          if (std::abs(llr.to_int()) <= llr_max) {
+            llr = log_likelihood_ratio(std::clamp(4 * llr.to_int(), -llr_max, llr_max));
+          }
+        }
+      }
+      error_type<std::string> compare_result = compare_sequences(span<const log_likelihood_ratio>(expected_harq_ack),
                                                                  span<const log_likelihood_ratio>(uci_dec_entry.llr));
       ASSERT_TRUE(compare_result.has_value()) << compare_result.error();
     }
