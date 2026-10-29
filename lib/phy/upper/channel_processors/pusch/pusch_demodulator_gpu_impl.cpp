@@ -51,6 +51,12 @@ constexpr int   HOST_LLR_MAX  = log_likelihood_ratio::max().to_int();
 /// Receive ports the resident PUSCH buffers are reserved for: the most a PUSCH processor accepts.
 constexpr unsigned MAX_PUSCH_GPU_RX_PORTS = 8;
 
+/// Host LLR steps per natural-log unit when the device FP16 LLRs become INT8 soft bits. OCUDU's software demappers
+/// use 120 steps over 20 (64QAM) to 24 (QPSK) nats, about 6 per nat. With 4 per nat the soft bits saturate rarely, and
+/// the short-block HARQ-ACK detector, whose validity test is not scale-invariant, then rejects correct HARQ-ACK payloads:
+/// HARQ-ACK on PUSCH needs about 2 dB more SNR at 1 % error than with 8 per nat, which costs the UL-SCH nothing.
+constexpr float HOST_LLR_STEPS_PER_NAT = 8.0F;
+
 inline int clamp_host_llr(int value)
 {
   return std::max(-HOST_LLR_MAX, std::min(HOST_LLR_MAX, value));
@@ -473,7 +479,7 @@ static void build_resident_compaction_re_indices(std::vector<int>&              
                csi_part1_re_indices.size());
 }
 
-/// Precomputed LUT mapping FP16 bit patterns to clamped INT8 (x4.0 scale).
+/// Precomputed LUT mapping FP16 bit patterns to clamped INT8 (HOST_LLR_STEPS_PER_NAT scale).
 /// 64KB table, initialized once on first use. Eliminates per-element FP16 bit
 /// manipulation in the non-GPU-resident D2H LLR conversion path.
 alignas(64) static int8_t fp16_to_int8_lut[65536];
@@ -495,7 +501,7 @@ void init_fp16_to_int8_lut()
     } else {
       val = (sign ? -1.0f : 1.0f) * (1.0f + mant / 1024.0f) * std::pow(2.0f, static_cast<float>(exp) - 15.0f);
     }
-    float scaled           = val * 4.0f;
+    float scaled           = val * HOST_LLR_STEPS_PER_NAT;
     int   clamped          = static_cast<int>(std::round(scaled));
     clamped                = clamp_host_llr(clamped);
     fp16_to_int8_lut[bits] = static_cast<int8_t>(clamped);
@@ -1796,8 +1802,7 @@ void pusch_demodulator_gpu_impl::process_gpu_batch(pusch_codeword_buffer&      c
   }
 
   // Convert FP16 LLRs to INT8 and write to codeword buffer.
-  constexpr float FP16_TO_INT8_SCALE = 4.0f;
-  size_t          offset             = 0;
+  size_t offset = 0;
   while (offset < num_llrs) {
     size_t remain = std::min(num_llrs - offset, size_t(pusch_constants::MAX_NOF_BITS_PER_OFDM_SYMBOL));
     span<log_likelihood_ratio> block      = codeword_buffer.get_next_block_view(remain);
@@ -1822,7 +1827,7 @@ void pusch_demodulator_gpu_impl::process_gpu_batch(pusch_codeword_buffer&      c
       } else {
         fp16_val = (sign ? -1.0f : 1.0f) * (1.0f + mant / 1024.0f) * std::pow(2.0f, static_cast<float>(exp) - 15.0f);
       }
-      float scaled  = fp16_val * FP16_TO_INT8_SCALE;
+      float scaled  = fp16_val * HOST_LLR_STEPS_PER_NAT;
       int   clamped = static_cast<int>(std::round(scaled));
       clamped       = clamp_host_llr(clamped);
       block[i]      = log_likelihood_ratio(static_cast<int8_t>(clamped));
