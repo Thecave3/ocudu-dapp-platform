@@ -401,6 +401,42 @@ net.core.rmem_default = 33554432
 Tweaked network buffer sizes
 ```
 
+### Multi-sector capacity on DGX Spark
+
+Dummy-RU full gNB, 100 MHz TDD (7 DL, 1 special, 2 UL slots per 5 ms), 4T4R, one full-buffer test UE per cell at
+rank 4 and MCS 27 on the downlink and one layer on the uplink, every accelerated stage on the GPU. Every cell
+delivers what the scheduler offers, 1.40 Gbps down and 110 Mbps up, with no transport-block errors, up to the
+sector counts below. "Late DL" counts downlink slots the dummy RU reported late, per million slots.
+
+| Sectors | Main pool | Late DL (ppm) | PDSCH mean | PUSCH mean | GPU busy | gNB CPU |
+| --- | --- | --- | --- | --- | --- | --- |
+| 4 | 10 threads, cores 5-9 and 15-19 | 20 | 87 us | 450 us | | 3 cores |
+| 6 | 10 threads, cores 5-9 and 15-19 | 40 | 120 us | 1.0 ms | 63 % | 3 cores |
+| 7 | 10 threads, cores 5-9 and 15-19 | 8 500, 2 % of blocks lost | 131 us | 1.4 ms | | |
+| 7 | 18 threads, cores 2-19 | 95 | 175 us | 1.1 ms | 70 % | 7 cores |
+| 8 | 18 threads, cores 2-19 | 190 | 199 us | 1.4 ms | 78 % | 7.5 cores |
+| 9 | 18 threads, cores 2-19 | 350 | | | 72 % | |
+
+Above six sectors the main pool must span the whole machine: with ten threads the tasks of seven cells queue
+behind each other at the slot boundary, where every cell's PDSCH and PUSCH arrive together, and the downlink
+runs late. With round-robin pinning the Cortex-A725 cores (10-19) run at 80 % while the Cortex-X925 cores run
+at 30-45 %, so the slow cores set the limit. At nine sectors every cell runs at rate while its test UE is up,
+but the MAC test mode intermittently fails to bring a test UE out of its setup, which leaves that cell idle for
+an attach cycle; that is a limit of the test harness, not of the PHY.
+
+```yaml
+expert_execution:
+  affinities:
+    main_pool_cpus: 2-19
+    main_pool_pinning: round-robin
+  threads:
+    upper_phy:
+      max_pusch_and_srs_concurrency: 18
+      max_pdsch_concurrency: 18
+    main_pool:
+      nof_threads: 18
+```
+
 ## PUSCH And PDSCH Benchmark Examples
 
 Build the benchmark targets:
