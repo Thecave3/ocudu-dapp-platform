@@ -65,6 +65,8 @@ paths while preserving CPU fallback paths and explicit configuration controls.
   demodulation.
 - Open Fronthaul IQ compression: CUDA BFP and no-compression TX compression and
   RX decompression paths, including direct device-grid and batched symbol modes.
+  They produce the same bytes and IQ samples as the CPU implementations,
+  including the configured O-RAN FS_Offset (`fs_offset_dl`, `fs_offset_ul`).
 - CUDA-visible resource grids and buffers: managed/device-visible grid policies
   reduce host/device copies in the PUSCH, PDSCH, PRACH, lower-PHY, and OFH
   paths.

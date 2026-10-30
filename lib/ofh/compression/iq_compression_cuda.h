@@ -4,6 +4,7 @@
 
 #pragma once
 
+#include "iq_scaling_table.h"
 #include "ocudu/adt/static_vector.h"
 #include "ocudu/ocudulog/logger.h"
 #include "ocudu/ofh/compression/compression_params.h"
@@ -42,6 +43,7 @@ public:
   explicit iq_compression_cuda(compression_type                         type_,
                                ocudulog::basic_logger&                  logger_,
                                float                                    iq_scaling_   = 1.0F,
+                               std::optional<unsigned>                  fs_offset_    = std::nullopt,
                                iq_compression_cuda_preallocation_config preallocation = {});
   ~iq_compression_cuda() override;
 
@@ -236,6 +238,10 @@ private:
   compression_type                           type;
   ocudulog::basic_logger&                    logger;
   float                                      iq_scaling;
+  /// O-RAN FS_Offset of the IQ full scale; the OCUDU IQ full scale when not set.
+  std::optional<unsigned> fs_offset;
+  /// Compression and decompression scaling of every IQ bit width.
+  iq_scaling_table                           scaling_table;
   bool                                       force_fallback;
   /// Whether host-resident IQ (compress() / decompress()) goes to the GPU (OCUDU_OFH_CUDA_HOST_IQ=1) or the CPU.
   bool                                       host_iq_on_gpu;

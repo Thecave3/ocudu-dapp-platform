@@ -147,6 +147,13 @@ static bool read_grid_batching_enabled()
 }
 
 /// Returns true if the batched decompression kernel supports the given data width.
+/// Scaling of a compression call with the given IQ bit width.
+static ocudu_ofh_compression_scaling_t compression_scaling(const iq_scaling_table& table, unsigned data_width)
+{
+  return {.amplitude       = table.get_compression_iq_scaling(data_width),
+          .exponent_offset = table.get_compression_exponent_offset(data_width)};
+}
+
 static bool is_grid_batch_data_width(unsigned data_width)
 {
   return (data_width == 8U) || (data_width == 9U) || (data_width == 10U) || (data_width == 12U) ||
@@ -156,10 +163,13 @@ static bool is_grid_batch_data_width(unsigned data_width)
 iq_compression_cuda::iq_compression_cuda(compression_type                         type_,
                                          ocudulog::basic_logger&                  logger_,
                                          float                                    iq_scaling_,
+                                         std::optional<unsigned>                  fs_offset_,
                                          iq_compression_cuda_preallocation_config preallocation) :
   type(type_),
   logger(logger_),
   iq_scaling(iq_scaling_),
+  fs_offset(fs_offset_),
+  scaling_table(type_, iq_scaling_, fs_offset_),
   force_fallback(read_force_fallback()),
   host_iq_on_gpu(read_host_iq_on_gpu()),
   inject_next_gpu_failure(read_force_first_gpu_failure()),
@@ -174,7 +184,7 @@ iq_compression_cuda::iq_compression_cuda(compression_type                       
 
   // CPU implementations used when the accelerated path fails at run-time. They are built up-front so that the fallback
   // does not allocate on the data path. Requesting "cpu_auto" cannot resolve back to CUDA, so this does not recurse.
-  fallback_compressor = create_iq_compressor(type, logger, iq_scaling, std::nullopt, "cpu_auto");
+  fallback_compressor = create_iq_compressor(type, logger, iq_scaling, fs_offset, "cpu_auto");
 
   // Region path (compress_device_grid_regions): the kernels write the packet payload buffers directly, which needs
   // device access to pageable host memory (GH200, GB10). OCUDU_OFH_CUDA_DIRECT_PAYLOAD=0 disables it.
@@ -183,7 +193,7 @@ iq_compression_cuda::iq_compression_cuda(compression_type                       
     const bool  disabled  = (env_value != nullptr) && (std::strcmp(env_value, "0") == 0);
     direct_payload_writes = !disabled && (ocudu_ofh_compression_device_writes_host_memory() != 0);
   }
-  fallback_decompressor = create_iq_decompressor(type, logger, std::nullopt, "cpu_auto");
+  fallback_decompressor = create_iq_decompressor(type, logger, fs_offset, "cpu_auto");
 
   // CUDA allocation APIs may synchronize unrelated pending work. Reserve every configured receive or transmit handle
   // and its workspaces at construction so allocation never enters the normal real-time path.
@@ -528,7 +538,7 @@ void iq_compression_cuda::compress(span<uint8_t>                buffer,
                                                  iq_data.data(),
                                                  nof_prbs,
                                                  params.data_width,
-                                                 iq_scaling) != 0);
+                                                 compression_scaling(scaling_table, params.data_width)) != 0);
       if (success) {
         release_handle(handle);
       } else {
@@ -549,7 +559,7 @@ void iq_compression_cuda::compress(span<uint8_t>                buffer,
                                      iq_data.data(),
                                      nof_prbs,
                                      params.data_width,
-                                     iq_scaling) != 0;
+                                     compression_scaling(scaling_table, params.data_width)) != 0;
         if (success) {
           release_handle(retry_handle);
         } else {
@@ -620,7 +630,7 @@ bool iq_compression_cuda::compress_device_symbol(span<uint8_t>                bu
                                                 start_prb,
                                                 nof_prbs,
                                                 params.data_width,
-                                                iq_scaling) != 0;
+                                                compression_scaling(scaling_table, params.data_width)) != 0;
   if (success) {
     release_handle(handle);
   } else {
@@ -692,7 +702,7 @@ bool iq_compression_cuda::compress_device_symbols(span<uint8_t>                b
                                                       start_prb,
                                                       nof_prbs,
                                                       params.data_width,
-                                                      iq_scaling) != 0;
+                                                      compression_scaling(scaling_table, params.data_width)) != 0;
   if (success) {
     release_handle(handle);
   } else {
@@ -756,21 +766,22 @@ bool iq_compression_cuda::compress_device_symbols_to_buffers(span<span<uint8_t>>
     release_handle(handle);
     return false;
   }
-  bool success = ocudu_ofh_compress_device_grid_ports_to_host_buffers(handle,
-                                                                      to_cuda_compression_type(type),
-                                                                      output_buffers.data(),
-                                                                      nof_ports,
-                                                                      port_bytes,
-                                                                      grid_read.data(),
-                                                                      grid.get_nof_symbols(),
-                                                                      grid.get_nof_subc(),
-                                                                      first_port,
-                                                                      nof_ports,
-                                                                      symbol,
-                                                                      start_prb,
-                                                                      nof_prbs,
-                                                                      params.data_width,
-                                                                      iq_scaling) != 0;
+  bool success =
+      ocudu_ofh_compress_device_grid_ports_to_host_buffers(handle,
+                                                           to_cuda_compression_type(type),
+                                                           output_buffers.data(),
+                                                           nof_ports,
+                                                           port_bytes,
+                                                           grid_read.data(),
+                                                           grid.get_nof_symbols(),
+                                                           grid.get_nof_subc(),
+                                                           first_port,
+                                                           nof_ports,
+                                                           symbol,
+                                                           start_prb,
+                                                           nof_prbs,
+                                                           params.data_width,
+                                                           compression_scaling(scaling_table, params.data_width)) != 0;
   if (success) {
     release_handle(handle);
   } else {
@@ -835,22 +846,23 @@ bool iq_compression_cuda::compress_device_symbol_batch(span<uint8_t>            
     release_handle(handle);
     return false;
   }
-  bool success = ocudu_ofh_compress_device_grid_symbol_batch(handle,
-                                                             to_cuda_compression_type(type),
-                                                             buffer.data(),
-                                                             symbol_stride_bytes,
-                                                             port_stride_bytes,
-                                                             grid_read.data(),
-                                                             grid.get_nof_symbols(),
-                                                             grid.get_nof_subc(),
-                                                             first_port,
-                                                             nof_ports,
-                                                             first_symbol,
-                                                             nof_symbols,
-                                                             start_prb,
-                                                             nof_prbs,
-                                                             params.data_width,
-                                                             iq_scaling) != 0;
+  bool success =
+      ocudu_ofh_compress_device_grid_symbol_batch(handle,
+                                                  to_cuda_compression_type(type),
+                                                  buffer.data(),
+                                                  symbol_stride_bytes,
+                                                  port_stride_bytes,
+                                                  grid_read.data(),
+                                                  grid.get_nof_symbols(),
+                                                  grid.get_nof_subc(),
+                                                  first_port,
+                                                  nof_ports,
+                                                  first_symbol,
+                                                  nof_symbols,
+                                                  start_prb,
+                                                  nof_prbs,
+                                                  params.data_width,
+                                                  compression_scaling(scaling_table, params.data_width)) != 0;
   if (success) {
     release_handle(handle);
   } else {
@@ -922,22 +934,23 @@ bool iq_compression_cuda::compress_device_symbol_batch_to_buffers(span<span<uint
     release_handle(handle);
     return false;
   }
-  bool success = ocudu_ofh_compress_device_grid_symbol_batch_to_host_buffers(handle,
-                                                                             to_cuda_compression_type(type),
-                                                                             output_buffers.data(),
-                                                                             nof_buffers,
-                                                                             port_bytes,
-                                                                             grid_read.data(),
-                                                                             grid.get_nof_symbols(),
-                                                                             grid.get_nof_subc(),
-                                                                             first_port,
-                                                                             nof_ports,
-                                                                             first_symbol,
-                                                                             nof_symbols,
-                                                                             start_prb,
-                                                                             nof_prbs,
-                                                                             params.data_width,
-                                                                             iq_scaling) != 0;
+  bool success = ocudu_ofh_compress_device_grid_symbol_batch_to_host_buffers(
+                     handle,
+                     to_cuda_compression_type(type),
+                     output_buffers.data(),
+                     nof_buffers,
+                     port_bytes,
+                     grid_read.data(),
+                     grid.get_nof_symbols(),
+                     grid.get_nof_subc(),
+                     first_port,
+                     nof_ports,
+                     first_symbol,
+                     nof_symbols,
+                     start_prb,
+                     nof_prbs,
+                     params.data_width,
+                     compression_scaling(scaling_table, params.data_width)) != 0;
   if (success) {
     release_handle(handle);
   } else {
@@ -1023,16 +1036,17 @@ bool iq_compression_cuda::compress_device_grid_regions(span<const device_grid_co
     release_handle(handle);
     return false;
   }
-  bool success = ocudu_ofh_compress_device_grid_regions_async(handle,
-                                                              to_cuda_compression_type(type),
-                                                              grid_read.data(),
-                                                              grid.get_nof_ports(),
-                                                              grid.get_nof_symbols(),
-                                                              grid.get_nof_subc(),
-                                                              device_regions.data(),
-                                                              device_regions.size(),
-                                                              params.data_width,
-                                                              iq_scaling) != 0;
+  bool success =
+      ocudu_ofh_compress_device_grid_regions_async(handle,
+                                                   to_cuda_compression_type(type),
+                                                   grid_read.data(),
+                                                   grid.get_nof_ports(),
+                                                   grid.get_nof_symbols(),
+                                                   grid.get_nof_subc(),
+                                                   device_regions.data(),
+                                                   device_regions.size(),
+                                                   params.data_width,
+                                                   compression_scaling(scaling_table, params.data_width)) != 0;
   // Wait for the kernels on every path, before the guard releases the read hold: no enqueued write may outlive this
   // call or the hold.
   success = (ocudu_ofh_compression_synchronize(handle) != 0) && success;
@@ -1083,7 +1097,8 @@ bool iq_compression_cuda::decompress(span<cbf16_t>                iq_data,
                                                    iq_data.data(),
                                                    compressed_data.data(),
                                                    nof_prbs,
-                                                   params.data_width) != 0);
+                                                   params.data_width,
+                                                   scaling_table.get_decompression_iq_scaling(params.data_width)) != 0);
       if (success) {
         release_handle(handle);
       } else {
@@ -1103,7 +1118,8 @@ bool iq_compression_cuda::decompress(span<cbf16_t>                iq_data,
                                        iq_data.data(),
                                        compressed_data.data(),
                                        nof_prbs,
-                                       params.data_width) != 0;
+                                       params.data_width,
+                                       scaling_table.get_decompression_iq_scaling(params.data_width)) != 0;
         if (success) {
           release_handle(retry_handle);
         } else {
@@ -1179,17 +1195,20 @@ iq_decompression_result iq_compression_cuda::decompress_to_resource_grid(resourc
     }
 
     bool injected        = should_inject_gpu_failure();
-    bool backend_success = !injected && (ocudu_ofh_decompress_to_device_grid_async(handle,
-                                                                                   to_cuda_compression_type(type),
-                                                                                   grid.get_device_grid_bf16(),
-                                                                                   compressed_data.data(),
-                                                                                   grid.get_nof_symbols(),
-                                                                                   grid.get_nof_subc(),
-                                                                                   port,
-                                                                                   symbol,
-                                                                                   start_prb,
-                                                                                   nof_prbs,
-                                                                                   params.data_width) != 0);
+    bool backend_success =
+        !injected &&
+        (ocudu_ofh_decompress_to_device_grid_async(handle,
+                                                   to_cuda_compression_type(type),
+                                                   grid.get_device_grid_bf16(),
+                                                   compressed_data.data(),
+                                                   grid.get_nof_symbols(),
+                                                   grid.get_nof_subc(),
+                                                   port,
+                                                   symbol,
+                                                   start_prb,
+                                                   nof_prbs,
+                                                   params.data_width,
+                                                   scaling_table.get_decompression_iq_scaling(params.data_width)) != 0);
     if (!backend_success) {
       bool synchronized = ocudu_ofh_compression_synchronize(handle) != 0;
       bool cancelled    = grid.cancel_device_grid_mapping();
@@ -1353,7 +1372,9 @@ iq_decompression_result iq_compression_cuda::flush_grid_batch_locked()
                                                         grid.get_device_grid_bf16(),
                                                         regions.data(),
                                                         regions.size(),
-                                                        batch.data_width) == 0) {
+                                                        batch.data_width,
+                                                        scaling_table.get_decompression_iq_scaling(batch.data_width)) ==
+      0) {
     (void)ocudu_ofh_compression_synchronize(handle);
     (void)grid.cancel_device_grid_mapping();
     note_acceleration_failure("batched device-grid decompression", handle, false, "resubmitting message by message");
@@ -1470,16 +1491,17 @@ iq_decompression_result iq_compression_cuda::decompress_to_prach_buffer(prach_bu
     unsigned output_offset_re =
         buffer.get_device_prach_symbol_offset(port, td_occasion, fd_occasion, symbol) + start_re;
     bool injected = should_inject_gpu_failure();
-    bool backend_success =
-        !injected && (ocudu_ofh_decompress_to_device_prach_buffer_async(handle,
-                                                                        to_cuda_compression_type(type),
-                                                                        buffer.get_device_prach_buffer_cbf16(),
-                                                                        output_offset_re,
-                                                                        compressed_data.data(),
-                                                                        input_start_re,
-                                                                        nof_re,
-                                                                        nof_prbs,
-                                                                        params.data_width) != 0);
+    bool backend_success = !injected && (ocudu_ofh_decompress_to_device_prach_buffer_async(
+                                             handle,
+                                             to_cuda_compression_type(type),
+                                             buffer.get_device_prach_buffer_cbf16(),
+                                             output_offset_re,
+                                             compressed_data.data(),
+                                             input_start_re,
+                                             nof_re,
+                                             nof_prbs,
+                                             params.data_width,
+                                             scaling_table.get_decompression_iq_scaling(params.data_width)) != 0);
     if (!backend_success) {
       bool synchronized = ocudu_ofh_compression_synchronize(handle) != 0;
       bool cancelled    = buffer.cancel_device_prach_buffer_mapping();

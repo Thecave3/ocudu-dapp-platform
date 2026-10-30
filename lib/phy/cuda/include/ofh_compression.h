@@ -27,6 +27,14 @@ typedef struct {
 
 enum { OCUDU_OFH_COMPRESSION_TYPE_NONE = 0, OCUDU_OFH_COMPRESSION_TYPE_BFP = 1 };
 
+/// IQ scaling of a compression call.
+typedef struct {
+  /// Factor applied to the IQ data before quantization.
+  float amplitude;
+  /// Offset added to the shared exponent of every BFP compressed PRB.
+  unsigned exponent_offset;
+} ocudu_ofh_compression_scaling_t;
+
 int ocudu_ofh_compression_available(void);
 int ocudu_ofh_compression_create(ocudu_ofh_compression_handle_t** handle);
 /// Preallocates device and pinned-host output workspaces used by device-grid compression to host buffers.
@@ -50,14 +58,15 @@ int ocudu_ofh_compress(ocudu_ofh_compression_handle_t* handle,
                        const void*                     input_cbf16,
                        unsigned                        nof_prbs,
                        unsigned                        data_width,
-                       float                           iq_scaling);
+                       ocudu_ofh_compression_scaling_t iq_scaling);
 
 int ocudu_ofh_decompress(ocudu_ofh_compression_handle_t* handle,
                          int                             compression_type,
                          void*                           output_cbf16,
                          const void*                     input_bytes,
                          unsigned                        nof_prbs,
-                         unsigned                        data_width);
+                         unsigned                        data_width,
+                         float                           iq_scaling);
 
 int ocudu_ofh_compress_device_grid(ocudu_ofh_compression_handle_t* handle,
                                    int                             compression_type,
@@ -70,7 +79,7 @@ int ocudu_ofh_compress_device_grid(ocudu_ofh_compression_handle_t* handle,
                                    unsigned                        start_prb,
                                    unsigned                        nof_prbs,
                                    unsigned                        data_width,
-                                   float                           iq_scaling);
+                                   ocudu_ofh_compression_scaling_t iq_scaling);
 
 int ocudu_ofh_decompress_to_device_grid(ocudu_ofh_compression_handle_t* handle,
                                         int                             compression_type,
@@ -82,7 +91,8 @@ int ocudu_ofh_decompress_to_device_grid(ocudu_ofh_compression_handle_t* handle,
                                         unsigned                        symbol,
                                         unsigned                        start_prb,
                                         unsigned                        nof_prbs,
-                                        unsigned                        data_width);
+                                        unsigned                        data_width,
+                                        float                           iq_scaling);
 
 int ocudu_ofh_decompress_to_device_grid_async(ocudu_ofh_compression_handle_t* handle,
                                               int                             compression_type,
@@ -94,7 +104,8 @@ int ocudu_ofh_decompress_to_device_grid_async(ocudu_ofh_compression_handle_t* ha
                                               unsigned                        symbol,
                                               unsigned                        start_prb,
                                               unsigned                        nof_prbs,
-                                              unsigned                        data_width);
+                                              unsigned                        data_width,
+                                              float                           iq_scaling);
 
 /// Maximum number of grid regions of one ocudu_ofh_decompress_regions_to_device_grid_async() call.
 enum { OCUDU_OFH_MAX_GRID_REGIONS = 32 };
@@ -124,7 +135,8 @@ int ocudu_ofh_decompress_regions_to_device_grid_async(ocudu_ofh_compression_hand
                                                       void*                           output_grid_cbf16,
                                                       const ocudu_ofh_grid_region_t*  regions,
                                                       unsigned                        nof_regions,
-                                                      unsigned                        data_width);
+                                                      unsigned                        data_width,
+                                                      float                           iq_scaling);
 
 int ocudu_ofh_decompress_to_device_prach_buffer_async(ocudu_ofh_compression_handle_t* handle,
                                                       int                             compression_type,
@@ -134,7 +146,8 @@ int ocudu_ofh_decompress_to_device_prach_buffer_async(ocudu_ofh_compression_hand
                                                       unsigned                        input_start_re,
                                                       unsigned                        nof_re,
                                                       unsigned                        nof_prbs,
-                                                      unsigned                        data_width);
+                                                      unsigned                        data_width,
+                                                      float                           iq_scaling);
 
 int ocudu_ofh_compress_device_grid_ports(ocudu_ofh_compression_handle_t* handle,
                                          int                             compression_type,
@@ -149,7 +162,7 @@ int ocudu_ofh_compress_device_grid_ports(ocudu_ofh_compression_handle_t* handle,
                                          unsigned                        start_prb,
                                          unsigned                        nof_prbs,
                                          unsigned                        data_width,
-                                         float                           iq_scaling);
+                                         ocudu_ofh_compression_scaling_t iq_scaling);
 
 int ocudu_ofh_compress_device_grid_ports_to_host_buffers(ocudu_ofh_compression_handle_t* handle,
                                                          int                             compression_type,
@@ -165,7 +178,7 @@ int ocudu_ofh_compress_device_grid_ports_to_host_buffers(ocudu_ofh_compression_h
                                                          unsigned                        start_prb,
                                                          unsigned                        nof_prbs,
                                                          unsigned                        data_width,
-                                                         float                           iq_scaling);
+                                                         ocudu_ofh_compression_scaling_t iq_scaling);
 
 int ocudu_ofh_compress_device_grid_ports_to_device(ocudu_ofh_compression_handle_t* handle,
                                                    int                             compression_type,
@@ -180,7 +193,7 @@ int ocudu_ofh_compress_device_grid_ports_to_device(ocudu_ofh_compression_handle_
                                                    unsigned                        start_prb,
                                                    unsigned                        nof_prbs,
                                                    unsigned                        data_width,
-                                                   float                           iq_scaling);
+                                                   ocudu_ofh_compression_scaling_t iq_scaling);
 
 int ocudu_ofh_compress_device_grid_ports_to_device_async(ocudu_ofh_compression_handle_t* handle,
                                                          int                             compression_type,
@@ -195,7 +208,7 @@ int ocudu_ofh_compress_device_grid_ports_to_device_async(ocudu_ofh_compression_h
                                                          unsigned                        start_prb,
                                                          unsigned                        nof_prbs,
                                                          unsigned                        data_width,
-                                                         float                           iq_scaling);
+                                                         ocudu_ofh_compression_scaling_t iq_scaling);
 
 int ocudu_ofh_compress_device_grid_symbol_batch(ocudu_ofh_compression_handle_t* handle,
                                                 int                             compression_type,
@@ -212,7 +225,7 @@ int ocudu_ofh_compress_device_grid_symbol_batch(ocudu_ofh_compression_handle_t* 
                                                 unsigned                        start_prb,
                                                 unsigned                        nof_prbs,
                                                 unsigned                        data_width,
-                                                float                           iq_scaling);
+                                                ocudu_ofh_compression_scaling_t iq_scaling);
 
 int ocudu_ofh_compress_device_grid_symbol_batch_to_device(ocudu_ofh_compression_handle_t* handle,
                                                           int                             compression_type,
@@ -229,7 +242,7 @@ int ocudu_ofh_compress_device_grid_symbol_batch_to_device(ocudu_ofh_compression_
                                                           unsigned                        start_prb,
                                                           unsigned                        nof_prbs,
                                                           unsigned                        data_width,
-                                                          float                           iq_scaling);
+                                                          ocudu_ofh_compression_scaling_t iq_scaling);
 
 /// One region of a device-visible resource grid to compress into its own destination.
 typedef struct {
@@ -262,7 +275,7 @@ int ocudu_ofh_compress_device_grid_regions_async(ocudu_ofh_compression_handle_t*
                                                  const ocudu_ofh_compression_region_t* regions,
                                                  unsigned                              nof_regions,
                                                  unsigned                              data_width,
-                                                 float                                 iq_scaling);
+                                                 ocudu_ofh_compression_scaling_t       iq_scaling);
 
 int ocudu_ofh_compress_device_grid_symbol_batch_to_host_buffers(ocudu_ofh_compression_handle_t* handle,
                                                                 int                             compression_type,
@@ -279,7 +292,7 @@ int ocudu_ofh_compress_device_grid_symbol_batch_to_host_buffers(ocudu_ofh_compre
                                                                 unsigned    start_prb,
                                                                 unsigned    nof_prbs,
                                                                 unsigned    data_width,
-                                                                float       iq_scaling);
+                                                                ocudu_ofh_compression_scaling_t iq_scaling);
 
 int ocudu_ofh_compress_device_grid_symbol_batch_to_device_async(ocudu_ofh_compression_handle_t* handle,
                                                                 int                             compression_type,
@@ -296,7 +309,7 @@ int ocudu_ofh_compress_device_grid_symbol_batch_to_device_async(ocudu_ofh_compre
                                                                 unsigned    start_prb,
                                                                 unsigned    nof_prbs,
                                                                 unsigned    data_width,
-                                                                float       iq_scaling);
+                                                                ocudu_ofh_compression_scaling_t iq_scaling);
 
 int ocudu_ofh_decompress_to_device_grid_ports(ocudu_ofh_compression_handle_t* handle,
                                               int                             compression_type,
@@ -310,7 +323,8 @@ int ocudu_ofh_decompress_to_device_grid_ports(ocudu_ofh_compression_handle_t* ha
                                               unsigned                        symbol,
                                               unsigned                        start_prb,
                                               unsigned                        nof_prbs,
-                                              unsigned                        data_width);
+                                              unsigned                        data_width,
+                                              float                           iq_scaling);
 
 int ocudu_ofh_decompress_device_bytes_to_device_grid_ports(ocudu_ofh_compression_handle_t* handle,
                                                            int                             compression_type,
@@ -324,7 +338,8 @@ int ocudu_ofh_decompress_device_bytes_to_device_grid_ports(ocudu_ofh_compression
                                                            unsigned                        symbol,
                                                            unsigned                        start_prb,
                                                            unsigned                        nof_prbs,
-                                                           unsigned                        data_width);
+                                                           unsigned                        data_width,
+                                                           float                           iq_scaling);
 
 int ocudu_ofh_decompress_to_device_grid_symbol_batch(ocudu_ofh_compression_handle_t* handle,
                                                      int                             compression_type,
@@ -340,7 +355,8 @@ int ocudu_ofh_decompress_to_device_grid_symbol_batch(ocudu_ofh_compression_handl
                                                      unsigned                        nof_symbols,
                                                      unsigned                        start_prb,
                                                      unsigned                        nof_prbs,
-                                                     unsigned                        data_width);
+                                                     unsigned                        data_width,
+                                                     float                           iq_scaling);
 
 int ocudu_ofh_decompress_device_bytes_to_device_grid_symbol_batch(ocudu_ofh_compression_handle_t* handle,
                                                                   int                             compression_type,
@@ -356,7 +372,8 @@ int ocudu_ofh_decompress_device_bytes_to_device_grid_symbol_batch(ocudu_ofh_comp
                                                                   unsigned nof_symbols,
                                                                   unsigned start_prb,
                                                                   unsigned nof_prbs,
-                                                                  unsigned data_width);
+                                                                  unsigned data_width,
+                                                                  float    iq_scaling);
 
 #ifdef __cplusplus
 }

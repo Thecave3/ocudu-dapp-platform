@@ -372,46 +372,47 @@ int main(int argc, char** argv)
                                0,
                                nof_prbs,
                                params.data_width,
-                               0.27F) != 0,
+                               ocudu_ofh_compression_scaling_t{0.27F, 0}) != 0,
                            "ocudu_ofh_compress_device_grid_ports_to_device");
               }
             } else if (grid_mode == "device-device-symbol-batch") {
-              check_cuda(ocudu_ofh_compress_device_grid_symbol_batch_to_device(cuda_handle,
-                                                                               to_cuda_compression_type(params.type),
-                                                                               device_compressed_data,
-                                                                               symbol_stride_bytes,
-                                                                               port_stride_bytes,
-                                                                               device_input_grid,
-                                                                               nof_batch_symbols,
-                                                                               nof_prbs * NOF_SUBCARRIERS_PER_RB,
-                                                                               0,
-                                                                               nof_ports,
-                                                                               0,
-                                                                               nof_batch_symbols,
-                                                                               0,
-                                                                               nof_prbs,
-                                                                               params.data_width,
-                                                                               0.27F) != 0,
-                         "ocudu_ofh_compress_device_grid_symbol_batch_to_device");
-            } else if (grid_mode == "device-device-symbol-batch-async") {
               check_cuda(
-                  ocudu_ofh_compress_device_grid_symbol_batch_to_device_async(cuda_handle,
-                                                                              to_cuda_compression_type(params.type),
-                                                                              device_compressed_data,
-                                                                              symbol_stride_bytes,
-                                                                              port_stride_bytes,
-                                                                              device_input_grid,
-                                                                              nof_batch_symbols,
-                                                                              nof_prbs * NOF_SUBCARRIERS_PER_RB,
-                                                                              0,
-                                                                              nof_ports,
-                                                                              0,
-                                                                              nof_batch_symbols,
-                                                                              0,
-                                                                              nof_prbs,
-                                                                              params.data_width,
-                                                                              0.27F) != 0,
-                  "ocudu_ofh_compress_device_grid_symbol_batch_to_device_async");
+                  ocudu_ofh_compress_device_grid_symbol_batch_to_device(cuda_handle,
+                                                                        to_cuda_compression_type(params.type),
+                                                                        device_compressed_data,
+                                                                        symbol_stride_bytes,
+                                                                        port_stride_bytes,
+                                                                        device_input_grid,
+                                                                        nof_batch_symbols,
+                                                                        nof_prbs * NOF_SUBCARRIERS_PER_RB,
+                                                                        0,
+                                                                        nof_ports,
+                                                                        0,
+                                                                        nof_batch_symbols,
+                                                                        0,
+                                                                        nof_prbs,
+                                                                        params.data_width,
+                                                                        ocudu_ofh_compression_scaling_t{0.27F, 0}) != 0,
+                  "ocudu_ofh_compress_device_grid_symbol_batch_to_device");
+            } else if (grid_mode == "device-device-symbol-batch-async") {
+              check_cuda(ocudu_ofh_compress_device_grid_symbol_batch_to_device_async(
+                             cuda_handle,
+                             to_cuda_compression_type(params.type),
+                             device_compressed_data,
+                             symbol_stride_bytes,
+                             port_stride_bytes,
+                             device_input_grid,
+                             nof_batch_symbols,
+                             nof_prbs * NOF_SUBCARRIERS_PER_RB,
+                             0,
+                             nof_ports,
+                             0,
+                             nof_batch_symbols,
+                             0,
+                             nof_prbs,
+                             params.data_width,
+                             ocudu_ofh_compression_scaling_t{0.27F, 0}) != 0,
+                         "ocudu_ofh_compress_device_grid_symbol_batch_to_device_async");
             } else if (grid_mode == "device-host-buffer-batch") {
               for (unsigned symbol = 0; symbol != nof_batch_symbols; ++symbol) {
                 check_cuda(ocudu_ofh_compress_device_grid_ports_to_host_buffers(
@@ -429,28 +430,28 @@ int main(int argc, char** argv)
                                0,
                                nof_prbs,
                                params.data_width,
-                               0.27F) != 0,
+                               ocudu_ofh_compression_scaling_t{0.27F, 0}) != 0,
                            "ocudu_ofh_compress_device_grid_ports_to_host_buffers");
               }
             } else if (grid_mode == "device-host-buffer-symbol-batch") {
-              check_cuda(
-                  ocudu_ofh_compress_device_grid_symbol_batch_to_host_buffers(cuda_handle,
-                                                                              to_cuda_compression_type(params.type),
-                                                                              host_batch_buffers.data(),
-                                                                              host_batch_buffers.size(),
-                                                                              port_stride_bytes,
-                                                                              device_input_grid,
-                                                                              nof_batch_symbols,
-                                                                              nof_prbs * NOF_SUBCARRIERS_PER_RB,
-                                                                              0,
-                                                                              nof_ports,
-                                                                              0,
-                                                                              nof_batch_symbols,
-                                                                              0,
-                                                                              nof_prbs,
-                                                                              params.data_width,
-                                                                              0.27F) != 0,
-                  "ocudu_ofh_compress_device_grid_symbol_batch_to_host_buffers");
+              check_cuda(ocudu_ofh_compress_device_grid_symbol_batch_to_host_buffers(
+                             cuda_handle,
+                             to_cuda_compression_type(params.type),
+                             host_batch_buffers.data(),
+                             host_batch_buffers.size(),
+                             port_stride_bytes,
+                             device_input_grid,
+                             nof_batch_symbols,
+                             nof_prbs * NOF_SUBCARRIERS_PER_RB,
+                             0,
+                             nof_ports,
+                             0,
+                             nof_batch_symbols,
+                             0,
+                             nof_prbs,
+                             params.data_width,
+                             ocudu_ofh_compression_scaling_t{0.27F, 0}) != 0,
+                         "ocudu_ofh_compress_device_grid_symbol_batch_to_host_buffers");
             } else if (grid_mode == "device-batch") {
               for (unsigned symbol = 0; symbol != nof_batch_symbols; ++symbol) {
                 check_cuda(ocudu_ofh_compress_device_grid_ports(cuda_handle,
@@ -467,7 +468,7 @@ int main(int argc, char** argv)
                                                                 0,
                                                                 nof_prbs,
                                                                 params.data_width,
-                                                                0.27F) != 0,
+                                                                ocudu_ofh_compression_scaling_t{0.27F, 0}) != 0,
                            "ocudu_ofh_compress_device_grid_ports");
               }
             } else if (grid_mode == "device-symbol-batch") {
@@ -486,7 +487,7 @@ int main(int argc, char** argv)
                                                                      0,
                                                                      nof_prbs,
                                                                      params.data_width,
-                                                                     0.27F) != 0,
+                                                                     ocudu_ofh_compression_scaling_t{0.27F, 0}) != 0,
                          "ocudu_ofh_compress_device_grid_symbol_batch");
             } else {
               for (unsigned symbol = 0; symbol != nof_batch_symbols; ++symbol) {
@@ -503,7 +504,7 @@ int main(int argc, char** argv)
                                                             0,
                                                             nof_prbs,
                                                             params.data_width,
-                                                            0.27F) != 0,
+                                                            ocudu_ofh_compression_scaling_t{0.27F, 0}) != 0,
                              "ocudu_ofh_compress_device_grid");
                 }
               }
@@ -536,7 +537,8 @@ int main(int argc, char** argv)
                                        symbol,
                                        start_prb,
                                        current_nof_prbs,
-                                       params.data_width) != 0,
+                                       params.data_width,
+                                       1.0F) != 0,
                                    cuda_handle,
                                    "ocudu_ofh_decompress_to_device_grid_async fragments");
               }
@@ -558,7 +560,8 @@ int main(int argc, char** argv)
                            symbol,
                            0,
                            nof_prbs,
-                           params.data_width) != 0,
+                           params.data_width,
+                           1.0F) != 0,
                        "ocudu_ofh_decompress_device_bytes_to_device_grid_ports");
           }
         } else if ((grid_mode == "device-device-symbol-batch") || (grid_mode == "device-device-symbol-batch-async")) {
@@ -577,7 +580,8 @@ int main(int argc, char** argv)
                                                                             nof_batch_symbols,
                                                                             0,
                                                                             nof_prbs,
-                                                                            params.data_width) != 0,
+                                                                            params.data_width,
+                                                                            1.0F) != 0,
               "ocudu_ofh_decompress_device_bytes_to_device_grid_symbol_batch");
         } else if (grid_mode == "device-regions-batch") {
           for (unsigned symbol = 0; symbol != nof_batch_symbols; ++symbol) {
@@ -597,7 +601,8 @@ int main(int argc, char** argv)
                                                                          device_output_grid,
                                                                          regions.data(),
                                                                          nof_ports,
-                                                                         params.data_width) != 0,
+                                                                         params.data_width,
+                                                                         1.0F) != 0,
                        "ocudu_ofh_decompress_regions_to_device_grid_async");
             check_cuda(ocudu_ofh_compression_synchronize(cuda_handle) != 0, "synchronize regions decompression");
           }
@@ -616,7 +621,8 @@ int main(int argc, char** argv)
                                                                  symbol,
                                                                  0,
                                                                  nof_prbs,
-                                                                 params.data_width) != 0,
+                                                                 params.data_width,
+                                                                 1.0F) != 0,
                        "ocudu_ofh_decompress_to_device_grid_ports");
           }
         } else if ((grid_mode == "device-symbol-batch") || (grid_mode == "device-host-buffer-symbol-batch")) {
@@ -634,7 +640,8 @@ int main(int argc, char** argv)
                                                                       nof_batch_symbols,
                                                                       0,
                                                                       nof_prbs,
-                                                                      params.data_width) != 0,
+                                                                      params.data_width,
+                                                                      1.0F) != 0,
                      "ocudu_ofh_decompress_to_device_grid_symbol_batch");
         } else {
           for (unsigned symbol = 0; symbol != nof_batch_symbols; ++symbol) {
@@ -650,7 +657,8 @@ int main(int argc, char** argv)
                                                              symbol,
                                                              0,
                                                              nof_prbs,
-                                                             params.data_width) != 0,
+                                                             params.data_width,
+                                                             1.0F) != 0,
                          "ocudu_ofh_decompress_to_device_grid");
             }
           }
