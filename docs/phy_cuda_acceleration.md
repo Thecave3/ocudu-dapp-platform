@@ -298,6 +298,10 @@ Useful environment hooks:
 | `OCUDU_OFH_RX_COMPRESSION_IMPL` | same as above | Implementation-selection override for OFH RX decompression only. |
 | `OCUDU_PUSCH_ACCELERATION_TIMING` | `1`, `0`, `true`, `false`, `on`, `off` | Enables the resident PUSCH per-stage timing breakdown printed by the integration benchmarks. Total latency is still measured without it. |
 | `OCUDU_PUSCH_ENABLE_ACCELERATED_UCI` | `1`, `0`, `true`, `false`, `on`, `off` | Opts into resident PUSCH HARQ/CSI Part 1 demux/decode. Leave unset for OTA unless that path is under test. |
+| `OCUDU_LDPC_DIRECT_RM` | `1`, `0` | Enables the fused rate-dematch + LDPC decode path for BG1/Z=384 transport blocks (default enabled). |
+| `OCUDU_LDPC_DIRECT_RM_MIN_CBS` | positive integer | Minimum codeblock count for the fused path. Defaults to `1`: the two-codeblock half2 kernel measured faster than the separate dematch path at every codeblock count on GB10. |
+| `OCUDU_LDPC_DIRECT_SPLIT` | `1`, `0` | Selects the two-codeblocks-per-block half2 fused kernel (`ldpc_decoder_split_bg1.cuh`, default) or the previous one-codeblock-per-block fused kernel for A/B comparison. |
+| `OCUDU_LDPC_SPLIT_TRACE` | `1` or unset | `pusch_resident_decode_gpu_benchmark` only: prints the per-phase device timestamps (pre-fill, soft-bit load, first iteration, CRC, output) of the last fused decode launch. |
 
 Current production support boundaries:
 
@@ -431,6 +435,20 @@ BW      PRB   DLTopo      L  DLPorts Backend    Avg(us)    P50(us)    P90(us)   
 100MHz  273   4L4P        4        4 cpu        626.477    625.043    633.731    633.731       host
 100MHz  273   4L4P        4        4 gpu        259.555    186.017    438.082    438.082     direct
 ```
+
+The resident GPU codeblock decoder (descramble, rate dematch, LDPC, CRC) has its own
+microbenchmark that encodes a real transport block on the host and drives the device
+path in a loop with the per-stage CUDA event timing enabled:
+
+```bash
+cmake --build build --target pusch_resident_decode_gpu_benchmark -j 8
+build/tests/benchmarks/phy/upper/channel_coding/ldpc/pusch_resident_decode_gpu_benchmark \
+  --prb 273 --mcs 20 --mcs-table qam64 --layers 4 --snr 25 --iterations 100
+```
+
+`--snr` sets the soft-bit SNR (use 2 to 4 dB to force several LDPC iterations),
+`--rotate-rnti` regenerates the scrambling sequence on every decode, and
+`OCUDU_LDPC_DIRECT_SPLIT=0` selects the previous fused kernel for A/B comparison.
 
 Direct PUSCH-only examples:
 

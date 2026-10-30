@@ -289,6 +289,16 @@ pusch_codeblock_decoder_cuda_batch::pusch_codeblock_decoder_cuda_batch(
   cuda_status = cudaMallocHost(&h_tb_output_pinned_, capacity_.tb_bytes);
   ocudu_assert(cuda_status == cudaSuccess, "Failed to allocate pinned TB output: {}", cudaGetErrorString(cuda_status));
 
+  // Staging of the HARQ soft-bit export of the fused kernel: int8 per codeblock, converted on the device.
+  {
+    const size_t export_bytes = static_cast<size_t>(MAX_BATCH_SIZE) * 66U * 384U;
+    cuda_status               = cudaMalloc(&d_export_i8_, export_bytes);
+    if (cuda_status == cudaSuccess) {
+      cuda_status = cudaMallocHost(&h_export_i8_, export_bytes);
+    }
+    ocudu_assert(cuda_status == cudaSuccess, "Failed to allocate soft-bit export staging: {}", cudaGetErrorString(cuda_status));
+  }
+
   // Keep detailed CUDA timing instrumentation opt-in for the production latency path.
   // When enabled, each decode records multiple CUDA events and reads elapsed times
   // after completion.
@@ -496,6 +506,12 @@ pusch_codeblock_decoder_cuda_batch::~pusch_codeblock_decoder_cuda_batch()
   // Free pinned TB output staging buffer.
   if (h_tb_output_pinned_) {
     cudaFreeHost(h_tb_output_pinned_);
+  }
+  if (h_export_i8_) {
+    cudaFreeHost(h_export_i8_);
+  }
+  if (d_export_i8_) {
+    cudaFree(d_export_i8_);
   }
 }
 
@@ -832,7 +848,13 @@ bool pusch_codeblock_decoder_cuda_batch::export_resident_softbits(span<span<log_
   // One export per resident decode: the decode buffers rotate, so a second call could read another TB.
   resident_export_.valid = false;
   if (!state.valid || state.nof_cbs == 0 || rm_buffers.size() != state.nof_cbs || state.stride == 0 ||
-      state.lifting_size == 0 || d_llr_batch_half_[state.buffer] == nullptr) {
+      state.lifting_size == 0) {
+    return false;
+  }
+  if (state.pair_layout) {
+    return export_pair_layout_softbits(state, rm_buffers);
+  }
+  if (d_llr_batch_half_[state.buffer] == nullptr) {
     return false;
   }
 
@@ -873,6 +895,47 @@ bool pusch_codeblock_decoder_cuda_batch::export_resident_softbits(span<span<log_
       rm_buffer[i] = fp16_llr_to_host(src[i]);
     }
     // Positions the device never produced (limited buffer) start clean.
+    if (count < rm_buffer.size()) {
+      std::fill(rm_buffer.begin() + count, rm_buffer.end(), log_likelihood_ratio(0));
+    }
+  }
+  return true;
+}
+
+bool pusch_codeblock_decoder_cuda_batch::export_pair_layout_softbits(const resident_export_state&   state,
+                                                                     span<span<log_likelihood_ratio>> rm_buffers)
+{
+  // The fused kernel kept the channel LLRs in its pair regions (see ldpc_decoder_get_last_direct_split_export). A
+  // device kernel converts them to the host int8 layout (per codeblock, from the first non-punctured bit), so the host
+  // only copies bytes: converting 1.2 M soft bits on the host took milliseconds.
+  const unsigned Z      = state.lifting_size;
+  const unsigned per_cb = state.stride - 2U * Z; // (N - 2) * Z soft bits per codeblock
+  if (state.d_pair_region == nullptr || Z == 0 || state.stride <= 2U * Z || d_export_i8_ == nullptr ||
+      h_export_i8_ == nullptr || state.nof_cbs > MAX_BATCH_SIZE || per_cb > 66U * 384U) {
+    return false;
+  }
+  if (ldpc_decoder_split_export_int8(decoder_handle_, state.d_pair_region, static_cast<int>(state.nof_cbs), d_export_i8_,
+                                     state.stream) != NR_LDPC_SUCCESS) {
+    static_cast<void>(cudaGetLastError());
+    return false;
+  }
+  const size_t total = static_cast<size_t>(state.nof_cbs) * per_cb;
+  cudaError_t  cuda_status =
+      cudaMemcpyAsync(h_export_i8_, d_export_i8_, total, cudaMemcpyDeviceToHost, state.stream);
+  if (cuda_status != cudaSuccess) {
+    static_cast<void>(cudaGetLastError());
+    return false;
+  }
+  cuda_status = cudaStreamSynchronizeYielding(state.stream);
+  if (cuda_status != cudaSuccess) {
+    static_cast<void>(cudaGetLastError());
+    return false;
+  }
+  static_assert(sizeof(log_likelihood_ratio) == sizeof(int8_t), "LLR must be a byte");
+  for (unsigned cb = 0; cb != state.nof_cbs; ++cb) {
+    span<log_likelihood_ratio> rm_buffer = rm_buffers[cb];
+    const unsigned             count     = std::min<unsigned>(rm_buffer.size(), per_cb);
+    std::memcpy(reinterpret_cast<int8_t*>(rm_buffer.data()), h_export_i8_ + static_cast<size_t>(cb) * per_cb, count);
     if (count < rm_buffer.size()) {
       std::fill(rm_buffer.begin() + count, rm_buffer.end(), log_likelihood_ratio(0));
     }
@@ -1304,28 +1367,30 @@ pusch_codeblock_decoder_cuda_batch::tb_decode_result pusch_codeblock_decoder_cud
     cudaEventRecord(timing_events_[1], stream); // End scramble seq gen
   }
 
-  // Fused rate-match → LDPC path. Eligibility is already gated below to
-  // BG1 / Z=384 / boxplus / uniform CB metadata, with automatic fallback if the
-  // fused kernel rejects the batch.
+  // Fused rate-match → LDPC path (any base graph and lifting size, boxplus,
+  // uniform CB metadata, no repetition), with automatic fallback if the fused
+  // kernel rejects the batch.
   //
-  // Default min CB count is 32: large multi-layer TBs benefit (e.g. 273 PRB
-  // 2L≈32 CBs, 4L MCS20≈63 CBs) while single-layer mid grants (≈6–16 CBs)
-  // keep the separate dematch path, which measured faster for those sizes.
-  // Override with OCUDU_LDPC_DIRECT_RM_MIN_CBS or disable via OCUDU_LDPC_DIRECT_RM=0.
+  // The fused kernel (two codeblocks per block, half2) measured faster than the
+  // separate dematch path for every codeblock count on GB10 (3 CBs: 61 -> 41 us,
+  // 16 CBs: 61 -> 43 us, 63 CBs: 101 -> 72 us at one iteration), so it is used
+  // whenever eligible. Override with OCUDU_LDPC_DIRECT_RM_MIN_CBS or disable via
+  // OCUDU_LDPC_DIRECT_RM=0.
   const bool     direct_rm_ldpc_enabled = !env_value_is_disabled(std::getenv("OCUDU_LDPC_DIRECT_RM"));
-  const unsigned direct_rm_min_cbs      = get_env_unsigned_or_default("OCUDU_LDPC_DIRECT_RM_MIN_CBS", 32);
+  const unsigned direct_rm_min_cbs      = get_env_unsigned_or_default("OCUDU_LDPC_DIRECT_RM_MIN_CBS", 1);
   bool           direct_rm_ldpc_path    = false;
   int            direct_N_cb            = 0;
   int            direct_k0              = 0;
 
   if (direct_rm_ldpc_enabled && nof_cbs >= direct_rm_min_cbs && cached_use_boxplus_ &&
-      tb_common.base_graph == ldpc_base_graph_type::BG1 && lifting_size == 384 &&
       common_F == cb_specific[0].nof_filler_bits) {
-    const int K_total           = 22 * static_cast<int>(lifting_size);
-    const int num_codeword_bits = K_total + 46 * static_cast<int>(lifting_size);
-    const int N_short           = num_codeword_bits - 2 * static_cast<int>(lifting_size);
+    const bool bg1              = (tb_common.base_graph == ldpc_base_graph_type::BG1);
+    const int  K_total          = (bg1 ? 22 : 10) * static_cast<int>(lifting_size);
+    const int  num_codeword_bits = K_total + (bg1 ? 46 : 42) * static_cast<int>(lifting_size);
+    const int  N_short          = num_codeword_bits - 2 * static_cast<int>(lifting_size);
     direct_N_cb                 = (tb_common.Nref > 0) ? std::min(static_cast<int>(tb_common.Nref), N_short) : N_short;
-    direct_k0 = rate_matcher_compute_k0(1, static_cast<int>(lifting_size), static_cast<int>(tb_common.rv), direct_N_cb);
+    direct_k0                   = rate_matcher_compute_k0(bg1 ? 1 : 2, static_cast<int>(lifting_size),
+                                                          static_cast<int>(tb_common.rv), direct_N_cb);
 
     direct_rm_ldpc_path         = true;
     const int effective_N_cb    = direct_N_cb - static_cast<int>(common_F);
@@ -1725,9 +1790,15 @@ pusch_codeblock_decoder_cuda_batch::tb_decode_result pusch_codeblock_decoder_cud
   result.all_cb_crcs_ok = all_cb_crcs_ok;
 
   // Remember where the dematched LLRs live so a failed first transmission can seed the host HARQ soft buffers
-  // (export_resident_softbits). The direct rate-match→LDPC kernel never materialises them.
-  resident_export_.valid        = !direct_rm_ldpc_path;
-  resident_export_.buffer       = buf_idx;
+  // (export_resident_softbits). The two-codeblock fused kernel keeps the channel LLRs of every pair in its
+  // workspace; the older one-codeblock fused kernel never materialises them.
+  const void* d_pair_region = nullptr;
+  const bool  pair_export =
+      direct_rm_ldpc_path && (ldpc_decoder_get_last_direct_split_export(decoder_handle_, &d_pair_region) != 0);
+  resident_export_.valid         = !direct_rm_ldpc_path || pair_export;
+  resident_export_.pair_layout   = pair_export;
+  resident_export_.d_pair_region = d_pair_region;
+  resident_export_.buffer        = buf_idx;
   resident_export_.stream       = stream;
   resident_export_.lifting_size = lifting_size;
   resident_export_.stride       = llr_stride_;

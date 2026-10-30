@@ -274,8 +274,20 @@ private:
     unsigned stride = 0;
     /// Number of codeblocks of the last resident decode.
     unsigned nof_cbs = 0;
+    /// True when the LLRs live in the fused kernel's pair regions (see ldpc_decoder_get_last_direct_split_export)
+    /// instead of d_llr_batch_half_[buffer].
+    bool pair_layout = false;
+    /// Device pointer of pair 0's region when \c pair_layout is set.
+    const void* d_pair_region = nullptr;
   };
   resident_export_state resident_export_;
+
+  /// Soft-bit export from the two-codeblock fused kernel's pair regions.
+  bool export_pair_layout_softbits(const resident_export_state& state, span<span<log_likelihood_ratio>> rm_buffers);
+
+  /// Device and pinned host staging of the int8 soft bits exported from the fused kernel (66*Z bytes per codeblock).
+  int8_t* d_export_i8_ = nullptr;
+  int8_t* h_export_i8_ = nullptr;
 
   /// Host staging for exported fp16 dematched LLRs.
   std::vector<uint16_t> h_export_half_;

@@ -271,6 +271,34 @@ bool ldpc_decoder_has_crc_results(ldpc_decoder_handle_t handle);
 int* ldpc_decoder_get_crc_results_ptr(ldpc_decoder_handle_t handle);
 
 /**
+ * @brief Soft-bit export region of the last fused (direct rate-match) decode.
+ *
+ * The two-codeblocks-per-block fused kernel keeps the dematched channel LLRs of every codeblock pair in its
+ * workspace: for pair p (codeblocks 2p and 2p+1) a region of N*Z half2 values, .x = CB 2p and .y = CB 2p+1,
+ * laid out as [degree-one columns CORE..N-1][Z] followed by [core columns 0..CORE-1][Z] (CORE = 26 for BG1,
+ * 14 for BG2; each column Z consecutive lifting lanes). Pair regions are consecutive, N*Z*4 bytes apart.
+ *
+ * @param[in]  handle   Decoder handle.
+ * @param[out] d_region Device pointer of pair 0's region, or NULL when the last direct decode did not use that kernel.
+ * @return 1 when the region is valid, 0 otherwise.
+ */
+int ldpc_decoder_get_last_direct_split_export(ldpc_decoder_handle_t handle, const void** d_region);
+
+/**
+ * @brief Converts the export region of ldpc_decoder_get_last_direct_split_export() to host int8 LLRs on the device.
+ *
+ * Writes, per codeblock, the (N-2)*Z soft bits after the punctured systematic bits on the host LLR scale (value x 4,
+ * rounded, clipped to +/-120), i.e. what the host rate dematcher would have written for a new transmission.
+ *
+ * @param[in]  d_region Device pointer returned by ldpc_decoder_get_last_direct_split_export().
+ * @param[in]  nof_cbs  Number of codeblocks.
+ * @param[out] d_out    Device buffer of at least nof_cbs * 66 * 384 bytes.
+ * @param[in]  stream   Stream to run on.
+ */
+nr_ldpc_status_t ldpc_decoder_split_export_int8(ldpc_decoder_handle_t handle, const void* d_region, int nof_cbs,
+                                                int8_t* d_out, cudaStream_t stream);
+
+/**
  * @brief Get CRC results on host
  *
  * Copies CRC results from device to host and returns pointer to host buffer.
