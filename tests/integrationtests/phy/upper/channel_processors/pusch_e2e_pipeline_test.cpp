@@ -16,6 +16,7 @@
 #include "ocudu/ocuduvec/sc_prod.h"
 #include "ocudu/phy/generic_functions/generic_functions_factories.h"
 #include "ocudu/phy/support/resource_grid.h"
+#include "ocudu/phy/support/resource_grid_reader.h"
 #include "ocudu/phy/support/support_factories.h"
 #include "ocudu/phy/upper/channel_coding/channel_coding_factories.h"
 #include "ocudu/phy/upper/channel_modulation/channel_modulation_factories.h"
