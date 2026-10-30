@@ -433,6 +433,26 @@ private:
   /// Returns true when the caller payload buffer can be used directly as an async D2H target.
   bool can_copy_payload_output_direct(span<uint8_t> payload_output);
 
+  /// Flags the codeblocks whose soft bits carry information (separate dematch path; the fused kernel flags them itself).
+  void launch_information_flags(const void*                                            d_llrs_half,
+                                span<const codeblock_metadata::cb_specific_metadata> cb_specific,
+                                unsigned                                               num_llrs,
+                                cudaStream_t                                           stream);
+
+  /// Uploads the per-codeblock TB CRC multipliers x^(bits after the codeblock) when the TB layout changes.
+  void update_tb_crc_multipliers(unsigned nof_cbs, unsigned tb_bits_total, unsigned cb_info_bits, cudaStream_t stream);
+
+  /// Enqueues the device-to-host copies of a decode: one copy of the result header and TB bytes when the fused
+  /// kernel filled the header, otherwise the TB bytes and each result separately.
+  void enqueue_result_copies(span<uint8_t> tb_output,
+                             unsigned      payload_bytes,
+                             unsigned      tb_with_crc_bytes,
+                             bool          direct_payload_copy,
+                             bool          header_on_device,
+                             const int*    d_decoder_crc_results,
+                             unsigned      nof_cbs,
+                             cudaStream_t  stream);
+
   /// LDPC decoder algorithm from YAML config: "auto", "boxplus", or "min_sum".
   std::string ldpc_decoder_algorithm_ = "auto";
 };

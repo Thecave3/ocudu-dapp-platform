@@ -33,6 +33,9 @@ static constexpr float EQ_NOISE_VAR_DEEP_FADE = 1e6f;
  * @param eq_symbol Output equalized symbol
  * @param eq_noise_var Output post-equalization noise variance
  */
+__device__ __forceinline__ bool mimo_invert_4x4_gauss_jordan_inplace(cuFloatComplex* in, cuFloatComplex* G_inv);
+__device__ __forceinline__ void mimo_invert_3x3(const cuFloatComplex* G, cuFloatComplex* G_inv, float reg);
+
 template <int NOF_PORTS, int ALGORITHM>
 __device__ __forceinline__ void equalize_symbol(
     const cuFloatComplex* y,
@@ -156,6 +159,155 @@ __device__ __forceinline__ void equalize_symbol(
  * MIMO EQUALIZATION HELPERS (2-layer and 4-layer support)
  * ============================================================================ */
 
+/* ============================================================================
+ * INCREMENTAL GRAM ACCUMULATION (port by port) + SOLVE
+ *
+ * Same arithmetic and operation order as equalize_symbol_{2,3,4}layer, split
+ * so a kernel can consume one port's channel row at a time and never hold the
+ * whole channel matrix in registers.
+ * ============================================================================ */
+template <int NOF_LAYERS>
+struct mimo_gram_acc {
+    cuFloatComplex G[NOF_LAYERS * NOF_LAYERS];
+    cuFloatComplex mf[NOF_LAYERS];
+};
+
+template <int NOF_LAYERS>
+__device__ __forceinline__ void mimo_gram_init(mimo_gram_acc<NOF_LAYERS>& acc)
+{
+    #pragma unroll
+    for (int i = 0; i < NOF_LAYERS * NOF_LAYERS; i++) {
+        acc.G[i] = make_cuFloatComplex(0.0f, 0.0f);
+    }
+    #pragma unroll
+    for (int l = 0; l < NOF_LAYERS; l++) {
+        acc.mf[l] = make_cuFloatComplex(0.0f, 0.0f);
+    }
+}
+
+/// Adds one receive port: h = channel of that port to every layer, y = its received sample.
+template <int NOF_LAYERS>
+__device__ __forceinline__ void mimo_gram_accumulate(mimo_gram_acc<NOF_LAYERS>& acc,
+                                                     const cuFloatComplex h[NOF_LAYERS],
+                                                     cuFloatComplex y)
+{
+    if constexpr (NOF_LAYERS == 2) {
+        const cuFloatComplex h0 = h[0];
+        const cuFloatComplex h1 = h[1];
+        acc.G[0].x += h0.x * h0.x + h0.y * h0.y;
+        acc.G[1] = cuCaddf(acc.G[1], cuCmulf(cuConjf(h0), h1));
+        acc.G[3].x += h1.x * h1.x + h1.y * h1.y;
+        acc.mf[0] = cuCaddf(acc.mf[0], cuCmulf(cuConjf(h0), y));
+        acc.mf[1] = cuCaddf(acc.mf[1], cuCmulf(cuConjf(h1), y));
+    } else {
+        #pragma unroll
+        for (int i = 0; i < NOF_LAYERS; i++) {
+            #pragma unroll
+            for (int j = i; j < NOF_LAYERS; j++) {
+                acc.G[i * NOF_LAYERS + j] = cuCaddf(acc.G[i * NOF_LAYERS + j], cuCmulf(cuConjf(h[i]), h[j]));
+            }
+        }
+        #pragma unroll
+        for (int l = 0; l < NOF_LAYERS; l++) {
+            acc.mf[l] = cuCaddf(acc.mf[l], cuCmulf(cuConjf(h[l]), y));
+        }
+    }
+}
+
+template <int NOF_LAYERS, int ALGORITHM>
+__device__ __forceinline__ void mimo_equalize_from_gram(mimo_gram_acc<NOF_LAYERS>& acc,
+                                                        float noise_var_est,
+                                                        float tx_scaling,
+                                                        cuFloatComplex eq_symbols[NOF_LAYERS],
+                                                        float eq_noise_vars[NOF_LAYERS])
+{
+    float tx_scaling_sq = tx_scaling * tx_scaling;
+    float noise_reg = noise_var_est / tx_scaling_sq;
+    float inv_scaling = 1.0f / tx_scaling;
+
+    if constexpr (NOF_LAYERS == 2) {
+        cuFloatComplex G00 = acc.G[0];
+        cuFloatComplex G01 = acc.G[1];
+        cuFloatComplex G11 = acc.G[3];
+        if constexpr (ALGORITHM == EQUALIZER_MMSE || ALGORITHM == EQUALIZER_MMSE_IRC) {
+            G00.x += noise_reg;
+            G11.x += noise_reg;
+        }
+        cuFloatComplex G_inv[4];
+        mimo_invert_2x2_hermitian(G00, G01, G11, G_inv, 1e-6f);
+        const cuFloatComplex* mf = acc.mf;
+        cuFloatComplex eq0 = cuCaddf(cuCmulf(G_inv[0], mf[0]), cuCmulf(G_inv[1], mf[1]));
+        cuFloatComplex eq1 = cuCaddf(cuCmulf(G_inv[2], mf[0]), cuCmulf(G_inv[3], mf[1]));
+        if constexpr (ALGORITHM == EQUALIZER_MMSE || ALGORITHM == EQUALIZER_MMSE_IRC) {
+            float c0 = 1.0f - noise_reg * G_inv[0].x;
+            float c1 = 1.0f - noise_reg * G_inv[3].x;
+            float corr0 = (c0 > 1e-10f) ? (1.0f / c0) : 0.0f;
+            float corr1 = (c1 > 1e-10f) ? (1.0f / c1) : 0.0f;
+            eq_symbols[0] = make_cuFloatComplex(eq0.x * inv_scaling * corr0, eq0.y * inv_scaling * corr0);
+            eq_symbols[1] = make_cuFloatComplex(eq1.x * inv_scaling * corr1, eq1.y * inv_scaling * corr1);
+            eq_noise_vars[0] = (corr0 > 1.0f) ? (corr0 - 1.0f) : EQ_NOISE_VAR_DEEP_FADE;
+            eq_noise_vars[1] = (corr1 > 1.0f) ? (corr1 - 1.0f) : EQ_NOISE_VAR_DEEP_FADE;
+        } else {
+            eq_symbols[0] = make_cuFloatComplex(eq0.x * inv_scaling, eq0.y * inv_scaling);
+            eq_symbols[1] = make_cuFloatComplex(eq1.x * inv_scaling, eq1.y * inv_scaling);
+            float noise_scale = noise_var_est / tx_scaling_sq;
+            eq_noise_vars[0] = (noise_scale * G_inv[0].x > 1e-10f) ? noise_scale * G_inv[0].x : EQ_NOISE_VAR_DEEP_FADE;
+            eq_noise_vars[1] = (noise_scale * G_inv[3].x > 1e-10f) ? noise_scale * G_inv[3].x : EQ_NOISE_VAR_DEEP_FADE;
+        }
+    } else {
+        constexpr int L = NOF_LAYERS;
+        cuFloatComplex* G = acc.G;
+        #pragma unroll
+        for (int i = 0; i < L; i++) {
+            #pragma unroll
+            for (int j = i; j < L; j++) {
+                cuFloatComplex sum = G[i * L + j];
+                if constexpr (ALGORITHM == EQUALIZER_MMSE || ALGORITHM == EQUALIZER_MMSE_IRC) {
+                    if (i == j) {
+                        sum.x += noise_reg;
+                    }
+                }
+                G[i * L + j] = sum;
+                if (i != j) {
+                    G[j * L + i] = cuConjf(sum);
+                }
+            }
+        }
+        cuFloatComplex G_inv[L * L];
+        bool valid_inverse = true;
+        if constexpr (L == 3) {
+            mimo_invert_3x3(G, G_inv, 1e-6f);
+        } else {
+            valid_inverse = mimo_invert_4x4_gauss_jordan_inplace(G, G_inv);
+        }
+        const cuFloatComplex* mf = acc.mf;
+        #pragma unroll
+        for (int l = 0; l < L; l++) {
+            cuFloatComplex eq = make_cuFloatComplex(0.0f, 0.0f);
+            #pragma unroll
+            for (int k = 0; k < L; k++) {
+                eq = cuCaddf(eq, cuCmulf(G_inv[l * L + k], mf[k]));
+            }
+            if (!valid_inverse) {
+                eq_symbols[l] = make_cuFloatComplex(0.0f, 0.0f);
+                eq_noise_vars[l] = EQ_NOISE_VAR_DEEP_FADE;
+                continue;
+            }
+            if constexpr (ALGORITHM == EQUALIZER_MMSE || ALGORITHM == EQUALIZER_MMSE_IRC) {
+                float c = 1.0f - noise_reg * G_inv[l * L + l].x;
+                float corr = (c > 1e-10f) ? (1.0f / c) : 0.0f;
+                eq_symbols[l] = make_cuFloatComplex(eq.x * inv_scaling * corr, eq.y * inv_scaling * corr);
+                eq_noise_vars[l] = (corr > 1.0f) ? (corr - 1.0f) : EQ_NOISE_VAR_DEEP_FADE;
+            } else {
+                float noise_scale = noise_var_est / tx_scaling_sq;
+                eq_symbols[l] = make_cuFloatComplex(eq.x * inv_scaling, eq.y * inv_scaling);
+                eq_noise_vars[l] = (noise_scale * G_inv[l * L + l].x > 1e-10f)
+                    ? noise_scale * G_inv[l * L + l].x : EQ_NOISE_VAR_DEEP_FADE;
+            }
+        }
+    }
+}
+
 /**
  * Equalize a single RE for 2-layer MIMO using ZF or MMSE.
  *
@@ -187,76 +339,13 @@ __device__ __forceinline__ void equalize_symbol_2layer(
     for (int p = 0; p < NOF_PORTS; p++) {
         noise_var_est = fmaxf(noise_var_est, noise_vars[p]);
     }
-
-    // Compute Gram matrix G = H^H * H [2x2 Hermitian]
-    cuFloatComplex G00 = make_cuFloatComplex(0.0f, 0.0f);
-    cuFloatComplex G01 = make_cuFloatComplex(0.0f, 0.0f);
-    cuFloatComplex G11 = make_cuFloatComplex(0.0f, 0.0f);
-
+    mimo_gram_acc<2> acc;
+    mimo_gram_init<2>(acc);
     #pragma unroll
     for (int p = 0; p < NOF_PORTS; p++) {
-        cuFloatComplex h0 = H[p][0];
-        cuFloatComplex h1 = H[p][1];
-
-        // G00 = sum |h0|² (real)
-        G00.x += h0.x * h0.x + h0.y * h0.y;
-
-        // G01 = sum conj(h0) * h1
-        G01 = cuCaddf(G01, cuCmulf(cuConjf(h0), h1));
-
-        // G11 = sum |h1|² (real)
-        G11.x += h1.x * h1.x + h1.y * h1.y;
+        mimo_gram_accumulate<2>(acc, H[p], y[p]);
     }
-
-    float tx_scaling_sq = tx_scaling * tx_scaling;
-    float noise_reg = noise_var_est / tx_scaling_sq;
-
-    // CPU scales H by tx_scaling before MMSE regularization. Since this GPU
-    // path keeps H unscaled, use the equivalent noise / tx_scaling^2 term.
-    if constexpr (ALGORITHM == EQUALIZER_MMSE || ALGORITHM == EQUALIZER_MMSE_IRC) {
-        G00.x += noise_reg;
-        G11.x += noise_reg;
-    }
-
-    // Invert Gram matrix
-    cuFloatComplex G_inv[4];
-    mimo_invert_2x2_hermitian(G00, G01, G11, G_inv, 1e-6f);
-
-    // Compute matched filter: mf = H^H * y [2x1]
-    cuFloatComplex mf[2] = {make_cuFloatComplex(0.0f, 0.0f), make_cuFloatComplex(0.0f, 0.0f)};
-
-    #pragma unroll
-    for (int p = 0; p < NOF_PORTS; p++) {
-        // mf[layer] = sum conj(H[p][layer]) * y[p]
-        mf[0] = cuCaddf(mf[0], cuCmulf(cuConjf(H[p][0]), y[p]));
-        mf[1] = cuCaddf(mf[1], cuCmulf(cuConjf(H[p][1]), y[p]));
-    }
-
-    // Equalization: eq = G^{-1} * mf
-    float inv_scaling = 1.0f / tx_scaling;
-
-    cuFloatComplex eq0 = cuCaddf(cuCmulf(G_inv[0], mf[0]), cuCmulf(G_inv[1], mf[1]));
-    cuFloatComplex eq1 = cuCaddf(cuCmulf(G_inv[2], mf[0]), cuCmulf(G_inv[3], mf[1]));
-
-    if constexpr (ALGORITHM == EQUALIZER_MMSE || ALGORITHM == EQUALIZER_MMSE_IRC) {
-        float c0 = 1.0f - noise_reg * G_inv[0].x;
-        float c1 = 1.0f - noise_reg * G_inv[3].x;
-        float corr0 = (c0 > 1e-10f) ? (1.0f / c0) : 0.0f;
-        float corr1 = (c1 > 1e-10f) ? (1.0f / c1) : 0.0f;
-        eq_symbols[0] = make_cuFloatComplex(eq0.x * inv_scaling * corr0, eq0.y * inv_scaling * corr0);
-        eq_symbols[1] = make_cuFloatComplex(eq1.x * inv_scaling * corr1, eq1.y * inv_scaling * corr1);
-        eq_noise_vars[0] = (corr0 > 1.0f) ? (corr0 - 1.0f) : EQ_NOISE_VAR_DEEP_FADE;
-        eq_noise_vars[1] = (corr1 > 1.0f) ? (corr1 - 1.0f) : EQ_NOISE_VAR_DEEP_FADE;
-    } else {
-        eq_symbols[0] = make_cuFloatComplex(eq0.x * inv_scaling, eq0.y * inv_scaling);
-        eq_symbols[1] = make_cuFloatComplex(eq1.x * inv_scaling, eq1.y * inv_scaling);
-
-        float noise_scale = noise_var_est / tx_scaling_sq;
-        eq_noise_vars[0] = (noise_scale * G_inv[0].x > 1e-10f)
-            ? noise_scale * G_inv[0].x : EQ_NOISE_VAR_DEEP_FADE;
-        eq_noise_vars[1] = (noise_scale * G_inv[3].x > 1e-10f)
-            ? noise_scale * G_inv[3].x : EQ_NOISE_VAR_DEEP_FADE;
-    }
+    mimo_equalize_from_gram<2, ALGORITHM>(acc, noise_var_est, tx_scaling, eq_symbols, eq_noise_vars);
 }
 
 __device__ __forceinline__ cuFloatComplex cuCnegf_local(cuFloatComplex a)
@@ -373,75 +462,19 @@ __device__ __forceinline__ void equalize_symbol_3layer(
     cuFloatComplex eq_symbols[3],
     float eq_noise_vars[3])
 {
+    // CPU multi-layer equalizer uses the most pessimistic per-port estimate.
     float noise_var_est = 0.0f;
     #pragma unroll
     for (int p = 0; p < NOF_PORTS; p++) {
         noise_var_est = fmaxf(noise_var_est, noise_vars[p]);
     }
-
-    float tx_scaling_sq = tx_scaling * tx_scaling;
-    float noise_reg = noise_var_est / tx_scaling_sq;
-
-    cuFloatComplex G[9];
-    #pragma unroll
-    for (int i = 0; i < 3; i++) {
-        #pragma unroll
-        for (int j = i; j < 3; j++) {
-            cuFloatComplex sum = make_cuFloatComplex(0.0f, 0.0f);
-            #pragma unroll
-            for (int p = 0; p < NOF_PORTS; p++) {
-                sum = cuCaddf(sum, cuCmulf(cuConjf(H[p][i]), H[p][j]));
-            }
-            if constexpr (ALGORITHM == EQUALIZER_MMSE || ALGORITHM == EQUALIZER_MMSE_IRC) {
-                if (i == j) {
-                    sum.x += noise_reg;
-                }
-            }
-            G[i * 3 + j] = sum;
-            if (i != j) {
-                G[j * 3 + i] = cuConjf(sum);
-            }
-        }
-    }
-
-    cuFloatComplex G_inv[9];
-    mimo_invert_3x3(G, G_inv, 1e-6f);
-
-    cuFloatComplex mf[3];
-    #pragma unroll
-    for (int l = 0; l < 3; l++) {
-        mf[l] = make_cuFloatComplex(0.0f, 0.0f);
-    }
-
+    mimo_gram_acc<3> acc;
+    mimo_gram_init<3>(acc);
     #pragma unroll
     for (int p = 0; p < NOF_PORTS; p++) {
-        #pragma unroll
-        for (int l = 0; l < 3; l++) {
-            mf[l] = cuCaddf(mf[l], cuCmulf(cuConjf(H[p][l]), y[p]));
-        }
+        mimo_gram_accumulate<3>(acc, H[p], y[p]);
     }
-
-    float inv_scaling = 1.0f / tx_scaling;
-
-    #pragma unroll
-    for (int l = 0; l < 3; l++) {
-        cuFloatComplex eq = make_cuFloatComplex(0.0f, 0.0f);
-        #pragma unroll
-        for (int k = 0; k < 3; k++) {
-            eq = cuCaddf(eq, cuCmulf(G_inv[l * 3 + k], mf[k]));
-        }
-        if constexpr (ALGORITHM == EQUALIZER_MMSE || ALGORITHM == EQUALIZER_MMSE_IRC) {
-            float c = 1.0f - noise_reg * G_inv[l * 3 + l].x;
-            float corr = (c > 1e-10f) ? (1.0f / c) : 0.0f;
-            eq_symbols[l] = make_cuFloatComplex(eq.x * inv_scaling * corr, eq.y * inv_scaling * corr);
-            eq_noise_vars[l] = (corr > 1.0f) ? (corr - 1.0f) : EQ_NOISE_VAR_DEEP_FADE;
-        } else {
-            float noise_scale = noise_var_est / tx_scaling_sq;
-            eq_symbols[l] = make_cuFloatComplex(eq.x * inv_scaling, eq.y * inv_scaling);
-            eq_noise_vars[l] = (noise_scale * G_inv[l * 3 + l].x > 1e-10f)
-                ? noise_scale * G_inv[l * 3 + l].x : EQ_NOISE_VAR_DEEP_FADE;
-        }
-    }
+    mimo_equalize_from_gram<3, ALGORITHM>(acc, noise_var_est, tx_scaling, eq_symbols, eq_noise_vars);
 }
 
 /**
@@ -471,80 +504,11 @@ __device__ __forceinline__ void equalize_symbol_4layer(
     for (int p = 0; p < NOF_PORTS; p++) {
         noise_var_est = fmaxf(noise_var_est, noise_vars[p]);
     }
-
-    float tx_scaling_sq = tx_scaling * tx_scaling;
-    float noise_reg = noise_var_est / tx_scaling_sq;
-
-    // Compute Gram matrix G = H^H * H [4x4 Hermitian]
-    cuFloatComplex G[16];
-    #pragma unroll
-    for (int i = 0; i < 4; i++) {
-        #pragma unroll
-        for (int j = i; j < 4; j++) {
-            cuFloatComplex sum = make_cuFloatComplex(0.0f, 0.0f);
-            #pragma unroll
-            for (int p = 0; p < NOF_PORTS; p++) {
-                sum = cuCaddf(sum, cuCmulf(cuConjf(H[p][i]), H[p][j]));
-            }
-            // For MMSE, add noise to diagonal
-            if constexpr (ALGORITHM == EQUALIZER_MMSE || ALGORITHM == EQUALIZER_MMSE_IRC) {
-                if (i == j) {
-                    sum.x += noise_reg;
-                }
-            }
-            G[i * 4 + j] = sum;
-            if (i != j) {
-                G[j * 4 + i] = cuConjf(sum);  // Lower triangle
-            }
-        }
-    }
-
-    // Invert Gram matrix with Gauss-Jordan elimination. This avoids the
-    // determinant-damped block inverse losing gain near ill-conditioned REs.
-    cuFloatComplex G_inv[16];
-    bool valid_inverse = mimo_invert_4x4_gauss_jordan_inplace(G, G_inv);
-
-    // Compute matched filter: mf = H^H * y [4x1]
-    cuFloatComplex mf[4];
-    #pragma unroll
-    for (int l = 0; l < 4; l++) {
-        mf[l] = make_cuFloatComplex(0.0f, 0.0f);
-    }
-
+    mimo_gram_acc<4> acc;
+    mimo_gram_init<4>(acc);
     #pragma unroll
     for (int p = 0; p < NOF_PORTS; p++) {
-        #pragma unroll
-        for (int l = 0; l < 4; l++) {
-            mf[l] = cuCaddf(mf[l], cuCmulf(cuConjf(H[p][l]), y[p]));
-        }
+        mimo_gram_accumulate<4>(acc, H[p], y[p]);
     }
-
-    // Equalization: eq = G^{-1} * mf
-    float inv_scaling = 1.0f / tx_scaling;
-
-    #pragma unroll
-    for (int l = 0; l < 4; l++) {
-        cuFloatComplex eq = make_cuFloatComplex(0.0f, 0.0f);
-        #pragma unroll
-        for (int k = 0; k < 4; k++) {
-            eq = cuCaddf(eq, cuCmulf(G_inv[l * 4 + k], mf[k]));
-        }
-        if (!valid_inverse) {
-            eq_symbols[l] = make_cuFloatComplex(0.0f, 0.0f);
-            eq_noise_vars[l] = EQ_NOISE_VAR_DEEP_FADE;
-            continue;
-        }
-        if constexpr (ALGORITHM == EQUALIZER_MMSE || ALGORITHM == EQUALIZER_MMSE_IRC) {
-            float c = 1.0f - noise_reg * G_inv[l * 4 + l].x;
-            float corr = (c > 1e-10f) ? (1.0f / c) : 0.0f;
-            eq_symbols[l] = make_cuFloatComplex(eq.x * inv_scaling * corr, eq.y * inv_scaling * corr);
-            eq_noise_vars[l] = (corr > 1.0f) ? (corr - 1.0f) : EQ_NOISE_VAR_DEEP_FADE;
-        } else {
-            eq_symbols[l] = make_cuFloatComplex(eq.x * inv_scaling, eq.y * inv_scaling);
-
-            float noise_scale = noise_var_est / tx_scaling_sq;
-            eq_noise_vars[l] = (noise_scale * G_inv[l * 4 + l].x > 1e-10f)
-                ? noise_scale * G_inv[l * 4 + l].x : EQ_NOISE_VAR_DEEP_FADE;
-        }
-    }
+    mimo_equalize_from_gram<4, ALGORITHM>(acc, noise_var_est, tx_scaling, eq_symbols, eq_noise_vars);
 }

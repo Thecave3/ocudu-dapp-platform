@@ -6588,16 +6588,17 @@ nr_ldpc_status_t ldpc_decoder_decode_batch_half_from_rate_matched(
                 ldpc_split_results split_results = {nullptr, nullptr, nullptr, nullptr, nullptr, nullptr};
                 bool split_tb_crc = false;
                 if (fused_tb != nullptr) {
-                    split_results.cb_has_info = fused_tb->d_cb_has_info;
-                    split_results.cb_crc_out = fused_tb->d_cb_crc_out;
-                    split_tb_crc = (tb_out_ptr != nullptr) && (fused_tb->d_tb_shift_mul != nullptr) &&
-                                   (fused_tb->d_tb_crc_partials != nullptr) &&
-                                   (fused_tb->d_tb_done_counter != nullptr) && (fused_tb->d_tb_crc_result != nullptr);
+                    const ldpc_decode_result_sinks_t& sinks = fused_tb->results;
+                    split_results.cb_has_info = sinks.d_cb_has_info;
+                    split_results.cb_crc_out = sinks.d_cb_crc;
+                    split_tb_crc = (tb_out_ptr != nullptr) && (sinks.d_tb_shift_mul != nullptr) &&
+                                   (sinks.d_tb_crc_partials != nullptr) && (sinks.d_tb_done_counter != nullptr) &&
+                                   (sinks.d_tb_crc_result != nullptr);
                     if (split_tb_crc) {
-                        split_results.tb_shift_mul = fused_tb->d_tb_shift_mul;
-                        split_results.tb_crc_partials = fused_tb->d_tb_crc_partials;
-                        split_results.tb_done_counter = fused_tb->d_tb_done_counter;
-                        split_results.tb_crc_result = fused_tb->d_tb_crc_result;
+                        split_results.tb_shift_mul = sinks.d_tb_shift_mul;
+                        split_results.tb_crc_partials = sinks.d_tb_crc_partials;
+                        split_results.tb_done_counter = sinks.d_tb_done_counter;
+                        split_results.tb_crc_result = sinks.d_tb_crc_result;
                     }
                 }
 #define LAUNCH_SPLIT(BG_VAL, OFFSET_ZERO_VAL, ZT_VAL) \

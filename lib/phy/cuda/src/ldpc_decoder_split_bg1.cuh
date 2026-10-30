@@ -917,7 +917,7 @@ ldpc_decode_direct_split_kernel(
     const bool tb_same_len = (L0 == L1);
     uint32_t tb_acc0 = 0u, tb_acc1 = 0u;
     if (tb_crc_on && !(crc_on && crc_type == LDPC_CRC_24A_INTERNAL)) {
-        // The codeblock CRC weights are no longer needed: stage the CRC24A weights in their place.
+        // The iterations are over, so the CRC24A weights take the place of the codeblock CRC weights.
         #pragma unroll 8
         for (int i = tid; i < Kb * Z; i += nof_threads) {
             s_crcw[i] = __ldg(d_ldpc_crc_bitw_24a + i);

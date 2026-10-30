@@ -54,6 +54,25 @@ struct pusch_vkfft_deprecoder_plan {
 cudaError_t initialize_pusch_e2e_jump_tables();
 
 /* PUSCH E2E context */
+
+/// Ring of device buffers for the data scrambling sequence. A sequence for a new RNTI is generated asynchronously
+/// on the precompute stream while the demodulation of earlier slots may still read the previous ones: `ready`
+/// orders the consumers of the current buffer behind its generation, `last_use[i]` orders the next generation
+/// into buffer i behind its last consumer, so the host never waits. See pusch_scrambling_ring_* in pusch_e2e_api.cu.
+struct pusch_scrambling_ring {
+    static constexpr int NOF_BUFFERS = 4;
+    uint32_t*   buffers[NOF_BUFFERS];
+    int         current;
+    cudaEvent_t ready;
+    bool        ready_recorded;
+    cudaEvent_t last_use[NOF_BUFFERS];
+    bool        last_use_recorded[NOF_BUFFERS];
+    size_t      capacity_bytes;
+    /// c_init and length of the sequence in the current buffer (UINT32_MAX: none).
+    uint32_t c_init;
+    int      nof_bits;
+};
+
 struct pusch_e2e_ctx {
     pusch_e2e_config_t config;
     bool configured;
@@ -159,21 +178,9 @@ struct pusch_e2e_ctx {
     float* d_cv_noise_accum;            /* [8] — per-port CV noise accumulator */
     unsigned int* d_cv_done_counter;    /* [1] — last-block atomic counter */
 
-    /* Pre-computed scrambling sequence (packed bits, 32 bits per word). A ring of buffers so a sequence for a new
-     * RNTI is generated asynchronously on the precompute stream while the demodulation of earlier slots may still
-     * read the previous ones: d_scrambling_seq is the current buffer, scrambling_ready orders its consumers behind
-     * the generation, scrambling_last_use[i] orders the next generation into buffer i behind its last consumer. */
-    static constexpr int NOF_SCRAMBLING_SEQ_BUFFERS = 4;
+    /* Pre-computed data scrambling sequence (packed bits, 32 bits per word): the current buffer of the ring below. */
     uint32_t* d_scrambling_seq;
-    uint32_t* d_scrambling_seq_ring[NOF_SCRAMBLING_SEQ_BUFFERS];
-    int       scrambling_seq_current;
-    cudaEvent_t scrambling_ready;
-    bool        scrambling_ready_recorded;
-    cudaEvent_t scrambling_last_use[NOF_SCRAMBLING_SEQ_BUFFERS];
-    bool        scrambling_last_use_recorded[NOF_SCRAMBLING_SEQ_BUFFERS];
-    size_t scrambling_seq_capacity;
-    uint32_t cached_data_scrambling_c_init;
-    int cached_data_scrambling_bits;
+    pusch_scrambling_ring scrambling;
 
     /* Pre-computed DMRS pilots (packed bits: 2 bits per pilot = real_sign, imag_sign)
      * Format: bit 2n = real sign, bit 2n+1 = imag sign for pilot n
