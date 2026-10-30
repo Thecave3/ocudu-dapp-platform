@@ -2652,6 +2652,28 @@ nr_ldpc_status_t pusch_e2e_process_full_gpu_optimized_mimo_half(
         return NR_LDPC_ERROR_INVALID_CONFIG;
     }
 
+    /* Fused LSE + OCC + FD smoothing + interpolation (default). OCUDU_MIMO_LSE_FUSED=0 runs the separate LSE and
+     * smoothing kernels for A/B. */
+    static const bool mimo_lse_fused = !pusch_e2e_env_flag_disabled("OCUDU_MIMO_LSE_FUSED");
+    if (mimo_lse_fused) {
+        nr_ldpc_status_t lse_status = launch_kernel_mimo_lse_smooth_fp16(stream,
+            static_cast<const unsigned int*>(d_grid_cbf16),
+            d_pilot_bits_for_slot,
+            handle->d_dmrs_indices,
+            handle->d_estimates_fp16,
+            cfg.nof_prb,
+            cfg.nof_rx_ports,
+            cfg.nof_tx_layers,
+            nof_dmrs_symbols,
+            grid_stride,
+            symbol_stride,
+            cfg.start_prb,
+            cfg.dmrs_scaling,
+            words_per_dmrs_sym_stride,
+            (int)cfg.dmrs_type,
+            (cfg.nof_prb > 1) ? 1 : 0);
+        if (lse_status != NR_LDPC_SUCCESS) return lse_status;
+    } else {
     /* One PRB per block: the kernel is latency bound and wants many resident warps (packing PRBs per block
      * measured slower on GB10). */
     dim3 lse_grid(cfg.nof_prb, nof_dmrs_symbols);
@@ -2702,8 +2724,9 @@ nr_ldpc_status_t pusch_e2e_process_full_gpu_optimized_mimo_half(
             words_per_dmrs_sym_stride,
             (int)cfg.dmrs_type);
     }
+    } /* !mimo_lse_fused */
 
-    if (cfg.nof_prb > 1) {
+    if (cfg.nof_prb > 1 && !mimo_lse_fused) {
         /* Wide-block smoothing variant (same arithmetic, efficient thread mapping).
          * Enabled by default; set OCUDU_MIMO_FD_SMOOTH_OPT=0 to fall back for A/B. */
         static const bool fd_smooth_opt = []() {

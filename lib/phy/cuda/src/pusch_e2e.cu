@@ -893,6 +893,208 @@ __global__ void kernel_mimo_lse_4layer_fp16(
 }
 
 /* ============================================================================
+ * FUSED MIMO LSE + OCC DESPREADING + FD SMOOTHING + FREQUENCY INTERPOLATION
+ *
+ * One block per (tile of MIMO_LSE_TILE_PRB PRBs, DMRS symbol) and all ports and
+ * layers. The block also derives the pilots of MIMO_LSE_HALO_PRB PRBs on each
+ * side of the tile, which the smoothing filter needs, so the kernel never reads
+ * the estimates buffer: it writes the final interpolated estimates once.
+ * Arithmetic and operation order match the separate LSE and smoothing kernels
+ * (float LSE and OCC, half2 pilot storage, float filter accumulation, half2
+ * interpolation), so the output is identical.
+ * ============================================================================ */
+#define MIMO_LSE_TILE_PRB 4
+/* ceil(FD_SMOOTH_FILTER_LEN/2 / pilots per PRB) for both DMRS types (6 and 4 pilots per CDM group and PRB). */
+#define MIMO_LSE_HALO_PRB 2
+#define MIMO_LSE_THREADS 512
+#define MIMO_LSE_MAX_PORTS 8
+
+__host__ __device__ __forceinline__ size_t mimo_lse_smooth_shmem_bytes(int nof_ports, int nof_layers, int dmrs_type)
+{
+    const int nof_pilots = pusch_dmrs_pilots_per_cdm(dmrs_type);
+    const int ext_pilots = (MIMO_LSE_TILE_PRB + 2 * MIMO_LSE_HALO_PRB) * nof_pilots;
+    const int tile_pilots = MIMO_LSE_TILE_PRB * nof_pilots;
+    return static_cast<size_t>(nof_ports) * nof_layers * (ext_pilots + tile_pilots) * sizeof(__half2);
+}
+
+template<int NOF_LAYERS>
+__global__ void __launch_bounds__(MIMO_LSE_THREADS) kernel_mimo_lse_smooth_fp16(
+    const unsigned int* __restrict__ d_grid_cbf16,
+    const uint32_t* __restrict__ d_dmrs_seq,       /* Packed Gold sequence bits, per DMRS symbol */
+    const int* __restrict__ dmrs_symbol_indices,
+    __half2* __restrict__ d_estimates_fp16,        /* [dmrs_sym, prb, port, layer, 12] */
+    int nof_prb,
+    int nof_ports,
+    int nof_dmrs_symbols,
+    int grid_stride,
+    int symbol_stride,
+    int start_prb,
+    float dmrs_scaling,
+    int words_per_dmrs_sym_stride,
+    int dmrs_type,
+    int smooth)
+{
+    extern __shared__ __half2 s_mimo_lse[];
+    constexpr int TILE = MIMO_LSE_TILE_PRB;
+    constexpr int HALO = MIMO_LSE_HALO_PRB;
+    constexpr int EXT_PRB = TILE + 2 * HALO;
+    constexpr int NOF_CDM = (NOF_LAYERS > 2) ? 2 : 1;
+    constexpr int HALF_FILTER = FD_SMOOTH_FILTER_LEN / 2;
+
+    const int dmrs_sym_idx = blockIdx.y;
+    if (dmrs_sym_idx >= nof_dmrs_symbols) return;
+    const int tile_prb0 = blockIdx.x * TILE;
+    const int dmrs_symbol = dmrs_symbol_indices[dmrs_sym_idx];
+    const uint32_t* __restrict__ seq = d_dmrs_seq + dmrs_sym_idx * words_per_dmrs_sym_stride;
+
+    const int nof_pilots = pusch_dmrs_pilots_per_cdm(dmrs_type);
+    const int pairs = nof_pilots / 2;
+    const int ext_pilots = EXT_PRB * nof_pilots;
+    const int tile_pilots = TILE * nof_pilots;
+    const int total_pilots = nof_prb * nof_pilots;
+    __half2* s_h = s_mimo_lse;                                   /* [port][layer][ext pilot] */
+    __half2* s_sm = s_h + nof_ports * NOF_LAYERS * ext_pilots;   /* [port][layer][tile pilot] */
+
+    const float inv_sqrt2 = 0.70710678118f;
+    const float h_normalizer = 1.0f / dmrs_scaling;
+
+    /* Step 1: LSE at the pilot positions and OCC despreading, per (port, extended PRB, CDM group, pilot pair).
+     * Every thread first issues the loads of all its items, then computes, so the grid-memory latency is paid
+     * once per thread. */
+    const int nof_items1 = nof_ports * EXT_PRB * NOF_CDM * pairs;
+    constexpr int MAX_ITEMS1 = (MIMO_LSE_MAX_PORTS * EXT_PRB * 2 * 3 + MIMO_LSE_THREADS - 1) / MIMO_LSE_THREADS;
+    {
+        unsigned int y_raw[MAX_ITEMS1][2];
+        uint32_t pilot_word[MAX_ITEMS1];
+        #pragma unroll
+        for (int i = 0; i < MAX_ITEMS1; i++) {
+            const int item = threadIdx.x + i * MIMO_LSE_THREADS;
+            y_raw[i][0] = 0u;
+            y_raw[i][1] = 0u;
+            pilot_word[i] = 0u;
+            if (item < nof_items1) {
+                const int k = item % pairs;
+                int r = item / pairs;
+                const int g = r % NOF_CDM;
+                r /= NOF_CDM;
+                const int e = r % EXT_PRB;
+                const int port = r / EXT_PRB;
+                const int prb = tile_prb0 - HALO + e;
+                if (prb >= 0 && prb < nof_prb) {
+                    const int grid_base = port * grid_stride + dmrs_symbol * symbol_stride + (start_prb + prb) * 12;
+                    y_raw[i][0] = d_grid_cbf16[grid_base + pusch_dmrs_sc_offset(dmrs_type, g, 2 * k)];
+                    y_raw[i][1] = d_grid_cbf16[grid_base + pusch_dmrs_sc_offset(dmrs_type, g, 2 * k + 1)];
+                    /* Both pilots of the pair are in the same 16-pilot word. */
+                    pilot_word[i] = seq[((start_prb + prb) * nof_pilots + 2 * k) / 16];
+                }
+            }
+        }
+        #pragma unroll
+        for (int i = 0; i < MAX_ITEMS1; i++) {
+            const int item = threadIdx.x + i * MIMO_LSE_THREADS;
+            if (item >= nof_items1) break;
+            const int k = item % pairs;
+            int r = item / pairs;
+            const int g = r % NOF_CDM;
+            r /= NOF_CDM;
+            const int e = r % EXT_PRB;
+            const int port = r / EXT_PRB;
+            const int prb = tile_prb0 - HALO + e;
+            if (prb < 0 || prb >= nof_prb) continue;
+
+            cuFloatComplex lse[2];
+            #pragma unroll
+            for (int j = 0; j < 2; j++) {
+                const int d = 2 * k + j;
+                const cuFloatComplex y = cbf16_to_fp32(y_raw[i][j]);
+                const int pilot_idx = (start_prb + prb) * nof_pilots + d;
+                const int bit_offset = (pilot_idx % 16) * 2;
+                const int c_real = (pilot_word[i] >> bit_offset) & 1;
+                const int c_imag = (pilot_word[i] >> (bit_offset + 1)) & 1;
+                const float p_real = (1 - 2 * c_real) * inv_sqrt2;
+                const float p_imag = (1 - 2 * c_imag) * inv_sqrt2;
+                lse[j] = make_cuFloatComplex((y.x * p_real + y.y * p_imag) * h_normalizer,
+                                             (y.y * p_real - y.x * p_imag) * h_normalizer);
+            }
+            const cuFloatComplex h_sum =
+                make_cuFloatComplex((lse[0].x + lse[1].x) * 0.5f, (lse[0].y + lse[1].y) * 0.5f);
+            const cuFloatComplex h_dif =
+                make_cuFloatComplex((lse[0].x - lse[1].x) * 0.5f, (lse[0].y - lse[1].y) * 0.5f);
+            const __half2 h_sum16 = __halves2half2(__float2half(h_sum.x), __float2half(h_sum.y));
+            const __half2 h_dif16 = __halves2half2(__float2half(h_dif.x), __float2half(h_dif.y));
+
+            const int layer_a = 2 * g;
+            __half2* dst_a = s_h + (port * NOF_LAYERS + layer_a) * ext_pilots + e * nof_pilots + 2 * k;
+            dst_a[0] = h_sum16;
+            dst_a[1] = h_sum16;
+            if (layer_a + 1 < NOF_LAYERS) {
+                __half2* dst_b = dst_a + ext_pilots;
+                dst_b[0] = h_dif16;
+                dst_b[1] = h_dif16;
+            }
+        }
+    }
+    __syncthreads();
+
+    /* Step 2: raised-cosine smoothing across pilots, per (port, layer, tile pilot). */
+    const int nof_items2 = nof_ports * NOF_LAYERS * tile_pilots;
+    for (int item = threadIdx.x; item < nof_items2; item += blockDim.x) {
+        const int tp = item % tile_pilots;
+        const int pl = item / tile_pilots; /* port * NOF_LAYERS + layer */
+        const int tprb = tp / nof_pilots;
+        if (tile_prb0 + tprb >= nof_prb) continue;
+        const __half2* src = s_h + pl * ext_pilots + HALO * nof_pilots + tp;
+        __half2 out;
+        if (!smooth) {
+            out = src[0];
+        } else {
+            const int global_pilot = (tile_prb0 + tprb) * nof_pilots + (tp % nof_pilots);
+            float sum_re = 0.0f;
+            float sum_im = 0.0f;
+            float coef_sum = 0.0f;
+            #pragma unroll
+            for (int t = 0; t < FD_SMOOTH_FILTER_LEN; t++) {
+                const int src_pilot = global_pilot + (t - HALF_FILTER);
+                if (src_pilot >= 0 && src_pilot < total_pilots) {
+                    const __half2 h_src = src[t - HALF_FILTER];
+                    sum_re += d_rc_filter[t] * __half2float(__low2half(h_src));
+                    sum_im += d_rc_filter[t] * __half2float(__high2half(h_src));
+                    coef_sum += d_rc_filter[t];
+                }
+            }
+            if (coef_sum > 1e-6f) {
+                const float inv_coef = 1.0f / coef_sum;
+                sum_re *= inv_coef;
+                sum_im *= inv_coef;
+            }
+            out = __halves2half2(__float2half(sum_re), __float2half(sum_im));
+        }
+        s_sm[pl * tile_pilots + tp] = out;
+    }
+    __syncthreads();
+
+    /* Step 3: interpolation to the 12 subcarriers of every PRB, port and layer; subcarrier fastest so the
+     * stores of a (PRB, port, layer) row are contiguous. */
+    const int re_per_port = NOF_LAYERS * 12;
+    const int re_per_prb = nof_ports * re_per_port;
+    const int re_per_dmrs_sym = nof_prb * re_per_prb;
+    const int nof_items3 = nof_ports * NOF_LAYERS * TILE * 12;
+    for (int item = threadIdx.x; item < nof_items3; item += blockDim.x) {
+        const int sc = item % 12;
+        int r = item / 12;
+        const int tprb = r % TILE;
+        r /= TILE;
+        const int layer = r % NOF_LAYERS;
+        const int port = r / NOF_LAYERS;
+        const int prb = tile_prb0 + tprb;
+        if (prb >= nof_prb) continue;
+        const __half2* pilots = s_sm + (port * NOF_LAYERS + layer) * tile_pilots + tprb * nof_pilots;
+        const int out_idx = dmrs_sym_idx * re_per_dmrs_sym + prb * re_per_prb + port * re_per_port + layer * 12 + sc;
+        d_estimates_fp16[out_idx] = interpolate_dmrs_pilots_half2(pilots, nof_pilots, dmrs_type, layer / 2, sc);
+    }
+}
+
+/* ============================================================================
  * ULTRA-OPTIMIZED KERNELS: Fused LSE+NoiseVar and On-the-fly Scrambling
  *
  * These kernels eliminate additional kernel launches and memory traffic:
@@ -5539,6 +5741,26 @@ void launch_kernel_mimo_fd_smoothing_fp16_wide(cudaStream_t stream, __half2* __r
     dim3 block(12, nof_ports, nof_layers);
     size_t shmem = static_cast<size_t>(nof_layers) * nof_ports * 6 * sizeof(__half2);
     kernel_mimo_fd_smoothing_fp16_wide<<<grid, block, shmem, stream>>>(d_estimates, nof_prb, nof_ports, nof_layers, nof_dmrs_symbols, dmrs_type);
+}
+
+nr_ldpc_status_t launch_kernel_mimo_lse_smooth_fp16(cudaStream_t stream, const unsigned int* __restrict__ d_grid_cbf16, const uint32_t* __restrict__ d_dmrs_seq, const int* __restrict__ dmrs_symbol_indices, __half2* __restrict__ d_estimates_fp16, int nof_prb, int nof_ports, int nof_layers, int nof_dmrs_symbols, int grid_stride, int symbol_stride, int start_prb, float dmrs_scaling, int words_per_dmrs_sym_stride, int dmrs_type, int smooth) {
+    if (nof_ports < 1 || nof_ports > MIMO_LSE_MAX_PORTS) return NR_LDPC_ERROR_INVALID_CONFIG;
+    dim3 grid((nof_prb + MIMO_LSE_TILE_PRB - 1) / MIMO_LSE_TILE_PRB, nof_dmrs_symbols);
+    const size_t shmem = mimo_lse_smooth_shmem_bytes(nof_ports, nof_layers, dmrs_type);
+    switch (nof_layers) {
+        case 2:
+            kernel_mimo_lse_smooth_fp16<2><<<grid, MIMO_LSE_THREADS, shmem, stream>>>(d_grid_cbf16, d_dmrs_seq, dmrs_symbol_indices, d_estimates_fp16, nof_prb, nof_ports, nof_dmrs_symbols, grid_stride, symbol_stride, start_prb, dmrs_scaling, words_per_dmrs_sym_stride, dmrs_type, smooth);
+            break;
+        case 3:
+            kernel_mimo_lse_smooth_fp16<3><<<grid, MIMO_LSE_THREADS, shmem, stream>>>(d_grid_cbf16, d_dmrs_seq, dmrs_symbol_indices, d_estimates_fp16, nof_prb, nof_ports, nof_dmrs_symbols, grid_stride, symbol_stride, start_prb, dmrs_scaling, words_per_dmrs_sym_stride, dmrs_type, smooth);
+            break;
+        case 4:
+            kernel_mimo_lse_smooth_fp16<4><<<grid, MIMO_LSE_THREADS, shmem, stream>>>(d_grid_cbf16, d_dmrs_seq, dmrs_symbol_indices, d_estimates_fp16, nof_prb, nof_ports, nof_dmrs_symbols, grid_stride, symbol_stride, start_prb, dmrs_scaling, words_per_dmrs_sym_stride, dmrs_type, smooth);
+            break;
+        default:
+            return NR_LDPC_ERROR_INVALID_CONFIG;
+    }
+    return (cudaGetLastError() == cudaSuccess) ? NR_LDPC_SUCCESS : NR_LDPC_ERROR_CUDA_FAILED;
 }
 
 void launch_kernel_mimo_lse_2layer_fp16(dim3 grid, dim3 block, size_t shmem, cudaStream_t stream, const unsigned int* __restrict__ d_grid_cbf16, const uint32_t* __restrict__ d_dmrs_seq, const int* __restrict__ dmrs_symbol_indices, __half2* __restrict__ d_estimates_fp16, int nof_prb, int nof_ports, int nof_dmrs_symbols, int grid_stride, int symbol_stride, int start_prb, float dmrs_scaling, int words_per_dmrs_sym_stride, int dmrs_type) {
