@@ -2705,6 +2705,29 @@ __global__ void ofh_decompress_regions_re_kernel_t(uint32_t*                    
     output_grid[r.grid_offset_re + prb * NOF_SUBCARRIERS_PER_RB + sc] = value;
 }
 
+/// Launches the regions decompression of one data width: one thread per RE, or per PRB for the A/B reference.
+template <unsigned DATA_WIDTH, bool BFP>
+static void launch_decompress_regions_kernel(uint32_t*                            output_grid,
+                                             const uint8_t*                       input,
+                                             const ofh_decompress_regions_params& params,
+                                             unsigned                             prb_size,
+                                             bool                                 prb_parallel,
+                                             cudaStream_t                         stream)
+{
+    const unsigned nof_prbs = params.first_prb[params.nof_regions];
+    if (prb_parallel) {
+        const dim3 block(128);
+        const dim3 grid((nof_prbs + block.x - 1U) / block.x);
+        ofh_decompress_regions_prb_kernel_t<DATA_WIDTH, BFP><<<grid, block, 0, stream>>>(output_grid, input, params,
+                                                                                         prb_size);
+    } else {
+        const dim3 block(256);
+        const dim3 grid((nof_prbs * NOF_SUBCARRIERS_PER_RB + block.x - 1U) / block.x);
+        ofh_decompress_regions_re_kernel_t<DATA_WIDTH, BFP><<<grid, block, 0, stream>>>(output_grid, input, params,
+                                                                                        prb_size);
+    }
+}
+
 template <bool BFP>
 static bool launch_decompress_regions_width(uint32_t*                            output_grid,
                                             const uint8_t*                       input,
@@ -2717,28 +2740,28 @@ static bool launch_decompress_regions_width(uint32_t*                           
         const char* v = std::getenv("OCUDU_OFH_REGIONS_PRB_PARALLEL");
         return (v != nullptr) && (v[0] == '1');
     }();
-    const unsigned nof_prbs = params.first_prb[params.nof_regions];
-    dim3           block(prb_parallel ? 128 : 256);
-    dim3           grid(((prb_parallel ? nof_prbs : nof_prbs * NOF_SUBCARRIERS_PER_RB) + block.x - 1U) / block.x);
-#define OFH_LAUNCH_REGIONS(W) \
-    do { \
-        if (prb_parallel) { \
-            ofh_decompress_regions_prb_kernel_t<W, BFP><<<grid, block, 0, stream>>>(output_grid, input, params, prb_size); \
-        } else { \
-            ofh_decompress_regions_re_kernel_t<W, BFP><<<grid, block, 0, stream>>>(output_grid, input, params, prb_size); \
-        } \
-        return true; \
-    } while (0)
     switch (data_width) {
-        case 8: OFH_LAUNCH_REGIONS(8);
-        case 9: OFH_LAUNCH_REGIONS(9);
-        case 10: OFH_LAUNCH_REGIONS(10);
-        case 12: OFH_LAUNCH_REGIONS(12);
-        case 14: OFH_LAUNCH_REGIONS(14);
-        case 16: OFH_LAUNCH_REGIONS(16);
-        default: return false;
+        case 8:
+            launch_decompress_regions_kernel<8, BFP>(output_grid, input, params, prb_size, prb_parallel, stream);
+            return true;
+        case 9:
+            launch_decompress_regions_kernel<9, BFP>(output_grid, input, params, prb_size, prb_parallel, stream);
+            return true;
+        case 10:
+            launch_decompress_regions_kernel<10, BFP>(output_grid, input, params, prb_size, prb_parallel, stream);
+            return true;
+        case 12:
+            launch_decompress_regions_kernel<12, BFP>(output_grid, input, params, prb_size, prb_parallel, stream);
+            return true;
+        case 14:
+            launch_decompress_regions_kernel<14, BFP>(output_grid, input, params, prb_size, prb_parallel, stream);
+            return true;
+        case 16:
+            launch_decompress_regions_kernel<16, BFP>(output_grid, input, params, prb_size, prb_parallel, stream);
+            return true;
+        default:
+            return false;
     }
-#undef OFH_LAUNCH_REGIONS
 }
 
 __global__ void copy_decompressed_re_kernel(uint32_t*       output,

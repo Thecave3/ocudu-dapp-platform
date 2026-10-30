@@ -39,7 +39,7 @@ std::shared_ptr<dft_processor_factory> make_dft_factory()
   return dft_factory;
 }
 
-void run_ci16_fast_path_match(unsigned window_offset)
+void run_ci16_fast_path_match(unsigned window_offset, unsigned dft_size = 1024)
 {
   ASSERT_EQ(setenv("OCUDU_UL_CUDA_VISIBLE_GRID", "managed", 1), 0);
   ASSERT_EQ(setenv("OCUDU_LOWPHY_RX_ACCELERATION", "enabled", 1), 0);
@@ -49,8 +49,8 @@ void run_ci16_fast_path_match(unsigned window_offset)
 
   ofdm_demodulator_configuration config = {};
   config.numerology                     = 1;
-  config.bw_rb                          = 52;
-  config.dft_size                       = 1024;
+  config.bw_rb                          = std::min(273U, (52U * dft_size) / 1024U);
+  config.dft_size                       = dft_size;
   config.cp                             = cyclic_prefix::NORMAL;
   config.nof_samples_window_offset      = window_offset;
   config.scale                          = 1.0F / std::sqrt(static_cast<float>(config.bw_rb * NOF_SUBCARRIERS_PER_RB));
@@ -326,10 +326,13 @@ void run_ci16_symbol_batch_slot_match(unsigned window_offset, bool split_slot_ba
     cudaStream_t snapshot_stream = nullptr;
     ASSERT_EQ(cudaStreamCreateWithFlags(&snapshot_stream, cudaStreamNonBlocking), cudaSuccess);
     ASSERT_TRUE(gpu_reader.prepare_owned_device_snapshot_reading(snapshot_stream));
-    std::vector<cbf16_t> snapshot_symbol(nof_subc);
-    ASSERT_EQ(cudaMemcpyAsync(snapshot_symbol.data(),
+    // Pinned destination: the demodulator pins the small sample vectors above with cudaHostRegister, and a
+    // pageable vector allocated next to them could straddle a pinned page, which a copy rejects.
+    cbf16_t* snapshot_symbol = nullptr;
+    ASSERT_EQ(cudaMallocHost(&snapshot_symbol, nof_subc * sizeof(cbf16_t)), cudaSuccess);
+    ASSERT_EQ(cudaMemcpyAsync(snapshot_symbol,
                               gpu_reader.get_owned_device_snapshot_cbf16(),
-                              snapshot_symbol.size() * sizeof(cbf16_t),
+                              nof_subc * sizeof(cbf16_t),
                               cudaMemcpyDeviceToHost,
                               snapshot_stream),
               cudaSuccess);
@@ -337,11 +340,12 @@ void run_ci16_symbol_batch_slot_match(unsigned window_offset, bool split_slot_ba
     ASSERT_EQ(cudaStreamSynchronize(snapshot_stream), cudaSuccess);
     ASSERT_EQ(cudaStreamDestroy(snapshot_stream), cudaSuccess);
     span<const cbf16_t> cpu_symbol = cpu_grid->get_reader().get_view(0, 0);
-    ASSERT_EQ(snapshot_symbol.size(), cpu_symbol.size());
-    for (unsigned i_re = 0; i_re != snapshot_symbol.size(); ++i_re) {
+    ASSERT_EQ(nof_subc, cpu_symbol.size());
+    for (unsigned i_re = 0; i_re != nof_subc; ++i_re) {
       EXPECT_NEAR(to_cf(snapshot_symbol[i_re]).real(), to_cf(cpu_symbol[i_re]).real(), 0.03F);
       EXPECT_NEAR(to_cf(snapshot_symbol[i_re]).imag(), to_cf(cpu_symbol[i_re]).imag(), 0.03F);
     }
+    ASSERT_EQ(cudaFreeHost(snapshot_symbol), cudaSuccess);
   }
 }
 
@@ -361,6 +365,80 @@ TEST(ofdm_demodulator_cuda, gpu_ci16_fast_path_matches_cpu_with_window_offset)
     GTEST_SKIP() << "CUDA is not available.";
   }
   run_ci16_fast_path_match(8);
+}
+
+// The fused demodulation kernel handles the 2^k and 3 x 2^k DFT sizes the SDR sampling rates give; VkFFT covers the
+// sizes whose two buffers exceed the device's shared memory.
+TEST(ofdm_demodulator_cuda, gpu_ci16_fast_path_matches_cpu_dft_512)
+{
+  if (!cuda_available()) {
+    GTEST_SKIP() << "CUDA is not available.";
+  }
+  run_ci16_fast_path_match(4, 512);
+}
+
+TEST(ofdm_demodulator_cuda, gpu_ci16_fast_path_matches_cpu_dft_2048)
+{
+  if (!cuda_available()) {
+    GTEST_SKIP() << "CUDA is not available.";
+  }
+  run_ci16_fast_path_match(8, 2048);
+}
+
+TEST(ofdm_demodulator_cuda, gpu_ci16_fast_path_matches_cpu_dft_4096)
+{
+  if (!cuda_available()) {
+    GTEST_SKIP() << "CUDA is not available.";
+  }
+  run_ci16_fast_path_match(16, 4096);
+}
+
+TEST(ofdm_demodulator_cuda, gpu_ci16_fast_path_matches_cpu_dft_384)
+{
+  if (!cuda_available()) {
+    GTEST_SKIP() << "CUDA is not available.";
+  }
+  run_ci16_fast_path_match(4, 384);
+}
+
+TEST(ofdm_demodulator_cuda, gpu_ci16_fast_path_matches_cpu_dft_768)
+{
+  if (!cuda_available()) {
+    GTEST_SKIP() << "CUDA is not available.";
+  }
+  run_ci16_fast_path_match(8, 768);
+}
+
+TEST(ofdm_demodulator_cuda, gpu_ci16_fast_path_matches_cpu_dft_1536)
+{
+  if (!cuda_available()) {
+    GTEST_SKIP() << "CUDA is not available.";
+  }
+  run_ci16_fast_path_match(8, 1536);
+}
+
+TEST(ofdm_demodulator_cuda, gpu_ci16_fast_path_matches_cpu_dft_3072)
+{
+  if (!cuda_available()) {
+    GTEST_SKIP() << "CUDA is not available.";
+  }
+  run_ci16_fast_path_match(16, 3072);
+}
+
+TEST(ofdm_demodulator_cuda, gpu_ci16_fast_path_matches_cpu_dft_6144)
+{
+  if (!cuda_available()) {
+    GTEST_SKIP() << "CUDA is not available.";
+  }
+  run_ci16_fast_path_match(16, 6144);
+}
+
+TEST(ofdm_demodulator_cuda, gpu_ci16_fast_path_matches_cpu_dft_8192)
+{
+  if (!cuda_available()) {
+    GTEST_SKIP() << "CUDA is not available.";
+  }
+  run_ci16_fast_path_match(16, 8192);
 }
 
 TEST(ofdm_demodulator_cuda, gpu_ci16_multiport_all_symbols_matches_cpu_with_phase_compensation)
