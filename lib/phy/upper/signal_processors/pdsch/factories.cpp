@@ -5,6 +5,10 @@
 
 #include "ocudu/phy/upper/signal_processors/pdsch/factories.h"
 #include "dmrs_pdsch_processor_impl.h"
+#ifdef ENABLE_CUDA
+#include "dmrs_pdsch_processor_cuda_impl.h"
+#include "../../phy_acceleration_runtime_options.h"
+#endif
 #include "ocudu/adt/format.h"
 
 using namespace ocudu;
@@ -40,3 +44,50 @@ ocudu::create_dmrs_pdsch_processor_factory_sw(std::shared_ptr<pseudo_random_gene
 {
   return std::make_shared<dmrs_pdsch_processor_sw_factory>(std::move(prg_factory), std::move(rg_mapper_factory));
 }
+
+#ifdef ENABLE_CUDA
+namespace {
+
+class dmrs_pdsch_processor_cuda_factory : public dmrs_pdsch_processor_factory
+{
+public:
+  dmrs_pdsch_processor_cuda_factory(std::shared_ptr<dmrs_pdsch_processor_factory> host_factory_, int nvcuda_device_id_) :
+    host_factory(std::move(host_factory_)), nvcuda_device_id(nvcuda_device_id_)
+  {
+    ocudu_assert(host_factory, "Invalid host DM-RS PDSCH factory.");
+  }
+
+  std::unique_ptr<dmrs_pdsch_processor> create() override
+  {
+    return std::make_unique<dmrs_pdsch_processor_cuda_impl>(host_factory->create(), nvcuda_device_id);
+  }
+
+private:
+  std::shared_ptr<dmrs_pdsch_processor_factory> host_factory;
+  int                                           nvcuda_device_id;
+};
+
+bool dmrs_pdsch_gpu_enabled()
+{
+  return phy_acceleration_env_flag_enabled("OCUDU_PDSCH_DMRS_GPU", true);
+}
+
+} // namespace
+
+std::shared_ptr<dmrs_pdsch_processor_factory>
+ocudu::create_dmrs_pdsch_processor_factory_cuda(std::shared_ptr<dmrs_pdsch_processor_factory> host_factory,
+                                                int                                           nvcuda_device_id)
+{
+  if (!dmrs_pdsch_gpu_enabled()) {
+    return host_factory;
+  }
+  return std::make_shared<dmrs_pdsch_processor_cuda_factory>(std::move(host_factory), nvcuda_device_id);
+}
+#else
+std::shared_ptr<dmrs_pdsch_processor_factory>
+ocudu::create_dmrs_pdsch_processor_factory_cuda(std::shared_ptr<dmrs_pdsch_processor_factory> host_factory,
+                                                int /*nvcuda_device_id*/)
+{
+  return host_factory;
+}
+#endif

@@ -30,6 +30,11 @@ add_library(ocudu_dmrs_pdsch STATIC
     pdsch/dmrs_pdsch_processor_impl.cpp
 )
 target_link_libraries(ocudu_dmrs_pdsch ocudu_dmrs_helper)
+if(CUDA_ACCEL_FOUND)
+    target_sources(ocudu_dmrs_pdsch PRIVATE pdsch/dmrs_pdsch_processor_cuda_impl.cpp)
+    target_link_libraries(ocudu_dmrs_pdsch ocudu_ldpc_cuda)
+    target_compile_definitions(ocudu_dmrs_pdsch PRIVATE ENABLE_CUDA)
+endif()
 
 add_library(ocudu_dmrs_pucch STATIC
     pucch/factories.cpp

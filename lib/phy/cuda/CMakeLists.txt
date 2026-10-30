@@ -137,6 +137,7 @@ set(LDPC_SOURCES
     src/pusch_e2e_api.cu
     src/srs_estimator.cu
     src/pdsch_fused.cu
+    src/pdsch_dmrs.cu
     src/polar.cu
     src/low_phy_prach_rx.cu
     src/low_phy_puxch_rx.cu

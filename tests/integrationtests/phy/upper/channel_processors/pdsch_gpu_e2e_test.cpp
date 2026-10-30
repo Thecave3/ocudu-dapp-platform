@@ -193,8 +193,10 @@ create_test_pdsch_processor_factory(std::shared_ptr<pdsch_block_processor_factor
       create_resource_grid_mapper_factory(precoder_factory);
   report_fatal_error_if_not(rg_mapper_factory, "Invalid rg_mapper_factory.");
 
-  std::shared_ptr<dmrs_pdsch_processor_factory> dmrs_factory =
-      create_dmrs_pdsch_processor_factory_sw(prg_factory, rg_mapper_factory);
+  // The CUDA DM-RS processor writes device grids and leaves host grids to the host processor, so the same factory
+  // serves the GPU processor under test and the CPU reference.
+  std::shared_ptr<dmrs_pdsch_processor_factory> dmrs_factory = create_dmrs_pdsch_processor_factory_cuda(
+      create_dmrs_pdsch_processor_factory_sw(prg_factory, rg_mapper_factory), 0);
   report_fatal_error_if_not(dmrs_factory, "Invalid dmrs_factory.");
 
   std::shared_ptr<ptrs_pdsch_generator_factory> ptrs_factory =
