@@ -187,6 +187,8 @@ pdsch_processor::pdu_t build_pdsch_pdu(const sch_mcs_description& mcs_descr,
   pdu.ratio_pdsch_data_to_sss_dB  = 0.0F;
   pdu.ratio_pdsch_dmrs_to_sss_dB  = get_sch_to_dmrs_ratio_dB(nof_cdm_groups_without_data);
   pdu.precoding_and_beamforming   = precoding_beamforming_configuration::make_wideband(make_identity(nof_layers));
+  pdu.dmrs_ports                  = dmrs_port_mask(DMRS_MAX_NPORTS);
+  pdu.dmrs_ports.fill(0, pdu.precoding_and_beamforming.get_nof_layers());
   pdu.codewords.emplace_back(pdsch_processor::codeword_description{
       mcs_descr.modulation, rv, get_ldpc_base_graph(mcs_descr.get_normalised_target_code_rate(), units::bits(tbs))});
 
@@ -605,6 +607,8 @@ int main(int argc, char** argv)
                                                    nof_cdm_groups,
                                                    tbs);
       pdu.precoding_and_beamforming = precoding_beamforming_configuration::make_wideband(precoding_weights);
+      pdu.dmrs_ports                = dmrs_port_mask(DMRS_MAX_NPORTS);
+      pdu.dmrs_ports.fill(0, pdu.precoding_and_beamforming.get_nof_layers());
       pdus.push_back(std::move(pdu));
     }
 

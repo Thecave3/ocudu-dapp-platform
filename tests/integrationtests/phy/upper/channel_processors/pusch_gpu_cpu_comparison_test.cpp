@@ -411,6 +411,8 @@ private:
     pdsch_config.ratio_pdsch_dmrs_to_sss_dB  = get_sch_to_dmrs_ratio_dB(nof_cdm_groups_without_data);
     pdsch_config.precoding_and_beamforming =
         precoding_beamforming_configuration::make_wideband(make_identity(test_nof_layers));
+    pdsch_config.dmrs_ports = dmrs_port_mask(DMRS_MAX_NPORTS);
+    pdsch_config.dmrs_ports.fill(0, pdsch_config.precoding_and_beamforming.get_nof_layers());
     pdsch_config.codewords.emplace_back(
         pdsch_processor::codeword_description{mcs_descr.modulation, rv, ldpc_base_graph});
 

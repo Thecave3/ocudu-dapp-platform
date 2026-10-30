@@ -290,6 +290,8 @@ pdsch_processor::pdu_t build_pdsch_pdu(const sch_mcs_description& mcs_descr,
   pdu.ratio_pdsch_dmrs_to_sss_dB  = get_sch_to_dmrs_ratio_dB(nof_cdm_groups_without_data);
   pdu.precoding_and_beamforming   = precoding_beamforming_configuration::make_wideband(
       (nof_layers == 1 && nof_ports != 1) ? make_one_layer_all_ports(nof_ports) : make_identity(nof_layers));
+  pdu.dmrs_ports = dmrs_port_mask(DMRS_MAX_NPORTS);
+  pdu.dmrs_ports.fill(0, pdu.precoding_and_beamforming.get_nof_layers());
   pdu.codewords.emplace_back(pdsch_processor::codeword_description{
       mcs_descr.modulation, rv, get_ldpc_base_graph(mcs_descr.get_normalised_target_code_rate(), units::bits(tbs))});
 
@@ -858,6 +860,8 @@ TEST(PdschGpuFieldProfile, CodebookPrecodedGridsMatchCpu)
                                                        nof_ofdm_symbols - 1,
                                                        shape.scs);
           pdu.precoding_and_beamforming = precoding_beamforming_configuration::make_wideband(precoders[i_prec]);
+          pdu.dmrs_ports                = dmrs_port_mask(DMRS_MAX_NPORTS);
+          pdu.dmrs_ports.fill(0, pdu.precoding_and_beamforming.get_nof_layers());
 
           const unsigned                 nof_subc = MAX_NOF_SUBCARRIERS;
           std::unique_ptr<resource_grid> cpu_grid =
@@ -1058,6 +1062,8 @@ TEST(PdschGpuIssueProfile, ManagedGridMapsBeamsOntoTheirGridPorts)
         mcs_descr, nof_prb, pdu_nof_layers, pdu_nof_layers, 0, dmrs_config_type::type1, dmrs_symbol_mask, 2, tbs);
     pdu.precoding_and_beamforming =
         precoding_beamforming_configuration::make_wideband(make_identity(pdu_nof_layers), beams);
+    pdu.dmrs_ports = dmrs_port_mask(DMRS_MAX_NPORTS);
+    pdu.dmrs_ports.fill(0, pdu.precoding_and_beamforming.get_nof_layers());
 
     std::vector<uint8_t> tx_data(tbs / 8);
     std::mt19937         rgen(0x5eedU + pdu_nof_layers);
@@ -1405,6 +1411,8 @@ void check_device_grid_writer_matches_host(unsigned                             
       mcs_descr, nof_prb, nof_layers, nof_ports, 0, dmrs_cfg_type, dmrs_symbol_mask, nof_cdm_groups, tbs);
   if (precoding.has_value()) {
     pdu.precoding_and_beamforming = precoding_beamforming_configuration::make_wideband(*precoding);
+    pdu.dmrs_ports                = dmrs_port_mask(DMRS_MAX_NPORTS);
+    pdu.dmrs_ports.fill(0, pdu.precoding_and_beamforming.get_nof_layers());
   }
 
   std::vector<uint8_t> tx_data(tbs / 8);
@@ -1746,6 +1754,8 @@ TEST(PdschGpuDeviceGridWriterPmi, ReusedProcessorAppliesEachTransmissionPrecodin
     pdsch_processor::pdu_t pdu = build_pdsch_pdu(
         mcs_descr, nof_prb, nof_layers, nof_ports, 0, dmrs_cfg_type, dmrs_symbol_mask, nof_cdm_groups, tbs);
     pdu.precoding_and_beamforming = precoding_beamforming_configuration::make_wideband(make_precoding(pmi, nof_layers));
+    pdu.dmrs_ports                = dmrs_port_mask(DMRS_MAX_NPORTS);
+    pdu.dmrs_ports.fill(0, pdu.precoding_and_beamforming.get_nof_layers());
 
     cpu_grid->set_all_zero();
     pdsch_processor_notifier_adaptor cpu_notifier;
