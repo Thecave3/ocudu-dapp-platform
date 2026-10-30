@@ -293,6 +293,7 @@ Useful environment hooks:
 | `OCUDU_DU_LOW_EXTRA_DL_RG` | non-negative integer or unset | Adds extra downlink resource grids per cell without changing PHY processing delay. Use this for sustained multi-sector dummy-RU stress when DL grid release jitter causes pool misses. |
 | `OCUDU_PDSCH_CUDA_STREAM_PRIORITY` | `normal`, `high`, `low` | Overrides PDSCH CUDA stream priority for A/B testing. Defaults to normal. |
 | `OCUDU_PUSCH_CUDA_STREAM_PRIORITY` | `normal`, `high`, `low` | Overrides PUSCH CUDA stream priority for A/B testing. Defaults to normal. |
+| `OCUDU_CUDA_DEVICE_SCHEDULE` | `yield`, `blocking`, `spin` | How a blocking CUDA wait behaves in the process: yield between polls (default), sleep on the driver until the work completes, or spin. With `OCUDU_CUDA_SYNC_BLOCKING=1`, `blocking` frees the waiting core entirely; measured per-slot PUSCH latency is unchanged on the GB10. |
 | `OCUDU_OFH_COMPRESSION_IMPL` | `cuda`, `gpu`, `cpu_auto`, `cpu`, `host`, `neon` | Implementation-selection override for both OFH TX compression and RX decompression. |
 | `OCUDU_OFH_TX_COMPRESSION_IMPL` | same as above | Implementation-selection override for OFH TX compression only. |
 | `OCUDU_OFH_RX_COMPRESSION_IMPL` | same as above | Implementation-selection override for OFH RX decompression only. |

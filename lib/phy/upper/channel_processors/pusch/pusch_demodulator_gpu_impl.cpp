@@ -333,6 +333,22 @@ inline void cuda_sync_poll_pause()
   nanosleep(&ts, nullptr);
 }
 
+/// Device schedule flag selected by OCUDU_CUDA_DEVICE_SCHEDULE: yield (default), blocking or spin.
+inline unsigned cuda_device_schedule_flag()
+{
+  static const unsigned flag = []() -> unsigned {
+    const char* value = std::getenv("OCUDU_CUDA_DEVICE_SCHEDULE");
+    if ((value != nullptr) && (std::strcmp(value, "blocking") == 0)) {
+      return cudaDeviceScheduleBlockingSync;
+    }
+    if ((value != nullptr) && (std::strcmp(value, "spin") == 0)) {
+      return cudaDeviceScheduleSpin;
+    }
+    return cudaDeviceScheduleYield;
+  }();
+  return flag;
+}
+
 inline cudaError_t cudaStreamSynchronizeYielding(cudaStream_t stream)
 {
   if (cuda_sync_blocking_enabled()) {
@@ -708,8 +724,9 @@ pusch_demodulator_gpu_impl::pusch_demodulator_gpu_impl(
   }
   (void)cudaGetLastError();
 
-  // Configure CUDA to yield CPU when waiting for GPU operations.
-  err = cudaSetDeviceFlags(cudaDeviceScheduleYield);
+  // How a blocking CUDA wait behaves on this process: yield between polls (default), sleep on the driver until the
+  // work completes (OCUDU_CUDA_DEVICE_SCHEDULE=blocking, frees the core at the cost of wake-up latency), or spin.
+  err = cudaSetDeviceFlags(cuda_device_schedule_flag());
   if (err != cudaSuccess && err != cudaErrorSetOnActiveProcess) {
     // Non-fatal - continue.
   }
