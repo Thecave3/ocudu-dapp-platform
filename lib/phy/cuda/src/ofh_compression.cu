@@ -5,6 +5,7 @@
 
 #include "../include/cuda_gpu_wait_timeout.h"
 #include "ofh_compression.h"
+#include <cstdlib>
 #include <algorithm>
 #include <atomic>
 #include <cstring>
@@ -2646,25 +2647,62 @@ struct ofh_decompress_regions_params {
     unsigned                nof_regions;
 };
 
-/// One thread per PRB over every region of the batch; the per-PRB decoder is the one of the single-region kernels.
+/// Locates the region that holds PRB `index` of the batch (the regions are consecutive in first_prb order).
+__device__ __forceinline__ unsigned decompress_regions_find(const ofh_decompress_regions_params& params, unsigned index)
+{
+    unsigned region = 0;
+    while (index >= params.first_prb[region + 1]) {
+        ++region;
+    }
+    return region;
+}
+
+/// One thread per PRB over every region of the batch (OCUDU_OFH_REGIONS_PRB_PARALLEL=1, A/B reference).
 template <unsigned DATA_WIDTH, bool BFP>
-__global__ void ofh_decompress_regions_kernel_t(uint32_t*                           output_grid,
-                                                const uint8_t*                      input,
-                                                const ofh_decompress_regions_params params,
-                                                unsigned                            prb_size)
+__global__ void ofh_decompress_regions_prb_kernel_t(uint32_t*                           output_grid,
+                                                    const uint8_t*                      input,
+                                                    const ofh_decompress_regions_params params,
+                                                    unsigned                            prb_size)
 {
     unsigned index = blockIdx.x * blockDim.x + threadIdx.x;
     if (index >= params.first_prb[params.nof_regions]) {
         return;
     }
-    unsigned region = 0;
-    while (index >= params.first_prb[region + 1]) {
-        ++region;
-    }
-    const ocudu_ofh_grid_region_t& r   = params.regions[region];
-    unsigned                       prb = index - params.first_prb[region];
+    const unsigned                 region = decompress_regions_find(params, index);
+    const ocudu_ofh_grid_region_t& r      = params.regions[region];
+    const unsigned                 prb    = index - params.first_prb[region];
     decompress_prb_t<DATA_WIDTH, BFP>(output_grid + r.grid_offset_re + prb * NOF_SUBCARRIERS_PER_RB,
                                       input + r.input_offset + static_cast<size_t>(prb) * prb_size);
+}
+
+/// One thread per RE over every region of the batch: the lanes of a PRB decode its twelve REs side by side with
+/// the single-RE decoders, so a symbol of 273 PRBs and 4 ports spreads over 13k threads instead of 1.1k.
+template <unsigned DATA_WIDTH, bool BFP>
+__global__ void ofh_decompress_regions_re_kernel_t(uint32_t*                           output_grid,
+                                                   const uint8_t*                      input,
+                                                   const ofh_decompress_regions_params params,
+                                                   unsigned                            prb_size)
+{
+    unsigned index = blockIdx.x * blockDim.x + threadIdx.x;
+    if (index >= params.first_prb[params.nof_regions] * NOF_SUBCARRIERS_PER_RB) {
+        return;
+    }
+    const unsigned sc        = index % NOF_SUBCARRIERS_PER_RB;
+    const unsigned prb_index = index / NOF_SUBCARRIERS_PER_RB;
+    const unsigned region    = decompress_regions_find(params, prb_index);
+
+    const ocudu_ofh_grid_region_t& r      = params.regions[region];
+    const unsigned                 prb    = prb_index - params.first_prb[region];
+    const uint8_t*                 in_prb = input + r.input_offset + static_cast<size_t>(prb) * prb_size;
+    uint32_t                       value;
+    if constexpr (DATA_WIDTH == 9U) {
+        value = decompress_9b_re<BFP>(in_prb, sc);
+    } else if constexpr (DATA_WIDTH == 12U) {
+        value = decompress_12b_re<BFP>(in_prb, sc);
+    } else {
+        value = decompress_re_t<DATA_WIDTH, BFP>(in_prb, sc);
+    }
+    output_grid[r.grid_offset_re + prb * NOF_SUBCARRIERS_PER_RB + sc] = value;
 }
 
 template <bool BFP>
@@ -2675,30 +2713,32 @@ static bool launch_decompress_regions_width(uint32_t*                           
                                             unsigned                             prb_size,
                                             cudaStream_t                         stream)
 {
-    dim3 block(128);
-    dim3 grid((params.first_prb[params.nof_regions] + block.x - 1U) / block.x);
+    static const bool prb_parallel = [] {
+        const char* v = std::getenv("OCUDU_OFH_REGIONS_PRB_PARALLEL");
+        return (v != nullptr) && (v[0] == '1');
+    }();
+    const unsigned nof_prbs = params.first_prb[params.nof_regions];
+    dim3           block(prb_parallel ? 128 : 256);
+    dim3           grid(((prb_parallel ? nof_prbs : nof_prbs * NOF_SUBCARRIERS_PER_RB) + block.x - 1U) / block.x);
+#define OFH_LAUNCH_REGIONS(W) \
+    do { \
+        if (prb_parallel) { \
+            ofh_decompress_regions_prb_kernel_t<W, BFP><<<grid, block, 0, stream>>>(output_grid, input, params, prb_size); \
+        } else { \
+            ofh_decompress_regions_re_kernel_t<W, BFP><<<grid, block, 0, stream>>>(output_grid, input, params, prb_size); \
+        } \
+        return true; \
+    } while (0)
     switch (data_width) {
-        case 8:
-            ofh_decompress_regions_kernel_t<8, BFP><<<grid, block, 0, stream>>>(output_grid, input, params, prb_size);
-            return true;
-        case 9:
-            ofh_decompress_regions_kernel_t<9, BFP><<<grid, block, 0, stream>>>(output_grid, input, params, prb_size);
-            return true;
-        case 10:
-            ofh_decompress_regions_kernel_t<10, BFP><<<grid, block, 0, stream>>>(output_grid, input, params, prb_size);
-            return true;
-        case 12:
-            ofh_decompress_regions_kernel_t<12, BFP><<<grid, block, 0, stream>>>(output_grid, input, params, prb_size);
-            return true;
-        case 14:
-            ofh_decompress_regions_kernel_t<14, BFP><<<grid, block, 0, stream>>>(output_grid, input, params, prb_size);
-            return true;
-        case 16:
-            ofh_decompress_regions_kernel_t<16, BFP><<<grid, block, 0, stream>>>(output_grid, input, params, prb_size);
-            return true;
-        default:
-            return false;
+        case 8: OFH_LAUNCH_REGIONS(8);
+        case 9: OFH_LAUNCH_REGIONS(9);
+        case 10: OFH_LAUNCH_REGIONS(10);
+        case 12: OFH_LAUNCH_REGIONS(12);
+        case 14: OFH_LAUNCH_REGIONS(14);
+        case 16: OFH_LAUNCH_REGIONS(16);
+        default: return false;
     }
+#undef OFH_LAUNCH_REGIONS
 }
 
 __global__ void copy_decompressed_re_kernel(uint32_t*       output,
