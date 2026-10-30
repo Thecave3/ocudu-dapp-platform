@@ -60,6 +60,31 @@ nr_ldpc_status_t ldpc_encoder_encode_batch(ldpc_encoder_handle_t handle,
 void ldpc_encoder_destroy(ldpc_encoder_handle_t handle);
 
 /**
+ * @brief Base graph of a configured encoder in CSR form on the device, for kernels that encode on their own.
+ *
+ * The pointers stay valid until the next ldpc_encoder_configure() or ldpc_encoder_destroy() of the handle.
+ */
+typedef struct {
+  const int*     d_row_ptr;       ///< Entries of row r are [d_row_ptr[r], d_row_ptr[r + 1]).
+  const int8_t*  d_col_idx;       ///< Column of each entry.
+  const int16_t* d_shifts;        ///< Circulant shift of each entry, negative when the entry is absent.
+  int            base_graph;      ///< 1 or 2.
+  int            lifting_set_idx; ///< Lifting set index of Z.
+  int            Z;               ///< Lifting size.
+  int            Kb;              ///< Systematic columns.
+  int            N;               ///< Columns of the codeword.
+  int            M;               ///< Rows of the base graph.
+  int            input_words;     ///< Words per codeblock in the encoder input.
+  int            output_words;    ///< Words per codeword in the encoder output.
+} ldpc_encoder_graph_t;
+
+/**
+ * @brief Gets the base graph of a configured encoder.
+ * @return NR_LDPC_SUCCESS, or NR_LDPC_ERROR_INVALID_CONFIG when the encoder is not configured.
+ */
+nr_ldpc_status_t ldpc_encoder_get_graph(ldpc_encoder_handle_t handle, ldpc_encoder_graph_t* graph);
+
+/**
  * @brief Get input words for encoder
  */
 int ldpc_encoder_get_input_words(ldpc_encoder_handle_t handle);

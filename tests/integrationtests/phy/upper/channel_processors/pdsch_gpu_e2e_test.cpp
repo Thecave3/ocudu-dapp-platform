@@ -23,6 +23,7 @@
 #include "ocudu/ran/pdsch/pdsch_mcs.h"
 #include "ocudu/ran/precoding/precoding_codebooks.h"
 #include "ocudu/ran/resource_allocation/rb_interval.h"
+#include "ocudu/ran/sch/ldpc_base_graph.h"
 #include "ocudu/ran/sch/sch_dmrs_power.h"
 #include "ocudu/ran/sch/sch_mcs.h"
 #include "ocudu/ran/sch/sch_segmentation.h"
@@ -33,6 +34,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <array>
 #include <gtest/gtest.h>
 #include <limits>
 #include <numeric>
@@ -2246,6 +2248,73 @@ TEST(PdschGpuRealGridMapper, SupportedResidentMappingsMatchHostMapper)
   }
 }
 #endif
+
+namespace {
+
+/// Segmentation of a transmission's transport block.
+struct tb_segmentation {
+  ldpc_base_graph_type base_graph;
+  unsigned             nof_codeblocks;
+  unsigned             lifting_size;
+};
+
+tb_segmentation segment(const pdsch_gpu_e2e_params& params)
+{
+  const sch_mcs_description mcs_descr = pdsch_mcs_get_config(params.mcs_table, params.mcs_index);
+  const units::bits         tbs(calculate_tbs(mcs_descr,
+                                      params.nof_prb,
+                                      params.nof_layers,
+                                      params.dmrs_cfg_type,
+                                      make_dmrs_symbol_mask(params.dmrs_symbols),
+                                      params.nof_cdm_groups_without_data,
+                                      params.nof_symbols));
+  const ldpc_base_graph_type bg = get_ldpc_base_graph(mcs_descr.get_normalised_target_code_rate(), tbs);
+  const unsigned             nof_codeblocks = compute_nof_codeblocks(tbs, bg);
+  return {bg, nof_codeblocks, compute_lifting_size(tbs, bg, nof_codeblocks)};
+}
+
+/// Edge shapes of the fused transport-block encoder at the lifting size 384: one codeblock of either base graph,
+/// where the transport-block CRC lands in the only segment, and the smallest multi-codeblock transport block,
+/// where the last segment carries it. Each is the first single-layer allocation that segments that way.
+std::vector<pdsch_gpu_e2e_params> fused_encode_shapes()
+{
+  struct target {
+    ldpc_base_graph_type base_graph;
+    unsigned             nof_codeblocks;
+  };
+  static constexpr std::array<target, 3> targets = {
+      {{ldpc_base_graph_type::BG1, 1}, {ldpc_base_graph_type::BG2, 1}, {ldpc_base_graph_type::BG1, 2}}};
+  static constexpr std::array<unsigned, 5> mcs_indices = {0, 4, 9, 16, 27};
+
+  std::vector<pdsch_gpu_e2e_params> shapes;
+  for (const target& t : targets) {
+    bool found = false;
+    for (unsigned mcs : mcs_indices) {
+      for (unsigned nof_prb = 1; (nof_prb <= 273) && !found; ++nof_prb) {
+        const pdsch_gpu_e2e_params params{
+            pdsch_mcs_table::qam64, sch_mcs_index(mcs), nof_prb, 1, 0, dmrs_profile::double_symbol, 2};
+        const tb_segmentation seg = segment(params);
+        if ((seg.base_graph == t.base_graph) && (seg.nof_codeblocks == t.nof_codeblocks) && (seg.lifting_size == 384)) {
+          shapes.push_back(params);
+          found = true;
+        }
+      }
+      if (found) {
+        break;
+      }
+    }
+  }
+  return shapes;
+}
+
+} // namespace
+
+TEST(PdschGpuFusedEncode, EveryEdgeShapeExists)
+{
+  ASSERT_EQ(fused_encode_shapes().size(), 3U);
+}
+
+INSTANTIATE_TEST_SUITE_P(PdschGpuFusedEncodeShapes, PdschGpuE2eFixture, ::testing::ValuesIn(fused_encode_shapes()));
 
 INSTANTIATE_TEST_SUITE_P(
     PdschGpuE2eSweep,

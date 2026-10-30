@@ -22,6 +22,7 @@
 #include "rate_matching.h"
 #include "scrambling.h"
 #include "pdsch_fused.h"
+#include "ldpc_encode_words.cuh"
 #include <cuda_fp16.h>
 #include <cstdlib>
 #include <cstring>
@@ -458,7 +459,38 @@ struct tb_encoder_ctx {
 
     /// When true, configure must never cudaMalloc/cudaFree (resident RT lane mode).
     bool rt_locked = false;
+    // Fused transport-block encode. One encode of the handle is in flight at a time: the kernels share the packed
+    // base graph, the TB CRC accumulator and the correction bases.
+    /// CRC tables the fused kernels stage into shared memory.
+    uint32_t* d_fused_crc_tables = nullptr;
+    /// Packed base graph of the configured encoder.
+    uint32_t* d_fused_graph = nullptr;
+    /// TB CRC accumulator and block counter, zero between launches.
+    uint32_t* d_fused_sync = nullptr;
+    /// Base graph and lifting set the packed graph holds; invalid until the first pack.
+    int fused_graph_base_graph  = 0;
+    int fused_graph_lifting_set = -1;
+    /// True once a captured graph packs the base graph: a replay rewrites it unseen, so every launch packs again.
+    bool fused_graph_captured = false;
+    /// Words of a correction basis: 24 codewords of the widest base graph.
+    static constexpr int FUSED_BASIS_WORDS = 24 * 68 * ldpc_words::WORDS;
+    /// Correction bases of the transport-block shapes seen last.
+    struct fused_correction_slot {
+        uint32_t* d_basis      = nullptr;
+        int       base_graph   = 0;
+        int       lifting_set  = -1;
+        int       cb_info_bits = 0;
+        int       cb_crc_bits  = -1;
+    };
+    static constexpr int  FUSED_CORRECTION_SLOTS = 4;
+    fused_correction_slot fused_correction[FUSED_CORRECTION_SLOTS];
+    int                   fused_correction_next = 0;
+    /// Basis of a captured launch, computed on every replay.
+    uint32_t* d_fused_capture_basis = nullptr;
 };
+
+/// Allocates and uploads the CRC tables of the fused transport-block encode; false leaves *d_tables null.
+static bool fused_tb_tables_create(uint32_t** d_tables);
 
 static bool pdsch_cuda_graphs_enabled() {
     // Default OFF. Graph capture/instantiate is a host CUDA API tax: nsys under multi-cell
@@ -1369,6 +1401,23 @@ nr_ldpc_status_t tb_encoder_create(tb_encoder_handle_t* handle) {
     if (err != cudaSuccess) goto alloc_failed;
     ctx->alloc_crc_chunks = MAX_CRC24A_CHUNKS;
 
+    if (!fused_tb_tables_create(&ctx->d_fused_crc_tables)) {
+        err = cudaErrorMemoryAllocation;
+        goto alloc_failed;
+    }
+    err = cudaMalloc(&ctx->d_fused_graph, ldpc_words::GRAPH_WORDS * sizeof(uint32_t));
+    if (err != cudaSuccess) goto alloc_failed;
+    err = cudaMalloc(&ctx->d_fused_sync, 2 * sizeof(uint32_t));
+    if (err != cudaSuccess) goto alloc_failed;
+    for (auto& slot : ctx->fused_correction) {
+        err = cudaMalloc(&slot.d_basis, tb_encoder_ctx::FUSED_BASIS_WORDS * sizeof(uint32_t));
+        if (err != cudaSuccess) goto alloc_failed;
+    }
+    err = cudaMalloc(&ctx->d_fused_capture_basis, tb_encoder_ctx::FUSED_BASIS_WORDS * sizeof(uint32_t));
+    if (err != cudaSuccess) goto alloc_failed;
+    err = cudaMemset(ctx->d_fused_sync, 0, 2 * sizeof(uint32_t));
+    if (err != cudaSuccess) goto alloc_failed;
+
     // PRE-ALLOCATE ALL BUFFERS TO MAX SIZE
     // Avoid cudaMalloc/cudaFree in the slot hot path.
     err = cudaMalloc(&ctx->d_tb_with_crc, MAX_TB_WITH_CRC_BYTES);
@@ -1416,6 +1465,13 @@ alloc_failed:
     if (ctx->d_cb_bits) cudaFree(ctx->d_cb_bits);
     if (ctx->d_tb_with_crc) cudaFree(ctx->d_tb_with_crc);
     if (ctx->d_crc_chunk_sizes) cudaFree(ctx->d_crc_chunk_sizes);
+    if (ctx->d_fused_crc_tables) cudaFree(ctx->d_fused_crc_tables);
+    if (ctx->d_fused_graph) cudaFree(ctx->d_fused_graph);
+    if (ctx->d_fused_sync) cudaFree(ctx->d_fused_sync);
+    if (ctx->d_fused_capture_basis) cudaFree(ctx->d_fused_capture_basis);
+    for (auto& slot : ctx->fused_correction) {
+        if (slot.d_basis) cudaFree(slot.d_basis);
+    }
     if (ctx->d_crc_chunk_crcs) cudaFree(ctx->d_crc_chunk_crcs);
     if (ctx->d_crc) cudaFree(ctx->d_crc);
     scrambler_destroy(ctx->scrambler);
@@ -1445,6 +1501,13 @@ void tb_encoder_destroy(tb_encoder_handle_t handle) {
     if (handle->d_interleaved) cudaFree(handle->d_interleaved);
     if (handle->d_scrambled) cudaFree(handle->d_scrambled);
     if (handle->d_crc_chunk_sizes) cudaFree(handle->d_crc_chunk_sizes);
+    if (handle->d_fused_crc_tables) cudaFree(handle->d_fused_crc_tables);
+    if (handle->d_fused_graph) cudaFree(handle->d_fused_graph);
+    if (handle->d_fused_sync) cudaFree(handle->d_fused_sync);
+    if (handle->d_fused_capture_basis) cudaFree(handle->d_fused_capture_basis);
+    for (auto& slot : handle->fused_correction) {
+        if (slot.d_basis) cudaFree(slot.d_basis);
+    }
     if (handle->d_crc_chunk_crcs) cudaFree(handle->d_crc_chunk_crcs);
     if (handle->d_crc) cudaFree(handle->d_crc);
 
@@ -2453,6 +2516,546 @@ struct tb_bf16_grid_output {
     pdsch_precoding_weights_t weights = {};
 };
 
+
+extern "C++" {
+// ============================================================================
+// FUSED TRANSPORT BLOCK ENCODE (Z = 384)
+//
+// One kernel per transport block, one block of 384 threads per codeblock:
+// the block cuts its codeblock out of the transport block, attaches the CB
+// CRC and encodes the codeword on 32-bit words (ldpc_encode_words.cuh).
+// The TB CRC is distributed: every block folds the CRC24A of its own segment,
+// scaled to the segment's position, into a device accumulator; the last
+// block to finish reads the complete CRC and adds the correction to the last
+// codeword, which was encoded with zero CRC bits. CRC and encoding are linear
+// over GF(2), so the correction is the codeword of the CRC bits alone.
+// ============================================================================
+
+namespace {
+
+constexpr int FUSED_TB_THREADS   = ldpc_words::THREADS;
+constexpr int FUSED_TB_WARPS     = FUSED_TB_THREADS / 32;
+/// Shifts by 4 * 2^i bytes, i < 9: any m < 384 words.
+constexpr int TB_CRC24_WORD_LEVELS = 9;
+/// Shifts by 2^i bits, i < 21: any transport block.
+constexpr int TB_CRC24A_BIT_LEVELS = 21;
+constexpr uint32_t TB_CRC24A_GENERATOR = 0x864CFBu;
+
+// Layout of the CRC table buffer the fused kernels stage into shared memory. The slicing tables follow
+// S3 = byte table, S[k-1][i] = (S[k][i] << 8) ^ S3[S[k][i] >> 16]. A multiplication by a constant is a 24 x 24 bit
+// matrix: row j holds the input bits that feed output bit j.
+/// 4 x 256.
+constexpr int TB_CRC24A_SLICE     = 0;
+/// 4 x 256.
+constexpr int TB_CRC24B_SLICE     = TB_CRC24A_SLICE + 4 * 256;
+/// x^(32 * 2^i), 9 x 24.
+constexpr int TB_CRC24A_WORD_ROWS = TB_CRC24B_SLICE + 4 * 256;
+/// 9 x 24.
+constexpr int TB_CRC24B_WORD_ROWS = TB_CRC24A_WORD_ROWS + TB_CRC24_WORD_LEVELS * 24;
+/// x^(2^i), 21 x 24.
+constexpr int TB_CRC24A_BIT_ROWS  = TB_CRC24B_WORD_ROWS + TB_CRC24_WORD_LEVELS * 24;
+/// x^24 under CRC24B.
+constexpr int TB_CRC24B_X24_ROWS  = TB_CRC24A_BIT_ROWS + TB_CRC24A_BIT_LEVELS * 24;
+constexpr int TB_CRC24_TABLE_WORDS = TB_CRC24B_X24_ROWS + 24;
+
+static uint32_t tb_crc24_step_host(uint32_t a, uint32_t poly) {
+    return ((a & 0x800000u) != 0) ? (((a << 1) ^ poly) & 0xFFFFFFu) : ((a << 1) & 0xFFFFFFu);
+}
+
+static uint32_t tb_gf24_multiply_host(uint32_t a, uint32_t b, uint32_t poly) {
+    uint32_t r = 0;
+    while (b != 0) {
+        if (b & 1u) {
+            r ^= a;
+        }
+        b >>= 1;
+        a = tb_crc24_step_host(a, poly);
+    }
+    return r;
+}
+
+/// x^n mod G(x).
+static uint32_t tb_crc24_x_power_host(int n, uint32_t poly) {
+    uint32_t r = 1;
+    for (int i = 0; i < n; ++i) {
+        r = tb_crc24_step_host(r, poly);
+    }
+    return r;
+}
+
+/// Rows of the matrix of the multiplication by x^n: row j has bit k set when input bit k feeds output bit j.
+static void tb_crc24_rows_host(uint32_t* rows, int n, uint32_t poly) {
+    const uint32_t power = tb_crc24_x_power_host(n, poly);
+    for (int j = 0; j < 24; ++j) {
+        rows[j] = 0;
+    }
+    for (int k = 0; k < 24; ++k) {
+        const uint32_t image = tb_gf24_multiply_host(1u << k, power, poly);
+        for (int j = 0; j < 24; ++j) {
+            rows[j] |= ((image >> j) & 1u) << k;
+        }
+    }
+}
+
+static void tb_crc24_slice_host(uint32_t* slice, uint32_t poly) {
+    uint32_t* byte_table = slice + 3 * 256;
+    for (uint32_t i = 0; i < 256; ++i) {
+        byte_table[i] = tb_gf24_multiply_host(i << 16, tb_crc24_x_power_host(8, poly), poly);
+    }
+    for (int k = 2; k >= 0; --k) {
+        for (int i = 0; i < 256; ++i) {
+            const uint32_t next = slice[(k + 1) * 256 + i];
+            slice[k * 256 + i]  = ((next << 8) ^ byte_table[(next >> 16) & 0xFFu]) & 0xFFFFFFu;
+        }
+    }
+}
+
+
+/// A CRC24 as the fused kernel computes it, over its tables in shared memory.
+struct tb_crc24 {
+    /// 4 x 256.
+    const uint32_t* s_slice;
+    /// Multiplication by x^(32 * 2^i), i < TB_CRC24_WORD_LEVELS.
+    const uint32_t* word_rows;
+    uint32_t        poly;
+
+    /// The state multiplied by the constant of a row matrix.
+    __device__ __forceinline__ static uint32_t multiply(uint32_t crc, const uint32_t* rows) {
+        uint32_t r[4] = {0u, 0u, 0u, 0u};
+        #pragma unroll
+        for (int j = 0; j < 24; ++j) {
+            r[j & 3] |= static_cast<uint32_t>(__popc(crc & rows[j]) & 1) << j;
+        }
+        return r[0] | r[1] | r[2] | r[3];
+    }
+    /// CRC of the four bytes of a word (lowest address first) from the zero state.
+    __device__ __forceinline__ uint32_t word(uint32_t w) const {
+        return s_slice[w & 0xFFu] ^ s_slice[256 + ((w >> 8) & 0xFFu)] ^ s_slice[512 + ((w >> 16) & 0xFFu)] ^
+               s_slice[768 + (w >> 24)];
+    }
+    __device__ __forceinline__ uint32_t bytes(uint32_t crc, const uint8_t* b, int n) const {
+        for (int i = 0; i < n; ++i) {
+            crc = ((crc << 8) ^ s_slice[768 + (((crc >> 16) ^ b[i]) & 0xFFu)]) & 0xFFFFFFu;
+        }
+        return crc;
+    }
+    __device__ __forceinline__ uint32_t bit(uint32_t crc, uint32_t in) const {
+        return ((crc << 1) ^ ((((crc >> 23) ^ in) & 1u) ? poly : 0u)) & 0xFFFFFFu;
+    }
+};
+
+/// CRC of nof_bits bits held in words of shared memory (first bit of each byte in its MSB), by the whole block.
+/// The whole words are placed one per thread, right-aligned so that thread t's word is followed by 383 - t
+/// words, and summed as a Horner scheme: at each level the even partner is advanced by the level's words and the
+/// odd one added, within the warps by shuffles and then across them. The final bytes and bits are appended.
+/// nof_bits is at most 32 * THREADS. Every thread calls it; the result is valid in thread 0.
+__device__ __forceinline__ uint32_t
+tb_crc24_block(const tb_crc24& crc, const uint32_t* words, int nof_bits, uint32_t* s_warp_sum) {
+    const int t    = threadIdx.x;
+    const int lane = t & 31;
+    const int W    = nof_bits / 32;
+    const int k    = t - (FUSED_TB_THREADS - W);
+    uint32_t  acc  = (k >= 0) ? crc.word(words[k]) : 0u;
+    #pragma unroll
+    for (int level = 0; level < 5; ++level) {
+        const uint32_t odd = __shfl_down_sync(0xFFFFFFFFu, acc, 1 << level);
+        acc                = tb_crc24::multiply(acc, crc.word_rows + 24 * level) ^ odd;
+    }
+    if (lane == 0) {
+        s_warp_sum[t >> 5] = acc;
+    }
+    __syncthreads();
+    uint32_t result = 0;
+    if (t < 32) {
+        // The warp sums continue the scheme on warp 0, padded with zero sums ahead to a power of two.
+        constexpr int PAD = 16 - FUSED_TB_WARPS;
+        acc = ((lane >= PAD) && (lane < 16)) ? s_warp_sum[lane - PAD] : 0u;
+        #pragma unroll
+        for (int level = 5; level < 9; ++level) {
+            const uint32_t odd = __shfl_down_sync(0xFFFFFFFFu, acc, 1 << (level - 5));
+            acc                = tb_crc24::multiply(acc, crc.word_rows + 24 * level) ^ odd;
+        }
+        result = acc;
+    }
+    if (t == 0) {
+        const uint8_t* tail = reinterpret_cast<const uint8_t*>(words) + 4 * W;
+        result              = crc.bytes(result, tail, (nof_bits - 32 * W) / 8);
+        for (int b = 0; b < (nof_bits & 7); ++b) {
+            result = crc.bit(result, (tail[(nof_bits - 32 * W) / 8] >> (7 - b)) & 1u);
+        }
+    }
+    __syncthreads();
+    return result;
+}
+
+/// CRC24A state advanced over n zero bits, computed by warp 0 (24 lanes, one output bit each) with the bit
+/// matrices in shared memory; valid in every lane.
+__device__ __forceinline__ uint32_t tb_crc24a_shift_bits_warp(uint32_t crc, int n, const uint32_t* s_bit_rows) {
+    const int lane = threadIdx.x & 31;
+    #pragma unroll
+    for (int level = 0; level < TB_CRC24A_BIT_LEVELS; ++level) {
+        if ((n >> level) & 1) {
+            const uint32_t bit = (lane < 24) ? (__popc(crc & s_bit_rows[24 * level + lane]) & 1u) : 0u;
+            crc                = __ballot_sync(0xFFFFFFFFu, bit != 0u);
+        }
+    }
+    return crc;
+}
+
+/// The bit stream the codeblocks are cut from: the transport block, then zeros (the TB CRC bits are added later).
+struct tb_bit_stream {
+    const uint8_t* bytes;
+    int            nof_bytes;
+
+    __device__ __forceinline__ uint32_t byte(int i) const { return (i < nof_bytes) ? bytes[i] : 0u; }
+
+    /// 32 bits from bit position pos, first bit in the MSB, the ones beyond nof_bits cleared.
+    __device__ __forceinline__ uint32_t window(int pos, int nof_bits) const {
+        const int      first = pos >> 3;
+        const int      off   = pos & 7;
+        const uint32_t hi    = (byte(first) << 24) | (byte(first + 1) << 16) | (byte(first + 2) << 8) | byte(first + 3);
+        uint32_t       bits  = (off == 0) ? hi : ((hi << off) | (byte(first + 4) >> (8 - off)));
+        if (nof_bits < 32) {
+            bits &= (nof_bits <= 0) ? 0u : (0xFFFFFFFFu << (32 - nof_bits));
+        }
+        return bits;
+    }
+};
+
+struct fused_tb_encode_params {
+    const uint8_t*       d_tb;
+    /// A, a multiple of 8.
+    int                  tb_bits;
+    uint32_t*            d_encoded;
+    /// Words per codeword.
+    int                  encoded_stride;
+    int                  num_cbs;
+    /// Bits of the stream per codeblock, L.
+    int                  cb_info_bits;
+    /// 24, or 0 for a single codeblock.
+    int                  cb_crc_bits;
+    /// Words per codeblock (Kb * 12).
+    int                  cb_words;
+    const uint32_t*      d_packed_graph;
+    const uint32_t*      d_crc_tables;
+    /// [0] TB CRC accumulator, [1] blocks done; both zero between launches.
+    uint32_t*            d_sync;
+    /// 24 codewords: the correction of TB CRC bit 23 - j is codeword j.
+    uint32_t*            d_correction;
+    ldpc_encoder_graph_t graph;
+};
+
+constexpr int FUSED_TB_CORRECTION_CODEWORDS = 24;
+
+/// Sets the 24 bits of value at bit position pos of a word buffer in stream order.
+__device__ __forceinline__ void tb_set_24_bits(uint32_t* words, int pos, uint32_t value) {
+    for (int i = 0; i < 24; ++i) {
+        if ((value >> (23 - i)) & 1u) {
+            const int p = pos + i;
+            words[p >> 5] |= 1u << (((p & 31) >> 3) * 8 + 7 - (p & 7));
+        }
+    }
+}
+
+/// Shared memory of a block of the fused kernels and its staged contents.
+struct fused_tb_block {
+    /// Codeblock in stream order, cb_words.
+    uint32_t*         cbw;
+    /// Codeword columns, N * WORDS.
+    uint32_t*         code;
+    /// Encoder scratch.
+    uint32_t*         scratch;
+    /// CRC tables, TB_CRC24_TABLE_WORDS.
+    uint32_t*         tables;
+    uint32_t*         warp_sum;
+    ldpc_words::graph graph;
+    tb_crc24          crc24a;
+    tb_crc24          crc24b;
+
+    /// Lays the block out over dynamic shared memory and stages the graph and tables; every thread calls it and
+    /// the block is synchronised on return.
+    __device__ __forceinline__ static fused_tb_block stage(uint32_t* s_dynamic, uint32_t* s_warp_sum,
+                                                           const fused_tb_encode_params& p) {
+        fused_tb_block b;
+        b.cbw      = s_dynamic;
+        b.code     = b.cbw + p.cb_words;
+        b.scratch  = b.code + p.graph.N * ldpc_words::WORDS;
+        b.tables   = b.scratch + ldpc_words::SCRATCH_WORDS;
+        b.warp_sum = s_warp_sum;
+        b.graph    = ldpc_words::stage_graph(b.tables + TB_CRC24_TABLE_WORDS, p.d_packed_graph, p.graph.Kb,
+                                             p.graph.N, p.graph.M, p.graph.base_graph, p.graph.lifting_set_idx);
+        ldpc_words::stage_words(b.tables, p.d_crc_tables, TB_CRC24_TABLE_WORDS);
+        b.crc24a = {b.tables + TB_CRC24A_SLICE, b.tables + TB_CRC24A_WORD_ROWS, TB_CRC24A_GENERATOR};
+        b.crc24b = {b.tables + TB_CRC24B_SLICE, b.tables + TB_CRC24B_WORD_ROWS, CRC24B_POLY_NO_MSB};
+        __syncthreads();
+        return b;
+    }
+
+    /// Words of dynamic shared memory the block needs.
+    static size_t words(const fused_tb_encode_params& p) {
+        return static_cast<size_t>(p.cb_words + p.graph.N * ldpc_words::WORDS + ldpc_words::SCRATCH_WORDS +
+                                   TB_CRC24_TABLE_WORDS + ldpc_words::GRAPH_WORDS);
+    }
+
+    /// Encodes the codeblock in cbw, whose CB CRC is attached, into code; col_mask names the systematic
+    /// columns that may be nonzero.
+    __device__ __forceinline__ void encode(const fused_tb_encode_params& p, uint64_t col_mask) const {
+        for (int w = threadIdx.x; w < p.graph.N * ldpc_words::WORDS; w += FUSED_TB_THREADS) {
+            code[w] = (w < p.cb_words) ? ldpc_words::reverse_bits_in_bytes(cbw[w]) : 0u;
+        }
+        __syncthreads();
+        ldpc_words::encode_z384(code, scratch, graph, col_mask);
+    }
+};
+
+__global__ void __launch_bounds__(FUSED_TB_THREADS) fused_tb_encode_z384_kernel(const fused_tb_encode_params p)
+{
+    extern __shared__ uint32_t s_fused_tb[];
+    __shared__ uint32_t        s_warp_sum[FUSED_TB_WARPS];
+    __shared__ uint32_t        s_tb_crc;
+    __shared__ bool            s_last;
+    const fused_tb_block       b = fused_tb_block::stage(s_fused_tb, s_warp_sum, p);
+
+    const int cb        = blockIdx.x;
+    const int last_cb   = p.num_cbs - 1;
+    const int start_bit = cb * p.cb_info_bits;
+
+    // The codeblock's bits; the TB CRC, CB CRC and filler positions stay zero.
+    const tb_bit_stream stream = {p.d_tb, p.tb_bits / 8};
+    for (int w = threadIdx.x; w < p.cb_words; w += FUSED_TB_THREADS) {
+        b.cbw[w] = __byte_perm(stream.window(start_bit + 32 * w, p.cb_info_bits - 32 * w), 0, 0x0123);
+    }
+    __syncthreads();
+
+    // This segment's share of the TB CRC: the CRC of its transport-block bits, advanced over the bits after it.
+    const int segment_bits = (cb < last_cb) ? p.cb_info_bits : (p.cb_info_bits - 24);
+    uint32_t  partial      = tb_crc24_block(b.crc24a, b.cbw, segment_bits, b.warp_sum);
+    if (threadIdx.x < 32) {
+        partial = __shfl_sync(0xFFFFFFFFu, partial, 0);
+        partial = tb_crc24a_shift_bits_warp(partial, p.tb_bits - start_bit - segment_bits, b.tables + TB_CRC24A_BIT_ROWS);
+    }
+
+    if (p.cb_crc_bits > 0) {
+        const uint32_t crc = tb_crc24_block(b.crc24b, b.cbw, p.cb_info_bits, b.warp_sum);
+        if (threadIdx.x == 0) {
+            tb_set_24_bits(b.cbw, p.cb_info_bits, crc);
+        }
+        __syncthreads();
+    }
+    b.encode(p, ~0ull);
+    uint32_t* out = p.d_encoded + static_cast<size_t>(cb) * p.encoded_stride;
+    for (int w = threadIdx.x; w < p.graph.N * ldpc_words::WORDS; w += FUSED_TB_THREADS) {
+        out[w] = ldpc_words::reverse_bits_in_bytes(b.code[w]);
+    }
+
+    // Publish the codeword and the share, then count the block in; the fence between the two atomics orders the
+    // share before the count for the last block. Every block reaches this point, so the last block leaves the
+    // accumulator and the counter zero for the next launch.
+    __threadfence();
+    __syncthreads();
+    if (threadIdx.x == 0) {
+        atomicXor(p.d_sync, partial);
+        __threadfence();
+        s_last = (atomicAdd(p.d_sync + 1, 1u) == static_cast<uint32_t>(last_cb));
+    }
+    __syncthreads();
+    if (!s_last) {
+        return;
+    }
+    if (threadIdx.x == 0) {
+        __threadfence();
+        s_tb_crc = atomicExch(p.d_sync, 0u);
+        atomicExch(p.d_sync + 1, 0u);
+    }
+    __syncthreads();
+
+    // The correction of the last codeword: the sum of the basis codewords of the TB CRC bits that are set. Every
+    // basis word is loaded and masked so the loads overlap instead of waiting on one another.
+    uint32_t* last_out = p.d_encoded + static_cast<size_t>(last_cb) * p.encoded_stride;
+    for (int w = threadIdx.x; w < p.graph.N * ldpc_words::WORDS; w += FUSED_TB_THREADS) {
+        uint32_t basis[FUSED_TB_CORRECTION_CODEWORDS];
+        #pragma unroll
+        for (int j = 0; j < FUSED_TB_CORRECTION_CODEWORDS; ++j) {
+            basis[j] = p.d_correction[j * p.encoded_stride + w];
+        }
+        uint32_t correction = 0;
+        #pragma unroll
+        for (int j = 0; j < FUSED_TB_CORRECTION_CODEWORDS; ++j) {
+            correction ^= (0u - ((s_tb_crc >> (23 - j)) & 1u)) & basis[j];
+        }
+        last_out[w] ^= correction;
+    }
+}
+
+/// Basis codewords of the TB CRC correction: block j encodes the codeblock whose only set bit is TB CRC bit
+/// 23 - j, the last 24 information bits of the last codeblock, with the CB CRC that bit adds (the bit advanced
+/// by 24 bits). The bits lie in at most two systematic columns each, so the other columns are skipped.
+__global__ void __launch_bounds__(FUSED_TB_THREADS) fused_tb_correction_z384_kernel(const fused_tb_encode_params p)
+{
+    extern __shared__ uint32_t s_fused_tb[];
+    __shared__ uint32_t        s_warp_sum[FUSED_TB_WARPS];
+    const fused_tb_block       b = fused_tb_block::stage(s_fused_tb, s_warp_sum, p);
+    const int                  j = blockIdx.x;
+
+    for (int w = threadIdx.x; w < p.cb_words; w += FUSED_TB_THREADS) {
+        b.cbw[w] = 0;
+    }
+    __syncthreads();
+    if (threadIdx.x == 0) {
+        const uint32_t bit = 1u << (23 - j);
+        tb_set_24_bits(b.cbw, p.cb_info_bits - 24, bit);
+        if (p.cb_crc_bits > 0) {
+            tb_set_24_bits(b.cbw, p.cb_info_bits, tb_crc24::multiply(bit, b.tables + TB_CRC24B_X24_ROWS));
+        }
+    }
+    __syncthreads();
+    uint64_t col_mask = 0;
+    for (int bit = p.cb_info_bits - 24; bit < p.cb_info_bits + p.cb_crc_bits; bit += ldpc_words::Z) {
+        col_mask |= 1ull << (bit / ldpc_words::Z);
+    }
+    col_mask |= 1ull << ((p.cb_info_bits + p.cb_crc_bits - 1) / ldpc_words::Z);
+    b.encode(p, col_mask);
+    uint32_t* out = p.d_correction + static_cast<size_t>(j) * p.encoded_stride;
+    for (int w = threadIdx.x; w < p.graph.N * ldpc_words::WORDS; w += FUSED_TB_THREADS) {
+        out[w] = ldpc_words::reverse_bits_in_bytes(b.code[w]);
+    }
+}
+
+__global__ void fused_tb_pack_graph_kernel(uint32_t* d_packed, const int* row_ptr, const int8_t* col_idx,
+                                           const int16_t* shifts, int M) {
+    ldpc_words::pack_graph(d_packed, row_ptr, col_idx, shifts, M);
+}
+
+static bool fused_tb_encode_enabled() {
+    static const bool enabled = env_flag_enabled_default("OCUDU_PDSCH_FUSED_TB_ENCODE", true);
+    return enabled;
+}
+
+/// Runs the fused kernel for the handle's transport block when its shape allows it; false leaves the separate
+/// CRC, segmentation and encoder launches to the caller. A CUDA error pending on entry is left to the caller.
+static bool launch_fused_tb_encode(tb_encoder_ctx* handle, const uint8_t* d_tb_input, cudaStream_t stream) {
+    if (!fused_tb_encode_enabled() || (handle->d_fused_crc_tables == nullptr) || (handle->d_fused_graph == nullptr) ||
+        (handle->d_fused_sync == nullptr) || (handle->d_fused_capture_basis == nullptr) ||
+        (cudaPeekAtLastError() != cudaSuccess)) {
+        return false;
+    }
+    ldpc_encoder_graph_t graph = {};
+    if (ldpc_encoder_get_graph(handle->ldpc_enc, &graph) != NR_LDPC_SUCCESS) {
+        return false;
+    }
+    const nr_tb_config_t& tb       = handle->tb_cfg;
+    const int             tb_bits  = handle->config.tb_size_bits;
+    const int             cb_words = graph.Kb * ldpc_words::WORDS;
+    const int             cb_info  = graph.Kb * graph.Z - tb.ldpc_cfg.num_filler_bits - tb.cb_crc_bits;
+    if ((graph.Z != ldpc_words::Z) || (graph.M > ldpc_words::MAX_ROWS) || (graph.input_words != cb_words) ||
+        (cb_words > FUSED_TB_THREADS) || (graph.output_words != graph.N * ldpc_words::WORDS) ||
+        (FUSED_TB_CORRECTION_CODEWORDS * graph.output_words > tb_encoder_ctx::FUSED_BASIS_WORDS) ||
+        (tb.tb_crc_bits != 24) || ((tb_bits & 7) != 0) || ((tb.cb_crc_bits != 24) && (tb.cb_crc_bits != 0)) ||
+        (tb.num_code_blocks <= 0) || (cb_info < 24) ||
+        (static_cast<long long>(cb_info) * tb.num_code_blocks != static_cast<long long>(tb_bits) + 24)) {
+        return false;
+    }
+
+    fused_tb_encode_params p = {};
+    p.d_tb                   = d_tb_input;
+    p.tb_bits                = tb_bits;
+    p.d_encoded              = handle->d_encoded_bits;
+    p.encoded_stride         = graph.output_words;
+    p.num_cbs                = tb.num_code_blocks;
+    p.cb_info_bits           = cb_info;
+    p.cb_crc_bits            = tb.cb_crc_bits;
+    p.cb_words               = cb_words;
+    p.d_packed_graph         = handle->d_fused_graph;
+    p.d_crc_tables           = handle->d_fused_crc_tables;
+    p.d_sync                 = handle->d_fused_sync;
+    p.graph                  = graph;
+    const size_t shmem       = fused_tb_block::words(p) * sizeof(uint32_t);
+
+    // A captured launch packs the graph and computes the basis on every replay, into buffers the cache never
+    // describes: a replay rewrites them without the cache seeing it.
+    cudaStreamCaptureStatus capture_status = cudaStreamCaptureStatusNone;
+    const bool capturing = (stream != nullptr) && (cudaStreamIsCapturing(stream, &capture_status) == cudaSuccess) &&
+                           (capture_status != cudaStreamCaptureStatusNone);
+    handle->fused_graph_captured = handle->fused_graph_captured || capturing;
+
+    // The packed graph follows the encoder's configuration.
+    if (handle->fused_graph_captured || (handle->fused_graph_base_graph != graph.base_graph) ||
+        (handle->fused_graph_lifting_set != graph.lifting_set_idx)) {
+        fused_tb_pack_graph_kernel<<<1, FUSED_TB_THREADS, 0, stream>>>(
+            handle->d_fused_graph, graph.d_row_ptr, graph.d_col_idx, graph.d_shifts, graph.M);
+        if (cudaGetLastError() != cudaSuccess) {
+            handle->fused_graph_lifting_set = -1;
+            return false;
+        }
+        handle->fused_graph_base_graph  = graph.base_graph;
+        handle->fused_graph_lifting_set = graph.lifting_set_idx;
+    }
+
+    // The correction basis follows the transport block's shape; the shapes seen last keep theirs.
+    tb_encoder_ctx::fused_correction_slot* slot = nullptr;
+    if (!capturing) {
+        for (auto& candidate : handle->fused_correction) {
+            if ((candidate.base_graph == graph.base_graph) && (candidate.lifting_set == graph.lifting_set_idx) &&
+                (candidate.cb_info_bits == cb_info) && (candidate.cb_crc_bits == tb.cb_crc_bits)) {
+                slot = &candidate;
+            }
+        }
+    }
+    if (slot != nullptr) {
+        p.d_correction = slot->d_basis;
+    } else {
+        if (capturing) {
+            p.d_correction = handle->d_fused_capture_basis;
+        } else {
+            slot = &handle->fused_correction[handle->fused_correction_next];
+            handle->fused_correction_next = (handle->fused_correction_next + 1) % tb_encoder_ctx::FUSED_CORRECTION_SLOTS;
+            slot->cb_crc_bits = -1;
+            p.d_correction    = slot->d_basis;
+        }
+        fused_tb_correction_z384_kernel<<<FUSED_TB_CORRECTION_CODEWORDS, FUSED_TB_THREADS, shmem, stream>>>(p);
+        if (cudaGetLastError() != cudaSuccess) {
+            return false;
+        }
+        if (slot != nullptr) {
+            slot->base_graph   = graph.base_graph;
+            slot->lifting_set  = graph.lifting_set_idx;
+            slot->cb_info_bits = cb_info;
+            slot->cb_crc_bits  = tb.cb_crc_bits;
+        }
+    }
+    fused_tb_encode_z384_kernel<<<p.num_cbs, FUSED_TB_THREADS, shmem, stream>>>(p);
+    return cudaGetLastError() == cudaSuccess;
+}
+
+} // namespace
+
+/// Allocates and uploads the CRC tables of the fused transport-block encode; false leaves *d_tables null.
+static bool fused_tb_tables_create(uint32_t** d_tables) {
+    std::vector<uint32_t> t(TB_CRC24_TABLE_WORDS);
+    tb_crc24_slice_host(t.data() + TB_CRC24A_SLICE, TB_CRC24A_GENERATOR);
+    tb_crc24_slice_host(t.data() + TB_CRC24B_SLICE, CRC24B_POLY_NO_MSB);
+    for (int level = 0; level < TB_CRC24_WORD_LEVELS; ++level) {
+        tb_crc24_rows_host(t.data() + TB_CRC24A_WORD_ROWS + 24 * level, 32 << level, TB_CRC24A_GENERATOR);
+        tb_crc24_rows_host(t.data() + TB_CRC24B_WORD_ROWS + 24 * level, 32 << level, CRC24B_POLY_NO_MSB);
+    }
+    for (int level = 0; level < TB_CRC24A_BIT_LEVELS; ++level) {
+        tb_crc24_rows_host(t.data() + TB_CRC24A_BIT_ROWS + 24 * level, 1 << level, TB_CRC24A_GENERATOR);
+    }
+    tb_crc24_rows_host(t.data() + TB_CRC24B_X24_ROWS, 24, CRC24B_POLY_NO_MSB);
+    const size_t bytes = t.size() * sizeof(uint32_t);
+    uint32_t*    d     = nullptr;
+    if ((cudaMalloc(&d, bytes) != cudaSuccess) || (cudaMemcpy(d, t.data(), bytes, cudaMemcpyHostToDevice) != cudaSuccess)) {
+        (void)cudaGetLastError();
+        cudaFree(d);
+        *d_tables = nullptr;
+        return false;
+    }
+    *d_tables = d;
+    return true;
+}
+
+} // extern "C++"
+
 static nr_ldpc_status_t tb_encoder_encode_uncaptured(tb_encoder_handle_t handle,
                                                      const uint8_t* d_tb_input,
                                                      const uint32_t* d_precomputed_tb_crc,
@@ -2492,13 +3095,16 @@ static nr_ldpc_status_t tb_encoder_encode_uncaptured(tb_encoder_handle_t handle,
 
     const uint32_t* d_tb_crc = d_precomputed_tb_crc;
 
+    // The fused kernel covers the TB CRC, the segmentation and the encoder for the lifting size 384.
+    const bool fused_encoded = (d_tb_crc == nullptr) && launch_fused_tb_encode(handle, d_tb_input, stream);
+
     // Step 1: Compute TB CRC using the optimized GPU-resident kernel unless an
     // explicit opt-in path supplied a trusted precomputed device CRC.
-    if (d_tb_crc != nullptr) {
+    if (!fused_encoded && (d_tb_crc != nullptr)) {
         if (handle->tb_cfg.tb_crc_bits != 24) {
             return NR_LDPC_ERROR_INVALID_CONFIG;
         }
-    } else if (handle->tb_cfg.tb_crc_bits == 24) {
+    } else if (!fused_encoded && (handle->tb_cfg.tb_crc_bits == 24)) {
         if (should_use_multi_cta_crc24a(handle)) {
             nr_ldpc_status_t crc_status =
                 crc24a_compute_with_scratch(d_tb_input,
@@ -2522,17 +3128,19 @@ static nr_ldpc_status_t tb_encoder_encode_uncaptured(tb_encoder_handle_t handle,
     }
 
     // Step 2: Fused segmentation + CB CRC (uses pre-computed TB CRC)
-    fused_tb_segment_crc_kernel<<<num_cbs, 256, 0, stream>>>(
-        d_tb_input,
-        d_tb_crc,
-        handle->d_cb_bits,
-        handle->config.tb_size_bits,
-        handle->tb_cfg.tb_crc_bits,
-        ldpc_input_bits,  // K = Kb * Z (LDPC block size)
-        handle->tb_cfg.cb_crc_bits,
-        num_cbs,
-        cb_words,
-        handle->tb_cfg.ldpc_cfg.num_filler_bits);
+    if (!fused_encoded) {
+        fused_tb_segment_crc_kernel<<<num_cbs, 256, 0, stream>>>(
+            d_tb_input,
+            d_tb_crc,
+            handle->d_cb_bits,
+            handle->config.tb_size_bits,
+            handle->tb_cfg.tb_crc_bits,
+            ldpc_input_bits,  // K = Kb * Z (LDPC block size)
+            handle->tb_cfg.cb_crc_bits,
+            num_cbs,
+            cb_words,
+            handle->tb_cfg.ldpc_cfg.num_filler_bits);
+    }
 
     // Generate or reuse the packed Gold sequence. The scrambler caches by
     // length/offset, so steady-state slots avoid per-symbol LFSR jumps without
@@ -2582,9 +3190,11 @@ static nr_ldpc_status_t tb_encoder_encode_uncaptured(tb_encoder_handle_t handle,
 
     // Step 4: Standard LDPC encode (full codewords)
     // LDPC runs on main stream, in parallel with scrambler on secondary stream
-    ldpc_encoder_encode_batch(handle->ldpc_enc,
-                              handle->d_cb_bits, handle->d_encoded_bits,
-                              num_cbs, stream);
+    if (!fused_encoded) {
+        ldpc_encoder_encode_batch(handle->ldpc_enc,
+                                  handle->d_cb_bits, handle->d_encoded_bits,
+                                  num_cbs, stream);
+    }
 
     // Step 5: Fused RM + Interleave + Scramble + Modulate → INT8
     pdsch_fused_tx_config_t fused_cfg = {};
@@ -2979,14 +3589,34 @@ nr_ldpc_status_t tb_encoder_warmup(tb_encoder_handle_t handle, cudaStream_t stre
 
     // Run the full encode pipeline to trigger JIT compilation
     status = tb_encoder_encode(handle, d_dummy_input, d_dummy_output, stream);
-
-    // Sync to ensure kernels complete before freeing
     cudaStreamSynchronize(stream);
-
-    // Free temporary buffers
     cudaFree(d_dummy_input);
     cudaFree(d_dummy_output);
+    if (status != NR_LDPC_SUCCESS) {
+        return status;
+    }
 
+    // Two codeblocks of the lifting size 384 through the symbol path: loads the fused transport-block kernels and
+    // packs the base graph, so the first slot does not.
+    tb_encoder_config_t fused_cfg = warmup_cfg;
+    fused_cfg.tb_size_bits        = 2 * (22 * 384 - 24) - 24;
+    fused_cfg.num_allocated_res   = 2 * fused_cfg.tb_size_bits;
+    status                        = tb_encoder_configure(handle, &fused_cfg);
+    if (status != NR_LDPC_SUCCESS) {
+        return status;
+    }
+    tb_bytes = (fused_cfg.tb_size_bits + 7) / 8;
+    int8_t* d_dummy_symbols = nullptr;
+    if ((cudaMalloc(&d_dummy_input, tb_bytes) != cudaSuccess) ||
+        (cudaMalloc(&d_dummy_symbols, fused_cfg.num_allocated_res) != cudaSuccess)) {
+        cudaFree(d_dummy_input);
+        return NR_LDPC_ERROR_CUDA_FAILED;
+    }
+    cudaMemsetAsync(d_dummy_input, 0, tb_bytes, stream);
+    status = tb_encoder_encode_to_symbols_int8(handle, d_dummy_input, d_dummy_symbols, stream);
+    cudaStreamSynchronize(stream);
+    cudaFree(d_dummy_input);
+    cudaFree(d_dummy_symbols);
     return status;
 }
 
