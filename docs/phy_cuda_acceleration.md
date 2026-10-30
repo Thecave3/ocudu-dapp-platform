@@ -301,6 +301,7 @@ Useful environment hooks:
 | `OCUDU_LDPC_DIRECT_RM` | `1`, `0` | Enables the fused rate-dematch + LDPC decode path for BG1/Z=384 transport blocks (default enabled). |
 | `OCUDU_LDPC_DIRECT_RM_MIN_CBS` | positive integer | Minimum codeblock count for the fused path. Defaults to `1`: the two-codeblock half2 kernel measured faster than the separate dematch path at every codeblock count on GB10. |
 | `OCUDU_LDPC_DIRECT_SPLIT` | `1`, `0` | Selects the two-codeblocks-per-block half2 fused kernel (`ldpc_decoder_split_bg1.cuh`, default) or the previous one-codeblock-per-block fused kernel for A/B comparison. |
+| `OCUDU_MIMO_LSE_FUSED` | `1`, `0` | Selects the fused MIMO LSE + OCC + FD-smoothing + interpolation kernel (default) or the separate LSE and smoothing kernels for A/B comparison. |
 | `OCUDU_LDPC_SPLIT_TRACE` | `1` or unset | `pusch_resident_decode_gpu_benchmark` only: prints the per-phase device timestamps (pre-fill, soft-bit load, first iteration, CRC, output) of the last fused decode launch. |
 
 Current production support boundaries:

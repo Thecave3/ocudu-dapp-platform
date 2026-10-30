@@ -331,6 +331,31 @@ private:
   /// Maximum number of codeblocks we can batch.
   static constexpr unsigned MAX_BATCH_SIZE = MAX_NOF_SEGMENTS;
 
+  /// Result block of a decode: a header the fused decode kernel fills, followed by the TB byte stream, so that one
+  /// device-to-host copy returns the TB, its CRC flag, the per-codeblock CRC status and the information flags.
+  struct result_header {
+    int tb_crc_result;
+    int reserved[3];
+    int cb_crc[MAX_BATCH_SIZE];
+    int cb_has_info[MAX_BATCH_SIZE];
+  };
+  static constexpr size_t RESULT_HEADER_BYTES = ((sizeof(result_header) + 255) / 256) * 256;
+  /// Device result block (d_tb_output_, d_tb_crc_result_, d_cb_has_info_ and d_cb_crc_out_ point into it).
+  uint8_t* d_result_block_ = nullptr;
+  /// Pinned host result block (h_tb_output_pinned_ and the other pinned result pointers point into it).
+  uint8_t* h_result_block_ = nullptr;
+  /// Per-codeblock CRC status written by the fused decode kernel into the result header (0 = pass).
+  int* d_cb_crc_out_ = nullptr;
+  /// In-kernel TB CRC: per-codeblock multipliers x^(bits after the codeblock) mod CRC24A (device and pinned host),
+  /// per-codeblock partial CRCs and the completion counter of the decode.
+  uint32_t*     d_tb_shift_mul_        = nullptr;
+  uint32_t*     h_tb_shift_mul_pinned_ = nullptr;
+  uint32_t*     d_tb_cb_partials_      = nullptr;
+  unsigned int* d_tb_done_counter_     = nullptr;
+  unsigned      cached_tb_shift_nof_cbs_ = 0;
+  unsigned      cached_tb_shift_tb_bits_ = 0;
+  unsigned      cached_tb_shift_cb_bits_ = 0;
+
   /// Immutable configured capacity. Uniform CB batches pack at their actual E
   /// stride, so the received/deinterleaved buffers need one codeword, not a
   /// cross-product of independent worst-case CB and E limits.

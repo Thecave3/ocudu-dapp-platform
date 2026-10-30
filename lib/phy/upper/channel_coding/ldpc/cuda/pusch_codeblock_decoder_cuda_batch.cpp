@@ -31,6 +31,39 @@ bool is_env_enabled(const char* name)
          (std::strcmp(value, "on") == 0) || (std::strcmp(value, "ON") == 0);
 }
 
+/// Product of two polynomials of degree below 24 modulo the CRC24A generator (TS 38.212, Section 5.1).
+uint32_t crc24a_mulmod(uint32_t a, uint32_t b)
+{
+  constexpr uint64_t P    = (uint64_t{1} << 24) | 0x864CFBu;
+  uint64_t           prod = 0;
+  for (int i = 0; i < 24; ++i) {
+    if ((b >> i) & 1u) {
+      prod ^= static_cast<uint64_t>(a) << i;
+    }
+  }
+  for (int i = 46; i >= 24; --i) {
+    if ((prod >> i) & 1u) {
+      prod ^= P << (i - 24);
+    }
+  }
+  return static_cast<uint32_t>(prod) & 0xFFFFFFu;
+}
+
+/// x^n modulo the CRC24A generator.
+uint32_t crc24a_pow_x(unsigned n)
+{
+  uint32_t result = 1;
+  uint32_t base   = 2;
+  while (n != 0) {
+    if (n & 1u) {
+      result = crc24a_mulmod(result, base);
+    }
+    base = crc24a_mulmod(base, base);
+    n >>= 1;
+  }
+  return result;
+}
+
 bool env_value_is_disabled(const char* value)
 {
   return value != nullptr &&
@@ -225,16 +258,36 @@ pusch_codeblock_decoder_cuda_batch::pusch_codeblock_decoder_cuda_batch(
   ocudu_assert(
       cuda_status == cudaSuccess, "Failed to allocate device bits per CB memory: {}", cudaGetErrorString(cuda_status));
 
-  // Allocate device memory for reassembled TB output.
-  cuda_status = cudaMalloc(&d_tb_output_, capacity_.tb_bytes);
+  // Allocate the device result block: header (TB CRC flag, per-CB CRC status, information flags) + TB output.
+  ocudu_assert(capacity_.codeblocks <= MAX_BATCH_SIZE, "Codeblock capacity {} exceeds the batch limit", capacity_.codeblocks);
+  cuda_status = cudaMalloc(&d_result_block_, RESULT_HEADER_BYTES + capacity_.tb_bytes);
   ocudu_assert(
       cuda_status == cudaSuccess, "Failed to allocate device TB output memory: {}", cudaGetErrorString(cuda_status));
+  cudaMemset(d_result_block_, 0, RESULT_HEADER_BYTES);
+  {
+    result_header* hdr = reinterpret_cast<result_header*>(d_result_block_);
+    d_tb_output_       = d_result_block_ + RESULT_HEADER_BYTES;
+    d_tb_crc_result_   = &hdr->tb_crc_result;
+    d_cb_crc_out_      = hdr->cb_crc;
+    d_cb_has_info_     = hdr->cb_has_info;
+  }
 
-  // Allocate device memory for TB CRC result.
-  cuda_status = cudaMalloc(&d_tb_crc_result_, sizeof(int));
+  // Scratch for the multi-block TB CRC combine (fused-TB path without the in-kernel TB CRC).
+  cuda_status = cudaMalloc(&d_tb_crc_partials_, TB_CRC_SCRATCH_SLOTS * sizeof(uint2));
   if (cuda_status == cudaSuccess) {
-    // Scratch for the multi-block TB CRC combine (fused-TB path).
-    cuda_status = cudaMalloc(&d_tb_crc_partials_, TB_CRC_SCRATCH_SLOTS * sizeof(uint2));
+    cuda_status = cudaMalloc(&d_tb_shift_mul_, MAX_BATCH_SIZE * sizeof(uint32_t));
+  }
+  if (cuda_status == cudaSuccess) {
+    cuda_status = cudaMallocHost(&h_tb_shift_mul_pinned_, MAX_BATCH_SIZE * sizeof(uint32_t));
+  }
+  if (cuda_status == cudaSuccess) {
+    cuda_status = cudaMalloc(&d_tb_cb_partials_, MAX_BATCH_SIZE * sizeof(uint32_t));
+  }
+  if (cuda_status == cudaSuccess) {
+    cuda_status = cudaMalloc(&d_tb_done_counter_, sizeof(unsigned int));
+  }
+  if (cuda_status == cudaSuccess) {
+    cuda_status = cudaMemset(d_tb_done_counter_, 0, sizeof(unsigned int));
   }
   ocudu_assert(cuda_status == cudaSuccess,
                "Failed to allocate device TB CRC result memory: {}",
@@ -260,34 +313,24 @@ pusch_codeblock_decoder_cuda_batch::pusch_codeblock_decoder_cuda_batch(
   cuda_status = cudaEventCreateWithFlags(&completion_event_, cudaEventDisableTiming);
   ocudu_assert(cuda_status == cudaSuccess, "Failed to create completion event: {}", cudaGetErrorString(cuda_status));
 
-  // Allocate pinned host memory for TB CRC result (required for async D2H).
-  cuda_status = cudaMallocHost(&h_tb_crc_result_pinned_, sizeof(int));
-  ocudu_assert(
-      cuda_status == cudaSuccess, "Failed to allocate pinned TB CRC result: {}", cudaGetErrorString(cuda_status));
-
-  // Allocate pinned host memory for per-CB CRC results.
-  cuda_status = cudaMallocHost(&h_crc_results_pinned_, capacity_.codeblocks * sizeof(int));
-  ocudu_assert(
-      cuda_status == cudaSuccess, "Failed to allocate pinned CB CRC results: {}", cudaGetErrorString(cuda_status));
-
-  // Allocate the per-CB soft-bit ranges and information flags of the resident decode.
+  // Allocate the per-CB soft-bit ranges of the resident decode (information flags of the separate path).
   cuda_status = cudaMallocHost(&h_cb_ranges_pinned_, MAX_BATCH_SIZE * sizeof(uint2));
   if (cuda_status == cudaSuccess) {
     cuda_status = cudaMalloc(&d_cb_ranges_, MAX_BATCH_SIZE * sizeof(uint2));
   }
-  if (cuda_status == cudaSuccess) {
-    cuda_status = cudaMalloc(&d_cb_has_info_, MAX_BATCH_SIZE * sizeof(int));
-  }
-  if (cuda_status == cudaSuccess) {
-    cuda_status = cudaMallocHost(&h_cb_has_info_pinned_, MAX_BATCH_SIZE * sizeof(int));
-  }
   ocudu_assert(
       cuda_status == cudaSuccess, "Failed to allocate CB information flags: {}", cudaGetErrorString(cuda_status));
 
-  // Allocate pinned host memory for TB output staging (required for true async D2H).
-  // Without this, cudaMemcpyAsync to unpinned memory blocks internally, defeating async.
-  cuda_status = cudaMallocHost(&h_tb_output_pinned_, capacity_.tb_bytes);
+  // Allocate the pinned host result block (header + TB output staging; pinned so the D2H copy is asynchronous).
+  cuda_status = cudaMallocHost(&h_result_block_, RESULT_HEADER_BYTES + capacity_.tb_bytes);
   ocudu_assert(cuda_status == cudaSuccess, "Failed to allocate pinned TB output: {}", cudaGetErrorString(cuda_status));
+  {
+    result_header* hdr     = reinterpret_cast<result_header*>(h_result_block_);
+    h_tb_output_pinned_    = h_result_block_ + RESULT_HEADER_BYTES;
+    h_tb_crc_result_pinned_ = &hdr->tb_crc_result;
+    h_crc_results_pinned_  = hdr->cb_crc;
+    h_cb_has_info_pinned_  = hdr->cb_has_info;
+  }
 
   // Staging of the HARQ soft-bit export of the fused kernel: int8 per codeblock, converted on the device.
   {
@@ -442,14 +485,26 @@ pusch_codeblock_decoder_cuda_batch::~pusch_codeblock_decoder_cuda_batch()
   if (d_bits_per_cb_) {
     cudaFree(d_bits_per_cb_);
   }
-  if (d_tb_output_) {
-    cudaFree(d_tb_output_);
-  }
   if (d_tb_crc_partials_) {
     cudaFree(d_tb_crc_partials_);
   }
-  if (d_tb_crc_result_) {
-    cudaFree(d_tb_crc_result_);
+  if (d_result_block_) {
+    cudaFree(d_result_block_);
+  }
+  if (h_result_block_) {
+    cudaFreeHost(h_result_block_);
+  }
+  if (d_tb_shift_mul_) {
+    cudaFree(d_tb_shift_mul_);
+  }
+  if (h_tb_shift_mul_pinned_) {
+    cudaFreeHost(h_tb_shift_mul_pinned_);
+  }
+  if (d_tb_cb_partials_) {
+    cudaFree(d_tb_cb_partials_);
+  }
+  if (d_tb_done_counter_) {
+    cudaFree(d_tb_done_counter_);
   }
   if (d_gather_offsets_) {
     cudaFree(d_gather_offsets_);
@@ -484,29 +539,14 @@ pusch_codeblock_decoder_cuda_batch::~pusch_codeblock_decoder_cuda_batch()
   }
 
   // Free pinned TB CRC memory.
-  if (h_tb_crc_result_pinned_) {
-    cudaFreeHost(h_tb_crc_result_pinned_);
-  }
-  if (h_crc_results_pinned_) {
-    cudaFreeHost(h_crc_results_pinned_);
-  }
   if (h_cb_ranges_pinned_) {
     cudaFreeHost(h_cb_ranges_pinned_);
   }
   if (d_cb_ranges_) {
     cudaFree(d_cb_ranges_);
   }
-  if (d_cb_has_info_) {
-    cudaFree(d_cb_has_info_);
-  }
-  if (h_cb_has_info_pinned_) {
-    cudaFreeHost(h_cb_has_info_pinned_);
-  }
 
   // Free pinned TB output staging buffer.
-  if (h_tb_output_pinned_) {
-    cudaFreeHost(h_tb_output_pinned_);
-  }
   if (h_export_i8_) {
     cudaFreeHost(h_export_i8_);
   }
@@ -1409,8 +1449,9 @@ pusch_codeblock_decoder_cuda_batch::tb_decode_result pusch_codeblock_decoder_cud
     }
   }
 
-  // Flag the codeblocks that carry information. The codeblocks are back to back in the soft-bit buffer.
-  {
+  // Flag the codeblocks that carry information (separate path only; the fused decode kernel flags them itself).
+  // The codeblocks are back to back in the soft-bit buffer.
+  auto launch_information_flags = [&]() {
     unsigned cb_offset = 0;
     for (unsigned cb_idx = 0; cb_idx != nof_cbs; ++cb_idx) {
       h_cb_ranges_pinned_[cb_idx] = make_uint2(cb_offset, cb_specific[cb_idx].rm_length);
@@ -1424,12 +1465,14 @@ pusch_codeblock_decoder_cuda_batch::tb_decode_result pusch_codeblock_decoder_cud
     bool flag_launched =
         pusch_flag_codeblocks_with_information_half(d_llrs_half, d_cb_ranges_, nof_cbs, d_cb_has_info_, stream);
     ocudu_assert(flag_launched, "Failed to flag the codeblocks that carry information");
-  }
+  };
 
   // Phase 2: GPU batch rate dematching + LDPC decode.
   // Set when the direct decode kernel wrote the TB and its CRC itself
   // (OCUDU_LDPC_FUSED_TB); Phase 4's desegment+CRC pass is then skipped.
   bool fused_tb_written = false;
+  bool tb_crc_in_kernel  = false; // The fused decode kernel also computed the TB CRC.
+  bool results_in_kernel = false; // The fused decode kernel filled the result header.
   if (direct_rm_ldpc_path) {
     bool direct_metadata_on_device =
         cached_direct_rm_metadata_valid_ && (cached_direct_rm_nof_cbs_ == nof_cbs) &&
@@ -1475,12 +1518,36 @@ pusch_codeblock_decoder_cuda_batch::tb_decode_result pusch_codeblock_decoder_cud
     const bool fused_tb_eligible = (tb_crc_bits == 24) && (cb_crc_bits == 24) && ((cb_info_bits & 7) == 0) &&
                                    (((payload_bits + tb_crc_bits) & 7) == 0) &&
                                    (tb_with_crc_bytes <= capacity_.tb_bytes);
+    fused_tb_desc.d_cb_has_info = d_cb_has_info_;
+    fused_tb_desc.d_cb_crc_out  = d_cb_crc_out_;
     if (fused_tb_eligible) {
       fused_tb_desc.d_tb_output  = d_tb_output_;
       fused_tb_desc.tb_bits      = static_cast<int>(payload_bits + tb_crc_bits);
       fused_tb_desc.cb_info_bits = static_cast<int>(cb_info_bits);
-      fused_tb_ptr               = &fused_tb_desc;
+      // In-kernel TB CRC: per-codeblock multipliers x^(bits after the codeblock), uploaded when the layout changes.
+      const unsigned tb_bits_total = payload_bits + tb_crc_bits;
+      if (cached_tb_shift_nof_cbs_ != nof_cbs || cached_tb_shift_tb_bits_ != tb_bits_total ||
+          cached_tb_shift_cb_bits_ != cb_info_bits) {
+        for (unsigned cb_idx = 0; cb_idx != nof_cbs; ++cb_idx) {
+          const unsigned offset = cb_idx * cb_info_bits;
+          const unsigned contributed =
+              (offset < tb_bits_total) ? std::min<unsigned>(cb_info_bits, tb_bits_total - offset) : 0;
+          const unsigned after         = (offset < tb_bits_total) ? (tb_bits_total - offset - contributed) : 0;
+          h_tb_shift_mul_pinned_[cb_idx] = crc24a_pow_x(after);
+        }
+        cudaError_t cuda_status = cudaMemcpyAsync(
+            d_tb_shift_mul_, h_tb_shift_mul_pinned_, nof_cbs * sizeof(uint32_t), cudaMemcpyHostToDevice, stream);
+        ocudu_assert(cuda_status == cudaSuccess, "Failed to copy TB CRC multipliers: {}", cudaGetErrorString(cuda_status));
+        cached_tb_shift_nof_cbs_ = nof_cbs;
+        cached_tb_shift_tb_bits_ = tb_bits_total;
+        cached_tb_shift_cb_bits_ = cb_info_bits;
+      }
+      fused_tb_desc.d_tb_shift_mul    = d_tb_shift_mul_;
+      fused_tb_desc.d_tb_crc_partials = d_tb_cb_partials_;
+      fused_tb_desc.d_tb_done_counter = d_tb_done_counter_;
+      fused_tb_desc.d_tb_crc_result   = d_tb_crc_result_;
     }
+    fused_tb_ptr = &fused_tb_desc;
 
     status = ldpc_decoder_decode_batch_half_from_rate_matched(decoder_handle_,
                                                               d_llrs_half,
@@ -1496,10 +1563,12 @@ pusch_codeblock_decoder_cuda_batch::tb_decode_result pusch_codeblock_decoder_cud
                                                               stream,
                                                               buf_idx,
                                                               fused_tb_ptr,
-                                                              &fused_tb_written);
+                                                              &fused_tb_written,
+                                                              &tb_crc_in_kernel);
 
     if (status == NR_LDPC_SUCCESS) {
       capture_decoder_crc_results();
+      results_in_kernel = tb_crc_in_kernel;
 
       if (timing_enabled_) {
         cudaEventRecord(timing_events_[3], stream); // End LDPC decode
@@ -1507,9 +1576,15 @@ pusch_codeblock_decoder_cuda_batch::tb_decode_result pusch_codeblock_decoder_cud
     } else if (status == NR_LDPC_ERROR_INVALID_CONFIG || status == NR_LDPC_ERROR_CUDA_FAILED) {
       direct_rm_ldpc_path = false;
       fused_tb_written    = false;
+      tb_crc_in_kernel    = false;
+      results_in_kernel   = false;
     } else {
       ocudu_assert(false, "CUDA direct rate-match LDPC decode failed: {}", nr_ldpc_get_error_string(status));
     }
+  }
+
+  if (!direct_rm_ldpc_path) {
+    launch_information_flags();
   }
 
   if (!direct_rm_ldpc_path && uniform_config) {
@@ -1670,6 +1745,8 @@ pusch_codeblock_decoder_cuda_batch::tb_decode_result pusch_codeblock_decoder_cud
     // GPU desegmentation + GPU TB CRC check (all on device, no mid-pipeline sync).
     status = tb_desegment_and_check_crc_async(d_output_batch_, d_tb_output_, &deseg_cfg, d_tb_crc_result_, stream);
     ocudu_assert(status == NR_LDPC_SUCCESS, "GPU TB desegmentation + CRC failed");
+  } else if (tb_crc_in_kernel) {
+    // The direct decode kernel wrote the TB bytes, the TB CRC flag and the per-codeblock results.
   } else {
     // The direct decode kernel already wrote d_tb_output_ (OCUDU_LDPC_FUSED_TB);
     // only the TB CRC remains. The kernel boundary orders the TB writes.
@@ -1696,6 +1773,16 @@ pusch_codeblock_decoder_cuda_batch::tb_decode_result pusch_codeblock_decoder_cud
   // TB CRC bytes used by the GPU CRC kernel. Direct D2H may target tb_output only for payload_bytes;
   // the CRC tail must never be written into the caller span.
   const bool direct_payload_copy = can_copy_payload_output_direct(tb_output);
+  if (results_in_kernel && (d_decoder_crc_results != nullptr)) {
+    // The result header (TB CRC flag, per-CB CRC status, information flags) sits in front of the TB bytes: one copy.
+    if (direct_payload_copy) {
+      cudaMemcpyAsync(tb_output.data(), d_tb_output_, payload_bytes, cudaMemcpyDeviceToHost, stream);
+      cudaMemcpyAsync(h_result_block_, d_result_block_, RESULT_HEADER_BYTES, cudaMemcpyDeviceToHost, stream);
+    } else {
+      cudaMemcpyAsync(
+          h_result_block_, d_result_block_, RESULT_HEADER_BYTES + tb_with_crc_bytes, cudaMemcpyDeviceToHost, stream);
+    }
+  } else {
   if (direct_payload_copy) {
     cudaMemcpyAsync(tb_output.data(), d_tb_output_, payload_bytes, cudaMemcpyDeviceToHost, stream);
   } else {
@@ -1723,6 +1810,7 @@ pusch_codeblock_decoder_cuda_batch::tb_decode_result pusch_codeblock_decoder_cud
 
   cudaMemcpyAsync(h_tb_crc_result_pinned_, d_tb_crc_result_, sizeof(int), cudaMemcpyDeviceToHost, stream);
   cudaMemcpyAsync(h_cb_has_info_pinned_, d_cb_has_info_, nof_cbs * sizeof(int), cudaMemcpyDeviceToHost, stream);
+  } /* !results_in_kernel */
 
   if (timing_enabled_) {
     cudaEventRecord(timing_events_[5], stream); // End D2H

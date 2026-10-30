@@ -150,6 +150,16 @@ typedef struct {
   uint8_t* d_tb_output;  // Device TB byte stream (payload + TB CRC bytes)
   int      tb_bits;      // Total TB bits including TB CRC (byte-aligned)
   int      cb_info_bits; // Info bits contributed per CB (byte-aligned)
+  // Optional result sinks of the fused kernel (null = not written). The TB CRC is computed in the kernel when
+  // the four TB CRC fields are set: d_tb_shift_mul[cb] = x^(TB bits after codeblock cb) mod the CRC24A
+  // polynomial, d_tb_crc_partials[cb] scratch, d_tb_done_counter zero between decodes (the kernel resets it),
+  // d_tb_crc_result 1 when the TB CRC passes. tb_crc_engaged of the decode call reports whether it ran.
+  int*            d_cb_has_info;     // [num_cbs] 1 when the codeblock's soft bits carry information
+  int*            d_cb_crc_out;      // [num_cbs] copy of the per-codeblock CRC status (0 = pass)
+  const uint32_t* d_tb_shift_mul;    // [num_cbs]
+  uint32_t*       d_tb_crc_partials; // [num_cbs]
+  unsigned int*   d_tb_done_counter;
+  int*            d_tb_crc_result;
 } ldpc_fused_tb_output_t;
 
 nr_ldpc_status_t ldpc_decoder_decode_batch_half_from_rate_matched(ldpc_decoder_handle_t handle,
@@ -166,7 +176,8 @@ nr_ldpc_status_t ldpc_decoder_decode_batch_half_from_rate_matched(ldpc_decoder_h
                                                                   cudaStream_t          stream,
                                                                   int                   workspace_buffer_index = -1,
                                                                   const ldpc_fused_tb_output_t* fused_tb = nullptr,
-                                                                  bool* fused_tb_engaged                 = nullptr);
+                                                                  bool* fused_tb_engaged                 = nullptr,
+                                                                  bool* tb_crc_engaged                   = nullptr);
 
 /**
  * @brief Pre-allocate workspace for CUDA graph compatibility

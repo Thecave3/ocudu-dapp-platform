@@ -152,6 +152,17 @@ static void init_crc_bit_weights_ldpc()
     initialized = true;
 }
 
+// Optional result sinks of the fused kernel beyond the decoder's own buffers (any pointer may be null; the TB CRC
+// needs all four of its pointers).
+struct ldpc_split_results {
+    int* cb_has_info;              // [num_cbs] 1 when the codeblock's soft bits carry information
+    int* cb_crc_out;               // [num_cbs] copy of the per-codeblock CRC status (0 = pass)
+    const uint32_t* tb_shift_mul;  // [num_cbs] x^(TB bits after the codeblock) mod the CRC24A polynomial
+    uint32_t* tb_crc_partials;     // [num_cbs] per-codeblock contribution to the TB CRC
+    unsigned int* tb_done_counter; // zero between decodes; the last block of a decode resets it
+    int* tb_crc_result;            // 1 when the TB CRC passes
+};
+
 // Compressed C2V summary of one row and one lane (both codeblocks, 16 bytes): NMS-scaled |min1| and |min2| as
 // half2, and the C2V signs: sgn_lo bit e / 16+e = sign of edge e < 16 (CB0 / CB1); sgn_hi bits 0-2 / 16-18 =
 // edges 16-18, bits 4-8 / 20-24 = min1 edge index (CB0 / CB1).
@@ -271,7 +282,9 @@ __device__ __forceinline__ void split_scatter_llrs(const __half* __restrict__ ll
                                                    int k0_eff,
                                                    __half* s_app_h,
                                                    __half* side_h,
-                                                   __half clamp)
+                                                   __half clamp,
+                                                   uint32_t& info0,
+                                                   uint32_t& info1)
 {
     constexpr int CH = 8;      // soft bits per 16-byte chunk
     constexpr int BATCH = 10;  // chunks per thread per trip (covers two codeblocks of E <= 15360 at Z = 384 in one trip)
@@ -318,6 +331,24 @@ __device__ __forceinline__ void split_scatter_llrs(const __half* __restrict__ ll
             const int K = second ? K1 : K0;
             const unsigned int src = base + static_cast<unsigned int>(second ? (c - nof_ch0) : c) * CH;
             const uint32_t words[4] = {data[b].x, data[b].y, data[b].z, data[b].w};
+            {
+                // A soft bit other than +0 / -0 marks the codeblock as carrying information. Interior chunks
+                // test their four words at once; the two edge chunks of a codeblock test bit by bit.
+                const int lo = max(0, static_cast<int>(off) - static_cast<int>(src));
+                const int hi = min(CH, static_cast<int>(off + static_cast<unsigned int>(E)) - static_cast<int>(src));
+                uint32_t inf;
+                if (lo == 0 && hi == CH) {
+                    inf = (words[0] | words[1] | words[2] | words[3]) & 0x7FFF7FFFu;
+                } else {
+                    inf = 0u;
+                    #pragma unroll
+                    for (int j = 0; j < CH; j++) {
+                        inf |= (j >= lo && j < hi) ? ((words[j / 2] >> (16 * (j & 1))) & 0x7FFFu) : 0u;
+                    }
+                }
+                info0 |= second ? 0u : inf;
+                info1 |= second ? inf : 0u;
+            }
             #pragma unroll
             for (int j = 0; j < CH; j++) {
                 const int src_pos = static_cast<int>(src + j) - static_cast<int>(off);
@@ -664,7 +695,8 @@ ldpc_decode_direct_split_kernel(
     int filler_count,
     uint8_t* __restrict__ d_tb_output,
     int tb_bits,
-    int tb_cb_info_bits)
+    int tb_cb_info_bits,
+    ldpc_split_results results)
 {
     using G = split_bg<BG>;
     constexpr int N = G::N;
@@ -677,6 +709,7 @@ ldpc_decode_direct_split_kernel(
 
     __shared__ uint32_t s_crc_partial[2][MAX_WARPS];
     __shared__ uint32_t s_crc_result[2];
+    __shared__ int s_tb_last;
     extern __shared__ __align__(16) char s_dynamic[];
     half2* s_app = reinterpret_cast<half2*>(s_dynamic);
     uint32_t* s_crcw = reinterpret_cast<uint32_t*>(s_dynamic + split_app_bytes(BG, Z));
@@ -712,6 +745,7 @@ ldpc_decode_direct_split_kernel(
     const int E1 = cb1_valid ? __ldg(d_rm_lengths + cb1_idx) : 0;
     const unsigned int off1 = cb1_valid ? __ldg(d_rm_offsets + cb1_idx) : 0u;
     unsigned long long rcv0 = 0ull, rcv1 = 0ull;
+    uint32_t info0 = 0u, info1 = 0u;
     {
         // Pre-fill: zeros everywhere (punctured and unreceived positions) and the CRC weights.
         uint4* s_app4 = reinterpret_cast<uint4*>(s_app);
@@ -777,7 +811,7 @@ ldpc_decode_direct_split_kernel(
         if (Ncb_eff > 0 && active) {
 #define SPLIT_SCATTER(QM) \
     split_scatter_llrs<QM, CORE, ZT>(d_rate_matched_llrs, d_scramble_seq, scramble_offset, lane, Z, inv_Z, E0, off0, E1, off1, \
-                                 Kd_cb, filler_count, Ncb_eff, k0_eff, s_app_h, side_h, clamp)
+                                 Kd_cb, filler_count, Ncb_eff, k0_eff, s_app_h, side_h, clamp, info0, info1)
             switch (Q_m) {
                 case 1: SPLIT_SCATTER(1); break;
                 case 2: SPLIT_SCATTER(2); break;
@@ -788,7 +822,15 @@ ldpc_decode_direct_split_kernel(
 #undef SPLIT_SCATTER
         }
     }
-    __syncthreads();
+    {
+        // Information flags of the pair (block-wide OR, which also orders the shared-memory fills).
+        const int has0 = __syncthreads_or(info0 != 0u);
+        const int has1 = __syncthreads_or(info1 != 0u);
+        if (tid == 0 && results.cb_has_info != nullptr) {
+            results.cb_has_info[cb0_idx] = has0;
+            if (cb1_valid) results.cb_has_info[cb1_idx] = has1;
+        }
+    }
     // Keep the core columns' channel LLRs next to the side columns in the pair's region, so a failed first
     // transmission can seed the host HARQ soft buffers (ldpc_decoder_get_last_direct_split_export).
     {
@@ -861,18 +903,45 @@ ldpc_decode_direct_split_kernel(
         }
     }
 
-    // ---- Hard-decision output, packed MSB-first per byte. ----
+    // ---- Hard-decision output, packed MSB-first per byte; the TB CRC fold rides on the same pass. ----
+    // TB CRC: each codeblock folds its TB bits with the CRC24A per-bit weights (distance from the end of its own
+    // contribution), multiplies by x^(bits after it) and the last block of the decode XORs the contributions; the
+    // TB passes when the sum is zero.
+    const bool tb_crc_on = (d_tb_output != nullptr) && (results.tb_crc_result != nullptr) &&
+                           (results.tb_shift_mul != nullptr) && (results.tb_crc_partials != nullptr) &&
+                           (results.tb_done_counter != nullptr);
+    const int L0 = tb_crc_on ? min(tb_cb_info_bits, tb_bits - cb0_idx * tb_cb_info_bits) : 0;
+    const int L1 = (tb_crc_on && cb1_valid) ? min(tb_cb_info_bits, tb_bits - cb1_idx * tb_cb_info_bits) : 0;
+    // Both codeblocks of a pair contribute the same number of bits except in the last pair, so they share one
+    // weight load.
+    const bool tb_same_len = (L0 == L1);
+    uint32_t tb_acc0 = 0u, tb_acc1 = 0u;
+    if (tb_crc_on && !(crc_on && crc_type == LDPC_CRC_24A_INTERNAL)) {
+        // The codeblock CRC weights are no longer needed: stage the CRC24A weights in their place.
+        #pragma unroll 8
+        for (int i = tid; i < Kb * Z; i += nof_threads) {
+            s_crcw[i] = __ldg(d_ldpc_crc_bitw_24a + i);
+        }
+    }
+    __syncthreads();
     {
         uint32_t* output0 = d_output + static_cast<size_t>(cb0_idx) * output_stride;
         uint32_t* output1 = d_output + static_cast<size_t>(cb1_idx) * output_stride;
         if ((Z & 31) == 0) {
             // Z is a multiple of 32: every output word is one warp's ballot of one column.
+            #pragma unroll
             for (int col = 0; col < Kb; col++) {
                 const int flat_bit = col * Z + lane;
                 const int word_idx = flat_bit >> 5;
                 const half2 v = s_app[flat_bit];
-                const unsigned int ballot0 = __ballot_sync(0xFFFFFFFFu, __hlt(__low2half(v), zero) ? 1 : 0);
-                const unsigned int ballot1 = __ballot_sync(0xFFFFFFFFu, __hlt(__high2half(v), zero) ? 1 : 0);
+                const bool bit0 = __hlt(__low2half(v), zero);
+                const bool bit1 = __hlt(__high2half(v), zero);
+                const uint32_t w0 = (flat_bit < L0) ? s_crcw[L0 - 1 - flat_bit] : 0u;
+                const uint32_t w1 = tb_same_len ? w0 : ((flat_bit < L1) ? s_crcw[L1 - 1 - flat_bit] : 0u);
+                tb_acc0 ^= bit0 ? w0 : 0u;
+                tb_acc1 ^= bit1 ? w1 : 0u;
+                const unsigned int ballot0 = __ballot_sync(0xFFFFFFFFu, bit0 ? 1 : 0);
+                const unsigned int ballot1 = __ballot_sync(0xFFFFFFFFu, bit1 ? 1 : 0);
                 if (((tid & 31) == 0) && (word_idx < output_stride)) {
                     output0[word_idx] = reverse_bits_within_bytes_u32(ballot0);
                     if (cb1_valid) output1[word_idx] = reverse_bits_within_bytes_u32(ballot1);
@@ -891,9 +960,13 @@ ldpc_decode_direct_split_kernel(
                     const int word_idx = flat_bit >> 5;
                     if (word_idx < output_stride) {
                         const half2 v = s_app[flat_bit];
+                        const bool bit0 = __hlt(__low2half(v), zero);
+                        const bool bit1 = __hlt(__high2half(v), zero);
                         const uint32_t bit = 1u << msb_first_bit_pos(flat_bit);
-                        if (__hlt(__low2half(v), zero)) atomicOr(&output0[word_idx], bit);
-                        if (cb1_valid && __hlt(__high2half(v), zero)) atomicOr(&output1[word_idx], bit);
+                        if (bit0) atomicOr(&output0[word_idx], bit);
+                        if (cb1_valid && bit1) atomicOr(&output1[word_idx], bit);
+                        if (bit0 && flat_bit < L0) tb_acc0 ^= s_crcw[L0 - 1 - flat_bit];
+                        if (bit1 && flat_bit < L1) tb_acc1 ^= s_crcw[L1 - 1 - flat_bit];
                     }
                 }
             }
@@ -902,8 +975,77 @@ ldpc_decode_direct_split_kernel(
         if (tid < 2 && (tid == 0 || cb1_valid)) {
             const int cb_idx = cb0_idx + tid;
             if (d_iterations != nullptr) d_iterations[cb_idx] = final_iter;
-            if (d_crc_results != nullptr) {
-                d_crc_results[cb_idx] = crc_on ? static_cast<int>(s_crc_result[tid]) : 0;
+            const int crc_status = crc_on ? static_cast<int>(s_crc_result[tid]) : 0;
+            if (d_crc_results != nullptr) d_crc_results[cb_idx] = crc_status;
+            if (results.cb_crc_out != nullptr) results.cb_crc_out[cb_idx] = crc_status;
+        }
+
+        // TB CRC: each codeblock folds its TB bits with the CRC24A per-bit weights (distance from the end of
+        // its own contribution), multiplies by x^(bits after it) and the last block of the decode XORs the
+        // contributions; the TB passes when the sum is zero.
+        LDPC_SPLIT_TRACE(5);
+        if (tb_crc_on) {
+            uint32_t acc0 = tb_acc0, acc1 = tb_acc1;
+            #pragma unroll
+            for (int o = 16; o > 0; o >>= 1) {
+                acc0 ^= __shfl_xor_sync(0xFFFFFFFFu, acc0, o);
+                acc1 ^= __shfl_xor_sync(0xFFFFFFFFu, acc1, o);
+            }
+            __syncthreads(); // s_crc_partial may still be read by the early-termination check of other warps
+            if ((tid & 31) == 0) {
+                s_crc_partial[0][tid >> 5] = acc0;
+                s_crc_partial[1][tid >> 5] = acc1;
+            }
+            __syncthreads();
+            if (tid < 32) {
+                // Warp 0: block XOR of both codeblocks, then the shift-multiply by x^(bits after the codeblock)
+                // lane-parallel: lane i contributes (c << i) for bit i of the multiplier, and the product's bits
+                // above 23 reduce through the weight table (x^k mod P).
+                uint32_t r0 = 0u, r1 = 0u;
+                for (int w = 0; w < nof_warps; w++) {
+                    r0 ^= s_crc_partial[0][w];
+                    r1 ^= s_crc_partial[1][w];
+                }
+                const uint32_t m0 = __ldg(results.tb_shift_mul + cb0_idx);
+                const uint32_t m1 = cb1_valid ? __ldg(results.tb_shift_mul + cb1_idx) : 0u;
+                const int i = tid;
+                unsigned long long p0 = (i < 24 && ((m0 >> i) & 1u)) ? (static_cast<unsigned long long>(r0) << i) : 0ull;
+                unsigned long long p1 = (i < 24 && ((m1 >> i) & 1u)) ? (static_cast<unsigned long long>(r1) << i) : 0ull;
+                #pragma unroll
+                for (int o = 16; o > 0; o >>= 1) {
+                    p0 ^= __shfl_xor_sync(0xFFFFFFFFu, p0, o);
+                    p1 ^= __shfl_xor_sync(0xFFFFFFFFu, p1, o);
+                }
+                uint32_t q0 = (i < 23 && ((p0 >> (24 + i)) & 1ull)) ? __ldg(d_ldpc_crc_bitw_24a + 24 + i) : 0u;
+                uint32_t q1 = (i < 23 && ((p1 >> (24 + i)) & 1ull)) ? __ldg(d_ldpc_crc_bitw_24a + 24 + i) : 0u;
+                #pragma unroll
+                for (int o = 16; o > 0; o >>= 1) {
+                    q0 ^= __shfl_xor_sync(0xFFFFFFFFu, q0, o);
+                    q1 ^= __shfl_xor_sync(0xFFFFFFFFu, q1, o);
+                }
+                if (tid == 0) {
+                    results.tb_crc_partials[cb0_idx] = (static_cast<uint32_t>(p0) & 0xFFFFFFu) ^ q0;
+                    if (cb1_valid) results.tb_crc_partials[cb1_idx] = (static_cast<uint32_t>(p1) & 0xFFFFFFu) ^ q1;
+                    __threadfence();
+                }
+            }
+            __syncthreads();
+            LDPC_SPLIT_TRACE(6);
+            if (tid == 0) {
+                const unsigned int prev = atomicAdd(results.tb_done_counter, 1u);
+                s_tb_last = (prev == gridDim.x - 1) ? 1 : 0;
+            }
+            __syncthreads();
+            if (s_tb_last && tid < 32) {
+                uint32_t x = 0u;
+                for (int i = tid; i < num_cbs; i += 32) x ^= __ldcg(results.tb_crc_partials + i);
+                #pragma unroll
+                for (int o = 16; o > 0; o >>= 1) x ^= __shfl_xor_sync(0xFFFFFFFFu, x, o);
+                if (tid == 0) {
+                    *results.tb_crc_result = (x == 0u) ? 1 : 0;
+                    __threadfence();
+                    atomicExch(results.tb_done_counter, 0u);
+                }
             }
         }
 
@@ -911,7 +1053,7 @@ ldpc_decode_direct_split_kernel(
         if (d_tb_output != nullptr) {
             // The packed words were written above; make them visible block-wide.
             __syncthreads();
-            LDPC_SPLIT_TRACE(5);
+            LDPC_SPLIT_TRACE(7);
             for (int cb = 0; cb < 2; cb++) {
                 if (cb == 1 && !cb1_valid) break;
                 const int cb_idx = cb0_idx + cb;

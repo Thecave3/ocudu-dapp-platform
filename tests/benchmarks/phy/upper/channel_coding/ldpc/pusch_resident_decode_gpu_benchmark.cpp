@@ -439,17 +439,18 @@ int main(int argc, char** argv)
     int nb = ldpc_decoder_split_read_trace(tr.data(), 128);
     int nof_pairs = static_cast<int>((nof_cbs + 1) / 2);
     if (nb > nof_pairs) nb = nof_pairs;
-    const char* names[] = {"start->prefill", "prefill->loaded", "loaded->iter0", "iter0->crc0", "crc0->end"};
+    const char* names[] = {"start->prefill", "prefill->loaded", "loaded->iter0", "iter0->crc0",
+                           "crc0->hard",     "hard->tbfold",    "tbfold->combined"};
     std::printf("split kernel trace (last launch, us): per-phase mean over %d blocks, and block span\n", nb);
-    for (int k = 0; k < 5; ++k) {
+    for (int k = 0; k < 7; ++k) {
       double acc = 0;
       for (int bI = 0; bI < nb; ++bI) acc += static_cast<double>(tr[bI * 8 + k + 1] - tr[bI * 8 + k]) / 1000.0;
       std::printf("  %-16s %7.1f\n", names[k], acc / nb);
     }
     unsigned long long t0 = ~0ull, t1 = 0;
-    for (int bI = 0; bI < nb; ++bI) { t0 = std::min(t0, tr[bI * 8]); t1 = std::max(t1, tr[bI * 8 + 5]); }
+    for (int bI = 0; bI < nb; ++bI) { t0 = std::min(t0, tr[bI * 8]); t1 = std::max(t1, tr[bI * 8 + 7]); }
     double max_block = 0;
-    for (int bI = 0; bI < nb; ++bI) max_block = std::max(max_block, (tr[bI * 8 + 5] - tr[bI * 8]) / 1000.0);
+    for (int bI = 0; bI < nb; ++bI) max_block = std::max(max_block, (tr[bI * 8 + 7] - tr[bI * 8]) / 1000.0);
     std::printf("  first start -> last end: %.1f us, longest block: %.1f us\n", (t1 - t0) / 1000.0, max_block);
   }
 

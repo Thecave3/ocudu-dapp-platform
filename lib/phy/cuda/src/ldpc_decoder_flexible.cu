@@ -6432,10 +6432,14 @@ nr_ldpc_status_t ldpc_decoder_decode_batch_half_from_rate_matched(
     cudaStream_t stream,
     int workspace_buffer_index,
     const ldpc_fused_tb_output_t* fused_tb,
-    bool* fused_tb_engaged)
+    bool* fused_tb_engaged,
+    bool* tb_crc_engaged)
 {
     if (fused_tb_engaged != nullptr) {
         *fused_tb_engaged = false;
+    }
+    if (tb_crc_engaged != nullptr) {
+        *tb_crc_engaged = false;
     }
     FlexibleLdpcDecoder* dec = reinterpret_cast<FlexibleLdpcDecoder*>(handle);
     if (!dec || !d_rate_matched_llrs_half || !d_output || !d_rm_lengths || !d_rm_offsets ||
@@ -6581,13 +6585,28 @@ nr_ldpc_status_t ldpc_decoder_decode_batch_half_from_rate_matched(
             }
             if (split_attr_ok[variant]) {
                 const int threads = split_threads(Z);
+                ldpc_split_results split_results = {nullptr, nullptr, nullptr, nullptr, nullptr, nullptr};
+                bool split_tb_crc = false;
+                if (fused_tb != nullptr) {
+                    split_results.cb_has_info = fused_tb->d_cb_has_info;
+                    split_results.cb_crc_out = fused_tb->d_cb_crc_out;
+                    split_tb_crc = (tb_out_ptr != nullptr) && (fused_tb->d_tb_shift_mul != nullptr) &&
+                                   (fused_tb->d_tb_crc_partials != nullptr) &&
+                                   (fused_tb->d_tb_done_counter != nullptr) && (fused_tb->d_tb_crc_result != nullptr);
+                    if (split_tb_crc) {
+                        split_results.tb_shift_mul = fused_tb->d_tb_shift_mul;
+                        split_results.tb_crc_partials = fused_tb->d_tb_crc_partials;
+                        split_results.tb_done_counter = fused_tb->d_tb_done_counter;
+                        split_results.tb_crc_result = fused_tb->d_tb_crc_result;
+                    }
+                }
 #define LAUNCH_SPLIT(BG_VAL, OFFSET_ZERO_VAL, ZT_VAL) \
     ldpc_decode_direct_split_kernel<BG_VAL, OFFSET_ZERO_VAL, ZT_VAL><<<nof_pairs, threads, split_shmem, stream>>>( \
         d_rm_half, dec->d_app_half[ws_buf_idx], dec->d_c2v_half[ws_buf_idx], d_output, dec->K_words, \
         dec->params.max_iterations, scale, offset, clamp, num_codewords, Z, dec->split_edge_slot, Q_m, N_cb, k0, \
         d_rm_lengths, d_rm_offsets, d_scramble_sequence, scramble_offset, dec->d_iterations, \
         dec->params.crc_early_termination, crc_bits, crc_type, dec->d_crc_results, filler_start, filler_count, \
-        tb_out_ptr, tb_out_bits, tb_out_cb_bits)
+        tb_out_ptr, tb_out_bits, tb_out_cb_bits, split_results)
                 switch (variant) {
                     case 0: LAUNCH_SPLIT(1, false, 0); break;
                     case 1: LAUNCH_SPLIT(1, true, 0); break;
@@ -6603,6 +6622,9 @@ nr_ldpc_status_t ldpc_decoder_decode_batch_half_from_rate_matched(
                 }
                 if ((tb_out_ptr != nullptr) && (fused_tb_engaged != nullptr)) {
                     *fused_tb_engaged = true;
+                }
+                if (split_tb_crc && (tb_crc_engaged != nullptr)) {
+                    *tb_crc_engaged = true;
                 }
                 dec->last_direct_split = true;
                 dec->last_direct_rm_lengths = d_rm_lengths;
