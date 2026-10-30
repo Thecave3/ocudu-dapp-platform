@@ -155,9 +155,7 @@ __device__ __forceinline__ uint32_t apply_jump_matrix_local(uint32_t state,
     #pragma unroll
     for (int i = 0; i < LFSR_BITS; i++) {
         uint32_t masked = state & jump[i];
-        if (__popc(masked) & 1) {
-            result |= (1u << i);
-        }
+        result |= (static_cast<uint32_t>(__popc(masked)) & 1u) << i;
     }
     return result;
 }
@@ -2444,14 +2442,19 @@ __global__ void kernel_compute_mimo_csi_from_estimates(
     }
 }
 
+/// Words of the scrambling sequence each generator thread produces.
+#define SCRAMBLING_GEN_WORDS_PER_THREAD 8
+
 /**
  * Pre-generate scrambling sequence kernel.
  *
- * Each thread generates 32 consecutive bits (one uint32_t word).
- * Thread i generates bits [i*32, (i+1)*32).
+ * Each thread generates SCRAMBLING_GEN_WORDS_PER_THREAD consecutive 32-bit words.
  *
- * This eliminates per-RE LFSR advancement in the E2E kernel, replacing
- * O(log N) matrix operations per RE with a single memory load.
+ * The Gold-sequence LFSR state holds the next 31 output bits (bit k of the state is the sequence value k steps
+ * ahead), so a whole 32-bit word is the state itself plus one extra feedback bit: no per-bit stepping.
+ * The jump to the first word runs a lane-uniform loop over the jump powers (every lane reads the same
+ * constant-memory row at every step) so the constant cache broadcasts instead of serialising; lanes that do not
+ * need a power keep their state. The following words each cost one 32-step jump.
  *
  * Memory: ceil(nof_bits / 32) * 4 bytes (e.g., 30 KB for 100 MHz 64-QAM)
  */
@@ -2460,40 +2463,46 @@ __global__ void kernel_generate_scrambling_sequence(
     uint32_t c_init,
     int nof_bits)
 {
-    int word_idx = blockIdx.x * blockDim.x + threadIdx.x;
-    int bit_start = word_idx * 32;
-
-    if (bit_start >= nof_bits) return;
+    const int nof_words = (nof_bits + 31) / 32;
+    const int first_word = (blockIdx.x * blockDim.x + threadIdx.x) * SCRAMBLING_GEN_WORDS_PER_THREAD;
+    if (first_word >= nof_words) return;
 
     /* Initialize LFSRs */
     uint32_t x1 = 1;
     uint32_t x2 = c_init & 0x7FFFFFFF;
 
-    /* Jump to starting position: Nc + word_idx*32 */
-    int total_advance = NC_SKIP + bit_start;
-    x1 = advance_x1_local(x1, total_advance);
-    x2 = advance_x2_local(x2, total_advance);
-
-    /* Generate 32 bits */
-    uint32_t packed = 0;
-    int bits_to_generate = min(32, nof_bits - bit_start);
-
-    #pragma unroll
-    for (int b = 0; b < 32; b++) {
-        if (b < bits_to_generate) {
-            uint32_t scr_bit = (x1 ^ x2) & 1;
-            packed |= (scr_bit << b);
-
-            /* Step LFSRs */
-            uint32_t new_x1 = ((x1 >> 3) ^ x1) & 1;
-            x1 = (x1 >> 1) | (new_x1 << 30);
-
-            uint32_t new_x2 = ((x2 >> 3) ^ (x2 >> 2) ^ (x2 >> 1) ^ x2) & 1;
-            x2 = (x2 >> 1) | (new_x2 << 30);
-        }
+    /* Jump to the first word: Nc + first_word*32, one uniform pass over the jump powers. */
+    const uint32_t total_advance = static_cast<uint32_t>(NC_SKIP) + static_cast<uint32_t>(first_word) * 32u;
+    #pragma unroll 1
+    for (int p = 0; p <= MAX_JUMP_POWER; p++) {
+        if ((total_advance >> p) == 0u) break;
+        const uint32_t j1 = apply_jump_matrix_local(x1, d_pusch_e2e_x1_jump[p]);
+        const uint32_t j2 = apply_jump_matrix_local(x2, d_pusch_e2e_x2_jump[p]);
+        const bool take = ((total_advance >> p) & 1u) != 0u;
+        x1 = take ? j1 : x1;
+        x2 = take ? j2 : x2;
     }
 
-    d_scrambling_seq[word_idx] = packed;
+    #pragma unroll
+    for (int w = 0; w < SCRAMBLING_GEN_WORDS_PER_THREAD; w++) {
+        const int word_idx = first_word + w;
+        if (word_idx < nof_words) {
+            /* Word = 31 state bits + the next feedback bit of each LFSR. */
+            const uint32_t w1 = x1 | ((((x1 >> 3) ^ x1) & 1u) << 31);
+            const uint32_t w2 = x2 | ((((x2 >> 3) ^ (x2 >> 2) ^ (x2 >> 1) ^ x2) & 1u) << 31);
+            uint32_t packed = w1 ^ w2;
+            const int bits_to_generate = nof_bits - word_idx * 32;
+            if (bits_to_generate < 32) {
+                packed &= (1u << bits_to_generate) - 1u;
+            }
+            d_scrambling_seq[word_idx] = packed;
+        }
+        if (w + 1 < SCRAMBLING_GEN_WORDS_PER_THREAD) {
+            /* Advance both LFSRs by 32 (jump power 5). */
+            x1 = apply_jump_matrix_local(x1, d_pusch_e2e_x1_jump[5]);
+            x2 = apply_jump_matrix_local(x2, d_pusch_e2e_x2_jump[5]);
+        }
+    }
 }
 
 /* soft_demod_64qam/256qam_piecewise -> pusch_e2e_qam_demod.cuh */
@@ -5501,8 +5510,12 @@ void launch_kernel_generate_low_papr_pilots(dim3 grid, dim3 block, size_t shmem,
     kernel_generate_low_papr_pilots<<<grid, block, shmem, stream>>>(d_pilots, u, M_zc);
 }
 
-void launch_kernel_generate_scrambling_sequence(dim3 grid, dim3 block, size_t shmem, cudaStream_t stream, uint32_t* __restrict__ d_scrambling_seq, uint32_t c_init, int nof_bits) {
-    kernel_generate_scrambling_sequence<<<grid, block, shmem, stream>>>(d_scrambling_seq, c_init, nof_bits);
+void launch_kernel_generate_scrambling_sequence(cudaStream_t stream, uint32_t* __restrict__ d_scrambling_seq, uint32_t c_init, int nof_bits) {
+    const int nof_words = (nof_bits + 31) / 32;
+    const int nof_threads = (nof_words + SCRAMBLING_GEN_WORDS_PER_THREAD - 1) / SCRAMBLING_GEN_WORDS_PER_THREAD;
+    const int block = 128;
+    const int grid = (nof_threads + block - 1) / block;
+    kernel_generate_scrambling_sequence<<<grid, block, 0, stream>>>(d_scrambling_seq, c_init, nof_bits);
 }
 
 void launch_kernel_mimo_dmrs_residual_noise_variance(dim3 grid, dim3 block, size_t shmem, cudaStream_t stream, const unsigned int* __restrict__ d_grid_cbf16, const uint32_t* __restrict__ d_dmrs_pilot_bits, const int* __restrict__ d_dmrs_symbol_indices, const __half2* __restrict__ d_estimates_fp16, float* __restrict__ d_noise_var_accum, int nof_prb, int nof_ports, int nof_layers, int nof_dmrs_symbols, int grid_stride, int symbol_stride, int start_prb, float dmrs_scaling, int words_per_dmrs_sym, float* __restrict__ d_noise_vars_out, unsigned int* __restrict__ d_done_counter, const float* __restrict__ d_cfo_hz_ptr, const float* __restrict__ d_symbol_start_times, const float2* __restrict__ d_cfo_phasors, int dmrs_type) {

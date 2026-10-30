@@ -58,6 +58,100 @@ static nr_ldpc_status_t sync_pusch_precompute_stream(cudaStream_t stream, const 
     return (err == cudaSuccess) ? NR_LDPC_SUCCESS : NR_LDPC_ERROR_CUDA_FAILED;
 }
 
+/* Scrambling-sequence ring: (re)allocates all buffers to `bytes` (synchronously, rare: configure or growth). */
+static nr_ldpc_status_t pusch_e2e_scrambling_ring_alloc(pusch_e2e_ctx* handle, size_t bytes)
+{
+    if (bytes <= handle->scrambling_seq_capacity && handle->d_scrambling_seq != nullptr) {
+        return NR_LDPC_SUCCESS;
+    }
+    /* Growth: nothing may still read the old buffers. */
+    cudaDeviceSynchronize();
+    for (int i = 0; i < pusch_e2e_ctx::NOF_SCRAMBLING_SEQ_BUFFERS; i++) {
+        if (handle->d_scrambling_seq_ring[i]) cudaFree(handle->d_scrambling_seq_ring[i]);
+        handle->d_scrambling_seq_ring[i] = nullptr;
+        handle->scrambling_last_use_recorded[i] = false;
+        if (handle->scrambling_last_use[i] == nullptr) {
+            if (cudaEventCreateWithFlags(&handle->scrambling_last_use[i], cudaEventDisableTiming) != cudaSuccess) {
+                handle->scrambling_last_use[i] = nullptr;
+            }
+        }
+    }
+    if (handle->scrambling_ready == nullptr) {
+        if (cudaEventCreateWithFlags(&handle->scrambling_ready, cudaEventDisableTiming) != cudaSuccess) {
+            handle->scrambling_ready = nullptr;
+        }
+    }
+    handle->scrambling_ready_recorded = false;
+    handle->d_scrambling_seq = nullptr;
+    handle->scrambling_seq_capacity = 0;
+    handle->cached_data_scrambling_c_init = UINT32_MAX;
+    handle->cached_data_scrambling_bits = 0;
+    for (int i = 0; i < pusch_e2e_ctx::NOF_SCRAMBLING_SEQ_BUFFERS; i++) {
+        if (cudaMalloc(&handle->d_scrambling_seq_ring[i], bytes) != cudaSuccess) {
+            for (int j = 0; j < i; j++) {
+                cudaFree(handle->d_scrambling_seq_ring[j]);
+                handle->d_scrambling_seq_ring[j] = nullptr;
+            }
+            return NR_LDPC_ERROR_ALLOC_FAILED;
+        }
+    }
+    handle->scrambling_seq_current = 0;
+    handle->d_scrambling_seq = handle->d_scrambling_seq_ring[0];
+    handle->scrambling_seq_capacity = bytes;
+    return NR_LDPC_SUCCESS;
+}
+
+/* Generates the data scrambling sequence for c_init into the next ring buffer on the precompute stream without
+ * blocking the host: the generation waits (device-side) for the last consumer of that buffer, and consumers of
+ * the new sequence wait for scrambling_ready (pusch_e2e_wait_scrambling). */
+static nr_ldpc_status_t pusch_e2e_scrambling_generate_async(pusch_e2e_ctx* handle, uint32_t c_init, int nof_bits)
+{
+    const int next = (handle->scrambling_seq_current + 1) % pusch_e2e_ctx::NOF_SCRAMBLING_SEQ_BUFFERS;
+    cudaStream_t gen_stream = handle->precompute_stream ? handle->precompute_stream : 0;
+    if (handle->scrambling_last_use_recorded[next] && handle->scrambling_last_use[next] != nullptr) {
+        if (cudaStreamWaitEvent(gen_stream, handle->scrambling_last_use[next], 0) != cudaSuccess) {
+            return NR_LDPC_ERROR_CUDA_FAILED;
+        }
+    }
+    launch_kernel_generate_scrambling_sequence(gen_stream, handle->d_scrambling_seq_ring[next], c_init, nof_bits);
+    if (cudaGetLastError() != cudaSuccess) {
+        return NR_LDPC_ERROR_CUDA_FAILED;
+    }
+    handle->scrambling_ready_recorded = false;
+    if (handle->scrambling_ready != nullptr) {
+        if (cudaEventRecord(handle->scrambling_ready, gen_stream) == cudaSuccess) {
+            handle->scrambling_ready_recorded = true;
+        }
+    }
+    if (!handle->scrambling_ready_recorded) {
+        /* No event: fall back to a host wait so consumers never read an unfinished sequence. */
+        nr_ldpc_status_t sync_status = sync_pusch_precompute_stream(gen_stream, "scrambling-sequence generation");
+        if (sync_status != NR_LDPC_SUCCESS) return sync_status;
+    }
+    handle->scrambling_seq_current = next;
+    handle->d_scrambling_seq = handle->d_scrambling_seq_ring[next];
+    handle->cached_data_scrambling_c_init = c_init;
+    handle->cached_data_scrambling_bits = nof_bits;
+    return NR_LDPC_SUCCESS;
+}
+
+/* Orders a consumer stream behind the current sequence's generation and marks the buffer as in use by it. */
+static void pusch_e2e_wait_scrambling(pusch_e2e_ctx* handle, cudaStream_t stream)
+{
+    if (handle->scrambling_ready_recorded && handle->scrambling_ready != nullptr) {
+        (void)cudaStreamWaitEvent(stream, handle->scrambling_ready, 0);
+    }
+}
+static void pusch_e2e_note_scrambling_use(pusch_e2e_ctx* handle, cudaStream_t stream)
+{
+    const int cur = handle->scrambling_seq_current;
+    if (handle->scrambling_last_use[cur] != nullptr) {
+        if (cudaEventRecord(handle->scrambling_last_use[cur], stream) == cudaSuccess) {
+            handle->scrambling_last_use_recorded[cur] = true;
+        }
+    }
+}
+
 static bool pusch_e2e_env_flag_disabled(const char* name)
 {
     const char* value = std::getenv(name);
@@ -161,6 +255,14 @@ nr_ldpc_status_t pusch_e2e_create(pusch_e2e_handle_t* handle)
     ctx->dmrs_received_capacity = 0;
     ctx->d_noise_count = nullptr;
     ctx->d_scrambling_seq = nullptr;
+    for (int i = 0; i < pusch_e2e_ctx::NOF_SCRAMBLING_SEQ_BUFFERS; i++) {
+        ctx->d_scrambling_seq_ring[i] = nullptr;
+        ctx->scrambling_last_use[i] = nullptr;
+        ctx->scrambling_last_use_recorded[i] = false;
+    }
+    ctx->scrambling_seq_current = 0;
+    ctx->scrambling_ready = nullptr;
+    ctx->scrambling_ready_recorded = false;
     ctx->scrambling_seq_capacity = 0;
     ctx->cached_data_scrambling_c_init = UINT32_MAX;
     ctx->cached_data_scrambling_bits = 0;
@@ -350,10 +452,9 @@ nr_ldpc_status_t pusch_e2e_create(pusch_e2e_handle_t* handle)
         const int max_scramble_bits = max_data_re * k_max_layers * k_max_mod;
         const size_t scramble_bytes =
             static_cast<size_t>((max_scramble_bits + 31) / 32) * sizeof(uint32_t);
-        if (cudaMalloc(&ctx->d_scrambling_seq, scramble_bytes) != cudaSuccess) {
+        if (pusch_e2e_scrambling_ring_alloc(ctx, scramble_bytes) != NR_LDPC_SUCCESS) {
             return fail_prealloc();
         }
-        ctx->scrambling_seq_capacity = scramble_bytes;
 
         // DMRS LSE: max DMRS symbols × ports × pilots/PRB (type1: 6) × PRBs
         const size_t lse_bytes = static_cast<size_t>(k_max_dmrs) * k_max_ports * k_max_prb * 6 *
@@ -623,7 +724,11 @@ void pusch_e2e_destroy(pusch_e2e_handle_t handle)
               (char*)handle->d_noise_count < (char*)handle->d_accum_block + handle->accum_block_size)) {
             cudaFree(handle->d_noise_count);
         }
-        if (handle->d_scrambling_seq) cudaFree(handle->d_scrambling_seq);
+        for (int i = 0; i < pusch_e2e_ctx::NOF_SCRAMBLING_SEQ_BUFFERS; i++) {
+            if (handle->d_scrambling_seq_ring[i]) cudaFree(handle->d_scrambling_seq_ring[i]);
+            if (handle->scrambling_last_use[i]) cudaEventDestroy(handle->scrambling_last_use[i]);
+        }
+        if (handle->scrambling_ready) cudaEventDestroy(handle->scrambling_ready);
         if (handle->d_dmrs_pilot_bits) cudaFree(handle->d_dmrs_pilot_bits);
         if (handle->d_dmrs_mask) cudaFree(handle->d_dmrs_mask);
         if (handle->d_precomputed_dmrs_pilots) cudaFree(handle->d_precomputed_dmrs_pilots);
@@ -734,34 +839,20 @@ nr_ldpc_status_t pusch_e2e_configure(pusch_e2e_handle_t handle,
         int nof_scramble_words = (nof_scramble_bits + 31) / 32;
         size_t scramble_seq_size = nof_scramble_words * sizeof(uint32_t);
 
-        /* Allocate if needed */
-        if (scramble_seq_size > handle->scrambling_seq_capacity) {
-            if (handle->d_scrambling_seq) cudaFree(handle->d_scrambling_seq);
-            handle->d_scrambling_seq = nullptr;
-            handle->scrambling_seq_capacity = 0;
-            handle->cached_data_scrambling_c_init = UINT32_MAX;
-            handle->cached_data_scrambling_bits = 0;
-            cudaError_t err = cudaMalloc(&handle->d_scrambling_seq, scramble_seq_size);
-            if (err != cudaSuccess) return NR_LDPC_ERROR_ALLOC_FAILED;
-            handle->scrambling_seq_capacity = scramble_seq_size;
+        /* Allocate the ring if needed (synchronous, growth only). */
+        {
+            nr_ldpc_status_t alloc_status = pusch_e2e_scrambling_ring_alloc(handle, scramble_seq_size);
+            if (alloc_status != NR_LDPC_SUCCESS) return alloc_status;
         }
 
-        /* Pre-generate scrambling sequence when the cached prefix is not sufficient. */
+        /* Pre-generate scrambling sequence when the cached prefix is not sufficient (asynchronous; the
+         * demodulation kernels wait for it device-side). */
         uint32_t data_c_init = (cfg->rnti << 15) + cfg->n_id;
         if (handle->cached_data_scrambling_c_init != data_c_init ||
             handle->cached_data_scrambling_bits < nof_scramble_bits) {
-            int scr_gen_threads = 256;
-            int scr_gen_blocks = (nof_scramble_words + scr_gen_threads - 1) / scr_gen_threads;
-
-            cudaStream_t precompute_stream = handle->precompute_stream;
-            launch_kernel_generate_scrambling_sequence(scr_gen_blocks, scr_gen_threads, 0, precompute_stream,
-                handle->d_scrambling_seq, data_c_init, nof_scramble_bits);
-            nr_ldpc_status_t sync_status =
-                sync_pusch_precompute_stream(precompute_stream, "scrambling-sequence precompute");
-            if (sync_status != NR_LDPC_SUCCESS) return sync_status;
-
-            handle->cached_data_scrambling_c_init = data_c_init;
-            handle->cached_data_scrambling_bits = nof_scramble_bits;
+            (void)nof_scramble_words;
+            nr_ldpc_status_t gen_status = pusch_e2e_scrambling_generate_async(handle, data_c_init, nof_scramble_bits);
+            if (gen_status != NR_LDPC_SUCCESS) return gen_status;
         }
     }
 
@@ -996,41 +1087,23 @@ nr_ldpc_status_t pusch_e2e_update_data_params(pusch_e2e_handle_t handle,
     int nof_scramble_words      = (nof_scramble_bits + 31) / 32;
     size_t scramble_seq_size    = static_cast<size_t>(nof_scramble_words) * sizeof(uint32_t);
 
-    if (scramble_seq_size > handle->scrambling_seq_capacity) {
-        if (handle->d_scrambling_seq) {
-            cudaFree(handle->d_scrambling_seq);
+    {
+        nr_ldpc_status_t alloc_status = pusch_e2e_scrambling_ring_alloc(handle, scramble_seq_size);
+        if (alloc_status != NR_LDPC_SUCCESS) {
+            return alloc_status;
         }
-        handle->d_scrambling_seq              = nullptr;
-        handle->scrambling_seq_capacity      = 0;
-        handle->cached_data_scrambling_c_init = UINT32_MAX;
-        handle->cached_data_scrambling_bits   = 0;
-        cudaError_t err = cudaMalloc(&handle->d_scrambling_seq, scramble_seq_size);
-        if (err != cudaSuccess) {
-            return NR_LDPC_ERROR_ALLOC_FAILED;
-        }
-        handle->scrambling_seq_capacity = scramble_seq_size;
     }
 
+    /* A new RNTI / n_ID (every slot in live traffic) regenerates the sequence asynchronously on the precompute
+     * stream; the host no longer waits for it, the demodulation kernels do, device-side. */
     uint32_t data_c_init = (static_cast<uint32_t>(rnti) << 15) + static_cast<uint32_t>(n_id);
     if (handle->cached_data_scrambling_c_init != data_c_init ||
         handle->cached_data_scrambling_bits < nof_scramble_bits) {
-        int scr_gen_threads = 256;
-        int scr_gen_blocks  = (nof_scramble_words + scr_gen_threads - 1) / scr_gen_threads;
-        cudaStream_t precompute_stream = handle->precompute_stream;
-        launch_kernel_generate_scrambling_sequence(scr_gen_blocks,
-                                                   scr_gen_threads,
-                                                   0,
-                                                   precompute_stream,
-                                                   handle->d_scrambling_seq,
-                                                   data_c_init,
-                                                   nof_scramble_bits);
-        nr_ldpc_status_t sync_status =
-            sync_pusch_precompute_stream(precompute_stream, "scrambling-sequence data-params update");
-        if (sync_status != NR_LDPC_SUCCESS) {
-            return sync_status;
+        (void)nof_scramble_words;
+        nr_ldpc_status_t gen_status = pusch_e2e_scrambling_generate_async(handle, data_c_init, nof_scramble_bits);
+        if (gen_status != NR_LDPC_SUCCESS) {
+            return gen_status;
         }
-        handle->cached_data_scrambling_c_init = data_c_init;
-        handle->cached_data_scrambling_bits   = nof_scramble_bits;
     }
 
     return NR_LDPC_SUCCESS;
@@ -2429,6 +2502,10 @@ nr_ldpc_status_t pusch_e2e_process_full_gpu_optimized(
     int threads_e2e = 256;
     int blocks_e2e = (nof_data_re + threads_e2e - 1) / threads_e2e;
 
+    if (data_scramble_seq != nullptr) {
+        pusch_e2e_wait_scrambling(handle, stream);
+    }
+
     /* d_eq_noise_var_sum and d_eq_noise_var_count already zeroed by d_accum_block memset */
     const float* e2e_cfo_ptr =
         (cfg.compensate_cfo && nof_dmrs_symbols >= 2) ? (handle->d_sinr_epre_result + 4) : nullptr;
@@ -2461,6 +2538,9 @@ nr_ldpc_status_t pusch_e2e_process_full_gpu_optimized(
             handle->d_eq_symbols_out,
             handle->d_eq_noise_var_out);
         if (_ls != NR_LDPC_SUCCESS) return _ls;
+    }
+    if (data_scramble_seq != nullptr) {
+        pusch_e2e_note_scrambling_use(handle, stream);
     }
 
     err = cudaGetLastError();
@@ -2786,6 +2866,7 @@ nr_ldpc_status_t pusch_e2e_process_full_gpu_optimized_mimo_half(
     }
 
     if (!handle->d_scrambling_seq) return NR_LDPC_ERROR_INVALID_CONFIG;
+    pusch_e2e_wait_scrambling(handle, stream);
 
     int threads_e2e = 256;
     int blocks_e2e = (nof_data_re + threads_e2e - 1) / threads_e2e;
@@ -2834,6 +2915,7 @@ nr_ldpc_status_t pusch_e2e_process_full_gpu_optimized_mimo_half(
         }
         if (_ls != NR_LDPC_SUCCESS) return _ls;
     }
+    pusch_e2e_note_scrambling_use(handle, stream);
 
     err = cudaGetLastError();
     if (err != cudaSuccess) {

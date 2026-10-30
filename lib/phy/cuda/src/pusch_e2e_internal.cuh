@@ -159,8 +159,18 @@ struct pusch_e2e_ctx {
     float* d_cv_noise_accum;            /* [8] — per-port CV noise accumulator */
     unsigned int* d_cv_done_counter;    /* [1] — last-block atomic counter */
 
-    /* Pre-computed scrambling sequence buffer (packed bits, 32 bits per word) */
+    /* Pre-computed scrambling sequence (packed bits, 32 bits per word). A ring of buffers so a sequence for a new
+     * RNTI is generated asynchronously on the precompute stream while the demodulation of earlier slots may still
+     * read the previous ones: d_scrambling_seq is the current buffer, scrambling_ready orders its consumers behind
+     * the generation, scrambling_last_use[i] orders the next generation into buffer i behind its last consumer. */
+    static constexpr int NOF_SCRAMBLING_SEQ_BUFFERS = 4;
     uint32_t* d_scrambling_seq;
+    uint32_t* d_scrambling_seq_ring[NOF_SCRAMBLING_SEQ_BUFFERS];
+    int       scrambling_seq_current;
+    cudaEvent_t scrambling_ready;
+    bool        scrambling_ready_recorded;
+    cudaEvent_t scrambling_last_use[NOF_SCRAMBLING_SEQ_BUFFERS];
+    bool        scrambling_last_use_recorded[NOF_SCRAMBLING_SEQ_BUFFERS];
     size_t scrambling_seq_capacity;
     uint32_t cached_data_scrambling_c_init;
     int cached_data_scrambling_bits;

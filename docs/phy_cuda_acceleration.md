@@ -466,6 +466,13 @@ build/tests/integrationtests/phy/upper/channel_processors/pusch_e2e_pipeline_tes
   --rx-device-grid managed --quiet
 ```
 
+`pusch_e2e_pipeline_test --rotate-rnti` alternates the RNTI on every slot, as
+live multi-UE traffic does, so each slot regenerates the data scrambling
+sequence. The sequence is generated asynchronously on the precompute stream
+into a four-deep ring and the demodulation kernels wait for it on the device,
+so a per-slot RNTI change costs about 15 us of host launch overhead instead of
+a host synchronisation on the generation kernel.
+
 For broader sweeps, drop `--quick` and select the PRB/topology list:
 
 ```bash
