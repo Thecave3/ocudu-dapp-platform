@@ -491,9 +491,10 @@ __global__ void kernel_mimo_lse_2layer_fp16(
     int words_per_dmrs_sym_stride,
     int dmrs_type)
 {
-    int prb_idx = blockIdx.x;
+    /* Several PRBs per block (blockDim.x = nof_ports * PRBs per block) so warps are not 8 lanes wide. */
+    int prb_idx = blockIdx.x * (blockDim.x / nof_ports) + threadIdx.x / nof_ports;
     int dmrs_sym_idx = blockIdx.y;
-    int port = threadIdx.x;
+    int port = threadIdx.x % nof_ports;
 
     if (prb_idx >= nof_prb || dmrs_sym_idx >= nof_dmrs_symbols || port >= nof_ports) return;
 
@@ -635,9 +636,10 @@ __global__ void kernel_mimo_lse_3layer_fp16(
     int words_per_dmrs_sym_stride,
     int dmrs_type)
 {
-    int prb_idx = blockIdx.x;
+    /* Several PRBs per block (blockDim.x = nof_ports * PRBs per block) so warps are not 8 lanes wide. */
+    int prb_idx = blockIdx.x * (blockDim.x / nof_ports) + threadIdx.x / nof_ports;
     int dmrs_sym_idx = blockIdx.y;
-    int port = threadIdx.x;
+    int port = threadIdx.x % nof_ports;
 
     if (prb_idx >= nof_prb || dmrs_sym_idx >= nof_dmrs_symbols || port >= nof_ports) return;
 
@@ -751,9 +753,10 @@ __global__ void kernel_mimo_lse_4layer_fp16(
     int words_per_dmrs_sym_stride,
     int dmrs_type)
 {
-    int prb_idx = blockIdx.x;
+    /* Several PRBs per block (blockDim.x = nof_ports * PRBs per block) so warps are not 8 lanes wide. */
+    int prb_idx = blockIdx.x * (blockDim.x / nof_ports) + threadIdx.x / nof_ports;
     int dmrs_sym_idx = blockIdx.y;
-    int port = threadIdx.x;
+    int port = threadIdx.x % nof_ports;
 
     if (prb_idx >= nof_prb || dmrs_sym_idx >= nof_dmrs_symbols || port >= nof_ports) return;
 
@@ -1586,7 +1589,8 @@ __device__ __forceinline__ float mimo_dmrs_residual_pilot_sum(
     int prb_idx,
     int port,
     int cdm,
-    int pilot_re)
+    int pilot_re,
+    int d_sel = -1)
 {
     int nof_pilots = pusch_dmrs_pilots_per_cdm(dmrs_type);
     int re_per_layer = 12;
@@ -1602,7 +1606,10 @@ __device__ __forceinline__ float mimo_dmrs_residual_pilot_sum(
     float inv_sqrt2 = 0.70710678118f;
     float cfo_hz = (d_cfo_hz_ptr != nullptr) ? *d_cfo_hz_ptr : 0.0f;
 
-    for (int d = 0; d < nof_dmrs_symbols; d++) {
+    /* d_sel >= 0 restricts the sum to one DMRS symbol so callers can spread the symbols over threads. */
+    const int d_begin = (d_sel >= 0) ? d_sel : 0;
+    const int d_end = (d_sel >= 0) ? (d_sel + 1) : nof_dmrs_symbols;
+    for (int d = d_begin; d < d_end; d++) {
         int dmrs_symbol = d_dmrs_symbol_indices[d];
         int grid_sc = (start_prb + prb_idx) * 12 + sc_in_prb;
         int grid_idx = port * grid_stride + dmrs_symbol * symbol_stride + grid_sc;
@@ -1760,24 +1767,36 @@ __global__ void kernel_mimo_dmrs_residual_noise_variance_wide(
     int prb_idx = blockIdx.x;
     int port = threadIdx.y;
     int local_idx = threadIdx.x;
+    int d_sel = threadIdx.z; /* one DMRS symbol per thread (blockDim.z == nof_dmrs_symbols) */
     int nof_cdm = (nof_layers + 1) / 2;
     int nof_pilots = pusch_dmrs_pilots_per_cdm(dmrs_type);
     int cdm = local_idx / nof_pilots;
     int pilot_re = local_idx % nof_pilots;
 
-    if (prb_idx >= nof_prb || port >= nof_ports || cdm >= nof_cdm) {
+    /* Block-level per-port reduction in shared memory: one global atomic per port per block instead of one
+     * per thread (the global atomics on eight addresses serialize at the L2). */
+    __shared__ float s_port_sum[MAX_PORTS];
+    if (threadIdx.x < MAX_PORTS && threadIdx.y == 0 && threadIdx.z == 0) {
+        s_port_sum[threadIdx.x] = 0.0f;
+    }
+    __syncthreads();
+    if (prb_idx >= nof_prb || port >= nof_ports || cdm >= nof_cdm || d_sel >= nof_dmrs_symbols) {
         // Still participate in the block-wide done handshake below.
     } else {
         float residual_sum = mimo_dmrs_residual_pilot_sum(
             d_grid_cbf16, d_dmrs_pilot_bits, d_dmrs_symbol_indices, d_estimates_fp16,
             nof_prb, nof_ports, nof_layers, nof_dmrs_symbols, grid_stride, symbol_stride,
             start_prb, dmrs_scaling, words_per_dmrs_sym, d_cfo_hz_ptr, d_symbol_start_times,
-            d_cfo_phasors, dmrs_type, prb_idx, port, cdm, pilot_re);
-        atomicAdd(&d_noise_var_accum[port], residual_sum);
+            d_cfo_phasors, dmrs_type, prb_idx, port, cdm, pilot_re, d_sel);
+        atomicAdd(&s_port_sum[port], residual_sum);
+    }
+    __syncthreads();
+    if (prb_idx < nof_prb && threadIdx.x == 0 && threadIdx.z == 0 && port < nof_ports) {
+        atomicAdd(&d_noise_var_accum[port], s_port_sum[port]);
     }
     __syncthreads();
 
-    if (threadIdx.x == 0 && threadIdx.y == 0 && d_done_counter != nullptr) {
+    if (threadIdx.x == 0 && threadIdx.y == 0 && threadIdx.z == 0 && d_done_counter != nullptr) {
         __threadfence();
         unsigned int done = atomicAdd(d_done_counter, 1u) + 1;
         if (done == (unsigned int)nof_prb) {
@@ -2247,13 +2266,18 @@ __global__ void kernel_compute_mimo_csi_from_estimates(
     float rsrp_sum = 0.0f;
     float epre_sum = 0.0f;
 
-    for (int pilot = blockIdx.x * blockDim.x + tid; pilot < total_pilots;
-         pilot += blockDim.x * gridDim.x) {
+    /* One thread per (pilot, port) pair: the per-port work of a pilot is independent, so spreading it over
+     * threads (13k for 273 PRB x 8 ports) instead of looping over ports in 1.6k threads turns this from a
+     * latency-bound 7-block kernel into a short, wide one. All sums are reduced block-wide below. */
+    const int total_work = total_pilots * nof_ports;
+    for (int work = blockIdx.x * blockDim.x + tid; work < total_work; work += blockDim.x * gridDim.x) {
+        int pilot = work / nof_ports;
+        int port = work - pilot * nof_ports;
         int prb = pilot / pilots_per_prb;
         int sc_in_prb = pusch_dmrs_sc_offset(dmrs_type, 0, pilot % pilots_per_prb);
 
         /* TA and CFO from layer 0, accumulated across ports. */
-        for (int port = 0; port < nof_ports; ++port) {
+        {
             int base = prb * re_per_prb + port * re_per_port + sc_in_prb;
 
             float avg_re = 0.0f;
@@ -2309,10 +2333,10 @@ __global__ void kernel_compute_mimo_csi_from_estimates(
             }
         }
 
-        /* RSRP from all layers and ports. */
+        /* RSRP from all layers, this port. */
         for (int d = 0; d < nof_dmrs_symbols; ++d) {
             int dmrs_symbol = d_dmrs_symbol_indices[d];
-            for (int port = 0; port < nof_ports; ++port) {
+            {
                 int grid_sc = (start_prb + prb) * 12 + sc_in_prb;
                 int grid_idx = port * grid_stride + dmrs_symbol * symbol_stride + grid_sc;
                 cuFloatComplex y = cbf16_to_fp32(d_grid_cbf16[grid_idx]);
@@ -4378,20 +4402,31 @@ __global__ void kernel_mimo_fd_smoothing_fp16(
         float coef_sum = 0.0f;
         int global_pilot = pilot_base + p;
 
+        /* Walk the filter taps with an incremental (PRB, pilot-in-PRB) position: no runtime divisions. */
+        int src_prb = prb_idx;
+        int src_pos = p - HALF_FILTER;
+        while (src_pos < 0) {
+            src_pos += nof_pilots;
+            src_prb--;
+        }
+        const int row_base = dmrs_sym_idx * re_per_dmrs_sym + port * re_per_port + layer * re_per_layer;
+        #pragma unroll
         for (int t = 0; t < FD_SMOOTH_FILTER_LEN; t++) {
             int src_pilot = global_pilot + (t - HALF_FILTER);
-            if (src_pilot < 0 || src_pilot >= total_pilots) continue;
+            if (src_pilot >= 0 && src_pilot < total_pilots) {
+                int src_sc = pusch_dmrs_sc_offset(dmrs_type, cdm_offset, src_pos);
+                int src_idx = row_base + src_prb * re_per_prb + src_sc;
 
-            int src_prb = src_pilot / nof_pilots;
-            int src_pos = src_pilot % nof_pilots;
-            int src_sc = pusch_dmrs_sc_offset(dmrs_type, cdm_offset, src_pos);
-            int src_idx = dmrs_sym_idx * re_per_dmrs_sym +
-                          src_prb * re_per_prb + port * re_per_port + layer * re_per_layer + src_sc;
-
-            __half2 h_src = d_estimates[src_idx];
-            sum_re += d_rc_filter[t] * __half2float(__low2half(h_src));
-            sum_im += d_rc_filter[t] * __half2float(__high2half(h_src));
-            coef_sum += d_rc_filter[t];
+                __half2 h_src = d_estimates[src_idx];
+                sum_re += d_rc_filter[t] * __half2float(__low2half(h_src));
+                sum_im += d_rc_filter[t] * __half2float(__high2half(h_src));
+                coef_sum += d_rc_filter[t];
+            }
+            src_pos++;
+            if (src_pos == nof_pilots) {
+                src_pos = 0;
+                src_prb++;
+            }
         }
 
         if (coef_sum > 1e-6f) {
@@ -4470,20 +4505,31 @@ __global__ void kernel_mimo_fd_smoothing_fp16_wide(
         float coef_sum = 0.0f;
         int global_pilot = pilot_base + p;
 
+        /* Walk the filter taps with an incremental (PRB, pilot-in-PRB) position: no runtime divisions. */
+        int src_prb = prb_idx;
+        int src_pos = p - HALF_FILTER;
+        while (src_pos < 0) {
+            src_pos += nof_pilots;
+            src_prb--;
+        }
+        const int row_base = dmrs_sym_idx * re_per_dmrs_sym + port * re_per_port + layer * re_per_layer;
+        #pragma unroll
         for (int t = 0; t < FD_SMOOTH_FILTER_LEN; t++) {
             int src_pilot = global_pilot + (t - HALF_FILTER);
-            if (src_pilot < 0 || src_pilot >= total_pilots) continue;
+            if (src_pilot >= 0 && src_pilot < total_pilots) {
+                int src_sc = pusch_dmrs_sc_offset(dmrs_type, cdm_offset, src_pos);
+                int src_idx = row_base + src_prb * re_per_prb + src_sc;
 
-            int src_prb = src_pilot / nof_pilots;
-            int src_pos = src_pilot % nof_pilots;
-            int src_sc = pusch_dmrs_sc_offset(dmrs_type, cdm_offset, src_pos);
-            int src_idx = dmrs_sym_idx * re_per_dmrs_sym +
-                          src_prb * re_per_prb + port * re_per_port + layer * re_per_layer + src_sc;
-
-            __half2 h_src = d_estimates[src_idx];
-            sum_re += d_rc_filter[t] * __half2float(__low2half(h_src));
-            sum_im += d_rc_filter[t] * __half2float(__high2half(h_src));
-            coef_sum += d_rc_filter[t];
+                __half2 h_src = d_estimates[src_idx];
+                sum_re += d_rc_filter[t] * __half2float(__low2half(h_src));
+                sum_im += d_rc_filter[t] * __half2float(__high2half(h_src));
+                coef_sum += d_rc_filter[t];
+            }
+            src_pos++;
+            if (src_pos == nof_pilots) {
+                src_pos = 0;
+                src_prb++;
+            }
         }
 
         if (coef_sum > 1e-6f) {
@@ -5467,7 +5513,7 @@ void launch_kernel_mimo_dmrs_residual_noise_variance_wide(cudaStream_t stream, c
     int nof_cdm = (nof_layers + 1) / 2;
     int nof_pilots = pusch_dmrs_pilots_per_cdm(dmrs_type);
     dim3 grid(nof_prb);
-    dim3 block(nof_pilots * nof_cdm, nof_ports);
+    dim3 block(nof_pilots * nof_cdm, nof_ports, nof_dmrs_symbols);
     kernel_mimo_dmrs_residual_noise_variance_wide<<<grid, block, 0, stream>>>(d_grid_cbf16, d_dmrs_pilot_bits, d_dmrs_symbol_indices, d_estimates_fp16, d_noise_var_accum, nof_prb, nof_ports, nof_layers, nof_dmrs_symbols, grid_stride, symbol_stride, start_prb, dmrs_scaling, words_per_dmrs_sym, d_noise_vars_out, d_done_counter, d_cfo_hz_ptr, d_symbol_start_times, d_cfo_phasors, dmrs_type);
 }
 

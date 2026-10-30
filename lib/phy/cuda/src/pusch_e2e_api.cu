@@ -2572,6 +2572,8 @@ nr_ldpc_status_t pusch_e2e_process_full_gpu_optimized_mimo_half(
         return NR_LDPC_ERROR_INVALID_CONFIG;
     }
 
+    /* One PRB per block: the kernel is latency bound and wants many resident warps (packing PRBs per block
+     * measured slower on GB10). */
     dim3 lse_grid(cfg.nof_prb, nof_dmrs_symbols);
     int lse_threads = cfg.nof_rx_ports;
     if (cfg.nof_tx_layers == 2) {
@@ -2695,7 +2697,8 @@ nr_ldpc_status_t pusch_e2e_process_full_gpu_optimized_mimo_half(
         int pilots_per_prb_csi = dmrs_get_re_per_prb(cfg.dmrs_type);
         int total_pilots_csi = cfg.nof_prb * pilots_per_prb_csi;
         int csi_threads = 256;
-        int csi_blocks = (total_pilots_csi + csi_threads - 1) / csi_threads;
+        /* One thread per (pilot, port) pair. */
+        int csi_blocks = (total_pilots_csi * cfg.nof_rx_ports + csi_threads - 1) / csi_threads;
         if (csi_blocks < 1) {
             csi_blocks = 1;
         }
