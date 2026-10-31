@@ -131,13 +131,6 @@ nr_ldpc_status_t ldpc_decoder_decode_batch_half(ldpc_decoder_handle_t handle,
                                                 int                   workspace_buffer_index = -1);
 
 /**
- * @brief Decode BG1/Z384 codeblocks directly from rate-matched fp16 LLRs.
- *
- * This latency path fuses deinterleave, descrambling, de-rate matching and
- * LDPC APP initialization for no-repetition PUSCH codeblocks. It is intended
- * for wideband high-MCS PUSCH where E <= Ncb - F for every codeblock.
- */
-/**
  * @brief Optional fused TB output for the direct decode path (OCUDU_LDPC_FUSED_TB).
  *
  * When provided (and the env knob allows it), the direct decode kernel writes each
@@ -170,6 +163,16 @@ typedef struct {
   ldpc_decode_result_sinks_t results;
 } ldpc_fused_tb_output_t;
 
+/**
+ * @brief Decode codeblocks directly from rate-matched fp16 LLRs.
+ *
+ * This latency path fuses deinterleave, descrambling, de-rate matching and
+ * LDPC APP initialization for no-repetition PUSCH codeblocks. It is intended
+ * for wideband high-MCS PUSCH where E <= Ncb - F for every codeblock.
+ *
+ * The LLRs are read in aligned 16-byte chunks: the buffer must start on a 16-byte boundary and extend to the 16-byte
+ * boundary after its last LLR. The extra LLRs are not used.
+ */
 nr_ldpc_status_t ldpc_decoder_decode_batch_half_from_rate_matched(ldpc_decoder_handle_t handle,
                                                                   const void*           d_rate_matched_llrs_half,
                                                                   uint32_t*             d_output,

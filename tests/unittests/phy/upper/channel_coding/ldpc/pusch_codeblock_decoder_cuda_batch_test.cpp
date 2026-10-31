@@ -66,10 +66,12 @@ protected:
         dematcher_factory->create(), std::move(crcs), 0, max_prb, 1, std::move(quarantine));
   }
 
-  /// Uploads host int8 LLRs as device fp16 LLRs on the demodulator scale (host = 4 x device).
+  /// \brief Uploads host int8 LLRs as device fp16 LLRs on the demodulator scale (host = 4 x device).
+  ///
+  /// The buffer is padded with zeros to a multiple of 16 bytes, as the resident decoder reads 16-byte chunks.
   static void* upload_as_half(const std::vector<log_likelihood_ratio>& llrs)
   {
-    std::vector<__half> half(llrs.size());
+    std::vector<__half> half((llrs.size() + 7) / 8 * 8, __float2half(0.0F));
     for (size_t i = 0; i != llrs.size(); ++i) {
       half[i] = __float2half(static_cast<float>(llrs[i].to_int()) / 4.0F);
     }

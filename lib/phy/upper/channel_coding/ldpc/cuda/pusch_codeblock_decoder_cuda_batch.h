@@ -169,7 +169,8 @@ public:
   /// This eliminates per-CB D2H transfer and CPU-side TB concatenation,
   /// providing optimal performance for large transport blocks.
   ///
-  /// \param[in] d_llrs_half Device pointer to fp16 LLRs.
+  /// \param[in] d_llrs_half Device pointer to fp16 LLRs, 16-byte aligned and readable up to the 16-byte boundary after
+  ///                        the last LLR.
   /// \param[in] num_llrs Total number of LLRs.
   /// \param[in] scrambling_cfg Scrambling config (nullptr to skip descrambling).
   /// \param[in] tb_common Common TB metadata.

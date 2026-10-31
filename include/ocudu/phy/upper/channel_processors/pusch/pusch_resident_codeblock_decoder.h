@@ -130,7 +130,9 @@ public:
   ///         (the caller must then reset the buffers itself, otherwise stale soft bits are combined).
   virtual bool export_resident_softbits(span<span<log_likelihood_ratio>> rm_buffers) = 0;
 
-  /// Decode resident softbits and write the reassembled transport block.
+  /// \brief Decode resident softbits and write the reassembled transport block.
+  ///
+  /// \c resident_llrs must be 16-byte aligned and readable up to the 16-byte boundary after its last soft bit.
   virtual tb_decode_result decode_resident_softbits(void*                                                resident_llrs,
                                                     size_t                                               nof_softbits,
                                                     const scrambling_config*                             scrambling_cfg,
