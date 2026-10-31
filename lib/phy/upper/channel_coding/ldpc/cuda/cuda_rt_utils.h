@@ -5,6 +5,7 @@
 
 #pragma once
 
+#include "../../../../cuda/include/cuda_gpu_wait_timeout.h"
 #include "../../../phy_acceleration_runtime_options.h"
 #include <chrono>
 #include <cstdlib>
@@ -87,21 +88,10 @@ cudaStreamCreateUpperPhy(cudaStream_t*                       stream,
   return cudaStreamCreateWithFlags(stream, cudaStreamNonBlocking);
 }
 
-/// \brief RT-friendly CUDA stream synchronization.
+/// \brief Tells whether the GPU waits block in the CUDA driver instead of polling.
 ///
-/// This function synchronizes on a CUDA stream while yielding the CPU to other threads.
-/// When the calling thread has real-time (SCHED_FIFO/SCHED_RR) priority, a blocking
-/// cudaStreamSynchronize() can cause priority inversion by preventing GPU driver threads
-/// (which run at normal priority) from making progress.
-///
-/// This function uses cudaStreamQuery() in a loop with sched_yield() to allow other
-/// threads to run while waiting for the GPU to complete.
-///
-/// \param stream The CUDA stream to synchronize on.
-/// \return cudaSuccess on success, or an error code if the stream had an error.
-/// Experiment knob: OCUDU_CUDA_SYNC_BLOCKING=1 switches the yielding query loops to
-/// plain blocking cudaStreamSynchronize/cudaEventSynchronize. On integrated GPUs the
-/// ~1 MHz cudaEventQuery polling can starve driver-side dispatch of queued stream work.
+/// Experiment knob OCUDU_CUDA_SYNC_BLOCKING=1: the waits call cudaStreamSynchronize() or cudaEventSynchronize(), which
+/// have no time bound.
 inline bool cuda_sync_blocking_enabled()
 {
   static const bool enabled = []() {
@@ -109,22 +99,6 @@ inline bool cuda_sync_blocking_enabled()
     return (v != nullptr) && (v[0] != '0');
   }();
   return enabled;
-}
-
-/// Experiment knob: OCUDU_CUDA_SYNC_SLEEP_US=N throttles the query loops to one
-/// cudaStreamQuery/cudaEventQuery every N microseconds (0 = poll continuously with
-/// sched_yield only). Throttling keeps host wake-up latency in the low microseconds
-/// while freeing the driver to dispatch queued stream work between polls.
-inline unsigned cuda_sync_sleep_us()
-{
-  static const unsigned sleep_us = []() -> unsigned {
-    const char* v = std::getenv("OCUDU_CUDA_SYNC_SLEEP_US");
-    if (v == nullptr || *v == '\0') {
-      return 0;
-    }
-    return static_cast<unsigned>(std::strtoul(v, nullptr, 10));
-  }();
-  return sleep_us;
 }
 
 /// Experiment knob: OCUDU_CUDA_SYNC_SPIN_US=N busy-spins ~N microseconds between
@@ -143,7 +117,8 @@ inline unsigned cuda_sync_spin_us()
   return spin_us;
 }
 
-inline void cuda_sync_poll_pause()
+/// Pauses between two polls of a GPU wait: the OCUDU_CUDA_SYNC_SPIN_US spin if set, otherwise \c pacer.
+inline void cuda_sync_poll_pause(ocudu_cuda_poll_pacer& pacer)
 {
   const unsigned spin_us = cuda_sync_spin_us();
   if (spin_us != 0) {
@@ -160,13 +135,7 @@ inline void cuda_sync_poll_pause()
       }
     }
   }
-  const unsigned sleep_us = cuda_sync_sleep_us();
-  if (sleep_us == 0) {
-    sched_yield();
-    return;
-  }
-  timespec ts = {0, static_cast<long>(sleep_us) * 1000L};
-  nanosleep(&ts, nullptr);
+  pacer.pause();
 }
 
 /// Device schedule flag selected by OCUDU_CUDA_DEVICE_SCHEDULE: yield (default), blocking or spin.
@@ -185,34 +154,42 @@ inline unsigned cuda_device_schedule_flag()
   return flag;
 }
 
+/// \brief Waits for all the work queued on \c stream without blocking in the CUDA driver.
+///
+/// Polls cudaStreamQuery(), paced by cuda_sync_poll_pause().
+///
+/// \param stream The CUDA stream to wait for.
+/// \return cudaSuccess on success, or the error of the stream.
 inline cudaError_t cudaStreamSynchronizeYielding(cudaStream_t stream)
 {
   if (cuda_sync_blocking_enabled()) {
     return cudaStreamSynchronize(stream);
   }
-  cudaError_t err;
+  // A blocking cudaStreamSynchronize() on a real-time thread can starve the normal-priority driver threads that
+  // complete the work.
+  ocudu_cuda_poll_pacer pacer;
+  cudaError_t           err;
   while ((err = cudaStreamQuery(stream)) == cudaErrorNotReady) {
-    cuda_sync_poll_pause();
+    cuda_sync_poll_pause(pacer);
   }
   return err;
 }
 
-/// \brief RT-friendly CUDA event synchronization.
+/// \brief Waits for \c event without blocking in the CUDA driver.
 ///
-/// This function synchronizes on a CUDA event while yielding the CPU to other threads.
-/// Similar to cudaStreamSynchronizeYielding, this avoids priority inversion by polling
-/// the event status and yielding between checks.
+/// Polls cudaEventQuery(), paced by cuda_sync_poll_pause().
 ///
-/// \param event The CUDA event to synchronize on.
-/// \return cudaSuccess on success, or an error code if the event had an error.
+/// \param event The CUDA event to wait for.
+/// \return cudaSuccess on success, or the error of the event.
 inline cudaError_t cudaEventSynchronizeYielding(cudaEvent_t event)
 {
   if (cuda_sync_blocking_enabled()) {
     return cudaEventSynchronize(event);
   }
-  cudaError_t err;
+  ocudu_cuda_poll_pacer pacer;
+  cudaError_t           err;
   while ((err = cudaEventQuery(event)) == cudaErrorNotReady) {
-    cuda_sync_poll_pause();
+    cuda_sync_poll_pause(pacer);
   }
   return err;
 }
@@ -228,13 +205,14 @@ inline cudaError_t cuda_stream_wait_bounded(cudaStream_t stream)
   if (cuda_sync_blocking_enabled()) {
     return cudaStreamSynchronize(stream);
   }
-  const auto  deadline = std::chrono::steady_clock::now() + phy_acceleration_gpu_wait_timeout();
-  cudaError_t err;
+  const auto            deadline = std::chrono::steady_clock::now() + phy_acceleration_gpu_wait_timeout();
+  ocudu_cuda_poll_pacer pacer;
+  cudaError_t           err;
   while ((err = cudaStreamQuery(stream)) == cudaErrorNotReady) {
     if (std::chrono::steady_clock::now() >= deadline) {
       return cudaErrorTimeout;
     }
-    cuda_sync_poll_pause();
+    cuda_sync_poll_pause(pacer);
   }
   return err;
 }
@@ -247,13 +225,14 @@ inline cudaError_t cuda_event_wait_bounded(cudaEvent_t event)
   if (cuda_sync_blocking_enabled()) {
     return cudaEventSynchronize(event);
   }
-  const auto  deadline = std::chrono::steady_clock::now() + phy_acceleration_gpu_wait_timeout();
-  cudaError_t err;
+  const auto            deadline = std::chrono::steady_clock::now() + phy_acceleration_gpu_wait_timeout();
+  ocudu_cuda_poll_pacer pacer;
+  cudaError_t           err;
   while ((err = cudaEventQuery(event)) == cudaErrorNotReady) {
     if (std::chrono::steady_clock::now() >= deadline) {
       return cudaErrorTimeout;
     }
-    cuda_sync_poll_pause();
+    cuda_sync_poll_pause(pacer);
   }
   return err;
 }

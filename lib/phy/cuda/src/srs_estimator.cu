@@ -20,7 +20,6 @@
 #include <cuda_runtime.h>
 #include <mutex>
 #include <new>
-#include <sched.h>
 #include <cstring>
 #include "vkFFT.h"
 
@@ -276,23 +275,7 @@ std::mutex& graph_capture_mutex()
 /// Waits for the stream for at most the GPU wait timeout; returns cudaErrorTimeout when the work did not finish in time.
 cudaError_t stream_synchronize_yielding(cudaStream_t stream)
 {
-    const auto  deadline = ocudu_cuda_gpu_wait_deadline();
-    cudaError_t err;
-    int         query_count = 0;
-    while ((err = cudaStreamQuery(stream)) == cudaErrorNotReady) {
-        // SRS estimation is normally a short low-latency operation. Yielding too early can hand the CPU thread back
-        // to the OS scheduler and turn a tens-of-microseconds GPU completion into a hundreds-of-microseconds outlier.
-        if ((++query_count % 1024) == 0) {
-            if (std::chrono::steady_clock::now() >= deadline) {
-                return cudaErrorTimeout;
-            }
-            if (query_count >= 1048576) {
-                sched_yield();
-                query_count = 0;
-            }
-        }
-    }
-    return err;
+    return ocudu_cuda_stream_wait_bounded(stream);
 }
 
 bool ensure_capacity(srs_estimator_ctx* ctx)

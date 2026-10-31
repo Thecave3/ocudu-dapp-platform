@@ -297,6 +297,7 @@ Useful environment hooks:
 | `OCUDU_PDSCH_CUDA_STREAM_PRIORITY` | `normal`, `high`, `low` | Overrides PDSCH CUDA stream priority for A/B testing. Defaults to normal. |
 | `OCUDU_PUSCH_CUDA_STREAM_PRIORITY` | `normal`, `high`, `low` | Overrides PUSCH CUDA stream priority for A/B testing. Defaults to normal. |
 | `OCUDU_CUDA_DEVICE_SCHEDULE` | `yield`, `blocking`, `spin` | How a blocking CUDA wait behaves in the process: yield between polls (default), sleep on the driver until the work completes, or spin. With `OCUDU_CUDA_SYNC_BLOCKING=1`, `blocking` frees the waiting core entirely; measured per-slot PUSCH latency is unchanged on the GB10. |
+| `OCUDU_CUDA_SYNC_SLEEP_US` | 0-1000, microseconds | Sleep between the polls of a GPU wait once it has polled continuously for 20 us. Defaults to 10; `0` polls continuously; other values select the default. The per-symbol polling loops of the lower-PHY transmit and receive paths and of the Open Fronthaul decompression do not use it and poll continuously. No effect with `OCUDU_CUDA_SYNC_BLOCKING=1` or `OCUDU_CUDA_SYNC_SPIN_US`. |
 | `OCUDU_OFH_COMPRESSION_IMPL` | `cuda`, `gpu`, `cpu_auto`, `cpu`, `host`, `neon` | Implementation-selection override for both OFH TX compression and RX decompression. |
 | `OCUDU_OFH_TX_COMPRESSION_IMPL` | same as above | Implementation-selection override for OFH TX compression only. |
 | `OCUDU_OFH_RX_COMPRESSION_IMPL` | same as above | Implementation-selection override for OFH RX decompression only. |
@@ -414,15 +415,17 @@ sector counts below. "Late DL" counts downlink slots the dummy RU reported late,
 | 6 | 10 threads, cores 5-9 and 15-19 | 40 | 120 us | 1.0 ms | 63 % | 3 cores |
 | 7 | 10 threads, cores 5-9 and 15-19 | 8 500, 2 % of blocks lost | 131 us | 1.4 ms | | |
 | 7 | 18 threads, cores 2-19 | 95 | 175 us | 1.1 ms | 70 % | 7 cores |
-| 8 | 18 threads, cores 2-19 | 190 | 199 us | 1.4 ms | 78 % | 7.5 cores |
-| 9 | 18 threads, cores 2-19 | 350 | | | 72 % | |
+| 8 | 18 threads, cores 2-19 | 160 | 199 us | 1.4 ms | 78 % | 7.5 cores |
+| 9 | 18 threads, cores 2-19 | 380-540 | | | 72 % | |
 
 Above six sectors the main pool must span the whole machine: with ten threads the tasks of seven cells queue
 behind each other at the slot boundary, where every cell's PDSCH and PUSCH arrive together, and the downlink
 runs late. With round-robin pinning the Cortex-A725 cores (10-19) run at 80 % while the Cortex-X925 cores run
-at 30-45 %, so the slow cores set the limit. At nine sectors every cell runs at rate while its test UE is up,
-but the MAC test mode intermittently fails to bring a test UE out of its setup, which leaves that cell idle for
-an attach cycle; that is a limit of the test harness, not of the PHY.
+at 30-45 %, so the slow cores set the limit. Nine sectors run every cell at rate (about 1 530 downlink blocks per
+second per cell, against 1 545 at eight) with no transport-block errors in three 70 s runs, once the GPU waits stop
+polling back to back (`OCUDU_CUDA_SYNC_SLEEP_US`); with continuous polling the same runs lost 0.04-0.35 % of the
+downlink blocks. The MAC test mode can still fail to bring a test UE out of its setup, which leaves that cell idle
+for an attach cycle; that is a limit of the test harness, not of the PHY.
 
 ```yaml
 expert_execution:

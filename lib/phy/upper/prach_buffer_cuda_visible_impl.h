@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include "../cuda/include/cuda_gpu_wait_timeout.h"
 #include "phy_acceleration_runtime_options.h"
 #include "ocudu/adt/tensor.h"
 #include "ocudu/phy/support/prach_buffer.h"
@@ -425,16 +426,18 @@ private:
     return event;
   }
 
-  /// Waits for \c event while yielding, for at most the GPU wait timeout; returns cudaErrorTimeout if it expires.
+  /// Waits for \c event, paced by ocudu_cuda_poll_pacer, for at most the GPU wait timeout; returns cudaErrorTimeout
+  /// if it expires.
   static cudaError_t cuda_event_synchronize_yielding(cudaEvent_t event)
   {
-    const auto  deadline = std::chrono::steady_clock::now() + phy_acceleration_gpu_wait_timeout();
-    cudaError_t status;
+    const auto            deadline = std::chrono::steady_clock::now() + phy_acceleration_gpu_wait_timeout();
+    ocudu_cuda_poll_pacer pacer;
+    cudaError_t           status;
     while ((status = cudaEventQuery(event)) == cudaErrorNotReady) {
       if (std::chrono::steady_clock::now() >= deadline) {
         return cudaErrorTimeout;
       }
-      sched_yield();
+      pacer.pause();
     }
     return status;
   }
