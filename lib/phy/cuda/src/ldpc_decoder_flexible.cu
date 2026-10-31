@@ -2089,6 +2089,12 @@ static PlatformConfig detect_platform() {
     return cfg;
 }
 
+// Packed edge entries {col * Z + shift, Z - shift} of one base graph and lifting size for the split decode kernel,
+// which receives the table by value in its kernel parameters.
+struct ldpc_split_edge_table {
+    uint32_t entries[BG1_NNZ];
+};
+
 struct FlexibleLdpcDecoder {
     nr_ldpc_config_t config;
     ldpc_decoder_params_t params;
@@ -2186,10 +2192,9 @@ struct FlexibleLdpcDecoder {
     int          shift_slot_current;
     cudaStream_t last_decode_stream;
     int16_t*     h_shifts_staging;
-    // Packed per-Z edge table of the split kernel ({col*Z+shift, Z-shift}): pinned staging per shift slot, uploaded
-    // into the constant-memory snapshot ring d_split_edge_slots[slot]. split_edge_slot < 0: no table uploaded.
-    uint32_t* h_split_edges_staging;
-    int       split_edge_slot;
+    // Packed edge table of the split kernel for the current base graph and lifting size, passed to each launch.
+    ldpc_split_edge_table split_edges;
+    bool                  split_edges_valid;
     // Recorded after each slot upload; decode streams wait on it device-side so
     // a decode issued on a different stream than the upload cannot launch ahead
     // of the table it captured. Waiting is a no-op once the copy has completed.
@@ -5393,12 +5398,8 @@ nr_ldpc_status_t ldpc_decoder_create(ldpc_decoder_handle_t* handle) {
                       cudaHostAllocDefault) != cudaSuccess) {
         dec->h_shifts_staging = nullptr;
     }
-    if (cudaHostAlloc(reinterpret_cast<void**>(&dec->h_split_edges_staging),
-                      (size_t)FlexibleLdpcDecoder::NUM_SHIFT_SLOTS * BG1_NNZ * sizeof(uint32_t),
-                      cudaHostAllocDefault) != cudaSuccess) {
-        dec->h_split_edges_staging = nullptr;
-    }
-    dec->split_edge_slot = -1;
+    dec->split_edges       = {};
+    dec->split_edges_valid = false;
     init_split_host_graph_tables();
 
     // Detect platform for adaptive kernel selection
@@ -5638,14 +5639,12 @@ nr_ldpc_status_t ldpc_decoder_configure(
     for (int i = 0; i < dec->nnz; i++) {
         h_scaled_shifts[i] = (int16_t)compute_shift(h_shifts_ref[i], dec->Z, dec->Z_ref);
     }
-    // Packed edge entries of the split kernel for this Z (same slot discipline as the shifts).
-    uint32_t* h_split_edges = (dec->h_split_edges_staging != nullptr)
-                                  ? dec->h_split_edges_staging + (size_t)next * BG1_NNZ
-                                  : nullptr;
-    if (h_split_edges != nullptr) {
+    // Packed edge entries of the split kernel for this Z, published with the shift table below.
+    ldpc_split_edge_table split_edges = {};
+    {
         const int8_t* h_col = (dec->base_graph == 1) ? h_bg1_col_host : h_bg2_col_host;
         for (int i = 0; i < dec->nnz; i++) {
-            h_split_edges[i] = split_pack_edge(dec->base_graph, dec->Z, h_col[i], h_scaled_shifts[i]);
+            split_edges.entries[i] = split_pack_edge(dec->base_graph, dec->Z, h_col[i], h_scaled_shifts[i]);
         }
     }
 
@@ -5653,12 +5652,6 @@ nr_ldpc_status_t ldpc_decoder_configure(
         CHECK_NVFAILURE_LDPC(cudaMemcpyAsync(dec->d_shift_slots[next], h_scaled_shifts,
                                              dec->nnz * sizeof(int16_t), cudaMemcpyHostToDevice,
                                              dec->last_decode_stream));
-        if (h_split_edges != nullptr) {
-            CHECK_NVFAILURE_LDPC(cudaMemcpyToSymbolAsync(d_split_edge_slots, h_split_edges,
-                                                         dec->nnz * sizeof(uint32_t),
-                                                         (size_t)next * BG1_NNZ * sizeof(uint32_t),
-                                                         cudaMemcpyHostToDevice, dec->last_decode_stream));
-        }
         if (dec->shift_ready != nullptr) {
             CHECK_NVFAILURE_LDPC(cudaEventRecord(dec->shift_ready, dec->last_decode_stream));
             dec->shift_ready_recorded = true;
@@ -5668,16 +5661,13 @@ nr_ldpc_status_t ldpc_decoder_configure(
     } else {
         CHECK_NVFAILURE_LDPC(cudaMemcpy(dec->d_shift_slots[next], h_scaled_shifts,
                                         dec->nnz * sizeof(int16_t), cudaMemcpyHostToDevice));
-        if (h_split_edges != nullptr) {
-            CHECK_NVFAILURE_LDPC(cudaMemcpyToSymbol(d_split_edge_slots, h_split_edges, dec->nnz * sizeof(uint32_t),
-                                                    (size_t)next * BG1_NNZ * sizeof(uint32_t), cudaMemcpyHostToDevice));
-        }
     }
 
     // Publish the snapshot. Every launch from here on captures this pointer by
     // value; nothing ever rewrites the buffer behind a captured pointer.
     dec->d_scaled_shifts    = dec->d_shift_slots[next];
-    dec->split_edge_slot    = (h_split_edges != nullptr) ? next : -1;
+    dec->split_edges        = split_edges;
+    dec->split_edges_valid  = true;
     dec->shift_slot_current = next;
 
     // Update cache
@@ -6551,8 +6541,7 @@ nr_ldpc_status_t ldpc_decoder_decode_batch_half_from_rate_matched(
     }();
     dec->last_direct_split = false;
     dec->last_direct_ws_buf = ws_buf_idx;
-    static_assert(FlexibleLdpcDecoder::NUM_SHIFT_SLOTS == LDPC_SPLIT_EDGE_SLOTS, "edge snapshot ring must match the shift slots");
-    if (direct_split && dec->split_edge_slot >= 0) {
+    if (direct_split && dec->split_edges_valid) {
         const int nof_pairs = (num_codewords + 1) / 2;
         const int bg = dec->base_graph;
         const int Z = dec->Z;
@@ -6610,7 +6599,7 @@ nr_ldpc_status_t ldpc_decoder_decode_batch_half_from_rate_matched(
 #define LAUNCH_SPLIT(BG_VAL, OFFSET_ZERO_VAL, ZT_VAL) \
     ldpc_decode_direct_split_kernel<BG_VAL, OFFSET_ZERO_VAL, ZT_VAL><<<nof_pairs, threads, split_shmem, stream>>>( \
         d_rm_half, dec->d_app_half[ws_buf_idx], dec->d_c2v_half[ws_buf_idx], d_output, dec->K_words, \
-        dec->params.max_iterations, scale, offset, clamp, num_codewords, Z, dec->split_edge_slot, Q_m, N_cb, k0, \
+        dec->params.max_iterations, scale, offset, clamp, num_codewords, Z, dec->split_edges, Q_m, N_cb, k0, \
         d_rm_lengths, d_rm_offsets, d_scramble_sequence, scramble_offset, dec->d_iterations, \
         dec->params.crc_early_termination, crc_bits, crc_type, dec->d_crc_results, filler_start, filler_count, \
         tb_out_ptr, tb_out_bits, tb_out_cb_bits, split_results)
@@ -6892,7 +6881,6 @@ void ldpc_decoder_destroy(ldpc_decoder_handle_t handle) {
         }
         if (dec->shift_ready) cudaEventDestroy(dec->shift_ready);
         if (dec->h_shifts_staging) cudaFreeHost(dec->h_shifts_staging);
-        if (dec->h_split_edges_staging) cudaFreeHost(dec->h_split_edges_staging);
         // Free FP32 single-buffer workspace
         if (dec->d_app) cudaFree(dec->d_app);
         if (dec->d_c2v) cudaFree(dec->d_c2v);

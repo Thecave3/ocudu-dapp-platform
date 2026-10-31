@@ -81,11 +81,6 @@ __device__ __forceinline__ unsigned long long split_globaltimer()
 __device__ __constant__ uint8_t d_bg1_split_core_deg[BG1_M] = {19, 19, 19, 19, 2, 7, 8, 6, 9, 8, 6, 7, 6, 5, 6, 6, 5, 5, 5, 5, 5, 5, 4, 4, 5, 4, 4, 3, 4, 4, 4, 4, 4, 4, 4, 4, 4, 3, 4, 4, 3, 4, 3, 4, 4, 3};
 __device__ __constant__ uint8_t d_bg2_split_core_deg[BG2_M] = {8, 10, 8, 10, 3, 5, 5, 5, 3, 4, 4, 4, 3, 4, 4, 3, 4, 4, 3, 3, 3, 3, 2, 3, 3, 2, 4, 2, 3, 2, 4, 2, 3, 3, 3, 3, 3, 2, 3, 3, 3, 3};
 
-// Packed per-Z edge tables of the split kernel, a ring of snapshots in constant memory (one per shift-table slot,
-// uploaded with it): a launch captures its slot index, so a table rewrite never aliases an in-flight decode.
-#define LDPC_SPLIT_EDGE_SLOTS 8
-__device__ __constant__ uint32_t d_split_edge_slots[LDPC_SPLIT_EDGE_SLOTS][BG1_NNZ];
-
 // Compile-time base-graph geometry.
 template<int BG>
 struct split_bg {
@@ -399,7 +394,8 @@ struct split_ctx {
     int Z;
     bool active; // lane < Z (compile-time true for the specialised lifting size)
     uint32_t s_app_base;
-    int edge_slot; // constant-memory snapshot (d_split_edge_slots row) of this configuration's packed edge table
+    // Packed edge table of this decode, in the kernel parameter space.
+    const uint32_t* edges;
     // Bit r-4 set: the degree-one column of row r holds a received soft bit for this lane (CB0 / CB1). Unreceived
     // positions of the side buffer are never written (no zero-fill); their LLR is masked to zero at use.
     unsigned long long rcv0;
@@ -427,7 +423,7 @@ __device__ __forceinline__ void split_process_row(const split_ctx& c,
     uint32_t app[NC];
     #pragma unroll
     for (int e = 0; e < NC; e++) {
-        const uint32_t ent = d_split_edge_slots[c.edge_slot][edge_off + e];
+        const uint32_t ent = c.edges[edge_off + e];
         int pos = static_cast<int>(ent & 0xFFFFu) + c.lane;
         pos -= (static_cast<uint32_t>(c.lane) >= (ent >> 16)) ? c.Z : 0;
         addr[e] = c.s_app_base + static_cast<uint32_t>(pos) * 4u;
@@ -559,7 +555,7 @@ __device__ __forceinline__ void split_ring_issue(int row,
             split_cp_async16(s_slot + static_cast<uint32_t>(c.lane) * 16u, summ + row * c.Z + c.lane);
         }
         if (row >= 4) {
-            const uint32_t ent = d_split_edge_slots[c.edge_slot][G::row_ptr()[row + 1] - 1];
+            const uint32_t ent = c.edges[G::row_ptr()[row + 1] - 1];
             int pos = static_cast<int>(ent & 0xFFFFu) + c.lane;
             pos -= (static_cast<uint32_t>(c.lane) >= (ent >> 16)) ? c.Z : 0;
             split_cp_async4(s_slot + static_cast<uint32_t>(c.Z) * 16u + static_cast<uint32_t>(c.lane) * 4u,
@@ -678,7 +674,7 @@ ldpc_decode_direct_split_kernel(
     __half clamp,
     int num_cbs,
     int Z_runtime,
-    int edge_slot,
+    const __grid_constant__ ldpc_split_edge_table edges,
     int Q_m,
     int N_cb,
     int k0,
@@ -800,7 +796,7 @@ ldpc_decode_direct_split_kernel(
         rcv1 = 0ull;
         if (active && Ncb_eff > 0) {
             for (int row = 4; row < M; row++) {
-                const uint32_t ent = d_split_edge_slots[edge_slot][G::row_ptr()[row + 1] - 1];
+                const uint32_t ent = edges.entries[G::row_ptr()[row + 1] - 1];
                 int pos = static_cast<int>(ent & 0xFFFFu) + lane;
                 pos -= (static_cast<uint32_t>(lane) >= (ent >> 16)) ? Z : 0;
                 const int idx = CORE * Z + pos;
@@ -848,7 +844,7 @@ ldpc_decode_direct_split_kernel(
     ctx.Z = Z;
     ctx.active = active;
     ctx.s_app_base = static_cast<uint32_t>(__cvta_generic_to_shared(s_app));
-    ctx.edge_slot = edge_slot;
+    ctx.edges = edges.entries;
     ctx.rcv0 = rcv0;
     ctx.rcv1 = rcv1;
     ctx.scale2 = __half2half2(scale);
