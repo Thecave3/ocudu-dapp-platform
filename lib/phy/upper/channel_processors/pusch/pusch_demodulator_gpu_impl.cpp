@@ -48,6 +48,8 @@ constexpr float EPRE_DB_MAX   = 60.0f;
 constexpr float SINR_DB_FLOOR = -10.0f;
 constexpr float SINR_DB_CEIL  = 60.0f;
 constexpr int   HOST_LLR_MAX  = log_likelihood_ratio::max().to_int();
+/// Receive ports the resident PUSCH buffers are reserved for: the most a PUSCH processor accepts.
+constexpr unsigned MAX_PUSCH_GPU_RX_PORTS = 8;
 
 inline int clamp_host_llr(int value)
 {
@@ -692,6 +694,16 @@ pusch_demodulator_gpu_impl::pusch_demodulator_gpu_impl(
   nr_ldpc_status_t e2e_status = pusch_e2e_create(&e2e_handle_);
 
   if (e2e_status == NR_LDPC_SUCCESS) {
+    // Size every buffer the processing would grow, so that no slot frees device memory.
+    nr_ldpc_status_t reserve_status =
+        pusch_e2e_reserve_capacity(e2e_handle_,
+                                   static_cast<int>(max_nof_rb_),
+                                   static_cast<int>(MAX_PUSCH_GPU_RX_PORTS),
+                                   static_cast<int>(pusch_constants::MAX_NOF_LAYERS));
+    if (reserve_status != NR_LDPC_SUCCESS) {
+      ocudulog::fetch_basic_logger("PHY").warning("PUSCH GPU: E2E capacity reservation failed, status={}",
+                                                  static_cast<int>(reserve_status));
+    }
     nr_ldpc_status_t preplan_status = pusch_e2e_preplan_transform_deprecoder(e2e_handle_, stream_);
     if (preplan_status != NR_LDPC_SUCCESS) {
       ocudulog::fetch_basic_logger("PHY").warning("PUSCH GPU: transform deprecoder preplan failed, status={}",
@@ -972,7 +984,9 @@ pusch_demodulator_gpu_impl::pusch_demodulator_gpu_impl(
     max_cfg.start_prb                   = 0;
     max_cfg.nof_symbols                 = 14;
     max_cfg.start_symbol                = 0;
-    max_cfg.dmrs_symbol_mask            = 0x0804; // Symbols 2 and 11
+    // The most DM-RS symbols a PUSCH can carry (symbols 2, 5, 8 and 11), so that the configuration buffers are sized
+    // for every transmission.
+    max_cfg.dmrs_symbol_mask            = 0x0924;
     max_cfg.dmrs_type                   = DMRS_TYPE_1;
     max_cfg.nof_cdm_groups_without_data = 2;
     max_cfg.mod_order                   = 8; // 256QAM (maximum)

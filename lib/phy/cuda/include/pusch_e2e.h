@@ -108,6 +108,19 @@ typedef struct {
 nr_ldpc_status_t pusch_e2e_create(pusch_e2e_handle_t* handle);
 
 /**
+ * Sizes the buffers that the processing of a PUSCH would otherwise grow on first use, so that processing never
+ * reallocates them: freeing a device buffer on the slot path stalls the device and races with the work that the other
+ * cells queue meanwhile.
+ * @param handle            E2E handle
+ * @param max_nof_prb       Largest PUSCH allocation in PRBs
+ * @param max_nof_rx_ports  Largest number of receive ports
+ * @param max_nof_layers    Largest number of transmission layers
+ * @return NR_LDPC_SUCCESS on success, NR_LDPC_ERROR_ALLOC_FAILED if an allocation fails
+ */
+nr_ldpc_status_t
+pusch_e2e_reserve_capacity(pusch_e2e_handle_t handle, int max_nof_prb, int max_nof_rx_ports, int max_nof_layers);
+
+/**
  * Pre-plan optional transform deprecoder backends on the processing stream.
  *
  * The default in-tree deprecoder does not need this. Optional backends such as

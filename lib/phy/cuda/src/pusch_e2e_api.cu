@@ -730,6 +730,69 @@ nr_ldpc_status_t pusch_e2e_preplan_transform_deprecoder(pusch_e2e_handle_t handl
 #endif
 }
 
+/* Grows a device buffer to `bytes` before any work uses it; the processing paths check the same capacity. */
+static bool pusch_e2e_reserve_buffer(void** buffer, size_t* capacity, size_t bytes)
+{
+    if (bytes <= *capacity) {
+        return true;
+    }
+    if (*buffer != nullptr) {
+        cudaFree(*buffer);
+        *buffer = nullptr;
+    }
+    if (cudaMalloc(buffer, bytes) != cudaSuccess) {
+        *buffer   = nullptr;
+        *capacity = 0;
+        return false;
+    }
+    if (cudaMemset(*buffer, 0, bytes) != cudaSuccess) {
+        return false;
+    }
+    *capacity = bytes;
+    return true;
+}
+
+nr_ldpc_status_t
+pusch_e2e_reserve_capacity(pusch_e2e_handle_t handle, int max_nof_prb, int max_nof_rx_ports, int max_nof_layers)
+{
+    if ((handle == nullptr) || (max_nof_prb <= 0) || (max_nof_rx_ports <= 0) || (max_nof_layers <= 0)) {
+        return NR_LDPC_ERROR_INVALID_CONFIG;
+    }
+    const size_t nof_re_per_symbol = static_cast<size_t>(max_nof_prb) * 12;
+
+    /* Channel estimates in FP16 [DM-RS symbol, RE, port, layer]. */
+    const size_t fp16_est_size =
+        MAX_DMRS_SYMBOLS * nof_re_per_symbol * max_nof_rx_ports * max_nof_layers * sizeof(__half2);
+    /* DM-RS pilot bits: the larger of the per-slot gather and the per-transmission fallback, with the most DM-RS REs
+     * per PRB of either type. */
+    const size_t pilot_words_per_symbol = (static_cast<size_t>(max_nof_prb) * dmrs_get_re_per_prb(DMRS_TYPE_1) * 2 + 31) / 32;
+    const size_t pilot_bits_size        = (MAX_DMRS_SYMBOLS * pilot_words_per_symbol + 1) * sizeof(uint32_t);
+
+    bool ok = pusch_e2e_reserve_buffer(reinterpret_cast<void**>(&handle->d_estimates_fp16),
+                                       &handle->estimates_fp16_capacity,
+                                       fp16_est_size) &&
+              pusch_e2e_reserve_buffer(reinterpret_cast<void**>(&handle->d_noise_vars),
+                                       &handle->noise_vars_capacity,
+                                       static_cast<size_t>(max_nof_rx_ports) * sizeof(float)) &&
+              pusch_e2e_reserve_buffer(reinterpret_cast<void**>(&handle->d_dmrs_indices),
+                                       &handle->dmrs_indices_capacity,
+                                       MAX_DMRS_SYMBOLS * sizeof(int)) &&
+              pusch_e2e_reserve_buffer(reinterpret_cast<void**>(&handle->d_dmrs_pilot_bits),
+                                       &handle->dmrs_pilot_bits_capacity,
+                                       pilot_bits_size);
+    if (ok && (handle->d_dmrs_c_inits == nullptr)) {
+        ok = cudaMalloc(&handle->d_dmrs_c_inits, MAX_DMRS_SYMBOLS * sizeof(uint32_t)) == cudaSuccess;
+        if (!ok) {
+            handle->d_dmrs_c_inits = nullptr;
+        }
+    }
+    if (ok) {
+        /* The DM-RS indices must be uploaded again: the reserved buffer holds none. */
+        handle->cached_dmrs_symbol_mask = -1;
+    }
+    return ok ? NR_LDPC_SUCCESS : NR_LDPC_ERROR_ALLOC_FAILED;
+}
+
 void pusch_e2e_destroy(pusch_e2e_handle_t handle)
 {
     if (handle) {
