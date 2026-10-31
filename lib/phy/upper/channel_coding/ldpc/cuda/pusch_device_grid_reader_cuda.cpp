@@ -192,7 +192,7 @@ bool pusch_device_grid_reader_cuda::synchronize_device_grid_ready() const
   if (!grid_ready_recorded || (grid_ready_event == nullptr)) {
     return true;
   }
-  return cudaEventSynchronizeYielding(static_cast<cudaEvent_t>(grid_ready_event)) == cudaSuccess;
+  return cuda_event_wait_unbounded(static_cast<cudaEvent_t>(grid_ready_event)) == cudaSuccess;
 }
 
 bool pusch_device_grid_reader_cuda::supports_device_grid_reading() const

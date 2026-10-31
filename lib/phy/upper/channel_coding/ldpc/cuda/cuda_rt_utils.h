@@ -154,13 +154,13 @@ inline unsigned cuda_device_schedule_flag()
   return flag;
 }
 
-/// \brief Waits for all the work queued on \c stream without blocking in the CUDA driver.
+/// \brief Waits for all the work queued on \c stream, without a time bound and without blocking in the CUDA driver.
 ///
 /// Polls cudaStreamQuery(), paced by cuda_sync_poll_pause().
 ///
 /// \param stream The CUDA stream to wait for.
 /// \return cudaSuccess on success, or the error of the stream.
-inline cudaError_t cudaStreamSynchronizeYielding(cudaStream_t stream)
+inline cudaError_t cuda_stream_wait_unbounded(cudaStream_t stream)
 {
   if (cuda_sync_blocking_enabled()) {
     return cudaStreamSynchronize(stream);
@@ -175,13 +175,13 @@ inline cudaError_t cudaStreamSynchronizeYielding(cudaStream_t stream)
   return err;
 }
 
-/// \brief Waits for \c event without blocking in the CUDA driver.
+/// \brief Waits for \c event, without a time bound and without blocking in the CUDA driver.
 ///
 /// Polls cudaEventQuery(), paced by cuda_sync_poll_pause().
 ///
 /// \param event The CUDA event to wait for.
 /// \return cudaSuccess on success, or the error of the event.
-inline cudaError_t cudaEventSynchronizeYielding(cudaEvent_t event)
+inline cudaError_t cuda_event_wait_unbounded(cudaEvent_t event)
 {
   if (cuda_sync_blocking_enabled()) {
     return cudaEventSynchronize(event);
@@ -196,7 +196,7 @@ inline cudaError_t cudaEventSynchronizeYielding(cudaEvent_t event)
 
 /// \brief Waits for all the work queued on \c stream, for at most the GPU wait timeout, while yielding the CPU.
 ///
-/// Polls like cudaStreamSynchronizeYielding(), but gives up once phy_acceleration_gpu_wait_timeout() has elapsed: a
+/// Polls like cuda_stream_wait_unbounded(), but gives up once phy_acceleration_gpu_wait_timeout() has elapsed: a
 /// healthy wait lasts at most a few slots, so reaching the bound means the GPU work is stuck.
 /// \return The stream status, or cudaErrorTimeout if the work did not finish in time.
 /// \note The experiment knob OCUDU_CUDA_SYNC_BLOCKING=1 waits in cudaStreamSynchronize(), which has no bound.

@@ -352,7 +352,7 @@ private:
       return true;
     }
     for (void* event : pending_buffer_ready_events) {
-      if (cuda_event_synchronize_yielding(static_cast<cudaEvent_t>(event)) != cudaSuccess) {
+      if (ocudu_cuda_event_wait_bounded(static_cast<cudaEvent_t>(event)) != cudaSuccess) {
         return false;
       }
     }
@@ -426,21 +426,6 @@ private:
     return event;
   }
 
-  /// Waits for \c event, paced by ocudu_cuda_poll_pacer, for at most the GPU wait timeout; returns cudaErrorTimeout
-  /// if it expires.
-  static cudaError_t cuda_event_synchronize_yielding(cudaEvent_t event)
-  {
-    const auto            deadline = std::chrono::steady_clock::now() + phy_acceleration_gpu_wait_timeout();
-    ocudu_cuda_poll_pacer pacer;
-    cudaError_t           status;
-    while ((status = cudaEventQuery(event)) == cudaErrorNotReady) {
-      if (std::chrono::steady_clock::now() >= deadline) {
-        return cudaErrorTimeout;
-      }
-      pacer.pause();
-    }
-    return status;
-  }
 
   void advise_managed_memory() const
   {

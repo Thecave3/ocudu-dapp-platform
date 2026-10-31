@@ -144,7 +144,7 @@ crc_calculator_checksum_t crc_calculator_cuda::compute_gpu(span<const uint8_t> d
   }
 
   // Synchronize to get result.
-  cudaStreamSynchronizeYielding(stream_);
+  cuda_stream_wait_unbounded(stream_);
 
   // Mask to appropriate size.
   if (poly_ == crc_generator_poly::CRC16) {

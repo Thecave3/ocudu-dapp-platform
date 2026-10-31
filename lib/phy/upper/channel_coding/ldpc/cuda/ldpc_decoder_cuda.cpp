@@ -180,7 +180,7 @@ void ldpc_decoder_cuda::extract_decoded_bits(bit_buffer& output, unsigned nof_bi
   ocudu_assert(status == cudaSuccess, "Failed to copy decoded bits from device: {}", cudaGetErrorString(status));
 
   // Synchronize to ensure transfer is complete.
-  cudaStreamSynchronizeYielding(stream_);
+  cuda_stream_wait_unbounded(stream_);
 
   // Extract bits into the output bit_buffer. CUDA writes hard decisions in MSB-first-per-byte order.
   unsigned nof_full_bytes = nof_bits / 8;
@@ -279,7 +279,7 @@ std::optional<unsigned> ldpc_decoder_cuda::decode(bit_buffer&                   
   ocudu_assert(status == NR_LDPC_SUCCESS, "CUDA decode failed: {}", nr_ldpc_get_error_string(status));
 
   // Synchronize stream.
-  cudaStreamSynchronizeYielding(stream_);
+  cuda_stream_wait_unbounded(stream_);
 
   // Extract decoded bits.
   // CUDA outputs K*Z information bits (including the punctured 2*Z systematic bits).

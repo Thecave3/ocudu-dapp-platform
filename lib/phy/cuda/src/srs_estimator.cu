@@ -272,12 +272,6 @@ std::mutex& graph_capture_mutex()
     return mutex;
 }
 
-/// Waits for the stream for at most the GPU wait timeout; returns cudaErrorTimeout when the work did not finish in time.
-cudaError_t stream_synchronize_yielding(cudaStream_t stream)
-{
-    return ocudu_cuda_stream_wait_bounded(stream);
-}
-
 bool ensure_capacity(srs_estimator_ctx* ctx)
 {
     const srs_estimator_config_t& cfg = ctx->config;
@@ -1189,7 +1183,7 @@ nr_ldpc_status_t estimate_auto_ta(srs_estimator_handle_t          handle,
     if (cudaPeekAtLastError() != cudaSuccess) {
         return NR_LDPC_ERROR_CUDA_FAILED;
     }
-    cudaError_t wait_status = stream_synchronize_yielding(stream);
+    cudaError_t wait_status = ocudu_cuda_stream_wait_bounded(stream);
     if (wait_status == cudaErrorTimeout) {
         // The estimation stays queued; the caller takes the GPU out of use until it finishes.
         return NR_LDPC_ERROR_TIMEOUT;
