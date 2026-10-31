@@ -3098,33 +3098,35 @@ static nr_ldpc_status_t tb_encoder_encode_uncaptured(tb_encoder_handle_t handle,
     // The fused kernel covers the TB CRC, the segmentation and the encoder for the lifting size 384.
     const bool fused_encoded = (d_tb_crc == nullptr) && launch_fused_tb_encode(handle, d_tb_input, stream);
 
-    // Step 1: Compute TB CRC using the optimized GPU-resident kernel unless an
-    // explicit opt-in path supplied a trusted precomputed device CRC.
-    if (!fused_encoded && (d_tb_crc != nullptr)) {
-        if (handle->tb_cfg.tb_crc_bits != 24) {
-            return NR_LDPC_ERROR_INVALID_CONFIG;
-        }
-    } else if (!fused_encoded && (handle->tb_cfg.tb_crc_bits == 24)) {
-        if (should_use_multi_cta_crc24a(handle)) {
-            nr_ldpc_status_t crc_status =
-                crc24a_compute_with_scratch(d_tb_input,
-                                            handle->config.tb_size_bits,
-                                            handle->d_crc,
-                                            handle->d_crc_chunk_crcs,
-                                            handle->d_crc_chunk_sizes,
-                                            handle->alloc_crc_chunks,
-                                            PDSCH_CRC24A_MULTI_CTA_CHUNK_BYTES,
-                                            stream);
-            if (crc_status != NR_LDPC_SUCCESS) {
-                return crc_status;
+    // Step 1: Compute TB CRC using the optimized GPU-resident kernel unless the fused kernel already attached it or
+    // an explicit opt-in path supplied a trusted precomputed device CRC.
+    if (!fused_encoded) {
+        if (d_tb_crc != nullptr) {
+            if (handle->tb_cfg.tb_crc_bits != 24) {
+                return NR_LDPC_ERROR_INVALID_CONFIG;
             }
+        } else if (handle->tb_cfg.tb_crc_bits == 24) {
+            if (should_use_multi_cta_crc24a(handle)) {
+                nr_ldpc_status_t crc_status =
+                    crc24a_compute_with_scratch(d_tb_input,
+                                                handle->config.tb_size_bits,
+                                                handle->d_crc,
+                                                handle->d_crc_chunk_crcs,
+                                                handle->d_crc_chunk_sizes,
+                                                handle->alloc_crc_chunks,
+                                                PDSCH_CRC24A_MULTI_CTA_CHUNK_BYTES,
+                                                stream);
+                if (crc_status != NR_LDPC_SUCCESS) {
+                    return crc_status;
+                }
+            } else {
+                crc24a_compute(d_tb_input, handle->config.tb_size_bits, handle->d_crc, stream);
+            }
+            d_tb_crc = handle->d_crc;
         } else {
-            crc24a_compute(d_tb_input, handle->config.tb_size_bits, handle->d_crc, stream);
+            crc16_compute(d_tb_input, handle->config.tb_size_bits, (uint16_t*)handle->d_crc, stream);
+            d_tb_crc = handle->d_crc;
         }
-        d_tb_crc = handle->d_crc;
-    } else {
-        crc16_compute(d_tb_input, handle->config.tb_size_bits, (uint16_t*)handle->d_crc, stream);
-        d_tb_crc = handle->d_crc;
     }
 
     // Step 2: Fused segmentation + CB CRC (uses pre-computed TB CRC)
