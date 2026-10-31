@@ -12,6 +12,7 @@
 #include "ocudu_phy_cuda.h"
 #include <cuda_runtime.h>
 #include <cstdio>
+#include <cstdlib>
 #include <cmath>
 #include <algorithm>
 
@@ -174,6 +175,18 @@ const char* ocudu_phy_cuda_version(void) {
              OCUDU_PHY_CUDA_VERSION_PATCH);
     return version;
 }
+
+namespace {
+
+/// \brief Loads every CUDA module when the CUDA driver initializes instead of on the first launch of each kernel.
+///
+/// Loading a module synchronizes the device. With lazy loading, the first launch of a kernel that the warm-ups do not
+/// reach, such as a fallback path, stalls every stream of the device in the middle of the traffic, and blocks for as
+/// long as any stream is stuck. The driver reads CUDA_MODULE_LOADING when it initializes, so it is set before main();
+/// a value set by the user is kept.
+const bool cuda_module_loading_eager = []() { return ::setenv("CUDA_MODULE_LOADING", "EAGER", 0) == 0; }();
+
+} // namespace
 
 nr_ldpc_status_t ocudu_phy_cuda_init(void) {
     // Initialize CUDA
