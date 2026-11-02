@@ -9,6 +9,7 @@
 #include "ocudu/ofh/compression/compression_factory.h"
 #include "ocudu/ofh/compression/compression_properties.h"
 #include "ocudu/phy/support/resource_grid_reader.h"
+#include "ocudu/support/math/math_utils.h"
 #include "gtest/gtest.h"
 #include <algorithm>
 #include <array>
@@ -16,6 +17,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
 #include <cuda.h>
 #include <cuda_runtime.h>
 #include <functional>
@@ -23,6 +25,7 @@
 #include <random>
 #include <string>
 #include <thread>
+#include <unistd.h>
 
 using namespace ocudu;
 
@@ -2253,12 +2256,33 @@ TEST_P(ofh_iq_compression_cuda_test, cuda_compressor_device_grid_regions_match_c
       ofh::create_iq_compressor(type, logger, iq_scale, std::nullopt, "cuda");
 
   const std::vector<region_layout> layouts = make_region_layouts(nof_ports, 0, nof_grid_symbols);
+
+  // Without registered payload memory, the region path is unavailable.
+  EXPECT_FALSE(cuda_compressor->supports_device_grid_regions({type, 16U}));
+
+  // Payload memory registered with the compressor, as the downlink transmitter registers its frame pool. The
+  // registration is declared after the memory, so that it is released first.
+  static constexpr size_t max_prb_size  = 64;
+  size_t                  total_nof_prbs = 0;
+  for (const region_layout& layout : layouts) {
+    total_nof_prbs += layout.nof_prbs;
+  }
+  const size_t page_size     = static_cast<size_t>(::sysconf(_SC_PAGESIZE));
+  const size_t payload_bytes = divide_ceil(total_nof_prbs * max_prb_size, page_size) * page_size;
+  std::unique_ptr<uint8_t, decltype(&std::free)> payload(
+      static_cast<uint8_t*>(std::aligned_alloc(page_size, payload_bytes)), std::free);
+  ASSERT_NE(payload, nullptr);
+  std::shared_ptr<void> registration =
+      cuda_compressor->register_payload_memory(span<uint8_t>(payload.get(), payload_bytes));
+  const bool registered = (registration != nullptr);
+  EXPECT_EQ(registered, ocudu_ofh_compression_device_writes_host_memory() != 0);
+
   for (unsigned data_width : {9U, 16U, 11U}) {
     ofh::ru_compression_params params;
     params.type                     = type;
     params.data_width               = data_width;
     const unsigned prb_size         = ofh::get_compressed_prb_size(params).value();
-    const bool     expected_support = (ocudu_ofh_compression_device_writes_host_memory() != 0) && (data_width != 11U);
+    const bool     expected_support = registered && (data_width != 11U);
     EXPECT_EQ(cuda_compressor->supports_device_grid_regions(params), expected_support) << "width=" << data_width;
     if (!expected_support) {
       std::vector<uint8_t>                               buffer(4 * prb_size);
@@ -2267,16 +2291,24 @@ TEST_P(ofh_iq_compression_cuda_test, cuda_compressor_device_grid_regions_match_c
       continue;
     }
 
-    std::vector<std::vector<uint8_t>>                outputs(layouts.size());
+    // A payload buffer outside the registered memory takes the other paths.
+    std::vector<uint8_t>                               unregistered(4 * prb_size);
+    std::array<ofh::device_grid_compression_region, 1> outside = {{{0, 0, 0, 4, unregistered}}};
+    EXPECT_FALSE(cuda_compressor->compress_device_grid_regions(outside, grid->get_reader(), params));
+
+    std::vector<span<uint8_t>>                       outputs;
     std::vector<ofh::device_grid_compression_region> regions;
-    for (unsigned i = 0; i != layouts.size(); ++i) {
-      outputs[i].assign(static_cast<size_t>(layouts[i].nof_prbs) * prb_size, 0x5a);
-      regions.push_back(
-          {layouts[i].port, layouts[i].symbol, layouts[i].start_prb, layouts[i].nof_prbs, span<uint8_t>(outputs[i])});
+    size_t                                           offset = 0;
+    for (const region_layout& layout : layouts) {
+      const size_t nof_bytes = static_cast<size_t>(layout.nof_prbs) * prb_size;
+      outputs.emplace_back(payload.get() + offset, nof_bytes);
+      offset += nof_bytes;
+      std::fill(outputs.back().begin(), outputs.back().end(), 0x5a);
+      regions.push_back({layout.port, layout.symbol, layout.start_prb, layout.nof_prbs, outputs.back()});
     }
     ASSERT_TRUE(cuda_compressor->compress_device_grid_regions(regions, grid->get_reader(), params));
     for (unsigned i = 0; i != layouts.size(); ++i) {
-      EXPECT_EQ(outputs[i],
+      EXPECT_EQ(std::vector<uint8_t>(outputs[i].begin(), outputs[i].end()),
                 compress_region_on_cpu(*cpu_compressor, host_grid, nof_grid_symbols, nof_subc, layouts[i], params))
           << ofh::to_string(type) << " width=" << data_width << " region=" << i;
     }

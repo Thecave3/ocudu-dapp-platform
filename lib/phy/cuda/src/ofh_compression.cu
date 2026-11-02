@@ -4661,6 +4661,30 @@ extern "C" int ocudu_ofh_compression_device_writes_host_memory(void)
            (pageable_access != 0);
 }
 
+extern "C" int ocudu_ofh_compression_register_host_memory(void* memory, size_t bytes)
+{
+    if ((memory == nullptr) || (bytes == 0)) {
+        return 0;
+    }
+    const cudaError_t status = cudaHostRegister(memory, bytes, cudaHostRegisterDefault);
+    if (status == cudaErrorHostMemoryAlreadyRegistered) {
+        (void)cudaGetLastError();
+        return 1;
+    }
+    if (status != cudaSuccess) {
+        (void)cudaGetLastError();
+        return 0;
+    }
+    return 1;
+}
+
+extern "C" void ocudu_ofh_compression_unregister_host_memory(void* memory)
+{
+    if ((memory != nullptr) && (cudaHostUnregister(memory) != cudaSuccess)) {
+        (void)cudaGetLastError();
+    }
+}
+
 extern "C" int ocudu_ofh_compress_device_grid_regions_async(ocudu_ofh_compression_handle_t*       handle,
                                                             int                                   compression_type,
                                                             const void*                           input_grid_cbf16,

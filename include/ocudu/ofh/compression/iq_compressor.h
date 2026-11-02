@@ -7,6 +7,7 @@
 #include "ocudu/adt/complex.h"
 #include "ocudu/adt/span.h"
 #include "ocudu/ofh/compression/compression_params.h"
+#include <memory>
 
 namespace ocudu {
 class resource_grid_reader;
@@ -256,6 +257,21 @@ public:
     (void)grid;
     (void)params;
     return false;
+  }
+
+  /// \brief Declares host memory that holds payload buffers, for as long as the returned object lives.
+  ///
+  /// An implementation that writes payloads from an accelerator registers the memory with it, so that the accelerator
+  /// writes it without page faults, and writes payloads directly only into registered memory: \ref
+  /// compress_device_grid_regions fails for a payload buffer outside it. The returned object must be destroyed before
+  /// the memory is released.
+  ///
+  /// \param[in] memory Host memory that holds payload buffers.
+  /// \return An object that keeps the memory registered, or \c nullptr if the implementation does not register it.
+  virtual std::shared_ptr<void> register_payload_memory(span<uint8_t> memory)
+  {
+    (void)memory;
+    return nullptr;
   }
 };
 

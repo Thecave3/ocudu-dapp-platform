@@ -259,6 +259,13 @@ typedef struct {
 /// and GB10 over NVLink-C2C), else 0.
 int ocudu_ofh_compression_device_writes_host_memory(void);
 
+/// \brief Pins host memory and registers it with the device, so that the kernels write it without page faults.
+/// \return 1 on success (also when the memory is already registered), else 0.
+int ocudu_ofh_compression_register_host_memory(void* memory, size_t bytes);
+
+/// Unregisters host memory registered by ocudu_ofh_compression_register_host_memory().
+void ocudu_ofh_compression_unregister_host_memory(void* memory);
+
 /// \brief Compresses regions of a device-visible grid straight into their destinations, on the handle stream.
 ///
 /// The grid layout is the one of ocudu_ofh_compress_device_grid_symbol_batch_to_host_buffers(). Regions are processed

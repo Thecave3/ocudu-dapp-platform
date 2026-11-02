@@ -123,6 +123,25 @@ create_data_flow_uplane_data(const transmitter_config&              tx_config,
                                           tx_config.compression_acceleration_mode,
                                           preallocation);
   }
+  // A compressor that writes payloads from an accelerator gets the payload memory registered with the accelerator, for
+  // as long as the memory lives.
+  if (const auto& compressor = compressors[static_cast<unsigned>(tx_config.dl_compr_params.type)]) {
+    unsigned nof_blocks = 0;
+    size_t   nof_bytes  = 0;
+    dependencies.frame_pool->for_each_storage([&](span<uint8_t> memory) {
+      if (std::shared_ptr<void> registration = compressor->register_payload_memory(memory)) {
+        dependencies.frame_pool->tie_to_storage(std::move(registration));
+        ++nof_blocks;
+        nof_bytes += memory.size();
+      }
+    });
+    if (nof_blocks != 0) {
+      logger.info("Sector#{}: registered {} blocks ({} bytes) of downlink payload memory for direct accelerator writes",
+                  tx_config.sector,
+                  nof_blocks,
+                  nof_bytes);
+    }
+  }
   dependencies.compressor_sel = create_iq_compressor_selector(std::move(compressors));
 
   dependencies.up_builder =

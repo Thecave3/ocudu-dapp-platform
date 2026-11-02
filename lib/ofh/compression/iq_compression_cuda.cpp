@@ -978,7 +978,7 @@ bool iq_compression_cuda::compress_device_symbol_batch_to_buffers(span<span<uint
 bool iq_compression_cuda::supports_device_grid_regions(const ru_compression_params& params) const
 {
 #ifdef ENABLE_CUDA
-  if (!direct_payload_writes || force_fallback || (params.type != type)) {
+  if (!direct_payload_writes || force_fallback || (params.type != type) || payload_memory->empty()) {
     return false;
   }
   switch (params.data_width) {
@@ -998,12 +998,74 @@ bool iq_compression_cuda::supports_device_grid_regions(const ru_compression_para
 #endif
 }
 
+void registered_payload_memory::add(span<const uint8_t> block)
+{
+  std::lock_guard<std::mutex> lock(mutex);
+  blocks.push_back(block);
+}
+
+void registered_payload_memory::remove(const uint8_t* block_start)
+{
+  std::lock_guard<std::mutex> lock(mutex);
+  blocks.erase(std::remove_if(blocks.begin(),
+                              blocks.end(),
+                              [block_start](span<const uint8_t> block) { return block.data() == block_start; }),
+               blocks.end());
+}
+
+bool registered_payload_memory::contains(span<const device_grid_compression_region> regions) const
+{
+  std::lock_guard<std::mutex> lock(mutex);
+  return std::all_of(regions.begin(), regions.end(), [this](const device_grid_compression_region& region) {
+    const uint8_t* begin = region.output.data();
+    const uint8_t* end   = begin + region.output.size();
+    return std::any_of(blocks.begin(), blocks.end(), [begin, end](span<const uint8_t> block) {
+      return (begin >= block.data()) && (end <= block.data() + block.size());
+    });
+  });
+}
+
+bool registered_payload_memory::empty() const
+{
+  std::lock_guard<std::mutex> lock(mutex);
+  return blocks.empty();
+}
+
+std::shared_ptr<void> iq_compression_cuda::register_payload_memory(span<uint8_t> memory)
+{
+#ifdef ENABLE_CUDA
+  if (!direct_payload_writes || memory.empty()) {
+    return nullptr;
+  }
+  if (ocudu_ofh_compression_register_host_memory(memory.data(), memory.size()) == 0) {
+    logger.warning("CUDA OFH compression: cannot register {} bytes of payload memory; the payloads it holds are "
+                   "compressed through staging buffers",
+                   memory.size());
+    return nullptr;
+  }
+  payload_memory->add(memory);
+  // The registry outlives this object if the registration does: the deleter shares it.
+  return std::shared_ptr<void>(memory.data(), [registry = payload_memory](void* block) {
+    registry->remove(static_cast<const uint8_t*>(block));
+    ocudu_ofh_compression_unregister_host_memory(block);
+  });
+#else
+  (void)memory;
+  return nullptr;
+#endif
+}
+
 bool iq_compression_cuda::compress_device_grid_regions(span<const device_grid_compression_region> regions,
                                                        const resource_grid_reader&                grid,
                                                        const ru_compression_params&               params)
 {
 #ifdef ENABLE_CUDA
   if (!supports_device_grid_regions(params) || regions.empty() || !grid.supports_device_grid_reading()) {
+    return false;
+  }
+  // The kernels write the payload buffers directly only where the memory is registered with the device: a page fault
+  // on an unregistered buffer stalls the whole device until the CPU resolves it.
+  if (!payload_memory->contains(regions)) {
     return false;
   }
 

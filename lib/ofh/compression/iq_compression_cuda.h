@@ -31,6 +31,27 @@ struct iq_compression_cuda_preallocation_config {
   size_t host_buffer_compression_capacity = 0;
 };
 
+/// Host memory registered for direct payload writes, shared with the objects that keep its blocks registered.
+class registered_payload_memory
+{
+public:
+  /// Adds a registered block.
+  void add(span<const uint8_t> block);
+
+  /// Removes the registered block that starts at the given address.
+  void remove(const uint8_t* block_start);
+
+  /// Returns true if the payload buffer of every region lies within a registered block.
+  bool contains(span<const device_grid_compression_region> regions) const;
+
+  /// Returns true if no block is registered.
+  bool empty() const;
+
+private:
+  mutable std::mutex               mutex;
+  std::vector<span<const uint8_t>> blocks;
+};
+
 /// \brief CUDA accelerated IQ data compressor and decompressor.
 ///
 /// A failed CUDA handle is quarantined and operations are retried once on a fresh handle when the destination can be
@@ -108,6 +129,9 @@ public:
   bool compress_device_grid_regions(span<const device_grid_compression_region> regions,
                                     const resource_grid_reader&                grid,
                                     const ru_compression_params&               params) override;
+
+  // See interface for documentation.
+  std::shared_ptr<void> register_payload_memory(span<uint8_t> memory) override;
 
   bool
   decompress(span<cbf16_t> iq_data, span<const uint8_t> compressed_data, const ru_compression_params& params) override;
@@ -247,6 +271,8 @@ private:
   bool                                       host_iq_on_gpu;
   /// Whether the kernels can write host payload buffers directly (pageable memory access), enabling the region path.
   bool                                       direct_payload_writes = false;
+  /// Host memory the region path writes payloads into directly.
+  std::shared_ptr<registered_payload_memory> payload_memory = std::make_shared<registered_payload_memory>();
   std::atomic<bool>                          inject_next_gpu_failure;
   std::unique_ptr<iq_compressor>             fallback_compressor;
   std::unique_ptr<iq_decompressor>           fallback_decompressor;
