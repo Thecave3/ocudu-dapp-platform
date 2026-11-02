@@ -795,22 +795,26 @@ static bool validate_config(const ocudu_lowphy_puxch_rx_config_t& cfg)
   return true;
 }
 
+/* Sizes the buffers for a batch of the largest number of symbols, so that the single-symbol paths (warm-up, priming,
+ * per-symbol demodulation) and symbol batches of any size share them without reallocating; the counts follow the
+ * active number of symbols. */
 static bool ensure_buffers(ocudu_lowphy_puxch_rx_handle* h)
 {
   const int    nof_active_symbols = active_nof_symbols(h->active_nof_symbols);
   const size_t nof_batches        = static_cast<size_t>(h->cfg.nof_ports) * nof_active_symbols;
+  const size_t max_nof_batches    = static_cast<size_t>(h->cfg.nof_ports) * OCUDU_LOWPHY_PUXCH_RX_MAX_SYMBOLS;
   size_t       input_ci16_count   = nof_batches * h->cfg.input_nof_samples * 2U;
   size_t       window_ci16_count  = nof_batches * h->cfg.dft_size * 2U;
   size_t       input_samples_capacity =
       static_cast<size_t>(h->cfg.dft_size) +
       std::max(static_cast<size_t>(h->cfg.cyclic_prefix_length), static_cast<size_t>(std::max(1, h->cfg.dft_size / 4)));
-  size_t input_ci16_capacity = nof_batches * input_samples_capacity * 2U;
-  input_ci16_capacity        = std::max(input_ci16_capacity, window_ci16_count);
-  size_t       freq_count    = nof_batches * h->cfg.dft_size;
+  size_t input_ci16_capacity = max_nof_batches * input_samples_capacity * 2U;
+  input_ci16_capacity        = std::max(input_ci16_capacity, max_nof_batches * h->cfg.dft_size * 2U);
+  size_t       freq_count    = max_nof_batches * h->cfg.dft_size;
   const size_t warmup_words  = warmup_output_words(h->cfg);
 
-  if ((h->input_ci16_capacity >= window_ci16_count) && (h->freq_count == freq_count) && (h->d_input_ci16 != nullptr) &&
-      (h->d_freq != nullptr) && (h->h_input_ci16_staging_count >= window_ci16_count) &&
+  if ((h->input_ci16_capacity >= input_ci16_capacity) && (h->freq_count >= freq_count) && (h->d_input_ci16 != nullptr) &&
+      (h->d_freq != nullptr) && (h->h_input_ci16_staging_count >= input_ci16_capacity) &&
       (h->h_input_ci16_staging[0] != nullptr) && (h->d_warmup_output != nullptr) &&
       (h->warmup_output_count >= warmup_words)) {
     h->input_ci16_count  = input_ci16_count;

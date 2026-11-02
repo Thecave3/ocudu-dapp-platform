@@ -59,6 +59,12 @@ static int get_nof_grid_beams(const ocudu_lowphy_tx_config_t& cfg)
     return (cfg.nof_beams > 0) ? cfg.nof_beams : cfg.nof_ports;
 }
 
+// Number of 32-bit words of the grid of one slot, all beams.
+static size_t get_grid_word_count(const ocudu_lowphy_tx_config_t& cfg)
+{
+    return static_cast<size_t>(get_nof_grid_beams(cfg)) * cfg.nof_symbols * cfg.rg_size;
+}
+
 // Builds the beam map of a configuration. A staged grid holds the beams contiguously in beam order, so beam b reads
 // grid port b instead of the configured one.
 static tx_beam_map make_beam_map(const ocudu_lowphy_tx_config_t& cfg, bool staged_grid)
@@ -773,16 +779,19 @@ static bool ensure_dft(ocudu_lowphy_tx_handle* h)
     return fused_mod_supported(h->cfg) ? h->twiddle.ensure(h->cfg.dft_size, h->stream) : ensure_plan(h);
 }
 
+/* Grows the buffers to the configuration; they never shrink, so configurations that alternate between sizes (slot
+ * lengths, beam counts) share one allocation. The buffer counts are capacities: the slot sizes derive from the
+ * configuration. */
 static bool ensure_buffers(ocudu_lowphy_tx_handle* h)
 {
     size_t batches      = static_cast<size_t>(h->cfg.nof_ports) * h->cfg.nof_symbols;
     size_t freq_count   = batches * h->cfg.dft_size;
     // The grid holds one port per beam, which may differ from the number of antenna ports.
-    size_t grid_count   = static_cast<size_t>(get_nof_grid_beams(h->cfg)) * h->cfg.nof_symbols * h->cfg.rg_size;
+    size_t grid_count   = get_grid_word_count(h->cfg);
     size_t output_i16   = static_cast<size_t>(h->cfg.nof_ports) * h->cfg.nof_samples * 2U;
 
-    if ((h->d_freq_count == freq_count) && (h->d_grid_count == grid_count) && (h->d_output_i16 == output_i16) &&
-        (h->h_grid_staging_count == grid_count) && (h->h_output_staging_i16 == output_i16) &&
+    if ((h->d_freq_count >= freq_count) && (h->d_grid_count >= grid_count) && (h->d_output_i16 >= output_i16) &&
+        (h->h_grid_staging_count >= grid_count) && (h->h_output_staging_i16 >= output_i16) &&
         h->d_freq && h->d_grid_stage && h->d_output && h->h_output_staging) {
         bool host_grid_ready = true;
         for (int slot = 0; slot != HOST_GRID_STAGING_SLOTS; ++slot) {
@@ -1037,7 +1046,7 @@ static bool warmup_handle(ocudu_lowphy_tx_handle* h)
         return false;
     }
 
-    if (!check_cuda(cudaMemsetAsync(h->d_grid_stage, 0, h->d_grid_count * sizeof(uint32_t), h->stream))) {
+    if (!check_cuda(cudaMemsetAsync(h->d_grid_stage, 0, get_grid_word_count(h->cfg) * sizeof(uint32_t), h->stream))) {
         h->stream = saved_stream;
         return false;
     }
@@ -1297,7 +1306,7 @@ int ocudu_lowphy_tx_process_host_grid(ocudu_lowphy_tx_handle_t* handle,
     }
 
     // A contiguous grid can be copied straight from registered host memory.
-    size_t grid_bytes = handle->d_grid_count * sizeof(uint32_t);
+    size_t grid_bytes = get_grid_word_count(handle->cfg) * sizeof(uint32_t);
     if (runtime_host_registration_enabled() && register_host_range(handle, h_grid_cbf16, grid_bytes)) {
         if (!check_cuda(cudaMemcpyAsync(
                 handle->d_grid_stage, h_grid_cbf16, grid_bytes, cudaMemcpyHostToDevice, handle->stream))) {
@@ -1341,7 +1350,7 @@ int ocudu_lowphy_tx_process_host_beams(ocudu_lowphy_tx_handle_t* handle,
         std::memcpy(h_grid_staging + beam * beam_count, h_beam_grids[beam], beam_count * sizeof(uint32_t));
     }
 
-    size_t grid_bytes = handle->d_grid_count * sizeof(uint32_t);
+    size_t grid_bytes = get_grid_word_count(handle->cfg) * sizeof(uint32_t);
     if (!check_cuda(cudaMemcpyAsync(
             handle->d_grid_stage, h_grid_staging, grid_bytes, cudaMemcpyHostToDevice, handle->stream))) {
         return 0;
