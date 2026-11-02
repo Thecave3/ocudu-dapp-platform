@@ -26,6 +26,7 @@
 #include <vector>
 #ifdef ENABLE_CUDA
 #include "prach_dapp_detector_cuda.h"
+#include <cuda_gpu_wait_timeout.h>
 #include <cuda_runtime.h>
 #endif
 
@@ -202,6 +203,7 @@ public:
     const size_t rx_bytes   = sizeof(cf_t) * max_nof_rx * max_nof_symbols * max_length;
     const size_t root_bytes = sizeof(cf_t) * max_nof_roots * max_length;
     if (cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking) != cudaSuccess ||
+        cudaEventCreateWithFlags(&timed_out_work, cudaEventDisableTiming) != cudaSuccess ||
         cudaMalloc(&rx_symbols, rx_bytes) != cudaSuccess || cudaMalloc(&roots, root_bytes) != cudaSuccess ||
         cudaMallocHost(&host_rx_symbols, rx_bytes) != cudaSuccess ||
         cudaMallocHost(&host_roots, root_bytes) != cudaSuccess) {
@@ -228,6 +230,9 @@ public:
     if (stream != nullptr) {
       static_cast<void>(cudaStreamSynchronize(stream));
       static_cast<void>(cudaStreamDestroy(stream));
+    }
+    if (timed_out_work != nullptr) {
+      static_cast<void>(cudaEventDestroy(timed_out_work));
     }
     for (void* pointer : {rx_symbols, roots}) {
       static_cast<void>(cudaFree(pointer));
@@ -281,6 +286,42 @@ public:
   /// Root set held by the device root tensor.
   std::optional<root_key> device_roots;
 
+  /// \brief Takes the lane off the GPU after a wait on its stream timed out.
+  ///
+  /// The timed-out work stays queued and may still write the lane's tensors, so the lane serves its occasions with the
+  /// fallback detector until that work has finished.
+  void on_wait_timeout() noexcept
+  {
+    off_gpu = true;
+    if (cudaEventRecord(timed_out_work, stream) != cudaSuccess) {
+      // The work is never known to have finished: the lane stays off the GPU.
+      static_cast<void>(cudaGetLastError());
+      never_drains = true;
+    }
+  }
+
+  /// Tells, without waiting, whether the lane may use the GPU: no timed-out work of the lane is still queued.
+  bool on_gpu() noexcept
+  {
+    if (!off_gpu) {
+      return true;
+    }
+    if (never_drains) {
+      return false;
+    }
+    const cudaError_t status = cudaEventQuery(timed_out_work);
+    if (status == cudaSuccess) {
+      off_gpu = false;
+      return true;
+    }
+    if (status != cudaErrorNotReady) {
+      // The context has failed: the queued work is never known to have finished.
+      static_cast<void>(cudaGetLastError());
+      never_drains = true;
+    }
+    return false;
+  }
+
 private:
   /// Runs the gather kernel once on zeroed device memory (the root tensor), so its module is loaded before the slot.
   bool warm_up() noexcept
@@ -299,6 +340,11 @@ private:
   static constexpr size_t detection_bytes = sizeof(float) * max_nof_rows * nof_fields;
   static constexpr size_t partial_bytes   = sizeof(float) * max_nof_rx * max_nof_symbols;
   static_assert(partial_bytes % 16 == 0, "The detections follow the partials 16-byte aligned");
+
+  /// Recorded on the stream when a wait timed out; completes once the timed-out work has finished.
+  cudaEvent_t timed_out_work{};
+  bool        off_gpu      = false;
+  bool        never_drains = false;
 
   bool allocate_mapped_results() noexcept
   {
@@ -865,15 +911,17 @@ private:
     return (cudaGetDevice(&current) == cudaSuccess && current == ordinal) || cudaSetDevice(ordinal) == cudaSuccess;
   }
 
-  /// \brief Waits for the lane stream's work to complete.
+  /// \brief Waits for the lane stream's work to complete, for at most the GPU wait timeout.
   ///
-  /// The stream is polled until \c completion_poll after \p started, then waited on with a blocking synchronization.
-  /// Either way the completion is the stream's, which orders the module's writes before the host reads them.
-  bool drain(cudaStream_t stream, std::chrono::steady_clock::time_point started) const noexcept
+  /// The stream is polled continuously until \p poll after \p started, then with the paced, bounded GPU wait. Either
+  /// way the completion is the stream's, which orders the module's writes before the host reads them. A wait that times
+  /// out takes the lane off the GPU until the timed-out work has finished.
+  static bool
+  drain(device_workspace& device, std::chrono::steady_clock::time_point started, std::chrono::nanoseconds poll) noexcept
   {
-    const auto poll_until = started + completion_poll;
+    const auto poll_until = started + poll;
     do {
-      const cudaError_t status = cudaStreamQuery(stream);
+      const cudaError_t status = cudaStreamQuery(device.stream);
       if (status == cudaSuccess) {
         return true;
       }
@@ -881,7 +929,11 @@ private:
         return false;
       }
     } while (std::chrono::steady_clock::now() < poll_until);
-    return cudaStreamSynchronize(stream) == cudaSuccess;
+    const cudaError_t status = ocudu_cuda_stream_wait_bounded(device.stream);
+    if (status == cudaErrorTimeout) {
+      device.on_wait_timeout();
+    }
+    return status == cudaSuccess;
   }
 
   std::optional<prach_detection_result>
@@ -892,7 +944,7 @@ private:
       return std::nullopt;
     }
     device_workspace& device = *workspace;
-    if (!device.ready || !select_device(device.device)) {
+    if (!device.ready || !select_device(device.device) || !device.on_gpu()) {
       target->report_fallback(lane, dapp::class_a_fallback_reason::device);
       return std::nullopt;
     }
@@ -901,7 +953,7 @@ private:
     std::optional<ocudu_dapp_tensor_view_v1> in_place;
     const auto                               rssi = stage_symbols(device, input, prach, staged, in_place);
     if (!staged || !stage_roots(device)) {
-      static_cast<void>(cudaStreamSynchronize(device.stream));
+      static_cast<void>(drain(device, std::chrono::steady_clock::now(), std::chrono::nanoseconds(0)));
       static_cast<void>(cudaGetLastError());
       target->report_fallback(lane, dapp::class_a_fallback_reason::device);
       return std::nullopt;
@@ -937,7 +989,7 @@ private:
     // also makes mapped results visible to the host.
     const size_t detection_bytes = sizeof(float) * prach.nof_preamble_indices * nof_fields;
     const bool   copied          = invoked && device.enqueue_result_readback(detection_bytes, !rssi);
-    const bool   drained         = drain(device.stream, started);
+    const bool   drained         = drain(device, started, completion_poll);
     OCUDU_DAPP_PRACH_PROBE(synchronized);
     if (!invoked) {
       return std::nullopt;
