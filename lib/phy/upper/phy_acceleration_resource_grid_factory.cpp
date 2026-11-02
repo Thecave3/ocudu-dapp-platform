@@ -4,6 +4,7 @@
 // Portions of this file may implement 3GPP specifications, which may be subject to additional licensing requirements.
 
 #include "phy_acceleration_resource_grid_factory.h"
+#include "phy_acceleration_runtime_options.h"
 
 #ifdef ENABLE_CUDA
 #include "resource_grid_cuda_visible_impl.h"
@@ -11,6 +12,31 @@
 #endif
 
 using namespace ocudu;
+
+const char* ocudu::phy_acceleration_cuda_memory_model_name(int nvcuda_device_id)
+{
+#ifdef ENABLE_CUDA
+  (void)cudaGetLastError();
+  bool valid = true;
+  auto query = [&valid, nvcuda_device_id](cudaDeviceAttr attribute) {
+    int value = 0;
+    if (cudaDeviceGetAttribute(&value, attribute, nvcuda_device_id) != cudaSuccess) {
+      (void)cudaGetLastError();
+      valid = false;
+    }
+    return value != 0;
+  };
+  const cuda_visible_memory_model model =
+      cuda_visible_memory_model_of(query(cudaDevAttrIntegrated),
+                                   query(cudaDevAttrConcurrentManagedAccess),
+                                   query(cudaDevAttrPageableMemoryAccessUsesHostPageTables),
+                                   query(cudaDevAttrDirectManagedMemAccessFromHost));
+  return valid ? to_string(model) : "none";
+#else
+  (void)nvcuda_device_id;
+  return "none";
+#endif
+}
 
 bool ocudu::phy_acceleration_cuda_current_device_is_discrete(int nvcuda_device_id)
 {
