@@ -20,6 +20,9 @@
 #include "ocudu/phy/upper/upper_phy_rx_results_notifier.h"
 #include "ocudu/support/executors/task_executor.h"
 #include "ocudu/support/synchronization/stop_event.h"
+#include <atomic>
+#include <limits>
+#include <mutex>
 #include <utility>
 
 namespace ocudu {
@@ -232,6 +235,23 @@ private:
   /// Helper method for notifying a discarded PUCCH Format 1 collection.
   void notify_discard_pucch(const uplink_pdu_slot_repository_impl::pucch_f1_collection& collection);
 
+  /// Reports, once per stuck episode, why a new slot cannot be configured.
+  void report_refusal(slot_point slot, const char* reason);
+
+  /// \brief Abandons the slot being received when the processor is reused for \c new_slot.
+  ///
+  /// A slot still receiving when its processor is reused will not get its remaining OFDM symbols (the fronthaul lost
+  /// them without notifying them, for instance when its reception window check ran too late): the symbols not yet
+  /// processed are handled as invalid, so the processor becomes available again. Skipped while an OFDM symbol is being
+  /// handled; the next reuse retries.
+  void abandon_slot(slot_point new_slot);
+
+  /// \brief Discards the PDUs of the OFDM symbols not processed yet, from \c nof_processed_symbols to the end of the
+  /// slot.
+  ///
+  /// As the processor might be executing asynchronously, every discarded PDU completes in the state machine.
+  void discard_unprocessed_pdus();
+
   /// Uplink processor finite-state machine.
   uplink_processor_fsm state_machine;
   /// PDU repository.
@@ -266,6 +286,10 @@ private:
   upper_phy_rx_results_notifier& notifier;
   /// Counts the number of processed symbols. It is used to avoid skipping symbols.
   unsigned nof_processed_symbols;
+  /// Set when a refused slot has been reported, cleared when a slot starts: one warning per stuck episode.
+  bool refusal_reported = false;
+  /// Held while an OFDM symbol is handled, so that abandoning a slot never runs alongside it.
+  std::mutex rx_symbol_mutex;
   /// Optional physical layer tap plugin.
   std::unique_ptr<phy_tap> ul_tap;
   /// Internal alternative instance to avoid exposing \c handle_rx_symbol() and \c discard_slot() in slots that do not

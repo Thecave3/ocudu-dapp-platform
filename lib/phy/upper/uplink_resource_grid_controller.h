@@ -37,6 +37,9 @@ public:
   /// Returns true if the resource grid is not present in any scope and the stop token has been released.
   bool is_available() const { return ref_counter.load(std::memory_order_acquire) == available_state; }
 
+  /// Returns the reference counter, for diagnostics.
+  unsigned get_ref_count() const { return ref_counter.load(std::memory_order_relaxed); }
+
 private:
   /// Value of the reference counter associated to the resource grid being available, i.e., not present in any scope.
   static constexpr unsigned available_state = std::numeric_limits<unsigned>::max();

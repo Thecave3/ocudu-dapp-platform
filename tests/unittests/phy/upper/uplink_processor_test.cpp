@@ -950,6 +950,35 @@ TEST_F(UplinkProcessorFixture, invalid_first_symbol)
   ASSERT_TRUE(ul_processor->get_pdu_slot_repository(slot + 1).is_valid());
 }
 
+TEST_F(UplinkProcessorFixture, slot_abandoned_when_its_last_symbols_never_arrive)
+{
+  // A PUSCH over the whole slot, of which only the first symbols are notified.
+  {
+    unique_uplink_pdu_slot_repository repository = ul_processor->get_pdu_slot_repository(slot);
+    repository->add_pusch_pdu(pusch_pdu);
+  }
+  for (unsigned i_symbol = 0; i_symbol != 11; ++i_symbol) {
+    ul_processor->get_slot_processor(slot).handle_rx_symbol(i_symbol, true);
+  }
+  ASSERT_FALSE(results_notifier.has_pusch_data_result_been_notified());
+
+  // Reusing the processor abandons the slot: the PUSCH is discarded and the new slot is configured.
+  slot_point next_slot = slot + 50;
+  ASSERT_TRUE(ul_processor->get_pdu_slot_repository(next_slot).is_valid());
+  ASSERT_TRUE(results_notifier.has_pusch_data_result_been_notified());
+  const auto& pusch_uci = results_notifier.get_last_pusch_uci_result();
+  ASSERT_TRUE(pusch_uci.has_value());
+  ASSERT_TRUE(pusch_uci->harq_ack.has_value());
+  ASSERT_EQ(pusch_uci->harq_ack->status, uci_status::unknown);
+  ASSERT_FALSE(pusch_spy->has_process_method_been_called());
+
+  // A late symbol of the abandoned slot reaches no PDU.
+  results_notifier.clear();
+  ul_processor->get_slot_processor(slot).handle_rx_symbol(max_nof_symbols - 1, true);
+  ASSERT_FALSE(results_notifier.has_pusch_data_result_been_notified());
+  ASSERT_FALSE(pusch_executor.has_pending_tasks());
+}
+
 TEST_F(UplinkProcessorFixture, invalid_middle_symbol_with_pusch)
 {
   // Get PDU repository, add PDU and release repository. Keep the grid alive until the end of the test.

@@ -18,6 +18,7 @@
 #include "ocudu/ran/cyclic_prefix.h"
 #include "ocudu/ran/resource_allocation/ofdm_symbol_range.h"
 #include "ocudu/ran/resource_block.h"
+#include <algorithm>
 #include <memory>
 #include <mutex>
 #include <utility>
@@ -202,7 +203,7 @@ public:
            const ofdm_symbol_range&     symbol_range,
            ocudulog::basic_logger&      logger)
   {
-    if (!pending_context_to_add.try_push([context, rg = grid.copy(), symbol_range, this]() {
+    if (!pending_context_to_add.try_push([context, rg = grid.copy(), symbol_range, this, &logger]() {
           // Releasing the last reference to a managed grid can wait for asynchronous device consumers. Keep that
           // resource lifetime work outside the repository critical section so fronthaul receive tasks can continue.
           std::array<uplink_context, MAX_NSYMB_PER_SLOT> retired_contexts;
@@ -213,6 +214,23 @@ public:
               retired_contexts[symbol_id]    = std::move(entry(context.slot, symbol_id));
               entry(context.slot, symbol_id) = uplink_context(symbol_id, context, rg);
             }
+          }
+          // A retired context still holding a grid is a symbol that was neither received nor reported missing: the
+          // reception window check for its slot ran after this entry was reused, and its consumers never learn of it.
+          unsigned nof_evicted = 0;
+          for (const uplink_context& retired : retired_contexts) {
+            nof_evicted += retired.empty() ? 0U : 1U;
+          }
+          if (nof_evicted != 0) {
+            const auto& evicted = std::find_if(retired_contexts.begin(), retired_contexts.end(), [](const auto& c) {
+                                    return !c.empty();
+                                  })->get_grid_context();
+            logger.warning("Sector#{}: {} uplink symbol(s) of slot '{}' were neither received nor reported missing when "
+                           "slot '{}' reused their repository entries: the reception window check is running late",
+                           evicted.sector,
+                           nof_evicted,
+                           evicted.slot,
+                           context.slot);
           }
         })) {
       logger.warning("Failed to enqueue task to add the uplink context to the repository");

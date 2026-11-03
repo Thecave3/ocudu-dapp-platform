@@ -202,6 +202,30 @@ public:
     return allow_processing;
   }
 
+  /// \brief Notifies that the slot being received will receive no further OFDM symbols.
+  ///
+  /// Allowed only from the receiving state: transitions to idle if the PDU queue is empty, otherwise to wait for the
+  /// pending PDUs to complete, as an invalid OFDM symbol does.
+  ///
+  /// \return True if the slot was abandoned (the caller then discards the PDUs of the symbols not yet processed), false
+  /// if the current state is not receiving.
+  bool on_abandon_slot()
+  {
+    uint32_t current_state = pending_pdu_count.load();
+    uint32_t next_state    = current_state;
+
+    do {
+      if (!is_state_receiving(current_state)) {
+        return false;
+      }
+      unsigned nof_pending_pdu_in_queue = get_nof_pending_pdu_in_queue(current_state);
+      next_state = (nof_pending_pdu_in_queue == 0) ? pending_pdu_count_idle
+                                                   : (nof_pending_pdu_in_queue | wait_completion_state_mask);
+    } while (!pending_pdu_count.compare_exchange_weak(current_state, next_state));
+
+    return true;
+  }
+
   /// \brief Notifies on completing the processing for the last OFDM symbol.
   ///
   /// The state machine shall transition to \e idle if the PDU queue is empty, otherwise it transitions to <em>wait
@@ -259,6 +283,12 @@ public:
       next_state = current_state - 1;
     } while (!pending_pdu_count.compare_exchange_weak(current_state, next_state));
   }
+
+  /// Returns the state word: the state flags in the upper bits and the number of pending PDUs in the lower 12 bits.
+  uint32_t get_state_word() const { return pending_pdu_count.load(std::memory_order_relaxed); }
+
+  /// Returns the slot of the last successful start_new_slot().
+  slot_point get_configured_slot() const { return configured_slot; }
 
 private:
   /// Pending PDU value when the processor is idle.
