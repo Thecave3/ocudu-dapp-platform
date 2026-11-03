@@ -5,6 +5,8 @@
 #include <chrono>
 #include <limits>
 #include <new>
+#include <optional>
+#include <utility>
 
 using namespace ocudu;
 
@@ -31,6 +33,12 @@ public:
   uint32_t interface_id() const noexcept override { return id; }
   bool     active() const noexcept override { return store->has_active(id); }
 
+  bool claim_host_publication(uint32_t cell_id) noexcept override
+  {
+    claim = store->claim(id, cell_id);
+    return !claim->empty();
+  }
+
   void publish(const ocudu_dapp_spectrum_input_v1& input) noexcept override
   {
     publish(input, input.uplink_resource_grid);
@@ -42,6 +50,8 @@ private:
   template <typename Input>
   void publish(const Input& input, const ocudu_dapp_tensor_view_v1& tensor) noexcept
   {
+    // Every publish consumes the claim made for it, also one that returns early.
+    const std::optional<dapp::e3::portable_publication_claim> taken = std::exchange(claim, std::nullopt);
     if (!active() || tensor.byte_length == 0 || tensor.byte_length > std::numeric_limits<std::size_t>::max() ||
         tensor.native_handle == 0 || tensor.native_handle > std::numeric_limits<uintptr_t>::max() ||
         tensor.byte_offset > std::numeric_limits<uintptr_t>::max() - tensor.native_handle) {
@@ -60,13 +70,21 @@ private:
     source.route_epoch          = route_epoch;
     source.metadata             = encoded.metadata;
     source.tensor               = {bytes, static_cast<std::size_t>(tensor.byte_length)};
-    static_cast<void>(store->publish(source));
+    // A claimed publication goes to the subscriptions that took it; an unclaimed one is sampled here.
+    if (taken) {
+      static_cast<void>(store->publish(source, *taken));
+    } else {
+      static_cast<void>(store->publish(source));
+    }
   }
 
   uint32_t                                                id;
   uint64_t                                                route_epoch;
   std::unique_ptr<dapp::ipc::class_c_publication_encoder> encoder;
   std::shared_ptr<dapp::e3::portable_data_store>          store;
+  /// The claim of the publication in progress: claim_host_publication() and publish() run back to back on this
+  /// target's producer lane.
+  std::optional<dapp::e3::portable_publication_claim> claim;
 };
 
 } // namespace

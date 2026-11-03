@@ -384,6 +384,11 @@ public:
         target->publish_accelerator_spectrum(input, grid, lease);
         continue;
       }
+      // A host read of an accelerated grid waits for its producers and can migrate its pages: read it only for a
+      // target that takes this publication (a portable E3 subscription sampling every Nth slot takes one in N).
+      if (!target->claim_host_publication(input.invocation.cell_id)) {
+        continue;
+      }
       if (!host_tensor) {
         host_tensor = dapp::make_host_resource_grid_tensor(grid, lease);
       }
@@ -461,6 +466,10 @@ public:
       }
       if (target->uses_accelerator_srs()) {
         target->publish_accelerator_srs(input, grid, config, lease);
+        continue;
+      }
+      // The host estimate only for a target that takes this publication, as for the spectrum.
+      if (!target->claim_host_publication(input.invocation.cell_id)) {
         continue;
       }
       if (!host_attempted) {

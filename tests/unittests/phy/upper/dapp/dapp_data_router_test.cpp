@@ -287,6 +287,36 @@ TEST(dapp_data_router, spectrum_materializes_host_view_only_for_mixed_fanout_con
   EXPECT_EQ(host->spectrum.uplink_resource_grid.domain, OCUDU_DAPP_MEM_HOST_V1);
 }
 
+TEST(dapp_data_router, spectrum_reads_the_host_grid_only_for_publications_a_target_takes)
+{
+  // A host target that samples, as a portable E3 subscription does: it takes every third publication.
+  class sampling_target final : public publication_target_spy
+  {
+  public:
+    sampling_target() : publication_target_spy(OCUDU_DAPP_INTERFACE_SPECTRUM_V1) {}
+    bool claim_host_publication(uint32_t cell_id) noexcept override
+    {
+      claimed_cell = cell_id;
+      return claims++ % 3 == 0;
+    }
+    unsigned claims       = 0;
+    uint32_t claimed_cell = UINT32_MAX;
+  };
+  auto host    = std::make_shared<sampling_target>();
+  auto created = create_upper_phy_dapp_data_router({{{3, 7}, host}});
+  ASSERT_TRUE(created) << created.detail;
+  counting_contiguous_reader reader(1, 2, 2);
+
+  for (unsigned slot = 0; slot != 6; ++slot) {
+    created.router->publish_spectrum({3, 7}, reader, slot_point{1, 22 + slot}, {});
+  }
+
+  EXPECT_EQ(host->claims, 6U);
+  EXPECT_EQ(host->claimed_cell, 3U);
+  EXPECT_EQ(host->publications, 2U);
+  EXPECT_EQ(reader.host_borrows, 2U);
+}
+
 TEST(dapp_data_router, spectrum_attaches_a_generation_matched_expected_ul_use_tensor)
 {
   auto target  = std::make_shared<publication_target_spy>(OCUDU_DAPP_INTERFACE_SPECTRUM_V1);

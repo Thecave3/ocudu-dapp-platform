@@ -20,7 +20,13 @@ class contiguous_portable_reader final : public resource_grid_reader_spy
 {
 public:
   contiguous_portable_reader() : resource_grid_reader_spy(1, 2, 1), storage(24, to_cbf16(cf_t{1.0F, -1.0F})) {}
-  span<const cbf16_t> get_contiguous_view() const override { return storage; }
+  span<const cbf16_t> get_contiguous_view() const override
+  {
+    ++host_reads;
+    return storage;
+  }
+  /// Host views handed out: on an accelerated grid each one waits for the grid's producers.
+  mutable unsigned host_reads = 0;
   span<const cbf16_t> view() const { return storage; }
 
 private:
@@ -183,4 +189,41 @@ TEST(dapp_portable_e3_target, disabled_path_is_constant_until_a_subscription_and
 
   ASSERT_TRUE(store->unsubscribe(subscription_id()));
   EXPECT_FALSE(router.router->is_enabled(OCUDU_DAPP_INTERFACE_SPECTRUM_V1, {3, 7, 0}));
+}
+
+TEST(dapp_portable_e3_target, a_sampling_subscription_reads_the_grid_only_for_the_slots_it_takes)
+{
+  auto store = make_store();
+  ASSERT_NE(store, nullptr);
+  dapp::ipc::class_c_encoder_config encoder;
+  encoder.producer_instance   = {41, 42};
+  encoder.ran_node            = {43, 44};
+  encoder.host_object_profile = dapp::ipc::class_c_host_object_profile::embedded_payload;
+  auto target =
+      create_upper_phy_dapp_portable_e3_target({OCUDU_DAPP_INTERFACE_SPECTRUM_V1, 17, std::move(encoder), store});
+  ASSERT_TRUE(target) << target.detail;
+  auto router = create_upper_phy_dapp_data_router({{{3, 7, 0}, target.target}});
+  ASSERT_TRUE(router) << router.detail;
+
+  dapp::e3::portable_subscription_request request;
+  request.subscription_id     = subscription_id();
+  request.interface_id        = OCUDU_DAPP_INTERFACE_SPECTRUM_V1;
+  request.cell_id             = 3;
+  request.sample_every_n      = 4;
+  request.queue_depth_chunks  = 4;
+  request.maximum_chunk_bytes = 1024;
+  ASSERT_TRUE(store->subscribe(request));
+
+  // Eight uplink slots: the subscription takes the first and the fifth, and only those read the grid.
+  contiguous_portable_reader reader;
+  for (unsigned slot = 0; slot != 8; ++slot) {
+    router.router->publish_spectrum({3, 7, 0}, reader, slot_point{1, 7 + slot}, {});
+  }
+  EXPECT_EQ(reader.host_reads, 2U);
+  auto polled = store->poll(subscription_id(), 8);
+  ASSERT_TRUE(polled) << polled.detail;
+  ASSERT_EQ(polled.chunks.size(), 2U);
+  EXPECT_EQ(polled.chunks[0].publication_sequence, 1U);
+  EXPECT_EQ(polled.chunks[1].publication_sequence, 5U);
+  EXPECT_EQ(polled.subscription->sampled_objects, 6U);
 }
