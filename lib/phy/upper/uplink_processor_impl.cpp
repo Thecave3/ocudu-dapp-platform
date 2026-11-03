@@ -118,6 +118,7 @@ unique_uplink_pdu_slot_repository uplink_processor_impl::get_pdu_slot_repository
 
   // It is not possible to configure a new slot if the resource grid is still present in a scope.
   if (!grid_controller.is_available()) {
+    report_refusal(slot, "its resource grid is still in a scope");
     return {};
   }
 
@@ -125,10 +126,15 @@ unique_uplink_pdu_slot_repository uplink_processor_impl::get_pdu_slot_repository
   // slot is discarded and the FSM is left back at idle state.
   discard_slot();
 
+  // Abandon the current slot if it is still receiving: its remaining symbols will not arrive.
+  abandon_slot(slot);
+
   // Try to configure a new slot in the state machine. Return an invalid repository if not possible.
   if (!state_machine.start_new_slot(slot)) {
+    report_refusal(slot, "the previous slot has not completed");
     return {};
   }
+  refusal_reported = false;
 
   // Reset processor states.
   current_slot = slot;
@@ -146,6 +152,8 @@ unique_uplink_pdu_slot_repository uplink_processor_impl::get_pdu_slot_repository
 
 void uplink_processor_impl::handle_rx_symbol(unsigned end_symbol_index, bool is_valid)
 {
+  std::lock_guard<std::mutex> lock(rx_symbol_mutex);
+
   // Notify event of handling the OFDM symbol to the state machine.
   if (!state_machine.on_handle_rx_symbol(is_valid)) {
     return;
@@ -172,26 +180,7 @@ void uplink_processor_impl::handle_rx_symbol(unsigned end_symbol_index, bool is_
     // requests. Because of this, we deactivate the alternative slot processor.
     alternative_processor.deactivate_slot();
 
-    // Iterate all symbols that have not been processed yet. As the processor might be executing asynchronous all
-    // discarded PDUs must call state_machine.on_create_pdu_task and state_machine.on_finish_processing_pdu for managing
-    // the state machine correctly.
-    for (; nof_processed_symbols != MAX_NSYMB_PER_SLOT; ++nof_processed_symbols) {
-      for (const auto& pdu : pdu_repository.get_pucch_pdus(nof_processed_symbols)) {
-        notify_discard_pucch(pdu);
-      }
-
-      for (const auto& collection : pdu_repository.get_pucch_f1_repository(nof_processed_symbols)) {
-        notify_discard_pucch(collection);
-      }
-
-      for (const auto& pdu : pdu_repository.get_pusch_pdus(nof_processed_symbols)) {
-        notify_discard_pusch(pdu);
-      }
-
-      for ([[maybe_unused]] const auto& pdu : pdu_repository.get_srs_pdus(nof_processed_symbols)) {
-        state_machine.on_finish_processing_pdu();
-      }
-    }
+    discard_unprocessed_pdus();
     return;
   }
 
@@ -601,6 +590,71 @@ void uplink_processor_impl::notify_discard_pucch(const uplink_pdu_slot_repositor
   state_machine.on_finish_processing_pdu();
 }
 
+void uplink_processor_impl::report_refusal(slot_point slot, const char* reason)
+{
+  if (refusal_reported) {
+    return;
+  }
+  refusal_reported      = true;
+  const uint32_t state  = state_machine.get_state_word();
+  logger.warning(slot.sfn(),
+                 slot.slot_index(),
+                 "Uplink processor refused slot {}: {} (previous slot {}, state 0x{:08x}, {} pending PDUs, {} of 14 "
+                 "symbols processed, grid references {}).",
+                 slot,
+                 reason,
+                 state_machine.get_configured_slot(),
+                 state,
+                 state & 0xfffU,
+                 nof_processed_symbols,
+                 grid_controller.get_ref_count());
+}
+
+void uplink_processor_impl::abandon_slot(slot_point new_slot)
+{
+  auto stop_token = stop_control.get_token();
+  if (stop_token.is_stop_requested()) {
+    return;
+  }
+
+  std::unique_lock<std::mutex> lock(rx_symbol_mutex, std::try_to_lock);
+  if (!lock.owns_lock() || !state_machine.on_abandon_slot()) {
+    return;
+  }
+
+  logger.warning(current_slot.sfn(),
+                 current_slot.slot_index(),
+                 "Abandoned uplink slot {} for slot {}: {} of {} OFDM symbols were notified, the others never were.",
+                 current_slot,
+                 new_slot,
+                 nof_processed_symbols,
+                 MAX_NSYMB_PER_SLOT);
+
+  alternative_processor.deactivate_slot();
+  discard_unprocessed_pdus();
+}
+
+void uplink_processor_impl::discard_unprocessed_pdus()
+{
+  for (; nof_processed_symbols != MAX_NSYMB_PER_SLOT; ++nof_processed_symbols) {
+    for (const auto& pdu : pdu_repository.get_pucch_pdus(nof_processed_symbols)) {
+      notify_discard_pucch(pdu);
+    }
+
+    for (const auto& collection : pdu_repository.get_pucch_f1_repository(nof_processed_symbols)) {
+      notify_discard_pucch(collection);
+    }
+
+    for (const auto& pdu : pdu_repository.get_pusch_pdus(nof_processed_symbols)) {
+      notify_discard_pusch(pdu);
+    }
+
+    for ([[maybe_unused]] const auto& pdu : pdu_repository.get_srs_pdus(nof_processed_symbols)) {
+      state_machine.on_finish_processing_pdu();
+    }
+  }
+}
+
 void uplink_processor_impl::discard_slot()
 {
   // Skip any processing if stop was requested.
@@ -620,22 +674,5 @@ void uplink_processor_impl::discard_slot()
   // requests. Because of this, we deactivate the alternative slot processor.
   alternative_processor.deactivate_slot();
 
-  // Iterate all symbols that have not been processed yet.
-  for (; nof_processed_symbols != MAX_NSYMB_PER_SLOT; ++nof_processed_symbols) {
-    for (const auto& pdu : pdu_repository.get_pucch_pdus(nof_processed_symbols)) {
-      notify_discard_pucch(pdu);
-    }
-
-    for (const auto& collection : pdu_repository.get_pucch_f1_repository(nof_processed_symbols)) {
-      notify_discard_pucch(collection);
-    }
-
-    for (const auto& pdu : pdu_repository.get_pusch_pdus(nof_processed_symbols)) {
-      notify_discard_pusch(pdu);
-    }
-
-    for ([[maybe_unused]] const auto& pdu : pdu_repository.get_srs_pdus(nof_processed_symbols)) {
-      state_machine.on_finish_processing_pdu();
-    }
-  }
+  discard_unprocessed_pdus();
 }
