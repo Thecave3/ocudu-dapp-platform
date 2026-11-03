@@ -92,6 +92,27 @@ void configure_e3ap_sctp(CLI::App& app, std::optional<dapp_e3ap_sctp_config>& co
       ->capture_default_str();
 }
 
+void configure_sensing_slots(CLI::App& app, std::optional<dapp_sensing_slots_config>& config)
+{
+  config.emplace();
+  add_option(app, "--period_slots", config->schedule.period_slots, "Period of the sensing slots; it must divide 10240")
+      ->capture_default_str()
+      ->check(CLI::Range(1U, 10240U));
+  add_option(app, "--slot_offset", config->schedule.slot_offset, "First sensing slot of each period (an uplink slot)")
+      ->capture_default_str()
+      ->check(CLI::Range(0U, 10239U));
+  add_option(app, "--duration_slots", config->schedule.duration_slots, "Consecutive sensing slots from the offset")
+      ->capture_default_str()
+      ->check(CLI::Range(1U, 10240U));
+  add_option(app, "--quiet_pusch", config->quiet_pusch, "No new PUSCH on any PRB of the sensing slots")
+      ->capture_default_str();
+  add_option(app,
+             "--portable_spectrum_only",
+             config->portable_spectrum_only,
+             "Portable E3 spectrum subscribers receive the sensing slots only")
+      ->capture_default_str();
+}
+
 void configure_e3dp_sctp(CLI::App& app, std::optional<dapp_e3dp_sctp_config>& config)
 {
   config.emplace();
@@ -456,6 +477,10 @@ void ocudu::app_services::configure_cli11_with_dapp_service_config_schema(CLI::A
   CLI::App* e3dp = add_subcommand(*dapp, "e3dp_sctp", "FlatBuffers E3 data-profile compatibility endpoint over SCTP")
                        ->configurable();
   configure_e3dp_sctp(*e3dp, config->e3dp_sctp);
+  CLI::App* sensing =
+      add_subcommand(*dapp, "sensing_slots", "Uplink slots kept for spectrum sensing (no new PUSCH, the E3 spectrum)")
+          ->configurable();
+  configure_sensing_slots(*sensing, config->sensing_slots);
 }
 
 void ocudu::app_services::autoderive_dapp_service_config_after_parsing(CLI::App&                           app,
@@ -487,6 +512,11 @@ void ocudu::app_services::autoderive_dapp_service_config_after_parsing(CLI::App&
   if (e3dp->count_all() == 0) {
     config->e3dp_sctp.reset();
     e3dp->disabled();
+  }
+  CLI::App* sensing = dapp->get_subcommand("sensing_slots");
+  if (sensing->count_all() == 0) {
+    config->sensing_slots.reset();
+    sensing->disabled();
   }
   // The SCTP carriers publish through the portable data store; default it when
   // the operator enabled a carrier without tuning the store explicitly.

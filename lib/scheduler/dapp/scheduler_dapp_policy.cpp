@@ -389,6 +389,12 @@ private:
           reservations->lookup(context.cell_id, transmission_slot, monotonic_now_ns(), workspace->reserved_avoidance);
       have_reservations = lookup.reservation_count != 0;
     }
+    // A sensing slot is a standing reservation of every PRB.
+    const bool sensing = guardrails.quiet_slots.contains(transmission_slot);
+    if (sensing) {
+      std::fill(workspace->reserved_avoidance.begin(), workspace->reserved_avoidance.end(), uint8_t{1});
+      have_reservations = true;
+    }
     if (!have_reservations && !target->bound()) {
       return;
     }

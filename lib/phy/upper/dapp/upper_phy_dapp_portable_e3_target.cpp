@@ -25,16 +25,25 @@ public:
   portable_e3_target(uint32_t                                                interface_id_,
                      uint64_t                                                route_epoch_,
                      std::unique_ptr<dapp::ipc::class_c_publication_encoder> encoder_,
-                     std::shared_ptr<dapp::e3::portable_data_store>          store_) :
-    id(interface_id_), route_epoch(route_epoch_), encoder(std::move(encoder_)), store(std::move(store_))
+                     std::shared_ptr<dapp::e3::portable_data_store>          store_,
+                     dapp::sensing_slot_schedule                             publish_slots_) :
+    id(interface_id_),
+    route_epoch(route_epoch_),
+    encoder(std::move(encoder_)),
+    store(std::move(store_)),
+    publish_slots(publish_slots_)
   {
   }
 
   uint32_t interface_id() const noexcept override { return id; }
   bool     active() const noexcept override { return store->has_active(id); }
 
-  bool claim_host_publication(uint32_t cell_id) noexcept override
+  bool claim_host_publication(uint32_t cell_id, slot_point slot) noexcept override
   {
+    if (publish_slots.enabled() && !publish_slots.contains(slot)) {
+      claim.reset();
+      return false;
+    }
     claim = store->claim(id, cell_id);
     return !claim->empty();
   }
@@ -82,6 +91,7 @@ private:
   uint64_t                                                route_epoch;
   std::unique_ptr<dapp::ipc::class_c_publication_encoder> encoder;
   std::shared_ptr<dapp::e3::portable_data_store>          store;
+  dapp::sensing_slot_schedule                             publish_slots;
   /// The claim of the publication in progress: claim_host_publication() and publish() run back to back on this
   /// target's producer lane.
   std::optional<dapp::e3::portable_publication_claim> claim;
@@ -105,8 +115,11 @@ ocudu::create_upper_phy_dapp_portable_e3_target(upper_phy_dapp_portable_e3_targe
   try {
     return {OCUDU_DAPP_OK_V1,
             {},
-            std::make_shared<portable_e3_target>(
-                config.interface_id, config.route_epoch, std::move(encoder.encoder), std::move(config.store))};
+            std::make_shared<portable_e3_target>(config.interface_id,
+                                                 config.route_epoch,
+                                                 std::move(encoder.encoder),
+                                                 std::move(config.store),
+                                                 config.publish_slots)};
   } catch (const std::bad_alloc&) {
     return {OCUDU_DAPP_RESOURCE_V1, "unable to allocate portable E3 target", {}};
   } catch (...) {

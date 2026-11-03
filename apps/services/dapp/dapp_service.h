@@ -6,6 +6,7 @@
 #include "ocudu/dapp/management/types.h"
 #include "ocudu/dapp/runtime/package_signature.h"
 #include "ocudu/dapp/runtime/pusch_route_table.h"
+#include "ocudu/dapp/sensing_slots.h"
 #include "ocudu/dapp/use_cases/v1/srs_isac.h"
 #include <array>
 #include <chrono>
@@ -90,6 +91,16 @@ struct dapp_e3dp_sctp_config {
   std::chrono::milliseconds idle_timeout{30000};
   /// Data-profile subscriptions one association may hold concurrently.
   uint32_t maximum_subscriptions_per_association{8};
+};
+
+/// Uplink slots kept for spectrum sensing (dapp.sensing_slots): a repeating slot pattern on which the scheduler puts
+/// no new PUSCH and, optionally, the only slots the spectrum publication offers its portable E3 subscribers.
+struct dapp_sensing_slots_config {
+  dapp::sensing_slot_schedule schedule{20, 9, 1};
+  /// No new PUSCH on any PRB of the sensing slots (retransmissions, PUCCH and SRS are not affected).
+  bool quiet_pusch{true};
+  /// Portable E3 spectrum subscribers receive the sensing slots only; the other uplink slots are not read for them.
+  bool portable_spectrum_only{true};
 };
 
 /// Per-RNTI publication floors for the upper-PHY telemetry streams. The
@@ -208,6 +219,7 @@ struct dapp_service_config {
   std::optional<dapp_e3ap_sctp_config>           e3ap_sctp;
   std::optional<dapp_e3dp_sctp_config>           e3dp_sctp;
   dapp_telemetry_config                          telemetry;
+  std::optional<dapp_sensing_slots_config>       sensing_slots;
 };
 
 class dapp_service;

@@ -386,7 +386,7 @@ public:
       }
       // A host read of an accelerated grid waits for its producers and can migrate its pages: read it only for a
       // target that takes this publication (a portable E3 subscription sampling every Nth slot takes one in N).
-      if (!target->claim_host_publication(input.invocation.cell_id)) {
+      if (!target->claim_host_publication(input.invocation.cell_id, slot)) {
         continue;
       }
       if (!host_tensor) {
@@ -469,7 +469,7 @@ public:
         continue;
       }
       // The host estimate only for a target that takes this publication, as for the spectrum.
-      if (!target->claim_host_publication(input.invocation.cell_id)) {
+      if (!target->claim_host_publication(input.invocation.cell_id, config.slot)) {
         continue;
       }
       if (!host_attempted) {

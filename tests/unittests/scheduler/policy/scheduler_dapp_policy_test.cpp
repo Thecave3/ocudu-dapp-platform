@@ -609,6 +609,38 @@ TEST(scheduler_dapp_policy, enforces_host_quiet_reservation_without_invoking_the
   EXPECT_TRUE(policy->get_ul_newtx_avoid_prbs(transmission_slot + 1).empty());
 }
 
+TEST(scheduler_dapp_policy, sensing_slots_avoid_every_prb_for_new_pusch_without_invoking_the_dapp)
+{
+  // Slot 9 of every 20 at 30 kHz: the slot whose index in the hyperframe is 9 modulo 20, in every frame.
+  scheduler_dapp_guardrails guardrails{};
+  guardrails.quiet_slots = {20, 9, 1};
+  auto target            = std::make_shared<test_target>();
+  target->enabled.store(false, std::memory_order_relaxed);
+  auto policy = create_scheduler_dapp_policy(std::make_unique<no_op_policy>(),
+                                             target,
+                                             0,
+                                             {0, 1, 52, 32},
+                                             {},
+                                             guardrails,
+                                             std::chrono::microseconds(100));
+  ASSERT_NE(policy, nullptr);
+
+  const slot_point sensing{1, 41, 9};
+  policy->compute_ue_ul_priorities(sensing - 4, sensing, {});
+  const auto mask = policy->get_ul_newtx_avoid_prbs(sensing);
+  ASSERT_EQ(mask.size(), 52U);
+  EXPECT_TRUE(std::all_of(mask.begin(), mask.end(), [](uint8_t value) { return value == 1; }));
+  EXPECT_EQ(target->ul_calls.load(std::memory_order_relaxed), 0U);
+
+  // The next uplink slot of the pattern's frame is not a sensing slot; the same position a frame later is.
+  const slot_point other = sensing + 5;
+  policy->compute_ue_ul_priorities(other - 4, other, {});
+  EXPECT_TRUE(policy->get_ul_newtx_avoid_prbs(other).empty());
+  const slot_point next_frame = sensing + 20;
+  policy->compute_ue_ul_priorities(next_frame - 4, next_frame, {});
+  EXPECT_EQ(policy->get_ul_newtx_avoid_prbs(next_frame).size(), 52U);
+}
+
 TEST(scheduler_dapp_policy, caller_owned_intent_storage_cannot_be_substituted)
 {
   scheduler_fixture test;

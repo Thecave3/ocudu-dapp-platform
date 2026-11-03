@@ -176,6 +176,14 @@ void ocudu::app_services::fill_dapp_service_config_in_yaml_schema(YAML::Node&   
       }
     }
   }
+  if (config->sensing_slots) {
+    YAML::Node sensing                = dapp["sensing_slots"];
+    sensing["period_slots"]           = config->sensing_slots->schedule.period_slots;
+    sensing["slot_offset"]            = config->sensing_slots->schedule.slot_offset;
+    sensing["duration_slots"]         = config->sensing_slots->schedule.duration_slots;
+    sensing["quiet_pusch"]            = config->sensing_slots->quiet_pusch;
+    sensing["portable_spectrum_only"] = config->sensing_slots->portable_spectrum_only;
+  }
   if (!config->local_e3) {
     return;
   }

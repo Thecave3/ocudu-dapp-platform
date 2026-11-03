@@ -143,6 +143,16 @@ bool validate_sctp_carriers(const dapp_service_config& config)
     }
 #endif
   }
+  if (config.sensing_slots) {
+    const auto& schedule = config.sensing_slots->schedule;
+    // The gNB's slot index restarts every 1024 frames; a period dividing 10240 keeps the pattern across the restart
+    // at every numerology, as the RU seam's monotonic slot count sees it.
+    if (schedule.period_slots == 0 || 10240 % schedule.period_slots != 0 || schedule.duration_slots == 0 ||
+        schedule.slot_offset + schedule.duration_slots > schedule.period_slots) {
+      fmt::print("dapp.sensing_slots: the period must divide 10240 and hold slot_offset + duration_slots.\n");
+      return false;
+    }
+  }
   if (config.e3ap_sctp && config.e3dp_sctp && config.e3ap_sctp->port == config.e3dp_sctp->port &&
       config.e3ap_sctp->bind_address == config.e3dp_sctp->bind_address) {
     fmt::print("E3AP and E3 data-profile endpoints must not share one bind address and port.\n");

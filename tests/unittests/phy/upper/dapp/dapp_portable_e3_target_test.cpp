@@ -227,3 +227,41 @@ TEST(dapp_portable_e3_target, a_sampling_subscription_reads_the_grid_only_for_th
   EXPECT_EQ(polled.chunks[1].publication_sequence, 5U);
   EXPECT_EQ(polled.subscription->sampled_objects, 6U);
 }
+
+TEST(dapp_portable_e3_target, sensing_slots_restrict_the_spectrum_publication_before_the_grid_is_read)
+{
+  auto store = make_store();
+  ASSERT_NE(store, nullptr);
+  dapp::ipc::class_c_encoder_config encoder;
+  encoder.producer_instance   = {41, 42};
+  encoder.ran_node            = {43, 44};
+  encoder.host_object_profile = dapp::ipc::class_c_host_object_profile::embedded_payload;
+  // Slot 9 of every 20 only.
+  auto target = create_upper_phy_dapp_portable_e3_target(
+      {OCUDU_DAPP_INTERFACE_SPECTRUM_V1, 17, std::move(encoder), store, dapp::sensing_slot_schedule{20, 9, 1}});
+  ASSERT_TRUE(target) << target.detail;
+  auto router = create_upper_phy_dapp_data_router({{{3, 7, 0}, target.target}});
+  ASSERT_TRUE(router) << router.detail;
+
+  dapp::e3::portable_subscription_request request;
+  request.subscription_id     = subscription_id();
+  request.interface_id        = OCUDU_DAPP_INTERFACE_SPECTRUM_V1;
+  request.cell_id             = 3;
+  request.queue_depth_chunks  = 4;
+  request.maximum_chunk_bytes = 1024;
+  ASSERT_TRUE(store->subscribe(request));
+
+  // Two frames of uplink slots (4, 9, 14, 19 at 30 kHz): only the two slot 9s are read and published, and the others
+  // do not count in the subscription's sampling.
+  contiguous_portable_reader reader;
+  for (unsigned frame = 0; frame != 2; ++frame) {
+    for (unsigned slot : {4U, 9U, 14U, 19U}) {
+      router.router->publish_spectrum({3, 7, 0}, reader, slot_point{1, 100 + frame, slot}, {});
+    }
+  }
+  EXPECT_EQ(reader.host_reads, 2U);
+  auto polled = store->poll(subscription_id(), 8);
+  ASSERT_TRUE(polled) << polled.detail;
+  ASSERT_EQ(polled.chunks.size(), 2U);
+  EXPECT_EQ(polled.subscription->sampled_objects, 0U);
+}

@@ -1218,11 +1218,16 @@ bool build_hook_topology(const std::shared_ptr<dapp::native_hook_registry>&     
         encoder.metadata_capacity      = config.portable_e3_data->maximum_metadata_bytes;
         encoder.host_object_profile    = dapp::ipc::class_c_host_object_profile::embedded_payload;
         encoder.reference_frequency_hz = config.cells.empty() ? 0 : config.cells.front().rf_center_frequency_hz;
+        dapp::sensing_slot_schedule publish_slots;
+        if (config.sensing_slots && config.sensing_slots->portable_spectrum_only) {
+          publish_slots = config.sensing_slots->schedule;
+        }
         auto portable =
             create_upper_phy_dapp_portable_e3_target({OCUDU_DAPP_INTERFACE_SPECTRUM_V1,
                                                       UINT64_C(0x4533500000000000) | (static_cast<uint64_t>(lane) + 1U),
                                                       std::move(encoder),
-                                                      portable_data});
+                                                      portable_data,
+                                                      publish_slots});
         if (!portable) {
           detail = "unable to create portable E3 spectrum route target: " + portable.detail;
           return false;
@@ -1318,6 +1323,9 @@ bool build_hook_topology(const std::shared_ptr<dapp::native_hook_registry>&     
   sched_guardrails.allow_tpc               = config.scheduler_allow_tpc;
   sched_guardrails.allow_layers            = config.scheduler_allow_layers;
   sched_guardrails.max_mcs_delta_from_host = config.scheduler_max_mcs_delta_from_host;
+  if (config.sensing_slots && config.sensing_slots->quiet_pusch) {
+    sched_guardrails.quiet_slots = config.sensing_slots->schedule;
+  }
   scheduler_provider =
       create_scheduler_dapp_hook_provider(std::move(scheduler_target),
                                           interference,

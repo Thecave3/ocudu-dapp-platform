@@ -5,6 +5,7 @@
 
 #include "upper_phy_dapp_data_router.h"
 #include "ocudu/dapp/e3/portable_data_store.h"
+#include "ocudu/dapp/sensing_slots.h"
 #include "ocudu/dapp/ipc/class_c_publication_encoder.h"
 #include <memory>
 #include <string>
@@ -16,6 +17,9 @@ struct upper_phy_dapp_portable_e3_target_config {
   uint64_t                                       route_epoch{};
   dapp::ipc::class_c_encoder_config              encoder;
   std::shared_ptr<dapp::e3::portable_data_store> store;
+  /// When enabled, only these slots are published (dapp.sensing_slots, portable_spectrum_only): the others are not
+  /// read, encoded or offered to the subscriptions' sampling.
+  dapp::sensing_slot_schedule publish_slots;
 };
 
 struct upper_phy_dapp_portable_e3_target_create_result {

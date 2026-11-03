@@ -8,6 +8,7 @@
 #include "ocudu/dapp/use_cases/v1/spectrum.h"
 #include "ocudu/dapp/use_cases/v1/srs_isac.h"
 #include "ocudu/phy/upper/dapp/resource_grid_tensor_adapter.h"
+#include "ocudu/ran/slot_point.h"
 #include <memory>
 #include <string>
 #include <vector>
@@ -69,13 +70,13 @@ public:
                                        const dapp::resource_grid_lease&) noexcept
   {
   }
-  /// \brief Whether the target takes the next host publication of \p cell_id.
+  /// \brief Whether the target takes the host publication of \p cell_id for \p slot.
   ///
   /// The producer asks before it reads the data for a host publish(), which on an accelerated resource grid waits
   /// for the grid's producers and can migrate its pages: a target that samples (a portable E3 subscription taking
   /// every Nth object) then costs one read per object it takes. A target that answers true is published to next, on
   /// the same producer lane. Targets without sampling take every publication.
-  virtual bool claim_host_publication(uint32_t /*cell_id*/) noexcept { return true; }
+  virtual bool claim_host_publication(uint32_t /*cell_id*/, slot_point /*slot*/) noexcept { return true; }
   virtual void publish(const ocudu_dapp_spectrum_input_v1&) noexcept {}
   virtual void publish(const ocudu_dapp_ul_resource_plan_v1&) noexcept {}
   virtual void publish(const ocudu_dapp_srs_isac_input_v1&) noexcept {}

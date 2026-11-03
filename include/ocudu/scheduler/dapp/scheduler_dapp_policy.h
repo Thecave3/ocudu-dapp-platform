@@ -4,6 +4,7 @@
 #pragma once
 
 #include "ocudu/dapp/runtime/native_worker.h"
+#include "ocudu/dapp/sensing_slots.h"
 #include "ocudu/scheduler/dapp/quiet_reservation.h"
 #include "ocudu/scheduler/dapp/scheduler_dapp_context.h"
 #include <chrono>
@@ -39,6 +40,9 @@ struct scheduler_dapp_guardrails {
   bool allow_layers         = false;
   /// Reject MCS intents farther than this from host recommended when host MCS is valid.
   int16_t max_mcs_delta_from_host = 28;
+  /// Uplink slots kept for spectrum sensing: no new PUSCH on any PRB of them (dapp.sensing_slots, quiet_pusch).
+  /// Retransmissions, PUCCH and SRS are not affected.
+  dapp::sensing_slot_schedule quiet_slots;
 };
 
 enum class scheduler_dapp_policy_mode : uint8_t {

@@ -294,7 +294,7 @@ TEST(dapp_data_router, spectrum_reads_the_host_grid_only_for_publications_a_targ
   {
   public:
     sampling_target() : publication_target_spy(OCUDU_DAPP_INTERFACE_SPECTRUM_V1) {}
-    bool claim_host_publication(uint32_t cell_id) noexcept override
+    bool claim_host_publication(uint32_t cell_id, slot_point /*slot*/) noexcept override
     {
       claimed_cell = cell_id;
       return claims++ % 3 == 0;
