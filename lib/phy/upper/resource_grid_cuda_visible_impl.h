@@ -1181,13 +1181,19 @@ private:
     return "no reason was recorded";
   }
 
+  /// \brief Gets an event that is not pending, for the caller to record. Requires \c grid_ready_mutex.
+  ///
+  /// The pool grows only while every event is pending on unfinished work. Readers append to the pending events on
+  /// every access and a grid that is not cleared between slots never drops them, so the completed ones are released
+  /// first: a completed event orders nothing.
   void* get_next_grid_ready_event() const
   {
-    for (void* event : grid_ready_events) {
-      if (std::find(pending_grid_ready_events.begin(), pending_grid_ready_events.end(), event) ==
-          pending_grid_ready_events.end()) {
-        return event;
-      }
+    if (void* event = find_free_grid_ready_event()) {
+      return event;
+    }
+    release_completed_grid_ready_events();
+    if (void* event = find_free_grid_ready_event()) {
+      return event;
     }
 
     cudaEvent_t event = nullptr;
@@ -1196,6 +1202,28 @@ private:
     }
     grid_ready_events.push_back(event);
     return event;
+  }
+
+  void* find_free_grid_ready_event() const
+  {
+    for (void* event : grid_ready_events) {
+      if (std::find(pending_grid_ready_events.begin(), pending_grid_ready_events.end(), event) ==
+          pending_grid_ready_events.end()) {
+        return event;
+      }
+    }
+    return nullptr;
+  }
+
+  /// Removes the pending events whose work has completed. Requires \c grid_ready_mutex.
+  void release_completed_grid_ready_events() const
+  {
+    pending_grid_ready_events.erase(
+        std::remove_if(pending_grid_ready_events.begin(),
+                       pending_grid_ready_events.end(),
+                       [](void* event) { return cudaEventQuery(static_cast<cudaEvent_t>(event)) == cudaSuccess; }),
+        pending_grid_ready_events.end());
+    grid_ready_recorded = !pending_grid_ready_events.empty();
   }
 
   bool clear_on_device()

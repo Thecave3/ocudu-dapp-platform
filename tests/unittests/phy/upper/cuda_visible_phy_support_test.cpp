@@ -275,6 +275,48 @@ TEST(cuda_visible_phy_support_test, coherent_managed_resource_grid_uses_direct_h
   EXPECT_NE(std::find(accessed_by.begin(), accessed_by.end(), cudaCpuDeviceId), accessed_by.end());
 }
 
+TEST(cuda_visible_phy_support_test, completed_device_reads_reuse_their_events)
+{
+  testing::AssertionResult cuda_available = cuda_managed_memory_available();
+  if (!cuda_available) {
+    GTEST_SKIP() << cuda_available.message();
+  }
+
+  std::shared_ptr<resource_grid_factory> factory =
+      create_phy_acceleration_resource_grid_factory(create_resource_grid_factory(),
+                                                    phy_acceleration_resource_grid_direction::uplink,
+                                                    true,
+                                                    0,
+                                                    phy_acceleration_resource_grid_memory_mode::managed);
+  ASSERT_NE(factory, nullptr);
+  std::unique_ptr<resource_grid> grid = factory->create(2, 14, 24);
+  ASSERT_NE(grid, nullptr);
+  const resource_grid_reader& reader = grid->get_reader();
+  ASSERT_TRUE(reader.supports_device_grid_reading());
+
+  cudaStream_t stream = nullptr;
+  ASSERT_EQ(cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking), cudaSuccess);
+
+  // Every device read records an event, and a grid that is not cleared between reads keeps them pending. Reads that
+  // have completed must reuse the pooled events instead of creating one per read.
+  static constexpr unsigned nof_reads           = 200;
+  static constexpr unsigned initial_pool_events = 32;
+  std::vector<void*>        events;
+  for (unsigned i_read = 0; i_read != nof_reads; ++i_read) {
+    ASSERT_TRUE(reader.prepare_device_grid_reading(stream));
+    ASSERT_TRUE(reader.on_device_grid_reading_enqueued(stream));
+    ASSERT_EQ(cudaStreamSynchronize(stream), cudaSuccess);
+    void* event = reader.get_device_grid_ready_event();
+    ASSERT_NE(event, nullptr) << "read " << i_read;
+    if (std::find(events.begin(), events.end(), event) == events.end()) {
+      events.push_back(event);
+    }
+  }
+  EXPECT_LE(events.size(), initial_pool_events);
+
+  ASSERT_EQ(cudaStreamDestroy(stream), cudaSuccess);
+}
+
 TEST(cuda_visible_phy_support_test, explicit_managed_mode_overrides_pinned_environment_policy)
 {
   testing::AssertionResult cuda_available = cuda_managed_memory_available();
