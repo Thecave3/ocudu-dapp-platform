@@ -105,7 +105,7 @@ struct detector_pair {
 
 detector_pair create_detectors(const prach_detector_cuda_configuration& config)
 {
-  std::shared_ptr<dft_processor_factory> dft_factory = create_dft_processor_factory_fftw_fast();
+  std::shared_ptr<dft_processor_factory> dft_factory = create_dft_processor_factory();
   if (dft_factory == nullptr) {
     return {};
   }

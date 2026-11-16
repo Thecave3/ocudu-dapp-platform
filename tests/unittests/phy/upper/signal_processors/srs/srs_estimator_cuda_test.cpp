@@ -144,7 +144,7 @@ create_test_srs_factory(const std::string&                     acceleration_mode
       create_low_papr_sequence_generator_sw_factory();
   EXPECT_NE(sequence_factory, nullptr);
 
-  std::shared_ptr<dft_processor_factory> dft_factory = create_dft_processor_factory_fftw_slow();
+  std::shared_ptr<dft_processor_factory> dft_factory = create_dft_processor_factory();
   if (!dft_factory) {
     dft_factory = create_dft_processor_factory_generic();
   }

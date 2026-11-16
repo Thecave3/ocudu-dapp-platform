@@ -267,7 +267,7 @@ protected:
     ASSERT_NE(eq_factory, nullptr) << "Failed to create equalizer factory.";
 
     // Create DFT factory for transform precoding.
-    std::shared_ptr<dft_processor_factory> dft_factory = create_dft_processor_factory_fftw_fast();
+    std::shared_ptr<dft_processor_factory> dft_factory = create_dft_processor_factory();
     if (!dft_factory) {
       dft_factory = create_dft_processor_factory_generic();
     }
