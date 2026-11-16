@@ -374,7 +374,7 @@ std::vector<double> measure(prach_detector&                      detector,
 
 std::shared_ptr<prach_detector_factory> host_detector_factory()
 {
-  auto dft = create_dft_processor_factory_fftw_fast();
+  auto dft = create_dft_processor_factory();
   if (!dft) {
     dft = create_dft_processor_factory_generic();
   }
@@ -603,7 +603,7 @@ void benchmark_reference(const benchmark_options&             options,
   if (!is_prach_detector_acceleration_available()) {
     return;
   }
-  auto dft = create_dft_processor_factory_fftw_fast();
+  auto dft = create_dft_processor_factory();
   if (!dft) {
     dft = create_dft_processor_factory_generic();
   }

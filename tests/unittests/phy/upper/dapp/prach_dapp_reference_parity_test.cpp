@@ -238,7 +238,7 @@ private:
 
 std::shared_ptr<prach_detector_factory> host_detector_factory()
 {
-  auto dft = create_dft_processor_factory_fftw_slow();
+  auto dft = create_dft_processor_factory();
   if (!dft) {
     dft = create_dft_processor_factory_generic();
   }

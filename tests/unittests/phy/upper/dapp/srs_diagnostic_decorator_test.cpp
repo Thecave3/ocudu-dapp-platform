@@ -51,7 +51,7 @@ public:
 
 TEST(srs_diagnostic_decorator, publishes_the_dapp_input_behind_every_port_pair_estimate)
 {
-  auto dft = create_dft_processor_factory_fftw_slow();
+  auto dft = create_dft_processor_factory();
   if (!dft) {
     dft = create_dft_processor_factory_generic();
   }
@@ -115,7 +115,7 @@ TEST(srs_diagnostic_decorator, publishes_the_dapp_input_behind_every_port_pair_e
 
 TEST(srs_diagnostic_decorator, interleaved_ports_report_their_own_comb_subcarriers)
 {
-  auto dft = create_dft_processor_factory_fftw_slow();
+  auto dft = create_dft_processor_factory();
   if (!dft) {
     dft = create_dft_processor_factory_generic();
   }

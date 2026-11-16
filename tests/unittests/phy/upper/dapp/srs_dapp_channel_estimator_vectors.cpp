@@ -87,7 +87,7 @@ int main(int argc, char** argv)
     std::fprintf(stderr, "usage: %s <output.bin>\n", argv[0]);
     return 2;
   }
-  auto dft = create_dft_processor_factory_fftw_slow();
+  auto dft = create_dft_processor_factory();
   if (!dft) {
     dft = create_dft_processor_factory_generic();
   }

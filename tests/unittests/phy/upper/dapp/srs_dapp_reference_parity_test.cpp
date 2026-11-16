@@ -67,7 +67,7 @@ public:
 
 std::shared_ptr<srs_estimator_factory> host_estimator_factory()
 {
-  auto dft = create_dft_processor_factory_fftw_slow();
+  auto dft = create_dft_processor_factory();
   if (!dft) {
     dft = create_dft_processor_factory_generic();
   }

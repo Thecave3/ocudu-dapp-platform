@@ -48,7 +48,7 @@ inline std::shared_ptr<uci_decoder_factory> make_uci_decoder_factory()
 /// DFT factory: FFTW when available, the generic one otherwise.
 inline std::shared_ptr<dft_processor_factory> make_dft_factory()
 {
-  auto dft = create_dft_processor_factory_fftw_slow();
+  auto dft = create_dft_processor_factory();
   return dft ? dft : create_dft_processor_factory_generic();
 }
 
