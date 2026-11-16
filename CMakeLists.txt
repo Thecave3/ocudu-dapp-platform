@@ -65,7 +65,7 @@ option(ENABLE_UHD            "Enable UHD"                                   ON)
 option(ENABLE_SIDEKIQ        "Enable Sidekiq"                               ON)
 option(ENABLE_ZEROMQ         "Enable ZeroMQ"                                ON)
 option(ENABLE_DIFI           "Enable DIFI radio backend"                    ON)
-option(ENABLE_FFTW           "Enable FFTW"                                  ON)
+option(ENABLE_FFTW           "Enable FFTW"                                  OFF)
 option(ENABLE_CUDA           "Enable NVIDIA CUDA acceleration"              OFF)
 option(ENABLE_MKL            "Enable Intel MKL"                             ON)
 option(ENABLE_FFTZ           "Enable AMD Optimized FFT for Zen"             ON)
@@ -513,6 +513,13 @@ if (ENABLE_HWY AND ${CMAKE_SYSTEM_PROCESSOR} MATCHES "x86_64|aarch64")
         )
     endif(HWY_FOUND)
 endif (ENABLE_HWY AND ${CMAKE_SYSTEM_PROCESSOR} MATCHES "x86_64|aarch64")
+
+# Without Google Highway or FFTW, the DFTs of the PHY use the generic implementation, which is much slower and does not
+# support every DFT size of the larger bandwidths.
+if (NOT HWY_FOUND AND NOT FFTW3F_FOUND)
+    message(WARNING "Neither Google Highway nor FFTW is available: the PHY uses the slow generic DFT, which does not "
+                    "support every sampling rate. Install Google Highway (libhwy-dev) for the fast DFT.")
+endif (NOT HWY_FOUND AND NOT FFTW3F_FOUND)
 
 # ARMPL
 if (ENABLE_ARMPL AND ${CMAKE_SYSTEM_PROCESSOR} MATCHES "aarch64")
