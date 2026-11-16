@@ -9,11 +9,15 @@
 #include "../ue_scheduling/ue_cell_grid_allocator.h"
 #include "ocudu/adt/static_vector.h"
 #include "ocudu/ocudulog/ocudulog.h"
+#include "ocudu/scheduler/config/pusch_td_resource_indices.h"
+#include "ocudu/scheduler/dapp/scheduler_dapp_policy.h"
 #include <algorithm>
 
 using namespace ocudu;
 
-inter_slice_scheduler::inter_slice_scheduler(const cell_configuration& cell_cfg_, ue_repository& ues_) :
+inter_slice_scheduler::inter_slice_scheduler(const cell_configuration&                     cell_cfg_,
+                                             ue_repository&                                ues_,
+                                             std::shared_ptr<scheduler_dapp_hook_provider> dapp_hooks) :
   cell_cfg(cell_cfg_), logger(ocudulog::fetch_basic_logger("SCHED")), ues(ues_)
 {
   // The capacity is the maximum number of slices, so that creating a slice at runtime does not grow the containers in
@@ -31,6 +35,20 @@ inter_slice_scheduler::inter_slice_scheduler(const cell_configuration& cell_cfg_
   // NOTE: We assume nof. CRBs in a cell for both DL and UL are same.
   const unsigned cell_max_rbs = cell_cfg.params.dl_cfg_common.init_dl_bwp.generic_params.crbs.length();
 
+  auto create_policy = [&](const scheduler_policy_config& policy_config, ran_slice_id_t slice_id) {
+    auto policy = create_scheduler_strategy(policy_config, cell_cfg);
+    if (dapp_hooks) {
+      policy =
+          dapp_hooks->decorate_scheduler_policy(std::move(policy),
+                                                {static_cast<uint32_t>(cell_cfg.cell_index),
+                                                 slice_id.value(),
+                                                 cell_max_rbs,
+                                                 std::min<uint32_t>(cell_cfg.expert_cfg.ue.pre_policy_rr_ue_group_size,
+                                                                    OCUDU_DAPP_SCHEDULER_MAX_CANDIDATES_V1)});
+    }
+    return policy;
+  };
+
   // Create RAN slice instances.
   // > Default SRB slice.
   // NOTE: We set \c min_prb for default SRB slice to maximum nof. PRBs of a UE carrier to give maximum priority to this
@@ -42,16 +60,16 @@ inter_slice_scheduler::inter_slice_scheduler(const cell_configuration& cell_cfg_
                      cell_cfg,
                      slice_rrm_policy_config{.rbs      = {cell_max_rbs, cell_max_rbs},
                                              .priority = slice_rrm_policy_config::max_priority},
-                     create_scheduler_strategy(cell_cfg.expert_cfg.ue.policy_cfg, cell_cfg),
+                     create_policy(cell_cfg.expert_cfg.ue.policy_cfg, SRB_RAN_SLICE_ID),
                      ues));
   // > Default DRB slice.
-  slices.emplace(
-      DEFAULT_DRB_RAN_SLICE_ID,
-      std::make_unique<ran_slice_sched_context>(DEFAULT_DRB_RAN_SLICE_ID,
-                                                cell_cfg,
-                                                slice_rrm_policy_config{.rbs = {0, cell_max_rbs}},
-                                                create_scheduler_strategy(cell_cfg.expert_cfg.ue.policy_cfg, cell_cfg),
-                                                ues));
+  slices.emplace(DEFAULT_DRB_RAN_SLICE_ID,
+                 std::make_unique<ran_slice_sched_context>(
+                     DEFAULT_DRB_RAN_SLICE_ID,
+                     cell_cfg,
+                     slice_rrm_policy_config{.rbs = {0, cell_max_rbs}},
+                     create_policy(cell_cfg.expert_cfg.ue.policy_cfg, DEFAULT_DRB_RAN_SLICE_ID),
+                     ues));
   // NOTE: RAN slice IDs 0 and 1 are reserved for default SRB and default DRB slice respectively.
   ran_slice_id_t id_count{2};
   // Configured RRM policy members.
@@ -66,7 +84,7 @@ inter_slice_scheduler::inter_slice_scheduler(const cell_configuration& cell_cfg_
     slices.emplace(
         id_count,
         std::make_unique<ran_slice_sched_context>(
-            id_count, cell_cfg, rrm_adjusted, create_scheduler_strategy(rrm.policy_sched_cfg, cell_cfg), ues));
+            id_count, cell_cfg, rrm_adjusted, create_policy(rrm.policy_sched_cfg, id_count), ues));
     ++id_count;
   }
   slice_id_range = id_count.value();

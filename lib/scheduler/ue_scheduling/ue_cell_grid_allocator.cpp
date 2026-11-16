@@ -218,6 +218,33 @@ ue_cell_grid_allocator::allocate_dl_grant(const ue_newtx_dl_grant_request& reque
     // (e.g. a special slot), the grant is deferred to a later one.
     return make_unexpected(dl_alloc_failure_cause::other);
   }
+  if (request.dapp_mcs.has_value()) {
+    sch_mcs_index mcs = *request.dapp_mcs;
+    if (request.dapp_max_mcs.has_value() && mcs > *request.dapp_max_mcs) {
+      mcs = *request.dapp_max_mcs;
+    }
+    sched_ctxt->recommended_mcs = mcs;
+  }
+  if (request.dapp_layers.has_value() && *request.dapp_layers >= 1) {
+    // The PDSCH is a single-user transmission on the default DM-RS ports of the dApp number of layers, bounded by the
+    // layer configurations of the selected PDSCH time-domain resource.
+    const search_space_info&   dapp_ss    = ue_cc.cfg().search_space(sched_ctxt->ss_id);
+    const unsigned             nof_layers = std::min<unsigned>(
+        *request.dapp_layers, dapp_ss.get_nof_pdsch_layer_configs(sched_ctxt->pdsch_td_res_index));
+    const pdsch_config_params& dapp_pdsch_cfg = dapp_ss.get_pdsch_config(sched_ctxt->pdsch_td_res_index, nof_layers);
+    sched_ctxt->dmrs_ports                       = dapp_pdsch_cfg.dmrs.dmrs_ports;
+    sched_ctxt->nof_dmrs_cdm_groups_without_data = dapp_pdsch_cfg.dmrs.num_dmrs_cdm_grps_no_data;
+  }
+  if (request.dapp_prb_limits.has_value()) {
+    // expected_nof_rbs is a soft target; clamp to dApp max.
+    sched_ctxt->expected_nof_rbs =
+        std::min(sched_ctxt->expected_nof_rbs, request.dapp_prb_limits->stop() > 0
+                                                   ? request.dapp_prb_limits->stop() - 1
+                                                   : sched_ctxt->expected_nof_rbs);
+    if (request.dapp_prb_limits->start() > 0) {
+      sched_ctxt->expected_nof_rbs = std::max(sched_ctxt->expected_nof_rbs, request.dapp_prb_limits->start());
+    }
+  }
 
   // Build the repetition bundle when a repetition row was selected. The allocation is deferred when the bundle cannot
   // start in this slot.
@@ -234,6 +261,8 @@ ue_cell_grid_allocator::allocate_dl_grant(const ue_newtx_dl_grant_request& reque
   if (not result.has_value()) {
     return make_unexpected(result.error());
   }
+  result->dapp_prb_assign = request.dapp_prb_assign;
+  result->dapp_prb_pref   = request.dapp_prb_pref;
 
   // Add DL grant to list of pending grants and create a newTx DL grant builder.
   dl_grants.push_back(*result);
@@ -729,6 +758,22 @@ ue_cell_grid_allocator::allocate_ul_grant(const ue_newtx_ul_grant_request& reque
   if (not sched_ctxt.has_value()) {
     return make_unexpected(alloc_status::skip_ue);
   }
+  if (request.dapp_mcs.has_value()) {
+    sch_mcs_index mcs = *request.dapp_mcs;
+    if (request.dapp_max_mcs.has_value() && mcs > *request.dapp_max_mcs) {
+      mcs = *request.dapp_max_mcs;
+    }
+    sched_ctxt->recommended_mcs = mcs;
+  }
+  if (request.dapp_prb_limits.has_value()) {
+    sched_ctxt->nof_rb_lims.intersect(*request.dapp_prb_limits);
+    if (sched_ctxt->nof_rb_lims.empty()) {
+      return make_unexpected(alloc_status::skip_ue);
+    }
+    sched_ctxt->expected_nof_rbs =
+        std::min(sched_ctxt->expected_nof_rbs, std::max(1u, sched_ctxt->nof_rb_lims.stop() - 1));
+    sched_ctxt->expected_nof_rbs = std::max(sched_ctxt->expected_nof_rbs, sched_ctxt->nof_rb_lims.start());
+  }
 
   // Build the repetition bundle when a repetition row was selected. A bundle that cannot be scheduled in this slot
   // does not defer the grant: it is downgraded to the single-transmission row the selector picked alongside.
@@ -757,8 +802,11 @@ ue_cell_grid_allocator::allocate_ul_grant(const ue_newtx_ul_grant_request& reque
   if (not result.has_value()) {
     return make_unexpected(result.error());
   }
+  result->dapp_prb_assign = request.dapp_prb_assign;
+  result->dapp_prb_pref   = request.dapp_prb_pref;
+  result->dapp_tpc        = request.dapp_tpc;
 
-  // Add UL grant to list of pending grants and create a newTx DL grant builder.
+  // Add UL grant to list of pending grants and create a newTx UL grant builder.
   ul_grants.push_back(*result);
   return ul_newtx_grant_builder{*this, static_cast<unsigned>(ul_grants.size()) - 1};
 }
@@ -1262,8 +1310,10 @@ ue_cell_grid_allocator::set_pusch_params(ul_grant_info& grant, const vrb_interva
 
   // Compute TPC command before computing the nof_prbs adaptation based on PHR; this is because, when the TPC gets
   // computed, the channel state manager will update close-loop power control adjustment.
-  const uint8_t tpc_command = ue_cc.get_pusch_power_controller().compute_tpc_command(
-      pdcch_alloc.slot + cell_cfg.ul_delay(pusch_td_cfg.k2 + ue_cc.ntn_koffset()));
+  const uint8_t tpc_command = grant.dapp_tpc.has_value()
+                                  ? *grant.dapp_tpc
+                                  : ue_cc.get_pusch_power_controller().compute_tpc_command(
+                                        pdcch_alloc.slot + cell_cfg.ul_delay(pusch_td_cfg.k2 + ue_cc.ntn_koffset()));
 
   // Check if is possible to allocate an aperiodic SRS.
   // NOTE: if the prohibit time is not set, the scheduler doesn't allocate any aperiodic SRS.
