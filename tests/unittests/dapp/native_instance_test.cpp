@@ -859,14 +859,14 @@ TEST(dapp_native_instance, channel_emulator_worker_processes_the_strided_grid_in
     EXPECT_EQ(reason_count(class_a_fallback_reason::unsupported_allocation), 1U);
   }
   const auto invalid = {
-      +[](channel_invocation_fixture& call) { call.input.grid.layout_id = 0; },
-      +[](channel_invocation_fixture& call) { call.input.grid.access = OCUDU_DAPP_ACCESS_READ_V1; },
-      +[](channel_invocation_fixture& call) { call.input.grid.byte_strides[2] = 8; },
-      +[](channel_invocation_fixture& call) { call.input.grid.dimensions[1] = 13; },
-      +[](channel_invocation_fixture& call) {
-        call.output.mirror.layout_id = OCUDU_DAPP_LAYOUT_CHANNEL_EMULATOR_GRID_CBF16_V1;
+      +[](channel_invocation_fixture& fixture) { fixture.input.grid.layout_id = 0; },
+      +[](channel_invocation_fixture& fixture) { fixture.input.grid.access = OCUDU_DAPP_ACCESS_READ_V1; },
+      +[](channel_invocation_fixture& fixture) { fixture.input.grid.byte_strides[2] = 8; },
+      +[](channel_invocation_fixture& fixture) { fixture.input.grid.dimensions[1] = 13; },
+      +[](channel_invocation_fixture& fixture) {
+        fixture.output.mirror.layout_id = OCUDU_DAPP_LAYOUT_CHANNEL_EMULATOR_GRID_CBF16_V1;
       },
-      +[](channel_invocation_fixture& call) { call.output.mirror.domain = OCUDU_DAPP_MEM_ACCELERATOR_DEVICE_V1; },
+      +[](channel_invocation_fixture& fixture) { fixture.output.mirror.domain = OCUDU_DAPP_MEM_ACCELERATOR_DEVICE_V1; },
   };
   for (const auto corrupt : invalid) {
     channel_invocation_fixture call_invalid(6);
