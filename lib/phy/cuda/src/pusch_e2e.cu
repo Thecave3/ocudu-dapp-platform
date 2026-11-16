@@ -1877,27 +1877,51 @@ __device__ __forceinline__ float mimo_dmrs_residual_pilot_sum(
     return residual_sum;
 }
 
+/* Channel-estimator SINR of a MIMO PUSCH as the host DM-RS estimator reports it: the layer-0 signal power summed over
+ * the receive ports over the noise variance summed over the receive ports. layer0_rsrp_accum holds the |h|^2 sums of
+ * nof_pilots pilot REs per port. */
+__device__ __forceinline__ void mimo_finalize_channel_estimator_sinr(const float* __restrict__ layer0_rsrp_accum,
+                                                                     const float* __restrict__ noise_vars,
+                                                                     float* __restrict__ sinr_epre_result,
+                                                                     int   nof_ports,
+                                                                     int   nof_pilots,
+                                                                     float dmrs_scaling)
+{
+  if (layer0_rsrp_accum == nullptr || sinr_epre_result == nullptr || nof_pilots <= 0) {
+    return;
+  }
+  float total_signal = 0.0f;
+  float total_noise  = 0.0f;
+  for (int p = 0; p < nof_ports; p++) {
+    total_signal += layer0_rsrp_accum[p] / (float)nof_pilots;
+    total_noise += noise_vars[p];
+  }
+  sinr_epre_result[5] = pusch_dmrs_estimator_sinr_db(total_signal, total_noise, dmrs_scaling);
+}
+
 __global__ void kernel_mimo_dmrs_residual_noise_variance(
     const unsigned int* __restrict__ d_grid_cbf16,
     const uint32_t* __restrict__ d_dmrs_pilot_bits,
     const int* __restrict__ d_dmrs_symbol_indices,
     const __half2* __restrict__ d_estimates_fp16,
     float* __restrict__ d_noise_var_accum,
-    int nof_prb,
-    int nof_ports,
-    int nof_layers,
-    int nof_dmrs_symbols,
-    int grid_stride,
-    int symbol_stride,
-    int start_prb,
+    int   nof_prb,
+    int   nof_ports,
+    int   nof_layers,
+    int   nof_dmrs_symbols,
+    int   grid_stride,
+    int   symbol_stride,
+    int   start_prb,
     float dmrs_scaling,
-    int words_per_dmrs_sym,
+    int   words_per_dmrs_sym,
     float* __restrict__ d_noise_vars_out,
     unsigned int* __restrict__ d_done_counter,
     const float* __restrict__ d_cfo_hz_ptr,
     const float* __restrict__ d_symbol_start_times,
     const float2* __restrict__ d_cfo_phasors,
-    int dmrs_type)
+    int dmrs_type,
+    const float* __restrict__ d_layer0_rsrp_accum, /* Per-port layer-0 |h|^2 sums, or null */
+    float* __restrict__ d_sinr_epre_result)        /* Receives the channel-estimator SINR in [5], or null */
 {
     int prb_idx = blockIdx.x;
     int port = blockIdx.y;
@@ -1928,6 +1952,8 @@ __global__ void kernel_mimo_dmrs_residual_noise_variance(
                 float noise_var = (divisor > 0) ? (d_noise_var_accum[p] / (float)divisor) : 0.001f;
                 d_noise_vars_out[p] = fmaxf(noise_var, 1e-6f);
             }
+            mimo_finalize_channel_estimator_sinr(
+                d_layer0_rsrp_accum, d_noise_vars_out, d_sinr_epre_result, nof_ports, nof_dmrs_pilots, dmrs_scaling);
         }
     }
 }
@@ -1948,21 +1974,23 @@ __global__ void kernel_mimo_dmrs_residual_noise_variance_wide(
     const int* __restrict__ d_dmrs_symbol_indices,
     const __half2* __restrict__ d_estimates_fp16,
     float* __restrict__ d_noise_var_accum,
-    int nof_prb,
-    int nof_ports,
-    int nof_layers,
-    int nof_dmrs_symbols,
-    int grid_stride,
-    int symbol_stride,
-    int start_prb,
+    int   nof_prb,
+    int   nof_ports,
+    int   nof_layers,
+    int   nof_dmrs_symbols,
+    int   grid_stride,
+    int   symbol_stride,
+    int   start_prb,
     float dmrs_scaling,
-    int words_per_dmrs_sym,
+    int   words_per_dmrs_sym,
     float* __restrict__ d_noise_vars_out,
     unsigned int* __restrict__ d_done_counter,
     const float* __restrict__ d_cfo_hz_ptr,
     const float* __restrict__ d_symbol_start_times,
     const float2* __restrict__ d_cfo_phasors,
-    int dmrs_type)
+    int dmrs_type,
+    const float* __restrict__ d_layer0_rsrp_accum, /* Per-port layer-0 |h|^2 sums, or null */
+    float* __restrict__ d_sinr_epre_result)        /* Receives the channel-estimator SINR in [5], or null */
 {
     int prb_idx = blockIdx.x;
     int port = threadIdx.y;
@@ -2010,6 +2038,8 @@ __global__ void kernel_mimo_dmrs_residual_noise_variance_wide(
                 float noise_var = (divisor > 0) ? (d_noise_var_accum[p] / (float)divisor) : 0.001f;
                 d_noise_vars_out[p] = fmaxf(noise_var, 1e-6f);
             }
+            mimo_finalize_channel_estimator_sinr(
+                d_layer0_rsrp_accum, d_noise_vars_out, d_sinr_epre_result, nof_ports, nof_dmrs_pilots, dmrs_scaling);
         }
     }
 }
@@ -2440,21 +2470,22 @@ __global__ void kernel_compute_mimo_csi_from_estimates(
     const int* __restrict__ d_dmrs_symbol_indices,
     float* __restrict__ d_sinr_epre_result,
     float* __restrict__ d_accum,
+    float* __restrict__ d_layer0_rsrp_accum, /* Per-port layer-0 |h|^2 sums for the channel-estimator SINR, or null */
     unsigned int* __restrict__ d_done_counter,
-    int nof_prb,
-    int nof_ports,
-    int nof_layers,
-    int nof_dmrs_symbols,
-    int grid_stride,
-    int symbol_stride,
-    int start_prb,
+    int   nof_prb,
+    int   nof_ports,
+    int   nof_layers,
+    int   nof_dmrs_symbols,
+    int   grid_stride,
+    int   symbol_stride,
+    int   start_prb,
     float pilot_spacing_hz,
     float delta_t_s,
     const float* __restrict__ d_symbol_start_times,
     float2* __restrict__ d_cfo_phasors,
-    int start_symbol,
+    int   start_symbol,
     float dmrs_scaling,
-    int dmrs_type)
+    int   dmrs_type)
 {
     int tid = threadIdx.x;
     int pilots_per_prb = pusch_dmrs_pilots_per_cdm(dmrs_type);
@@ -2469,6 +2500,13 @@ __global__ void kernel_compute_mimo_csi_from_estimates(
     float cfo_i = 0.0f;
     float rsrp_sum = 0.0f;
     float epre_sum = 0.0f;
+
+    /* Per-port layer-0 |h|^2, reduced in shared memory and added to d_layer0_rsrp_accum once per block. */
+    __shared__ float s_layer0_rsrp[MAX_PORTS];
+    for (int i = tid; i < MAX_PORTS; i += blockDim.x) {
+      s_layer0_rsrp[i] = 0.0f;
+    }
+    __syncthreads();
 
     /* One thread per (pilot, port) pair: the per-port work of a pilot is independent, so the kernel is wide
      * (13k threads for 273 PRB x 8 ports) rather than latency bound. All sums are reduced block-wide below. */
@@ -2551,9 +2589,17 @@ __global__ void kernel_compute_mimo_csi_from_estimates(
                     float re = __half2float(__low2half(h));
                     float im = __half2float(__high2half(h));
                     rsrp_sum += re * re + im * im;
+                    if (layer == 0 && d_layer0_rsrp_accum != nullptr) {
+                      atomicAdd(&s_layer0_rsrp[port], re * re + im * im);
+                    }
                 }
             }
         }
+    }
+
+    __syncthreads();
+    if (d_layer0_rsrp_accum != nullptr && tid < nof_ports && tid < MAX_PORTS) {
+      atomicAdd(&d_layer0_rsrp_accum[tid], s_layer0_rsrp[tid]);
     }
 
     /* Warp then block reduce before a single global atomic per accumulator. */
@@ -5922,8 +5968,53 @@ void launch_kernel_average_lse_estimates(dim3 grid, dim3 block, size_t shmem, cu
     kernel_average_lse_estimates<<<grid, block, shmem, stream>>>(d_lse_all_symbols, d_lse_averaged, nof_dmrs_symbols, nof_prb, nof_ports, total_dmrs_re_per_symbol, beta);
 }
 
-void launch_kernel_compute_mimo_csi_from_estimates(dim3 grid, dim3 block, size_t shmem, cudaStream_t stream, const unsigned int* __restrict__ d_grid_cbf16, const __half2* __restrict__ d_estimates_fp16, const int* __restrict__ d_dmrs_symbol_indices, float* __restrict__ d_sinr_epre_result, float* __restrict__ d_accum, unsigned int* __restrict__ d_done_counter, int nof_prb, int nof_ports, int nof_layers, int nof_dmrs_symbols, int grid_stride, int symbol_stride, int start_prb, float pilot_spacing_hz, float delta_t_s, const float* __restrict__ d_symbol_start_times, float2* __restrict__ d_cfo_phasors, int start_symbol, float dmrs_scaling, int dmrs_type) {
-    kernel_compute_mimo_csi_from_estimates<<<grid, block, shmem, stream>>>(d_grid_cbf16, d_estimates_fp16, d_dmrs_symbol_indices, d_sinr_epre_result, d_accum, d_done_counter, nof_prb, nof_ports, nof_layers, nof_dmrs_symbols, grid_stride, symbol_stride, start_prb, pilot_spacing_hz, delta_t_s, d_symbol_start_times, d_cfo_phasors, start_symbol, dmrs_scaling, dmrs_type);
+void launch_kernel_compute_mimo_csi_from_estimates(dim3         grid,
+                                                   dim3         block,
+                                                   size_t       shmem,
+                                                   cudaStream_t stream,
+                                                   const unsigned int* __restrict__ d_grid_cbf16,
+                                                   const __half2* __restrict__ d_estimates_fp16,
+                                                   const int* __restrict__ d_dmrs_symbol_indices,
+                                                   float* __restrict__ d_sinr_epre_result,
+                                                   float* __restrict__ d_accum,
+                                                   float* __restrict__ d_layer0_rsrp_accum,
+                                                   unsigned int* __restrict__ d_done_counter,
+                                                   int   nof_prb,
+                                                   int   nof_ports,
+                                                   int   nof_layers,
+                                                   int   nof_dmrs_symbols,
+                                                   int   grid_stride,
+                                                   int   symbol_stride,
+                                                   int   start_prb,
+                                                   float pilot_spacing_hz,
+                                                   float delta_t_s,
+                                                   const float* __restrict__ d_symbol_start_times,
+                                                   float2* __restrict__ d_cfo_phasors,
+                                                   int   start_symbol,
+                                                   float dmrs_scaling,
+                                                   int   dmrs_type)
+{
+  kernel_compute_mimo_csi_from_estimates<<<grid, block, shmem, stream>>>(d_grid_cbf16,
+                                                                         d_estimates_fp16,
+                                                                         d_dmrs_symbol_indices,
+                                                                         d_sinr_epre_result,
+                                                                         d_accum,
+                                                                         d_layer0_rsrp_accum,
+                                                                         d_done_counter,
+                                                                         nof_prb,
+                                                                         nof_ports,
+                                                                         nof_layers,
+                                                                         nof_dmrs_symbols,
+                                                                         grid_stride,
+                                                                         symbol_stride,
+                                                                         start_prb,
+                                                                         pilot_spacing_hz,
+                                                                         delta_t_s,
+                                                                         d_symbol_start_times,
+                                                                         d_cfo_phasors,
+                                                                         start_symbol,
+                                                                         dmrs_scaling,
+                                                                         dmrs_type);
 }
 
 void launch_kernel_compute_residual_sinr_epre_v3(dim3 grid, dim3 block, size_t shmem, cudaStream_t stream, const unsigned int* __restrict__ d_grid_cbf16, const __half2* __restrict__ d_estimates_fp16, const uint32_t* __restrict__ d_dmrs_pilot_bits, const int* __restrict__ d_dmrs_symbol_indices, float* __restrict__ d_sinr_noise_accum, float* __restrict__ d_sinr_rsrp_accum, int nof_prb, int nof_ports, int nof_dmrs_symbols, int grid_stride, int symbol_stride, int start_prb, float dmrs_scaling, int words_per_dmrs_sym, int dmrs_type) {
@@ -5998,16 +6089,107 @@ void launch_kernel_generate_scrambling_sequence(cudaStream_t stream, uint32_t* _
     kernel_generate_scrambling_sequence<<<grid, block, 0, stream>>>(d_scrambling_seq, c_init, nof_bits);
 }
 
-void launch_kernel_mimo_dmrs_residual_noise_variance(dim3 grid, dim3 block, size_t shmem, cudaStream_t stream, const unsigned int* __restrict__ d_grid_cbf16, const uint32_t* __restrict__ d_dmrs_pilot_bits, const int* __restrict__ d_dmrs_symbol_indices, const __half2* __restrict__ d_estimates_fp16, float* __restrict__ d_noise_var_accum, int nof_prb, int nof_ports, int nof_layers, int nof_dmrs_symbols, int grid_stride, int symbol_stride, int start_prb, float dmrs_scaling, int words_per_dmrs_sym, float* __restrict__ d_noise_vars_out, unsigned int* __restrict__ d_done_counter, const float* __restrict__ d_cfo_hz_ptr, const float* __restrict__ d_symbol_start_times, const float2* __restrict__ d_cfo_phasors, int dmrs_type) {
-    kernel_mimo_dmrs_residual_noise_variance<<<grid, block, shmem, stream>>>(d_grid_cbf16, d_dmrs_pilot_bits, d_dmrs_symbol_indices, d_estimates_fp16, d_noise_var_accum, nof_prb, nof_ports, nof_layers, nof_dmrs_symbols, grid_stride, symbol_stride, start_prb, dmrs_scaling, words_per_dmrs_sym, d_noise_vars_out, d_done_counter, d_cfo_hz_ptr, d_symbol_start_times, d_cfo_phasors, dmrs_type);
+void launch_kernel_mimo_dmrs_residual_noise_variance(dim3         grid,
+                                                     dim3         block,
+                                                     size_t       shmem,
+                                                     cudaStream_t stream,
+                                                     const unsigned int* __restrict__ d_grid_cbf16,
+                                                     const uint32_t* __restrict__ d_dmrs_pilot_bits,
+                                                     const int* __restrict__ d_dmrs_symbol_indices,
+                                                     const __half2* __restrict__ d_estimates_fp16,
+                                                     float* __restrict__ d_noise_var_accum,
+                                                     int   nof_prb,
+                                                     int   nof_ports,
+                                                     int   nof_layers,
+                                                     int   nof_dmrs_symbols,
+                                                     int   grid_stride,
+                                                     int   symbol_stride,
+                                                     int   start_prb,
+                                                     float dmrs_scaling,
+                                                     int   words_per_dmrs_sym,
+                                                     float* __restrict__ d_noise_vars_out,
+                                                     unsigned int* __restrict__ d_done_counter,
+                                                     const float* __restrict__ d_cfo_hz_ptr,
+                                                     const float* __restrict__ d_symbol_start_times,
+                                                     const float2* __restrict__ d_cfo_phasors,
+                                                     int dmrs_type,
+                                                     const float* __restrict__ d_layer0_rsrp_accum,
+                                                     float* __restrict__ d_sinr_epre_result)
+{
+  kernel_mimo_dmrs_residual_noise_variance<<<grid, block, shmem, stream>>>(d_grid_cbf16,
+                                                                           d_dmrs_pilot_bits,
+                                                                           d_dmrs_symbol_indices,
+                                                                           d_estimates_fp16,
+                                                                           d_noise_var_accum,
+                                                                           nof_prb,
+                                                                           nof_ports,
+                                                                           nof_layers,
+                                                                           nof_dmrs_symbols,
+                                                                           grid_stride,
+                                                                           symbol_stride,
+                                                                           start_prb,
+                                                                           dmrs_scaling,
+                                                                           words_per_dmrs_sym,
+                                                                           d_noise_vars_out,
+                                                                           d_done_counter,
+                                                                           d_cfo_hz_ptr,
+                                                                           d_symbol_start_times,
+                                                                           d_cfo_phasors,
+                                                                           dmrs_type,
+                                                                           d_layer0_rsrp_accum,
+                                                                           d_sinr_epre_result);
 }
 
-void launch_kernel_mimo_dmrs_residual_noise_variance_wide(cudaStream_t stream, const unsigned int* __restrict__ d_grid_cbf16, const uint32_t* __restrict__ d_dmrs_pilot_bits, const int* __restrict__ d_dmrs_symbol_indices, const __half2* __restrict__ d_estimates_fp16, float* __restrict__ d_noise_var_accum, int nof_prb, int nof_ports, int nof_layers, int nof_dmrs_symbols, int grid_stride, int symbol_stride, int start_prb, float dmrs_scaling, int words_per_dmrs_sym, float* __restrict__ d_noise_vars_out, unsigned int* __restrict__ d_done_counter, const float* __restrict__ d_cfo_hz_ptr, const float* __restrict__ d_symbol_start_times, const float2* __restrict__ d_cfo_phasors, int dmrs_type) {
-    int nof_cdm = (nof_layers + 1) / 2;
-    int nof_pilots = pusch_dmrs_pilots_per_cdm(dmrs_type);
-    dim3 grid(nof_prb);
-    dim3 block(nof_pilots * nof_cdm, nof_ports, nof_dmrs_symbols);
-    kernel_mimo_dmrs_residual_noise_variance_wide<<<grid, block, 0, stream>>>(d_grid_cbf16, d_dmrs_pilot_bits, d_dmrs_symbol_indices, d_estimates_fp16, d_noise_var_accum, nof_prb, nof_ports, nof_layers, nof_dmrs_symbols, grid_stride, symbol_stride, start_prb, dmrs_scaling, words_per_dmrs_sym, d_noise_vars_out, d_done_counter, d_cfo_hz_ptr, d_symbol_start_times, d_cfo_phasors, dmrs_type);
+void launch_kernel_mimo_dmrs_residual_noise_variance_wide(cudaStream_t stream,
+                                                          const unsigned int* __restrict__ d_grid_cbf16,
+                                                          const uint32_t* __restrict__ d_dmrs_pilot_bits,
+                                                          const int* __restrict__ d_dmrs_symbol_indices,
+                                                          const __half2* __restrict__ d_estimates_fp16,
+                                                          float* __restrict__ d_noise_var_accum,
+                                                          int   nof_prb,
+                                                          int   nof_ports,
+                                                          int   nof_layers,
+                                                          int   nof_dmrs_symbols,
+                                                          int   grid_stride,
+                                                          int   symbol_stride,
+                                                          int   start_prb,
+                                                          float dmrs_scaling,
+                                                          int   words_per_dmrs_sym,
+                                                          float* __restrict__ d_noise_vars_out,
+                                                          unsigned int* __restrict__ d_done_counter,
+                                                          const float* __restrict__ d_cfo_hz_ptr,
+                                                          const float* __restrict__ d_symbol_start_times,
+                                                          const float2* __restrict__ d_cfo_phasors,
+                                                          int dmrs_type,
+                                                          const float* __restrict__ d_layer0_rsrp_accum,
+                                                          float* __restrict__ d_sinr_epre_result)
+{
+  int  nof_cdm    = (nof_layers + 1) / 2;
+  int  nof_pilots = pusch_dmrs_pilots_per_cdm(dmrs_type);
+  dim3 grid(nof_prb);
+  dim3 block(nof_pilots * nof_cdm, nof_ports, nof_dmrs_symbols);
+  kernel_mimo_dmrs_residual_noise_variance_wide<<<grid, block, 0, stream>>>(d_grid_cbf16,
+                                                                            d_dmrs_pilot_bits,
+                                                                            d_dmrs_symbol_indices,
+                                                                            d_estimates_fp16,
+                                                                            d_noise_var_accum,
+                                                                            nof_prb,
+                                                                            nof_ports,
+                                                                            nof_layers,
+                                                                            nof_dmrs_symbols,
+                                                                            grid_stride,
+                                                                            symbol_stride,
+                                                                            start_prb,
+                                                                            dmrs_scaling,
+                                                                            words_per_dmrs_sym,
+                                                                            d_noise_vars_out,
+                                                                            d_done_counter,
+                                                                            d_cfo_hz_ptr,
+                                                                            d_symbol_start_times,
+                                                                            d_cfo_phasors,
+                                                                            dmrs_type,
+                                                                            d_layer0_rsrp_accum,
+                                                                            d_sinr_epre_result);
 }
 
 void launch_kernel_mimo_fd_smoothing_fp16(dim3 grid, dim3 block, size_t shmem, cudaStream_t stream, __half2* __restrict__ d_estimates, int nof_prb, int nof_ports, int nof_layers, int nof_dmrs_symbols, int dmrs_type) {

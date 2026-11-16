@@ -67,6 +67,9 @@ add_test(pusch_gpu_cpu_sync_sinr_test pusch_gpu_cpu_comparison_test -L -H -P 27 
 add_test(pusch_gpu_cpu_estimator_sinr_test pusch_gpu_cpu_comparison_test -C -F TDLA -P 52 -R 10 -S 10,25 -N 1,2,4,8)
 add_test(pusch_gpu_cpu_estimator_sinr_no_boost_test
          pusch_gpu_cpu_comparison_test -C -D 1 -P 52 -R 10 -S 10,25 -N 1,2,4,8)
+# The same for two layers on 2, 4 and 8 receive ports.
+add_test(pusch_gpu_cpu_estimator_sinr_2layers_test
+         pusch_gpu_cpu_comparison_test -C -l 2 -F TDLA -P 52 -R 10 -S 10,25 -N 2,4,8)
 # Nothing received: the GPU must not report a SINR it did not measure, nor a decoded transport block.
 add_test(pusch_gpu_empty_grid_sinr_test pusch_gpu_cpu_comparison_test -Z -P 52 -R 5 -S 10 -N 1,2)
 # Post-equalization SINR and BLER of the GPU within the tolerance of the CPU's: one layer on 8 receive ports, and two
@@ -162,17 +165,34 @@ endif()
 add_test(pusch_e2e_pipeline_test pusch_e2e_pipeline_test)
 add_test(pusch_e2e_pipeline_1layer_2ports_test pusch_e2e_pipeline_test --layers 1 --ports 2)
 add_test(pusch_e2e_pipeline_1layer_8ports_test pusch_e2e_pipeline_test --layers 1 --ports 8)
-add_test(pusch_e2e_pipeline_2layers_2ports_test pusch_e2e_pipeline_test --layers 2 --ports 2 --sinr 23)
-add_test(pusch_e2e_pipeline_2layers_4ports_test pusch_e2e_pipeline_test --layers 2 --ports 4 --sinr 23)
-add_test(pusch_e2e_pipeline_2layers_8ports_test pusch_e2e_pipeline_test --layers 2 --ports 8 --sinr 23)
-# Two layers share the transmit power: their runs are 3 dB above the single-layer 20 dB, clear of the decoding
-# threshold. Two layers with other DM-RS: one type 1 symbol, and type 2 (two and four symbols).
+add_test(pusch_e2e_pipeline_2layers_2ports_test
+         pusch_e2e_pipeline_test --layers 2 --ports 2 --sinr 23 --fading-distribution butler)
+add_test(pusch_e2e_pipeline_2layers_4ports_test
+         pusch_e2e_pipeline_test --layers 2 --ports 4 --sinr 23 --fading-distribution butler)
+add_test(pusch_e2e_pipeline_2layers_8ports_test
+         pusch_e2e_pipeline_test --layers 2 --ports 8 --sinr 23 --fading-distribution butler)
+# Two layers share the transmit power: their runs are 3 dB above the single-layer 20 dB, on the orthogonal (butler)
+# channel, so that no transport block is near the decoding threshold. With random phases some trials of two layers are
+# close to singular, and a transport block on the threshold can decode on one path only. Two layers with other DM-RS:
+# one type 1 symbol, and type 2 (two and four symbols).
 add_test(pusch_e2e_pipeline_2layers_4ports_dmrs1sym_test
-         pusch_e2e_pipeline_test --layers 2 --ports 4 --sinr 23 --dmrs-symbols 2)
+         pusch_e2e_pipeline_test --layers 2 --ports 4 --sinr 23 --fading-distribution butler --dmrs-symbols 2)
 add_test(pusch_e2e_pipeline_2layers_4ports_dmrs_type2_test
-         pusch_e2e_pipeline_test --layers 2 --ports 4 --sinr 23 --dmrs-type type2)
+         pusch_e2e_pipeline_test --layers 2 --ports 4 --sinr 23 --fading-distribution butler --dmrs-type type2)
+# Every CSI metric of the CPU reported by the GPU and within tolerance, with a timing offset and a CFO (DM-RS type 1).
+add_test(pusch_e2e_pipeline_csi_1layer_2ports_test
+         pusch_e2e_pipeline_test --layers 1 --ports 2 --ta-offset 0.5 --cfo-std 200 --check-csi)
+add_test(pusch_e2e_pipeline_csi_2layers_4ports_test
+         pusch_e2e_pipeline_test --layers 2 --ports 4 --sinr 23 --fading-distribution butler
+                                 --ta-offset 0.5 --cfo-std 200
+                                 --check-csi)
+add_test(pusch_e2e_pipeline_csi_2layers_8ports_test
+         pusch_e2e_pipeline_test --layers 2 --ports 8 --sinr 23 --fading-distribution butler
+                                 --ta-offset 0.5 --cfo-std 200
+                                 --check-csi)
 add_test(pusch_e2e_pipeline_2layers_8ports_dmrs_type2_4sym_test
-         pusch_e2e_pipeline_test --layers 2 --ports 8 --sinr 23 --dmrs-type type2 --dmrs-symbols 2,5,8,11)
+         pusch_e2e_pipeline_test --layers 2 --ports 8 --sinr 23 --fading-distribution butler --dmrs-type type2
+                                 --dmrs-symbols 2,5,8,11)
 
 if(CUDA_ACCEL_FOUND)
   add_executable(pusch_resident_dematch_scramble_test pusch_resident_dematch_scramble_test.cpp)
@@ -306,6 +326,10 @@ if (CUDA_ACCEL_FOUND)
             pusch_e2e_pipeline_2layers_4ports_dmrs1sym_test
             pusch_e2e_pipeline_2layers_4ports_dmrs_type2_test
             pusch_e2e_pipeline_2layers_8ports_dmrs_type2_4sym_test
+            pusch_e2e_pipeline_csi_1layer_2ports_test
+            pusch_e2e_pipeline_csi_2layers_4ports_test
+            pusch_e2e_pipeline_csi_2layers_8ports_test
+            pusch_gpu_cpu_estimator_sinr_2layers_test
             pusch_resident_dematch_scramble_test
             pusch_e2e_correctness_sweep
             pusch_e2e_correctness_sweep_2layers_2ports

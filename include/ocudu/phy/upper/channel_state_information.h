@@ -78,6 +78,22 @@ public:
     }
   }
 
+  /// \brief Gets the SINR of the given type, whatever type selects the modulation and coding scheme.
+  ///
+  /// \return The SINR in decibels if it is available, otherwise \c std::nullopt.
+  std::optional<float> get_sinr_dB(sinr_type type) const
+  {
+    switch (type) {
+      case sinr_type::channel_estimator:
+        return sinr_ch_estimator_dB;
+      case sinr_type::post_equalization:
+        return sinr_post_eq_dB;
+      case sinr_type::evm:
+      default:
+        return sinr_evm_dB;
+    }
+  }
+
   /// \brief Sets a SINR estimation in dB units.
   ///
   /// The SINR value is ignored if it is NaN.
