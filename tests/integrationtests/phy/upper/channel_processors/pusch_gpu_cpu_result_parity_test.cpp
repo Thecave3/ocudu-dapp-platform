@@ -290,6 +290,8 @@ private:
                               "uniform-phase",
                               target_sinr_dB,
                               0.0f, // No CFO
+                              0.0F,  // No Doppler
+                              "low", // No MIMO correlation
                               0,    // No corrupted REs
                               test_nof_layers,
                               nof_rx_ports,
@@ -299,7 +301,7 @@ private:
                               scs,
                               *executor);
 
-    emulator.run(rx_grid->get_writer(), tx_grid->get_reader());
+    emulator.run(rx_grid->get_writer(), tx_grid->get_reader(), 0);
 
     // RX ports
     static_vector<uint8_t, MAX_PORTS> rx_ports(nof_rx_ports);

@@ -375,6 +375,8 @@ void run_stress_test(unsigned nof_prb, float sinr_dB, sch_mcs_index mcs_idx)
                             fading_dist,
                             sinr_dB,
                             0.0f,
+                            0.0F,  // No Doppler
+                            "low", // No MIMO correlation
                             0,
                             test_nof_layers,
                             1,
@@ -450,7 +452,7 @@ void run_stress_test(unsigned nof_prb, float sinr_dB, sch_mcs_index mcs_idx)
     tx_notifier.wait_for_completion();
 
     // Apply channel
-    emulator.run(rx_grid->get_writer(), tx_grid->get_reader());
+    emulator.run(rx_grid->get_writer(), tx_grid->get_reader(), iter);
 
     // Apply random timing offset as frequency-domain phase slope.
     float injected_ta_us = 0.0f;
@@ -1185,6 +1187,8 @@ bool run_csi_sweep()
                                     ch.fading,
                                     snr,
                                     0.0f,
+                                    0.0F,  // No Doppler
+                                    "low", // No MIMO correlation
                                     0,
                                     test_nof_layers,
                                     1,
@@ -1239,7 +1243,7 @@ bool run_csi_sweep()
             tx_notifier.wait_for_completion();
 
             // Channel.
-            emulator.run(rx_grid->get_writer(), tx_grid->get_reader());
+            emulator.run(rx_grid->get_writer(), tx_grid->get_reader(), iter);
 
             // PUSCH PDU.
             static_vector<uint8_t, MAX_PORTS> rx_ports(1);

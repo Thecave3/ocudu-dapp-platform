@@ -281,6 +281,8 @@ void run_frames(snr_bler_point&  point,
                             fading_dist,
                             point.snr_dB,
                             0.0f,
+                            0.0F,  // No Doppler
+                            "low", // No MIMO correlation
                             0,
                             test_nof_layers,
                             nof_rx_ports,
@@ -366,7 +368,7 @@ void run_frames(snr_bler_point&  point,
     tx_notifier.wait_for_completion();
 
     // --- Channel ---
-    emulator.run(rx_grid.get_writer(), tx_grid.get_reader());
+    emulator.run(rx_grid.get_writer(), tx_grid.get_reader(), f);
 
     // --- RX: CPU and GPU concurrently ---
     unique_rx_buffer cpu_buffer =

@@ -523,6 +523,8 @@ int main(int argc, char** argv)
                             "uniform-phase",
                             channel_sinr_dB,
                             0.0F,
+                            0.0F,  // No Doppler
+                            "low", // No MIMO correlation
                             0,
                             test_nof_layers,
                             nof_rx_ports,
@@ -531,7 +533,7 @@ int main(int argc, char** argv)
                             max_nof_threads,
                             scs,
                             executor);
-  emulator.run(rx_grid->get_writer(), tx_grid->get_reader());
+  emulator.run(rx_grid->get_writer(), tx_grid->get_reader(), 0);
 
   auto prg_factory       = create_pseudo_random_generator_sw_factory();
   auto low_papr_factory  = create_low_papr_sequence_generator_sw_factory();

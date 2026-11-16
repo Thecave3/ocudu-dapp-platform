@@ -266,6 +266,8 @@ test_results run_single_config(unsigned         nof_prb,
                             "uniform-phase",
                             sinr_dB,
                             0.0f,
+                            0.0F,  // No Doppler
+                            "low", // No MIMO correlation
                             0,
                             test_nof_layers,
                             nof_rx_ports,
@@ -323,7 +325,7 @@ test_results run_single_config(unsigned         nof_prb,
     tx_notifier.wait_for_completion();
 
     // Apply channel
-    emulator.run(rx_grid.get_writer(), tx_grid.get_reader());
+    emulator.run(rx_grid.get_writer(), tx_grid.get_reader(), iter);
 
     // PUSCH PDU
     static_vector<uint8_t, MAX_PORTS> rx_ports(nof_rx_ports);

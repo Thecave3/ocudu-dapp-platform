@@ -682,6 +682,8 @@ void run_e2e_pipeline_test(unsigned nof_prb, float sinr_dB, sch_mcs_index mcs_id
                             "uniform-phase",
                             sinr_dB,
                             0.0f,
+                            0.0F,  // No Doppler
+                            "low", // No MIMO correlation
                             0,
                             test_nof_layers,
                             nof_rx_ports,
@@ -799,7 +801,7 @@ void run_e2e_pipeline_test(unsigned nof_prb, float sinr_dB, sch_mcs_index mcs_id
     }
 
     // Apply channel.
-    emulator.run(rx_grid->get_writer(), tx_grid->get_reader());
+    emulator.run(rx_grid->get_writer(), tx_grid->get_reader(), iter);
 
     // Apply random timing offset as frequency-domain phase slope.
     float injected_ta_us = 0.0f;

@@ -453,6 +453,8 @@ private:
                                                        (delay_profile == "single-tap") ? "uniform-phase" : "rayleigh",
                                                        sinr_dB,
                                                        live_cfo_regression ? 400.0F : 0.0F, // CFO
+                                                       0.0F,  // No Doppler
+                                                       "low", // No MIMO correlation
                                                        0,                                   // corrupted RE
                                                        test_nof_layers,
                                                        nof_rx_ports,
@@ -483,7 +485,7 @@ private:
       if (empty_grid) {
         rx_grid->set_all_zero();
       } else {
-        emulator->run(rx_grid->get_writer(), tx_grid->get_reader());
+        emulator->run(rx_grid->get_writer(), tx_grid->get_reader(), n);
       }
 
       // Get CPU receive buffer
