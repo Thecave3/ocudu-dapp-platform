@@ -44,6 +44,21 @@ static odu::du_ue_resource_config make_initial_du_ue_resource_config()
   return dest_cfg;
 }
 
+/// Packs the given cell group configuration and unpacks it back, as the UE receives it.
+static asn1::rrc_nr::cell_group_cfg_s pack_and_unpack(const asn1::rrc_nr::cell_group_cfg_s& cell_grp_cfg)
+{
+  byte_buffer   packed;
+  asn1::bit_ref bref{packed};
+  report_fatal_error_if_not(asn1::pack(bref, cell_grp_cfg) == asn1::OCUDUASN_SUCCESS,
+                            "Failed to pack the CellGroupConfig");
+
+  asn1::rrc_nr::cell_group_cfg_s unpacked;
+  asn1::cbit_ref                 cbref{packed};
+  report_fatal_error_if_not(asn1::unpack(unpacked, cbref) == asn1::OCUDUASN_SUCCESS,
+                            "Failed to unpack the CellGroupConfig");
+  return unpacked;
+}
+
 static pusch_config make_initial_pusch_config()
 {
   pusch_config cfg{};
@@ -962,6 +977,13 @@ TEST(serving_cell_config_converter_test, test_initial_pdsch_serving_cell_cfg_con
   ASSERT_TRUE(rrc_sp_cell_cfg_ded.pdsch_serving_cell_cfg.setup().max_mimo_layers_present);
   ASSERT_FALSE(rrc_sp_cell_cfg_ded.pdsch_serving_cell_cfg.setup().nrof_harq_processes_for_pdsch_present)
       << "For 8 HARQs, this flag can be avoided";
+
+  // maxMIMO-Layers is in an extension addition group of PDSCH-ServingCellConfig, which is only encoded with the
+  // extension bit set.
+  const auto  unpacked                     = pack_and_unpack(rrc_cell_grp_cfg);
+  const auto& unpacked_pdsch_serv_cell_cfg = unpacked.sp_cell_cfg.sp_cell_cfg_ded.pdsch_serving_cell_cfg.setup();
+  ASSERT_TRUE(unpacked_pdsch_serv_cell_cfg.max_mimo_layers_present);
+  ASSERT_EQ(unpacked_pdsch_serv_cell_cfg.max_mimo_layers, dest_sp_cell_cfg_ded.pdsch_serv_cell_cfg->max_mimo_layers);
 }
 
 TEST(serving_cell_config_converter_test, max_mimo_layers_is_only_encoded_when_configured)
@@ -1035,6 +1057,14 @@ TEST(serving_cell_config_converter_test, test_custom_pdsch_serving_cell_cfg_conv
   ASSERT_TRUE(rrc_sp_cell_cfg_ded.pdsch_serving_cell_cfg.setup().xoverhead_present);
   ASSERT_TRUE(rrc_sp_cell_cfg_ded.pdsch_serving_cell_cfg.setup().pucch_cell_present);
   ASSERT_TRUE(rrc_sp_cell_cfg_ded.pdsch_serving_cell_cfg.setup().processing_type2_enabled_present);
+
+  const auto  unpacked                     = pack_and_unpack(rrc_cell_grp_cfg);
+  const auto& unpacked_pdsch_serv_cell_cfg = unpacked.sp_cell_cfg.sp_cell_cfg_ded.pdsch_serving_cell_cfg.setup();
+  ASSERT_TRUE(unpacked_pdsch_serv_cell_cfg.max_mimo_layers_present);
+  ASSERT_EQ(unpacked_pdsch_serv_cell_cfg.max_mimo_layers, dest_pdsch_serving_cell_cfg.max_mimo_layers);
+  ASSERT_TRUE(unpacked_pdsch_serv_cell_cfg.processing_type2_enabled_present);
+  ASSERT_EQ(unpacked_pdsch_serv_cell_cfg.processing_type2_enabled,
+            dest_pdsch_serving_cell_cfg.processing_type_2_enabled.value());
 }
 
 TEST(serving_cell_config_converter_test, test_pdsch_serving_cell_cfg_release_conversion)
