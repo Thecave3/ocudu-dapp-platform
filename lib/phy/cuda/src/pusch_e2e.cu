@@ -1976,8 +1976,12 @@ __global__ void kernel_mimo_dmrs_residual_noise_variance_wide(
     /* Block-level per-port reduction in shared memory, then one global atomic per port per block: global
      * atomics on eight addresses serialize at the L2. */
     __shared__ float s_port_sum[MAX_PORTS];
-    if (threadIdx.x < MAX_PORTS && threadIdx.y == 0 && threadIdx.z == 0) {
-        s_port_sum[threadIdx.x] = 0.0f;
+    /* Zero every port's sum with the threads of the whole block: blockDim.x alone (pilots per CDM group x CDM groups)
+     * is 6 for two layers of DM-RS type 1 and 4 for type 2, fewer than the receive ports. */
+    const unsigned block_tid         = threadIdx.x + blockDim.x * (threadIdx.y + blockDim.y * threadIdx.z);
+    const unsigned block_nof_threads = blockDim.x * blockDim.y * blockDim.z;
+    for (unsigned i = block_tid; i < MAX_PORTS; i += block_nof_threads) {
+      s_port_sum[i] = 0.0f;
     }
     __syncthreads();
     if (prb_idx >= nof_prb || port >= nof_ports || cdm >= nof_cdm || d_sel >= nof_dmrs_symbols) {
