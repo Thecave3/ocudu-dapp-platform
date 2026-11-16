@@ -1376,6 +1376,9 @@ void run_e2e_pipeline_test(unsigned nof_prb, float sinr_dB, sch_mcs_index mcs_id
       (rx_device_grid_mode == "direct-managed") && (results.gpu_device_grid_count != measured_iters);
   bool owned_grid_requirement_failed =
       (rx_device_grid_mode == "direct-managed") && (results.gpu_owned_grid_count != measured_iters);
+  // Transport blocks near the decoding threshold can go either way on each path. The GPU fails the test when it loses
+  // clearly more of them than the CPU: more than two extra failures.
+  bool gpu_bler_worse = results.gpu_fail > results.cpu_fail + 2;
 
   if (resident_requirement_failed) {
     fmt::print("\n*** FAIL: resident GPU pipeline active for {}/{} measured iterations ***\n",
@@ -1391,13 +1394,22 @@ void run_e2e_pipeline_test(unsigned nof_prb, float sinr_dB, sch_mcs_index mcs_id
                measured_iters);
   } else if (results.output_guard_failures > 0) {
     fmt::print("\n*** FAIL: {} GPU output guard corruptions ***\n", results.output_guard_failures);
-  } else if (results.disagreements > 0) {
-    fmt::print("\n*** FAIL: {} CRC disagreements between CPU and GPU ***\n", results.disagreements);
+  } else if (gpu_bler_worse) {
+    fmt::print("\n*** FAIL: the GPU failed {} transport blocks, the CPU {} ({} CRC disagreements) ***\n",
+               results.gpu_fail,
+               results.cpu_fail,
+               results.disagreements);
   } else if (results.byte_mismatches > 0) {
     fmt::print("\n*** FAIL: {} byte-level mismatches (CRCs agreed but TB data differed) ***\n",
                results.byte_mismatches);
   } else if (results.cpu_fail == 0 && results.gpu_fail == 0) {
     fmt::print("\nPASS: Both paths decoded all {} iterations, 0 byte mismatches\n", measured_iters);
+  } else if (results.disagreements > 0) {
+    fmt::print("\nPASS: {} CRC disagreements near the decoding threshold (CPU {} and GPU {} failures), 0 byte "
+               "mismatches\n",
+               results.disagreements,
+               results.cpu_fail,
+               results.gpu_fail);
   } else {
     fmt::print("\nPASS: Both paths agree on BLER, 0 byte mismatches\n");
   }
@@ -1405,6 +1417,10 @@ void run_e2e_pipeline_test(unsigned nof_prb, float sinr_dB, sch_mcs_index mcs_id
   worker_pool->stop();
   if (resident_requirement_failed || device_grid_requirement_failed) {
     std::exit(2);
+  }
+  if (owned_grid_requirement_failed || (results.output_guard_failures > 0) || gpu_bler_worse ||
+      (results.byte_mismatches > 0)) {
+    std::exit(1);
   }
 }
 

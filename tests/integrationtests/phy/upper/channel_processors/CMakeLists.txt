@@ -38,6 +38,11 @@ add_test(pxsch_bler_test_manyCBs_4rep pxsch_bler_test -m 28 -R 10 -V [0,2,3,1] -
 add_test(pxsch_bler_test_1024QAM pxsch_bler_test -M qam1024 -m 25 -R 10 -V [0,2,3,1] -j 1)
 # BLER test - TDLA with Doppler and medium MIMO correlation.
 add_test(pxsch_bler_test_tdla_doppler pxsch_bler_test -C TDLA -F rayleigh --doppler-hz 10 --mimo-correlation medium -R 10)
+# BLER test - two layers on four receive ports, host receiver and CUDA receiver (-T gpu).
+add_test(pxsch_bler_test_2layers pxsch_bler_test -L 2 -P 4 -R 10)
+if (CUDA_ACCEL_FOUND)
+  add_test(pxsch_bler_test_gpu_2layers pxsch_bler_test -L 2 -P 4 -T gpu -R 10)
+endif ()
 
 add_executable(pxsch_chain_test pxsch_chain_test.cpp)
 target_link_libraries(pxsch_chain_test
@@ -59,11 +64,17 @@ add_test(pusch_gpu_cpu_comparison_test pusch_gpu_cpu_comparison_test -R 10)
 add_test(pusch_gpu_cpu_cfo_interpolation_test pusch_gpu_cpu_comparison_test -L -P 27 -R 10 -S 30 -N 1)
 add_test(pusch_gpu_cpu_sync_sinr_test pusch_gpu_cpu_comparison_test -L -H -P 27 -R 10 -S 30 -N 1)
 # Resident GPU DM-RS SINR against the host channel estimator, with and without the DM-RS power boost.
-add_test(pusch_gpu_cpu_estimator_sinr_test pusch_gpu_cpu_comparison_test -C -F TDLA -P 52 -R 10 -S 10,25 -N 1,2,4)
+add_test(pusch_gpu_cpu_estimator_sinr_test pusch_gpu_cpu_comparison_test -C -F TDLA -P 52 -R 10 -S 10,25 -N 1,2,4,8)
 add_test(pusch_gpu_cpu_estimator_sinr_no_boost_test
-         pusch_gpu_cpu_comparison_test -C -D 1 -P 52 -R 10 -S 10,25 -N 1,2,4)
+         pusch_gpu_cpu_comparison_test -C -D 1 -P 52 -R 10 -S 10,25 -N 1,2,4,8)
 # Nothing received: the GPU must not report a SINR it did not measure, nor a decoded transport block.
 add_test(pusch_gpu_empty_grid_sinr_test pusch_gpu_cpu_comparison_test -Z -P 52 -R 5 -S 10 -N 1,2)
+# Post-equalization SINR and BLER of the GPU within the tolerance of the CPU's: one layer on 8 receive ports, and two
+# layers on 4 and 8 receive ports. Two layers on two ports are left to the pipeline, sweep and MIMO parity tests: with
+# random phases some 2x2 channels are close to singular, and the mean SINR of ten such trials varies by more than the
+# tolerance on both paths.
+add_test(pusch_gpu_cpu_comparison_8ports_test pusch_gpu_cpu_comparison_test -T -N 8 -P 25,52 -R 10 -S 10,20)
+add_test(pusch_gpu_cpu_comparison_2layers_test pusch_gpu_cpu_comparison_test -T -l 2 -N 4,8 -P 25,52 -R 10 -S 10,20)
 set_tests_properties(pusch_gpu_cpu_estimator_sinr_test pusch_gpu_cpu_estimator_sinr_no_boost_test
                      pusch_gpu_empty_grid_sinr_test PROPERTIES SKIP_RETURN_CODE 77)
 
@@ -149,6 +160,19 @@ if(CUDA_ACCEL_FOUND)
   target_link_libraries(pusch_e2e_pipeline_test ocudu_ldpc_cuda CUDA::cudart)
 endif()
 add_test(pusch_e2e_pipeline_test pusch_e2e_pipeline_test)
+add_test(pusch_e2e_pipeline_1layer_2ports_test pusch_e2e_pipeline_test --layers 1 --ports 2)
+add_test(pusch_e2e_pipeline_1layer_8ports_test pusch_e2e_pipeline_test --layers 1 --ports 8)
+add_test(pusch_e2e_pipeline_2layers_2ports_test pusch_e2e_pipeline_test --layers 2 --ports 2 --sinr 23)
+add_test(pusch_e2e_pipeline_2layers_4ports_test pusch_e2e_pipeline_test --layers 2 --ports 4 --sinr 23)
+add_test(pusch_e2e_pipeline_2layers_8ports_test pusch_e2e_pipeline_test --layers 2 --ports 8 --sinr 23)
+# Two layers share the transmit power: their runs are 3 dB above the single-layer 20 dB, clear of the decoding
+# threshold. Two layers with other DM-RS: one type 1 symbol, and type 2 (two and four symbols).
+add_test(pusch_e2e_pipeline_2layers_4ports_dmrs1sym_test
+         pusch_e2e_pipeline_test --layers 2 --ports 4 --sinr 23 --dmrs-symbols 2)
+add_test(pusch_e2e_pipeline_2layers_4ports_dmrs_type2_test
+         pusch_e2e_pipeline_test --layers 2 --ports 4 --sinr 23 --dmrs-type type2)
+add_test(pusch_e2e_pipeline_2layers_8ports_dmrs_type2_4sym_test
+         pusch_e2e_pipeline_test --layers 2 --ports 8 --sinr 23 --dmrs-type type2 --dmrs-symbols 2,5,8,11)
 
 if(CUDA_ACCEL_FOUND)
   add_executable(pusch_resident_dematch_scramble_test pusch_resident_dematch_scramble_test.cpp)
@@ -182,6 +206,18 @@ if(CUDA_ACCEL_FOUND)
     ${CUDA_ACCEL_INCLUDE_DIRS}
   )
   target_link_libraries(pusch_mimo_eq_parity_test ocudu_ldpc_cuda CUDA::cudart)
+  # CPU and CUDA MIMO channel estimates, equalized symbols and noise of a two-layer PUSCH.
+  add_test(pusch_mimo_eq_parity_2layers_2ports_test pusch_mimo_eq_parity_test --layers 2 --ports 2)
+  add_test(pusch_mimo_eq_parity_2layers_4ports_test pusch_mimo_eq_parity_test --layers 2 --ports 4)
+  add_test(pusch_mimo_eq_parity_2layers_8ports_test pusch_mimo_eq_parity_test --layers 2 --ports 8)
+  # One, three and four DM-RS symbols (type 1). Type 2 is not compared here: the host estimator has an error floor
+  # with two layers of type 2 DM-RS (about ten times the noise at this test's 45 dB SINR) that the CUDA one has not.
+  add_test(pusch_mimo_eq_parity_2layers_2ports_dmrs1sym_test
+           pusch_mimo_eq_parity_test --layers 2 --ports 2 --dmrs-symbols 2)
+  add_test(pusch_mimo_eq_parity_2layers_4ports_dmrs3sym_test
+           pusch_mimo_eq_parity_test --layers 2 --ports 4 --dmrs-symbols 2,7,11)
+  add_test(pusch_mimo_eq_parity_2layers_8ports_dmrs4sym_test
+           pusch_mimo_eq_parity_test --layers 2 --ports 8 --dmrs-symbols 2,5,8,11)
 endif()
 
 add_executable(pusch_e2e_correctness_sweep pusch_e2e_correctness_sweep.cpp)
@@ -198,6 +234,21 @@ if(CUDA_ACCEL_FOUND)
   )
 endif()
 add_test(pusch_e2e_correctness_sweep pusch_e2e_correctness_sweep)
+# Two layers share the transmit power: their sweeps run 3 dB above the single-layer correctness points, so that every
+# trial decodes on both paths. Two layers on two ports need a channel that can separate them on every trial: the
+# orthogonal (butler) channel. With random phases a 2x2 channel is close to singular in some trials, and both the CPU
+# and the GPU fail to decode those.
+add_test(pusch_e2e_correctness_sweep_2layers_2ports
+         pusch_e2e_correctness_sweep --layers 2 --ports 2 --fading butler --sinr-offset 3)
+add_test(pusch_e2e_correctness_sweep_2layers_4ports pusch_e2e_correctness_sweep --layers 2 --ports 4 --sinr-offset 3)
+add_test(pusch_e2e_correctness_sweep_2layers_8ports pusch_e2e_correctness_sweep --layers 2 --ports 8 --sinr-offset 3)
+# Two layers with 1 to 4 DM-RS symbols (--dmrs-matrix), type 1 on 8 ports and type 2 on 4 ports.
+add_test(pusch_e2e_correctness_sweep_2layers_8ports_dmrs_matrix
+         pusch_e2e_correctness_sweep --layers 2 --ports 8 --dmrs-matrix --sinr-offset 3)
+add_test(pusch_e2e_correctness_sweep_2layers_4ports_dmrs_type2_matrix
+         pusch_e2e_correctness_sweep --layers 2 --ports 4 --dmrs-type type2 --dmrs-matrix --sinr-offset 3)
+add_test(pusch_e2e_correctness_sweep_1layer_2ports pusch_e2e_correctness_sweep --layers 1 --ports 2)
+add_test(pusch_e2e_correctness_sweep_1layer_8ports pusch_e2e_correctness_sweep --layers 1 --ports 8)
 
 add_executable(pusch_e2e_sensitivity_sweep pusch_e2e_sensitivity_sweep.cpp)
 target_link_libraries(pusch_e2e_sensitivity_sweep ocudu_pxsch_bler_test_helpers)
@@ -217,6 +268,16 @@ endif()
 add_test(NAME pusch_e2e_sensitivity_sweep
          COMMAND pusch_e2e_sensitivity_sweep --nof_prb 25 --mcs_index 11,27 --nof_frames 20)
 set_tests_properties(pusch_e2e_sensitivity_sweep PROPERTIES TIMEOUT 600)
+# Two layers on 4 and 8 receive ports. The orthogonal channel gives a steep BLER curve: with random phases the
+# two-layer curve has a long tail that the coarse scan of the sweep can stop short of.
+add_test(NAME pusch_e2e_sensitivity_sweep_2layers_4ports
+         COMMAND pusch_e2e_sensitivity_sweep --layers 2 --ports 4 --fading butler --nof_prb 52 --mcs_index 11,20
+                 --nof_frames 100)
+add_test(NAME pusch_e2e_sensitivity_sweep_2layers_8ports
+         COMMAND pusch_e2e_sensitivity_sweep --layers 2 --ports 8 --fading butler --nof_prb 52 --mcs_index 11,20
+                 --nof_frames 100)
+set_tests_properties(pusch_e2e_sensitivity_sweep_2layers_4ports pusch_e2e_sensitivity_sweep_2layers_8ports
+                     PROPERTIES TIMEOUT 600)
 
 # GPU tests must not run concurrently with each other. The CUDA runtime rejects allocations with
 # cudaErrorDevicesUnavailable while several exclusive device contexts are active, which surfaces as intermittent ctest
@@ -237,8 +298,34 @@ if (CUDA_ACCEL_FOUND)
             pusch_gpu_cpu_result_parity_test
             pusch_64qam_stress_test
             pusch_e2e_pipeline_test
+            pusch_e2e_pipeline_1layer_2ports_test
+            pusch_e2e_pipeline_1layer_8ports_test
+            pusch_e2e_pipeline_2layers_2ports_test
+            pusch_e2e_pipeline_2layers_4ports_test
+            pusch_e2e_pipeline_2layers_8ports_test
+            pusch_e2e_pipeline_2layers_4ports_dmrs1sym_test
+            pusch_e2e_pipeline_2layers_4ports_dmrs_type2_test
+            pusch_e2e_pipeline_2layers_8ports_dmrs_type2_4sym_test
             pusch_resident_dematch_scramble_test
             pusch_e2e_correctness_sweep
+            pusch_e2e_correctness_sweep_2layers_2ports
+            pusch_e2e_correctness_sweep_2layers_4ports
+            pusch_e2e_correctness_sweep_2layers_8ports
+            pusch_e2e_correctness_sweep_2layers_8ports_dmrs_matrix
+            pusch_e2e_correctness_sweep_2layers_4ports_dmrs_type2_matrix
+            pusch_e2e_correctness_sweep_1layer_2ports
+            pusch_e2e_correctness_sweep_1layer_8ports
+            pusch_gpu_cpu_comparison_8ports_test
+            pusch_gpu_cpu_comparison_2layers_test
+            pusch_mimo_eq_parity_2layers_2ports_test
+            pusch_mimo_eq_parity_2layers_4ports_test
+            pusch_mimo_eq_parity_2layers_8ports_test
+            pusch_mimo_eq_parity_2layers_2ports_dmrs1sym_test
+            pusch_mimo_eq_parity_2layers_4ports_dmrs3sym_test
+            pusch_mimo_eq_parity_2layers_8ports_dmrs4sym_test
             pusch_e2e_sensitivity_sweep
+            pusch_e2e_sensitivity_sweep_2layers_4ports
+            pusch_e2e_sensitivity_sweep_2layers_8ports
+            pxsch_bler_test_gpu_2layers
             PROPERTIES RESOURCE_LOCK ocudu_cuda_device)
 endif ()

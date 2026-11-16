@@ -37,6 +37,7 @@
 #include <random>
 #include <sstream>
 #include <stdexcept>
+#include <string>
 #include <thread>
 #include <vector>
 
@@ -124,6 +125,9 @@ static channel_equalizer_algorithm_type equalizer_algorithm         = channel_eq
 // Test sweep parameters - fewer iterations per config since we test many configs
 static unsigned nof_iterations = 10;
 static float    sinr_offset_dB = 0.0f;
+// Fading of the single-tap channel: uniform-phase (unit gain, random phase per path) or butler (an orthogonal DFT
+// matrix, well conditioned for as many layers as receive ports).
+static std::string fading_distribution = "uniform-phase";
 
 namespace {
 
@@ -263,7 +267,7 @@ test_results run_single_config(unsigned         nof_prb,
   // Channel emulator
   unsigned         max_nof_threads = std::min(8U, std::thread::hardware_concurrency());
   channel_emulator emulator("single-tap",
-                            "uniform-phase",
+                            fading_distribution,
                             sinr_dB,
                             0.0f,
                             0.0F,  // No Doppler
@@ -462,6 +466,8 @@ int main(int argc, char** argv)
       nof_iterations = std::stoi(argv[++i]);
     } else if (arg == "--sinr-offset" && i + 1 < argc) {
       sinr_offset_dB = std::stof(argv[++i]);
+    } else if (arg == "--fading" && i + 1 < argc) {
+      fading_distribution = argv[++i];
     } else if (arg == "--equalizer" && i + 1 < argc) {
       std::string equalizer = argv[++i];
       if (equalizer == "zf" || equalizer == "ZF") {
@@ -487,6 +493,8 @@ int main(int argc, char** argv)
       fmt::print("  --iterations N     Iterations per config (default: 10)\n");
       fmt::print("  --sinr-offset F    Add F dB to each built-in correctness SNR point (default: 0)\n");
       fmt::print("  --equalizer STR    zf or mmse (default: mmse)\n");
+      fmt::print("  --fading STR       uniform-phase or butler (orthogonal, for as many layers as ports; default: "
+                 "uniform-phase)\n");
       return 0;
     }
   }

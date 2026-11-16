@@ -114,6 +114,7 @@ static constexpr concurrent_queue_policy queue_policy = concurrent_queue_policy:
 // General test configuration parameters.
 static uint64_t                           nof_repetitions             = 10;
 static uint64_t                           nof_threads                 = max_nof_threads;
+static bool                               nof_threads_set             = false;
 static uint64_t                           batch_size_per_thread       = 100;
 static uint64_t                           nof_cells                   = 1;
 static std::string                        selected_profile_name       = "default";
@@ -378,7 +379,8 @@ static int parse_args(int argc, char** argv)
         nof_repetitions = std::strtol(optarg, nullptr, 10);
         break;
       case 'T':
-        nof_threads = std::min(max_nof_threads, static_cast<unsigned>(std::strtol(optarg, nullptr, 10)));
+        nof_threads     = std::min(max_nof_threads, static_cast<unsigned>(std::strtol(optarg, nullptr, 10)));
+        nof_threads_set = true;
         break;
       case 't':
         nof_pusch_decoder_threads = std::min(max_nof_threads, static_cast<unsigned>(std::strtol(optarg, nullptr, 10)));
@@ -973,6 +975,12 @@ int main(int argc, char** argv)
   int ret = parse_args(argc, argv);
   if (ret < 0) {
     return ret;
+  }
+  // One thread per core runs more concurrent PUSCHs on the GPU than its resident decoder pool holds, and the GPU
+  // pipeline has no host fallback. Without -T, the GPU pipeline is measured with one thread.
+  if (use_gpu_pipeline && !nof_threads_set) {
+    nof_threads = 1;
+    fmt::print("GPU PUSCH pipeline (-G) without -T: using 1 thread.\n");
   }
 
 #ifdef HWACC_PUSCH_ENABLED
