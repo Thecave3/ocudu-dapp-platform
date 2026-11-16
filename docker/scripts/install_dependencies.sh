@@ -26,9 +26,9 @@ install_dependencies_debian_ubuntu() {
     local ARCH=""
     local -a build_pkgs=(
         cmake make gcc g++ pkg-config
-        libfftw3-dev libmbedtls-dev libsctp-dev libyaml-cpp-dev libgtest-dev
+        libfftw3-dev libhwy-dev libmbedtls-dev libsctp-dev libyaml-cpp-dev libgtest-dev
     )
-    # Customer binaries link only the single-precision FFTW, mbedcrypto, SCTP and
+    # Customer binaries link only the Google Highway, single-precision FFTW, mbedcrypto, SCTP and
     # yaml-cpp shared libraries. Development packages, the mbedTLS TLS/X.509
     # libraries and GoogleTest are build-only and are not shipped at runtime.
     local -a run_pkgs=(
@@ -39,10 +39,10 @@ install_dependencies_debian_ubuntu() {
     # is the one runtime library whose soname changed after 24.04.
     case "${VERSION_ID:-}" in
         24.04)
-            run_pkgs+=(libmbedcrypto7t64)
+            run_pkgs+=(libmbedcrypto7t64 libhwy1t64)
             ;;
         *)
-            run_pkgs+=(libmbedcrypto16)
+            run_pkgs+=(libmbedcrypto16 libhwy1)
             ;;
     esac
     local -a extra_pkgs=(
@@ -114,10 +114,10 @@ install_dependencies_fedora() {
     local -a pkgs=()
 
     local -a build_pkgs=(
-        cmake make libatomic fftw-devel lksctp-tools-devel yaml-cpp-devel mbedtls-devel gtest-devel
+        cmake make libatomic fftw-devel highway-devel lksctp-tools-devel yaml-cpp-devel mbedtls-devel gtest-devel
     )
     local -a run_pkgs=(
-        fftw-libs-single lksctp-tools yaml-cpp mbedtls libcap
+        fftw-libs-single highway lksctp-tools yaml-cpp mbedtls libcap
         boost-program-options boost-test
     )
     local -a extra_pkgs=(
@@ -229,10 +229,10 @@ install_dependencies_arch() {
     local -a pkgs=()
 
     local -a build_pkgs=(
-        cmake fftw mbedtls3 yaml-cpp lksctp-tools gtest pkgconf
+        cmake fftw highway mbedtls3 yaml-cpp lksctp-tools gtest pkgconf
     )
     local -a run_pkgs=(
-        fftw mbedtls3 yaml-cpp lksctp-tools libcap
+        fftw highway mbedtls3 yaml-cpp lksctp-tools libcap
     )
     local -a extra_pkgs=(
         zeromq libuhd boost dpdk libelf libdwarf elfutils capnproto eigen
