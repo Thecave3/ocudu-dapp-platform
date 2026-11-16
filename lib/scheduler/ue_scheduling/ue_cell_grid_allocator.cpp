@@ -226,7 +226,14 @@ ue_cell_grid_allocator::allocate_dl_grant(const ue_newtx_dl_grant_request& reque
     sched_ctxt->recommended_mcs = mcs;
   }
   if (request.dapp_layers.has_value() && *request.dapp_layers >= 1) {
-    sched_ctxt->recommended_ri = *request.dapp_layers;
+    // The PDSCH is a single-user transmission on the default DM-RS ports of the dApp number of layers, bounded by the
+    // layer configurations of the selected PDSCH time-domain resource.
+    const search_space_info&   dapp_ss    = ue_cc.cfg().search_space(sched_ctxt->ss_id);
+    const unsigned             nof_layers = std::min<unsigned>(
+        *request.dapp_layers, dapp_ss.get_nof_pdsch_layer_configs(sched_ctxt->pdsch_td_res_index));
+    const pdsch_config_params& dapp_pdsch_cfg = dapp_ss.get_pdsch_config(sched_ctxt->pdsch_td_res_index, nof_layers);
+    sched_ctxt->dmrs_ports                       = dapp_pdsch_cfg.dmrs.dmrs_ports;
+    sched_ctxt->nof_dmrs_cdm_groups_without_data = dapp_pdsch_cfg.dmrs.num_dmrs_cdm_grps_no_data;
   }
   if (request.dapp_prb_limits.has_value()) {
     // expected_nof_rbs is a soft target; clamp to dApp max.
