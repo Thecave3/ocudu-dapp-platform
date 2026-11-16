@@ -988,6 +988,7 @@ create_ul_processor_factory(const upper_phy_factory_configuration& config,
     decoder_config.executor                           = dependencies.executors.pusch_decoder_executor.executor;
     decoder_config.nof_prb                            = config.ul_bw_rb;
     decoder_config.nof_layers                         = config.pusch_max_nof_layers;
+    decoder_config.max_modulation                     = config.pusch_max_modulation;
     decoder_config.nof_resident_acceleration_decoders = nof_regular_pusch_processors;
     // Enable resident accelerated decoding for the resident PUSCH route. The processor gates runtime use to layer
     // counts with validated FP16 demodulator support.

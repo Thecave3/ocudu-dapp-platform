@@ -73,12 +73,13 @@ public:
   /// \param[in] max_nof_prb Configured carrier capacity, not the current grant width.
   /// \param[in] max_nof_layers Maximum supported PUSCH layers for this decoder instance.
   /// \param[in] gpu_wait_quarantine_ Quarantine shared with the other decoders of a pool, or nullptr for an own one.
-  pusch_codeblock_decoder_cuda_batch(std::unique_ptr<ldpc_rate_dematcher>      rate_dematcher,
-                                     sch_crc                                   crcs,
-                                     int                                       nvcuda_device_id     = 0,
-                                     unsigned                                  max_nof_prb          = MAX_NOF_PRBS,
-                                     unsigned                                  max_nof_layers       = pusch_constants::MAX_NOF_LAYERS,
-                                     std::shared_ptr<cuda_gpu_wait_quarantine> gpu_wait_quarantine_ = nullptr);
+  pusch_codeblock_decoder_cuda_batch(std::unique_ptr<ldpc_rate_dematcher> rate_dematcher,
+                                     sch_crc                              crcs,
+                                     int                                  nvcuda_device_id = 0,
+                                     unsigned                             max_nof_prb      = MAX_NOF_PRBS,
+                                     unsigned max_nof_layers = pusch_constants::MAX_NOF_LAYERS,
+                                     std::shared_ptr<cuda_gpu_wait_quarantine> gpu_wait_quarantine_ = nullptr,
+                                     modulation_scheme max_modulation = modulation_scheme::QAM256);
 
   /// \brief Tells, without waiting, whether the decoder can use the GPU.
   ///

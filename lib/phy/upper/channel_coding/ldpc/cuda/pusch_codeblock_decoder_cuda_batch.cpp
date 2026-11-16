@@ -175,7 +175,8 @@ pusch_codeblock_decoder_cuda_batch::pusch_codeblock_decoder_cuda_batch(
     int                                       nvcuda_device_id,
     unsigned                                  max_nof_prb,
     unsigned                                  max_nof_layers,
-    std::shared_ptr<cuda_gpu_wait_quarantine> gpu_wait_quarantine_) :
+    std::shared_ptr<cuda_gpu_wait_quarantine> gpu_wait_quarantine_,
+    modulation_scheme                         max_modulation) :
   dematcher_(std::move(rate_dematcher)),
   crc_set_({std::move(crcs.crc16), std::move(crcs.crc24A), std::move(crcs.crc24B)}),
   gpu_wait_quarantine(gpu_wait_quarantine_ ? std::move(gpu_wait_quarantine_)
@@ -186,9 +187,12 @@ pusch_codeblock_decoder_cuda_batch::pusch_codeblock_decoder_cuda_batch(
   ocudu_assert(crc_set_.crc24A, "Invalid CRC24A calculator.");
   ocudu_assert(crc_set_.crc24B, "Invalid CRC24B calculator.");
 
-  const auto capacity = make_pusch_decoder_capacity(max_nof_prb, max_nof_layers);
-  report_fatal_error_if_not(
-      capacity.has_value(), "Invalid CUDA PUSCH decoder capacity: {} PRBs, {} layers", max_nof_prb, max_nof_layers);
+  const auto capacity = make_pusch_decoder_capacity(max_nof_prb, max_nof_layers, max_modulation);
+  report_fatal_error_if_not(capacity.has_value(),
+                            "Invalid CUDA PUSCH decoder capacity: {} PRBs, {} layers, {}",
+                            max_nof_prb,
+                            max_nof_layers,
+                            to_string(max_modulation));
   capacity_ = *capacity;
 
   // Bind to the configured device so all decoder allocations land on the right GPU, independent of thread state.

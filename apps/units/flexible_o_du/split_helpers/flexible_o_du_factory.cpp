@@ -102,6 +102,9 @@ static o_du_low_unit_config generate_o_du_low_config(const du_low_unit_config&  
         cell.ran.ul_cfg_common.init_ul_bwp.rach_cfg_common->rach_cfg_generic.prach_config_index;
     du_low_cell.max_puschs_per_slot  = du_hi_cell.cell.pusch_cfg.max_puschs_per_slot;
     du_low_cell.pusch_max_nof_layers = cell.ran.init_bwp.pusch.max_nof_layers;
+    du_low_cell.pusch_max_modulation = (du_hi_cell.cell.pusch_cfg.mcs_table == pusch_mcs_table::qam256)
+                                           ? modulation_scheme::QAM256
+                                           : modulation_scheme::QAM64;
     du_low_cell.tdd_pattern          = cell.ran.tdd_cfg;
     if (du_hi_cell.cell.ntn_cfg && du_hi_cell.cell.ntn_cfg->serving) {
       du_low_cell.ntn_cs_koffset = du_hi_cell.cell.ntn_cfg->serving->cell_specific_koffset;
