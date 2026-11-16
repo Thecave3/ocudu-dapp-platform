@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
 // SPDX-License-Identifier: BSD-3-Clause-Clear
 
-#include "../../../../lib/phy/upper/diagnostics/srs_diagnostic_decorator.h"
+#include "lib/phy/upper/diagnostics/srs_diagnostic_decorator.h"
 #include "srs_dapp_test_occasions.h"
 #include "ocudu/phy/generic_functions/generic_functions_factories.h"
 #include "ocudu/phy/support/time_alignment_estimator/time_alignment_estimator_factories.h"

@@ -154,6 +154,8 @@ add_test(pusch_64qam_stress_test pusch_64qam_stress_test)
 
 add_executable(pusch_e2e_pipeline_test pusch_e2e_pipeline_test.cpp)
 target_link_libraries(pusch_e2e_pipeline_test ocudu_pxsch_bler_test_helpers)
+# The pooled PUSCH processor test helper includes the library headers from the source root.
+target_include_directories(pusch_e2e_pipeline_test PRIVATE ${CMAKE_SOURCE_DIR})
 if(CUDA_ACCEL_FOUND)
   target_compile_definitions(pusch_e2e_pipeline_test PRIVATE ENABLE_CUDA)
   target_sources(pusch_e2e_pipeline_test PRIVATE pusch_test_pilot_admission_trace.cpp)

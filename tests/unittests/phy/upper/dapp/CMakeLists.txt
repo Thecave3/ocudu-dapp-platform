@@ -119,6 +119,7 @@ target_link_libraries(srs_dapp_channel_estimator_vectors
         ocudulog)
 
 add_executable(srs_diagnostic_decorator_test srs_diagnostic_decorator_test.cpp)
+target_include_directories(srs_diagnostic_decorator_test PRIVATE ${PROJECT_SOURCE_DIR})
 target_link_libraries(srs_diagnostic_decorator_test
         ocudu_upper_phy
         ocudu_srs_estimator
