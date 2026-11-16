@@ -155,6 +155,16 @@ std::optional<dl_harq_process_handle> ue_cell::handle_dl_ack_info(slot_point    
                                                      h_dl->get_grant_params().mcs,
                                                      h_dl->get_grant_params().mcs_table,
                                                      h_dl->get_grant_params().olla_mcs);
+
+    // One-shot snapshot for the Class-B scheduler (package-local DL OLLA).
+    // First transmissions only, same rationale as the UL CRC snapshot: a
+    // retx ACK is post-combining and biased toward success.
+    if (h_dl->nof_retxs() == 0) {
+      dapp_dl_ack_.seq      = dapp_dl_ack_.seq + 1u == 0u ? 1u : dapp_dl_ack_.seq + 1u;
+      dapp_dl_ack_.crc_ok   = ack_value == mac_harq_ack_report_status::ack;
+      dapp_dl_ack_.used_mcs = static_cast<uint8_t>(h_dl->get_grant_params().mcs.value());
+      dapp_dl_bler_.push(ack_value != mac_harq_ack_report_status::ack);
+    }
   }
 
   return h_dl;
@@ -163,6 +173,7 @@ std::optional<dl_harq_process_handle> ue_cell::handle_dl_ack_info(slot_point    
 expected<ue_cell::crc_outcome, ue_cell::crc_not_concluded> ue_cell::handle_crc_pdu(slot_point pusch_slot,
                                                                                    const ul_crc_pdu_indication& crc_pdu)
 {
+  last_ul_crc_metrics_.reset();
   // Find UL HARQ with matching PUSCH slot.
   std::optional<ul_harq_process_handle> h_ul = harqs.find_ul_harq_waiting_ack(pusch_slot);
   if (not h_ul.has_value() or h_ul->id() != crc_pdu.harq_id) {
@@ -196,7 +207,8 @@ expected<ue_cell::crc_outcome, ue_cell::crc_not_concluded> ue_cell::handle_crc_p
   }
 
   // Update UL HARQ state.
-  auto tbs_ret = h_ul->ul_crc_info(combined_crc_success);
+  const unsigned nof_retxs = h_ul->nof_retxs();
+  auto           tbs_ret   = h_ul->ul_crc_info(combined_crc_success);
 
   if (not tbs_ret.has_value()) {
     return make_unexpected(crc_not_concluded::unattributed);
@@ -216,11 +228,30 @@ expected<ue_cell::crc_outcome, ue_cell::crc_not_concluded> ue_cell::handle_crc_p
   // With CG, MCS is fixed, thus we don't want to update OLLA or channel state.
   if (not is_cg) {
     // Update link adaptation controller.
-    components.ue_mcs_calculator->handle_ul_crc_info(combined_crc_success,
-                                                     h_ul->get_grant_params().mcs,
-                                                     h_ul->get_grant_params().mcs_table,
-                                                     h_ul->get_grant_params().olla_mcs,
-                                                     crc_pdu.ul_sinr_dB);
+    const bool  olla_eligible = components.ue_mcs_calculator->handle_ul_crc_info(combined_crc_success,
+                                                                                h_ul->get_grant_params().mcs,
+                                                                                h_ul->get_grant_params().mcs_table,
+                                                                                h_ul->get_grant_params().olla_mcs,
+                                                                                crc_pdu.ul_sinr_dB);
+    const auto& la            = *components.ue_mcs_calculator;
+    last_ul_crc_metrics_      = ul_crc_link_adaptation_info{nof_retxs,
+                                                       la.is_ul_olla_enabled(),
+                                                       olla_eligible,
+                                                       la.ul_snr_offset_db(),
+                                                       la.ul_max_snr_offset_db(),
+                                                       la.ul_target_bler()};
+
+    // One-shot snapshot for the Class-B scheduler (package-local OLLA / TPC).
+    // First transmissions only: a retx CRC is post-soft-combining and biased
+    // toward ACK, so feeding it to the package regulates the combined-CRC
+    // ratio instead of first-tx BLER and parks the loop several times above
+    // its target.
+    if (nof_retxs == 0) {
+      dapp_ul_crc_.seq      = dapp_ul_crc_.seq + 1u == 0u ? 1u : dapp_ul_crc_.seq + 1u;
+      dapp_ul_crc_.crc_ok   = combined_crc_success;
+      dapp_ul_crc_.used_mcs = static_cast<uint8_t>(h_ul->get_grant_params().mcs.value());
+      dapp_ul_bler_.push(not combined_crc_success);
+    }
 
     // Update PUSCH SNR reported from PHY.
     if (crc_pdu.ul_sinr_dB.has_value()) {
