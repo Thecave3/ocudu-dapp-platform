@@ -43,6 +43,7 @@ namespace odu {
 
 class f1u_du_gateway;
 class du_metrics_notifier;
+class du_param_report_notifier;
 
 /// RAN-specific parameters of the DU-high.
 struct du_high_ran_config {
@@ -113,6 +114,8 @@ struct du_high_dependencies {
   rlc_pcap*                rlc_p              = nullptr;
   /// Optional notifier invoked once after a successful F1 Setup.
   du_f1_setup_complete_notifier* f1_setup_notifier = nullptr;
+  /// Optional notifier of the parameters of the DU cells.
+  du_param_report_notifier* param_report_notifier = nullptr;
   /// Handler applying the feeder link Doppler compensation computed by the NTN configuration manager. Left unset by
   /// deployments that apply no Doppler compensation, in which case the computed values are simply not applied. It
   /// must outlive the DU-high.

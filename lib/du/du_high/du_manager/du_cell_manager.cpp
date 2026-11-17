@@ -9,6 +9,7 @@
 #include "ocudu/adt/format.h"
 #include "ocudu/du/du_cell_config_validation.h"
 #include "ocudu/du/du_high/du_manager/du_configurator.h"
+#include "ocudu/du/du_high/du_manager/du_param_report_notifier.h"
 #include "ocudu/mac/mac_cell_manager.h"
 #include "ocudu/ocudulog/ocudulog.h"
 #include "ocudu/ran/band_helper.h"
@@ -93,6 +94,8 @@ void du_cell_manager::add_cell(const du_cell_config& cell_cfg, const cell_rrm_co
 
   // Generate Scheduler SI scheduling config.
   fill_si_scheduler_config(cell.si_cfg.si_sched_cfg, cell_cfg, sib1, si_messages, cell.si_cfg.pws_si_messages);
+
+  notify_param_report();
 }
 
 expected<du_cell_reconfig_result>
@@ -236,6 +239,7 @@ du_cell_manager::handle_cell_reconf_request(const du_cell_param_config_request& 
   } else {
     result.slice_reconf_req->slot_control = req.rrm_policy_slot_control;
   }
+  notify_param_report();
   return result;
 }
 
@@ -298,6 +302,7 @@ async_task<bool> du_cell_manager::start(du_cell_index_t cell_index) const
     CORO_AWAIT(cfg.mac.mgr.get_cell_manager().get_cell_controller(cell_index).start());
 
     cells[cell_index]->state = du_cell_context::state_t::active;
+    notify_param_report();
 
     CORO_RETURN(true);
   });
@@ -380,6 +385,7 @@ async_task<void> du_cell_manager::stop(du_cell_index_t cell_index) const
       CORO_EARLY_RETURN();
     }
     cells[cell_index]->state = du_cell_context::state_t::inactive;
+    notify_param_report();
 
     // Stop cell in the MAC.
     CORO_AWAIT(cfg.mac.mgr.get_cell_manager().get_cell_controller(cell_index).stop());
@@ -396,6 +402,7 @@ async_task<void> du_cell_manager::stop_all() const
     for (; i != cells.size(); ++i) {
       if (cells[i] != nullptr and cells[i]->state == du_cell_context::state_t::active) {
         cells[i]->state = du_cell_context::state_t::inactive;
+        notify_param_report();
 
         CORO_AWAIT(cfg.mac.mgr.get_cell_manager().get_cell_controller(to_du_cell_index(i)).stop());
       }
@@ -413,6 +420,53 @@ void du_cell_manager::remove_all_cells()
     cfg.mac.mgr.get_cell_manager().remove_cell(to_du_cell_index(i));
   }
   cells.clear();
+  notify_param_report();
+}
+
+static du_cell_param_report::state_t to_reported_state(du_cell_context::state_t state)
+{
+  switch (state) {
+    case du_cell_context::state_t::active:
+      return du_cell_param_report::state_t::active;
+    case du_cell_context::state_t::deactivating:
+      return du_cell_param_report::state_t::deactivating;
+    case du_cell_context::state_t::inactive:
+    default:
+      break;
+  }
+  return du_cell_param_report::state_t::inactive;
+}
+
+void du_cell_manager::notify_param_report() const
+{
+  if (cfg.param_report_notifier == nullptr) {
+    return;
+  }
+
+  du_param_report report;
+  for (const auto& cell : cells) {
+    const du_cell_config& cell_cfg = cell->cfg;
+    du_cell_param_report& out      = report.cells.emplace_back();
+    out.nr_cgi                     = cell_cfg.nr_cgi;
+    out.state                      = to_reported_state(cell->state);
+    out.pci                        = cell_cfg.ran.pci;
+    out.tac                        = cell_cfg.tac;
+    out.dl_carrier                 = cell_cfg.ran.dl_carrier;
+    out.ul_carrier                 = cell_cfg.ran.ul_carrier;
+    out.ssb_arfcn                  = cell_cfg.ran.dl_cfg_common.freq_info_dl.absolute_frequency_ssb;
+    out.ssb_period                 = cell_cfg.ran.ssb_cfg.ssb_period;
+    out.ssb_scs                    = cell_cfg.ran.ssb_cfg.scs;
+    out.init_dl_bwp                = cell_cfg.ran.dl_cfg_common.init_dl_bwp.generic_params;
+    out.init_ul_bwp                = cell_cfg.ran.ul_cfg_common.init_ul_bwp.generic_params;
+    // Same number of PRBs as the conversion of RRM policy ratios in handle_cell_reconf_request().
+    out.nof_rrm_policy_prbs = band_helper::get_n_rbs_from_bw(cell_cfg.ran.dl_carrier.carrier_bw,
+                                                             cell_cfg.ran.dl_cfg_common.init_dl_bwp.generic_params.scs,
+                                                             band_helper::get_freq_range(cell_cfg.ran.dl_carrier.band));
+    for (const slice_rrm_policy_config& policy : cell_cfg.rrm_policy_members) {
+      out.rrm_policies.push_back({policy.rrc_member, policy.rbs});
+    }
+  }
+  cfg.param_report_notifier->on_new_param_report(report);
 }
 
 du_cell_index_t du_cell_manager::get_cell_index(nr_cell_global_id_t nr_cgi) const

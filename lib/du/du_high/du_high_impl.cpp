@@ -127,7 +127,8 @@ du_high_impl::du_high_impl(const du_high_configuration& config_, const du_high_d
                          cfg.metrics.enable_sched,
                          cfg.metrics.enable_du_proc},
                         cfg.test_cfg,
-                        {cfg.ntn, dependencies.ntn_doppler_handler}});
+                        {cfg.ntn, dependencies.ntn_doppler_handler},
+                        dependencies.param_report_notifier});
 
   // Connect Layer<->DU manager adapters.
   adapters->connect(*du_mng, *mac);

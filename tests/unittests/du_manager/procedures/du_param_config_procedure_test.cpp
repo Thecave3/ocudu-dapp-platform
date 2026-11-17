@@ -170,6 +170,36 @@ TEST_F(du_manager_du_rrm_config_update_test, when_slot_control_is_given_then_it_
   EXPECT_EQ(slice_req->slot_control->mailbox_client, 2U);
 }
 
+TEST_F(du_manager_du_rrm_config_update_test, when_rrm_policy_changes_then_du_notifies_the_new_prb_limits)
+{
+  ASSERT_TRUE(dependencies.param_report_notif.last_report.has_value());
+  const du_param_report before = dependencies.param_report_notif.last_report.value();
+  ASSERT_EQ(before.cells.size(), NOF_CELLS);
+  for (unsigned i = 0; i != NOF_CELLS; ++i) {
+    ASSERT_EQ(before.cells[i].nr_cgi, cell_cfgs[i].nr_cgi);
+    ASSERT_EQ(before.cells[i].state, du_cell_param_report::state_t::active);
+    ASSERT_EQ(before.cells[i].pci, cell_cfgs[i].ran.pci);
+    ASSERT_EQ(before.cells[i].ssb_arfcn, cell_cfgs[i].ran.dl_cfg_common.freq_info_dl.absolute_frequency_ssb);
+    ASSERT_EQ(before.cells[i].init_dl_bwp, cell_cfgs[i].ran.dl_cfg_common.init_dl_bwp.generic_params);
+    ASSERT_EQ(before.cells[i].rrm_policies.size(), 1U);
+    ASSERT_EQ(before.cells[i].rrm_policies[0].rrc_member, cell_cfgs[i].rrm_policy_members[0].rrc_member);
+  }
+
+  du_param_config_response resp =
+      du_mng->get_operation_configurator().handle_sync_operator_config(make_dummy_rrm_request());
+  ASSERT_TRUE(resp.success);
+
+  const du_param_report& after = dependencies.param_report_notif.last_report.value();
+  ASSERT_EQ(after.cells.size(), NOF_CELLS);
+  for (const du_cell_param_report& cell : after.cells) {
+    ASSERT_GT(cell.nof_rrm_policy_prbs, 0U);
+    ASSERT_EQ(cell.rrm_policies.size(), 1U);
+    // The request asks for a minimum of 30% and a maximum of 90%.
+    ASSERT_EQ(cell.rrm_policies[0].rbs.min(), 30 * cell.nof_rrm_policy_prbs / 100);
+    ASSERT_EQ(cell.rrm_policies[0].rbs.max(), 90 * cell.nof_rrm_policy_prbs / 100);
+  }
+}
+
 // ============================================================================================
 // Value Tag Increment Tests
 // ============================================================================================
