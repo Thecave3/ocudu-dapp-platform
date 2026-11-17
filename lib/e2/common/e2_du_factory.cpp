@@ -94,7 +94,8 @@ std::unique_ptr<e2_agent> ocudu::create_e2_du_agent(const e2ap_config& e2ap_cfg_
     ocudu_assert(dependencies.slice_policy, "Invalid slice policy core");
     // Without a provider, the definition names the cells of the slice policy core.
     auto e2sm_ccc_packer = std::make_unique<e2sm_ccc_asn1_packer>(dependencies.ccc_cfg_provider);
-    auto e2sm_ccc_iface  = std::make_unique<e2sm_ccc_impl>(dependencies.logger, *e2sm_ccc_packer);
+    auto e2sm_ccc_iface =
+        std::make_unique<e2sm_ccc_impl>(dependencies.logger, *e2sm_ccc_packer, dependencies.ccc_cfg_provider);
     std::unique_ptr<e2sm_control_service> ccc_control_service_style =
         std::make_unique<e2sm_ccc_control_service_style_2>();
     std::unique_ptr<e2sm_control_action_executor> ccc_control_action_executor =
