@@ -12,6 +12,7 @@ alphabetical and do not imply seniority or level of contribution.
 
 - Cognitive Network Solutions, Inc.
 - DeepSig Inc
+- Northeastern University
 - NVIDIA Corporation
 - Red Hat Inc
 - Rohde & Schwarz GmbH & Co. KG
