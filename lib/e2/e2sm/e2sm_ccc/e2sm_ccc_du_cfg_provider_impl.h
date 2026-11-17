@@ -17,7 +17,7 @@ namespace ocudu {
 ///
 /// The provider builds the cell-level structures from the parameters that the DU notifies. It handles each
 /// notification in the E2 execution context, where its other methods are called.
-class e2sm_ccc_du_cfg_provider_impl : public e2sm_ccc_cfg_provider, public odu::du_param_report_notifier
+class e2sm_ccc_du_cfg_provider_impl : public e2sm_ccc_du_cfg_provider
 {
 public:
   e2sm_ccc_du_cfg_provider_impl(const e2ap_config& e2ap_cfg, task_executor& e2_exec_);

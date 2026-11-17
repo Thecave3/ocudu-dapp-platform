@@ -158,3 +158,8 @@ void o_du_high_impl::set_e2_components(std::unique_ptr<e2_agent>                
   ocudu_assert(e2agent, "Invalid E2 agent");
   ocudu_assert(f1_setup_e2_adapter, "Invalid F1 setup E2 adapter");
 }
+
+void o_du_high_impl::set_e2sm_ccc_cfg_provider(std::unique_ptr<e2sm_ccc_du_cfg_provider> provider)
+{
+  ccc_cfg_provider = std::move(provider);
+}

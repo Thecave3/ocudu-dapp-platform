@@ -25,6 +25,7 @@ class e2_du_metrics_interface;
 class du_kpm_function_core;
 class task_executor;
 class e2_node_component_config_provider;
+class e2sm_ccc_cfg_provider;
 class e2sm_rc_node_info_source;
 
 namespace llc {
@@ -83,6 +84,7 @@ struct e2ap_dependencies {
   e2_du_metrics_interface*                           e2_metrics_var;
   odu::f1ap_ue_id_translator*                        f1ap_ue_id_translator;
   odu::du_configurator*                              du_configurator;
+  e2sm_ccc_cfg_provider*                             ccc_cfg_provider = nullptr;
   timer_factory                                      timers;
   task_executor&                                     e2_exec;
   std::unique_ptr<e2_node_component_config_provider> node_component_config_provider;

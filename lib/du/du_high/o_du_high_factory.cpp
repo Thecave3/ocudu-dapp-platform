@@ -227,6 +227,15 @@ std::unique_ptr<o_du_high> ocudu::odu::make_o_du_high(const o_du_high_config&  c
   auto adapter                             = std::make_unique<f1_setup_e2_adapter>(*collector, rc_node_info);
   odu_dependencies.du_hi.f1_setup_notifier = adapter.get();
 
+  // The DU high notifies the parameters of its cells to the E2SM-CCC configuration provider, so the provider exists
+  // before it.
+  std::unique_ptr<e2sm_ccc_du_cfg_provider> ccc_cfg_provider;
+  if (config.e2ap_cfg.e2sm_ccc_enabled) {
+    ccc_cfg_provider =
+        create_e2sm_ccc_du_cfg_provider(config.e2ap_cfg, odu_dependencies.du_hi.exec_mapper->du_e2_executor());
+    odu_dependencies.du_hi.param_report_notifier = ccc_cfg_provider.get();
+  }
+
   auto du_hi = make_du_high(du_hi_cfg, odu_dependencies.du_hi);
 
   auto e2agent = create_e2_du_agent(
@@ -235,6 +244,7 @@ std::unique_ptr<o_du_high> ocudu::odu::make_o_du_high(const o_du_high_config&  c
                         .e2_metrics_var        = odu_dependencies.e2_du_metric_iface,
                         .f1ap_ue_id_translator = &du_hi->get_f1ap_ue_id_translator(),
                         .du_configurator       = &du_hi->get_du_configurator(),
+                        .ccc_cfg_provider      = ccc_cfg_provider.get(),
                         .timers                = timer_factory{odu_dependencies.du_hi.timer_ctrl->get_timer_manager(),
                                                 odu_dependencies.du_hi.exec_mapper->du_e2_executor()},
                         .e2_exec               = odu_dependencies.du_hi.exec_mapper->du_e2_executor(),
@@ -251,6 +261,7 @@ std::unique_ptr<o_du_high> ocudu::odu::make_o_du_high(const o_du_high_config&  c
   }
 
   odu->set_e2_components(std::move(e2agent), std::move(adapter));
+  odu->set_e2sm_ccc_cfg_provider(std::move(ccc_cfg_provider));
   odu->set_du_high(std::move(du_hi));
   odu->set_slice_policy(odu_dependencies.slice_policy);
   odu->set_kpm_core(odu_dependencies.kpm_core);
