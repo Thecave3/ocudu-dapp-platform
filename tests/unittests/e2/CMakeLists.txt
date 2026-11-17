@@ -186,3 +186,8 @@ add_executable(e2sm_kpm_pdcp_measurements_test e2sm_kpm_pdcp_measurements_test.c
 target_link_libraries(e2sm_kpm_pdcp_measurements_test ocudulog ocudu_e2 e2ap_asn1 ocudu_pcap ocudu_gateway ocudu_seams ocudu_support e2_test_helpers GTest::gtest GTest::gtest_main)
 target_include_directories(e2sm_kpm_pdcp_measurements_test PRIVATE ${CMAKE_SOURCE_DIR})
 gtest_discover_tests(e2sm_kpm_pdcp_measurements_test PROPERTIES LABELS "e2ap;seams")
+
+add_executable(e2sm_ccc_cfg_provider_test e2sm_ccc_cfg_provider_test.cpp)
+target_link_libraries(e2sm_ccc_cfg_provider_test ocudulog ocudu_e2 ocudu_support GTest::gtest GTest::gtest_main)
+target_include_directories(e2sm_ccc_cfg_provider_test PRIVATE ${CMAKE_SOURCE_DIR})
+gtest_discover_tests(e2sm_ccc_cfg_provider_test)
