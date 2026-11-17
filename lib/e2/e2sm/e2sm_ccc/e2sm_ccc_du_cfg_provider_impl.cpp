@@ -4,6 +4,7 @@
 
 #include "e2sm_ccc_du_cfg_provider_impl.h"
 #include "e2sm_ccc_cfg_defs.h"
+#include "e2sm_ccc_utils.h"
 #include "ocudu/ran/bs_channel_bandwidth.h"
 #include "ocudu/ran/subcarrier_spacing.h"
 #include <algorithm>
@@ -56,19 +57,6 @@ static cell_global_id_c make_cell_global_id(const nr_cell_global_id_t& nr_cgi)
   cgi.plmn_id          = make_plmn_id(nr_cgi.plmn_id);
   cgi.nr_cell_id.from_number(nr_cgi.nci.value());
   return out;
-}
-
-/// Checks if two global IDs name the same NR cell.
-static bool is_same_nr_cell(const cell_global_id_c& lhs, const cell_global_id_c& rhs)
-{
-  if (lhs.type() != cell_global_id_c::types::nr_cgi or rhs.type() != cell_global_id_c::types::nr_cgi) {
-    return false;
-  }
-  const nr_cgi_s& lhs_cgi = lhs.nr_cgi();
-  const nr_cgi_s& rhs_cgi = rhs.nr_cgi();
-  return lhs_cgi.plmn_id.mcc.to_string() == rhs_cgi.plmn_id.mcc.to_string() and
-         lhs_cgi.plmn_id.mnc.to_string() == rhs_cgi.plmn_id.mnc.to_string() and
-         lhs_cgi.nr_cell_id.to_number() == rhs_cgi.nr_cell_id.to_number();
 }
 
 /// Returns the operationalState of a DU cell.

@@ -7,9 +7,16 @@
 #include "ocudu/adt/span.h"
 #include "ocudu/e2/e2sm/e2sm_ccc.h"
 #include <array>
+#include <cstdint>
 #include <string_view>
 
 namespace ocudu {
+
+/// RIC Style Type of Event Trigger Style 2, Periodic, as per O-RAN.WG3.TS.E2SM-CCC-R005-v08.00, Section 7.3.1.
+constexpr int64_t E2SM_CCC_PERIODIC_EVENT_TRIGGER_STYLE = 2;
+/// RIC Style Type of REPORT Service Style 2, Cell-Level Configuration, as per O-RAN.WG3.TS.E2SM-CCC-R005-v08.00,
+/// Section 7.4.1.
+constexpr int64_t E2SM_CCC_CELL_LEVEL_REPORT_STYLE = 2;
 
 /// Name of the O-NRCellDU RAN Configuration Structure, as per O-RAN.WG3.TS.E2SM-CCC-R005-v08.00, Section 8.2.2.
 constexpr std::string_view E2SM_CCC_NR_CELL_DU_NAME = "O-NRCellDU";

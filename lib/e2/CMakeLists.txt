@@ -37,6 +37,8 @@ set(SOURCES
         e2sm/e2sm_ccc/e2sm_ccc_control_service_impl.cpp
         e2sm/e2sm_ccc/e2sm_ccc_control_action_du_executor.cpp
         e2sm/e2sm_ccc/e2sm_ccc_du_cfg_provider_impl.cpp
+        e2sm/e2sm_ccc/e2sm_ccc_report_service_impl.cpp
+        e2sm/e2sm_ccc/e2sm_ccc_utils.cpp
         e2sm/e2sm_dapp/e2sm_dapp_asn1_packer.cpp
         e2sm/e2sm_dapp/e2sm_dapp_impl.cpp
         e2sm/e2sm_dapp/e2sm_dapp_control_service_impl.cpp

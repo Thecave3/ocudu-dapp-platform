@@ -49,6 +49,9 @@ public:
   void set_report_cells(std::vector<ran_functions::slice_policy_cell> cells, bool reported = true);
 
 private:
+  /// Handles an event trigger definition of Event Trigger Style 1, upon a configuration change.
+  e2sm_event_trigger_definition handle_change_event_trigger_definition(const byte_buffer& event_trigger_definition);
+
   ocudulog::basic_logger&                   logger;
   std::map<uint32_t, e2sm_control_service*> control_services;
   /// Cells of the DU, or none when they are not known.

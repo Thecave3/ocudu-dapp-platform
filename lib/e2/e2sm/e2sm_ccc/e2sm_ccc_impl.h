@@ -8,13 +8,17 @@
 #include "e2sm_ccc_report_service.h"
 #include "ocudu/e2/e2.h"
 #include "ocudu/e2/e2sm/e2sm.h"
+#include "ocudu/e2/e2sm/e2sm_ccc.h"
 #include <map>
 
 namespace ocudu {
 class e2sm_ccc_impl : public e2sm_interface
 {
 public:
-  e2sm_ccc_impl(ocudulog::basic_logger& logger_, e2sm_handler& e2sm_packer_);
+  /// Creates the service model, which reports the RAN Configuration Structures of a provider, if any.
+  e2sm_ccc_impl(ocudulog::basic_logger& logger_,
+                e2sm_handler&           e2sm_packer_,
+                e2sm_ccc_cfg_provider*  cfg_provider_ = nullptr);
 
   e2sm_handler& get_e2sm_packer() override;
 
@@ -35,8 +39,12 @@ public:
   bool add_e2sm_control_service(std::unique_ptr<e2sm_control_service> control_service) override;
 
 private:
+  /// Checks if the provider holds the cells, structures and attributes that an action definition asks for.
+  bool can_report(const asn1::e2sm_ccc::ric_action_definition_s& definition) const;
+
   ocudulog::basic_logger&                                   logger;
   e2sm_handler&                                             e2sm_packer;
+  e2sm_ccc_cfg_provider*                                    cfg_provider;
   std::map<uint32_t, std::unique_ptr<e2sm_control_service>> control_services;
   std::optional<e2sm_ccc_report_source>                     report_source;
 };
