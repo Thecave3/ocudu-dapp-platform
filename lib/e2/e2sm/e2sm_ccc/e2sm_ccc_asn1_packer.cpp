@@ -8,6 +8,7 @@
 #include "ocudu/asn1/asn1_openapi_codec.h"
 #include "ocudu/asn1/e2sm_ccc/e2sm_ccc.h"
 #include <algorithm>
+#include <array>
 #include <cctype>
 
 using namespace asn1::e2ap;
@@ -56,7 +57,10 @@ static expected<nlohmann::ordered_json, std::string> octstring_to_json(const asn
   }
 }
 
-e2sm_ccc_asn1_packer::e2sm_ccc_asn1_packer() : logger(ocudulog::fetch_basic_logger("E2SM-CCC")) {}
+e2sm_ccc_asn1_packer::e2sm_ccc_asn1_packer(e2sm_ccc_cfg_provider* cfg_provider_) :
+  logger(ocudulog::fetch_basic_logger("E2SM-CCC")), cfg_provider(cfg_provider_)
+{
+}
 
 bool e2sm_ccc_asn1_packer::add_e2sm_control_service(e2sm_control_service* control_service)
 {
@@ -285,8 +289,12 @@ asn1::unbounded_octstring<true> e2sm_ccc_asn1_packer::pack_ran_function_descript
   // E2 Node level config not supported.
   ran_function_desc.list_of_supported_node_level_cfg_structures.clear();
 
-  // One entry per cell of the DU. Without the cells, one placeholder cell.
+  // One entry per cell of the DU: the cells of the slice policy core, else those of the configuration provider. Without
+  // either, one placeholder cell.
   std::vector<cell_global_id_c> cell_ids;
+  if (not report_cells.has_value() and cfg_provider != nullptr) {
+    cell_ids = cfg_provider->get_cells();
+  }
   if (report_cells.has_value()) {
     for (const auto& cell : *report_cells) {
       cell_global_id_c& id     = cell_ids.emplace_back();
@@ -297,7 +305,7 @@ asn1::unbounded_octstring<true> e2sm_ccc_asn1_packer::pack_ran_function_descript
       nr_cgi.plmn_id.mnc_present = true;
       nr_cgi.plmn_id.mnc.from_string(cell.nr_cgi.plmn_id.mnc().to_string());
     }
-  } else {
+  } else if (cell_ids.empty()) {
     cell_global_id_c& id     = cell_ids.emplace_back();
     auto&             nr_cgi = id.set_nr_cgi();
     nr_cgi.nr_cell_id.from_number(6733824);

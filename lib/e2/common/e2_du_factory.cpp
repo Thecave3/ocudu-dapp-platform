@@ -9,6 +9,7 @@
 #include "e2sm/e2sm_ccc/e2sm_ccc_asn1_packer.h"
 #include "e2sm/e2sm_ccc/e2sm_ccc_control_action_du_executor.h"
 #include "e2sm/e2sm_ccc/e2sm_ccc_control_service_impl.h"
+#include "e2sm/e2sm_ccc/e2sm_ccc_du_cfg_provider_impl.h"
 #include "e2sm/e2sm_ccc/e2sm_ccc_impl.h"
 #include "e2sm/e2sm_dapp/e2sm_dapp_factory.h"
 #include "e2sm/e2sm_kpm/e2sm_kpm_asn1_packer.h"
@@ -91,7 +92,8 @@ std::unique_ptr<e2_agent> ocudu::create_e2_du_agent(const e2ap_config& e2ap_cfg_
   // E2SM-CCC
   if (e2ap_cfg_.e2sm_ccc_enabled) {
     ocudu_assert(dependencies.slice_policy, "Invalid slice policy core");
-    auto e2sm_ccc_packer = std::make_unique<e2sm_ccc_asn1_packer>();
+    // Without a provider, the definition names the cells of the slice policy core.
+    auto e2sm_ccc_packer = std::make_unique<e2sm_ccc_asn1_packer>(dependencies.ccc_cfg_provider);
     auto e2sm_ccc_iface  = std::make_unique<e2sm_ccc_impl>(dependencies.logger, *e2sm_ccc_packer);
     std::unique_ptr<e2sm_control_service> ccc_control_service_style =
         std::make_unique<e2sm_ccc_control_service_style_2>();
@@ -152,4 +154,10 @@ std::unique_ptr<e2_agent> ocudu::create_e2_du_agent(const e2ap_config& e2ap_cfg_
   add_e2sm_dapp_module(agent_dependencies, e2ap_cfg, std::move(dependencies.dapp_e3_bridge));
 
   return std::make_unique<e2_entity>(e2ap_cfg, std::move(agent_dependencies));
+}
+
+std::unique_ptr<e2sm_ccc_du_cfg_provider> ocudu::create_e2sm_ccc_du_cfg_provider(const e2ap_config& e2ap_cfg,
+                                                                                 task_executor&     e2_exec)
+{
+  return std::make_unique<e2sm_ccc_du_cfg_provider_impl>(e2ap_cfg, e2_exec);
 }

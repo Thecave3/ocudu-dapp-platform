@@ -10,6 +10,7 @@
 #include "ocudu/asn1/e2ap/e2ap.h"
 #include "ocudu/asn1/e2ap/e2ap_pdu_contents.h"
 #include "ocudu/e2/e2sm/e2sm.h"
+#include "ocudu/e2/e2sm/e2sm_ccc.h"
 #include "ocudu/ocudulog/ocudulog.h"
 #include "ocudu/ran_functions/slice_policy/slice_policy_service.h"
 #include <optional>
@@ -26,7 +27,8 @@ public:
   static const uint32_t    ran_func_id;
   static const uint32_t    revision;
 
-  e2sm_ccc_asn1_packer();
+  /// Creates the packer of a RAN function whose definition announces the cells of a provider, if any.
+  explicit e2sm_ccc_asn1_packer(e2sm_ccc_cfg_provider* cfg_provider_ = nullptr);
 
   /// Receive populated ASN1 struct that needs to be unpacked and forwarded.
   e2sm_action_definition   handle_packed_e2sm_action_definition(const byte_buffer& action_definition) override;
@@ -53,6 +55,7 @@ private:
   std::optional<std::vector<ran_functions::slice_policy_cell>> report_cells;
   /// Whether REPORT style 2 is served for the cells.
   bool reported = false;
+  e2sm_ccc_cfg_provider*                    cfg_provider;
 };
 
 } // namespace ocudu

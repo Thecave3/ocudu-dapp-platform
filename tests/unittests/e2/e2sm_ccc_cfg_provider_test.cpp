@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: BSD-3-Clause-Open-MPI
 // Portions of this file may implement 3GPP specifications, which may be subject to additional licensing requirements.
 
+#include "lib/e2/e2sm/e2sm_ccc/e2sm_ccc_asn1_packer.h"
 #include "lib/e2/e2sm/e2sm_ccc/e2sm_ccc_du_cfg_provider_impl.h"
 #include "ocudu/asn1/asn1_openapi_codec.h"
 #include "ocudu/e2/e2ap_configuration_helpers.h"
@@ -81,6 +82,18 @@ odu::du_param_report make_du_param_report()
 unsigned du_ratio_to_prbs(int64_t ratio, unsigned nof_prbs)
 {
   return static_cast<int>((1.0 * ratio / 100) * nof_prbs);
+}
+
+/// Returns the RAN Function Definition that a packer announces.
+ran_function_definition_s pack_and_read_ran_function_definition(e2sm_ccc_asn1_packer& packer)
+{
+  const asn1::unbounded_octstring<true> packed = packer.pack_ran_function_description();
+  ran_function_definition_s             definition;
+  asn1::openapi::read_context           ctx;
+  EXPECT_TRUE(asn1::openapi::from_json(
+      nlohmann::ordered_json::parse(std::string(packed.begin(), packed.end())), definition, ctx))
+      << ctx.path;
+  return definition;
 }
 
 class e2sm_ccc_cfg_provider_test : public ::testing::Test
@@ -320,4 +333,36 @@ TEST_F(e2sm_ccc_cfg_provider_test, cell_level_structures_write_the_property_name
                                     {"rRMPolicyMaxRatio", 60},
                                     {"rRMPolicyMinRatio", 30},
                                     {"rRMPolicyDedicatedRatio", 10}}));
+}
+
+TEST_F(e2sm_ccc_cfg_provider_test, ran_function_definition_announces_the_cells_of_the_du)
+{
+  odu::du_param_report report = make_du_param_report();
+  report.cells.push_back(report.cells[0]);
+  report.cells[1].nr_cgi.nci = nr_cell_identity::create(gnb_id_t{411, 22}, 2).value();
+  notify(report);
+
+  e2sm_ccc_asn1_packer            packer(&provider);
+  const ran_function_definition_s definition = pack_and_read_ran_function_definition(packer);
+  ASSERT_EQ(definition.list_of_cells_for_ran_function_definition.size(), 2);
+  for (unsigned i = 0; i != 2; ++i) {
+    const cell_for_ran_function_definition_s& cell = definition.list_of_cells_for_ran_function_definition[i];
+    ASSERT_EQ(cell.cell_global_id.nr_cgi().nr_cell_id.to_number(), report.cells[i].nr_cgi.nci.value());
+    ASSERT_EQ(cell.cell_global_id.nr_cgi().plmn_id.mcc.to_string(), "001");
+    ASSERT_EQ(cell.list_of_supported_cell_level_ran_cfg_structures.size(), 1);
+    const ran_cfg_structure_s& structure = cell.list_of_supported_cell_level_ran_cfg_structures[0];
+    ASSERT_EQ(structure.ran_cfg_structure_name.to_string(), "O-RRMPolicyRatio");
+    ASSERT_EQ(structure.list_of_supported_attributes.size(), 5);
+    for (const attribute_s& attribute : structure.list_of_supported_attributes) {
+      ASSERT_TRUE(attribute.supported_services.ctrl_service_present);
+      ASSERT_EQ(attribute.supported_services.ctrl_service.list_of_supported_ctrl_styles.size(), 1);
+      ASSERT_EQ(attribute.supported_services.ctrl_service.list_of_supported_ctrl_styles[0].ctrl_service_style_type, 2);
+    }
+  }
+}
+
+TEST_F(e2sm_ccc_cfg_provider_test, ran_function_definition_without_provider_announces_no_cell)
+{
+  e2sm_ccc_asn1_packer packer;
+  ASSERT_EQ(pack_and_read_ran_function_definition(packer).list_of_cells_for_ran_function_definition.size(), 0);
 }

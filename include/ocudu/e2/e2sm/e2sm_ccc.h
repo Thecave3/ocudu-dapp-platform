@@ -5,6 +5,7 @@
 #pragma once
 
 #include "ocudu/asn1/e2sm_ccc/e2sm_ccc.h"
+#include "ocudu/du/du_high/du_manager/du_param_report_notifier.h"
 #include <string>
 #include <vector>
 
@@ -37,5 +38,9 @@ public:
                                        const std::string&                                         cfg_structure_name,
                                        std::vector<asn1::e2sm_ccc::e2sm_ccc_ran_cfg_structure_c>& values) = 0;
 };
+
+/// Provider of the RAN Configuration Structures of a DU, which takes them from the parameters that the DU notifies.
+class e2sm_ccc_du_cfg_provider : public e2sm_ccc_cfg_provider, public odu::du_param_report_notifier
+{};
 
 } // namespace ocudu
