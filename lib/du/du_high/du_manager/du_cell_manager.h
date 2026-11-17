@@ -95,6 +95,7 @@ public:
   void stop_accepting_ues(du_cell_index_t cell_index) const
   {
     cells[cell_index]->state = du_cell_context::state_t::deactivating;
+    notify_param_report();
   }
 
   /// Handle request to update a cell configuration.
@@ -154,6 +155,9 @@ private:
   {
     ocudu_assert(has_cell(cell_index), "cell_index={} does not exist", cell_index);
   }
+
+  /// Notifies the parameters of the cells, if the DU has a parameter report notifier.
+  void notify_param_report() const;
 
   const du_manager_params& cfg;
   ocudulog::basic_logger&  logger;

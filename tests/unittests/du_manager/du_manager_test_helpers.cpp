@@ -156,7 +156,8 @@ du_manager_test_bench::du_manager_test_bench(span<const du_cell_config> cells) :
 
   ocudulog::init();
 
-  params.ran.qos = config_helpers::make_default_du_qos_config_list(/* warn_on_drop */ true, 1000);
+  params.ran.qos               = config_helpers::make_default_du_qos_config_list(/* warn_on_drop */ true, 1000);
+  params.param_report_notifier = &param_report_notif;
 
   // Add cells to cell manager.
   for (const auto& cell : du_cells) {

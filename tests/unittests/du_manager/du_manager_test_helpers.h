@@ -11,6 +11,7 @@
 #include "tests/test_doubles/mac/dummy_phy_cell_operation_controller.h"
 #include "ocudu/du/du_high/du_manager/du_manager_mem_resources.h"
 #include "ocudu/du/du_high/du_manager/du_manager_params.h"
+#include "ocudu/du/du_high/du_manager/du_param_report_notifier.h"
 #include "ocudu/gtpu/gtpu_teid_pool.h"
 #include "ocudu/mac/mac_cell_manager.h"
 #include "ocudu/mac/mac_manager.h"
@@ -481,6 +482,15 @@ public:
   cell_rrm_config cell_rrm;
 };
 
+class dummy_du_param_report_notifier : public du_param_report_notifier
+{
+public:
+  void on_new_param_report(const du_param_report& report) override { last_report = report; }
+
+  /// Parameters of the last notification.
+  std::optional<du_param_report> last_report;
+};
+
 f1ap_ue_context_update_request create_f1ap_ue_context_update_request(du_ue_index_t                   ue_idx,
                                                                      std::initializer_list<srb_id_t> srbs_to_addmod,
                                                                      std::initializer_list<drb_id_t> drbs_to_add,
@@ -505,6 +515,7 @@ public:
   /// One PHY cell operation controller per cell, declared before the params that point at them.
   std::vector<dummy_phy_cell_operation_controller> phy_cell_op_ctrls;
   std::vector<phy_cell_operation_controller*>      phy_cell_op_ctrl_ptrs;
+  dummy_du_param_report_notifier                   param_report_notif;
   du_manager_params                                params;
   du_manager_mem_resources                         mem_resources;
   du_cell_manager                                  cell_mng;

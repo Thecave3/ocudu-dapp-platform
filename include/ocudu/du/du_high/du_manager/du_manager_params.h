@@ -38,6 +38,7 @@ class ntn_doppler_compensation_handler;
 namespace odu {
 
 class du_metrics_notifier;
+class du_param_report_notifier;
 
 struct du_manager_params {
   struct ran_params {
@@ -128,6 +129,8 @@ struct du_manager_params {
   metrics_config_params metrics;
   du_test_mode_config   test_cfg;
   ntn_config_params     ntn;
+  /// Optional notifier of the parameters of the DU cells.
+  du_param_report_notifier* param_report_notifier = nullptr;
 };
 
 } // namespace odu
