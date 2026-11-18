@@ -113,6 +113,9 @@ private:
                            std::chrono::steady_clock::time_point slot_start_tp,
                            std::chrono::steady_clock::time_point slot_stop_tp);
 
+  /// Writes the lower layers snapshot of the slot that the scheduler completed.
+  void write_lower_layers_snapshot(slot_point sl_tx, std::chrono::steady_clock::time_point slot_start_tp);
+
   /// Resource grid of this cell.
   cell_resource_allocator res_grid;
 

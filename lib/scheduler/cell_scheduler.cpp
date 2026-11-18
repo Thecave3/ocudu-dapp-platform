@@ -257,6 +257,11 @@ sched_slot_result_reader cell_scheduler::run_slot(slot_point_extended sl_tx_ext)
     write_slot_snapshot(sl_tx, slot_result, slot_start_tp, slot_stop_tp);
   }
 
+  // > Publish the lower layers snapshot of the slot if it is due.
+  if (slot_ctrl.lower_layers_snapshot_due()) {
+    write_lower_layers_snapshot(sl_tx, slot_start_tp);
+  }
+
   return slot_result;
 }
 
@@ -272,6 +277,18 @@ static void fill_snapshot_rbs(slot_snapshot_grant& out, const vrb_alloc& rbs)
   out.rb_start    = static_cast<uint16_t>(first < 0 ? 0 : first);
   out.nof_rbs     = static_cast<uint16_t>(rbs.type0().count());
   out.flags |= slot_snapshot_grant::flag_non_contiguous;
+}
+
+void cell_scheduler::write_lower_layers_snapshot(slot_point sl_tx, std::chrono::steady_clock::time_point slot_start_tp)
+{
+  slot_lower_layers_snapshot& snapshot = slot_ctrl.begin_lower_layers_snapshot();
+  snapshot.clock.slot                  = to_slot_time(slot_ctrl.current_slot());
+  snapshot.clock.slot_count            = slot_ctrl.current_slot_count();
+  snapshot.clock.monotonic_ns =
+      std::chrono::duration_cast<std::chrono::nanoseconds>(slot_start_tp.time_since_epoch()).count();
+  snapshot.cell_index = static_cast<uint16_t>(cell_cfg.cell_index);
+  ue_sched->fill_lower_layers_snapshot(sl_tx, snapshot);
+  slot_ctrl.commit_lower_layers_snapshot();
 }
 
 void cell_scheduler::write_slot_snapshot(slot_point                            sl_tx,

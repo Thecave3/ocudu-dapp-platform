@@ -331,6 +331,15 @@ public:
     uint32_t nof_observations = 0;
   };
 
+  /// Numbers of HARQ-ACK reports of the downlink transport blocks of the UE in this cell. They wrap.
+  struct dl_harq_feedback_counters {
+    uint32_t nof_acks  = 0;
+    uint32_t nof_nacks = 0;
+    uint32_t nof_dtxs  = 0;
+  };
+
+  const dl_harq_feedback_counters& dl_harq_feedback() const { return dl_harq_feedback_; }
+
   dapp_bler_snapshot dapp_dl_bler() const { return dapp_dl_bler_.snapshot(); }
   dapp_bler_snapshot dapp_ul_bler() const { return dapp_ul_bler_.snapshot(); }
 
@@ -382,6 +391,7 @@ private:
   mutable uint32_t             dapp_ul_crc_consumed_seq_ = 0;
   mutable dapp_ul_crc_snapshot dapp_dl_ack_{};
   mutable uint32_t             dapp_dl_ack_consumed_seq_ = 0;
+  dl_harq_feedback_counters    dl_harq_feedback_;
   dapp_bler_window             dapp_dl_bler_{};
   dapp_bler_window             dapp_ul_bler_{};
 };

@@ -83,6 +83,8 @@ private:
 
     void fill_slot_snapshot(slot_point sl_tx, slot_snapshot& snapshot) override;
 
+    void fill_lower_layers_snapshot(slot_point sl_tx, slot_lower_layers_snapshot& snapshot) override;
+
     void capture_slice_allocation(slice_allocation_actuation& allocation) const override;
   };
   const scheduler_ue_expert_config&             expert_cfg;

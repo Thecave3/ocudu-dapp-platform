@@ -34,7 +34,7 @@ target_compile_options(e2ap_asn1 PRIVATE -Os -fno-exceptions)
 target_link_libraries(e2ap_asn1 e2sm_common_asn1 asn1_utils)
 
 # E2SM LLC ASN1
-add_library(e2sm_llc_asn1 STATIC e2sm_llc/e2sm_llc.cpp)
+add_library(e2sm_llc_asn1 STATIC e2sm_llc/e2sm_llc.cpp e2sm_llc/e3sm_llc.cpp)
 target_compile_options(e2sm_llc_asn1 PRIVATE -Os -fno-exceptions)
 target_link_libraries(e2sm_llc_asn1 e2sm_common_asn1 asn1_utils)
 

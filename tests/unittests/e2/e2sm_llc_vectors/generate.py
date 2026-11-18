@@ -12,7 +12,8 @@ usage: generate.py <asn1c converter-example> <output .inc>
 
 The converter is built from:
   asn1c -pdu=all -gen-APER -no-gen-UPER -no-gen-JER -no-gen-BER -no-gen-CBOR -no-gen-OER -no-gen-random-fill \
-        -fcompound-names -findirect-choice schemas/e2/e2sm/o-ran-wg3-e2sm.asn schemas/e2/e2sm-llc/o-ran-wg3-e2sm-llc.asn
+        -fcompound-names -findirect-choice schemas/e2/e2sm/o-ran-wg3-e2sm.asn \
+        schemas/e2/e2sm-llc/o-ran-wg3-e2sm-llc.asn schemas/e3/e3sm-llc-v1.asn1
   make -f converter-example.mk
 """
 
@@ -27,9 +28,10 @@ ROOT = pathlib.Path(__file__).resolve().parents[4]
 MODULES = [
     str(ROOT / "schemas/e2/e2sm/o-ran-wg3-e2sm.asn"),
     str(ROOT / "schemas/e2/e2sm-llc/o-ran-wg3-e2sm-llc.asn"),
+    str(ROOT / "schemas/e3/e3sm-llc-v1.asn1"),
 ]
 
-# 2026-11-18 10:00:00.5 UTC as an NTP 64-bit timestamp of era 0.
+# An NTP 64-bit timestamp of era 0: 3972448800.5 s after 1900-01-01, which is 2025-11-18 10:00:00.5 UTC.
 NTP = bytes.fromhex("ecc6c220" "80000000")
 
 
@@ -68,7 +70,7 @@ def group(ident, ues, cgi=None):
 NR_CGI = ("nR-CGI", {"pLMNIdentity": b"\x00\xf1\x10", "nRCellIdentity": (b"\x00\x06\x6c\x00\x10", 36)})
 
 
-def fixtures():
+def fixtures(encoder):
     out = []
 
     def add(name, type_name, value):
@@ -539,6 +541,44 @@ def fixtures():
                 },
             )
         ),
+    )
+
+    # Containers of E3SM-LLC. Their octet strings are encodings of the values above.
+    encoded = {name: bytes(encoder.encode(type_name, value)) for name, type_name, value in out}
+    add(
+        "e3_subscription_periodic_all_measurements",
+        "E3LLC-SubscriptionData",
+        {
+            "eventTrigger": encoded["event_trigger_periodic_10ms"],
+            "actionDefinition": encoded["action_definition_rlc_harq_stamp"],
+        },
+    )
+    add(
+        "e3_subscription_csi",
+        "E3LLC-SubscriptionData",
+        {"eventTrigger": encoded["event_trigger_csi_any_ue"], "actionDefinition": encoded["action_definition_csi"]},
+    )
+    add(
+        "e3_indication_measurements",
+        "E3LLC-IndicationData",
+        {
+            "indicationHeader": encoded["indication_header_plain"],
+            "indicationMessage": encoded["indication_rlc_harq_stamp"],
+        },
+    )
+    add(
+        "e3_indication_csi",
+        "E3LLC-IndicationData",
+        {
+            "indicationHeader": encoded["indication_header_condition"],
+            "indicationMessage": encoded["indication_csi_pusch_two_parts"],
+        },
+    )
+    # A message above 16383 octets: its length is encoded in fragments, as per X.691 - Section 11.9.3.8.
+    add(
+        "e3_indication_20000_octets",
+        "E3LLC-IndicationData",
+        {"indicationHeader": encoded["indication_header_plain"], "indicationMessage": bytes(i % 251 for i in range(20000))},
     )
 
     # CONTROL style 1: control header, logical channel handling control (clause 8.3.25) and its outcome.
@@ -1174,7 +1214,7 @@ def main():
         "// APER encodings of E2SM-LLC values by asn1c and asn1tools, which agree on every one of them.",
         "",
     ]
-    for name, type_name, value in fixtures():
+    for name, type_name, value in fixtures(aper):
         by_asn1tools = bytes(aper.encode(type_name, value))
         by_asn1c = asn1c_aper(converter, type_name, xer.encode(type_name, value))
         if by_asn1tools != by_asn1c:

@@ -88,6 +88,9 @@ public:
   uint64_t               nof_snapshots() const noexcept override { return snapshot_seq.load(); }
   bool                   read_snapshot(uint64_t number, slot_snapshot& snapshot) const noexcept override;
   bool                   read_snapshot_clock(uint64_t number, slot_clock_reading& reading) const noexcept override;
+  bool     set_lower_layers_snapshot_period(uint32_t nof_slots) noexcept override;
+  uint64_t nof_lower_layers_snapshots() const noexcept override { return lower_layers_seq.load(); }
+  bool     read_lower_layers_snapshot(uint64_t number, slot_lower_layers_snapshot& snapshot) const noexcept override;
   unsigned               minimum_lead_slots() const noexcept override;
   unsigned ul_grant_lead_slots() const noexcept override { return ul_grant_lead.load(std::memory_order_relaxed); }
   void                   set_minimum_lead_slots(unsigned nof_slots) noexcept override;
@@ -144,6 +147,23 @@ public:
 
   /// Publishes the snapshot opened by \c begin_snapshot().
   void commit_snapshot() noexcept;
+
+  /// \brief Returns true if the lower layers snapshot of the slot that the scheduler last started is due.
+  ///
+  /// Without a period it costs one relaxed load and one branch.
+  bool lower_layers_snapshot_due() const noexcept
+  {
+    const uint32_t period = lower_layers_period.load(std::memory_order_relaxed);
+    return OCUDU_UNLIKELY(period != 0) and current_slot().count() % period == 0;
+  }
+
+  /// \brief Opens the lower layers snapshot of the slot for writing and returns it.
+  ///
+  /// The header is zeroed. The lists keep stale entries beyond their counts.
+  slot_lower_layers_snapshot& begin_lower_layers_snapshot() noexcept;
+
+  /// Publishes the snapshot opened by \c begin_lower_layers_snapshot().
+  void commit_lower_layers_snapshot() noexcept;
 
   /// Returns the last published snapshot, or nullptr if there is none. For the scheduler thread only.
   const slot_snapshot* last_snapshot() const noexcept
@@ -311,6 +331,8 @@ private:
   alignas(64) std::atomic<uint32_t> clock_seq{0};
   /// Number of readers of the snapshots. Written by the consumers only.
   std::atomic<uint32_t> snapshot_readers{0};
+  /// Period of the lower layers snapshots in slots, or zero. Written by its owner only.
+  std::atomic<uint32_t> lower_layers_period{0};
   clock_entry           clock[2];
   /// Reasons for the scheduler to run the mailbox at the start of a slot.
   std::atomic<uint32_t> attention{0};
@@ -327,6 +349,18 @@ private:
   /// \c SLOT_SNAPSHOT_HISTORY ahead of \c n after the copy.
   alignas(64) std::atomic<uint64_t> snapshot_seq{0};
   const std::unique_ptr<slot_snapshot[]> snapshots;
+
+  /// Entries of the ring of lower layers snapshots.
+  static constexpr uint64_t lower_layers_ring_size = SLOT_LOWER_LAYERS_HISTORY + 1;
+  static constexpr uint64_t lower_layers_ring_mask = lower_layers_ring_size - 1;
+  static_assert((lower_layers_ring_size & lower_layers_ring_mask) == 0, "The size of the ring is a power of two");
+
+  /// \brief Number of published lower layers snapshots and the ring that holds the last of them.
+  ///
+  /// The ring follows the rule of the ring of slot snapshots. It is allocated when a period is first set, before the
+  /// scheduler sees the period.
+  std::atomic<uint64_t>                         lower_layers_seq{0};
+  std::unique_ptr<slot_lower_layers_snapshot[]> lower_layers_snapshots;
 
   /// Mailbox state shared with the submitters.
   std::atomic<uint32_t> min_lead_slots{1};

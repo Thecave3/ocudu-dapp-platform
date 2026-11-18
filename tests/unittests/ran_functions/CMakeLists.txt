@@ -1,0 +1,30 @@
+# SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
+# SPDX-License-Identifier: BSD-3-Clause-Open-MPI
+
+set_directory_properties(PROPERTIES LABELS "ran_functions")
+
+add_executable(llc_service_test llc/llc_service_test.cpp)
+target_link_libraries(llc_service_test
+        ocudu_llc_service
+        e2sm_llc_asn1
+        ocudu_slot_control
+        ocudu_seams
+        ocudu_support
+        ocudulog
+        GTest::gtest
+        ocudu_gtest_main)
+target_include_directories(llc_service_test PRIVATE ${CMAKE_SOURCE_DIR})
+gtest_discover_tests(llc_service_test PROPERTIES LABELS "e2ap;dapp")
+
+add_executable(llc_control_test llc/llc_control_test.cpp)
+target_link_libraries(llc_control_test
+        ocudu_llc_service
+        e2sm_llc_asn1
+        ocudu_slot_control
+        ocudu_seams
+        ocudu_support
+        ocudulog
+        GTest::gtest
+        ocudu_gtest_main)
+target_include_directories(llc_control_test PRIVATE ${CMAKE_SOURCE_DIR})
+gtest_discover_tests(llc_control_test PROPERTIES LABELS "e2ap;dapp")
