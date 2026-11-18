@@ -69,17 +69,30 @@ add_executable(dapp_runtime_test
   lifecycle_test.cpp
   $<TARGET_OBJECTS:dapp_c_abi_compile_test>)
 if (ENABLE_E3)
-  target_sources(dapp_runtime_test PRIVATE)
+  target_sources(dapp_runtime_test PRIVATE embedded_agent_test.cpp)
+  # Separate executable: allocator instrumentation must not affect unrelated
+  # runtime/lifecycle tests or dynamically loaded fixtures.
+  add_executable(dapp_telemetry_allocation_test telemetry_allocation_test.cpp)
+  target_link_libraries(dapp_telemetry_allocation_test ocudu_dapp_runtime ocudu_gtest_main)
+  add_test(NAME dapp_telemetry_isolation.no_producer_allocation COMMAND dapp_telemetry_allocation_test)
+  set_tests_properties(dapp_telemetry_isolation.no_producer_allocation PROPERTIES TIMEOUT 30 LABELS "dapp;e3;isolation")
   target_compile_definitions(dapp_runtime_test PRIVATE OCUDU_DAPP_TEST_E3=1)
   if (ENABLE_E3_ASN1_CODEC)
     target_sources(dapp_runtime_test PRIVATE
       e3_aper_codec_test.cpp
-      e3ap_codec_test.cpp)
+      local_connector_test.cpp
+      e3ap_codec_test.cpp
+      e3ap_asn1_codec_test.cpp
+      telemetry_publisher_test.cpp
+      e3ap_sctp_server_test.cpp)
     target_link_libraries(dapp_runtime_test
       ocudu_dapp_e3_codec ocudu_dapp_e3_client ocudu_dapp_e3_local ocudu_dapp_e3ap_codec ocudu_dapp_e3_sctp)
     target_compile_definitions(dapp_runtime_test PRIVATE OCUDU_DAPP_TEST_LOCAL_E3=1)
-    if (OCUDU_DAPP_E3DP_CARRIER)
-    endif ()
+
+    # The hand-written E3AP Protobuf codec, on its own: it needs nothing but the E3AP codecs.
+    add_executable(dapp_e3ap_protobuf_codec_test e3ap_protobuf_codec_test.cpp)
+    target_link_libraries(dapp_e3ap_protobuf_codec_test ocudu_dapp_e3ap_codec GTest::gtest ocudu_gtest_main)
+    gtest_discover_tests(dapp_e3ap_protobuf_codec_test PROPERTIES LABELS "dapp;e3;protobuf")
 
     # Loopback E3 agent used by the Python client tests and manual interop runs.
     add_executable(e3ap_test_server fixtures/e3ap_test_server.cpp)
@@ -88,6 +101,12 @@ if (ENABLE_E3)
 
     find_program(DAPP_TEST_PYTHON_EXECUTABLE python3)
     if (DAPP_TEST_PYTHON_EXECUTABLE)
+      add_test(NAME dapp_e3ap_libe3.report
+        COMMAND ${DAPP_TEST_PYTHON_EXECUTABLE} ${PROJECT_SOURCE_DIR}/python/tests/test_libe3_interop_report.py)
+      set_tests_properties(dapp_e3ap_libe3.report PROPERTIES TIMEOUT 30 LABELS "dapp;e3;python;interop")
+      add_test(NAME dapp_e3_shared_region.validation
+        COMMAND ${DAPP_TEST_PYTHON_EXECUTABLE} ${PROJECT_SOURCE_DIR}/python/tests/test_shared_region.py)
+      set_tests_properties(dapp_e3_shared_region.validation PROPERTIES TIMEOUT 30 LABELS "dapp;e3;python")
       execute_process(
         COMMAND ${DAPP_TEST_PYTHON_EXECUTABLE} -c "import asn1tools"
         RESULT_VARIABLE DAPP_TEST_ASN1TOOLS_RESULT
@@ -110,8 +129,50 @@ if (ENABLE_E3)
           ENVIRONMENT "OCUDU_E3_SCHEMA_DIR=${PROJECT_SOURCE_DIR}/schemas/e3"
           TIMEOUT 120
           LABELS "dapp;e3;python")
+        # Structural and byte-level gate against the vendored upstream libe3 E3AP module.
+        add_test(NAME dapp_e3ap_libe3.interop
+          COMMAND ${DAPP_TEST_PYTHON_EXECUTABLE} ${PROJECT_SOURCE_DIR}/python/tests/test_libe3_interop.py)
+        set_tests_properties(dapp_e3ap_libe3.interop PROPERTIES
+          ENVIRONMENT "OCUDU_E3_SCHEMA_DIR=${PROJECT_SOURCE_DIR}/schemas/e3"
+          TIMEOUT 120
+          LABELS "dapp;e3;python;interop")
       endif ()
     endif ()
+    # The hand-written E3AP Protobuf codec against libprotobuf built from the vendored libe3 schema
+    # and from the shared-grammar schema, its wire superset (needs libprotobuf-dev and
+    # protobuf-compiler; the gNB itself never links libprotobuf).
+    find_package(Protobuf QUIET)
+    if (Protobuf_FOUND AND Protobuf_PROTOC_EXECUTABLE)
+      set(DAPP_E3AP_PROTO_OUT ${CMAKE_CURRENT_BINARY_DIR}/e3ap_proto)
+      set(DAPP_E3AP_LIBE3_PROTO)
+      set(DAPP_E3AP_SHARED_PROTO ${PROJECT_SOURCE_DIR}/schemas/e3/protobuf/e3ap-shared-1.0.0.proto)
+      file(MAKE_DIRECTORY ${DAPP_E3AP_PROTO_OUT})
+      add_custom_command(
+        OUTPUT ${DAPP_E3AP_PROTO_OUT}/e3ap-1.0.0.pb.cc ${DAPP_E3AP_PROTO_OUT}/e3ap-1.0.0.pb.h
+               ${DAPP_E3AP_PROTO_OUT}/e3ap-shared-1.0.0.pb.cc ${DAPP_E3AP_PROTO_OUT}/e3ap-shared-1.0.0.pb.h
+        COMMAND ${Protobuf_PROTOC_EXECUTABLE} --cpp_out=${DAPP_E3AP_PROTO_OUT}
+                -I ${PROJECT_SOURCE_DIR}/schemas/e3/interop/libe3 ${DAPP_E3AP_LIBE3_PROTO}
+        COMMAND ${Protobuf_PROTOC_EXECUTABLE} --cpp_out=${DAPP_E3AP_PROTO_OUT}
+                -I ${PROJECT_SOURCE_DIR}/schemas/e3/protobuf ${DAPP_E3AP_SHARED_PROTO}
+        DEPENDS ${DAPP_E3AP_LIBE3_PROTO} ${DAPP_E3AP_SHARED_PROTO}
+        COMMENT "protoc: E3AP libe3 and shared-grammar schemas")
+      add_library(dapp_e3ap_proto_messages STATIC
+        ${DAPP_E3AP_PROTO_OUT}/e3ap-1.0.0.pb.cc ${DAPP_E3AP_PROTO_OUT}/e3ap-shared-1.0.0.pb.cc)
+      target_include_directories(dapp_e3ap_proto_messages SYSTEM PUBLIC ${DAPP_E3AP_PROTO_OUT})
+      target_link_libraries(dapp_e3ap_proto_messages PUBLIC protobuf::libprotobuf)
+      # Generated code: libprotobuf wants RTTI and is not held to the project's warning set.
+      target_compile_options(dapp_e3ap_proto_messages PRIVATE -w -frtti)
+      add_executable(dapp_e3ap_protobuf_conformance_test e3ap_protobuf_conformance_test.cpp)
+      target_compile_options(dapp_e3ap_protobuf_conformance_test PRIVATE -frtti)
+      target_link_libraries(dapp_e3ap_protobuf_conformance_test
+        dapp_e3ap_proto_messages ocudu_dapp_e3ap_codec GTest::gtest ocudu_gtest_main)
+      gtest_discover_tests(dapp_e3ap_protobuf_conformance_test PROPERTIES LABELS "dapp;e3;interop;protobuf")
+    else ()
+      message(WARNING "E3AP Protobuf conformance test not built: install libprotobuf-dev and protobuf-compiler")
+    endif ()
+
+    # End-to-end tests against the real upstream libe3 (opt-in, see the README there).
+    add_subdirectory(${PROJECT_SOURCE_DIR}/tests/interop/libe3 ${CMAKE_CURRENT_BINARY_DIR}/interop/libe3)
   endif ()
 endif ()
 if (OCUDU_DAPP_CLASS_C_METADATA)

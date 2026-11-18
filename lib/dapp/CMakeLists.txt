@@ -61,6 +61,212 @@ if (NOT DISABLE_MBEDTLS)
   target_link_libraries(ocudu_dapp_runtime PRIVATE ${MBEDTLS_LIBRARIES})
 endif ()
 
+if (ENABLE_E3)
+  target_sources(ocudu_dapp_runtime PRIVATE
+    e3/embedded_agent.cpp
+    e3/management_service.cpp)
+  set(E3_SCHEMA ${PROJECT_SOURCE_DIR}/schemas/e3/e3sm-ocudu-dapp-mgmt-v1.asn1)
+  # Additional modules carried over the SCTP E3AP endpoint. Every module is
+  # compiled into the same asn1c library so the codecs share one runtime.
+  set(E3_SCHEMAS
+    ${E3_SCHEMA}
+    ${PROJECT_SOURCE_DIR}/schemas/e3/e3sm-ocudu-telemetry-v1.asn1
+    ${PROJECT_SOURCE_DIR}/schemas/e3/e3sm-ocudu-dapp-mgmt-carrier-v1.asn1)
+  find_program(ASN1TOOLS_EXECUTABLE asn1tools)
+  if (ASN1TOOLS_EXECUTABLE)
+    set(E3_SCHEMA_IR ${CMAKE_CURRENT_BINARY_DIR}/e3-schemas.json)
+    add_custom_command(
+      OUTPUT ${E3_SCHEMA_IR}
+      COMMAND ${ASN1TOOLS_EXECUTABLE} parse ${E3_SCHEMAS} ${E3_SCHEMA_IR}
+      DEPENDS ${E3_SCHEMAS}
+      COMMENT "Validating OCUDU E3 ASN.1 modules")
+    add_custom_target(ocudu_e3_schema_check DEPENDS ${E3_SCHEMA_IR})
+    add_dependencies(ocudu_dapp_runtime ocudu_e3_schema_check)
+  else ()
+    message(WARNING "asn1tools not found; OCUDU E3 ASN.1 validation is unavailable")
+  endif ()
+
+  if (ENABLE_E3_ASN1_CODEC)
+    # The pinned generator (third_party/asn1c) is built at configure time; see
+    # cmake/modules/OCUDUAsn1c.cmake for the overrides.
+    include(${PROJECT_SOURCE_DIR}/cmake/modules/OCUDUAsn1c.cmake)
+    if (NOT ASN1C_EXECUTABLE)
+      message(FATAL_ERROR "ENABLE_E3_ASN1_CODEC requires asn1c: check out third_party/asn1c "
+        "(git submodule update --init) or set ASN1C_EXECUTABLE")
+    endif ()
+    # The vendored libe3 grammar must be the submodule's file.
+    set(E3_LIBE3_SUBMODULE_SCHEMA)
+    if (EXISTS ${E3_LIBE3_SUBMODULE_SCHEMA})
+      file(READ ${E3_LIBE3_SUBMODULE_SCHEMA} E3_LIBE3_UPSTREAM_TEXT)
+      file(READ E3_LIBE3_VENDORED_TEXT)
+      string(FIND "${E3_LIBE3_VENDORED_TEXT}" "${E3_LIBE3_UPSTREAM_TEXT}" E3_LIBE3_VENDORED_MATCH)
+      if (E3_LIBE3_VENDORED_MATCH EQUAL -1)
+        message(FATAL_ERROR "schemas/e3/interop/libe3/e3ap-1.0.0.asn1 differs from third_party/libe3; re-vendor it")
+      endif ()
+    endif ()
+    # Likewise its Protobuf schema (schemas/e3/protobuf/e3ap-shared-1.0.0.proto is a wire superset of it).
+    set(E3_LIBE3_SUBMODULE_PROTO)
+    if (EXISTS ${E3_LIBE3_SUBMODULE_PROTO})
+      file(READ ${E3_LIBE3_SUBMODULE_PROTO} E3_LIBE3_UPSTREAM_PROTO)
+      file(READ E3_LIBE3_VENDORED_PROTO)
+      string(FIND "${E3_LIBE3_VENDORED_PROTO}" "${E3_LIBE3_UPSTREAM_PROTO}" E3_LIBE3_VENDORED_PROTO_MATCH)
+      if (E3_LIBE3_VENDORED_PROTO_MATCH EQUAL -1)
+        message(FATAL_ERROR "schemas/e3/interop/libe3/e3ap-1.0.0.proto differs from third_party/libe3; re-vendor it")
+      endif ()
+    endif ()
+
+    set(E3_ASN1_GENERATED_DIR ${CMAKE_CURRENT_BINARY_DIR}/e3sm_asn1)
+    math(EXPR E3_ASN1_LONG_BITS "${CMAKE_SIZEOF_VOID_P} * 8")
+    if (NOT E3_ASN1_LONG_BITS EQUAL 32 AND NOT E3_ASN1_LONG_BITS EQUAL 64)
+      message(FATAL_ERROR "Unsupported target long width for E3 ASN.1 generation")
+    endif ()
+    file(MAKE_DIRECTORY ${E3_ASN1_GENERATED_DIR})
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${E3_SCHEMAS})
+    file(GLOB E3_ASN1_STALE ${E3_ASN1_GENERATED_DIR}/*.c ${E3_ASN1_GENERATED_DIR}/*.h)
+    if (E3_ASN1_STALE)
+      file(REMOVE ${E3_ASN1_STALE})
+    endif ()
+    execute_process(
+      COMMAND ${ASN1C_EXECUTABLE}
+        -pdu=ManagementRequest -pdu=ManagementResponse
+        -pdu=Telemetry-IndicationData -pdu=Telemetry-RanFunctionData
+        -pdu=Telemetry-SubscriptionData -pdu=Mgmt-RanFunctionData
+        -gen-APER -no-gen-UPER -no-gen-JER -no-gen-BER -no-gen-XER
+        -no-gen-CBOR -no-gen-OER -no-gen-print -no-gen-random-fill
+        -fgen-only-pdu-deps -fno-include-deps -fcompound-names
+        -findirect-choice -flong-size=${E3_ASN1_LONG_BITS} -no-gen-example
+        -D ${E3_ASN1_GENERATED_DIR} ${E3_SCHEMAS}
+      RESULT_VARIABLE E3_ASN1C_RESULT
+      OUTPUT_QUIET ERROR_VARIABLE E3_ASN1C_ERROR)
+    if (NOT E3_ASN1C_RESULT EQUAL 0)
+      message(FATAL_ERROR "asn1c failed to generate the E3 APER codec: ${E3_ASN1C_ERROR}")
+    endif ()
+
+    file(GLOB E3_ASN1_SOURCES CONFIGURE_DEPENDS ${E3_ASN1_GENERATED_DIR}/*.c)
+    add_library(ocudu_dapp_e3sm_asn1 STATIC ${E3_ASN1_SOURCES})
+    set_target_properties(ocudu_dapp_e3sm_asn1 PROPERTIES
+      EXPORT_NAME DAppE3Asn1
+      POSITION_INDEPENDENT_CODE ON)
+    target_include_directories(ocudu_dapp_e3sm_asn1 SYSTEM PRIVATE ${E3_ASN1_GENERATED_DIR})
+    target_compile_definitions(ocudu_dapp_e3sm_asn1 PRIVATE
+      ASN_DISABLE_BER_SUPPORT ASN_DISABLE_XER_SUPPORT ASN_DISABLE_OER_SUPPORT
+      ASN_DISABLE_UPER_SUPPORT ASN_DISABLE_PRINT_SUPPORT ASN_DISABLE_RFILL_SUPPORT
+      ASN_DISABLE_JER_SUPPORT ASN_DISABLE_CBOR_SUPPORT)
+    target_compile_options(ocudu_dapp_e3sm_asn1 PRIVATE -w)
+    target_link_libraries(ocudu_dapp_e3sm_asn1 PUBLIC m)
+
+    # The shared E3AP grammar (schemas/e3/e3ap-shared-1.0.0.asn1): libe3's E3AP 1.0.0
+    # root with the additions libe3 and OCUDU both declare. Generated with a type
+    # prefix (E3AP_) so its names never meet the service-model modules'. Only the
+    # prefixed module files are compiled here; the asn1c runtime is shared with
+    # ocudu_dapp_e3sm_asn1 (same generator, same skeletons), except for the few
+    # runtime units the service models never needed.
+    set(E3_LIBE3_SCHEMA ${PROJECT_SOURCE_DIR}/schemas/e3/e3ap-shared-1.0.0.asn1)
+    set(E3_LIBE3_GENERATED_DIR ${CMAKE_CURRENT_BINARY_DIR}/e3ap_asn1)
+    file(MAKE_DIRECTORY ${E3_LIBE3_GENERATED_DIR})
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${E3_LIBE3_SCHEMA})
+    file(GLOB E3_LIBE3_STALE ${E3_LIBE3_GENERATED_DIR}/*.c ${E3_LIBE3_GENERATED_DIR}/*.h)
+    if (E3_LIBE3_STALE)
+      file(REMOVE ${E3_LIBE3_STALE})
+    endif ()
+    execute_process(
+      COMMAND ${ASN1C_EXECUTABLE}
+        -pdu=E3-PDU
+        -gen-APER -no-gen-UPER -no-gen-JER -no-gen-BER -no-gen-XER
+        -no-gen-CBOR -no-gen-OER -no-gen-print -no-gen-random-fill
+        -fgen-only-pdu-deps -fno-include-deps -fcompound-names
+        -findirect-choice -flong-size=${E3_ASN1_LONG_BITS} -no-gen-example
+        -fprefix=E3AP_
+        -D ${E3_LIBE3_GENERATED_DIR} ${E3_LIBE3_SCHEMA}
+      RESULT_VARIABLE E3_LIBE3_ASN1C_RESULT
+      OUTPUT_QUIET ERROR_VARIABLE E3_LIBE3_ASN1C_ERROR)
+    if (NOT E3_LIBE3_ASN1C_RESULT EQUAL 0)
+      message(FATAL_ERROR "asn1c failed to generate the E3AP codec: ${E3_LIBE3_ASN1C_ERROR}")
+    endif ()
+    file(GLOB E3_LIBE3_MODULE_SOURCES CONFIGURE_DEPENDS ${E3_LIBE3_GENERATED_DIR}/E3AP_*.c)
+    file(GLOB E3_LIBE3_RUNTIME_SOURCES CONFIGURE_DEPENDS ${E3_LIBE3_GENERATED_DIR}/*.c)
+    foreach (runtime_source ${E3_LIBE3_RUNTIME_SOURCES})
+      get_filename_component(runtime_name ${runtime_source} NAME)
+      if (runtime_name MATCHES "^E3AP_" OR EXISTS ${E3_ASN1_GENERATED_DIR}/${runtime_name})
+        continue()
+      endif ()
+      list(APPEND E3_LIBE3_MODULE_SOURCES ${runtime_source})
+    endforeach ()
+    add_library(ocudu_dapp_libe3_asn1 STATIC ${E3_LIBE3_MODULE_SOURCES})
+    set_target_properties(ocudu_dapp_libe3_asn1 PROPERTIES
+      EXPORT_NAME DAppLibE3Asn1
+      POSITION_INDEPENDENT_CODE ON)
+    target_include_directories(ocudu_dapp_libe3_asn1 SYSTEM PRIVATE ${E3_ASN1_GENERATED_DIR} ${E3_LIBE3_GENERATED_DIR})
+    target_compile_definitions(ocudu_dapp_libe3_asn1 PRIVATE
+      ASN_DISABLE_BER_SUPPORT ASN_DISABLE_XER_SUPPORT ASN_DISABLE_OER_SUPPORT
+      ASN_DISABLE_UPER_SUPPORT ASN_DISABLE_PRINT_SUPPORT ASN_DISABLE_RFILL_SUPPORT
+      ASN_DISABLE_JER_SUPPORT ASN_DISABLE_CBOR_SUPPORT)
+    target_compile_options(ocudu_dapp_libe3_asn1 PRIVATE -w)
+    target_link_libraries(ocudu_dapp_libe3_asn1 PUBLIC ocudu_dapp_e3sm_asn1)
+
+    add_library(ocudu_dapp_e3_codec STATIC e3/aper_codec.cpp)
+    set_target_properties(ocudu_dapp_e3_codec PROPERTIES
+      EXPORT_NAME DAppE3Codec
+      POSITION_INDEPENDENT_CODE ON)
+    target_include_directories(ocudu_dapp_e3_codec PRIVATE ${PROJECT_SOURCE_DIR}/include)
+    target_include_directories(ocudu_dapp_e3_codec SYSTEM PRIVATE ${E3_ASN1_GENERATED_DIR})
+    target_link_libraries(ocudu_dapp_e3_codec PUBLIC ocudu_dapp_e3sm_asn1 ocudu_dapp_management)
+
+    # Management client used by out-of-tree consumers (ref_*_e3_cpu, Python pybind).
+    # PUBLIC link of codec so a shared MODULE that links only the client still
+    # pulls the full APER stack; PIC so that MODULE is linkable.
+    add_library(ocudu_dapp_e3_client STATIC e3/local_client.cpp)
+    add_library(OCUDU::DAppManagementClient ALIAS ocudu_dapp_e3_client)
+    set_target_properties(ocudu_dapp_e3_client PROPERTIES
+      EXPORT_NAME DAppManagementClient
+      POSITION_INDEPENDENT_CODE ON)
+    target_include_directories(ocudu_dapp_e3_client PUBLIC
+      $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/include>
+      $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
+    target_link_libraries(ocudu_dapp_e3_client PUBLIC ocudu_dapp_e3_codec)
+
+    add_library(ocudu_dapp_e3_local STATIC e3/local_connector.cpp)
+    target_include_directories(ocudu_dapp_e3_local PUBLIC ${PROJECT_SOURCE_DIR}/include)
+    target_link_libraries(ocudu_dapp_e3_local PUBLIC ocudu_dapp_e3_codec PRIVATE ocudu_dapp_runtime fmt)
+
+    # E3AP codecs: the shared grammar in APER and Protobuf, plus the telemetry and
+    # management-carrier service models. Independent clients may link it without the runtime.
+    add_library(ocudu_dapp_e3ap_codec STATIC
+      e3/e3ap_codec.cpp e3/e3ap_asn1_codec.cpp e3/e3ap_protobuf_codec.cpp
+      e3/e3ap_protocol.cpp)
+    set_target_properties(ocudu_dapp_e3ap_codec PROPERTIES
+      EXPORT_NAME DAppE3apCodec
+      POSITION_INDEPENDENT_CODE ON)
+    target_include_directories(ocudu_dapp_e3ap_codec PUBLIC
+      $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/include>
+      $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
+    target_include_directories(ocudu_dapp_e3ap_codec SYSTEM PRIVATE ${E3_ASN1_GENERATED_DIR} ${E3_LIBE3_GENERATED_DIR})
+    target_link_libraries(ocudu_dapp_e3ap_codec PUBLIC ocudu_dapp_e3sm_asn1 ocudu_dapp_libe3_asn1 ocudu_dapp_management)
+
+    # SCTP carriers: shared association core and E3AP endpoint. The telemetry
+    # publisher bridges upper-PHY diagnostics into the portable data store; it
+    # depends only on headers from the PHY tree.
+    add_library(ocudu_dapp_e3_sctp STATIC
+      e3/sctp_association_server.cpp
+      e3/e3ap_sctp_server.cpp
+      e3/zmq_association_server.cpp
+      e3/telemetry_publisher.cpp
+      e3/ran_functions/ran_function.cpp
+      e3/ran_functions/management_function.cpp
+      e3/ran_functions/telemetry_function.cpp)
+    target_include_directories(ocudu_dapp_e3_sctp PUBLIC ${PROJECT_SOURCE_DIR}/include)
+    target_link_libraries(ocudu_dapp_e3_sctp PUBLIC ocudu_dapp_e3ap_codec ocudu_dapp_e3_codec PRIVATE ocudu_dapp_runtime)
+    # libe3's ZMQ link layer (RAN side), for libe3 dApps that do not speak SCTP. Compiled in only with
+    # libzmq; instantiated only when the E3AP server configuration asks for it.
+    if (ZEROMQ_FOUND)
+      target_compile_definitions(ocudu_dapp_e3_sctp PRIVATE OCUDU_DAPP_E3_HAVE_ZMQ=1)
+      target_include_directories(ocudu_dapp_e3_sctp SYSTEM PRIVATE ${ZEROMQ_INCLUDE_DIRS})
+      target_link_libraries(ocudu_dapp_e3_sctp PRIVATE ${ZEROMQ_LIBRARIES})
+    endif ()
+
+  endif ()
+endif ()
+
 find_program(FLATC_EXECUTABLE flatc)
 find_path(FLATBUFFERS_INCLUDE_DIR flatbuffers/verifier.h)
 if (FLATC_EXECUTABLE AND FLATBUFFERS_INCLUDE_DIR)

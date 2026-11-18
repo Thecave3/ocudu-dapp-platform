@@ -82,6 +82,7 @@ option(ENABLE_SCHEDTRACE     "Enable the scheduler event tracer"            OFF)
 option(ENABLE_DAPP           "Enable the stable OCUDU dApp SDK and runtime"  ON)
 option(ENABLE_E3             "Enable the embedded E3 dApp management agent" ON)
 option(ENABLE_E3_ASN1_CODEC  "Generate the E3 dApp management APER codec"    ON)
+option(OCUDU_DAPP_LIBE3_INTEROP "Build upstream libe3 and the OCUDU <-> libe3 end-to-end interoperability tests" OFF)
 option(DISABLE_MBEDTLS       "Disable MBEDTLS library and related apps"     OFF)
 option(DISABLE_SCTP          "Disable SCTP library and related apps"        OFF)
 option(BUILD_TESTING         "Compile tests"                                ON)
@@ -114,11 +115,6 @@ if(ENABLE_DAPP)
     set(OCUDU_DAPP_CLASS_C_METADATA ON)
   else()
     set(OCUDU_DAPP_CLASS_C_METADATA OFF)
-  endif()
-  if(ENABLE_E3 AND ENABLE_E3_ASN1_CODEC AND OCUDU_DAPP_CLASS_C_METADATA)
-    set(OCUDU_DAPP_E3DP_CARRIER ON)
-  else()
-    set(OCUDU_DAPP_E3DP_CARRIER OFF)
   endif()
 endif()
 # Set linker options and default value.
@@ -894,6 +890,7 @@ if(ENABLE_DAPP)
     install(TARGETS
       ocudu_dapp_management
       ocudu_dapp_e3sm_asn1
+      ocudu_dapp_libe3_asn1
       ocudu_dapp_e3_codec
       ocudu_dapp_e3_client
       ocudu_dapp_e3ap_codec
@@ -912,6 +909,8 @@ if(ENABLE_DAPP)
     install(FILES
       ${PROJECT_SOURCE_DIR}/include/ocudu/dapp/e3/aper_codec.h
       ${PROJECT_SOURCE_DIR}/include/ocudu/dapp/e3/e3ap_codec.h
+      ${PROJECT_SOURCE_DIR}/include/ocudu/dapp/e3/e3ap_asn1_codec.h
+      ${PROJECT_SOURCE_DIR}/include/ocudu/dapp/e3/e3ap_protobuf_codec.h
       ${PROJECT_SOURCE_DIR}/include/ocudu/dapp/e3/e3ap_protocol.h
       ${PROJECT_SOURCE_DIR}/include/ocudu/dapp/e3/local_client.h
       ${PROJECT_SOURCE_DIR}/include/ocudu/dapp/e3/management_protocol.h
@@ -922,9 +921,16 @@ if(ENABLE_DAPP)
       COMPONENT dapp_sdk)
     install(FILES
       ${PROJECT_SOURCE_DIR}/schemas/e3/e3sm-ocudu-dapp-mgmt-v1.asn1
+      ${PROJECT_SOURCE_DIR}/schemas/e3/e3ap-shared-1.0.0.asn1
       ${PROJECT_SOURCE_DIR}/schemas/e3/e3sm-ocudu-telemetry-v1.asn1
       ${PROJECT_SOURCE_DIR}/schemas/e3/e3sm-ocudu-dapp-mgmt-carrier-v1.asn1
       DESTINATION ${OCUDU_DAPP_SCHEMA_DIR}
+      COMPONENT dapp_sdk)
+    install(FILES
+      DESTINATION ${OCUDU_DAPP_SCHEMA_DIR}/interop/libe3
+      COMPONENT dapp_sdk)
+    install(FILES ${PROJECT_SOURCE_DIR}/schemas/e3/protobuf/e3ap-shared-1.0.0.proto
+      DESTINATION ${OCUDU_DAPP_SCHEMA_DIR}/protobuf
       COMPONENT dapp_sdk)
     # Python E3 client: independent dApps import it from
     # <prefix>/share/ocudu/dapp/python and find the schemas one level up.

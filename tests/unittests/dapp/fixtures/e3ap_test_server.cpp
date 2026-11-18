@@ -2,10 +2,11 @@
 // SPDX-License-Identifier: BSD-3-Clause-Clear
 //
 // Loopback E3 agent for cross-language tests: hosts the management service, the
-// portable data store, the telemetry publisher, the E3AP SCTP endpoint, and
-// (when built) the E3 data-profile endpoint. Synthetic PUSCH symbol, CRC, SRS
-// and gNB JSON telemetry is published every few milliseconds until stdin is
-// closed. The bound ports are printed as "e3ap_port N" / "e3dp_port N".
+// portable data store, the telemetry publisher and the E3AP SCTP endpoint.
+// Synthetic PUSCH symbol, CRC, SRS and gNB JSON telemetry is published every
+// few milliseconds until stdin is closed. The bound port is printed as
+// "e3ap_port N". The endpoint listens on 127.0.0.1 unless --bind-address names
+// another address (0.0.0.0 to serve other containers or hosts).
 
 #include "ocudu/dapp/e3/e3_connection_registry.h"
 #include "ocudu/dapp/e3/e3ap_sctp_server.h"
@@ -13,9 +14,6 @@
 #include "ocudu/dapp/e3/management_service.h"
 #include "ocudu/dapp/e3/telemetry_publisher.h"
 #include "ocudu/dapp/runtime/instance_manager.h"
-#ifdef OCUDU_DAPP_E3DP_CARRIER
-#include "ocudu/dapp/e3/e3dp_sctp_server.h"
-#endif
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -23,6 +21,7 @@
 #include <cstdio>
 #include <cstring>
 #include <iostream>
+#include <sstream>
 #include <string>
 #include <thread>
 #include <vector>
@@ -35,10 +34,15 @@ namespace {
 
 struct options {
   std::string catalog{"/tmp"};
+  std::string bind_address{"127.0.0.1"};
   uint16_t    e3ap_port{0};
-  uint16_t    e3dp_port{0};
   unsigned    period_ms{10};
-  bool        e3dp{true};
+  /// libe3 ZMQ link layer instead of SCTP: an ipc directory (setup/e3_socket/dapp_socket inside it) or
+  /// a TCP base port (setup = base, publisher = base + 1, subscriber = base + 9, as libe3's 9990/9991/9999).
+  std::string zmq_ipc_dir;
+  uint16_t    zmq_tcp_port{0};
+  /// ZMQ link encoding: "asn1" (APER, default) or "protobuf". SCTP detects it per association.
+  std::string zmq_encoding{"asn1"};
 };
 
 options parse(int argc, char** argv)
@@ -49,14 +53,24 @@ options parse(int argc, char** argv)
     const std::string value  = argv[index + 1];
     if (option == "--catalog") {
       result.catalog = value;
+    } else if (option == "--bind-address") {
+      result.bind_address = value;
     } else if (option == "--e3ap-port") {
       result.e3ap_port = static_cast<uint16_t>(std::stoul(value));
-    } else if (option == "--e3dp-port") {
-      result.e3dp_port = static_cast<uint16_t>(std::stoul(value));
     } else if (option == "--period-ms") {
       result.period_ms = static_cast<unsigned>(std::stoul(value));
-    } else if (option == "--e3dp") {
-      result.e3dp = value != "0" && value != "off";
+    } else if (option == "--zmq-ipc-dir") {
+      result.zmq_ipc_dir = value;
+    } else if (option == "--zmq-tcp-port") {
+      result.zmq_tcp_port = static_cast<uint16_t>(std::stoul(value));
+    } else if (option == "--zmq-encoding") {
+      if (value != "asn1" && value != "protobuf") {
+        std::fprintf(stderr, "--zmq-encoding must be asn1 or protobuf\n");
+        std::exit(2);
+      }
+      result.zmq_encoding = value;
+    } else if (option == "--e3dp" || option == "--e3dp-port") {
+      // Accepted and ignored: external test launchers pass them.
     } else {
       std::fprintf(stderr, "unknown option %s\n", option.c_str());
       std::exit(2);
@@ -108,31 +122,54 @@ int main(int argc, char** argv)
   }
 
   e3ap_sctp_server_config e3ap_config;
+  e3ap_config.transport.bind_address = opts.bind_address;
   e3ap_config.transport.port         = opts.e3ap_port;
   e3ap_config.transport.timer_period = std::chrono::milliseconds(2);
   e3ap_config.ran_identifier         = "ocudu-e3-test-agent";
   e3ap_config.cell_ids               = {0};
+  const bool zmq                     = !opts.zmq_ipc_dir.empty() || opts.zmq_tcp_port != 0;
+  if (!opts.zmq_ipc_dir.empty()) {
+    zmq_carrier_config zmq_config;
+    zmq_config.setup_endpoint      = "ipc://" + opts.zmq_ipc_dir + "/setup";
+    zmq_config.publisher_endpoint  = "ipc://" + opts.zmq_ipc_dir + "/e3_socket";
+    zmq_config.subscriber_endpoint = "ipc://" + opts.zmq_ipc_dir + "/dapp_socket";
+    zmq_config.timer_period        = std::chrono::milliseconds(2);
+    zmq_config.encoding = opts.zmq_encoding == "protobuf" ? e3ap_encoding::protobuf : e3ap_encoding::aper;
+    e3ap_config.zmq                = zmq_config;
+  } else if (opts.zmq_tcp_port != 0) {
+    const std::string  bind = "tcp://" + opts.bind_address + ":";
+    zmq_carrier_config zmq_config;
+    zmq_config.setup_endpoint      = bind + std::to_string(opts.zmq_tcp_port);
+    zmq_config.publisher_endpoint  = bind + std::to_string(opts.zmq_tcp_port + 1);
+    zmq_config.subscriber_endpoint = bind + std::to_string(opts.zmq_tcp_port + 9);
+    zmq_config.timer_period        = std::chrono::milliseconds(2);
+    zmq_config.encoding = opts.zmq_encoding == "protobuf" ? e3ap_encoding::protobuf : e3ap_encoding::aper;
+    e3ap_config.zmq                = zmq_config;
+  }
   auto e3ap                          = e3ap_sctp_server::create(&service, store.first, e3ap_config, connections);
   if (!e3ap) {
     std::fprintf(stderr, "e3ap: %s\n", e3ap.detail.c_str());
     return 1;
   }
+  std::printf("e3ap_transport %s\n", zmq ? "zmq" : "sctp");
   std::printf("e3ap_port %u\n", e3ap.server->port());
-#ifdef OCUDU_DAPP_E3DP_CARRIER
-  std::unique_ptr<e3dp_sctp_server> e3dp;
-  if (opts.e3dp) {
-    e3dp_sctp_server_config e3dp_config;
-    e3dp_config.transport.port = opts.e3dp_port;
-    e3dp_config.cells          = {{0, 3'500'000'000ULL, 0}};
-    auto created               = e3dp_sctp_server::create(service, store.first, e3dp_config);
-    if (!created) {
-      std::fprintf(stderr, "e3dp: %s\n", created.detail.c_str());
-      return 1;
-    }
-    e3dp = std::move(created.server);
-    std::printf("e3dp_port %u\n", e3dp->port());
-  }
-#endif
+  // Reports surface on stdout so interop tests can check what the RAN decoded (e.g. the libe3 sequenceId).
+  e3ap.server->set_dapp_report_handler([](const e3ap_dapp_report_event& event) {
+    std::printf("report %u %u %u %zu\n",
+                static_cast<unsigned>(event.dapp_identifier),
+                static_cast<unsigned>(event.ran_function_identifier),
+                static_cast<unsigned>(event.sequence_identifier.value_or(0)),
+                event.report_data.size());
+    std::fflush(stdout);
+  });
+  e3ap.server->set_xapp_control_response_handler([](const e3ap_xapp_control_response_event& event) {
+    std::printf("xapp_response %u %u %s %zu\n",
+                static_cast<unsigned>(event.dapp_identifier),
+                static_cast<unsigned>(event.response.request_id),
+                event.response.response_code == e3ap_response_code::positive ? "positive" : "negative",
+                event.response.control_outcome.size());
+    std::fflush(stdout);
+  });
   std::printf("ready\n");
   std::fflush(stdout);
 
@@ -196,11 +233,31 @@ int main(int argc, char** argv)
     }
   });
 
-  // Run until stdin closes so the parent test controls the lifetime.
+  // Run until stdin closes so the parent test controls the lifetime. "xapp <dapp id> <ran function>
+  // <hex> [<sequence> [ack]]" queues an E3-XAppControlAction to that dApp (the interop tests drive the
+  // xApp -> dApp direction this way) and answers "xapp sent" or "xapp refused" on stdout; with "ack"
+  // the control asks the dApp for an E3-ControlResponse, printed as "xapp_response" when it arrives.
   std::string line;
   while (std::getline(std::cin, line)) {
     if (line == "quit") {
       break;
+    }
+    if (line.rfind("xapp ", 0) == 0) {
+      unsigned    dapp_id = 0, ran_function = 0, sequence = 0;
+      std::string hex, ask;
+      std::istringstream(line.substr(5)) >> dapp_id >> ran_function >> hex >> sequence >> ask;
+      std::vector<uint8_t> data;
+      for (std::size_t index = 0; index + 1 < hex.size(); index += 2) {
+        data.push_back(static_cast<uint8_t>(std::stoul(hex.substr(index, 2), nullptr, 16)));
+      }
+      const bool sent =
+          e3ap.server->send_xapp_control_action(static_cast<uint16_t>(dapp_id),
+                                                static_cast<uint16_t>(ran_function),
+                                                std::move(data),
+                                                0,
+                                                sequence != 0 ? std::optional<uint32_t>(sequence) : std::nullopt,
+                                                ask == "ack");
+      std::cout << (sent ? "xapp sent" : "xapp refused") << std::endl;
     }
   }
   stop.store(true, std::memory_order_release);
