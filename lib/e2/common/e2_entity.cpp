@@ -12,6 +12,7 @@
 #include "e2_subscription_manager_impl.h"
 #include "ocudu/e2/e2.h"
 #include "ocudu/support/synchronization/sync_event.h"
+#include <algorithm>
 #include <thread>
 
 using namespace ocudu;
@@ -32,6 +33,7 @@ e2_entity::e2_entity(const e2ap_config& cfg_, e2_agent_dependencies dependencies
   for (auto& e2sm_module : dependencies.e2sm_modules) {
     auto [ran_func_id, oid, packer, interface] = std::move(e2sm_module);
     e2sm_handlers.push_back(std::move(packer));
+    interface->set_ran_function_update_notifier(this);
     e2sm_mngr->add_e2sm_service(oid, std::move(interface));
     subscription_mngr->add_ran_function_oid(ran_func_id, oid);
   }
@@ -124,6 +126,53 @@ void e2_entity::on_e2_disconnection()
       })) {
     logger.error("Failed to schedule RIC connection loss handling. Stopping subscriptions.");
     subscription_mngr->stop();
+  }
+}
+
+void e2_entity::on_ran_function_definition_update(const std::string& oid)
+{
+  // The RIC learns the description in force from the E2 Setup of the next connection.
+  if (stopped or not ric_connected) {
+    return;
+  }
+  // An update that has not started carries the description as it is when it starts, which covers this change too.
+  if (std::find(scheduled_service_updates.begin(), scheduled_service_updates.end(), oid) !=
+      scheduled_service_updates.end()) {
+    return;
+  }
+  scheduled_service_updates.push_back(oid);
+  if (not main_ctrl_loop.schedule(
+          [this, oid, request = e2_ric_service_update_message{}](coro_context<async_task<void>>& ctx) mutable {
+            CORO_BEGIN(ctx);
+            scheduled_service_updates.erase(
+                std::remove(scheduled_service_updates.begin(), scheduled_service_updates.end(), oid),
+                scheduled_service_updates.end());
+            if (stopped or not ric_connected) {
+              CORO_EARLY_RETURN();
+            }
+            {
+              std::optional<uint16_t> ran_function_id = e2sm_mngr->get_supported_ran_function_id(oid);
+              e2sm_interface*         e2sm            = e2sm_mngr->get_e2sm_interface(oid);
+              if (not ran_function_id.has_value() or e2sm == nullptr) {
+                logger.info("The RIC has not accepted the RAN function with OID {}, no RIC Service Update", oid);
+                CORO_EARLY_RETURN();
+              }
+              e2_ran_function_update update;
+              update.ran_function_id = ran_function_id.value();
+              update.oid             = oid;
+              update.definition      = e2sm->get_e2sm_packer().pack_ran_function_description();
+              update.revision        = e2sm->get_e2sm_packer().get_ran_function_revision();
+              if (update.definition.empty()) {
+                logger.error("Failed to pack the description of the RAN function with OID {}", oid);
+                CORO_EARLY_RETURN();
+              }
+              request.modified.push_back(std::move(update));
+            }
+            CORO_AWAIT(e2ap->handle_ric_service_update_request(request));
+            CORO_RETURN();
+          })) {
+    scheduled_service_updates.pop_back();
+    logger.error("Failed to schedule the RIC Service Update of the RAN function with OID {}", oid);
   }
 }
 

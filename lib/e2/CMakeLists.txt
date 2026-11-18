@@ -17,6 +17,7 @@ set(SOURCES
         procedures/e2ap_indication_procedure.cpp
         procedures/e2ap_ric_control_procedure.cpp
         procedures/e2ap_connection_update_procedure.cpp
+        procedures/e2ap_ric_service_update_procedure.cpp
         common/e2_connection_handler.cpp
         common/e2_node_component_config_collector.cpp
         common/e2_cu_cp_factory.cpp
@@ -31,6 +32,11 @@ set(SOURCES
         e2sm/e2sm_ccc/e2sm_ccc_impl.cpp
         e2sm/e2sm_ccc/e2sm_ccc_control_service_impl.cpp
         e2sm/e2sm_ccc/e2sm_ccc_control_action_du_executor.cpp
+        e2sm/e2sm_dapp/e2sm_dapp_asn1_packer.cpp
+        e2sm/e2sm_dapp/e2sm_dapp_impl.cpp
+        e2sm/e2sm_dapp/e2sm_dapp_control_service_impl.cpp
+        e2sm/e2sm_dapp/e2sm_dapp_factory.cpp
+        e2sm/e2sm_dapp/e2sm_dapp_bridge_relay.cpp
         e2sm/e2sm_kpm/e2sm_kpm_impl.cpp
         e2sm/e2sm_kpm/e2sm_kpm_asn1_packer.cpp
         e2sm/e2sm_rc/e2sm_rc_asn1_packer.cpp

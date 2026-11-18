@@ -3803,6 +3803,357 @@ TEST(dapp_e3ap_sctp_server, xapp_control_that_asks_gets_the_dapps_control_respon
   }
 }
 
+namespace {
+
+/// Ends of xApp controls that a test collects from the server thread.
+struct xapp_control_ends {
+  explicit xapp_control_ends(e3ap_sctp_server& server)
+  {
+    server.set_xapp_control_response_handler([this](const e3ap_xapp_control_response_event& event) {
+      std::lock_guard<std::mutex> lock(mutex);
+      seen.push_back(event);
+    });
+  }
+
+  bool wait_for(std::size_t count)
+  {
+    return wait_until([&] {
+      std::lock_guard<std::mutex> lock(mutex);
+      return seen.size() >= count;
+    });
+  }
+
+  std::vector<e3ap_xapp_control_response_event> all()
+  {
+    std::lock_guard<std::mutex> lock(mutex);
+    return seen;
+  }
+
+  std::mutex                                    mutex;
+  std::vector<e3ap_xapp_control_response_event> seen;
+};
+
+e3ap_xapp_control_request
+xapp_request(uint16_t dapp_id, uint64_t token, std::optional<uint32_t> sequence, bool request_ack = true)
+{
+  e3ap_xapp_control_request request;
+  request.dapp_identifier         = dapp_id;
+  request.ran_function_identifier = 10;
+  request.data                    = {static_cast<uint8_t>(token)};
+  request.sequence_identifier     = sequence;
+  request.request_ack             = request_ack;
+  request.token                   = token;
+  return request;
+}
+
+/// The dApp's answer to the xApp control that travelled in \p control.
+e3ap_pdu xapp_answer(const e3ap_pdu& control, uint16_t dapp_id, std::vector<uint8_t> outcome)
+{
+  e3ap_control_response answer;
+  answer.request_id              = control.id;
+  answer.dapp_identifier         = dapp_id;
+  answer.ran_function_identifier = 10;
+  answer.control_identifier      = 1;
+  answer.response_code           = e3ap_response_code::positive;
+  answer.control_outcome         = std::move(outcome);
+  e3ap_pdu reply;
+  reply.id      = control.id;
+  reply.message = answer;
+  return reply;
+}
+
+} // namespace
+
+TEST(dapp_e3ap_sctp_server, xapp_control_answers_name_their_control_by_token_and_sequence_in_any_order)
+{
+  for (const auto& kind : every_peer()) {
+    SCOPED_TRACE(kind.name);
+    fixture f;
+    auto    server = e3ap_sctp_server::create(&f.service, f.store, test_server_config(), f.connections);
+    ASSERT_TRUE(server) << server.detail;
+    xapp_control_ends ends(*server.server);
+    test_client       client(server.server->port(), kind);
+    auto              dapp_id = client.setup();
+    ASSERT_TRUE(dapp_id);
+
+    // Two controls in flight: one with the sequence of its xApp, one for which the agent assigns it.
+    ASSERT_EQ(server.server->submit_xapp_control(xapp_request(*dapp_id, 7001, 555)),
+              e3ap_xapp_control_admission::queued);
+    auto first = client.receive();
+    ASSERT_TRUE(first);
+    ASSERT_EQ(server.server->submit_xapp_control(xapp_request(*dapp_id, 7002, std::nullopt)),
+              e3ap_xapp_control_admission::queued);
+    auto second = client.receive();
+    ASSERT_TRUE(second);
+    const auto* first_action  = std::get_if<e3ap_xapp_control_action>(&first->message);
+    const auto* second_action = std::get_if<e3ap_xapp_control_action>(&second->message);
+    ASSERT_NE(first_action, nullptr);
+    ASSERT_NE(second_action, nullptr);
+    EXPECT_TRUE(first_action->request_ack);
+    EXPECT_EQ(first_action->sequence_identifier, std::optional<uint32_t>(555));
+    ASSERT_TRUE(second_action->sequence_identifier.has_value());
+    const uint32_t assigned = *second_action->sequence_identifier;
+    EXPECT_NE(assigned, 0U);
+    EXPECT_NE(first->id, second->id);
+
+    // The dApp answers the second control first.
+    ASSERT_TRUE(client.send(xapp_answer(*second, *dapp_id, {0x02})));
+    ASSERT_TRUE(ends.wait_for(1));
+    ASSERT_TRUE(client.send(xapp_answer(*first, *dapp_id, {0x01})));
+    ASSERT_TRUE(ends.wait_for(2));
+    auto seen = ends.all();
+    EXPECT_EQ(seen[0].status, e3ap_xapp_control_status::answered);
+    EXPECT_EQ(seen[0].token, 7002U);
+    EXPECT_EQ(seen[0].sequence_identifier, assigned);
+    EXPECT_EQ(seen[0].response.control_outcome, (std::vector<uint8_t>{0x02}));
+    EXPECT_EQ(seen[1].status, e3ap_xapp_control_status::answered);
+    EXPECT_EQ(seen[1].token, 7001U);
+    EXPECT_EQ(seen[1].sequence_identifier, 555U);
+    EXPECT_EQ(seen[1].response.control_outcome, (std::vector<uint8_t>{0x01}));
+    EXPECT_EQ(seen[1].dapp_identifier, *dapp_id);
+
+    // A second answer to an answered control, and an answer to a control that was never sent, end nothing.
+    ASSERT_TRUE(client.send(xapp_answer(*first, *dapp_id, {0x03})));
+    e3ap_pdu stray                                            = xapp_answer(*first, *dapp_id, {0x04});
+    stray.id                                                  = 123456;
+    std::get<e3ap_control_response>(stray.message).request_id = 123456;
+    ASSERT_TRUE(client.send(stray));
+    ASSERT_TRUE(wait_until([&] { return server.server->metrics().xapp_control_responses_unmatched == 2; }));
+    EXPECT_EQ(server.server->metrics().xapp_control_responses_received, 4U);
+    EXPECT_EQ(ends.all().size(), 2U);
+
+    // A control that does not ask is not awaited: an answer to it is unmatched too.
+    ASSERT_EQ(server.server->submit_xapp_control(xapp_request(*dapp_id, 7003, 556, false)),
+              e3ap_xapp_control_admission::queued);
+    auto quiet = client.receive();
+    ASSERT_TRUE(quiet);
+    ASSERT_NE(std::get_if<e3ap_xapp_control_action>(&quiet->message), nullptr);
+    EXPECT_FALSE(std::get<e3ap_xapp_control_action>(quiet->message).request_ack);
+    ASSERT_TRUE(client.send(xapp_answer(*quiet, *dapp_id, {0x05})));
+    ASSERT_TRUE(wait_until([&] { return server.server->metrics().xapp_control_responses_unmatched == 3; }));
+    EXPECT_EQ(ends.all().size(), 2U);
+    EXPECT_EQ(server.server->metrics().xapp_controls_unanswered, 0U);
+    server.server->set_xapp_control_response_handler(nullptr);
+  }
+}
+
+TEST(dapp_e3ap_sctp_server, submitted_xapp_control_is_refused_at_once_when_nobody_can_receive_it)
+{
+  for (const auto& kind : every_peer()) {
+    SCOPED_TRACE(kind.name);
+    fixture f;
+    auto    server = e3ap_sctp_server::create(&f.service, f.store, test_server_config(), f.connections);
+    ASSERT_TRUE(server) << server.detail;
+    xapp_control_ends ends(*server.server);
+    test_client       client(server.server->port(), kind);
+    auto              dapp_id = client.setup();
+    ASSERT_TRUE(dapp_id);
+    const auto records = f.connections->snapshot();
+    ASSERT_EQ(records.size(), 1U);
+
+    const auto before = server.server->metrics();
+    EXPECT_EQ(server.server->submit_xapp_control(xapp_request(static_cast<uint16_t>(*dapp_id + 9), 1, 1)),
+              e3ap_xapp_control_admission::dapp_not_connected);
+    auto stale                    = xapp_request(*dapp_id, 2, 2);
+    stale.expected_association_id = records[0].association_id + 1000;
+    EXPECT_EQ(server.server->submit_xapp_control(std::move(stale)), e3ap_xapp_control_admission::dapp_not_connected);
+    auto empty = xapp_request(*dapp_id, 3, 3);
+    empty.data.clear();
+    EXPECT_EQ(server.server->submit_xapp_control(std::move(empty)), e3ap_xapp_control_admission::invalid);
+    auto oversized = xapp_request(*dapp_id, 4, 4);
+    oversized.data.assign(e3ap_maximum_fragment_bytes + 1, 0);
+    EXPECT_EQ(server.server->submit_xapp_control(std::move(oversized)), e3ap_xapp_control_admission::invalid);
+
+    // Nothing was queued: the dApp hears nothing and no event follows.
+    EXPECT_TRUE(client.quiet());
+    EXPECT_TRUE(ends.all().empty());
+    EXPECT_EQ(server.server->metrics().xapp_controls_sent, before.xapp_controls_sent);
+    EXPECT_EQ(server.server->metrics().xapp_controls_dropped, before.xapp_controls_dropped);
+
+    // The association the caller learnt the dApp on is taken.
+    auto current                    = xapp_request(*dapp_id, 5, 5);
+    current.expected_association_id = records[0].association_id;
+    EXPECT_EQ(server.server->submit_xapp_control(std::move(current)), e3ap_xapp_control_admission::queued);
+    EXPECT_TRUE(client.receive_as<e3ap_xapp_control_action>());
+
+    // A stopped agent takes nothing.
+    client.disconnect();
+    server.server->stop();
+    EXPECT_EQ(server.server->submit_xapp_control(xapp_request(*dapp_id, 6, 6)),
+              e3ap_xapp_control_admission::dapp_not_connected);
+    server.server->set_xapp_control_response_handler(nullptr);
+  }
+}
+
+TEST(dapp_e3ap_sctp_server, queued_xapp_control_that_finds_no_dapp_ends_as_not_delivered)
+{
+  fixture f;
+  auto    server = e3ap_sctp_server::create(&f.service, f.store, test_server_config(), f.connections);
+  ASSERT_TRUE(server) << server.detail;
+  xapp_control_ends ends(*server.server);
+  // The agent flushes its queue while it has an association.
+  test_client resident(server.server->port());
+  ASSERT_TRUE(resident.setup());
+
+  // The queueing call takes a control for an identifier that no dApp holds. The flush finds nobody.
+  ASSERT_TRUE(server.server->send_xapp_control_action(77, 10, {0x01}, 0, 9001, true));
+  ASSERT_TRUE(ends.wait_for(1));
+  auto seen = ends.all();
+  EXPECT_EQ(seen[0].status, e3ap_xapp_control_status::not_delivered);
+  EXPECT_EQ(seen[0].dapp_identifier, 77U);
+  EXPECT_EQ(seen[0].sequence_identifier, 9001U);
+  EXPECT_EQ(seen[0].token, 0U);
+  EXPECT_NE(seen[0].received_ns, 0U);
+  EXPECT_EQ(server.server->metrics().xapp_controls_dropped, 1U);
+
+  // One that asked for no answer is reported too: it is the only news of it.
+  ASSERT_TRUE(server.server->send_xapp_control_action(78, 10, {0x01}));
+  ASSERT_TRUE(ends.wait_for(2));
+  EXPECT_EQ(ends.all()[1].status, e3ap_xapp_control_status::not_delivered);
+  EXPECT_EQ(ends.all()[1].dapp_identifier, 78U);
+  server.server->set_xapp_control_response_handler(nullptr);
+}
+
+TEST(dapp_e3ap_sctp_server, xapp_control_taken_for_a_dapp_that_is_gone_before_it_leaves_ends_as_not_delivered)
+{
+  for (const auto& kind : every_peer()) {
+    SCOPED_TRACE(kind.name);
+    fixture f;
+    auto    server = e3ap_sctp_server::create(&f.service, f.store, test_server_config(), f.connections);
+    ASSERT_TRUE(server) << server.detail;
+    xapp_control_ends ends(*server.server);
+    test_client       client(server.server->port(), kind);
+    auto              dapp_id = client.setup();
+    ASSERT_TRUE(dapp_id);
+
+    // The report handler runs on the thread of the agent. It holds that thread while the dApp closes its
+    // association, then submits a control: the agent still lists the dApp and takes it, and finds the dApp gone
+    // when it comes to send. The dApp is the only one, so no later flush would report it.
+    std::atomic<e3ap_xapp_control_admission> admission{e3ap_xapp_control_admission::invalid};
+    std::atomic<bool>                        in_handler{false};
+    std::atomic<bool>                        closed{false};
+    server.server->set_dapp_report_handler([&](const e3ap_dapp_report_event& event) {
+      in_handler = true;
+      wait_until([&] { return closed.load(); });
+      admission = server.server->submit_xapp_control(xapp_request(event.dapp_identifier, 4711, 88));
+    });
+    e3ap_dapp_report report;
+    report.dapp_identifier         = *dapp_id;
+    report.ran_function_identifier = 10;
+    report.report_data             = {0x01};
+    report.sequence_identifier     = 1;
+    client.post(report);
+    ASSERT_TRUE(wait_until([&] { return in_handler.load(); }));
+    client.disconnect();
+    closed = true;
+
+    ASSERT_TRUE(ends.wait_for(1));
+    EXPECT_EQ(admission.load(), e3ap_xapp_control_admission::queued);
+    auto seen = ends.all();
+    ASSERT_EQ(seen.size(), 1U);
+    EXPECT_EQ(seen[0].status, e3ap_xapp_control_status::not_delivered);
+    EXPECT_EQ(seen[0].dapp_identifier, *dapp_id);
+    EXPECT_EQ(seen[0].token, 4711U);
+    EXPECT_EQ(seen[0].sequence_identifier, 88U);
+    EXPECT_EQ(server.server->metrics().xapp_controls_sent, 0U);
+    EXPECT_EQ(server.server->metrics().xapp_controls_dropped, 1U);
+    server.server->set_dapp_report_handler(nullptr);
+    server.server->set_xapp_control_response_handler(nullptr);
+  }
+}
+
+TEST(dapp_e3ap_sctp_server, dapp_that_disconnects_owing_answers_ends_its_xapp_controls)
+{
+  for (const auto& kind : every_peer()) {
+    SCOPED_TRACE(kind.name);
+    fixture f;
+    auto    server = e3ap_sctp_server::create(&f.service, f.store, test_server_config(), f.connections);
+    ASSERT_TRUE(server) << server.detail;
+    xapp_control_ends ends(*server.server);
+    test_client       leaving(server.server->port(), kind);
+    test_client       staying(server.server->port(), kind);
+    auto              leaving_id = leaving.setup();
+    auto              staying_id = staying.setup();
+    ASSERT_TRUE(leaving_id);
+    ASSERT_TRUE(staying_id);
+
+    ASSERT_EQ(server.server->submit_xapp_control(xapp_request(*leaving_id, 1, 11)),
+              e3ap_xapp_control_admission::queued);
+    ASSERT_EQ(server.server->submit_xapp_control(xapp_request(*leaving_id, 2, 12)),
+              e3ap_xapp_control_admission::queued);
+    ASSERT_EQ(server.server->submit_xapp_control(xapp_request(*leaving_id, 3, 13, false)),
+              e3ap_xapp_control_admission::queued);
+    ASSERT_EQ(server.server->submit_xapp_control(xapp_request(*staying_id, 4, 14)),
+              e3ap_xapp_control_admission::queued);
+    for (int index = 0; index != 3; ++index) {
+      ASSERT_TRUE(leaving.receive_as<e3ap_xapp_control_action>());
+    }
+    auto kept = staying.receive();
+    ASSERT_TRUE(kept);
+
+    // The two controls that asked end with the association. The one that did not, and the other dApp's, do not.
+    leaving.disconnect();
+    ASSERT_TRUE(ends.wait_for(2));
+    auto seen = ends.all();
+    ASSERT_EQ(seen.size(), 2U);
+    for (std::size_t index = 0; index != 2; ++index) {
+      EXPECT_EQ(seen[index].status, e3ap_xapp_control_status::dapp_disconnected);
+      EXPECT_EQ(seen[index].dapp_identifier, *leaving_id);
+      EXPECT_EQ(seen[index].token, index + 1);
+      EXPECT_EQ(seen[index].sequence_identifier, 11 + index);
+    }
+    EXPECT_EQ(server.server->metrics().xapp_controls_unanswered, 2U);
+
+    ASSERT_TRUE(staying.send(xapp_answer(*kept, *staying_id, {0x04})));
+    ASSERT_TRUE(ends.wait_for(3));
+    EXPECT_EQ(ends.all()[2].status, e3ap_xapp_control_status::answered);
+    EXPECT_EQ(ends.all()[2].token, 4U);
+    server.server->set_xapp_control_response_handler(nullptr);
+  }
+}
+
+TEST(dapp_e3ap_sctp_server, answers_a_dapp_owes_are_bounded_and_the_oldest_is_given_up)
+{
+  for (const auto& kind : every_peer()) {
+    SCOPED_TRACE(kind.name);
+    fixture f;
+    auto    server = e3ap_sctp_server::create(&f.service, f.store, test_server_config(), f.connections);
+    ASSERT_TRUE(server) << server.detail;
+    xapp_control_ends ends(*server.server);
+    test_client       client(server.server->port(), kind);
+    auto              dapp_id = client.setup();
+    ASSERT_TRUE(dapp_id);
+
+    std::vector<e3ap_pdu> controls;
+    for (uint64_t token = 1; token <= e3ap_maximum_awaited_xapp_answers + 2; ++token) {
+      ASSERT_EQ(server.server->submit_xapp_control(xapp_request(*dapp_id, token, static_cast<uint32_t>(100 + token))),
+                e3ap_xapp_control_admission::queued);
+      auto pdu = client.receive();
+      ASSERT_TRUE(pdu);
+      controls.push_back(*pdu);
+    }
+    // The dApp answered none: the two oldest are given up.
+    ASSERT_TRUE(ends.wait_for(2));
+    auto seen = ends.all();
+    ASSERT_EQ(seen.size(), 2U);
+    EXPECT_EQ(seen[0].status, e3ap_xapp_control_status::unanswered);
+    EXPECT_EQ(seen[0].token, 1U);
+    EXPECT_EQ(seen[0].sequence_identifier, 101U);
+    EXPECT_EQ(seen[1].status, e3ap_xapp_control_status::unanswered);
+    EXPECT_EQ(seen[1].token, 2U);
+    EXPECT_EQ(server.server->metrics().xapp_controls_unanswered, 2U);
+
+    // An answer to a control that was given up ends nothing a second time. The newest is still awaited.
+    ASSERT_TRUE(client.send(xapp_answer(controls[0], *dapp_id, {0x01})));
+    ASSERT_TRUE(wait_until([&] { return server.server->metrics().xapp_control_responses_unmatched == 1; }));
+    ASSERT_TRUE(client.send(xapp_answer(controls.back(), *dapp_id, {0x02})));
+    ASSERT_TRUE(ends.wait_for(3));
+    EXPECT_EQ(ends.all()[2].status, e3ap_xapp_control_status::answered);
+    EXPECT_EQ(ends.all()[2].token, e3ap_maximum_awaited_xapp_answers + 2);
+    server.server->set_xapp_control_response_handler(nullptr);
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Release
 // ---------------------------------------------------------------------------

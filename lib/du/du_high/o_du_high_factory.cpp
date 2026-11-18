@@ -200,7 +200,8 @@ std::unique_ptr<o_du_high> ocudu::odu::make_o_du_high(const o_du_high_config&  c
                                                 odu_dependencies.du_hi.exec_mapper->du_e2_executor()},
                         .e2_exec               = odu_dependencies.du_hi.exec_mapper->du_e2_executor(),
                         .node_component_config_provider = std::move(collector),
-                        .logger                         = ocudulog::fetch_basic_logger("E2-DU")});
+                        .logger                         = ocudulog::fetch_basic_logger("E2-DU"),
+                        .dapp_e3_bridge                 = odu_dependencies.e2sm_dapp_bridge});
 
   odu->set_e2_components(std::move(e2agent), std::move(adapter));
   odu->set_du_high(std::move(du_hi));

@@ -54,6 +54,7 @@
 #include "ocudu/dapp/e3/portable_data_store.h"
 #include "ocudu/phy/upper/dapp/upper_phy_dapp_portable_e3_target.h"
 #ifdef OCUDU_DAPP_APP_SERVICE_SCTP_E3
+#include "dapp_e2sm_bridge.h"
 #include "ocudu/dapp/e3/e3ap_sctp_server.h"
 #include "ocudu/instrumentation/seams/seam_drain_worker.h"
 #include "ocudu/scheduler/slot_control/slot_control.h"
@@ -1078,6 +1079,7 @@ struct dapp_service::implementation {
   /// Drains the seams for RAN function 17. Declared before the endpoint, whose subscriptions hold its taps.
   std::shared_ptr<seams::seam_drain_worker>      seam_worker;
   std::unique_ptr<dapp::e3::e3ap_sctp_server>    e3ap_server;
+  std::shared_ptr<dapp_e2sm_bridge>              e2sm_bridge;
 #endif
   std::atomic<bool> stopped{};
 };
@@ -1851,6 +1853,7 @@ dapp_service_create_result dapp_service::create(dapp_service_config config) noex
         return {{}, "unable to start the E3AP SCTP endpoint: " + endpoint.detail};
       }
       service->e3ap_server = std::move(endpoint.server);
+      service->e2sm_bridge = dapp_e2sm_bridge::create(*service->e3ap_server, service->connections);
     }
 #endif
     return {std::unique_ptr<dapp_service>(new dapp_service(std::move(service))), {}};
@@ -1934,6 +1937,15 @@ uint16_t dapp_service::e3ap_sctp_port() const noexcept
 #endif
 }
 
+std::shared_ptr<e2sm_dapp_e3_bridge> dapp_service::e2sm_dapp_bridge() const noexcept
+{
+#ifdef OCUDU_DAPP_APP_SERVICE_SCTP_E3
+  return state->e2sm_bridge;
+#else
+  return nullptr;
+#endif
+}
+
 std::shared_ptr<phy_diagnostic_sink> dapp_service::phy_diagnostics() const noexcept
 {
 #ifdef OCUDU_DAPP_APP_SERVICE_SCTP_E3
@@ -1968,6 +1980,9 @@ void dapp_service::stop() noexcept
     return;
   }
 #ifdef OCUDU_DAPP_APP_SERVICE_SCTP_E3
+  if (state->e2sm_bridge) {
+    state->e2sm_bridge->detach();
+  }
   if (state->e3ap_server) {
     state->e3ap_server->stop();
   }

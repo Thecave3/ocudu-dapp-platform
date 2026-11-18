@@ -34,6 +34,11 @@ public:
   /// \param[in] oid The oid of the e2sm service that can be used to unpack the e2sm messages for this ran function.
   void add_supported_ran_function(uint16_t ran_function_id, std::string oid);
 
+  /// \brief Gets the identifier under which the RIC accepted the RAN function of a service model.
+  /// \param[in] oid The oid of the e2sm service.
+  /// \return The RAN function id, or no value if the RIC has not accepted the RAN function.
+  std::optional<uint16_t> get_supported_ran_function_id(const std::string& oid) const;
+
 private:
   std::map<std::string, std::unique_ptr<e2sm_interface>> e2sm_iface_list;
   std::map<uint16_t, std::string>                        supported_ran_functions;

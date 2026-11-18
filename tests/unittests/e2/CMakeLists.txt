@@ -128,3 +128,8 @@ gtest_discover_tests(e2sm_ccc_control_executor_test)
 add_executable(e2sm_dapp_asn1_test e2sm_dapp_asn1_test.cpp)
 target_link_libraries(e2sm_dapp_asn1_test e2ap_asn1 ocudulog ocudu_support GTest::gtest GTest::gtest_main)
 gtest_discover_tests(e2sm_dapp_asn1_test)
+
+add_executable(e2sm_dapp_test e2sm_dapp_test.cpp)
+target_link_libraries(e2sm_dapp_test ocudulog ocudu_e2 e2ap_asn1 ocudu_pcap ocudu_gateway ocudu_support e2_test_helpers f1ap_test_doubles GTest::gtest GTest::gtest_main)
+target_include_directories(e2sm_dapp_test PRIVATE ${CMAKE_SOURCE_DIR})
+gtest_discover_tests(e2sm_dapp_test)

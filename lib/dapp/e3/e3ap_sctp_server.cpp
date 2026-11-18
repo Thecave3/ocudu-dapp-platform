@@ -223,6 +223,17 @@ struct dapp_session {
   /// The last such control. Its remaining fragments are dropped without an answer: a control is answered once.
   std::optional<refused_control> refused;
 
+  /// An xApp control sent with requestAck whose E3-ControlResponse is due.
+  struct awaited_answer {
+    /// E3-PDU identifier the control left with, which the answer names as its requestId.
+    uint32_t pdu_id{};
+    uint32_t sequence_identifier{};
+    uint64_t token{};
+  };
+  /// Answers the dApp owes, oldest first. In the session, so that taking one allocates nothing.
+  std::array<awaited_answer, e3ap_maximum_awaited_xapp_answers> awaited_answers{};
+  std::size_t                                                   nof_awaited_answers{};
+
   uint32_t take_pdu_id() noexcept
   {
     if (shared_pdu_ids != nullptr) {
@@ -301,6 +312,7 @@ struct e3ap_sctp_server::implementation {
     uint64_t                association_id{};
     std::optional<uint32_t> sequence_identifier;
     bool                    request_ack{};
+    uint64_t                token{};
   };
   static constexpr std::size_t maximum_pending_xapp_controls = 64;
   /// Sequence ids the server assigns to xApp controls that arrive without one (never 0).
@@ -535,25 +547,110 @@ struct e3ap_sctp_server::implementation {
   std::deque<pending_xapp_control>                   pending_xapp_controls;
   std::function<void(const e3ap_dapp_report_event&)> report_handler;
   std::deque<e3ap_dapp_report_event>                 recent_reports;
-  std::function<void(const e3ap_xapp_control_response_event&)> xapp_response_handler;
+  using xapp_response_handler_ptr = std::shared_ptr<const std::function<void(const e3ap_xapp_control_response_event&)>>;
+  /// Shared, so that the server thread takes it with a reference count and calls it outside the mutex.
+  xapp_response_handler_ptr xapp_response_handler;
 
-  /// A dApp's answer to an xApp control that asked for one.
-  void handle_xapp_control_response(dapp_session& session, const e3ap_control_response& body) noexcept
+  xapp_response_handler_ptr current_xapp_response_handler() noexcept
+  {
+    std::lock_guard<std::mutex> lock(cross_thread_mutex);
+    return xapp_response_handler;
+  }
+
+  /// Tells the handler how an xApp control ended without an answer of its dApp.
+  void end_xapp_control(const xapp_response_handler_ptr& handler,
+                        e3ap_xapp_control_status         status,
+                        uint16_t                         dapp_identifier,
+                        uint64_t                         association_id,
+                        uint64_t                         token,
+                        uint32_t                         sequence_identifier) noexcept
+  {
+    if (!handler) {
+      return;
+    }
+    try {
+      e3ap_xapp_control_response_event event;
+      event.dapp_identifier     = dapp_identifier;
+      event.association_id      = association_id;
+      event.received_ns         = monotonic_ns();
+      event.status              = status;
+      event.token               = token;
+      event.sequence_identifier = sequence_identifier;
+      (*handler)(event);
+    } catch (...) {
+    }
+  }
+
+  /// A dApp's answer to an xApp control that asked for one. The answer names the E3-PDU identifier of its
+  /// control; one that names no control in flight is counted and goes no further, so that a repeated or
+  /// late answer is never taken for the answer to another control.
+  void handle_xapp_control_response(dapp_session& session, e3ap_control_response& body) noexcept
   {
     xapp_control_responses_received.fetch_add(1, std::memory_order_relaxed);
-    std::function<void(const e3ap_xapp_control_response_event&)> handler;
-    {
-      std::lock_guard<std::mutex> lock(cross_thread_mutex);
-      handler = xapp_response_handler;
+    const auto begin = session.awaited_answers.begin();
+    const auto end   = begin + session.nof_awaited_answers;
+    const auto found =
+        body.fragment_index == 0
+            ? std::find_if(begin, end, [&](const auto& awaited) { return awaited.pdu_id == body.request_id; })
+            : end;
+    if (found == end) {
+      xapp_control_responses_unmatched.fetch_add(1, std::memory_order_relaxed);
+      return;
     }
-    if (handler) {
-      e3ap_xapp_control_response_event event;
-      event.dapp_identifier = session.dapp_id;
-      event.association_id  = session.association_id;
-      event.received_ns     = monotonic_ns();
-      event.response        = body;
-      handler(event);
+    const dapp_session::awaited_answer awaited = *found;
+    std::move(found + 1, end, found);
+    --session.nof_awaited_answers;
+    if (const auto handler = current_xapp_response_handler()) {
+      try {
+        e3ap_xapp_control_response_event event;
+        event.dapp_identifier     = session.dapp_id;
+        event.association_id      = session.association_id;
+        event.received_ns         = monotonic_ns();
+        event.response            = std::move(body);
+        event.token               = awaited.token;
+        event.sequence_identifier = awaited.sequence_identifier;
+        (*handler)(event);
+      } catch (...) {
+      }
     }
+  }
+
+  /// Remembers that the dApp of \p session owes an answer. At the bound the oldest is given up.
+  void await_xapp_answer(dapp_session& session, const dapp_session::awaited_answer& awaited) noexcept
+  {
+    if (session.nof_awaited_answers == session.awaited_answers.size()) {
+      const dapp_session::awaited_answer oldest = session.awaited_answers.front();
+      std::move(session.awaited_answers.begin() + 1, session.awaited_answers.end(), session.awaited_answers.begin());
+      --session.nof_awaited_answers;
+      xapp_controls_unanswered.fetch_add(1, std::memory_order_relaxed);
+      end_xapp_control(current_xapp_response_handler(),
+                       e3ap_xapp_control_status::unanswered,
+                       session.dapp_id,
+                       session.association_id,
+                       oldest.token,
+                       oldest.sequence_identifier);
+    }
+    session.awaited_answers[session.nof_awaited_answers++] = awaited;
+  }
+
+  /// Ends the xApp controls whose answers the dApp of a closing association owes.
+  void abandon_awaited_xapp_answers(dapp_session& session) noexcept
+  {
+    if (session.nof_awaited_answers == 0) {
+      return;
+    }
+    const auto handler = current_xapp_response_handler();
+    for (std::size_t index = 0; index != session.nof_awaited_answers; ++index) {
+      const auto& awaited = session.awaited_answers[index];
+      xapp_controls_unanswered.fetch_add(1, std::memory_order_relaxed);
+      end_xapp_control(handler,
+                       e3ap_xapp_control_status::dapp_disconnected,
+                       session.dapp_id,
+                       session.association_id,
+                       awaited.token,
+                       awaited.sequence_identifier);
+    }
+    session.nof_awaited_answers = 0;
   }
 
   void handle_report(dapp_session&           session,
@@ -586,24 +683,103 @@ struct e3ap_sctp_server::implementation {
     }
   }
 
-  /// Sends queued xApp control actions to their dApps; unknown dApps are dropped.
-  void flush_xapp_controls(std::vector<sctp_association*>& associations) noexcept
+  /// Queues an xApp control and wakes the agent. \p take_unheld also queues one for an identifier that no
+  /// dApp holds, which the flush then drops and counts.
+  e3ap_xapp_control_admission enqueue_xapp_control(e3ap_xapp_control_request&& request, bool take_unheld) noexcept
+  {
+    if (request.data.empty() || request.data.size() > e3ap_maximum_fragment_bytes) {
+      return e3ap_xapp_control_admission::invalid;
+    }
+    {
+      std::lock_guard<std::mutex> lock(cross_thread_mutex);
+      const uint64_t              association_id = dapp_associations[request.dapp_identifier];
+      if (association_id == parked_association ||
+          (request.expected_association_id != 0 && request.expected_association_id != association_id) ||
+          (association_id == 0 && !take_unheld) || stopping.load(std::memory_order_relaxed)) {
+        return e3ap_xapp_control_admission::dapp_not_connected;
+      }
+      if (pending_xapp_controls.size() >= maximum_pending_xapp_controls) {
+        return e3ap_xapp_control_admission::overloaded;
+      }
+      try {
+        if (!request.sequence_identifier) {
+          request.sequence_identifier = next_sequence_identifier;
+          next_sequence_identifier    = next_sequence_identifier == 0xFFFFFFFFU ? 1U : next_sequence_identifier + 1;
+        }
+        pending_xapp_controls.push_back({request.dapp_identifier,
+                                         request.ran_function_identifier,
+                                         std::move(request.data),
+                                         association_id,
+                                         request.sequence_identifier,
+                                         request.request_ack,
+                                         request.token});
+      } catch (...) {
+        return e3ap_xapp_control_admission::overloaded;
+      }
+      pending_xapp_count.fetch_add(1, std::memory_order_relaxed);
+    }
+    // The control leaves now, not at the next tick: the xApp's loop does not pay the timer period.
+    if (transport != nullptr) {
+      transport->wake();
+    }
+    return e3ap_xapp_control_admission::queued;
+  }
+
+  /// Ends the queued xApp controls of a closing association: the agent's timer does not run without an
+  /// association, so they are not left for the next flush.
+  void drop_queued_xapp_controls(const dapp_session& session) noexcept
+  {
+    if (pending_xapp_count.load(std::memory_order_relaxed) == 0) {
+      return;
+    }
+    std::deque<pending_xapp_control> dropped;
+    xapp_response_handler_ptr        handler;
+    try {
+      std::lock_guard<std::mutex> lock(cross_thread_mutex);
+      for (auto it = pending_xapp_controls.begin(); it != pending_xapp_controls.end();) {
+        if (it->association_id == session.association_id) {
+          dropped.push_back(std::move(*it));
+          it = pending_xapp_controls.erase(it);
+        } else {
+          ++it;
+        }
+      }
+      pending_xapp_count.store(static_cast<uint32_t>(pending_xapp_controls.size()), std::memory_order_relaxed);
+      handler = xapp_response_handler;
+    } catch (...) {
+    }
+    for (const auto& item : dropped) {
+      xapp_controls_dropped.fetch_add(1, std::memory_order_relaxed);
+      end_xapp_control(handler,
+                       e3ap_xapp_control_status::not_delivered,
+                       item.dapp_identifier,
+                       item.association_id,
+                       item.token,
+                       item.sequence_identifier.value_or(0));
+    }
+  }
+
+  /// Sends queued xApp control actions to their dApps. One whose dApp is gone, and every one once the agent
+  /// stops (\p deliver false), is dropped, and its caller told.
+  void flush_xapp_controls(std::vector<sctp_association*>& associations, bool deliver = true) noexcept
   {
     // One relaxed load per tick; the mutex is taken only when work is queued.
     if (pending_xapp_count.load(std::memory_order_relaxed) == 0) {
       return;
     }
     std::deque<pending_xapp_control> queued;
+    xapp_response_handler_ptr        handler;
     {
       std::lock_guard<std::mutex> lock(cross_thread_mutex);
       queued.swap(pending_xapp_controls);
       pending_xapp_count.store(0, std::memory_order_relaxed);
+      handler = xapp_response_handler;
     }
     for (auto& item : queued) {
       bool delivered = false;
       for (auto* association : associations) {
         auto* session = session_of(*association);
-        if (session == nullptr || !session->setup_done || session->dapp_id != item.dapp_identifier ||
+        if (!deliver || session == nullptr || !session->setup_done || session->dapp_id != item.dapp_identifier ||
             session->association_id != item.association_id) {
           continue;
         }
@@ -613,13 +789,23 @@ struct e3ap_sctp_server::implementation {
         action.xapp_control_data       = std::move(item.data);
         action.sequence_identifier     = item.sequence_identifier;
         action.request_ack             = item.request_ack;
-        delivered                      = send_pdu(*association, *session, std::move(action), e3ap_procedure_stream);
+        uint32_t pdu_id                = 0;
+        delivered = send_pdu(*association, *session, std::move(action), e3ap_procedure_stream, &pdu_id);
+        if (delivered && item.request_ack) {
+          await_xapp_answer(*session, {pdu_id, item.sequence_identifier.value_or(0), item.token});
+        }
         break;
       }
       if (delivered) {
         xapp_controls_sent.fetch_add(1, std::memory_order_relaxed);
       } else {
         xapp_controls_dropped.fetch_add(1, std::memory_order_relaxed);
+        end_xapp_control(handler,
+                         e3ap_xapp_control_status::not_delivered,
+                         item.dapp_identifier,
+                         item.association_id,
+                         item.token,
+                         item.sequence_identifier.value_or(0));
       }
     }
   }
@@ -650,10 +836,18 @@ struct e3ap_sctp_server::implementation {
     static_cast<void>(connections->upsert(std::move(record)));
   }
 
-  bool send_pdu(sctp_association& association, dapp_session& session, e3ap_message message, uint16_t stream) noexcept
+  /// \p pdu_id, when given, receives the E3-PDU identifier the message is sent under.
+  bool send_pdu(sctp_association& association,
+                dapp_session&     session,
+                e3ap_message      message,
+                uint16_t          stream,
+                uint32_t*         pdu_id = nullptr) noexcept
   {
     e3ap_pdu pdu;
     pdu.id = session.take_pdu_id();
+    if (pdu_id != nullptr) {
+      *pdu_id = pdu.id;
+    }
     if (session.peer_timestamps) {
       pdu.timestamp_ns = realtime_ns();
     }
@@ -746,7 +940,10 @@ struct e3ap_sctp_server::implementation {
   /// Identity of the dApp of \p session, as the RAN functions see it.
   static e3_peer peer_of(const dapp_session& session) noexcept
   {
-    return {session.association_id, session.dapp_id, session.capabilities.value_or(e3ap_capabilities{})};
+    return {session.association_id,
+            session.dapp_id,
+            session.capabilities.value_or(e3ap_capabilities{}),
+            session.wire == wire_format::protobuf ? e3_peer_encoding::protobuf : e3_peer_encoding::aper};
   }
 
   // ------------------------------------------------------------------------
@@ -1631,6 +1828,8 @@ struct e3ap_sctp_server::implementation {
   std::atomic<uint64_t>                    control_responses_sent{0};
   std::atomic<uint64_t>                    control_fragments_discarded{0};
   std::atomic<uint64_t>                    xapp_control_responses_received{0};
+  std::atomic<uint64_t>                    xapp_control_responses_unmatched{0};
+  std::atomic<uint64_t>                    xapp_controls_unanswered{0};
   std::atomic<uint32_t>                    live_subscriptions{0};
 };
 
@@ -1801,6 +2000,8 @@ void e3ap_sctp_server::on_closed(sctp_association& association)
   }
   state->open_sessions.fetch_sub(1, std::memory_order_relaxed);
   state->live_instances.erase(session->association_id);
+  state->drop_queued_xapp_controls(*session);
+  state->abandon_awaited_xapp_answers(*session);
   // A dApp that vanished without a release keeps its identifiers for a while under its instance,
   // so that its return is the same dApp to everything that refers to it.
   const bool keep = session->setup_done && !session->released && session->dapp_instance &&
@@ -1878,8 +2079,8 @@ void e3ap_sctp_server::on_timer(std::vector<sctp_association*>& associations)
   }
   if (!stopping) {
     state->poll_functions(associations);
-    state->flush_xapp_controls(associations);
   }
+  state->flush_xapp_controls(associations, !stopping);
 }
 
 std::chrono::microseconds e3ap_sctp_server::wanted_timer_interval() noexcept
@@ -2156,6 +2357,8 @@ e3ap_sctp_server_metrics e3ap_sctp_server::metrics() const noexcept
   result.control_fragments_discarded   = state->control_fragments_discarded.load(std::memory_order_relaxed);
   result.xapp_control_responses_received =
       state->xapp_control_responses_received.load(std::memory_order_relaxed);
+  result.xapp_control_responses_unmatched = state->xapp_control_responses_unmatched.load(std::memory_order_relaxed);
+  result.xapp_controls_unanswered         = state->xapp_controls_unanswered.load(std::memory_order_relaxed);
   return result;
 }
 
@@ -2174,8 +2377,15 @@ void e3ap_sctp_server::set_xapp_control_response_handler(
   if (state == nullptr) {
     return;
   }
+  implementation::xapp_response_handler_ptr shared;
+  try {
+    if (handler) {
+      shared = std::make_shared<const std::function<void(const e3ap_xapp_control_response_event&)>>(std::move(handler));
+    }
+  } catch (...) {
+  }
   std::lock_guard<std::mutex> lock(state->cross_thread_mutex);
-  state->xapp_response_handler = std::move(handler);
+  state->xapp_response_handler = std::move(shared);
 }
 
 std::vector<e3ap_dapp_report_event> e3ap_sctp_server::recent_reports() const noexcept
@@ -2203,33 +2413,23 @@ bool e3ap_sctp_server::send_xapp_control_action(uint16_t                dapp_ide
                                                 std::optional<uint32_t> sequence_identifier,
                                                 bool                    request_ack) noexcept
 {
-  if (state == nullptr || data.empty() || data.size() > e3ap_maximum_fragment_bytes) {
+  if (state == nullptr) {
     return false;
   }
-  std::lock_guard<std::mutex> lock(state->cross_thread_mutex);
-  if (state->pending_xapp_controls.size() >= implementation::maximum_pending_xapp_controls) {
-    return false;
+  e3ap_xapp_control_request request;
+  request.dapp_identifier         = dapp_identifier;
+  request.ran_function_identifier = ran_function_identifier;
+  request.data                    = std::move(data);
+  request.expected_association_id = expected_association_id;
+  request.sequence_identifier     = sequence_identifier;
+  request.request_ack             = request_ack;
+  return state->enqueue_xapp_control(std::move(request), true) == e3ap_xapp_control_admission::queued;
+}
+
+e3ap_xapp_control_admission e3ap_sctp_server::submit_xapp_control(e3ap_xapp_control_request request) noexcept
+{
+  if (state == nullptr) {
+    return e3ap_xapp_control_admission::dapp_not_connected;
   }
-  const uint64_t association_id = state->dapp_associations[dapp_identifier];
-  if (association_id == implementation::parked_association ||
-      (expected_association_id != 0 && expected_association_id != association_id)) {
-    return false;
-  }
-  try {
-    if (!sequence_identifier) {
-      sequence_identifier = state->next_sequence_identifier;
-      state->next_sequence_identifier =
-          state->next_sequence_identifier == 0xFFFFFFFFU ? 1U : state->next_sequence_identifier + 1;
-    }
-    state->pending_xapp_controls.push_back(
-        {dapp_identifier, ran_function_identifier, std::move(data), association_id, sequence_identifier, request_ack});
-  } catch (...) {
-    return false;
-  }
-  state->pending_xapp_count.fetch_add(1, std::memory_order_relaxed);
-  // The control leaves now, not at the next tick: the xApp's loop does not pay the timer period.
-  if (state->transport != nullptr) {
-    state->transport->wake();
-  }
-  return true;
+  return state->enqueue_xapp_control(std::move(request), false);
 }

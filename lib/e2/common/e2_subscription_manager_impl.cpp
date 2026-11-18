@@ -4,6 +4,7 @@
 // Portions of this file may implement 3GPP specifications, which may be subject to additional licensing requirements.
 
 #include "e2_subscription_manager_impl.h"
+#include "../procedures/e2ap_indication_procedure.h"
 #include "ocudu/asn1/e2ap/e2ap.h"
 #include "ocudu/asn1/e2ap/e2ap_pdu_contents.h"
 
@@ -59,7 +60,10 @@ e2_subscription_manager_impl::handle_subscription_setup(const asn1::e2ap::ric_su
       outcome.cause.emplace().set_ric_request() = cause_ric_request_e::event_trigger_not_supported;
       return outcome;
     }
-    if (event_trigger_def.report_period == 0) {
+    if (event_trigger_def.event_driven) {
+      // The indication procedure of the subscription only waits for its deletion.
+      subscription.subscription_info.report_period = max_report_period;
+    } else if (event_trigger_def.report_period == 0) {
       logger.warning("Invalid report period (0ms). Defaulting to {}ms", default_report_period.count());
       subscription.subscription_info.report_period = default_report_period;
     } else if (event_trigger_def.report_period > static_cast<uint64_t>(max_report_period.count())) {
@@ -162,6 +166,8 @@ bool e2_subscription_manager_impl::start_subscription(const asn1::e2ap::ric_requ
         subscriptions.erase(it);
         return false;
       }
+      action.event_driven = action.report_service->start_event_driven_reports(
+          std::make_unique<e2ap_indication_sender>(tx_pdu_notifier, subscription.subscription_info, action, logger));
     }
   }
 
@@ -247,6 +253,8 @@ void e2_subscription_manager_impl::get_subscription_result(uint16_t             
     } else {
       outcome.not_admitted_list.resize(outcome.not_admitted_list.size() + 1);
       outcome.not_admitted_list.back().value().ric_action_not_admitted_item().ric_action_id = action.ric_action_id;
+      outcome.not_admitted_list.back().value().ric_action_not_admitted_item().cause.set_ric_request() =
+          cause_ric_request_e::action_not_supported;
     }
   }
 }

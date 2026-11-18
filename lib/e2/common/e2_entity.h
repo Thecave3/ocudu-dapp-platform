@@ -17,7 +17,7 @@
 namespace ocudu {
 
 /// Wrapper for the E2 interface that puts function calls into its own task executor
-class e2_entity final : public e2_agent
+class e2_entity final : public e2_agent, public e2sm_ran_function_update_notifier
 {
 public:
   e2_entity(const e2ap_config& cfg_, e2_agent_dependencies dependencies);
@@ -29,6 +29,9 @@ public:
   bool          is_ric_connected() const override { return ric_connected.load(); }
 
   void on_e2_disconnection() override;
+
+  // See interface for documentation.
+  void on_ran_function_definition_update(const std::string& oid) override;
 
 private:
   async_task<void> disconnect_ric();
@@ -60,6 +63,9 @@ private:
   // Set to true once E2 Setup succeeds; cleared on disconnection.
   // Used to decide whether to send E2 REMOVAL REQUEST during graceful shutdown.
   std::atomic<bool> ric_connected{false};
+
+  /// OIDs of the RAN functions whose RIC Service Update is scheduled and has not started.
+  std::vector<std::string> scheduled_service_updates;
 };
 
 } // namespace ocudu

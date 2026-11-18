@@ -8,6 +8,7 @@
 #include "ocudu/asn1/e2ap/e2ap.h"
 #include "ocudu/asn1/e2ap/e2ap_pdu_contents.h"
 #include "ocudu/asn1/e2sm/e2sm.h"
+#include "ocudu/asn1/e2sm/e2sm_dapp.h"
 #include "ocudu/asn1/e2sm/e2sm_kpm_ies.h"
 #include "ocudu/asn1/e2sm_ccc/e2sm_ccc.h"
 #include "ocudu/e2/e2_messages.h"
@@ -17,12 +18,14 @@
 
 namespace ocudu {
 
-enum e2sm_service_model_t { KPM, RC, CCC, UNKNOWN_SM };
+enum e2sm_service_model_t { KPM, RC, CCC, DAPP, UNKNOWN_SM };
 
 struct e2sm_event_trigger_definition {
   enum e2sm_ric_service_type_t { REPORT, INSERT, POLICY, UNKNOWN };
   e2sm_ric_service_type_t ric_service_type;
   uint64_t                report_period;
+  /// Set if the reports follow events of the E2 node and no report period applies.
+  bool event_driven = false;
 };
 
 struct e2sm_action_definition {
@@ -35,9 +38,11 @@ struct e2sm_ric_control_request {
   bool                 ric_call_process_id_present  = false;
   bool                 ric_ctrl_ack_request_present = false;
   uint64_t             ric_call_process_id;
-  std::variant<asn1::e2sm::e2sm_rc_ctrl_hdr_s, asn1::e2sm_ccc::ric_ctrl_hdr_s> request_ctrl_hdr;
-  std::variant<asn1::e2sm::e2sm_rc_ctrl_msg_s, asn1::e2sm_ccc::ric_ctrl_msg_s> request_ctrl_msg;
-  bool                                                                         ric_ctrl_ack_request;
+  std::variant<asn1::e2sm::e2sm_rc_ctrl_hdr_s, asn1::e2sm_ccc::ric_ctrl_hdr_s, asn1::e2sm_dapp::e2sm_dapp_ctrl_hdr_s>
+      request_ctrl_hdr;
+  std::variant<asn1::e2sm::e2sm_rc_ctrl_msg_s, asn1::e2sm_ccc::ric_ctrl_msg_s, asn1::e2sm_dapp::e2sm_dapp_ctrl_msg_s>
+       request_ctrl_msg;
+  bool ric_ctrl_ack_request;
 };
 
 struct e2sm_ric_control_response {
@@ -46,8 +51,11 @@ struct e2sm_ric_control_response {
   bool                 ric_call_process_id_present = false;
   bool                 ric_ctrl_outcome_present    = false;
   uint64_t             ric_call_process_id;
-  std::variant<asn1::e2sm::e2sm_rc_ctrl_outcome_s, asn1::e2sm_ccc::ctrl_outcome_format_c> ric_ctrl_outcome;
-  asn1::e2ap::cause_c                                                                     cause;
+  std::variant<asn1::e2sm::e2sm_rc_ctrl_outcome_s,
+               asn1::e2sm_ccc::ctrl_outcome_format_c,
+               asn1::e2sm_dapp::e2sm_dapp_ctrl_outcome_s>
+                      ric_ctrl_outcome;
+  asn1::e2ap::cause_c cause;
 };
 
 /// RIC control action executor maps an control action request to the proper stack functions.
@@ -105,10 +113,25 @@ protected:
   std::map<uint32_t, std::string> action_params;
 };
 
+/// Sender of the RIC Indications of one action of a RIC subscription.
+class e2sm_indication_sender
+{
+public:
+  virtual ~e2sm_indication_sender() = default;
+
+  /// Sends a RIC Indication of type report. It is called from the E2 executor.
+  virtual void send_report(const byte_buffer& ind_hdr, const byte_buffer& ind_msg) = 0;
+};
+
 class e2sm_report_service
 {
 public:
   virtual ~e2sm_report_service() = default;
+
+  /// \brief Starts the reports of a service that follows events of the E2 node.
+  /// \param[in] sender Sender of the indications of the action, valid until the service is destroyed.
+  /// \return Returns false if the service reports at the period of the subscription and takes no sender.
+  virtual bool start_event_driven_reports(std::unique_ptr<e2sm_indication_sender> sender) { return false; }
   /// \brief Trigger collection of metric measurements.
   /// \return Returns True if collection was successful.
   virtual bool collect_measurements() = 0;
@@ -169,6 +192,19 @@ public:
   virtual e2_ric_control_response pack_ric_control_response(const e2sm_ric_control_response& e2sm_response) = 0;
   /// @brief Pack the RAN function description.
   virtual asn1::unbounded_octstring<true> pack_ran_function_description() = 0;
+
+  /// Returns the revision of the RAN function to announce with its description.
+  virtual uint16_t get_ran_function_revision() { return 0; }
+};
+
+/// Receiver of the changes that a service model makes to the description of its RAN function.
+class e2sm_ran_function_update_notifier
+{
+public:
+  virtual ~e2sm_ran_function_update_notifier() = default;
+
+  /// Notifies that the description of a RAN function changed. It is called from the E2 executor.
+  virtual void on_ran_function_definition_update(const std::string& oid) = 0;
 };
 
 class e2sm_interface
@@ -194,5 +230,8 @@ public:
   /// \param[in] req is a RIC control action request (with control header and message).
   /// \return Returns a unique_ptr to the e2sm report service.
   virtual e2sm_control_service* get_e2sm_control_service(const e2sm_ric_control_request& req) = 0;
+
+  /// Sets the receiver of the changes to the description of the RAN function, for a service model that makes any.
+  virtual void set_ran_function_update_notifier(e2sm_ran_function_update_notifier* notifier) {}
 };
 } // namespace ocudu

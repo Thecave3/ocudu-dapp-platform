@@ -11,6 +11,36 @@
 using namespace ocudu;
 using namespace asn1::e2ap;
 
+e2ap_indication_sender::e2ap_indication_sender(e2_message_notifier&          notif_,
+                                               const e2_subscription_info_t& subscription_info_,
+                                               const ric_action_t&           action_,
+                                               ocudulog::basic_logger&       logger_) :
+  notifier(notif_),
+  request_id(subscription_info_.request_id),
+  ran_function_id(subscription_info_.ran_function_id),
+  ric_action_id(action_.ric_action_id),
+  logger(logger_)
+{
+}
+
+void e2ap_indication_sender::send_report(const byte_buffer& ind_hdr, const byte_buffer& ind_msg)
+{
+  e2_message e2_msg;
+  e2_msg.pdu.set_init_msg();
+  e2_msg.pdu.init_msg().load_info_obj(ASN1_E2AP_ID_RIC_IND);
+  e2_msg.pdu.init_msg().crit = asn1::crit_opts::ignore;
+  ric_ind_s& ind             = e2_msg.pdu.init_msg().value.ric_ind();
+  ind->ric_request_id        = request_id;
+  ind->ran_function_id       = ran_function_id;
+  ind->ric_action_id         = ric_action_id;
+  ind->ric_ind_type.value    = ric_ind_type_e::ric_ind_type_opts::report;
+  // The octets are shared with the other subscribers of the report, not copied.
+  ind->ric_ind_hdr = ind_hdr.copy();
+  ind->ric_ind_msg = ind_msg.copy();
+  logger.debug("Sending E2 indication of an event-driven report");
+  notifier.on_new_message(e2_msg);
+}
+
 e2ap_indication_procedure::e2ap_indication_procedure(e2_message_notifier&    notif_,
                                                      e2_event_manager&       ev_mng_,
                                                      e2_subscription_info_t& subscription_info_,
@@ -41,6 +71,10 @@ void e2ap_indication_procedure::operator()(coro_context<eager_async_task<void>>&
       running = false;
     }
     for (const auto& action : subscription.action_list) {
+      if (action.event_driven) {
+        // The report service of the action sends its indications itself.
+        continue;
+      }
       e2_indication_message e2_ind = {};
       //      e2_ind.indication->ric_ind_msg.crit                = asn1::crit_opts::reject;
       e2_ind.request_id                                  = subscription.request_id;

@@ -10,6 +10,7 @@
 #include "e2sm/e2sm_ccc/e2sm_ccc_control_action_du_executor.h"
 #include "e2sm/e2sm_ccc/e2sm_ccc_control_service_impl.h"
 #include "e2sm/e2sm_ccc/e2sm_ccc_impl.h"
+#include "e2sm/e2sm_dapp/e2sm_dapp_factory.h"
 #include "e2sm/e2sm_kpm/e2sm_kpm_asn1_packer.h"
 #include "e2sm/e2sm_kpm/e2sm_kpm_du_meas_provider_impl.h"
 #include "e2sm/e2sm_kpm/e2sm_kpm_impl.h"
@@ -90,5 +91,9 @@ std::unique_ptr<e2_agent> ocudu::create_e2_du_agent(const e2ap_config& e2ap_cfg_
                                                              std::move(e2sm_ccc_iface)});
   }
 
-  return std::make_unique<e2_entity>(e2ap_cfg_, std::move(agent_dependencies));
+  // E2SM-DAPP
+  e2ap_config e2ap_cfg = e2ap_cfg_;
+  add_e2sm_dapp_module(agent_dependencies, e2ap_cfg, std::move(dependencies.dapp_e3_bridge));
+
+  return std::make_unique<e2_entity>(e2ap_cfg, std::move(agent_dependencies));
 }

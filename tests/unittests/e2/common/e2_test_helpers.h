@@ -1462,6 +1462,14 @@ public:
     });
   }
 
+  async_task<bool> handle_ric_service_update_request(const e2_ric_service_update_message& /*request*/) override
+  {
+    return launch_async([](coro_context<async_task<bool>>& ctx) {
+      CORO_BEGIN(ctx);
+      CORO_RETURN(true);
+    });
+  }
+
   e2_message last_msg;
 
 private:

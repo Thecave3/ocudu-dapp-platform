@@ -31,6 +31,7 @@ class f1c_connection_client;
 } // namespace odu
 
 class e2_connection_client;
+class e2sm_dapp_e3_bridge_relay;
 class e2_du_metrics_connector;
 class e2_du_metrics_notifier;
 class e2_du_metrics_interface;
@@ -65,6 +66,8 @@ struct o_du_unit_dependencies {
   app_services::dapp_metrics_json_fanout* dapp_metrics_fanout = nullptr;
   /// Optional gNB-wide E3 mutation authority (for example, RRC UE release).
   std::shared_ptr<dapp::e3::ran_control_handler> dapp_ran_control;
+  /// Optional relay through which E2 agents created before the O-DU reach the E3 side of E2SM-DAPP.
+  std::shared_ptr<e2sm_dapp_e3_bridge_relay>     e2sm_dapp_relay;
   ocudulog::basic_logger*                        fapi_logger = nullptr;
 };
 

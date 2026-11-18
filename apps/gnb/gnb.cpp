@@ -44,6 +44,7 @@
 #include "ocudu/du/du_high/du_high_clock_controller.h"
 #include "ocudu/du/du_operation_controller.h"
 #include "ocudu/e1ap/gateways/e1_local_connector_factory.h"
+#include "ocudu/e2/e2sm/e2sm_dapp_bridge_relay.h"
 #include "ocudu/e2/gateways/e2_network_client_factory.h"
 #include "ocudu/f1ap/gateways/f1c_local_connector_factory.h"
 #include "ocudu/f1u/local_connector/f1u_local_connector.h"
@@ -646,6 +647,9 @@ int main(int argc, char** argv)
     o_cucp_xnc_gws.push_back(gw.get());
   }
 
+  // The E2 node of the gNB serves E2SM-DAPP through the E3 agent of the O-DU, which is created after it.
+  auto e2sm_dapp_relay = std::make_shared<e2sm_dapp_e3_bridge_relay>();
+
   // Create O-CU-CP dependencies.
   o_cu_cp_unit_dependencies o_cucp_deps{.executor_mapper        = workers.get_cu_cp_executor_mapper(),
                                         .timers                 = *cu_timers,
@@ -654,7 +658,8 @@ int main(int argc, char** argv)
                                         .metrics_notifier       = metrics_notifier_forwarder,
                                         .e2_gw                  = e2_gw_cu_cp.get(),
                                         .remote_metrics_gateway = remote_server_gateway,
-                                        .xnc_gws                = std::move(o_cucp_xnc_gws)};
+                                        .xnc_gws                = std::move(o_cucp_xnc_gws),
+                                        .e2sm_dapp_bridge       = e2sm_dapp_relay};
 
   // Create O-CU-CP.
   auto            o_cucp_unit = o_cu_cp_app_unit->create_o_cu_cp(o_cucp_deps);
@@ -698,6 +703,7 @@ int main(int argc, char** argv)
   odu_dependencies.remote_metrics_gateway = remote_server_gateway;
   odu_dependencies.dapp_metrics_fanout    = &metrics_json_fanout;
   odu_dependencies.dapp_ran_control       = dapp_ran_control;
+  odu_dependencies.e2sm_dapp_relay        = e2sm_dapp_relay;
   odu_dependencies.fapi_logger            = &ocudulog::fetch_basic_logger("FAPI");
 
   // Create O-DU.
