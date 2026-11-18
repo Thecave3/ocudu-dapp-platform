@@ -54,11 +54,12 @@
 #include "ocudu/dapp/e3/portable_data_store.h"
 #include "ocudu/phy/upper/dapp/upper_phy_dapp_portable_e3_target.h"
 #ifdef OCUDU_DAPP_APP_SERVICE_SCTP_E3
+#include "dapp_e2sm_bridge.h"
 #include "ocudu/dapp/e3/e3ap_sctp_server.h"
+#include "ocudu/instrumentation/seams/seam_drain_worker.h"
+#include "ocudu/ran_functions/llc/e3sm_llc_function.h"
+#include "ocudu/scheduler/slot_control/slot_control.h"
 #include "ocudu/dapp/e3/telemetry_publisher.h"
-#ifdef OCUDU_DAPP_E3DP_CARRIER
-#include "ocudu/dapp/e3/e3dp_sctp_server.h"
-#endif
 #endif
 #endif
 
@@ -1066,10 +1067,10 @@ struct dapp_service::implementation {
 #ifdef OCUDU_DAPP_APP_SERVICE_SCTP_E3
   std::shared_ptr<dapp::e3::telemetry_publisher> telemetry;
   std::shared_ptr<dapp_metrics_json_sink>        telemetry_json;
+  /// Drains the seams for RAN function 17. Declared before the endpoint, whose subscriptions hold its taps.
+  std::shared_ptr<seams::seam_drain_worker>      seam_worker;
   std::unique_ptr<dapp::e3::e3ap_sctp_server>    e3ap_server;
-#ifdef OCUDU_DAPP_E3DP_CARRIER
-  std::unique_ptr<dapp::e3::e3dp_sctp_server> e3dp_server;
-#endif
+  std::shared_ptr<dapp_e2sm_bridge>              e2sm_bridge;
 #endif
   std::atomic<bool> stopped{};
 };
@@ -1326,6 +1327,8 @@ bool build_hook_topology(const std::shared_ptr<dapp::native_hook_registry>&     
   if (config.sensing_slots && config.sensing_slots->quiet_pusch) {
     sched_guardrails.quiet_slots = config.sensing_slots->schedule;
   }
+  // The quiet windows and the sensing-slot schedule that slot actuations set are enforced with the reservations.
+  sched_guardrails.slot_control = config.slot_control;
   scheduler_provider =
       create_scheduler_dapp_hook_provider(std::move(scheduler_target),
                                           interference,
@@ -1537,13 +1540,8 @@ dapp_service_create_result dapp_service::create(dapp_service_config config) noex
   }
 #endif
 #ifndef OCUDU_DAPP_APP_SERVICE_SCTP_E3
-  if (config.e3ap_sctp || config.e3dp_sctp) {
+  if (config.e3ap_sctp) {
     return {{}, "SCTP E3 endpoint requested but the E3 SCTP carriers are not built"};
-  }
-#endif
-#ifndef OCUDU_DAPP_E3DP_CARRIER
-  if (config.e3dp_sctp) {
-    return {{}, "E3 data-profile endpoint requested but FlatBuffers support is not built"};
   }
 #endif
   try {
@@ -1676,12 +1674,8 @@ dapp_service_create_result dapp_service::create(dapp_service_config config) noex
     service->agent = std::make_unique<dapp::e3::embedded_agent>(
         *service->manager, config.maximum_queued_jobs, config.maximum_retained_jobs);
     service->connections = std::make_shared<dapp::e3::e3_connection_registry>();
-    service->management  = std::make_unique<dapp::e3::management_service>(*service->agent,
-                                                                         service->reservations,
-                                                                         service->portable_data,
-                                                                         service->connections,
-                                                                         config.ran_control,
-                                                                         service->pusch_routes);
+    service->management  = std::make_unique<dapp::e3::management_service>(
+        *service->agent, service->portable_data, service->connections, config.ran_control, service->pusch_routes);
 #endif
 #ifdef OCUDU_DAPP_APP_SERVICE_LOCAL_E3
     if (config.local_e3) {
@@ -1768,34 +1762,100 @@ dapp_service_create_result dapp_service::create(dapp_service_config config) noex
           set(config.telemetry.pusch_grid_minimum_interval, config.telemetry.pusch_grid_hard_floor);
         }
       }
+      // Slot timing and RAN functions 15 and 17. Without a subscription no seam is armed and no slot snapshot is
+      // written: the radio threads pay the unarmed hooks only.
+      e3ap.slot_control = config.slot_control;
+      e3ap.ran_events   = config.e3ap_sctp->ran_events;
+      e3ap.indication_interval = config.e3ap_sctp->indication_period;
+      // Delivery by reference: sealed regions whose descriptors the dApps collect on the data channel.
+      e3ap.data_channel_enabled = config.e3ap_sctp->data_channel;
+      e3ap.data_channel.path    = config.e3ap_sctp->data_channel_path;
+      e3ap.data_channel.mode    = static_cast<mode_t>(config.e3ap_sctp->data_channel_mode);
+      if (config.e3ap_sctp->data_channel_uid) {
+        e3ap.data_channel.allowed_uid = static_cast<uid_t>(*config.e3ap_sctp->data_channel_uid);
+      }
+      e3ap.shared_region_rows              = static_cast<uint16_t>(config.e3ap_sctp->shared_region_rows);
+      e3ap.shared_region_row_retention     = config.e3ap_sctp->shared_region_row_retention;
+      e3ap.maximum_shared_region_bytes     = config.e3ap_sctp->shared_region_budget_mib * 1024ULL * 1024ULL;
+      e3ap.maximum_shared_regions_per_dapp = config.e3ap_sctp->shared_regions_per_dapp;
+      e3ap.maximum_shared_region_bytes_per_dapp =
+          config.e3ap_sctp->shared_region_budget_per_dapp_mib * 1024ULL * 1024ULL;
+      // One worker drains the seams of the process: the one that the application made for the Lower Layers Control
+      // core, when there is one.
+      service->seam_worker = config.seam_worker;
+      if (config.e3ap_sctp->ran_events) {
+        if (service->seam_worker == nullptr) {
+          service->seam_worker = std::make_shared<seams::seam_drain_worker>();
+          service->seam_worker->start(config.e3ap_sctp->seam_poll_period);
+        }
+        e3ap.seams = service->seam_worker;
+      }
+      if (config.e3ap_sctp->llc && config.llc_service != nullptr) {
+        // RAN function 13. It is left out when the core has no source for any of its reports.
+        if (auto function = llc::create_e3sm_llc_function({.service = config.llc_service})) {
+          e3ap.ran_functions.push_back(std::move(function));
+        }
+      }
+      if (config.e3ap_sctp->rc_control) {
+        if (!config.slot_control) {
+          return {{}, "e3ap_sctp.rc_control needs the slot control plane of the DU scheduler"};
+        }
+        e3ap.rc_control.enabled            = true;
+        e3ap.rc_control.minimum_lead_slots = config.e3ap_sctp->rc_minimum_lead_slots;
+        for (const auto& cell : config.cells) {
+          e3ap.rc_control.cells.push_back({static_cast<uint16_t>(cell.cell_id), cell.nof_dl_prbs});
+        }
+      }
+      // RAN function 12: the sensing products of the publications that the Class-C portable routes put into the
+      // store. Without a subscription the routes are inactive and the radio threads publish nothing.
+      if (config.e3ap_sctp->isac && service->portable_data != nullptr) {
+        e3ap.isac.enabled             = true;
+        e3ap.isac.spectrum_source     = !config.cells.empty();
+        e3ap.isac.srs_source          = config.nof_srs_lanes != 0;
+        e3ap.isac.default_interval    = config.e3ap_sctp->isac_default_interval;
+        e3ap.isac.hard_floor_interval = config.e3ap_sctp->isac_hard_floor_interval;
+        for (const auto& cell : config.cells) {
+          dapp::e3::e3ap_isac_config::cell_config context;
+          context.cell                        = static_cast<uint16_t>(cell.cell_id);
+          context.pci                         = cell.pci;
+          context.carrier_frequency_hz        = cell.rf_center_frequency_hz;
+          context.subcarrier_spacing_hz       = cell.subcarrier_spacing_hz;
+          context.nof_prbs                    = cell.nof_ul_prbs;
+          context.nof_rx_ports                = std::max<uint16_t>(cell.nof_rx_ports, 1);
+          context.element_spacing_wavelengths = cell.array_spacing_wavelengths;
+          context.cross_polarised             = cell.array_cross_polarised;
+          context.ul_point_a_arfcn            = cell.ul_point_a_arfcn;
+          context.ul_offset_to_carrier        = cell.ul_offset_to_carrier;
+          context.tdd_pattern                 = cell.tdd_pattern;
+          e3ap.isac.cells.push_back(context);
+        }
+        e3ap.isac.reservations = service->reservations;
+        if (config.sensing_slots && config.sensing_slots->quiet_pusch) {
+          e3ap.isac.configured_schedule = config.sensing_slots->schedule;
+        }
+        if (config.e3ap_sctp->isac_tasks) {
+          if (!config.slot_control) {
+            return {{}, "e3ap_sctp.isac_tasks needs the slot control plane of the DU scheduler"};
+          }
+          e3ap.isac.tasks_enabled          = true;
+          e3ap.isac.minimum_lead_slots     = config.e3ap_sctp->isac_minimum_lead_slots;
+          e3ap.isac.air_lead_slots         = config.e3ap_sctp->isac_air_lead_slots;
+          e3ap.isac.budget_window_slots    = static_cast<uint16_t>(config.e3ap_sctp->isac_budget_window_slots);
+          e3ap.isac.maximum_muted_permille = static_cast<uint16_t>(config.e3ap_sctp->isac_maximum_muted_permille);
+          e3ap.isac.maximum_quiet_prbs     = static_cast<uint16_t>(config.e3ap_sctp->isac_maximum_quiet_prbs);
+        }
+        e3ap.spectrum_compatibility = config.e3ap_sctp->spectrum_sm;
+      } else if (config.e3ap_sctp->spectrum_sm) {
+        return {{}, "e3ap_sctp.spectrum_sm needs e3ap_sctp.isac"};
+      }
       auto endpoint = dapp::e3::e3ap_sctp_server::create(
           service->management.get(), service->portable_data, e3ap, service->connections);
       if (!endpoint) {
         return {{}, "unable to start the E3AP SCTP endpoint: " + endpoint.detail};
       }
       service->e3ap_server = std::move(endpoint.server);
+      service->e2sm_bridge = dapp_e2sm_bridge::create(*service->e3ap_server, service->connections);
     }
-#ifdef OCUDU_DAPP_E3DP_CARRIER
-    if (config.e3dp_sctp) {
-      dapp::e3::e3dp_sctp_server_config e3dp;
-      e3dp.transport.bind_address         = config.e3dp_sctp->bind_address;
-      e3dp.transport.port                 = config.e3dp_sctp->port;
-      e3dp.transport.allowed_peers        = config.e3dp_sctp->allowed_peers;
-      e3dp.transport.maximum_associations = config.e3dp_sctp->maximum_associations;
-      e3dp.transport.idle_timeout                 = config.e3dp_sctp->idle_timeout;
-      e3dp.maximum_subscriptions_per_association  = config.e3dp_sctp->maximum_subscriptions_per_association;
-      e3dp.queue_depth_chunks                     = std::min<uint32_t>(queue_depth, 1024U);
-      for (const auto& cell : config.cells) {
-        e3dp.cells.push_back(
-            {static_cast<uint16_t>(cell.cell_id), cell.rf_center_frequency_hz, cell.cell_frequency_offset_hz});
-      }
-      auto endpoint = dapp::e3::e3dp_sctp_server::create(*service->management, service->portable_data, e3dp);
-      if (!endpoint) {
-        return {{}, "unable to start the E3 data-profile SCTP endpoint: " + endpoint.detail};
-      }
-      service->e3dp_server = std::move(endpoint.server);
-    }
-#endif
 #endif
     return {std::unique_ptr<dapp_service>(new dapp_service(std::move(service))), {}};
   } catch (const std::exception& error) {
@@ -1869,12 +1929,21 @@ bool dapp_service::has_e3ap_sctp() const noexcept
 #endif
 }
 
-bool dapp_service::has_e3dp_sctp() const noexcept
+uint16_t dapp_service::e3ap_sctp_port() const noexcept
 {
-#if defined(OCUDU_DAPP_APP_SERVICE_SCTP_E3) && defined(OCUDU_DAPP_E3DP_CARRIER)
-  return state->e3dp_server != nullptr;
+#ifdef OCUDU_DAPP_APP_SERVICE_SCTP_E3
+  return state->e3ap_server != nullptr ? state->e3ap_server->port() : uint16_t{0};
 #else
-  return false;
+  return 0;
+#endif
+}
+
+std::shared_ptr<e2sm_dapp_e3_bridge> dapp_service::e2sm_dapp_bridge() const noexcept
+{
+#ifdef OCUDU_DAPP_APP_SERVICE_SCTP_E3
+  return state->e2sm_bridge;
+#else
+  return nullptr;
 #endif
 }
 
@@ -1912,13 +1981,15 @@ void dapp_service::stop() noexcept
     return;
   }
 #ifdef OCUDU_DAPP_APP_SERVICE_SCTP_E3
-#ifdef OCUDU_DAPP_E3DP_CARRIER
-  if (state->e3dp_server) {
-    state->e3dp_server->stop();
+  if (state->e2sm_bridge) {
+    state->e2sm_bridge->detach();
   }
-#endif
   if (state->e3ap_server) {
     state->e3ap_server->stop();
+  }
+  // The endpoint has released its dApps, and with them the seams they had armed.
+  if (state->seam_worker) {
+    state->seam_worker->stop();
   }
 #endif
 #ifdef OCUDU_DAPP_APP_SERVICE_LOCAL_E3

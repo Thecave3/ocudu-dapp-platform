@@ -4,6 +4,7 @@
 // Portions of this file may implement 3GPP specifications, which may be subject to additional licensing requirements.
 
 #include "e2_subscription_manager_impl.h"
+#include "../procedures/e2ap_indication_procedure.h"
 #include "ocudu/asn1/e2ap/e2ap.h"
 #include "ocudu/asn1/e2ap/e2ap_pdu_contents.h"
 
@@ -59,7 +60,10 @@ e2_subscription_manager_impl::handle_subscription_setup(const asn1::e2ap::ric_su
       outcome.cause.emplace().set_ric_request() = cause_ric_request_e::event_trigger_not_supported;
       return outcome;
     }
-    if (event_trigger_def.report_period == 0) {
+    if (event_trigger_def.event_driven) {
+      // The indication procedure of the subscription only waits for its deletion.
+      subscription.subscription_info.report_period = max_report_period;
+    } else if (event_trigger_def.report_period == 0) {
       logger.warning("Invalid report period (0ms). Defaulting to {}ms", default_report_period.count());
       subscription.subscription_info.report_period = default_report_period;
     } else if (event_trigger_def.report_period > static_cast<uint64_t>(max_report_period.count())) {
@@ -70,6 +74,16 @@ e2_subscription_manager_impl::handle_subscription_setup(const asn1::e2ap::ric_su
     } else {
       subscription.subscription_info.report_period = std::chrono::milliseconds(event_trigger_def.report_period);
     }
+    // The service models whose actions depend on the event trigger read it when they admit and start the actions.
+    auto event_trigger_buf = msg->ric_sub_details.ric_event_trigger_definition.deep_copy();
+    if (not event_trigger_buf.has_value()) {
+      logger.warning("Failed to deep copy a byte_buffer");
+      outcome.success                    = false;
+      outcome.cause.emplace().set_misc() = cause_misc_e::ctrl_processing_overload;
+      return outcome;
+    }
+    subscription.subscription_info.event_trigger_definition = std::move(event_trigger_buf.value());
+
     outcome.request_id.ric_requestor_id = subscription.subscription_info.request_id.ric_requestor_id;
     outcome.request_id.ric_instance_id  = subscription.subscription_info.request_id.ric_instance_id;
     outcome.ran_function_id             = subscription.subscription_info.ran_function_id;
@@ -153,12 +167,15 @@ bool e2_subscription_manager_impl::start_subscription(const asn1::e2ap::ric_requ
   for (auto& action : subscription.subscription_info.action_list) {
     auto& action_def = action.action_definition;
     if (action.ric_action_type == asn1::e2ap::ric_action_type_e::report) {
-      action.report_service = e2sm->get_e2sm_report_service(action_def);
+      action.report_service =
+          e2sm->get_e2sm_report_service(action_def, subscription.subscription_info.event_trigger_definition);
       if (action.report_service == nullptr) {
         logger.error("Failed to get E2SM report service for RAN function ID {}", ran_func_id);
         subscriptions.erase(it);
         return false;
       }
+      action.event_driven = action.report_service->start_event_driven_reports(
+          std::make_unique<e2ap_indication_sender>(tx_pdu_notifier, subscription.subscription_info, action, logger));
     }
   }
 
@@ -205,13 +222,20 @@ bool e2_subscription_manager_impl::action_supported(const ric_action_to_be_setup
     return false;
   }
 
+  // REPORT is the only RIC service that the indication procedure serves.
+  if (action.ric_action_type != asn1::e2ap::ric_action_type_e::report) {
+    logger.error("Action {} not supported: its type is not REPORT", action.ric_action_id);
+    return false;
+  }
   auto action_def_buf = action.ric_action_definition.deep_copy();
   if (not action_def_buf.has_value()) {
     logger.warning("Failed to deep copy a byte_buffer");
     return false;
   }
 
-  if (e2sm->action_supported(action)) {
+  e2_subscription_info_t& info =
+      subscriptions[{ric_request_id.ric_requestor_id, ric_request_id.ric_instance_id}].subscription_info;
+  if (e2sm->action_supported(action, info.event_trigger_definition)) {
     subscriptions[{ric_request_id.ric_requestor_id, ric_request_id.ric_instance_id}]
         .subscription_info.action_list.push_back(
             {std::move(action_def_buf.value()), action.ric_action_id, action.ric_action_type});
@@ -239,7 +263,13 @@ void e2_subscription_manager_impl::get_subscription_result(uint16_t             
     } else {
       outcome.not_admitted_list.resize(outcome.not_admitted_list.size() + 1);
       outcome.not_admitted_list.back().value().ric_action_not_admitted_item().ric_action_id = action.ric_action_id;
+      outcome.not_admitted_list.back().value().ric_action_not_admitted_item().cause.set_ric_request() =
+          cause_ric_request_e::action_not_supported;
     }
+  }
+  if (not outcome.success and not outcome.cause.has_value() and actions.size() != 0) {
+    // None of the actions is admitted: the failure states why, as per O-RAN.WG3.TS.E2AP, Section 8.2.1.3.
+    outcome.cause.emplace().set_ric_request() = cause_ric_request_e::action_not_supported;
   }
 }
 

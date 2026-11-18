@@ -26,6 +26,7 @@ void bearer_context_release_procedure::operator()(coro_context<async_task<void>>
   CORO_BEGIN(ctx);
 
   ue_ctxt_list[ue_index].logger.log_info("\"{}\" started...", name());
+  OCUDU_SEAM(e1ap_bearer, seam.started(ue_ctxt_list[ue_index].ue_ids));
 
   // Subscribe to respective publisher to receive BEARER CONTEXT RELEASE COMPLETE message.
   transaction_sink.subscribe_to(ue_ctxt_list[ue_index].bearer_ev_mng.context_release_complete, e1ap_cfg.proc_timeout);
@@ -60,6 +61,8 @@ void bearer_context_release_procedure::handle_bearer_context_release_complete()
   } else {
     ue_ctxt_list[ue_index].logger.log_warning("\"{}\" failed. Cause: timeout.", name());
   }
+
+  seam.completed(transaction_sink.successful());
 
   // Remove UE context.
   ue_ctxt_list.remove_ue(ue_index);

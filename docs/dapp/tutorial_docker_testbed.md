@@ -7,7 +7,7 @@ You can follow the entire tutorial series with **no gNB, no radio, and no
 GPU**: the sibling `ocudu-docker/` repository builds the two public repos into
 a reproducible container image and ships a **loopback E3 agent** that serves
 synthetic telemetry (PUSCH symbols/CRC, SRS, gNB state) over the same E3AP
-and E3DP wire protocols a live cell uses. One build command from clone, then
+wire protocol a live cell uses. One build command from clone, then
 minutes to your first live subscription.
 
 ## 1. Build the image (once)
@@ -38,8 +38,8 @@ sudo modprobe sctp    # once per boot; containers use the host kernel's SCTP
 docker compose -f ocudu-docker/docker-compose.yml up e3-agent
 ```
 
-The agent listens on E3AP `sctp/36423` and the FlatBuffers data profile on
-`sctp/38472`, publishing synthetic multi-UE telemetry every 20 ms.
+The agent listens on E3AP `sctp/36423`,
+publishing synthetic multi-UE telemetry every 20 ms.
 
 > **Two gotchas.** The agent exits when its stdin closes — compose handles
 > this with `tty: true`; if you run the binary by hand, hold stdin open
@@ -70,7 +70,7 @@ ocudu-dapp-release:cpu-local`), where the environment above is preset.
 | Works against the loopback agent | Needs a live gNB |
 |---|---|
 | E3AP setup, telemetry catalog, subscriptions (`pusch.symbols`, `pusch.crc`, `srs.channel`, gNB state) | Real PHY data, real UEs, real KPIs |
-| E3DP data-profile create/poll flow on 38472 | Class-A inline processing (CUDA L1) |
+| | Class-A inline processing (CUDA L1) |
 | Management wire path: `inventory`, `codec-self-test` | Package admission, lifecycle, breakers |
 | Writing/testing a standalone Class-C consumer end to end | Class-B scheduler effects on traffic |
 | The MCP server's connection + observation tools | Acting on a cell that pushes back |

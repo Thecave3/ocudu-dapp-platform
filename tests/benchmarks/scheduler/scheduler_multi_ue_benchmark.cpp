@@ -6,6 +6,7 @@
 #include "scheduler_test_doubles.h"
 #include "tests/test_doubles/scheduler/cell_config_builder_profiles.h"
 #include "tests/test_doubles/scheduler/sched_result_copy.h"
+#include "tests/benchmarks/instrumentation/bench_observation.h"
 #include "tests/test_doubles/scheduler/scheduler_config_helper.h"
 #include "ocudu/adt/circular_vector.h"
 #include "ocudu/ocudulog/ocudulog.h"
@@ -30,13 +31,16 @@ struct bench_params {
   duplex_mode dplx_mode              = duplex_mode::TDD;
   bool        ntn_harq_modes         = false;
   unsigned    ntn_koffset_ms         = 5;
-  bool        debug                  = false;
+  /// Number of slots between two reconfigurations of the RB limits of the slice of the first DRB. Zero configures no
+  /// slice.
+  unsigned slice_reconf_period = 0;
+  bool     debug               = false;
 };
 
 static void usage(const char* prog, const bench_params& params)
 {
   fmt::print("Usage: {} [-R repetitions] [-u UEs] [-b DL buffer] [-B UL buffer] [-m Max DL UEs per slot] "
-             "[-D duplex mode] [-n split HARQ modes] [-k K-offset] [-d]\n",
+             "[-D duplex mode] [-n split HARQ modes] [-k K-offset] [-s slice reconfiguration period] [-d]\n",
              prog);
   fmt::print("\t-R Repetitions [Default {}]\n", params.nof_repetitions);
   fmt::print("\t-u Number of UEs [Default {}]\n", params.nof_ues);
@@ -51,6 +55,9 @@ static void usage(const char* prog, const bench_params& params)
   fmt::print("\t-k NTN cell-specific K-offset in ms, which sets how long a mode A process waits for its feedback "
              "[Default {}]\n",
              params.ntn_koffset_ms);
+  fmt::print("\t-s Put the first DRB of each UE in a slice and reconfigure the RB limits of the slice every given "
+             "number of slots. Zero configures no slice [Default {}]\n",
+             params.slice_reconf_period);
   fmt::print("\t-d Debug mode [Default {}]\n", params.debug);
   fmt::print("\t-h Show this message\n");
 }
@@ -58,7 +65,7 @@ static void usage(const char* prog, const bench_params& params)
 static void parse_args(int argc, char** argv, bench_params& params)
 {
   int opt = 0;
-  while ((opt = getopt(argc, argv, "R:u:b:B:m:D:n:k:d:h")) != -1) {
+  while ((opt = getopt(argc, argv, "R:u:b:B:m:D:n:k:s:d:h")) != -1) {
     switch (opt) {
       case 'R':
         params.nof_repetitions = std::strtol(optarg, nullptr, 10);
@@ -91,6 +98,9 @@ static void parse_args(int argc, char** argv, bench_params& params)
         break;
       case 'k':
         params.ntn_koffset_ms = std::strtol(optarg, nullptr, 10);
+        break;
+      case 's':
+        params.slice_reconf_period = std::strtol(optarg, nullptr, 10);
         break;
       case 'd':
         params.debug = std::strtol(optarg, nullptr, 10) > 0;
@@ -145,14 +155,16 @@ public:
   multi_ue_sched_simulator(const scheduler_expert_config&    expert_cfg_,
                            const cell_config_builder_params& builder_params_,
                            bool                              ntn_harq_modes_ = false,
-                           unsigned                          ntn_koffset_ms_ = 5) :
+                           unsigned                          ntn_koffset_ms_ = 5,
+                           bool                              with_slice_     = false) :
+    with_slice(with_slice_),
     ntn_harq_modes(ntn_harq_modes_),
     ntn_koffset_ms(ntn_koffset_ms_),
     expert_cfg(expert_cfg_),
     builder_params(builder_params_),
     logger(ocudulog::fetch_basic_logger("SCHED")),
     pucch_res_mng(expert_cfg_.ue.max_pucchs_per_slot),
-    sch(create_scheduler(scheduler_config{expert_cfg, cfg_notif})),
+    sch(create_scheduler(scheduler_config{expert_cfg, cfg_notif, nullptr, observation.plane})),
     next_sl_tx(builder_params.scs_common, 0)
   {
     sched_cell_configuration_request_message cell_cfg_msg =
@@ -170,6 +182,11 @@ public:
       cell_cfg_msg.ran.ntn_params.emplace();
       cell_cfg_msg.ran.ntn_params->ntn_cfg.cell_specific_koffset = std::chrono::milliseconds{ntn_koffset_ms};
       cell_cfg_msg.ran.ntn_params->ul_harq_mode_b                = true;
+    }
+
+    if (with_slice) {
+      cell_cfg_msg.rrm_policy_members.push_back(
+          slice_rrm_policy_config{.rrc_member = slice_member(), .rbs = slice_limits(false)});
     }
 
     cell_cfg_msg.rrm = make_cell_rrm_config(cell_cfg_msg.ran);
@@ -197,6 +214,14 @@ public:
     bool success = pucch_res_mng.alloc_resources(pcell);
     ocudu_assert(success, "Failed to allocate resources for UE={}", ue_count);
 
+    if (with_slice) {
+      for (logical_channel_config& lc_cfg : *ue_cfg_msg.cfg.lc_config_list) {
+        if (lc_cfg.lcid == lcid_t::LCID_MIN_DRB) {
+          lc_cfg.rrm_policy = slice_member();
+        }
+      }
+    }
+
     if (ntn_harq_modes) {
       // A UE creation leaves every process in the retransmitting mode, as only a configuration update assigns
       // them. The same configuration goes out again as an update once the creation has been applied.
@@ -216,6 +241,17 @@ public:
       sch->handle_ue_config_applied(ue_cfg_msg.ue_index);
     }
     pending_splits.clear();
+  }
+
+  /// Requests the next RB limits of the slice. Successive calls alternate between two sets of limits.
+  void reconfigure_slice()
+  {
+    slice_toggle = not slice_toggle;
+    du_cell_slice_reconfig_request request;
+    request.cell_index = to_du_cell_index(0);
+    request.rrm_policies.push_back(du_cell_slice_reconfig_request::rrm_policy_config{
+        .rrc_member = slice_member(), .rbs = slice_limits(slice_toggle)});
+    sch->handle_slice_reconfiguration_request(request);
   }
 
   void push_dl_bs(unsigned dl_bs_val)
@@ -369,6 +405,20 @@ public:
   mac_scheduler& sched() const { return *sch; }
 
 private:
+  static rrm_policy_member slice_member()
+  {
+    return rrm_policy_member{plmn_identity::test_value(),
+                             s_nssai_t{slice_service_type{1}, slice_differentiator::create(1).value()}};
+  }
+
+  static rrm_policy_ratio_rb_limits slice_limits(bool alternative)
+  {
+    return alternative ? rrm_policy_ratio_rb_limits{20, 120} : rrm_policy_ratio_rb_limits{10, 100};
+  }
+
+  const bool with_slice;
+  bool       slice_toggle = false;
+
   const unsigned dl_pipeline_delay = 4;
   const unsigned uci_process_delay = 2;
 
@@ -377,6 +427,8 @@ private:
 
   std::vector<sched_ue_creation_request_message> pending_splits;
 
+  /// Seams and slot control plane as an E3 agent would hold them, see \c bench_observation.
+  bench_observation            observation;
   sched_cfg_dummy_notifier     cfg_notif;
   sched_dummy_metric_notifier  metric_notif;
   scheduler_expert_config      expert_cfg;
@@ -413,7 +465,7 @@ void benchmark_sched(benchmarker& bm, const bench_params& params)
 
   // Instantiate the simulator on the heap because of huge object size
   std::unique_ptr<multi_ue_sched_simulator> sim = std::make_unique<multi_ue_sched_simulator>(
-      sched_cfg, builder_params, params.ntn_harq_modes, params.ntn_koffset_ms);
+      sched_cfg, builder_params, params.ntn_harq_modes, params.ntn_koffset_ms, params.slice_reconf_period != 0);
 
   // Add UEs.
   for (unsigned ue_count = 0; ue_count != params.nof_ues; ++ue_count) {
@@ -457,10 +509,27 @@ void benchmark_sched(benchmarker& bm, const bench_params& params)
                   params.ntn_harq_modes ? ", split HARQ modes" : ""),
       1,
       [&sim]() mutable { sim->run_slot(); },
-      [&]() {
+      [&, slot_count = 0U]() mutable {
         sim->process_results();
         sim->push_dl_bs(params.dl_bs);
+        // The request is made between two slots, so that the next measured slot applies it.
+        if (params.slice_reconf_period != 0 and ++slot_count % params.slice_reconf_period == 0) {
+          sim->reconfigure_slice();
+        }
       });
+
+  if (params.slice_reconf_period != 0) {
+    // Cost of the request on the thread that makes it. Each request is applied by a slot before the next one.
+    bm.new_measure(
+        "slice reconfiguration request",
+        1,
+        [&sim]() mutable { sim->reconfigure_slice(); },
+        [&]() {
+          sim->run_slot();
+          sim->process_results();
+          sim->push_dl_bs(params.dl_bs);
+        });
+  }
 }
 
 int main(int argc, char** argv)

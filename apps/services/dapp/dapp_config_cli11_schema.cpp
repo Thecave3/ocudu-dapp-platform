@@ -90,6 +90,150 @@ void configure_e3ap_sctp(CLI::App& app, std::optional<dapp_e3ap_sctp_config>& co
       ->check(CLI::Range(1U, 1024U));
   add_option(app, "--ran_identifier", config->ran_identifier, "RAN identifier returned in E3 setup responses")
       ->capture_default_str();
+  add_option(app,
+             "--ran_events",
+             config->ran_events,
+             "Serve RAN function 17 (E3SM-OCUDU-RAN-EVENTS): RAN seams and slot snapshots for subscribed dApps")
+      ->capture_default_str();
+  app.add_option_function<uint32_t>(
+         "--seam_poll_period_us",
+         [&config](uint32_t value) { config->seam_poll_period = std::chrono::microseconds(value); },
+         "Period at which the records of the armed seams are handed to RAN function 17")
+      ->default_str(std::to_string(config->seam_poll_period.count()))
+      ->check(CLI::Range(100U, 100000U));
+  app.add_option_function<uint32_t>(
+         "--indication_period_us",
+         [&config](uint32_t value) { config->indication_period = std::chrono::microseconds(value); },
+         "Longest an object waits in the E3 agent before it is sent to a subscribed dApp")
+      ->default_str(std::to_string(config->indication_period.count()))
+      ->check(CLI::Range(100U, 100000U));
+  add_option(app,
+             "--llc",
+             config->llc,
+             "Serve RAN function 13 (E3SM-LLC): the REPORT services of O-RAN E2SM-LLC for subscribed dApps")
+      ->capture_default_str();
+  add_option(app,
+             "--rc_control",
+             config->rc_control,
+             "Serve RAN function 15 (E3SM-RC): dApps may set the PRB quota of slices at a target slot")
+      ->capture_default_str();
+  add_option(app,
+             "--rc_minimum_lead_slots",
+             config->rc_minimum_lead_slots,
+             "Smallest distance in slots between the arrival of a control of RAN function 15 and its target slot")
+      ->capture_default_str()
+      ->check(CLI::Range(1U, 20480U));
+  add_option(app,
+             "--isac",
+             config->isac,
+             "Serve RAN function 12 (E3SM-ISAC): sensing products of the uplink grid and of the SRS channel estimates")
+      ->capture_default_str();
+  app.add_option_function<uint32_t>(
+         "--isac_default_interval_us",
+         [&config](uint32_t value) { config->isac_default_interval = std::chrono::microseconds(value); },
+         "Interval between two records of a sensing product when a subscription states none")
+      ->default_str(std::to_string(config->isac_default_interval.count()))
+      ->check(CLI::Range(0U, 60000000U));
+  app.add_option_function<uint32_t>(
+         "--isac_hard_floor_interval_us",
+         [&config](uint32_t value) { config->isac_hard_floor_interval = std::chrono::microseconds(value); },
+         "Shortest interval between two records of a sensing product that a subscription may ask for")
+      ->default_str(std::to_string(config->isac_hard_floor_interval.count()))
+      ->check(CLI::Range(0U, 60000000U));
+  add_option(app,
+             "--isac_tasks",
+             config->isac_tasks,
+             "Let dApps set the sensing tasks of RAN function 12: quiet windows and the sensing-slot schedule")
+      ->capture_default_str();
+  add_option(app,
+             "--isac_minimum_lead_slots",
+             config->isac_minimum_lead_slots,
+             "Smallest distance in slots between the arrival of a sensing task and the slot at which the scheduler "
+             "takes it up")
+      ->capture_default_str()
+      ->check(CLI::Range(1U, 20480U));
+  add_option(app,
+             "--isac_air_lead_slots",
+             config->isac_air_lead_slots,
+             "Largest distance in slots between a scheduling decision and the uplink slot that it allocates")
+      ->capture_default_str()
+      ->check(CLI::Range(0U, 1024U));
+  add_option(app,
+             "--isac_budget_window_slots",
+             config->isac_budget_window_slots,
+             "Slots over which the share of the uplink that sensing tasks mute is counted")
+      ->capture_default_str()
+      ->check(CLI::Range(1U, 10240U));
+  add_option(app,
+             "--isac_maximum_muted_permille",
+             config->isac_maximum_muted_permille,
+             "Largest share of the uplink RBs of a budget window that sensing tasks may mute, in thousandths")
+      ->capture_default_str()
+      ->check(CLI::Range(0U, 1000U));
+  add_option(app,
+             "--isac_maximum_quiet_prbs",
+             config->isac_maximum_quiet_prbs,
+             "Largest number of RBs that a quiet window may mute in one slot")
+      ->capture_default_str()
+      ->check(CLI::Range(0U, 275U));
+  add_option(app,
+             "--spectrum_sm",
+             config->spectrum_sm,
+             "Serve RAN function 1 (the Spectrum service model of the OpenAirInterface dApp framework) over RAN "
+             "function 12")
+      ->capture_default_str();
+  add_option(app,
+             "--data_channel",
+             config->data_channel,
+             "Serve the local data channel that hands dApps the descriptors of their shared regions; without it no "
+             "dApp is granted delivery by reference")
+      ->capture_default_str();
+  add_option(app,
+             "--data_channel_path",
+             config->data_channel_path,
+             "Address of the data channel socket: empty for an abstract address of the network namespace, or a path "
+             "in the file system for dApps in other containers")
+      ->capture_default_str();
+  app.add_option_function<std::string>(
+         "--data_channel_mode",
+         [&config](const std::string& value) { config->data_channel_mode = std::stoul(value, nullptr, 8); },
+         "File mode of a data channel socket in the file system, in octal")
+      ->default_str("0660")
+      ->check(CLI::Validator(
+          [](std::string& value) {
+            return value.empty() || value.size() > 4 || value.find_first_not_of("01234567") != std::string::npos
+                       ? std::string("the mode is one to four octal digits")
+                       : std::string();
+          },
+          "OCTAL"));
+  app.add_option_function<uint32_t>(
+      "--data_channel_uid",
+      [&config](uint32_t value) { config->data_channel_uid = value; },
+      "User that a peer of the data channel must run as; absent admits every user that can reach the socket");
+  add_option(app, "--shared_region_rows", config->shared_region_rows, "Rows of a shared region; each holds one object")
+      ->capture_default_str()
+      ->check(CLI::Range(1U, 64U));
+  app.add_option_function<uint32_t>(
+         "--shared_region_row_retention_us",
+         [&config](uint32_t value) { config->shared_region_row_retention = std::chrono::microseconds(value); },
+         "Shortest time for which a row of a shared region keeps an object; zero gives no such guarantee")
+      ->default_str(std::to_string(config->shared_region_row_retention.count()))
+      ->check(CLI::Range(0U, 1000000U));
+  add_option(app,
+             "--shared_region_budget_mib",
+             config->shared_region_budget_mib,
+             "Memory of all shared regions together, in MiB")
+      ->capture_default_str()
+      ->check(CLI::Range(1U, 1024U));
+  add_option(app, "--shared_regions_per_dapp", config->shared_regions_per_dapp, "Shared regions that one dApp may hold")
+      ->capture_default_str()
+      ->check(CLI::Range(1U, 64U));
+  add_option(app,
+             "--shared_region_budget_per_dapp_mib",
+             config->shared_region_budget_per_dapp_mib,
+             "Memory of the shared regions that one dApp may hold, in MiB")
+      ->capture_default_str()
+      ->check(CLI::Range(1U, 1024U));
 }
 
 void configure_sensing_slots(CLI::App& app, std::optional<dapp_sensing_slots_config>& config)
@@ -111,32 +255,6 @@ void configure_sensing_slots(CLI::App& app, std::optional<dapp_sensing_slots_con
              config->portable_spectrum_only,
              "Portable E3 spectrum subscribers receive the sensing slots only")
       ->capture_default_str();
-}
-
-void configure_e3dp_sctp(CLI::App& app, std::optional<dapp_e3dp_sctp_config>& config)
-{
-  config.emplace();
-  add_option(app, "--bind_address", config->bind_address, "Literal IPv4/IPv6 address for the data-profile listener")
-      ->capture_default_str();
-  add_option(app, "--port", config->port, "SCTP port for the FlatBuffers E3 data profile")
-      ->capture_default_str()
-      ->check(CLI::Range(1U, 65535U));
-  add_option(app, "--allowed_peers", config->allowed_peers, "Peer addresses admitted after accept; empty admits all");
-  add_option(app, "--maximum_associations", config->maximum_associations, "Concurrent client associations")
-      ->capture_default_str()
-      ->check(CLI::Range(1U, 1024U));
-  add_option(app,
-             "--maximum_subscriptions_per_association",
-             config->maximum_subscriptions_per_association,
-             "Data-profile subscriptions one association may hold concurrently")
-      ->capture_default_str()
-      ->check(CLI::Range(1U, 1024U));
-  app.add_option_function<uint32_t>(
-         "--idle_timeout_ms",
-         [&config](uint32_t value) { config->idle_timeout = std::chrono::milliseconds(value); },
-         "Close associations quiet for longer than this")
-      ->default_str(std::to_string(config->idle_timeout.count()))
-      ->check(CLI::Range(1000U, 3600000U));
 }
 
 void configure_telemetry(CLI::App& app, dapp_telemetry_config& config)
@@ -474,9 +592,6 @@ void ocudu::app_services::configure_cli11_with_dapp_service_config_schema(CLI::A
   configure_portable_e3_data(*portable, config->portable_e3_data);
   CLI::App* e3ap = add_subcommand(*dapp, "e3ap_sctp", "E3AP-OCUDU-V1 endpoint over SCTP")->configurable();
   configure_e3ap_sctp(*e3ap, config->e3ap_sctp);
-  CLI::App* e3dp = add_subcommand(*dapp, "e3dp_sctp", "FlatBuffers E3 data-profile compatibility endpoint over SCTP")
-                       ->configurable();
-  configure_e3dp_sctp(*e3dp, config->e3dp_sctp);
   CLI::App* sensing =
       add_subcommand(*dapp, "sensing_slots", "Uplink slots kept for spectrum sensing (no new PUSCH, the E3 spectrum)")
           ->configurable();
@@ -508,19 +623,14 @@ void ocudu::app_services::autoderive_dapp_service_config_after_parsing(CLI::App&
     config->e3ap_sctp.reset();
     e3ap->disabled();
   }
-  CLI::App* e3dp = dapp->get_subcommand("e3dp_sctp");
-  if (e3dp->count_all() == 0) {
-    config->e3dp_sctp.reset();
-    e3dp->disabled();
-  }
   CLI::App* sensing = dapp->get_subcommand("sensing_slots");
   if (sensing->count_all() == 0) {
     config->sensing_slots.reset();
     sensing->disabled();
   }
-  // The SCTP carriers publish through the portable data store; default it when
-  // the operator enabled a carrier without tuning the store explicitly.
-  if ((config->e3ap_sctp || config->e3dp_sctp) && !config->portable_e3_data) {
+  // The SCTP carrier publishes through the portable data store; default it when
+  // the operator enabled the carrier without tuning the store explicitly.
+  if (config->e3ap_sctp && !config->portable_e3_data) {
     config->portable_e3_data.emplace();
   }
 }

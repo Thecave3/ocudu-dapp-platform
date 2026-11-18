@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
 // SPDX-License-Identifier: BSD-3-Clause-Clear
 
+#include "ocudu/dapp/ipc/class_c_metadata.h"
 #include "ocudu/dapp/ipc/class_c_publication_encoder.h"
 #include <utility>
 
@@ -36,4 +37,14 @@ const char* ocudu::dapp::ipc::to_string(class_c_encode_error error) noexcept
       "none", "invalid config", "invalid input", "unsupported tensor", "metadata too large", "internal error"};
   const auto index = static_cast<unsigned>(error);
   return index < sizeof(names) / sizeof(names[0]) ? names[index] : "unknown Class-C encode error";
+}
+
+bool ocudu::dapp::ipc::read_class_c_spectrum(ocudu::span<const uint8_t>, class_c_spectrum_view&) noexcept
+{
+  return false;
+}
+
+bool ocudu::dapp::ipc::read_class_c_srs(ocudu::span<const uint8_t>, class_c_srs_view&) noexcept
+{
+  return false;
 }

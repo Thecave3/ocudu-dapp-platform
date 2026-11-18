@@ -76,12 +76,17 @@ guides reference. The remaining guides are references for one aspect each:
 | [pucch_detector.md](pucch_detector.md) | The Class-A PUCCH detector: contract for formats 0 to 4, backends, profile, enabling it in a gNB, metrics |
 | [channel_emulator.md](channel_emulator.md) | The Class-A channel emulator at the radio-unit seam: contract, both splits, backends, profile, enabling it |
 | [receiver_metric_qualification.md](receiver_metric_qualification.md) | Comparable CUDA receiver metrics, scheduler adaptation counters, and controlled OTA qualification |
-| [e3_wire.md](e3_wire.md) | Carriers (local socket, E3AP over SCTP, E3 data profile), APER layout, telemetry streams, interop notes |
+| [e3_wire.md](e3_wire.md) | Carriers (local socket, E3AP over SCTP), the shared E3AP grammar and its capabilities, procedures, telemetry streams, interop notes |
+| [e3_alignment.md](e3_alignment.md) | Why E3AP is one grammar shared with libe3: decisions, credits per party, the RAN function identifier registry, the append-only rule, how to propose an addition |
 | [e3_system_design.md](e3_system_design.md) | Runtime architecture, timing classes, composition |
 | [security_model.md](security_model.md) | Trust, containment, admission, and class-specific failure behavior |
 | [api_compatibility.md](api_compatibility.md) | ABI/schema stability and platform qualification |
 | [release_checklist.md](release_checklist.md) | Required public-release evidence and gates |
 | [known_limitations.md](known_limitations.md) | Explicit limitations and pending platform evidence |
+| [seams.md](seams.md) | Typed RAN seams: compiled-in observation points, their cost, the catalogue and its mapping to the Janus hooks |
+| [slot_timing.md](slot_timing.md) | Slot clock, slot snapshots, slot mailbox with target slots, slot actor |
+| [e3_data_channel.md](e3_data_channel.md) | Bulk data by reference: the data channel protocol (token, file descriptors), sealed read-only regions shared by all subscribers, quotas, leases, the container layout, GPU consumers, measurements, what a libe3 dApp implements, the E2 design note |
+| [e3_ran_functions.md](e3_ran_functions.md) | E3 RAN functions: the interface, the function table (10, 11, 15, 17), slot timing over E3, how to add a function |
 
 ## Doxygen pages (HTML via `cmake --target doxygen`)
 
@@ -111,11 +116,13 @@ cmake --build <ocudu-build> --target doxygen
 | Schema | Role |
 |--------|------|
 | `schemas/e3/e3sm-ocudu-dapp-mgmt-v1.asn1` | Management service model (APER) |
-| `schemas/e3/e3ap-ocudu-v2.asn1` | E3AP for the SCTP carrier: libe3 E3AP 1.0.0 + OCUDU extension additions (APER) |
-| `schemas/e3/protobuf/e3ap-ocudu-v2.proto` | The same messages in Protobuf |
-| `schemas/e3/e3sm-ocudu-telemetry-v1.asn1` | Telemetry service model: PUSCH/SRS/DM-RS records, gNB JSON, Class-C snapshots |
+| `schemas/e3/e3ap-shared-1.0.0.asn1` | E3AP for the SCTP carrier: the grammar shared with libe3 (libe3 0.6.0's E3AP 1.0.0 root and additions, plus the additions proposed to libe3), APER; Protobuf form in `schemas/e3/protobuf/e3ap-shared-1.0.0.proto` |
+| `schemas/e3/protobuf/e3ap-shared-1.0.0.proto` | The same messages in Protobuf |
+| `schemas/e3/e3sm-ocudu-telemetry-v1.asn1` | Telemetry service model: PUSCH/SRS/DM-RS records, PUSCH grid, gNB JSON |
+| `schemas/e3/e3sm-isac-v1.asn1` | Sensing service model E3SM-ISAC: products and tasks ([e3sm_isac.md](e3sm_isac.md)). NVIDIA L1-KPM / cuSense, identifier by identifier, on the shared model: [nvidia_l1kpm_alignment.md](nvidia_l1kpm_alignment.md) |
 | `schemas/e3/e3sm-ocudu-dapp-mgmt-carrier-v1.asn1` | Management RAN-function capability advertisement |
-| `schemas/dapp/e3-data-profile-v1.fbs` | FlatBuffers data profile served to the E3 SCTP reference client |
+| `schemas/e3/e3sm-ocudu-ran-events-v1.asn1` | RAN events service model (function 17): seam records and slot snapshot |
+| `schemas/e3/e3sm-rc-v1.asn1` | E3SM-RC (function 15): slice-level PRB quota of E2SM-RC as a slot-targeted control |
 | `schemas/dapp/package-manifest-v1.schema.json` | Package manifest |
 | `schemas/dapp/package-signature-v1.schema.json` | Detached signature sidecar |
 | `schemas/dapp/package-trust-policy-v1.schema.json` | Offline trust policy |
@@ -162,20 +169,22 @@ enable-and-check recipe (`ctest -R dapp`, `python3 -m ocudu_e3 catalog`,
 
 ## libe3 interoperability
 
-OCUDU's E3AP module, E3AP-OCUDU-V2, is the upstream
-[libe3](https://github.com/wineslab/libe3) E3AP 1.0.0 module with OCUDU
-extension additions, in APER or Protobuf, so libe3 peers and OCUDU peers speak
-one protocol on the same port; a peer that does not ask for the OCUDU profile
-at setup runs libe3's procedures (see
-[libe3 peers and the libe3 profile](e3_wire.md#libe3-peers-and-the-libe3-profile)).
-`tests/interop/libe3` builds the pinned upstream library from the
-`third_party/libe3` submodule and drives a real libe3 dApp through a complete
-session against the agent; libe3's own encoder output is pinned as byte-exact
-vectors the OCUDU codec must reproduce. Configure with
+OCUDU's E3AP grammar is the one shared with
+[libe3](https://github.com/wineslab/libe3) (Northeastern University): libe3
+0.6.0's E3AP 1.0.0 module with further additions appended behind its extension
+markers, in APER or Protobuf, on one port. There is no profile: a dApp states
+capabilities at setup, and a peer that states none, such as an unmodified
+libe3 0.6.0 dApp, is sent only what libe3's own grammar has (see
+[libe3 peers](e3_wire.md#libe3-peers) and [e3_alignment.md](e3_alignment.md)).
+`tests/interop/libe3` builds libe3 0.6.0 from the `third_party/libe3` submodule
+twice, as it is upstream and with the proposed shared-grammar series, and
+drives a real libe3 dApp through complete sessions against the agent over
+libe3's own SCTP and ZMQ links; libe3's own encoder output is pinned as
+byte-exact vectors in the default build. Configure with
 `-DOCUDU_DAPP_LIBE3_INTEROP=ON`, run `ctest -R dapp_e3ap_libe3`, and build the
 `libe3_interop_report` target for the gate's Markdown/PDF report
 (`build/dapp-interop-report/`); [tests/interop/libe3/README.md](../../tests/interop/libe3/README.md)
-describes the patches and the report.
+describes the two variants, the proposed series and the report.
 
 ## Class-A equalizer CSI and DMRS notes (host)
 

@@ -4,6 +4,7 @@
 // Portions of this file may implement 3GPP specifications, which may be subject to additional licensing requirements.
 
 #include "mac_to_fapi_fastpath_translator.h"
+#include "mac_to_fapi_seams.h"
 #include "pdu_translators/csi_rs.h"
 #include "pdu_translators/pdcch.h"
 #include "pdu_translators/pdsch.h"
@@ -19,6 +20,7 @@
 #include "ocudu/fapi/p7/builders/ul_tti_request_builder.h"
 #include "ocudu/fapi/p7/p7_last_request_notifier.h"
 #include "ocudu/fapi/p7/p7_requests_gateway.h"
+#include "ocudu/instrumentation/seams/seam.h"
 #include "ocudu/scheduler/result/sched_result_grid.h"
 
 using namespace ocudu;
@@ -175,6 +177,8 @@ void mac_to_fapi_fastpath_translator::on_new_downlink_scheduler_results(const ma
     fapi_logger.debug("Sector#{}: {}", sector_id, msg);
   }
 
+  OCUDU_SEAM(fapi_dl_tti, emit_dl_tti_seam(sector_id, msg));
+
   // Send the message.
   p7_gateway.send_dl_tti_request(msg);
 
@@ -243,6 +247,8 @@ void mac_to_fapi_fastpath_translator::on_new_downlink_data(const mac_dl_data_res
     fapi_logger.debug("Sector#{}: {}", sector_id, msg);
   }
 
+  OCUDU_SEAM(fapi_tx_data, emit_tx_data_seam(sector_id, msg));
+
   // Send the message.
   p7_gateway.send_tx_data_request(msg);
 }
@@ -288,6 +294,8 @@ void mac_to_fapi_fastpath_translator::on_new_uplink_scheduler_results(const mac_
     fapi_logger.debug("Sector#{}: {}", sector_id, msg);
   }
 
+  OCUDU_SEAM(fapi_ul_tti, emit_ul_tti_seam(sector_id, msg));
+
   // Send the message.
   p7_gateway.send_ul_tti_request(msg);
 }
@@ -311,6 +319,8 @@ void mac_to_fapi_fastpath_translator::handle_ul_dci_request(pdu_span<pdcch_ul_in
   if (OCUDU_UNLIKELY(fapi_logger.debug.enabled())) {
     fapi_logger.debug("Sector#{}: {}", sector_id, msg);
   }
+
+  OCUDU_SEAM(fapi_ul_dci, emit_ul_dci_seam(sector_id, msg));
 
   // Send the message.
   p7_gateway.send_ul_dci_request(msg);

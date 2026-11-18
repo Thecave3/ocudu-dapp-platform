@@ -85,22 +85,43 @@ if (ENABLE_E3)
       e3_aper_codec_test.cpp
       local_connector_test.cpp
       e3ap_codec_test.cpp
-      e3ap_libe3_codec_test.cpp
-      e3ap_protobuf_codec_test.cpp
-      e3ap_v2_codec_test.cpp
+      e3ap_asn1_codec_test.cpp
       telemetry_publisher_test.cpp
-      e3ap_sctp_server_test.cpp)
+      e3ap_sctp_server_test.cpp
+      e3_data_channel_test.cpp
+      e3_ran_function_test.cpp
+      e3_ran_events_codec_test.cpp
+      e3_ran_events_function_test.cpp
+      e3_rc_function_test.cpp
+      e3_isac_codec_test.cpp
+      e3_isac_function_test.cpp
+      dapp_service_e3_wiring_test.cpp)
     target_link_libraries(dapp_runtime_test
       ocudu_dapp_e3_codec ocudu_dapp_e3_client ocudu_dapp_e3_local ocudu_dapp_e3ap_codec ocudu_dapp_e3_sctp)
     target_compile_definitions(dapp_runtime_test PRIVATE OCUDU_DAPP_TEST_LOCAL_E3=1)
-    if (OCUDU_DAPP_E3DP_CARRIER)
-      target_sources(dapp_runtime_test PRIVATE e3dp_sctp_server_test.cpp)
-    endif ()
+
+    # The hand-written E3AP Protobuf codec, on its own: it needs nothing but the E3AP codecs.
+    add_executable(dapp_e3ap_protobuf_codec_test e3ap_protobuf_codec_test.cpp)
+    target_link_libraries(dapp_e3ap_protobuf_codec_test ocudu_dapp_e3ap_codec GTest::gtest ocudu_gtest_main)
+    gtest_discover_tests(dapp_e3ap_protobuf_codec_test PROPERTIES LABELS "dapp;e3;protobuf")
+
+    # E3 side of E2SM-DAPP: the bridge on the E3AP endpoint, alone and between a dApp on SCTP and a DU E2 agent.
+    add_executable(e2sm_dapp_e3_bridge_test e2sm_dapp_e3_bridge_test.cpp)
+    target_include_directories(e2sm_dapp_e3_bridge_test PRIVATE ${PROJECT_SOURCE_DIR} ${PROJECT_SOURCE_DIR}/include)
+    target_compile_definitions(e2sm_dapp_e3_bridge_test PRIVATE DAPP_TEST_CATALOG="${DAPP_TEST_CATALOG}")
+    target_link_libraries(e2sm_dapp_e3_bridge_test
+      ocudu_dapp_e2sm_bridge ocudu_dapp_e3_sctp ocudu_dapp_e3ap_codec ocudu_dapp_e3_codec ocudu_dapp_runtime
+      ocudu_e2 e2ap_asn1 e2_test_helpers f1ap_test_doubles ocudu_pcap ocudu_gateway ocudu_support ocudulog
+      GTest::gtest GTest::gtest_main)
+    add_dependencies(e2sm_dapp_e3_bridge_test dapp_valid_fixture)
+    gtest_discover_tests(e2sm_dapp_e3_bridge_test PROPERTIES "LABELS;dapp;e3;e2ap;sctp")
 
     # Loopback E3 agent used by the Python client tests and manual interop runs.
     add_executable(e3ap_test_server fixtures/e3ap_test_server.cpp)
-    target_include_directories(e3ap_test_server PRIVATE ${PROJECT_SOURCE_DIR}/include)
-    target_link_libraries(e3ap_test_server ocudu_dapp_e3_sctp ocudu_dapp_e3_codec ocudu_dapp_runtime ocudu_support)
+    target_include_directories(e3ap_test_server PRIVATE ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}
+      ${CMAKE_CURRENT_SOURCE_DIR}/fixtures)
+    target_link_libraries(e3ap_test_server ocudu_e3sm_llc ocudu_dapp_e3_sctp ocudu_dapp_e3_codec ocudu_dapp_runtime
+      ocudu_support)
 
     find_program(DAPP_TEST_PYTHON_EXECUTABLE python3)
     if (DAPP_TEST_PYTHON_EXECUTABLE)
@@ -132,6 +153,44 @@ if (ENABLE_E3)
           ENVIRONMENT "OCUDU_E3_SCHEMA_DIR=${PROJECT_SOURCE_DIR}/schemas/e3"
           TIMEOUT 120
           LABELS "dapp;e3;python")
+        # RAN functions 15 and 17 in the Python client: codec vectors shared with the C++ tests, and the slot-aligned
+        # loop against the loopback agent.
+        add_test(NAME dapp_e3ap_python.ran_functions
+          COMMAND ${DAPP_TEST_PYTHON_EXECUTABLE} ${PROJECT_SOURCE_DIR}/python/tests/test_ran_events.py
+            --server $<TARGET_FILE:e3ap_test_server>)
+        set_tests_properties(dapp_e3ap_python.ran_functions PROPERTIES
+          ENVIRONMENT "OCUDU_E3_SCHEMA_DIR=${PROJECT_SOURCE_DIR}/schemas/e3"
+          TIMEOUT 120
+          LABELS "dapp;e3;python")
+        # E3SM-ISAC in the Python client: codec vectors shared with the C++ tests, and every product and task against
+        # the sensing scene of the loopback agent.
+        add_test(NAME dapp_e3ap_python.isac
+          COMMAND ${DAPP_TEST_PYTHON_EXECUTABLE} ${PROJECT_SOURCE_DIR}/python/tests/test_isac.py
+            --server $<TARGET_FILE:e3ap_test_server>)
+        set_tests_properties(dapp_e3ap_python.isac PROPERTIES
+          ENVIRONMENT "OCUDU_E3_SCHEMA_DIR=${PROJECT_SOURCE_DIR}/schemas/e3"
+          TIMEOUT 180
+          LABELS "dapp;e3;python")
+        # The Spectrum service model of the OpenAirInterface dApp framework as a compatibility function: its octets
+        # from the grammar of its specification, the sensing ring, and its two controls. The ring is one object per
+        # host, so the tests that create it do not run side by side.
+        add_test(NAME dapp_e3ap_python.spectrum_sm
+          COMMAND ${DAPP_TEST_PYTHON_EXECUTABLE} ${PROJECT_SOURCE_DIR}/python/tests/test_spectrum_sm.py
+            --server $<TARGET_FILE:e3ap_test_server>)
+        set_tests_properties(dapp_e3ap_python.spectrum_sm PROPERTIES
+          ENVIRONMENT "OCUDU_E3_SCHEMA_DIR=${PROJECT_SOURCE_DIR}/schemas/e3"
+          TIMEOUT 180
+          RESOURCE_LOCK e3_l2_sensing
+          LABELS "dapp;e3;python;interop")
+        # RAN function 13 (E3SM-LLC) in the Python client: the reference vectors of the E2SM-LLC codec, and the reports
+        # of the loopback agent, whose RAN is synthetic.
+        add_test(NAME dapp_e3ap_python.llc
+          COMMAND ${DAPP_TEST_PYTHON_EXECUTABLE} ${PROJECT_SOURCE_DIR}/python/tests/test_llc.py
+            --server $<TARGET_FILE:e3ap_test_server>)
+        set_tests_properties(dapp_e3ap_python.llc PROPERTIES
+          ENVIRONMENT "OCUDU_E3_SCHEMA_DIR=${PROJECT_SOURCE_DIR}/schemas/e3"
+          TIMEOUT 120
+          LABELS "dapp;e3;python;e2ap")
         # Structural and byte-level gate against the vendored upstream libe3 E3AP module.
         add_test(NAME dapp_e3ap_libe3.interop
           COMMAND ${DAPP_TEST_PYTHON_EXECUTABLE} ${PROJECT_SOURCE_DIR}/python/tests/test_libe3_interop.py)
@@ -142,25 +201,25 @@ if (ENABLE_E3)
       endif ()
     endif ()
     # The hand-written E3AP Protobuf codec against libprotobuf built from the vendored libe3 schema
-    # and the OCUDU superset schema (needs libprotobuf-dev and protobuf-compiler; the gNB itself
-    # never links libprotobuf).
+    # and from the shared-grammar schema, its wire superset (needs libprotobuf-dev and
+    # protobuf-compiler; the gNB itself never links libprotobuf).
     find_package(Protobuf QUIET)
     if (Protobuf_FOUND AND Protobuf_PROTOC_EXECUTABLE)
       set(DAPP_E3AP_PROTO_OUT ${CMAKE_CURRENT_BINARY_DIR}/e3ap_proto)
       set(DAPP_E3AP_LIBE3_PROTO ${PROJECT_SOURCE_DIR}/schemas/e3/interop/libe3/e3ap-1.0.0.proto)
-      set(DAPP_E3AP_OCUDU_PROTO ${PROJECT_SOURCE_DIR}/schemas/e3/protobuf/e3ap-ocudu-v2.proto)
+      set(DAPP_E3AP_SHARED_PROTO ${PROJECT_SOURCE_DIR}/schemas/e3/protobuf/e3ap-shared-1.0.0.proto)
       file(MAKE_DIRECTORY ${DAPP_E3AP_PROTO_OUT})
       add_custom_command(
         OUTPUT ${DAPP_E3AP_PROTO_OUT}/e3ap-1.0.0.pb.cc ${DAPP_E3AP_PROTO_OUT}/e3ap-1.0.0.pb.h
-               ${DAPP_E3AP_PROTO_OUT}/e3ap-ocudu-v2.pb.cc ${DAPP_E3AP_PROTO_OUT}/e3ap-ocudu-v2.pb.h
+               ${DAPP_E3AP_PROTO_OUT}/e3ap-shared-1.0.0.pb.cc ${DAPP_E3AP_PROTO_OUT}/e3ap-shared-1.0.0.pb.h
         COMMAND ${Protobuf_PROTOC_EXECUTABLE} --cpp_out=${DAPP_E3AP_PROTO_OUT}
                 -I ${PROJECT_SOURCE_DIR}/schemas/e3/interop/libe3 ${DAPP_E3AP_LIBE3_PROTO}
         COMMAND ${Protobuf_PROTOC_EXECUTABLE} --cpp_out=${DAPP_E3AP_PROTO_OUT}
-                -I ${PROJECT_SOURCE_DIR}/schemas/e3/protobuf ${DAPP_E3AP_OCUDU_PROTO}
-        DEPENDS ${DAPP_E3AP_LIBE3_PROTO} ${DAPP_E3AP_OCUDU_PROTO}
-        COMMENT "protoc: E3AP libe3 and OCUDU schemas")
+                -I ${PROJECT_SOURCE_DIR}/schemas/e3/protobuf ${DAPP_E3AP_SHARED_PROTO}
+        DEPENDS ${DAPP_E3AP_LIBE3_PROTO} ${DAPP_E3AP_SHARED_PROTO}
+        COMMENT "protoc: E3AP libe3 and shared-grammar schemas")
       add_library(dapp_e3ap_proto_messages STATIC
-        ${DAPP_E3AP_PROTO_OUT}/e3ap-1.0.0.pb.cc ${DAPP_E3AP_PROTO_OUT}/e3ap-ocudu-v2.pb.cc)
+        ${DAPP_E3AP_PROTO_OUT}/e3ap-1.0.0.pb.cc ${DAPP_E3AP_PROTO_OUT}/e3ap-shared-1.0.0.pb.cc)
       target_include_directories(dapp_e3ap_proto_messages SYSTEM PUBLIC ${DAPP_E3AP_PROTO_OUT})
       target_link_libraries(dapp_e3ap_proto_messages PUBLIC protobuf::libprotobuf)
       # Generated code: libprotobuf wants RTTI and is not held to the project's warning set.
@@ -176,6 +235,17 @@ if (ENABLE_E3)
 
     # End-to-end tests against the real upstream libe3 (opt-in, see the README there).
     add_subdirectory(${PROJECT_SOURCE_DIR}/tests/interop/libe3 ${CMAKE_CURRENT_BINARY_DIR}/interop/libe3)
+    # The E2SM-DAPP loop with a dApp built on libe3, in both of its grammars.
+    if (TARGET libe3_interop_dapp)
+      target_compile_definitions(e2sm_dapp_e3_bridge_test PRIVATE
+        DAPP_TEST_LIBE3_DAPP="$<TARGET_FILE:libe3_interop_dapp>")
+      add_dependencies(e2sm_dapp_e3_bridge_test libe3_interop_dapp)
+    endif ()
+    if (TARGET libe3_interop_dapp_shared)
+      target_compile_definitions(e2sm_dapp_e3_bridge_test PRIVATE
+        DAPP_TEST_LIBE3_DAPP_SHARED="$<TARGET_FILE:libe3_interop_dapp_shared>")
+      add_dependencies(e2sm_dapp_e3_bridge_test libe3_interop_dapp_shared)
+    endif ()
   endif ()
 endif ()
 if (OCUDU_DAPP_CLASS_C_METADATA)

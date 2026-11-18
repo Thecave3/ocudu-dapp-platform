@@ -361,52 +361,6 @@ JobQuery ::= SEQUENCE {
 }
 JobResult ::= SEQUENCE { jobs SEQUENCE (SIZE (0..maxItems)) OF JobRecord, ... }
 
-RadioTime ::= SEQUENCE {
-  sfn        INTEGER (0..1023),
-  slot       INTEGER (0..159),
-  numerology INTEGER (0..4),
-  ...
-}
-QuietReservationQuery ::= SEQUENCE {
-  cellId         INTEGER (0..65535) OPTIONAL,
-  maximumRecords INTEGER (1..maxItems) DEFAULT 100,
-  ...
-}
-QuietReservationRecord ::= SEQUENCE {
-  cellId                  INTEGER (0..65535),
-  requestId               Identifier,
-  reservationId           Identifier,
-  reservationGeneration   Generation,
-  sourceInstanceId        Identifier,
-  sourceGeneration        Generation,
-  sourceSequence          Counter,
-  start                   RadioTime,
-  durationSlots           INTEGER (1..65535),
-  repeatPeriodSlots       INTEGER (0..65535),
-  repeatCount             INTEGER (1..8),
-  firstPrb                INTEGER (0..65535),
-  nofPrbs                 INTEGER (1..65535),
-  achievedLevel           ENUMERATED {
-    noNewPusch(0), noPusch(1), noScheduledUeUl(2), rfSilenceRequest(3), ...
-  },
-  status                  ENUMERATED {
-    accepted(0), clamped(1), rejected(2), cancelled(3), expired(4), ...
-  },
-  reason                  ENUMERATED {
-    none(0), invalid(1), insufficientLead(2), outsideHorizon(3), budget(4),
-    conflict(5), capability(6), sourceRetired(7), expired(8), ...
-  },
-  budgetClass             INTEGER (0..65535),
-  confidenceQ16           INTEGER (0..65536),
-  expiryMonotonicNs       TimestampNs,
-  ...
-}
-QuietReservationResult ::= SEQUENCE {
-  reservations SEQUENCE (SIZE (0..maxItems)) OF QuietReservationRecord,
-  truncated    BOOLEAN DEFAULT FALSE,
-  ...
-}
-
 DataDropPolicy ::= ENUMERATED { dropNewest(0), dropOldest(1), coalesceLatest(2), ... }
 DataSubscriptionAction ::= ENUMERATED { create(0), remove(1), list(2), ... }
 DataSubscriptionControl ::= SEQUENCE {
@@ -617,7 +571,6 @@ ManagementOperation ::= CHOICE {
   incidents IncidentQuery,
   health NULL,
   jobs JobQuery,
-  quietReservations QuietReservationQuery,
   dataSubscriptions DataSubscriptionControl,
   dataPoll DataPollQuery,
   ...,
@@ -635,7 +588,6 @@ ManagementPayload ::= CHOICE {
   incidents IncidentResult,
   health HealthSummary,
   jobs JobResult,
-  quietReservations QuietReservationResult,
   dataSubscriptions DataSubscriptionResult,
   dataPublications DataPublicationResult,
   ...,

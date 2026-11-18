@@ -226,6 +226,10 @@ unbounded_octstring<Al>& unbounded_octstring<Al>::operator=(unbounded_octstring&
 template <bool Al>
 OCUDUASN_CODE unbounded_octstring<Al>::pack(bit_ref& bref) const
 {
+  if (length() >= static_cast<size_t>(ASN_16K)) {
+    // Fragmented, as per X.691 - Section 11.9.3.8.
+    return pack_unconstrained_octets(bref, ocudu::byte_buffer_view{*this}, aligned);
+  }
   HANDLE_CODE(pack_length(bref, length(), aligned));
   return bref.pack_bytes(ocudu::byte_buffer_view{*this});
 }
@@ -233,9 +237,14 @@ OCUDUASN_CODE unbounded_octstring<Al>::pack(bit_ref& bref) const
 template <bool Al>
 OCUDUASN_CODE unbounded_octstring<Al>::unpack(cbit_ref& bref)
 {
-  unsigned len;
-  HANDLE_CODE(unpack_length(len, bref, aligned));
+  unsigned len  = 0;
+  bool     last = true;
+  HANDLE_CODE(unpack_length_fragment(len, last, bref, aligned));
   clear();
+  if (not last) {
+    // Fragmented, as per X.691 - Section 11.9.3.8.
+    return detail::unpack_remaining_octets(*this, bref, len, last, aligned);
+  }
   // Chunks on the stack let the buffer grow by chunk rather than by byte.
   std::array<uint8_t, 64> chunk;
   while (len != 0) {

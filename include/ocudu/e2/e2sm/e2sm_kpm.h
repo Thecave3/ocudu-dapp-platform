@@ -71,10 +71,10 @@ public:
   /// \return Returns True if UE is present
   virtual bool is_ue_supported(const asn1::e2sm::ue_id_c& ueid) = 0;
 
-  /// \brief check if a test condition is supported
-  /// \param[in] test_cond_type
-  /// \return Returns True if test condition is supported
-  virtual bool is_test_cond_supported(const asn1::e2sm::test_cond_type_c& test_cond_type) = 0;
+  /// \brief check if a test condition is evaluated when the matching UEs are collected
+  /// \param[in] test_cond_info defines the type, the expression and the value of the test condition
+  /// \return Returns True if the test condition is evaluated
+  virtual bool is_test_cond_supported(const asn1::e2sm::test_cond_info_s& test_cond_info) = 0;
 
   /// \brief check if a metric with labels, level and optional cell scope is supported
   /// \param[in] meas_type defines the metric

@@ -5,7 +5,9 @@
 
 #include "rrc_ue_test_helpers.h"
 #include "tests/test_doubles/rrc/rrc_test_messages.h"
+#include "tests/unittests/instrumentation/seam_test_helpers.h"
 #include "ocudu/adt/format.h"
+#include "ocudu/instrumentation/seams/seam_records.h"
 #include <gtest/gtest.h>
 
 using namespace ocudu;
@@ -268,4 +270,51 @@ TEST_F(rrc_ue_setup, when_malformed_setup_complete_received_then_ue_deleted)
 
   // Verify that RRC requested UE context release.
   check_ue_release_requested();
+}
+
+// Seam rrc.procedure: an RRC setup leaves a record when it starts and one when it completes, with its outcome and
+// duration, while the seam is armed.
+TEST_F(rrc_ue_setup, rrc_setup_reaches_the_procedure_seam_only_while_it_is_armed)
+{
+  using rec = seams::rrc_procedure_record;
+  seams::seam_collector<rec> collector;
+
+  receive_setup_request();
+  ASSERT_EQ(collector.drain(), 1U);
+  EXPECT_EQ(collector.records[0].procedure, rec::procedure_setup);
+  EXPECT_EQ(collector.records[0].event, rec::event_started);
+  EXPECT_EQ(collector.records[0].outcome, rec::outcome_none);
+  EXPECT_EQ(collector.records[0].cu_cp_ue_index, static_cast<uint64_t>(allocated_ue_index));
+  EXPECT_EQ(collector.records[0].crnti, 0x1234U);
+  EXPECT_EQ(collector.headers[0].rnti, 0x1234U);
+
+  receive_setup_complete();
+  ASSERT_EQ(collector.drain(), 1U);
+  EXPECT_EQ(collector.records[1].procedure, rec::procedure_setup);
+  EXPECT_EQ(collector.records[1].event, rec::event_completed);
+  EXPECT_EQ(collector.records[1].outcome, rec::outcome_success);
+  EXPECT_EQ(collector.records[1].cu_cp_ue_index, static_cast<uint64_t>(allocated_ue_index));
+}
+
+// A procedure that starts while the seam is not armed reports nothing, also when the seam is armed before it ends.
+TEST_F(rrc_ue_setup, rrc_setup_started_unarmed_reaches_no_seam)
+{
+  receive_setup_request();
+  seams::seam_collector<seams::rrc_procedure_record> collector;
+  receive_setup_complete();
+  EXPECT_EQ(collector.drain(), 0U);
+}
+
+// An RRC setup whose RRC Setup Complete does not arrive is reported as failed.
+TEST_F(rrc_ue_setup, rrc_setup_timeout_reaches_the_procedure_seam_as_a_failure)
+{
+  using rec = seams::rrc_procedure_record;
+  seams::seam_collector<rec> collector;
+
+  receive_setup_request();
+  tick_timer();
+  check_ue_release_requested();
+  ASSERT_EQ(collector.drain(), 2U);
+  EXPECT_EQ(collector.records[1].event, rec::event_completed);
+  EXPECT_EQ(collector.records[1].outcome, rec::outcome_failure);
 }

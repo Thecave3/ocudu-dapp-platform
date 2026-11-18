@@ -2,15 +2,21 @@
 // SPDX-License-Identifier: BSD-3-Clause-Clear
 
 #include "ocudu/dapp/e3/e3ap_sctp_server.h"
+#include "ran_functions/isac_function.h"
+#include "ran_functions/management_function.h"
+#include "ran_functions/ran_events_function.h"
+#include "ran_functions/rc_function.h"
+#include "ran_functions/spectrum_function.h"
+#include "ran_functions/telemetry_function.h"
 #include "ocudu/dapp/e3/aper_codec.h"
 #include "ocudu/dapp/e3/e3_connection_registry.h"
+#include "ocudu/dapp/e3/e3_ran_function.h"
+#include "ocudu/dapp/e3/e3ap_asn1_codec.h"
 #include "ocudu/dapp/e3/e3ap_codec.h"
-#include "ocudu/dapp/e3/e3ap_libe3_codec.h"
 #include "ocudu/dapp/e3/e3ap_protobuf_codec.h"
-#include "ocudu/dapp/e3/e3ap_v2_codec.h"
-#include "ocudu/dapp/e3/zmq_association_server.h"
 #include "ocudu/dapp/e3/management_service.h"
 #include "ocudu/dapp/e3/shared_region.h"
+#include "ocudu/dapp/e3/zmq_association_server.h"
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -19,6 +25,7 @@
 #include <deque>
 #include <map>
 #include <mutex>
+#include <thread>
 #include <unistd.h>
 #include <unordered_map>
 
@@ -48,110 +55,123 @@ struct control_assembly {
   uint32_t             fragment_count{};
   uint32_t             next_index{};
   uint32_t             payload_bytes{};
+  /// The control's first fragment asked for an E3-ControlResponse.
+  bool                 request_ack{};
+  /// Target slot and validity of the control, read from its first fragment.
+  std::optional<e3ap_time_target> target_time;
+  std::optional<uint32_t>         validity_slots;
   uint64_t             started_ns{};
   std::vector<uint8_t> bytes;
-};
-
-/// Partially reassembled published object drained from the store.
-struct object_assembly {
-  bool active{};
-  /// Chunks go straight into the shared-region row (by-reference delivery).
-  bool direct{};
-  /// The object failed its filters at chunk 0; later chunks are ignored silently.
-  bool                 skipping{};
-  uint64_t             sequence{};
-  uint64_t             route_epoch{};
-  uint32_t             cell_id{};
-  uint32_t             chunk_count{};
-  uint32_t             next_index{};
-  uint64_t             tensor_size{};
-  uint64_t             dropped_objects{};
-  std::vector<uint8_t> metadata;
-  std::vector<uint8_t> tensor;
-
-  void reset() noexcept
-  {
-    active   = false;
-    direct   = false;
-    skipping = false;
-    metadata.clear();
-    tensor.clear();
-  }
-};
-
-/// One telemetry stream inside one subscription.
-struct stream_binding {
-  uint16_t                               telemetry_id{};
-  uint32_t                               interface_id{};
-  management::identifier                 store_id;
-  /// Preserve admitted filters, rate and queue policy across store-lease recovery.
-  portable_subscription_request          store_request;
-  std::vector<uint16_t>                  rnti_filter;
-  uint64_t                               minimum_interval_ns{};
-  std::unordered_map<uint16_t, uint64_t> last_emission_ns;
-  object_assembly                        assembly;
 };
 
 struct subscription_state {
   uint16_t                    subscription_id{};
   uint16_t                    ran_function{};
-  std::vector<stream_binding> streams;
+  /// Controls of the function that the dApp named in its request.
+  std::vector<uint16_t> control_ids;
+  /// The request as admitted, kept to recognise a repeat and to modify in place.
+  e3ap_subscription_request request;
+  /// Hash of what makes two requests the same subscription (\ref request_key).
+  uint64_t request_key{};
+  /// Distinguishes what a function holds for a subscription from what it held before a modification.
+  uint8_t generation{};
   /// Protocol lifetime, independent of the renewable portable-store lease.
   std::optional<std::chrono::steady_clock::time_point> expires_at;
-  /// Present when the dApp asked for by-reference delivery.
-  std::unique_ptr<e3_shared_region> region;
-  uint32_t                          minimum_by_reference_bytes{};
+  /// Regions whose rows the indications of the subscription name.
+  std::vector<std::shared_ptr<e3_shared_region>> regions;
+  std::unique_ptr<e3_subscription>               handle;
+  /// Number of the last indication of each telemetry of the subscription, by telemetry identifier.
+  std::vector<std::pair<uint16_t, uint64_t>> sequences;
+
+  /// Returns the number of the next indication of a telemetry. A number is used once, whether the indication leaves
+  /// or not, so that the dApp sees a gap for every indication that it did not get.
+  uint64_t take_sequence(uint16_t telemetry_id)
+  {
+    for (auto& item : sequences) {
+      if (item.first == telemetry_id) {
+        return ++item.second;
+      }
+    }
+    sequences.emplace_back(telemetry_id, 1);
+    return 1;
+  }
 };
 
-/// Element type of the bulk field of each telemetry record kind, when known.
-std::optional<e3ap_element_type> element_type_of(uint32_t interface_id) noexcept
-{
-  const auto kind = telemetry_kind_of(interface_id);
-  if (!kind) {
-    return std::nullopt;
-  }
-  switch (*kind) {
-    case telemetry_kind::pusch_symbols:
-    case telemetry_kind::srs_channel:
-    case telemetry_kind::pusch_dmrs_channel:
-    case telemetry_kind::pusch_grid:
-      return e3ap_element_type::complex_fp32;
-    case telemetry_kind::pusch_crc:
-    case telemetry_kind::gnb_metrics_json:
-      return e3ap_element_type::uint8;
-  }
-  return std::nullopt;
-}
+/// Encoding a peer speaks, fixed by its setup request.
+enum class wire_format : uint8_t { aper, protobuf };
 
-/// Encoding (and module) a peer speaks, fixed by its setup request.
-enum class wire_format : uint8_t {
-  /// E3AP-OCUDU-V2 in APER: libe3's module with OCUDU extension additions.
-  v2_aper,
-  /// The same messages in Protobuf (libe3's schema plus OCUDU fields >= 100).
-  protobuf
-};
-
-codec_result<e3ap_pdu> decode_as(wire_format wire, e3ap_profile profile, ocudu::span<const uint8_t> message) noexcept
+codec_result<e3ap_pdu> decode_as(wire_format wire, ocudu::span<const uint8_t> message) noexcept
 {
   switch (wire) {
-    case wire_format::v2_aper:
-      return e3ap_v2_codec::decode(message, profile);
+    case wire_format::aper:
+      return e3ap_asn1_codec::decode(message);
     case wire_format::protobuf:
-      return e3ap_protobuf_codec::decode(message, profile);
+      return e3ap_protobuf_codec::decode(message);
   }
   return {std::nullopt, "unknown wire format"};
 }
 
-codec_result<std::vector<uint8_t>> encode_as(wire_format wire, e3ap_profile profile, const e3ap_pdu& pdu) noexcept
+codec_result<std::vector<uint8_t>> encode_as(wire_format wire, const e3ap_pdu& pdu) noexcept
 {
   switch (wire) {
-    case wire_format::v2_aper:
-      return e3ap_v2_codec::encode(pdu, profile);
+    case wire_format::aper:
+      return e3ap_asn1_codec::encode(pdu);
     case wire_format::protobuf:
-      return e3ap_protobuf_codec::encode(pdu, profile);
+      return e3ap_protobuf_codec::encode(pdu);
   }
   return {std::nullopt, "unknown wire format"};
 }
+
+/// FNV-1a over the fields that make two subscription requests the same subscription: the function,
+/// both identifier lists, the service-model parameters, the delivery and the interval. The
+/// duration is left out: asking again for a subscription one already holds does not make another.
+uint64_t request_key(const e3ap_subscription_request& request) noexcept
+{
+  uint64_t   hash = 14695981039346656037ULL;
+  const auto mix  = [&hash](uint64_t value, unsigned bytes) {
+    for (unsigned index = 0; index != bytes; ++index) {
+      hash ^= (value >> (8 * index)) & 0xFFU;
+      hash *= 1099511628211ULL;
+    }
+  };
+  mix(request.ran_function_identifier, 2);
+  mix(request.telemetry_identifiers.size(), 2);
+  for (const uint16_t id : request.telemetry_identifiers) {
+    mix(id, 2);
+  }
+  mix(request.control_identifiers.size(), 2);
+  for (const uint16_t id : request.control_identifiers) {
+    mix(id, 2);
+  }
+  mix(request.subscription_data.size(), 4);
+  for (const uint8_t byte : request.subscription_data) {
+    mix(byte, 1);
+  }
+  mix(request.delivery_mode ? 1U + static_cast<uint8_t>(*request.delivery_mode) : 0U, 1);
+  mix(request.minimum_by_reference_bytes ? 1ULL + *request.minimum_by_reference_bytes : 0ULL, 5);
+  mix(request.periodicity ? 1ULL + static_cast<uint64_t>(request.periodicity->count()) : 0ULL, 8);
+  if (request.time_alignment) {
+    mix(request.time_alignment->every_n_slots, 2);
+    mix(request.time_alignment->phase, 2);
+    mix(request.time_alignment->cell ? 1U + *request.time_alignment->cell : 0U, 3);
+  }
+  return hash;
+}
+
+/// Features of the shared grammar this agent always implements; a setup grants those of them the
+/// dApp asked for. The agent adds radioTime when it was given a slot control plane, and dataChannel
+/// and byReference when it serves a data channel.
+constexpr e3ap_capabilities base_capabilities{e3ap_capability::fragmentation,
+                                              e3ap_capability::subscription_modification};
+
+/// [Implementation-defined] Interval at which the timer of the agent applies the timeouts of the data channel.
+constexpr uint64_t data_channel_timeout_check_ns = 50'000'000;
+
+/// Memory of the shared regions of an agent. The regions refer to it, so it outlives the agent when a region does.
+struct region_account {
+  std::atomic<uint64_t> bytes{0};
+  std::atomic<uint32_t> regions{0};
+};
 
 struct dapp_session {
   uint64_t    association_id{};
@@ -161,23 +181,58 @@ struct dapp_session {
   /// The peer stamped its setup request, so it decodes the timestamp field;
   /// a peer built against the pre-timestamp module cannot, and gets none.
   bool peer_timestamps{};
-  /// Encoding and profile (fixed at setup).
-  wire_format  wire{wire_format::v2_aper};
-  e3ap_profile profile{e3ap_profile::ocudu};
-  /// The peer runs the upstream libe3 E3AP 1.0.0 procedures (libe3 profile of V2 APER or Protobuf).
-  bool         libe3{};
+  /// Encoding (fixed at setup).
+  wire_format wire{wire_format::aper};
+  /// Capabilities granted at setup. Absent: the peer stated none and is sent only what libe3's own
+  /// grammar carries.
+  std::optional<e3ap_capabilities> capabilities;
+  /// Identity the dApp presented, under which its identifiers are kept if it vanishes.
+  std::optional<management::identifier> dapp_instance;
+  /// Subscription identifiers this dApp held before it vanished, by \ref request_key, for its
+  /// repeated requests to take up again.
+  std::vector<std::pair<uint64_t, uint16_t>> restorable;
+  /// The dApp released, or the RAN told it so: nothing is kept for a return.
+  bool released{};
   /// A setup request selected \ref wire.
-  bool        wire_bound{};
+  bool wire_bound{};
+
+  bool grants(e3ap_capability capability) const noexcept { return capabilities && capabilities->has(capability); }
+  bool shared_grammar() const noexcept { return capabilities.has_value(); }
+
   uint16_t    dapp_id{};
   std::string dapp_name;
   uint32_t    next_pdu_id{1};
-  /// ZMQ carrier: every session's PDUs share one PUB stream and E3-MessageAck names no dApp, so ids
+  /// ZMQ carrier: every session's PDUs share one PUB stream and a response names its request only, so ids
   /// come from one server-wide counter there and never repeat across sessions.
   std::atomic<uint32_t>*                 shared_pdu_ids{};
   uint16_t                               next_subscription_id{1};
   std::map<uint16_t, subscription_state> subscriptions;
+  /// A region that the dApp was sent, with the number of its subscriptions that use it.
+  struct held_region {
+    std::shared_ptr<e3_shared_region> region;
+    unsigned                          uses{};
+  };
+  std::vector<held_region>               regions;
   std::optional<control_assembly>        control;
   uint64_t                               control_requests{};
+  /// A control in fragments that was refused before its last fragment arrived.
+  struct refused_control {
+    uint32_t pdu_id{};
+    uint64_t refused_ns{};
+  };
+  /// The last such control. Its remaining fragments are dropped without an answer: a control is answered once.
+  std::optional<refused_control> refused;
+
+  /// An xApp control sent with requestAck whose E3-ControlResponse is due.
+  struct awaited_answer {
+    /// E3-PDU identifier the control left with, which the answer names as its requestId.
+    uint32_t pdu_id{};
+    uint32_t sequence_identifier{};
+    uint64_t token{};
+  };
+  /// Answers the dApp owes, oldest first. In the session, so that taking one allocates nothing.
+  std::array<awaited_answer, e3ap_maximum_awaited_xapp_answers> awaited_answers{};
+  std::size_t                                                   nof_awaited_answers{};
 
   uint32_t take_pdu_id() noexcept
   {
@@ -188,65 +243,30 @@ struct dapp_session {
       }
       return id;
     }
-    const uint32_t id   = next_pdu_id;
-    const uint32_t last = libe3 ? e3ap_libe3_codec::maximum_message_id : 0xFFFFFFFFU;
-    next_pdu_id         = next_pdu_id >= last ? 1 : next_pdu_id + 1;
+    const uint32_t id = next_pdu_id;
+    next_pdu_id       = next_pdu_id == e3ap_asn1_codec::maximum_message_id ? 1 : next_pdu_id + 1;
     return id;
   }
 
-  /// Encodes with the module and encoding the peer speaks.
-  codec_result<std::vector<uint8_t>> encode(const e3ap_pdu& pdu) const noexcept
-  {
-    return encode_as(wire, profile, pdu);
-  }
-
-  void bind(wire_format format, e3ap_profile profile_) noexcept
-  {
-    wire    = format;
-    profile = profile_;
-    libe3   = profile == e3ap_profile::libe3;
-  }
+  /// Encodes in the encoding the peer speaks.
+  codec_result<std::vector<uint8_t>> encode(const e3ap_pdu& pdu) const noexcept { return encode_as(wire, pdu); }
 };
 
-std::optional<uint16_t> record_rnti(uint32_t interface_id, ocudu::span<const uint8_t> metadata) noexcept
-{
-  const auto kind = telemetry_kind_of(interface_id);
-  if (!kind || metadata.size() < sizeof(telemetry_metadata_header) + sizeof(uint16_t)) {
-    return std::nullopt;
-  }
-  switch (*kind) {
-    case telemetry_kind::pusch_symbols:
-    case telemetry_kind::pusch_crc:
-    case telemetry_kind::srs_channel:
-    case telemetry_kind::pusch_dmrs_channel:
-    case telemetry_kind::pusch_grid: {
-      // Every per-UE record places the RNTI directly after the common header.
-      uint16_t rnti = 0;
-      std::memcpy(&rnti, metadata.data() + sizeof(telemetry_metadata_header), sizeof(rnti));
-      return rnti;
-    }
-    case telemetry_kind::gnb_metrics_json:
-      return std::nullopt;
-  }
-  return std::nullopt;
-}
-
-portable_drop_policy to_store_policy(telemetry_drop_policy policy) noexcept
-{
-  switch (policy) {
-    case telemetry_drop_policy::drop_newest:
-      return portable_drop_policy::drop_newest;
-    case telemetry_drop_policy::drop_oldest:
-      return portable_drop_policy::drop_oldest;
-    case telemetry_drop_policy::coalesce_latest:
-      return portable_drop_policy::coalesce_latest;
-  }
-  return portable_drop_policy::coalesce_latest;
-}
-
+/// Any E3AP 1.x: the version text says which document a peer was built from, and features are
+/// negotiated by capabilities, so a minor or patch difference is never a reason to refuse.
 bool protocol_version_supported(const std::string& version) noexcept
 {
-  return version == e3ap_version_string;
+  return version == "1" || version.rfind("1.", 0) == 0;
+}
+
+/// Bounds a refusal's text to E3-Text: an over-long detail would fail the size constraint inside
+/// the encoder and suppress the very reply an integrator relies on.
+std::string bounded_detail(std::string detail)
+{
+  if (detail.size() > e3ap_asn1_codec::maximum_text_bytes) {
+    detail.resize(e3ap_asn1_codec::maximum_text_bytes);
+  }
+  return detail;
 }
 
 } // namespace
@@ -271,11 +291,8 @@ uint32_t ocudu::dapp::e3::telemetry_queue_depth(uint16_t telemetry_id, uint32_t 
 }
 
 struct e3ap_sctp_server::implementation {
-  implementation(management_service*                     management_,
-                 std::shared_ptr<portable_data_store>    store_,
-                 e3ap_sctp_server_config                 config_,
-                 std::shared_ptr<e3_connection_registry> connections_) :
-    management(management_), store(std::move(store_)), config(std::move(config_)), connections(std::move(connections_))
+  implementation(e3ap_sctp_server_config config_, std::shared_ptr<e3_connection_registry> connections_) :
+    config(std::move(config_)), connections(std::move(connections_))
   {
   }
 
@@ -294,48 +311,228 @@ struct e3ap_sctp_server::implementation {
     std::vector<uint8_t>    data;
     uint64_t                association_id{};
     std::optional<uint32_t> sequence_identifier;
+    bool                    request_ack{};
+    uint64_t                token{};
   };
   static constexpr std::size_t maximum_pending_xapp_controls = 64;
   /// Sequence ids the server assigns to xApp controls that arrive without one (never 0).
   uint32_t                     next_sequence_identifier{1};
   static constexpr std::size_t maximum_recent_reports = 16;
 
-  /// One namespace, partitioned by wire bounds. Protected by cross_thread_mutex.
-  /// Each ID is bound to a non-reused transport association, including queued controls.
-  std::array<uint64_t, 65536> dapp_associations{};
-  uint16_t                    next_native_id{e3ap_libe3_codec::dapp_identifier_pool + 1};
-  uint64_t                    shared_region_bytes{};
+  /// Marks an identifier kept for a vanished dApp (no association holds it).
+  static constexpr uint64_t parked_association = UINT64_MAX;
 
+  /// One pool, 1..65535, for every peer. Protected by cross_thread_mutex.
+  /// Each identifier is bound to a non-reused transport association, including queued controls.
+  std::array<uint64_t, 65536> dapp_associations{};
+  /// Identifiers never handed out yet, in ascending order; 0 once all were.
+  uint16_t next_fresh_id{1};
+  /// Freed identifiers, oldest first, with the time they were freed.
+  std::deque<std::pair<uint16_t, std::chrono::steady_clock::time_point>> freed_ids;
+
+  /// Lends shared regions to the RAN functions within the budget of the agent.
+  struct region_pool final : e3_region_pool {
+    explicit region_pool(const e3ap_sctp_server_config& config_) : config(config_) {}
+
+    std::shared_ptr<e3_shared_region> create_region(uint64_t row_payload_bytes, std::string& detail) noexcept override
+    {
+      try {
+        const uint64_t row_bytes = (64ULL + row_payload_bytes + 63) / 64 * 64;
+        const uint64_t required  = 64 + row_bytes * config.shared_region_rows;
+        const uint64_t used      = account->bytes.load(std::memory_order_relaxed);
+        if (used > config.maximum_shared_region_bytes || required > config.maximum_shared_region_bytes - used) {
+          detail = "shared region admission budget exhausted";
+          return nullptr;
+        }
+        e3_shared_region_config region_config;
+        region_config.name              = "e3r-" + std::to_string(++created);
+        region_config.row_payload_bytes = row_payload_bytes;
+        region_config.nof_rows          = config.shared_region_rows;
+        region_config.row_retention     = config.shared_region_row_retention;
+        auto region                     = e3_shared_region::create(region_config);
+        if (!region.first) {
+          detail = "cannot create a shared region: " + region.second;
+          return nullptr;
+        }
+        const uint64_t bytes = region.first->size();
+        // The deleter holds the account, not the agent: a region may outlive the agent in the hands of a function.
+        std::shared_ptr<e3_shared_region> shared(region.first.get(), [held = account, bytes](e3_shared_region* item) {
+          held->bytes.fetch_sub(bytes, std::memory_order_relaxed);
+          held->regions.fetch_sub(1, std::memory_order_relaxed);
+          delete item;
+        });
+        static_cast<void>(region.first.release());
+        account->bytes.fetch_add(bytes, std::memory_order_relaxed);
+        account->regions.fetch_add(1, std::memory_order_relaxed);
+        return shared;
+      } catch (...) {
+        detail = "out of memory";
+        return nullptr;
+      }
+    }
+
+    const e3ap_sctp_server_config&  config;
+    std::shared_ptr<region_account> account{std::make_shared<region_account>()};
+    uint64_t                        created{0};
+  };
+  region_pool regions{config};
+  /// Socket on which dApps of the same host collect the descriptors of their regions. Null when not served.
+  std::unique_ptr<e3_data_channel> channel;
+  /// Monotonic time at which the timer last applied the timeouts of the data channel.
+  uint64_t channel_serviced_ns{0};
+
+  /// \brief Sends a dApp the regions of a subscription that it does not hold yet and counts their use.
+  /// \return An empty text, or why the dApp may not hold them.
+  std::string hold_regions(dapp_session& session, const std::vector<std::shared_ptr<e3_shared_region>>& wanted)
+  {
+    const auto held = [&session](const std::shared_ptr<e3_shared_region>& region) {
+      return std::find_if(session.regions.begin(), session.regions.end(), [&region](const auto& item) {
+        return item.region == region;
+      });
+    };
+    uint64_t    bytes = 0;
+    std::size_t count = session.regions.size();
+    for (const auto& item : session.regions) {
+      bytes += item.region->size();
+    }
+    for (auto it = wanted.begin(); it != wanted.end(); ++it) {
+      if (held(*it) == session.regions.end() && std::find(wanted.begin(), it, *it) == it) {
+        bytes += (*it)->size();
+        ++count;
+      }
+    }
+    if (count > config.maximum_shared_regions_per_dapp || bytes > config.maximum_shared_region_bytes_per_dapp) {
+      return "shared region quota of this dApp exhausted";
+    }
+    for (std::size_t index = 0; index != wanted.size(); ++index) {
+      const auto found = held(wanted[index]);
+      if (found != session.regions.end()) {
+        ++found->uses;
+        continue;
+      }
+      if (channel == nullptr || !channel->grant(session.association_id, wanted[index])) {
+        release_regions(session, {wanted.begin(), wanted.begin() + static_cast<std::ptrdiff_t>(index)});
+        return "the data channel of this dApp is not connected";
+      }
+      session.regions.push_back({wanted[index], 1});
+    }
+    return {};
+  }
+
+  /// Ends the use of regions by a subscription. A region that no subscription of the dApp uses is withdrawn from it.
+  void release_regions(dapp_session& session, const std::vector<std::shared_ptr<e3_shared_region>>& used) noexcept
+  {
+    for (const auto& region : used) {
+      const auto found = std::find_if(session.regions.begin(), session.regions.end(), [&region](const auto& item) {
+        return item.region == region;
+      });
+      if (found == session.regions.end()) {
+        continue;
+      }
+      if (--found->uses == 0) {
+        if (channel != nullptr) {
+          channel->revoke(session.association_id, region->name());
+        }
+        session.regions.erase(found);
+      }
+    }
+  }
+
+  /// A dApp that vanished without a release, kept for \c restore_grace under its dAppInstance.
+  struct parked_dapp {
+    uint16_t                                   dapp_id{};
+    std::vector<std::pair<uint64_t, uint16_t>> subscriptions;
+    std::chrono::steady_clock::time_point      deadline;
+  };
+  std::map<std::array<uint8_t, 16>, parked_dapp> parked;
+  /// Associations whose dApp came back on another one; closed at the next timer tick.
+  std::vector<uint64_t> superseded;
+
+  /// A never-used identifier first; then the one freed longest ago, once its quarantine is over.
+  /// So an identifier returns to use as late as the pool allows, and a late message of the dApp
+  /// that held it finds nobody.
   std::optional<uint16_t> allocate_dapp_id(const dapp_session& session) noexcept
   {
     std::lock_guard<std::mutex> lock(cross_thread_mutex);
-    if (session.libe3) {
-      for (uint16_t id = e3ap_libe3_codec::dapp_identifier_pool; id >= 1; --id) {
-        if (dapp_associations[id] == 0) {
-          dapp_associations[id] = session.association_id;
-          return id;
-        }
-      }
-    } else {
-      constexpr uint16_t first = e3ap_libe3_codec::dapp_identifier_pool + 1;
-      for (uint32_t remaining = 65536U - first; remaining != 0; --remaining) {
-        const uint16_t id = next_native_id;
-        next_native_id    = id == 65535 ? first : id + 1;
-        if (dapp_associations[id] == 0) {
-          dapp_associations[id] = session.association_id;
-          return id;
-        }
-      }
+    if (next_fresh_id != 0) {
+      const uint16_t id     = next_fresh_id;
+      next_fresh_id         = id == 65535 ? 0 : id + 1;
+      dapp_associations[id] = session.association_id;
+      return id;
     }
-    return std::nullopt;
+    if (freed_ids.empty() ||
+        std::chrono::steady_clock::now() - freed_ids.front().second < config.identifier_quarantine) {
+      return std::nullopt;
+    }
+    const uint16_t id = freed_ids.front().first;
+    freed_ids.pop_front();
+    dapp_associations[id] = session.association_id;
+    return id;
+  }
+
+  void free_dapp_id(uint16_t id) noexcept
+  {
+    std::lock_guard<std::mutex> lock(cross_thread_mutex);
+    dapp_associations[id] = 0;
+    freed_ids.emplace_back(id, std::chrono::steady_clock::now());
   }
 
   void release_dapp_id(const dapp_session& session) noexcept
   {
-    std::lock_guard<std::mutex> lock(cross_thread_mutex);
-    if (dapp_associations[session.dapp_id] == session.association_id) {
-      dapp_associations[session.dapp_id] = 0;
+    {
+      std::lock_guard<std::mutex> lock(cross_thread_mutex);
+      if (dapp_associations[session.dapp_id] != session.association_id) {
+        return;
+      }
     }
+    free_dapp_id(session.dapp_id);
+  }
+
+  /// Keeps the identifiers of a dApp that vanished without a release, for its return.
+  void park(const dapp_session& session)
+  {
+    parked_dapp record;
+    record.dapp_id  = session.dapp_id;
+    record.deadline = std::chrono::steady_clock::now() + config.restore_grace;
+    for (const auto& [id, subscription] : session.subscriptions) {
+      record.subscriptions.emplace_back(subscription.request_key, id);
+    }
+    {
+      std::lock_guard<std::mutex> lock(cross_thread_mutex);
+      dapp_associations[session.dapp_id] = parked_association;
+    }
+    parked[session.dapp_instance->bytes] = std::move(record);
+  }
+
+  void expire_parked() noexcept
+  {
+    const auto now = std::chrono::steady_clock::now();
+    for (auto it = parked.begin(); it != parked.end();) {
+      if (now >= it->second.deadline) {
+        free_dapp_id(it->second.dapp_id);
+        it = parked.erase(it);
+      } else {
+        ++it;
+      }
+    }
+  }
+
+  /// Hands a returning dApp the identifier it had; false when nothing is kept for its instance.
+  bool restore_into(dapp_session& session) noexcept
+  {
+    if (!session.dapp_instance) {
+      return false;
+    }
+    const auto found = parked.find(session.dapp_instance->bytes);
+    if (found == parked.end()) {
+      return false;
+    }
+    session.dapp_id    = found->second.dapp_id;
+    session.restorable = std::move(found->second.subscriptions);
+    parked.erase(found);
+    std::lock_guard<std::mutex> lock(cross_thread_mutex);
+    dapp_associations[session.dapp_id] = session.association_id;
+    return true;
   }
 
   mutable std::mutex                                 cross_thread_mutex;
@@ -343,6 +540,111 @@ struct e3ap_sctp_server::implementation {
   std::deque<pending_xapp_control>                   pending_xapp_controls;
   std::function<void(const e3ap_dapp_report_event&)> report_handler;
   std::deque<e3ap_dapp_report_event>                 recent_reports;
+  using xapp_response_handler_ptr = std::shared_ptr<const std::function<void(const e3ap_xapp_control_response_event&)>>;
+  /// Shared, so that the server thread takes it with a reference count and calls it outside the mutex.
+  xapp_response_handler_ptr xapp_response_handler;
+
+  xapp_response_handler_ptr current_xapp_response_handler() noexcept
+  {
+    std::lock_guard<std::mutex> lock(cross_thread_mutex);
+    return xapp_response_handler;
+  }
+
+  /// Tells the handler how an xApp control ended without an answer of its dApp.
+  void end_xapp_control(const xapp_response_handler_ptr& handler,
+                        e3ap_xapp_control_status         status,
+                        uint16_t                         dapp_identifier,
+                        uint64_t                         association_id,
+                        uint64_t                         token,
+                        uint32_t                         sequence_identifier) noexcept
+  {
+    if (!handler) {
+      return;
+    }
+    try {
+      e3ap_xapp_control_response_event event;
+      event.dapp_identifier     = dapp_identifier;
+      event.association_id      = association_id;
+      event.received_ns         = monotonic_ns();
+      event.status              = status;
+      event.token               = token;
+      event.sequence_identifier = sequence_identifier;
+      (*handler)(event);
+    } catch (...) {
+    }
+  }
+
+  /// A dApp's answer to an xApp control that asked for one. The answer names the E3-PDU identifier of its
+  /// control; one that names no control in flight is counted and goes no further, so that a repeated or
+  /// late answer is never taken for the answer to another control.
+  void handle_xapp_control_response(dapp_session& session, e3ap_control_response& body) noexcept
+  {
+    xapp_control_responses_received.fetch_add(1, std::memory_order_relaxed);
+    const auto begin = session.awaited_answers.begin();
+    const auto end   = begin + session.nof_awaited_answers;
+    const auto found =
+        body.fragment_index == 0
+            ? std::find_if(begin, end, [&](const auto& awaited) { return awaited.pdu_id == body.request_id; })
+            : end;
+    if (found == end) {
+      xapp_control_responses_unmatched.fetch_add(1, std::memory_order_relaxed);
+      return;
+    }
+    const dapp_session::awaited_answer awaited = *found;
+    std::move(found + 1, end, found);
+    --session.nof_awaited_answers;
+    if (const auto handler = current_xapp_response_handler()) {
+      try {
+        e3ap_xapp_control_response_event event;
+        event.dapp_identifier     = session.dapp_id;
+        event.association_id      = session.association_id;
+        event.received_ns         = monotonic_ns();
+        event.response            = std::move(body);
+        event.token               = awaited.token;
+        event.sequence_identifier = awaited.sequence_identifier;
+        (*handler)(event);
+      } catch (...) {
+      }
+    }
+  }
+
+  /// Remembers that the dApp of \p session owes an answer. At the bound the oldest is given up.
+  void await_xapp_answer(dapp_session& session, const dapp_session::awaited_answer& awaited) noexcept
+  {
+    if (session.nof_awaited_answers == session.awaited_answers.size()) {
+      const dapp_session::awaited_answer oldest = session.awaited_answers.front();
+      std::move(session.awaited_answers.begin() + 1, session.awaited_answers.end(), session.awaited_answers.begin());
+      --session.nof_awaited_answers;
+      xapp_controls_unanswered.fetch_add(1, std::memory_order_relaxed);
+      end_xapp_control(current_xapp_response_handler(),
+                       e3ap_xapp_control_status::unanswered,
+                       session.dapp_id,
+                       session.association_id,
+                       oldest.token,
+                       oldest.sequence_identifier);
+    }
+    session.awaited_answers[session.nof_awaited_answers++] = awaited;
+  }
+
+  /// Ends the xApp controls whose answers the dApp of a closing association owes.
+  void abandon_awaited_xapp_answers(dapp_session& session) noexcept
+  {
+    if (session.nof_awaited_answers == 0) {
+      return;
+    }
+    const auto handler = current_xapp_response_handler();
+    for (std::size_t index = 0; index != session.nof_awaited_answers; ++index) {
+      const auto& awaited = session.awaited_answers[index];
+      xapp_controls_unanswered.fetch_add(1, std::memory_order_relaxed);
+      end_xapp_control(handler,
+                       e3ap_xapp_control_status::dapp_disconnected,
+                       session.dapp_id,
+                       session.association_id,
+                       awaited.token,
+                       awaited.sequence_identifier);
+    }
+    session.nof_awaited_answers = 0;
+  }
 
   void handle_report(dapp_session&           session,
                      uint32_t                pdu_id,
@@ -374,24 +676,103 @@ struct e3ap_sctp_server::implementation {
     }
   }
 
-  /// Sends queued xApp control actions to their dApps; unknown dApps are dropped.
-  void flush_xapp_controls(std::vector<sctp_association*>& associations) noexcept
+  /// Queues an xApp control and wakes the agent. \p take_unheld also queues one for an identifier that no
+  /// dApp holds, which the flush then drops and counts.
+  e3ap_xapp_control_admission enqueue_xapp_control(e3ap_xapp_control_request&& request, bool take_unheld) noexcept
+  {
+    if (request.data.empty() || request.data.size() > e3ap_maximum_fragment_bytes) {
+      return e3ap_xapp_control_admission::invalid;
+    }
+    {
+      std::lock_guard<std::mutex> lock(cross_thread_mutex);
+      const uint64_t              association_id = dapp_associations[request.dapp_identifier];
+      if (association_id == parked_association ||
+          (request.expected_association_id != 0 && request.expected_association_id != association_id) ||
+          (association_id == 0 && !take_unheld) || stopping.load(std::memory_order_relaxed)) {
+        return e3ap_xapp_control_admission::dapp_not_connected;
+      }
+      if (pending_xapp_controls.size() >= maximum_pending_xapp_controls) {
+        return e3ap_xapp_control_admission::overloaded;
+      }
+      try {
+        if (!request.sequence_identifier) {
+          request.sequence_identifier = next_sequence_identifier;
+          next_sequence_identifier    = next_sequence_identifier == 0xFFFFFFFFU ? 1U : next_sequence_identifier + 1;
+        }
+        pending_xapp_controls.push_back({request.dapp_identifier,
+                                         request.ran_function_identifier,
+                                         std::move(request.data),
+                                         association_id,
+                                         request.sequence_identifier,
+                                         request.request_ack,
+                                         request.token});
+      } catch (...) {
+        return e3ap_xapp_control_admission::overloaded;
+      }
+      pending_xapp_count.fetch_add(1, std::memory_order_relaxed);
+    }
+    // The control leaves now, not at the next tick: the xApp's loop does not pay the timer period.
+    if (transport != nullptr) {
+      transport->wake();
+    }
+    return e3ap_xapp_control_admission::queued;
+  }
+
+  /// Ends the queued xApp controls of a closing association: the agent's timer does not run without an
+  /// association, so they are not left for the next flush.
+  void drop_queued_xapp_controls(const dapp_session& session) noexcept
+  {
+    if (pending_xapp_count.load(std::memory_order_relaxed) == 0) {
+      return;
+    }
+    std::deque<pending_xapp_control> dropped;
+    xapp_response_handler_ptr        handler;
+    try {
+      std::lock_guard<std::mutex> lock(cross_thread_mutex);
+      for (auto it = pending_xapp_controls.begin(); it != pending_xapp_controls.end();) {
+        if (it->association_id == session.association_id) {
+          dropped.push_back(std::move(*it));
+          it = pending_xapp_controls.erase(it);
+        } else {
+          ++it;
+        }
+      }
+      pending_xapp_count.store(static_cast<uint32_t>(pending_xapp_controls.size()), std::memory_order_relaxed);
+      handler = xapp_response_handler;
+    } catch (...) {
+    }
+    for (const auto& item : dropped) {
+      xapp_controls_dropped.fetch_add(1, std::memory_order_relaxed);
+      end_xapp_control(handler,
+                       e3ap_xapp_control_status::not_delivered,
+                       item.dapp_identifier,
+                       item.association_id,
+                       item.token,
+                       item.sequence_identifier.value_or(0));
+    }
+  }
+
+  /// Sends queued xApp control actions to their dApps. One whose dApp is gone, and every one once the agent
+  /// stops (\p deliver false), is dropped, and its caller told.
+  void flush_xapp_controls(std::vector<sctp_association*>& associations, bool deliver = true) noexcept
   {
     // One relaxed load per tick; the mutex is taken only when work is queued.
     if (pending_xapp_count.load(std::memory_order_relaxed) == 0) {
       return;
     }
     std::deque<pending_xapp_control> queued;
+    xapp_response_handler_ptr        handler;
     {
       std::lock_guard<std::mutex> lock(cross_thread_mutex);
       queued.swap(pending_xapp_controls);
       pending_xapp_count.store(0, std::memory_order_relaxed);
+      handler = xapp_response_handler;
     }
     for (auto& item : queued) {
       bool delivered = false;
       for (auto* association : associations) {
         auto* session = session_of(*association);
-        if (session == nullptr || !session->setup_done || session->dapp_id != item.dapp_identifier ||
+        if (!deliver || session == nullptr || !session->setup_done || session->dapp_id != item.dapp_identifier ||
             session->association_id != item.association_id) {
           continue;
         }
@@ -400,13 +781,24 @@ struct e3ap_sctp_server::implementation {
         action.ran_function_identifier = item.ran_function_identifier;
         action.xapp_control_data       = std::move(item.data);
         action.sequence_identifier     = item.sequence_identifier;
-        delivered                      = send_pdu(*association, *session, std::move(action), e3ap_procedure_stream);
+        action.request_ack             = item.request_ack;
+        uint32_t pdu_id                = 0;
+        delivered = send_pdu(*association, *session, std::move(action), e3ap_procedure_stream, &pdu_id);
+        if (delivered && item.request_ack) {
+          await_xapp_answer(*session, {pdu_id, item.sequence_identifier.value_or(0), item.token});
+        }
         break;
       }
       if (delivered) {
         xapp_controls_sent.fetch_add(1, std::memory_order_relaxed);
       } else {
         xapp_controls_dropped.fetch_add(1, std::memory_order_relaxed);
+        end_xapp_control(handler,
+                         e3ap_xapp_control_status::not_delivered,
+                         item.dapp_identifier,
+                         item.association_id,
+                         item.token,
+                         item.sequence_identifier.value_or(0));
       }
     }
   }
@@ -431,19 +823,24 @@ struct e3ap_sctp_server::implementation {
       e3_subscription_record item;
       item.subscription_id = id;
       item.ran_function_id = subscription.ran_function;
-      item.telemetry_identifiers.reserve(subscription.streams.size());
-      for (const auto& stream : subscription.streams) {
-        item.telemetry_identifiers.push_back(stream.telemetry_id);
-      }
+      item.telemetry_identifiers = subscription.request.telemetry_identifiers;
       record.subscriptions.push_back(std::move(item));
     }
     static_cast<void>(connections->upsert(std::move(record)));
   }
 
-  bool send_pdu(sctp_association& association, dapp_session& session, e3ap_message message, uint16_t stream) noexcept
+  /// \p pdu_id, when given, receives the E3-PDU identifier the message is sent under.
+  bool send_pdu(sctp_association& association,
+                dapp_session&     session,
+                e3ap_message      message,
+                uint16_t          stream,
+                uint32_t*         pdu_id = nullptr) noexcept
   {
     e3ap_pdu pdu;
     pdu.id = session.take_pdu_id();
+    if (pdu_id != nullptr) {
+      *pdu_id = pdu.id;
+    }
     if (session.peer_timestamps) {
       pdu.timestamp_ns = realtime_ns();
     }
@@ -473,91 +870,73 @@ struct e3ap_sctp_server::implementation {
     return association.send(std::move(*encoded.value), e3ap_procedure_stream);
   }
 
-  void ack(sctp_association&         association,
-           dapp_session&             session,
-           uint32_t                  request_id,
-           bool                      positive,
-           std::optional<e3ap_cause> cause  = std::nullopt,
-           std::string               detail = {}) noexcept
+  /// Refuses a message that has no response of its own (a report, a release, a PDU that does not
+  /// decode). E3-MessageAck is deprecated in the shared grammar and kept for exactly this: libe3
+  /// reads it and logs the cause. Nothing is sent for such a message when it is accepted.
+  void refuse(sctp_association& association,
+              dapp_session&     session,
+              uint32_t          request_id,
+              e3ap_cause        cause,
+              std::string       detail) noexcept
   {
     e3ap_message_ack reply;
     reply.request_id    = request_id;
-    reply.response_code = positive ? e3ap_response_code::positive : e3ap_response_code::negative;
+    reply.response_code = e3ap_response_code::negative;
     reply.cause         = cause;
-    // Truncate to the E3-Text schema bound here: an over-long detail would fail
-    // the ASN.1 size constraint inside encode and silently suppress the reply —
-    // exactly the diagnostic an integrator relies on.
-    if (detail.size() > 512) {
-      detail.resize(512);
-    }
-    reply.detail = std::move(detail);
+    reply.detail        = bounded_detail(std::move(detail));
     send_reply(association, session, request_id, reply);
   }
 
-  management::identifier
-  store_identifier(const dapp_session& session, uint16_t subscription_id, uint16_t telemetry_id) const noexcept
+  /// The one answer to a dApp control: sent when the control asked for it, and always when it is refused.
+  void respond_control(sctp_association&         association,
+                       dapp_session&             session,
+                       uint32_t                  request_id,
+                       uint16_t                  ran_function,
+                       uint16_t                  control_id,
+                       std::optional<e3ap_cause> refusal,
+                       std::string               detail = {}) noexcept
   {
-    management::identifier id;
-    std::memcpy(id.bytes.data(), "E3AP", 4);
-    const auto association = static_cast<uint32_t>(session.association_id);
-    std::memcpy(id.bytes.data() + 4, &association, sizeof(association));
-    std::memcpy(id.bytes.data() + 8, &subscription_id, sizeof(subscription_id));
-    std::memcpy(id.bytes.data() + 10, &telemetry_id, sizeof(telemetry_id));
-    id.bytes[12] = static_cast<uint8_t>(session.dapp_id >> 8);
-    id.bytes[13] = static_cast<uint8_t>(session.dapp_id);
-    return id;
+    e3ap_control_response response;
+    response.request_id              = request_id;
+    response.dapp_identifier         = session.setup_done ? session.dapp_id : uint16_t{1};
+    response.ran_function_identifier = ran_function;
+    response.control_identifier      = control_id;
+    response.response_code           = refusal ? e3ap_response_code::negative : e3ap_response_code::positive;
+    response.cause                   = refusal;
+    response.detail                  = bounded_detail(std::move(detail));
+    if (send_reply(association, session, request_id, response)) {
+      control_responses_sent.fetch_add(1, std::memory_order_relaxed);
+    }
   }
 
-  std::vector<e3ap_ran_function_definition> ran_functions() const
+  /// Tells the dApp that the RAN ends the session, then closes: the dApp need not infer it from a
+  /// dead link, and it knows not to count on its identifiers.
+  void release_and_close(sctp_association& association, dapp_session& session) noexcept
   {
-    std::vector<e3ap_ran_function_definition> functions;
-    {
-      telemetry_ran_function_data data;
-      data.streams               = config.streams;
-      data.maximum_object_bytes  = config.maximum_payload_bytes;
-      data.maximum_subscriptions = config.maximum_subscriptions_per_dapp;
-      for (auto& stream : data.streams) {
-        if (stream.cell_ids.empty()) {
-          stream.cell_ids = config.cell_ids;
-        }
+    if (session.setup_done && !session.released) {
+      if (send_pdu(association, session, e3ap_release_message{session.dapp_id}, e3ap_procedure_stream)) {
+        releases_sent.fetch_add(1, std::memory_order_relaxed);
       }
-      auto encoded = e3ap_codec::encode(data);
-      if (encoded) {
-        e3ap_ran_function_definition function;
-        function.ran_function_identifier = e3ap_ran_function_telemetry;
-        for (const auto& stream : config.streams) {
-          function.telemetry_identifiers.push_back(stream.telemetry_id);
-        }
-        function.ran_function_data    = std::move(*encoded.value);
-        function.ran_function_name    = "OCUDU-TELEMETRY-SM";
-        function.ran_function_version = "1.0.0";
-        functions.push_back(std::move(function));
-      }
+      session.released = true;
     }
-    if (management != nullptr) {
-      management_ran_function_data data;
-      auto                         encoded = e3ap_codec::encode(data);
-      if (encoded) {
-        e3ap_ran_function_definition function;
-        function.ran_function_identifier = e3ap_ran_function_management;
-        function.control_identifiers     = {e3ap_management_control_request};
-        function.ran_function_data       = std::move(*encoded.value);
-        function.ran_function_name       = "E3SM-OCUDU-DAPP-MGMT-V1";
-        function.ran_function_version    = "1.0.0";
-        functions.push_back(std::move(function));
-      }
-    }
-    return functions;
+    association.close();
   }
 
-  const telemetry_stream_record* stream_record(uint16_t telemetry_id) const noexcept
+  /// Size of the fragments \p session is sent. The configured size is for peers that take
+  /// fragments; any other peer takes a payload whole when it fits one message, and not at all
+  /// when it does not.
+  uint32_t fragment_bytes_for(const dapp_session& session) const noexcept
   {
-    for (const auto& stream : config.streams) {
-      if (stream.telemetry_id == telemetry_id) {
-        return &stream;
-      }
-    }
-    return nullptr;
+    return session.grants(e3ap_capability::fragmentation) ? config.fragment_bytes : e3ap_maximum_fragment_bytes;
+  }
+
+  /// Identity of the dApp of \p session, as the RAN functions see it.
+  static e3_peer peer_of(const dapp_session& session) noexcept
+  {
+    return {session.association_id,
+            session.dapp_id,
+            session.capabilities.value_or(e3ap_capabilities{}),
+            session.wire == wire_format::protobuf ? e3_peer_encoding::protobuf : e3_peer_encoding::aper};
   }
 
   // ------------------------------------------------------------------------
@@ -574,59 +953,216 @@ struct e3ap_sctp_server::implementation {
     return true;
   }
 
+  e3_ran_function* function_of(uint16_t ran_function) const noexcept
+  {
+    for (const auto& function : functions) {
+      if (function->definition().ran_function_identifier == ran_function) {
+        return function.get();
+      }
+    }
+    return nullptr;
+  }
+
   void handle_setup(sctp_association&         association,
                     dapp_session&             session,
                     uint32_t                  pdu_id,
                     const e3ap_setup_request& request) noexcept
   {
+    expire_parked();
     e3ap_setup_response response;
     response.request_id            = pdu_id;
     response.ran_identifier        = config.ran_identifier;
     response.e3ap_protocol_version = std::string(e3ap_version_string);
+    const auto reject              = [&](e3ap_cause cause, std::string detail) {
+      response.cause  = cause;
+      response.detail = std::move(detail);
+      setups_rejected.fetch_add(1, std::memory_order_relaxed);
+    };
     if (session.setup_done) {
-      response.cause  = e3ap_cause::setup_already_complete;
-      response.detail = "association already completed E3 setup";
-      setups_rejected.fetch_add(1, std::memory_order_relaxed);
+      reject(e3ap_cause::setup_already_complete, "association already completed E3 setup");
     } else if (!protocol_version_supported(request.e3ap_protocol_version)) {
-      response.cause  = e3ap_cause::unsupported_protocol_version;
-      response.detail = "unsupported E3AP protocol version; expected " + std::string(e3ap_version_string);
-      setups_rejected.fetch_add(1, std::memory_order_relaxed);
-    } else if (request.ocudu_profile && *request.ocudu_profile != e3ap_ocudu_profile_version) {
-      response.cause  = e3ap_cause::unsupported_protocol_version;
-      response.detail = "unsupported OCUDU profile version; expected " + std::to_string(e3ap_ocudu_profile_version);
-      setups_rejected.fetch_add(1, std::memory_order_relaxed);
-    } else if (!allocate_dapp_id_into(session)) {
-      response.cause  = e3ap_cause::resource_exhausted;
-      response.detail = "no dApp identifier is free for this wire profile";
-      setups_rejected.fetch_add(1, std::memory_order_relaxed);
+      reject(e3ap_cause::unsupported_protocol_version, "unsupported E3AP protocol version; expected 1.x");
     } else {
-      session.setup_done = true;
-      if (session.libe3) {
-        libe3_setups_completed.fetch_add(1, std::memory_order_relaxed);
+      session.dapp_instance = request.dapp_instance;
+      const bool restored   = restore_into(session);
+      if (!restored && session.dapp_instance) {
+        // The same dApp instance on a live association: that association is stale, and is closed.
+        for (const auto& [association_id, instance] : live_instances) {
+          if (instance == session.dapp_instance->bytes) {
+            superseded.push_back(association_id);
+          }
+        }
       }
-      if (session.wire == wire_format::protobuf) {
-        protobuf_setups_completed.fetch_add(1, std::memory_order_relaxed);
+      if (!restored && !allocate_dapp_id_into(session)) {
+        reject(e3ap_cause::resource_exhausted, "no dApp identifier is free");
+      } else {
+        session.setup_done = true;
+        if (restored) {
+          sessions_restored.fetch_add(1, std::memory_order_relaxed);
+        }
+        if (session.dapp_instance) {
+          live_instances[session.association_id] = session.dapp_instance->bytes;
+        }
+        if (session.wire == wire_format::protobuf) {
+          protobuf_setups_completed.fetch_add(1, std::memory_order_relaxed);
+        }
+        session.dapp_name              = request.dapp_name;
+        response.response_code         = e3ap_response_code::positive;
+        response.dapp_identifier       = session.dapp_id;
+        for (const auto& function : functions) {
+          response.ran_functions.push_back(function->definition());
+        }
+        response.ran_functions_present = true;
+        if (request.capabilities) {
+          // The dApp knows the shared grammar: grant what both sides implement, and say so.
+          session.capabilities = *request.capabilities & supported_capabilities;
+          // A region reaches a dApp over the data channel only: one capability is of no use without the other.
+          if (session.grants(e3ap_capability::by_reference) != session.grants(e3ap_capability::data_channel)) {
+            session.capabilities->reset(e3ap_capability::by_reference);
+            session.capabilities->reset(e3ap_capability::data_channel);
+          }
+          if (session.grants(e3ap_capability::data_channel)) {
+            const auto token = channel != nullptr ? channel->issue_token(session.association_id, session.dapp_id)
+                                                  : std::optional<management::identifier>{};
+            if (token) {
+              response.data_channel = e3ap_data_channel{channel->path(), *token};
+            } else {
+              session.capabilities->reset(e3ap_capability::by_reference);
+              session.capabilities->reset(e3ap_capability::data_channel);
+            }
+          }
+          response.capabilities = session.capabilities;
+          response.ran_instance = ran_instance;
+          if (session.grants(e3ap_capability::fragmentation)) {
+            response.maximum_payload_bytes  = config.maximum_payload_bytes;
+            response.maximum_fragment_bytes = config.fragment_bytes;
+          }
+        } else {
+          root_grammar_setups_completed.fetch_add(1, std::memory_order_relaxed);
+          // A peer of the root grammar is told nothing it has no field for.
+          for (auto& function : response.ran_functions) {
+            function.ran_function_name.clear();
+            function.ran_function_version.clear();
+            function.ran_function_oid.clear();
+          }
+        }
+        setups_completed.fetch_add(1, std::memory_order_relaxed);
       }
-      if (!session.libe3) {
-        // The OCUDU procedures run: say so, so the dApp may use the additions.
-        response.ocudu_profile = e3ap_ocudu_profile_version;
-      }
-      session.dapp_name               = request.dapp_name;
-      response.response_code          = e3ap_response_code::positive;
-      response.dapp_identifier        = session.dapp_id;
-      response.ran_functions          = ran_functions();
-      response.ran_functions_present  = true;
-      response.ran_instance           = ran_instance;
-      response.maximum_payload_bytes  = config.maximum_payload_bytes;
-      response.maximum_fragment_bytes = config.fragment_bytes;
-      setups_completed.fetch_add(1, std::memory_order_relaxed);
     }
     publish_connection(session);
     send_reply(association, session, pdu_id, response);
     if (!session.setup_done) {
-      // A rejected proposal must not pin its profile/units for a corrected
-      // SetupRequest. Only successful setup establishes the session contract.
+      // A refused proposal must not pin its encoding for a corrected setup request.
       session.wire_bound = false;
+      session.dapp_instance.reset();
+    }
+  }
+
+  /// Outcome of admitting a subscription request.
+  struct admission {
+    std::optional<subscription_state> created;
+    e3ap_cause                        cause{e3ap_cause::unspecified};
+    std::string                       detail;
+  };
+
+  admission refused(e3ap_cause cause, std::string detail) const { return {std::nullopt, cause, std::move(detail)}; }
+
+  /// Validates \p request against the function it names, has the function admit it and sends the
+  /// dApp the shared regions that the subscription delivers through.
+  admission
+  admit(dapp_session& session, const e3ap_subscription_request& request, uint16_t subscription_id, uint8_t generation)
+  {
+    auto* function = function_of(request.ran_function_identifier);
+    if (function == nullptr) {
+      return refused(e3ap_cause::unsupported_ran_function, "unknown RAN function");
+    }
+    if (request.telemetry_identifiers.empty() && request.control_identifiers.empty()) {
+      return refused(e3ap_cause::invalid_request, "a subscription names at least one telemetry or control");
+    }
+    const auto advertised = [](const std::vector<uint16_t>& list, uint16_t id) {
+      return std::find(list.begin(), list.end(), id) != list.end();
+    };
+    const auto& definition = function->definition();
+    for (const uint16_t control_id : request.control_identifiers) {
+      if (!advertised(definition.control_identifiers, control_id)) {
+        return refused(e3ap_cause::unsupported_identifier,
+                       "the RAN function has no control " + std::to_string(control_id));
+      }
+    }
+    for (const uint16_t telemetry_id : request.telemetry_identifiers) {
+      if (!advertised(definition.telemetry_identifiers, telemetry_id)) {
+        return refused(e3ap_cause::unsupported_identifier, "unknown telemetry identifier " + std::to_string(telemetry_id));
+      }
+    }
+    if (request.time_alignment && !session.grants(e3ap_capability::radio_time)) {
+      return refused(e3ap_cause::invalid_request, "slot-aligned subscriptions need the radioTime capability");
+    }
+    const bool by_reference = request.delivery_mode == e3ap_delivery_mode::by_reference;
+    if (by_reference && !session.grants(e3ap_capability::by_reference)) {
+      return refused(e3ap_cause::invalid_request, "delivery by reference needs the byReference capability");
+    }
+
+    e3_subscription_context context;
+    context.peer            = peer_of(session);
+    context.subscription_id = subscription_id;
+    context.generation      = generation;
+    if (by_reference) {
+      // The descriptors of the regions travel before the response. A dApp that has not collected its data channel
+      // could not map them: it is told to connect first. Its hello may be waiting on the socket right now.
+      if (channel != nullptr) {
+        channel->service();
+      }
+      if (channel == nullptr || !channel->connected(session.association_id)) {
+        subscriptions_without_data_channel.fetch_add(1, std::memory_order_relaxed);
+        return refused(e3ap_cause::invalid_request,
+                       "connect the data channel of the setup response and wait for its hello acknowledgement before "
+                       "subscribing by reference");
+      }
+      context.regions = &regions;
+      context.minimum_by_reference_bytes =
+          request.minimum_by_reference_bytes.value_or(config.default_minimum_by_reference_bytes);
+    }
+    auto admitted = function->admit(context, request);
+    if (!admitted.subscription) {
+      return refused(admitted.cause, std::move(admitted.detail));
+    }
+
+    subscription_state created;
+    created.subscription_id = subscription_id;
+    created.ran_function    = request.ran_function_identifier;
+    created.control_ids     = request.control_identifiers;
+    created.request         = request;
+    created.request_key     = request_key(request);
+    created.generation      = generation;
+    created.handle          = std::move(admitted.subscription);
+    created.sequences.reserve(request.telemetry_identifiers.size());
+    for (const uint16_t telemetry_id : request.telemetry_identifiers) {
+      created.sequences.emplace_back(telemetry_id, 0);
+    }
+    if (by_reference) {
+      created.regions = created.handle->regions();
+      auto failure    = hold_regions(session, created.regions);
+      if (!failure.empty()) {
+        return refused(e3ap_cause::resource_exhausted, std::move(failure));
+      }
+    }
+    if (request.subscription_time_s.value_or(0) != 0) {
+      created.expires_at = std::chrono::steady_clock::now() + std::chrono::seconds(*request.subscription_time_s);
+    }
+    return {std::move(created), e3ap_cause::unspecified, {}};
+  }
+
+  /// What a positive subscription response says about \p subscription.
+  static void describe(e3ap_subscription_response& response, const subscription_state& subscription)
+  {
+    response.response_code           = e3ap_response_code::positive;
+    response.subscription_id         = subscription.subscription_id;
+    response.telemetry_identifiers   = subscription.request.telemetry_identifiers;
+    response.control_identifiers     = subscription.control_ids;
+    response.ran_function_identifier = subscription.ran_function;
+    response.periodicity = subscription.handle->granted_interval();
+    if (!subscription.regions.empty()) {
+      response.shared_region = subscription.regions.front()->descriptor();
     }
   }
 
@@ -639,12 +1175,8 @@ struct e3ap_sctp_server::implementation {
     response.request_id      = pdu_id;
     response.dapp_identifier = session.dapp_id;
     const auto reject        = [&](e3ap_cause cause, std::string detail) {
-      response.cause = cause;
-      // Same truncation rationale as ack(): keep the reply encodable.
-      if (detail.size() > 512) {
-        detail.resize(512);
-      }
-      response.detail = std::move(detail);
+      response.cause  = cause;
+      response.detail = bounded_detail(std::move(detail));
       send_reply(association, session, pdu_id, response);
     };
     if (!session.setup_done) {
@@ -654,164 +1186,149 @@ struct e3ap_sctp_server::implementation {
     if (request.dapp_identifier != session.dapp_id) {
       return reject(e3ap_cause::invalid_request, "dApp identifier does not match this association");
     }
-    if (request.ran_function_identifier != e3ap_ran_function_telemetry) {
-      return reject(e3ap_cause::unsupported_ran_function, "only the telemetry RAN function accepts subscriptions");
-    }
-    if (request.telemetry_identifiers.empty() || !request.control_identifiers.empty()) {
-      return reject(e3ap_cause::invalid_request, "telemetry subscriptions name at least one telemetry and no control");
-    }
     expire_subscriptions(session);
+    // The same request again is the subscription the dApp already holds, not a second one: a
+    // dApp that lost the response, or re-subscribes after a reconnect, gets the same identifier.
+    const uint64_t key = request_key(request);
+    for (const auto& [id, subscription] : session.subscriptions) {
+      if (subscription.request_key == key) {
+        subscriptions_repeated.fetch_add(1, std::memory_order_relaxed);
+        describe(response, subscription);
+        send_reply(association, session, pdu_id, response);
+        return;
+      }
+    }
     if (session.subscriptions.size() >= config.maximum_subscriptions_per_dapp) {
       return reject(e3ap_cause::resource_exhausted, "subscription limit for this dApp reached");
     }
-    telemetry_subscription_data data;
-    if (!request.subscription_data.empty()) {
-      auto decoded = e3ap_codec::decode_subscription(request.subscription_data);
-      if (!decoded) {
-        return reject(e3ap_cause::invalid_request,
-                      "subscriptionData is not Telemetry-SubscriptionData: " + decoded.detail);
-      }
-      data = std::move(*decoded.value);
-    }
-
-    subscription_state created;
-    created.ran_function = e3ap_ran_function_telemetry;
-    const uint16_t last_subscription_id =
-        session.libe3 ? static_cast<uint16_t>(e3ap_libe3_codec::maximum_identifier) : uint16_t{65535};
-    if (session.subscriptions.size() >= last_subscription_id) {
-      return reject(e3ap_cause::resource_exhausted, "subscription identifiers exhausted");
-    }
-    // Find a free alias; wrapping must never revoke another live subscription.
-    while (session.subscriptions.count(session.next_subscription_id) != 0) {
-      session.next_subscription_id =
-          session.next_subscription_id >= last_subscription_id ? 1 : session.next_subscription_id + 1;
-    }
-    created.subscription_id = session.next_subscription_id;
-    std::string failure;
-    for (const uint16_t telemetry_id : request.telemetry_identifiers) {
-      const auto* record    = stream_record(telemetry_id);
-      const auto  interface = telemetry_interface_for(telemetry_id);
-      if (record == nullptr || !interface) {
-        failure = "unknown telemetry identifier " + std::to_string(telemetry_id);
+    // A returning dApp takes up the identifier this request had before the association was lost.
+    // The identifier stays kept for the request until it is admitted: a refusal does not forfeit it.
+    uint16_t subscription_id = 0;
+    auto     restored        = session.restorable.end();
+    for (auto it = session.restorable.begin(); it != session.restorable.end(); ++it) {
+      if (it->first == key && session.subscriptions.count(it->second) == 0) {
+        subscription_id = it->second;
+        restored        = it;
         break;
       }
-      if (std::any_of(created.streams.begin(), created.streams.end(), [&](const auto& item) {
-            return item.telemetry_id == telemetry_id;
-          })) {
-        failure = "telemetry identifier repeated";
-        break;
-      }
-      telemetry_subscription_config config_for;
-      config_for.telemetry_id = telemetry_id;
-      for (const auto& candidate : data.configs) {
-        if (candidate.telemetry_id == telemetry_id) {
-          config_for = candidate;
-        }
-      }
-      stream_binding binding;
-      binding.telemetry_id = telemetry_id;
-      binding.interface_id = *interface;
-      binding.store_id     = store_identifier(session, created.subscription_id, telemetry_id);
-      binding.rnti_filter  = config_for.rnti_filter;
-      // The subscriber's request (per-telemetry config first, then the
-      // procedure-level periodicity) becomes the producer's capture demand;
-      // an unspecified request keeps the advertised default floor. The
-      // carrier thins this subscription back to its own interval when another
-      // subscriber drives the producer faster, with 10 % slack so capture
-      // jitter never halves the rate.
-      auto requested_interval = request.requested_interval(session.profile);
-      if (config_for.minimum_interval_ms) {
-        requested_interval = std::chrono::milliseconds(*config_for.minimum_interval_ms);
-      }
-      uint64_t effective_us = requested_interval ? static_cast<uint64_t>(requested_interval->count())
-                                                 : record->minimum_interval_us.value_or(0);
-      // Enforce the advertised hardFloorIntervalUs at admission: it "bounds what
-      // any subscriber may request", so a faster request must not drive the
-      // store's demand signal below the operator's floor.
-      effective_us                = std::max(effective_us, record->hard_floor_interval_us.value_or(0));
-      binding.minimum_interval_ns = effective_us * 1000ULL - effective_us * 100ULL;
-
-      portable_subscription_request store_request;
-      store_request.subscription_id = binding.store_id;
-      store_request.interface_id    = binding.interface_id;
-      store_request.cell_id         = config_for.cell_id ? std::optional<uint32_t>(*config_for.cell_id) : std::nullopt;
-      store_request.sample_every_n  = config_for.sample_every_n;
-      store_request.queue_depth_chunks    = telemetry_queue_depth(telemetry_id, config.queue_depth_chunks);
-      store_request.maximum_chunk_bytes   = 64 * 1024;
-      store_request.lease_us              = config.lease_us;
-      store_request.drop_policy           = to_store_policy(config_for.drop_policy);
-      store_request.requested_interval_us = effective_us;
-      auto admitted                       = store->subscribe(store_request);
-      if (!admitted) {
-        failure = "store rejected telemetry " + std::to_string(telemetry_id) + ": " + admitted.detail;
-        break;
-      }
-      binding.store_request = store_request;
-      created.streams.push_back(std::move(binding));
     }
-    if (!failure.empty()) {
-      for (const auto& binding : created.streams) {
-        static_cast<void>(store->unsubscribe(binding.store_id));
+    if (subscription_id == 0) {
+      // Find a free identifier; wrapping must never revoke another live subscription.
+      const auto held = [&](uint16_t id) {
+        return session.subscriptions.count(id) != 0 ||
+               std::any_of(session.restorable.begin(), session.restorable.end(), [id](const auto& item) {
+                 return item.second == id;
+               });
+      };
+      while (held(session.next_subscription_id)) {
+        session.next_subscription_id = session.next_subscription_id == 65535 ? 1 : session.next_subscription_id + 1;
       }
-      return reject(failure.rfind("store rejected", 0) == 0 ? e3ap_cause::resource_exhausted
-                                                            : e3ap_cause::unsupported_identifier,
-                    failure);
+      subscription_id              = session.next_subscription_id;
+      session.next_subscription_id = subscription_id == 65535 ? 1 : subscription_id + 1;
     }
-    if (request.delivery_mode == e3ap_delivery_mode::by_reference) {
-      const uint64_t row_bytes      = (64ULL + config.maximum_payload_bytes + 63) / 64 * 64;
-      const uint64_t required_bytes = 64 + row_bytes * config.shared_region_rows;
-      if (required_bytes > config.maximum_shared_region_bytes - shared_region_bytes) {
-        for (const auto& binding : created.streams) {
-          static_cast<void>(store->unsubscribe(binding.store_id));
-        }
-        return reject(e3ap_cause::resource_exhausted, "shared region admission budget exhausted");
-      }
-      e3_shared_region_config region_config;
-      region_config.name = config.shared_region_name_prefix + "-" + std::to_string(::getpid()) + "-" +
-                           std::to_string(session.association_id) + "-" + std::to_string(created.subscription_id);
-      region_config.row_payload_bytes = config.maximum_payload_bytes;
-      region_config.nof_rows          = std::max<uint16_t>(1, config.shared_region_rows);
-      region_config.mode              = config.shared_region_mode;
-      auto region                     = e3_shared_region::create(region_config);
-      if (!region.first) {
-        for (const auto& binding : created.streams) {
-          static_cast<void>(store->unsubscribe(binding.store_id));
-        }
-        return reject(e3ap_cause::resource_exhausted, "cannot map a shared region: " + region.second);
-      }
-      created.region = std::move(region.first);
-      shared_region_bytes += required_bytes;
-      created.minimum_by_reference_bytes =
-          request.minimum_by_reference_bytes.value_or(config.default_minimum_by_reference_bytes);
-      response.shared_region = created.region->descriptor();
+    auto admitted = admit(session, request, subscription_id, 0);
+    if (!admitted.created) {
+      return reject(admitted.cause, std::move(admitted.detail));
     }
-    session.next_subscription_id =
-        session.next_subscription_id >= last_subscription_id ? 1 : session.next_subscription_id + 1;
-    if (request.subscription_time_s.value_or(0) != 0) {
-      created.expires_at = std::chrono::steady_clock::now() + std::chrono::seconds(*request.subscription_time_s);
+    if (restored != session.restorable.end()) {
+      session.restorable.erase(restored);
     }
-    const uint16_t id         = created.subscription_id;
-    session.subscriptions[id] = std::move(created);
+    auto& stored = session.subscriptions[subscription_id] = std::move(*admitted.created);
     subscriptions_created.fetch_add(1, std::memory_order_relaxed);
     live_subscriptions.fetch_add(1, std::memory_order_relaxed);
     publish_connection(session);
+    describe(response, stored);
+    send_reply(association, session, pdu_id, response);
+  }
 
-    response.response_code         = e3ap_response_code::positive;
-    response.subscription_id       = id;
-    response.telemetry_identifiers = request.telemetry_identifiers;
-    response.control_identifiers   = std::vector<uint16_t>{};
+  /// Changes a subscription in place. The new store subscriptions are admitted first and the old
+  /// ones drained into the association before they are dropped, so no object is lost in between;
+  /// the objects both hold are passed over by the new ones (\ref stream_binding::taken_before).
+  void handle_subscription_modification(sctp_association&                     association,
+                                        dapp_session&                         session,
+                                        uint32_t                              pdu_id,
+                                        const e3ap_subscription_modification& modification) noexcept
+  {
+    e3ap_subscription_response response;
+    response.request_id      = pdu_id;
+    response.dapp_identifier = session.setup_done ? session.dapp_id : modification.dapp_identifier;
+    response.subscription_id = modification.subscription_id;
+    const auto reject        = [&](e3ap_cause cause, std::string detail) {
+      response.cause  = cause;
+      response.detail = bounded_detail(std::move(detail));
+      send_reply(association, session, pdu_id, response);
+    };
+    if (!session.setup_done) {
+      return reject(e3ap_cause::setup_required, "complete E3 setup first");
+    }
+    if (!session.grants(e3ap_capability::subscription_modification)) {
+      return reject(e3ap_cause::invalid_request, "the subscriptionModification capability was not negotiated");
+    }
+    if (modification.dapp_identifier != session.dapp_id) {
+      return reject(e3ap_cause::invalid_request, "dApp identifier mismatch");
+    }
+    expire_subscriptions(session);
+    auto found = session.subscriptions.find(modification.subscription_id);
+    if (found == session.subscriptions.end()) {
+      return reject(e3ap_cause::not_found, "subscription does not exist");
+    }
+    auto& current                     = found->second;
+    e3ap_subscription_request request = current.request;
+    if (modification.subscription_time_s) {
+      request.subscription_time_s = modification.subscription_time_s;
+    }
+    if (modification.periodicity) {
+      request.periodicity = modification.periodicity;
+    }
+    if (!modification.subscription_data.empty()) {
+      request.subscription_data = modification.subscription_data;
+    }
+    if (modification.delivery_mode) {
+      request.delivery_mode = modification.delivery_mode;
+    }
+    if (modification.minimum_by_reference_bytes) {
+      request.minimum_by_reference_bytes = modification.minimum_by_reference_bytes;
+    }
+    if (modification.time_alignment) {
+      request.time_alignment = modification.time_alignment;
+    }
+    const uint64_t key = request_key(request);
+    for (const auto& [id, other] : session.subscriptions) {
+      if (id != modification.subscription_id && other.request_key == key) {
+        return reject(e3ap_cause::duplicate, "another subscription of this dApp already has these parameters");
+      }
+    }
+    auto admitted = admit(session, request, modification.subscription_id, static_cast<uint8_t>(current.generation + 1));
+    if (!admitted.created) {
+      // Refused: the subscription goes on exactly as it was, its regions included.
+      return reject(admitted.cause, std::move(admitted.detail));
+    }
+    if (!modification.subscription_time_s) {
+      // The duration was not changed, so the subscription ends when it was due to: admitting the
+      // unchanged duration again must not start it over.
+      admitted.created->expires_at = current.expires_at;
+    }
+    // From the admission on the function serves the subscription as it was and as it will be. What
+    // the old one holds leaves under the parameters it was captured with, and the new one takes
+    // over where its predecessor stopped: nothing is lost in between, nothing sent twice.
+    drain_subscription(association, session, current);
+    admitted.created->handle->succeed(*current.handle);
+    // The streams go on under the same subscription identifier, so their indications go on being numbered.
+    admitted.created->sequences = std::move(current.sequences);
+    // The new subscription holds its regions already: one that both use stays with the dApp.
+    release_regions(session, current.regions);
+    current = std::move(*admitted.created);
+    subscriptions_modified.fetch_add(1, std::memory_order_relaxed);
+    publish_connection(session);
+    describe(response, current);
     send_reply(association, session, pdu_id, response);
   }
 
   void remove_subscription(dapp_session& session, subscription_state& subscription) noexcept
   {
-    if (subscription.region) {
-      shared_region_bytes -= subscription.region->descriptor().region_bytes;
-      subscription.region.reset();
-    }
-    for (const auto& binding : subscription.streams) {
-      static_cast<void>(store->unsubscribe(binding.store_id));
-    }
+    release_regions(session, subscription.regions);
+    subscription.regions.clear();
+    subscription.handle.reset();
     subscriptions_removed.fetch_add(1, std::memory_order_relaxed);
     if (live_subscriptions.load(std::memory_order_relaxed) != 0) {
       live_subscriptions.fetch_sub(1, std::memory_order_relaxed);
@@ -840,23 +1357,21 @@ struct e3ap_sctp_server::implementation {
     }
   }
 
+  /// A delete is confirmed, or refused, with an E3-SubscriptionResponse that names the
+  /// subscription: the one response every peer's state machine waits for.
   void handle_subscription_delete(sctp_association&               association,
                                   dapp_session&                   session,
                                   uint32_t                        pdu_id,
                                   const e3ap_subscription_delete& request) noexcept
   {
-    const auto reject = [&](e3ap_cause cause, const char* detail) {
-      if (session.libe3) {
-        // libe3 waits for SubscriptionResponse even when the subscription has
-        // already expired; a MessageAck would leave its delete pending.
-        e3ap_subscription_response response;
-        response.request_id      = pdu_id;
-        response.dapp_identifier = request.dapp_identifier;
-        response.subscription_id = request.subscription_id;
-        send_reply(association, session, pdu_id, response);
-      } else {
-        ack(association, session, pdu_id, false, cause, detail);
-      }
+    e3ap_subscription_response response;
+    response.request_id      = pdu_id;
+    response.dapp_identifier = session.setup_done ? session.dapp_id : request.dapp_identifier;
+    response.subscription_id = request.subscription_id;
+    const auto reject        = [&](e3ap_cause cause, const char* detail) {
+      response.cause  = cause;
+      response.detail = detail;
+      send_reply(association, session, pdu_id, response);
     };
     if (!session.setup_done) {
       return reject(e3ap_cause::setup_required, "complete E3 setup first");
@@ -869,21 +1384,12 @@ struct e3ap_sctp_server::implementation {
     if (found == session.subscriptions.end()) {
       return reject(e3ap_cause::not_found, "subscription does not exist");
     }
+    response.ran_function_identifier = found->second.ran_function;
     remove_subscription(session, found->second);
     session.subscriptions.erase(found);
     publish_connection(session);
-    if (session.libe3) {
-      // libe3 confirms a delete with an E3-SubscriptionResponse that echoes
-      // the subscription identifier; its dApp state machine waits for it.
-      e3ap_subscription_response confirmation;
-      confirmation.request_id      = pdu_id;
-      confirmation.dapp_identifier = session.dapp_id;
-      confirmation.response_code   = e3ap_response_code::positive;
-      confirmation.subscription_id = request.subscription_id;
-      send_reply(association, session, pdu_id, confirmation);
-      return;
-    }
-    ack(association, session, pdu_id, true);
+    response.response_code = e3ap_response_code::positive;
+    send_reply(association, session, pdu_id, response);
   }
 
   void handle_control(sctp_association&               association,
@@ -892,32 +1398,63 @@ struct e3ap_sctp_server::implementation {
                       const e3ap_dapp_control_action& action) noexcept
   {
     ++session.control_requests;
+    // A control is answered once. The fragments that follow one that was refused belong to a control that already
+    // has its answer, and are dropped. One record per association and a deadline bound what that costs.
+    if (session.refused) {
+      const bool follows = session.refused->pdu_id == pdu_id && action.fragment_index != 0 &&
+                           action.fragment_count != 1 &&
+                           monotonic_ns() - session.refused->refused_ns <= control_assembly_timeout_ns();
+      if (!follows || action.fragment_index + 1U >= action.fragment_count) {
+        session.refused.reset();
+      }
+      if (follows) {
+        control_fragments_discarded.fetch_add(1, std::memory_order_relaxed);
+        return;
+      }
+    }
+    const auto refuse_control = [&](e3ap_cause cause, std::string detail) {
+      if (action.fragment_count != 1 && action.fragment_index + 1U < action.fragment_count) {
+        session.refused = dapp_session::refused_control{pdu_id, monotonic_ns()};
+      }
+      respond_control(association,
+                      session,
+                      pdu_id,
+                      action.ran_function_identifier,
+                      action.control_identifier,
+                      cause,
+                      std::move(detail));
+    };
     if (!session.setup_done) {
-      return ack(association, session, pdu_id, false, e3ap_cause::setup_required, "complete E3 setup first");
+      return refuse_control(e3ap_cause::setup_required, "complete E3 setup first");
     }
     if (action.dapp_identifier != session.dapp_id) {
-      return ack(association, session, pdu_id, false, e3ap_cause::invalid_request, "dApp identifier mismatch");
+      return refuse_control(e3ap_cause::invalid_request, "dApp identifier mismatch");
     }
-    if (action.ran_function_identifier != e3ap_ran_function_management || management == nullptr) {
-      return ack(association,
-                 session,
-                 pdu_id,
-                 false,
-                 e3ap_cause::unsupported_ran_function,
-                 "no control endpoint for this RAN function");
+    auto* function = function_of(action.ran_function_identifier);
+    if (function == nullptr || function->definition().control_identifiers.empty()) {
+      return refuse_control(e3ap_cause::unsupported_ran_function, "no control endpoint for this RAN function");
     }
-    if (action.control_identifier != e3ap_management_control_request) {
-      return ack(association, session, pdu_id, false, e3ap_cause::unsupported_identifier, "unknown control identifier");
+    const auto& control_ids = function->definition().control_identifiers;
+    if (std::find(control_ids.begin(), control_ids.end(), action.control_identifier) == control_ids.end()) {
+      return refuse_control(e3ap_cause::unsupported_identifier, "unknown control identifier");
+    }
+    const auto traits = function->traits();
+    if (action.target_time || action.validity_slots) {
+      if (!session.grants(e3ap_capability::radio_time)) {
+        return refuse_control(e3ap_cause::invalid_request, "a target slot needs the radioTime capability");
+      }
+      if (!traits.timed_controls) {
+        return refuse_control(e3ap_cause::invalid_request, "this control cannot be applied at a target slot");
+      }
+    }
+    if (action.fragment_count != 1 && !session.grants(e3ap_capability::fragmentation)) {
+      session.control.reset();
+      return refuse_control(e3ap_cause::protocol_error, "fragmented control without the fragmentation capability");
     }
     const uint32_t total = action.payload_bytes.value_or(static_cast<uint32_t>(action.action_data.size()));
-    if (total == 0 || total > config.maximum_payload_bytes || total > aper_codec::maximum_message_size) {
+    if (total == 0 || total > config.maximum_payload_bytes || total > traits.maximum_control_bytes) {
       session.control.reset();
-      return ack(association,
-                 session,
-                 pdu_id,
-                 false,
-                 e3ap_cause::payload_too_large,
-                 "management request exceeds the payload bound");
+      return refuse_control(e3ap_cause::payload_too_large, "control exceeds the payload bound");
     }
     if (action.fragment_index == 0) {
       control_assembly assembly;
@@ -926,6 +1463,9 @@ struct e3ap_sctp_server::implementation {
       assembly.control_id     = action.control_identifier;
       assembly.fragment_count = action.fragment_count;
       assembly.payload_bytes  = total;
+      assembly.request_ack    = action.request_ack;
+      assembly.target_time    = action.target_time;
+      assembly.validity_slots = action.validity_slots;
       assembly.started_ns     = monotonic_ns();
       // Grow with the fragments that actually arrive instead of committing the
       // full declared size on fragment 0: a peer that never sends fragment 1
@@ -938,124 +1478,189 @@ struct e3ap_sctp_server::implementation {
         session.control->bytes.size() + action.action_data.size() > total) {
       session.control.reset();
       protocol_errors.fetch_add(1, std::memory_order_relaxed);
-      return ack(association, session, pdu_id, false, e3ap_cause::protocol_error, "control fragments are inconsistent");
+      return refuse_control(e3ap_cause::protocol_error, "control fragments are inconsistent");
     }
     session.control->bytes.insert(session.control->bytes.end(), action.action_data.begin(), action.action_data.end());
     ++session.control->next_index;
     if (session.control->next_index != session.control->fragment_count) {
-      return; // wait for the remaining fragments; one ack answers the whole action
+      return; // wait for the remaining fragments; one response answers the whole action
     }
     control_assembly complete = std::move(*session.control);
     session.control.reset();
     if (complete.bytes.size() != complete.payload_bytes) {
       protocol_errors.fetch_add(1, std::memory_order_relaxed);
-      return ack(association, session, pdu_id, false, e3ap_cause::protocol_error, "control payload length mismatch");
+      return refuse_control(e3ap_cause::protocol_error, "control payload length mismatch");
     }
-    auto request = aper_codec::decode_request(complete.bytes);
-    if (!request) {
+    if (pending_controls.size() >= maximum_pending_controls) {
       control_failures.fetch_add(1, std::memory_order_relaxed);
-      return ack(association,
-                 session,
-                 pdu_id,
-                 false,
-                 e3ap_cause::invalid_request,
-                 "actionData is not an APER ManagementRequest: " + request.detail);
+      return refuse_control(e3ap_cause::resource_exhausted, "too many controls wait for their outcome");
+    }
+
+    pending_control pending;
+    pending.association_id = session.association_id;
+    pending.dapp_id        = session.dapp_id;
+    pending.pdu_id         = pdu_id;
+    pending.ran_function   = complete.ran_function;
+    pending.control_id     = complete.control_id;
+    pending.request_ack    = complete.request_ack;
+
+    e3_control_request request;
+    request.peer           = peer_of(session);
+    request.token          = next_control_token++;
+    request.control_id     = complete.control_id;
+    request.data           = complete.bytes;
+    request.target_time    = complete.target_time;
+    request.validity_slots = complete.validity_slots;
+    // Published once per complete action rather than per inbound fragment, and before the function
+    // runs, so that a control that reads the connections sees itself: publish_connection takes the
+    // registry mutex and deep-copies the record, so a fragmented action must not multiply that cost.
+    publish_connection(session);
+    auto outcome = function->execute(request);
+    if (outcome && outcome->malformed) {
+      control_failures.fetch_add(1, std::memory_order_relaxed);
+      return refuse_control(outcome->cause, std::move(outcome->detail));
     }
     control_requests.fetch_add(1, std::memory_order_relaxed);
-    // Published once per complete, validated action rather than per inbound
-    // fragment: publish_connection takes the registry mutex and deep-copies the
-    // record, so a fragmented action must not multiply that cost.
-    publish_connection(session);
-    // libe3 answers a control action with exactly one E3-MessageAck (its
-    // module has no control response), so for those peers the ack is sent
-    // after the service model has produced its outcome.
-    if (!session.libe3) {
-      ack(association, session, pdu_id, true);
+    if (!outcome) {
+      // The function answers from a later poll, under the token of the request.
+      pending_controls.emplace(request.token, pending);
+      return;
     }
+    finish_control(association, session, pending, std::move(*outcome));
+  }
 
-    // Remote-facing ceiling: the wire schema permits timeoutUs up to one hour,
-    // but the runtime has a single lifecycle job worker — one long remote
-    // action would pin it and starve every subsequent management operation,
-    // including operator-initiated ones on the local UNIX socket.
-    constexpr uint64_t maximum_remote_lifecycle_timeout_us = 30'000'000ULL;
-    if (auto* lifecycle = std::get_if<lifecycle_control>(&*request.value)) {
-      lifecycle->timeout_us = std::min(lifecycle->timeout_us, maximum_remote_lifecycle_timeout_us);
+  uint64_t control_assembly_timeout_ns() const noexcept
+  {
+    return static_cast<uint64_t>(
+        std::chrono::duration_cast<std::chrono::nanoseconds>(config.control_assembly_timeout).count());
+  }
+
+  /// A control whose outcome its RAN function has not produced yet.
+  struct pending_control {
+    uint64_t association_id{};
+    uint16_t dapp_id{};
+    uint32_t pdu_id{};
+    uint16_t ran_function{};
+    uint16_t control_id{};
+    bool     request_ack{};
+  };
+  static constexpr std::size_t        maximum_pending_controls = 1024;
+  std::map<uint64_t, pending_control> pending_controls;
+  uint64_t                            next_control_token{1};
+
+  /// One answer per control, when the service model has its outcome. A control that did not ask is
+  /// answered only when it failed. A negative answer still carries the outcome of the service
+  /// model when it has one, which says more about the failure than the E3 cause can.
+  void finish_control(sctp_association&      association,
+                      dapp_session&          session,
+                      const pending_control& control,
+                      e3_control_outcome     result) noexcept
+  {
+    const bool accepted = result.positive;
+    if (!accepted) {
+      control_failures.fetch_add(1, std::memory_order_relaxed);
     }
-
-    const auto response = management->handle(*request.value);
-    auto       encoded  = aper_codec::encode(response);
-    if (session.libe3) {
-      const bool ok = response.code == management::result_code::ok ||
-                      response.code == management::result_code::dry_run_ok ||
-                      response.code == management::result_code::accepted;
-      if (!ok) {
-        control_failures.fetch_add(1, std::memory_order_relaxed);
-      }
-      ack(association,
-          session,
-          pdu_id,
-          ok,
-          ok ? std::nullopt : std::optional<e3ap_cause>(e3ap_cause::invalid_request),
-          ok ? std::string{}
-             : (response.error_text.empty() ? std::string(management::to_string(response.code)) : response.error_text));
+    if (accepted && !control.request_ack) {
       return;
     }
     e3ap_control_response outcome;
-    outcome.request_id              = pdu_id;
+    outcome.request_id              = control.pdu_id;
     outcome.dapp_identifier         = session.dapp_id;
-    outcome.ran_function_identifier = complete.ran_function;
-    outcome.control_identifier      = complete.control_id;
-    const bool accepted             = response.code == management::result_code::ok ||
-                          response.code == management::result_code::dry_run_ok ||
-                          response.code == management::result_code::accepted;
-    outcome.response_code = accepted ? e3ap_response_code::positive : e3ap_response_code::negative;
+    outcome.ran_function_identifier = control.ran_function;
+    outcome.control_identifier      = control.control_id;
+    outcome.response_code           = accepted ? e3ap_response_code::positive : e3ap_response_code::negative;
     if (!accepted) {
-      outcome.cause = e3ap_cause::invalid_request;
-      outcome.detail =
-          response.error_text.empty() ? std::string(management::to_string(response.code)) : response.error_text;
-      if (outcome.detail.size() > 512) {
-        outcome.detail.resize(512);
+      outcome.cause  = result.cause;
+      outcome.detail = bounded_detail(std::move(result.detail));
+    }
+    if (session.grants(e3ap_capability::radio_time)) {
+      outcome.applied_time = result.applied_time;
+    }
+    const auto fail = [&](e3ap_cause cause, const char* detail) {
+      if (accepted) {
+        control_failures.fetch_add(1, std::memory_order_relaxed);
+        outcome.cause  = cause;
+        outcome.detail = detail;
       }
-    }
-    if (!encoded) {
-      control_failures.fetch_add(1, std::memory_order_relaxed);
+      // A failed operation keeps its own cause and text; only its outcome could not be carried.
       outcome.response_code = e3ap_response_code::negative;
-      outcome.cause         = e3ap_cause::unspecified;
-      outcome.detail        = "management response could not be encoded";
-      send_reply(association, session, pdu_id, outcome);
+      outcome.control_outcome.clear();
+      if (send_reply(association, session, control.pdu_id, outcome)) {
+        control_responses_sent.fetch_add(1, std::memory_order_relaxed);
+      }
+    };
+    if (result.outcome.empty()) {
+      if (send_reply(association, session, control.pdu_id, outcome)) {
+        control_responses_sent.fetch_add(1, std::memory_order_relaxed);
+      }
       return;
     }
-    const auto fragments = e3ap_codec::fragment(*encoded.value, config.fragment_bytes);
+    const auto fragments = e3ap_codec::fragment(result.outcome, fragment_bytes_for(session));
+    if (fragments.size() > 1 && !session.grants(e3ap_capability::fragmentation)) {
+      return fail(e3ap_cause::payload_too_large,
+                  "the outcome exceeds one message and the fragmentation capability was not negotiated");
+    }
     if (fragments.size() > 65536 || association.queue_capacity_remaining() < fragments.size()) {
-      control_failures.fetch_add(1, std::memory_order_relaxed);
-      outcome.response_code = e3ap_response_code::negative;
-      outcome.cause         = e3ap_cause::transport_overrun;
-      outcome.detail        = "outbound queue cannot hold the management response";
-      send_reply(association, session, pdu_id, outcome);
-      return;
+      return fail(e3ap_cause::transport_overrun, "outbound queue cannot hold the control outcome");
     }
     for (std::size_t index = 0; index != fragments.size(); ++index) {
       outcome.control_outcome.assign(fragments[index].begin(), fragments[index].end());
       outcome.fragment_index = static_cast<uint16_t>(index);
       outcome.fragment_count = static_cast<uint32_t>(fragments.size());
-      outcome.payload_bytes  = static_cast<uint32_t>(encoded.value->size());
-      send_reply(association, session, pdu_id, outcome);
+      outcome.payload_bytes  = static_cast<uint32_t>(result.outcome.size());
+      send_reply(association, session, control.pdu_id, outcome);
+    }
+    control_responses_sent.fetch_add(1, std::memory_order_relaxed);
+  }
+
+  /// Hands the functions their tick and answers the controls they complete.
+  void poll_functions(std::vector<sctp_association*>& associations) noexcept
+  {
+    struct completer final : e3_control_completer {
+      completer(implementation& owner_, std::vector<sctp_association*>& associations_) :
+        owner(owner_), associations(associations_)
+      {
+      }
+      void complete(uint64_t token, e3_control_outcome outcome) noexcept override
+      {
+        const auto found = owner.pending_controls.find(token);
+        if (found == owner.pending_controls.end()) {
+          return;
+        }
+        const pending_control control = found->second;
+        owner.pending_controls.erase(found);
+        for (auto* association : associations) {
+          auto* session = owner.session_of(*association);
+          if (session != nullptr && session->setup_done && session->association_id == control.association_id &&
+              session->dapp_id == control.dapp_id) {
+            owner.finish_control(*association, *session, control, std::move(outcome));
+            return;
+          }
+        }
+      }
+      implementation&                 owner;
+      std::vector<sctp_association*>& associations;
+    } sink(*this, associations);
+    for (const auto& function : functions) {
+      function->poll(sink);
     }
   }
 
+  /// The dApp leaves: its state goes with it and nothing is kept for a return. Not answered, as
+  /// the dApp does not wait for one.
   void handle_release(sctp_association&           association,
                       dapp_session&               session,
                       uint32_t                    pdu_id,
                       const e3ap_release_message& release) noexcept
   {
     if (!session.setup_done || release.dapp_identifier != session.dapp_id) {
-      ack(association, session, pdu_id, false, e3ap_cause::invalid_request, "dApp identifier mismatch");
+      refuse(association, session, pdu_id, e3ap_cause::invalid_request, "dApp identifier mismatch");
     } else {
       for (auto& item : session.subscriptions) {
         remove_subscription(session, item.second);
       }
       session.subscriptions.clear();
-      ack(association, session, pdu_id, true);
+      session.released = true;
     }
     association.close();
   }
@@ -1075,232 +1680,90 @@ struct e3ap_sctp_server::implementation {
   void drain(sctp_association& association, dapp_session& session) noexcept
   {
     for (auto& item : session.subscriptions) {
-      for (auto& binding : item.second.streams) {
-        for (unsigned round = 0; round != 8; ++round) {
-          if (association.queue_capacity_remaining() < required_headroom()) {
-            return;
-          }
-          auto polled = store->poll(binding.store_id, 8);
-          if (!polled) {
-            if (polled.code == portable_subscription_code::not_found) {
-              // The lease lapsed (for example while the association was stalled); renew.
-              resubscribe(binding);
-            }
-            break;
-          }
-          if (polled.chunks.empty()) {
-            break;
-          }
-          for (const auto& chunk : polled.chunks) {
-            assemble(association, session, item.second, binding, chunk);
-          }
-          if (polled.chunks.size() < 8) {
-            break;
-          }
-        }
+      if (!drain_subscription(association, session, item.second)) {
+        return;
       }
     }
   }
 
-  void resubscribe(stream_binding& binding) noexcept
+  /// The association of one subscription, as the RAN function that serves it sees it.
+  struct subscription_sink final : e3_indication_sink {
+    subscription_sink(implementation&     owner_,
+                      sctp_association&   association_,
+                      dapp_session&       session_,
+                      subscription_state& subscription_) :
+      owner(owner_), association(association_), session(session_), subscription(subscription_)
+    {
+    }
+
+    bool ready() const noexcept override
+    {
+      return association.queue_capacity_remaining() >= owner.required_headroom();
+    }
+    bool send(const e3_indication& indication) noexcept override
+    {
+      return owner.send_indication(association, session, subscription, indication);
+    }
+    void count_filtered() noexcept override { owner.indications_filtered.fetch_add(1, std::memory_order_relaxed); }
+    void count_dropped() noexcept override { owner.indications_dropped.fetch_add(1, std::memory_order_relaxed); }
+
+    implementation&     owner;
+    sctp_association&   association;
+    dapp_session&       session;
+    subscription_state& subscription;
+  };
+
+  /// False when the association has no room left for more.
+  bool drain_subscription(sctp_association& association, dapp_session& session, subscription_state& subscription) noexcept
   {
-    static_cast<void>(store->subscribe(binding.store_request));
-    binding.assembly.reset();
+    subscription_sink sink(*this, association, session, subscription);
+    return subscription.handle->drain(sink);
   }
 
-  void assemble(sctp_association&                 association,
-                dapp_session&                     session,
-                subscription_state&               subscription,
-                stream_binding&                   binding,
-                const portable_publication_chunk& chunk) noexcept
+  /// Sends one encoded service-model payload as an indication, in fragments when the peer takes them.
+  bool send_indication(sctp_association&    association,
+                       dapp_session&        session,
+                       subscription_state&  subscription,
+                       const e3_indication& indication) noexcept
   {
-    auto& assembly = binding.assembly;
-    if (chunk.chunk_index == 0) {
-      if (assembly.direct && subscription.region) {
-        subscription.region->abort();
-      }
-      assembly.reset();
-      assembly.active          = true;
-      assembly.sequence        = chunk.publication_sequence;
-      assembly.route_epoch     = chunk.route_epoch;
-      assembly.cell_id         = chunk.cell_id;
-      assembly.chunk_count     = chunk.chunk_count;
-      assembly.next_index      = 0;
-      assembly.tensor_size     = chunk.tensor_size;
-      assembly.dropped_objects = chunk.dropped_objects;
-      assembly.metadata        = chunk.metadata;
-      if (chunk.tensor_size > config.maximum_payload_bytes) {
-        assembly.reset();
-        indications_dropped.fetch_add(1, std::memory_order_relaxed);
-        return;
-      }
-      // By reference: decide at chunk 0 (filters only need the metadata) and
-      // stream the chunks straight into the shared-region row, so the tensor
-      // is copied exactly once on this thread and never assembled in between.
-      if (subscription.region && chunk.tensor_size >= subscription.minimum_by_reference_bytes) {
-        if (!passes_filters(binding, assembly)) {
-          indications_filtered.fetch_add(1, std::memory_order_relaxed);
-          assembly.active   = false;
-          assembly.skipping = true;
-          return;
-        }
-        if (!subscription.region->begin(chunk.publication_sequence,
-                                        chunk.route_epoch,
-                                        binding.telemetry_id,
-                                        static_cast<uint16_t>(chunk.cell_id),
-                                        chunk.tensor_size)) {
-          assembly.reset();
-          indications_dropped.fetch_add(1, std::memory_order_relaxed);
-          return;
-        }
-        assembly.direct = true;
-      } else {
-        assembly.tensor.reserve(static_cast<std::size_t>(chunk.tensor_size));
-      }
-    } else if (assembly.skipping && chunk.publication_sequence == assembly.sequence &&
-               chunk.route_epoch == assembly.route_epoch) {
-      return;
-    }
-    if (!assembly.active || chunk.chunk_index != assembly.next_index || chunk.chunk_count != assembly.chunk_count ||
-        chunk.publication_sequence != assembly.sequence || chunk.route_epoch != assembly.route_epoch ||
-        chunk.tensor_size != assembly.tensor_size ||
-        (assembly.direct ? false : assembly.tensor.size() + chunk.tensor_chunk.size() > assembly.tensor_size)) {
-      if (assembly.direct && subscription.region) {
-        subscription.region->abort();
-      }
-      assembly.reset();
+    // Numbered before anything can drop it: a number that the dApp does not see is an indication that it lost.
+    uint64_t sequence = 0;
+    try {
+      sequence = subscription.take_sequence(indication.telemetry_id);
+    } catch (...) {
       indications_dropped.fetch_add(1, std::memory_order_relaxed);
-      return;
+      return false;
     }
-    if (assembly.direct) {
-      if (!subscription.region->append(chunk.tensor_chunk)) {
-        subscription.region->abort();
-        assembly.reset();
-        indications_dropped.fetch_add(1, std::memory_order_relaxed);
-        return;
-      }
-    } else {
-      assembly.tensor.insert(assembly.tensor.end(), chunk.tensor_chunk.begin(), chunk.tensor_chunk.end());
-    }
-    ++assembly.next_index;
-    if (assembly.next_index != assembly.chunk_count) {
-      return;
-    }
-    if (assembly.direct) {
-      auto written = subscription.region->commit();
-      if (!written) {
-        assembly.reset();
-        indications_dropped.fetch_add(1, std::memory_order_relaxed);
-        return;
-      }
-      publish_object(association, session, subscription, binding, written);
-    } else {
-      if (assembly.tensor.size() != assembly.tensor_size) {
-        assembly.reset();
-        indications_dropped.fetch_add(1, std::memory_order_relaxed);
-        return;
-      }
-      publish_object(association, session, subscription, binding, std::nullopt);
-    }
-    assembly.reset();
-  }
-
-  bool passes_filters(stream_binding& binding, const object_assembly& assembly) noexcept
-  {
-    if (binding.rnti_filter.empty() && binding.minimum_interval_ns == 0) {
-      return true;
-    }
-    const auto rnti = record_rnti(binding.interface_id, assembly.metadata);
-    if (!binding.rnti_filter.empty()) {
-      if (!rnti ||
-          std::find(binding.rnti_filter.begin(), binding.rnti_filter.end(), *rnti) == binding.rnti_filter.end()) {
-        return false;
-      }
-    }
-    if (binding.minimum_interval_ns != 0) {
-      const uint16_t key  = rnti.value_or(0);
-      const uint64_t now  = monotonic_ns();
-      auto&          last = binding.last_emission_ns[key];
-      if (last != 0 && now - last < binding.minimum_interval_ns) {
-        return false;
-      }
-      last = now;
-      if (binding.last_emission_ns.size() > 4096) {
-        binding.last_emission_ns.clear();
-      }
-    }
-    return true;
-  }
-
-  void publish_object(sctp_association&                            association,
-                      dapp_session&                                session,
-                      const subscription_state&                    subscription,
-                      stream_binding&                              binding,
-                      const std::optional<e3_shared_region_write>& written) noexcept
-  {
-    auto& assembly = binding.assembly;
-    // In-band objects are filtered here; by-reference objects were filtered at chunk 0.
-    if (!written && !passes_filters(binding, assembly)) {
-      indications_filtered.fetch_add(1, std::memory_order_relaxed);
-      return;
-    }
-    // By reference the tensor already sits in the row: the record is built
-    // without its bulk field (validated against the row bytes, no copy) and
-    // the indication carries the descriptor.
-    const ocudu::span<const uint8_t> tensor_view =
-        written ? subscription.region->bytes_of(*written) : ocudu::span<const uint8_t>(assembly.tensor);
-    auto indication = e3ap_codec::from_publication(binding.interface_id,
-                                                   assembly.cell_id,
-                                                   assembly.sequence,
-                                                   assembly.route_epoch,
-                                                   assembly.dropped_objects,
-                                                   assembly.metadata,
-                                                   tensor_view,
-                                                   !written.has_value());
-    if (!indication) {
+    if (indication.payload.size() > config.maximum_payload_bytes) {
       indications_dropped.fetch_add(1, std::memory_order_relaxed);
-      return;
+      return false;
     }
-    std::optional<e3ap_tensor_descriptor> by_reference;
-    if (written) {
-      e3ap_posix_shared_location location;
-      location.region_name = subscription.region->name();
-      location.row_index   = written->row_index;
-      location.byte_offset = written->byte_offset;
-      e3ap_tensor_descriptor descriptor;
-      descriptor.memory_domain = e3ap_memory_domain::posix_shared;
-      descriptor.location      = location;
-      descriptor.byte_length   = written->byte_length;
-      descriptor.generation    = written->generation;
-      descriptor.element_type  = element_type_of(binding.interface_id);
-      by_reference             = std::move(descriptor);
-    }
-    auto encoded = e3ap_codec::encode(*indication.value);
-    if (!encoded || encoded.value->size() > config.maximum_payload_bytes) {
+    // Without the fragmentation capability a peer takes whole payloads of at most 32 KiB.
+    if (!session.grants(e3ap_capability::fragmentation) &&
+        indication.payload.size() > e3ap_asn1_codec::maximum_payload_bytes) {
+      indications_not_representable.fetch_add(1, std::memory_order_relaxed);
       indications_dropped.fetch_add(1, std::memory_order_relaxed);
-      return;
+      return false;
     }
-    // The libe3 module carries whole payloads of at most 32 KiB and no
-    // by-reference descriptor: larger objects cannot reach such a peer.
-    if (session.libe3 && (encoded.value->size() > e3ap_libe3_codec::maximum_payload_bytes || by_reference)) {
-      libe3_indications_dropped.fetch_add(1, std::memory_order_relaxed);
-      indications_dropped.fetch_add(1, std::memory_order_relaxed);
-      return;
-    }
-    const auto fragments = e3ap_codec::fragment(*encoded.value, config.fragment_bytes);
+    const auto fragments = e3ap_codec::fragment(indication.payload, fragment_bytes_for(session));
     if (fragments.empty() || fragments.size() > 65536 || association.queue_capacity_remaining() < fragments.size()) {
       indications_dropped.fetch_add(1, std::memory_order_relaxed);
-      return;
+      return false;
     }
     e3ap_indication_message message;
     message.dapp_identifier         = session.dapp_id;
     message.ran_function_identifier = subscription.ran_function;
-    message.subscription_id         = subscription.subscription_id;
-    message.telemetry_identifier    = binding.telemetry_id;
-    message.sequence                = assembly.sequence;
-    message.fragment_count          = static_cast<uint32_t>(fragments.size());
-    message.payload_bytes           = static_cast<uint32_t>(encoded.value->size());
-    message.by_reference            = std::move(by_reference);
+    if (session.shared_grammar()) {
+      message.subscription_id      = subscription.subscription_id;
+      message.telemetry_identifier = indication.telemetry_id;
+      message.sequence             = sequence;
+    }
+    message.fragment_count = static_cast<uint32_t>(fragments.size());
+    message.payload_bytes  = static_cast<uint32_t>(indication.payload.size());
+    message.by_reference   = indication.by_reference;
+    if (session.grants(e3ap_capability::radio_time)) {
+      message.radio_time = indication.radio_time;
+    }
     if (message.by_reference) {
       indications_by_reference.fetch_add(1, std::memory_order_relaxed);
     }
@@ -1309,17 +1772,26 @@ struct e3ap_sctp_server::implementation {
       message.protocol_data.assign(fragments[index].begin(), fragments[index].end());
       if (!send_pdu(association, session, message, e3ap_indication_stream)) {
         indications_dropped.fetch_add(1, std::memory_order_relaxed);
-        return;
+        return false;
       }
     }
     indications_sent.fetch_add(1, std::memory_order_relaxed);
+    return true;
   }
 
-  management_service*                      management;
-  std::shared_ptr<portable_data_store>     store;
   e3ap_sctp_server_config                  config;
   std::shared_ptr<e3_connection_registry>  connections;
   management::identifier                   ran_instance;
+  /// The RAN functions served, fixed at creation. Declared before the transports, whose sessions
+  /// hold subscriptions of these functions.
+  std::vector<std::shared_ptr<e3_ran_function>> functions;
+  /// Features of the shared grammar this agent implements.
+  e3ap_capabilities supported_capabilities{base_capabilities};
+  /// dAppInstance of each association that presented one.
+  std::map<uint64_t, std::array<uint8_t, 16>> live_instances;
+  /// Set by stop(): the next timer tick releases every dApp.
+  std::atomic<bool>     stopping{false};
+  std::atomic<uint32_t> open_sessions{0};
   std::unique_ptr<sctp_association_server> transport;
   std::unique_ptr<zmq_association_server>  zmq_transport;
   std::atomic<uint32_t>                    zmq_pdu_ids{1};
@@ -1335,12 +1807,22 @@ struct e3ap_sctp_server::implementation {
   std::atomic<uint64_t>                    indications_dropped{0};
   std::atomic<uint64_t>                    protocol_errors{0};
   std::atomic<uint64_t>                    indications_by_reference{0};
+  std::atomic<uint64_t>                    subscriptions_without_data_channel{0};
   std::atomic<uint64_t>                    reports_received{0};
   std::atomic<uint64_t>                    xapp_controls_sent{0};
   std::atomic<uint64_t>                    xapp_controls_dropped{0};
-  std::atomic<uint64_t>                    libe3_setups_completed{0};
-  std::atomic<uint64_t>                    libe3_indications_dropped{0};
+  std::atomic<uint64_t>                    root_grammar_setups_completed{0};
+  std::atomic<uint64_t>                    indications_not_representable{0};
   std::atomic<uint64_t>                    protobuf_setups_completed{0};
+  std::atomic<uint64_t>                    subscriptions_repeated{0};
+  std::atomic<uint64_t>                    subscriptions_modified{0};
+  std::atomic<uint64_t>                    sessions_restored{0};
+  std::atomic<uint64_t>                    releases_sent{0};
+  std::atomic<uint64_t>                    control_responses_sent{0};
+  std::atomic<uint64_t>                    control_fragments_discarded{0};
+  std::atomic<uint64_t>                    xapp_control_responses_received{0};
+  std::atomic<uint64_t>                    xapp_control_responses_unmatched{0};
+  std::atomic<uint64_t>                    xapp_controls_unanswered{0};
   std::atomic<uint32_t>                    live_subscriptions{0};
 };
 
@@ -1356,12 +1838,12 @@ void e3ap_sctp_server::on_opened(sctp_association& association)
   session->peer_address   = association.peer_address();
   if (state->config.zmq) {
     session->shared_pdu_ids = &state->zmq_pdu_ids;
-    // Until a setup binds it, a ZMQ session speaks the link's libe3 encoding.
-    session->bind(state->config.zmq->encoding == e3ap_encoding::protobuf ? wire_format::protobuf
-                                                                          : wire_format::v2_aper,
-                  e3ap_profile::libe3);
+    // A ZMQ link speaks the one encoding its configuration names.
+    session->wire =
+        state->config.zmq->encoding == e3ap_encoding::protobuf ? wire_format::protobuf : wire_format::aper;
   }
   association.set_context(session);
+  state->open_sessions.fetch_add(1, std::memory_order_relaxed);
   state->publish_connection(*session);
 }
 
@@ -1374,37 +1856,36 @@ void e3ap_sctp_server::on_message(sctp_association& association, ocudu::span<con
   }
   codec_result<e3ap_pdu> decoded;
   if (session->setup_done || session->wire_bound) {
-    decoded = decode_as(session->wire, session->profile, message);
+    decoded = decode_as(session->wire, message);
   } else {
-    // The encoding is fixed by the setup request, and the profile by its ocuduProfile field. Until
-    // setup completes every enabled format is tried, and the one that reads a setup request binds
-    // the association for good. A foreign setup can parse as a DIFFERENT procedure of another
-    // format: successful decoding alone is not negotiation; only a setup can select a format.
+    // The encoding is fixed by the setup request. Until setup completes every enabled encoding is
+    // tried, and the one that reads a setup request binds the association for good. A foreign
+    // setup can parse as a DIFFERENT procedure of another encoding: successful decoding alone is
+    // not negotiation; only a setup can select an encoding.
     const auto& zmq           = state->config.zmq;
     const bool  protobuf_link = zmq && zmq->encoding == e3ap_encoding::protobuf;
     std::array<wire_format, 2> formats{};
     std::size_t                count = 0;
     if (!protobuf_link) {
-      formats[count++] = wire_format::v2_aper;
+      formats[count++] = wire_format::aper;
     }
-    if (protobuf_link || (!zmq && state->config.protobuf_profile)) {
+    if (protobuf_link || (!zmq && state->config.protobuf)) {
       formats[count++] = wire_format::protobuf;
     }
     std::array<std::pair<wire_format, codec_result<e3ap_pdu>>, 2> setups;
     std::size_t                                                   nof_setups = 0;
     for (std::size_t index = 0; index != count; ++index) {
-      // Read with every addition, to see the setup's ocuduProfile.
-      auto attempt = decode_as(formats[index], e3ap_profile::ocudu, message);
+      auto attempt = decode_as(formats[index], message);
       if (attempt && std::holds_alternative<e3ap_setup_request>(attempt.value->message)) {
         setups[nof_setups++] = {formats[index], std::move(attempt)};
       }
     }
     if (nof_setups > 1) {
       // Short APER can look like a Protobuf setup and the reverse. Both encodings are canonical:
-      // only the format the peer actually used re-encodes its decoded PDU to the very same bytes.
+      // only the encoding the peer actually used re-encodes its decoded PDU to the very same bytes.
       std::size_t exact = 0;
       for (std::size_t index = 0; index != nof_setups; ++index) {
-        auto encoded = encode_as(setups[index].first, e3ap_profile::ocudu, *setups[index].second.value);
+        auto encoded = encode_as(setups[index].first, *setups[index].second.value);
         if (encoded && encoded.value->size() == message.size() &&
             std::equal(encoded.value->begin(), encoded.value->end(), message.begin())) {
           if (exact != index) {
@@ -1421,29 +1902,44 @@ void e3ap_sctp_server::on_message(sctp_association& association, ocudu::span<con
       nof_setups = 1;
     }
     if (nof_setups == 1) {
-      const auto& setup   = std::get<e3ap_setup_request>(setups[0].second.value->message);
-      const auto  profile = setup.ocudu_profile ? e3ap_profile::ocudu : e3ap_profile::libe3;
-      if (profile == e3ap_profile::libe3 && !state->config.libe3_profile) {
-        state->protocol_errors.fetch_add(1, std::memory_order_relaxed);
-        association.close();
-        return;
-      }
-      session->bind(setups[0].first, profile);
+      session->wire       = setups[0].first;
       session->wire_bound = true;
       decoded             = std::move(setups[0].second);
-      if (session->libe3) {
-        // A libe3 peer's setup carries no additions; drop anything read beyond libe3's module.
-        decoded = decode_as(session->wire, session->profile, message);
-      }
     } else {
-      decoded = decode_as(session->wire, session->profile, message);
+      // Not a setup request: whatever it is, it is refused (setupRequired), and the refusal is of
+      // use only in the encoding the peer wrote. That is the one encoding the message reads in or,
+      // when it reads in both, the one that writes it back to the same bytes. Nothing is bound by
+      // it; when the bytes do not tell, the encoding of the last answer is kept.
+      std::array<std::pair<wire_format, codec_result<e3ap_pdu>>, 2> readings;
+      std::size_t                                                   nof_readings = 0;
+      std::size_t                                                   nof_exact    = 0;
+      std::size_t                                                   exact        = 0;
+      for (std::size_t index = 0; index != count; ++index) {
+        auto attempt = decode_as(formats[index], message);
+        if (!attempt) {
+          continue;
+        }
+        auto encoded = encode_as(formats[index], *attempt.value);
+        if (encoded && encoded.value->size() == message.size() &&
+            std::equal(encoded.value->begin(), encoded.value->end(), message.begin())) {
+          exact = nof_readings;
+          ++nof_exact;
+        }
+        readings[nof_readings++] = {formats[index], std::move(attempt)};
+      }
+      if (nof_readings == 1 || nof_exact == 1) {
+        auto& reading = readings[nof_readings == 1 ? 0 : exact];
+        session->wire = reading.first;
+        decoded       = std::move(reading.second);
+      } else {
+        decoded = decode_as(session->wire, message);
+      }
     }
   }
   if (!decoded) {
     state->protocol_errors.fetch_add(1, std::memory_order_relaxed);
-    // A malformed PDU leaves the peer state untrusted; libe3-style peers reconnect.
-    dapp_session& s = *session;
-    state->ack(association, s, 1, false, e3ap_cause::protocol_error, "malformed E3-PDU: " + decoded.detail);
+    // A malformed PDU leaves the peer state untrusted; the peer reconnects.
+    state->refuse(association, *session, 1, e3ap_cause::protocol_error, "malformed E3-PDU: " + decoded.detail);
     association.close();
     return;
   }
@@ -1456,6 +1952,8 @@ void e3ap_sctp_server::on_message(sctp_association& association, ocudu::span<con
           state->handle_setup(association, *session, pdu_id, body);
         } else if constexpr (std::is_same_v<body_type, e3ap_subscription_request>) {
           state->handle_subscription(association, *session, pdu_id, body);
+        } else if constexpr (std::is_same_v<body_type, e3ap_subscription_modification>) {
+          state->handle_subscription_modification(association, *session, pdu_id, body);
         } else if constexpr (std::is_same_v<body_type, e3ap_subscription_delete>) {
           state->handle_subscription_delete(association, *session, pdu_id, body);
         } else if constexpr (std::is_same_v<body_type, e3ap_dapp_control_action>) {
@@ -1463,21 +1961,25 @@ void e3ap_sctp_server::on_message(sctp_association& association, ocudu::span<con
         } else if constexpr (std::is_same_v<body_type, e3ap_release_message>) {
           state->handle_release(association, *session, pdu_id, body);
         } else if constexpr (std::is_same_v<body_type, e3ap_dapp_report>) {
-          const bool accepted = session->setup_done && body.dapp_identifier == session->dapp_id;
-          if (accepted) {
+          // A report is not answered; one that cannot be taken is refused, so the dApp learns why.
+          if (!session->setup_done) {
+            state->refuse(association, *session, pdu_id, e3ap_cause::setup_required, "complete E3 setup first");
+          } else if (body.dapp_identifier != session->dapp_id) {
+            state->refuse(association, *session, pdu_id, e3ap_cause::invalid_request, "dApp identifier mismatch");
+          } else {
             state->handle_report(*session, pdu_id, decoded.value->timestamp_ns, body);
           }
-          state->ack(association,
-                     *session,
-                     pdu_id,
-                     accepted,
-                     session->setup_done ? std::nullopt : std::optional<e3ap_cause>(e3ap_cause::setup_required));
+        } else if constexpr (std::is_same_v<body_type, e3ap_control_response>) {
+          if (session->setup_done && body.dapp_identifier == session->dapp_id) {
+            state->handle_xapp_control_response(*session, body);
+          } else {
+            state->protocol_errors.fetch_add(1, std::memory_order_relaxed);
+          }
         } else if constexpr (std::is_same_v<body_type, e3ap_message_ack>) {
-          // Acknowledgements from the dApp carry no state; nothing to do.
+          // Deprecated in the shared grammar; a peer that still sends one is not answered.
         } else {
           state->protocol_errors.fetch_add(1, std::memory_order_relaxed);
-          state->ack(
-              association, *session, pdu_id, false, e3ap_cause::protocol_error, "message is not valid from a dApp");
+          state->refuse(association, *session, pdu_id, e3ap_cause::protocol_error, "message is not valid from a dApp");
         }
       },
       decoded.value->message);
@@ -1489,12 +1991,31 @@ void e3ap_sctp_server::on_closed(sctp_association& association)
   if (session == nullptr) {
     return;
   }
+  state->open_sessions.fetch_sub(1, std::memory_order_relaxed);
+  state->live_instances.erase(session->association_id);
+  state->drop_queued_xapp_controls(*session);
+  state->abandon_awaited_xapp_answers(*session);
+  // A dApp that vanished without a release keeps its identifiers for a while under its instance,
+  // so that its return is the same dApp to everything that refers to it.
+  const bool keep = session->setup_done && !session->released && session->dapp_instance &&
+                    state->config.restore_grace.count() > 0 &&
+                    !state->stopping.load(std::memory_order_relaxed);
+  if (keep) {
+    try {
+      state->park(*session);
+    } catch (...) {
+      session->dapp_instance.reset();
+    }
+  }
   for (auto& item : session->subscriptions) {
     state->remove_subscription(*session, item.second);
   }
   session->subscriptions.clear();
-  if (session->setup_done) {
+  if (session->setup_done && !(keep && session->dapp_instance)) {
     state->release_dapp_id(*session);
+  }
+  if (state->channel != nullptr) {
+    state->channel->close_peer(session->association_id);
   }
   if (state->connections) {
     state->connections->erase(session->association_id);
@@ -1506,9 +2027,29 @@ void e3ap_sctp_server::on_timer(std::vector<sctp_association*>& associations)
   const uint64_t now = monotonic_ns();
   const uint64_t setup_ns =
       static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(state->config.setup_timeout).count());
+  state->expire_parked();
+  if (state->channel != nullptr && now - state->channel_serviced_ns >= data_channel_timeout_check_ns) {
+    // The timeouts of the data channel. Its input wakes the worker through the event descriptor, so the timer
+    // need not look at it at every tick.
+    state->channel_serviced_ns = now;
+    state->channel->service();
+  }
+  const bool stopping   = state->stopping.load(std::memory_order_relaxed);
+  auto       superseded = std::move(state->superseded);
+  state->superseded.clear();
   for (auto* association : associations) {
     auto* session = state->session_of(*association);
     if (session == nullptr) {
+      continue;
+    }
+    if (stopping) {
+      state->release_and_close(*association, *session);
+      continue;
+    }
+    if (std::find(superseded.begin(), superseded.end(), session->association_id) != superseded.end()) {
+      // Its dApp is back on another association: this one is dead weight, and nothing is kept of it.
+      session->released = true;
+      association->close();
       continue;
     }
     if (!session->setup_done) {
@@ -1518,15 +2059,47 @@ void e3ap_sctp_server::on_timer(std::vector<sctp_association*>& associations)
       continue;
     }
     // A stalled control reassembly must not be pinned forever by keepalives
-    // that defeat the idle timer; drop it after 10 s and let the peer retry.
-    constexpr uint64_t assembly_timeout_ns = 10ULL * 1000 * 1000 * 1000;
+    // that defeat the idle timer; drop it after the timeout and let the peer retry.
+    const uint64_t assembly_timeout_ns = state->control_assembly_timeout_ns();
     if (session->control && now - session->control->started_ns > assembly_timeout_ns) {
       session->control.reset();
+    }
+    if (session->refused && now - session->refused->refused_ns > assembly_timeout_ns) {
+      session->refused.reset();
     }
     state->expire_subscriptions(*session);
     state->drain(*association, *session);
   }
-  state->flush_xapp_controls(associations);
+  if (!stopping) {
+    state->poll_functions(associations);
+  }
+  state->flush_xapp_controls(associations, !stopping);
+}
+
+std::chrono::microseconds e3ap_sctp_server::wanted_timer_interval() noexcept
+{
+  for (const auto& function : state->functions) {
+    if (function->has_deferred_controls()) {
+      return state->config.deferred_control_interval;
+    }
+  }
+  // Something may be waiting in the store for a subscriber: drain at the indication interval.
+  if (state->live_subscriptions.load(std::memory_order_relaxed) != 0) {
+    return state->config.indication_interval;
+  }
+  return std::chrono::microseconds(0);
+}
+
+int e3ap_sctp_server::event_descriptor() noexcept
+{
+  return state->channel != nullptr ? state->channel->event_descriptor() : -1;
+}
+
+void e3ap_sctp_server::on_event()
+{
+  if (state->channel != nullptr) {
+    state->channel->service();
+  }
 }
 
 bool e3ap_sctp_server::retain_idle_association(sctp_association& association) noexcept
@@ -1536,7 +2109,12 @@ bool e3ap_sctp_server::retain_idle_association(sctp_association& association) no
     return false;
   }
   state->expire_subscriptions(*session);
-  return !session->subscriptions.empty();
+  if (!session->subscriptions.empty()) {
+    return true;
+  }
+  // The transport closes this association for being idle: say so first.
+  state->release_and_close(association, *session);
+  return false;
 }
 
 // ---------------------------------------------------------------------------
@@ -1559,7 +2137,10 @@ e3ap_sctp_server_create_result e3ap_sctp_server::create(management_service*     
       config.lease_us == 0 || config.queue_depth_chunks == 0 || config.queue_depth_chunks > 1024 ||
       config.ran_identifier.empty() || config.ran_identifier.size() > 64 || config.setup_timeout.count() < 0 ||
       config.shared_region_rows == 0 || config.maximum_shared_region_bytes == 0 ||
-      config.maximum_shared_region_bytes > 256ULL * 1024 * 1024) {
+      config.maximum_shared_region_bytes > 1024ULL * 1024 * 1024 || config.shared_region_row_retention.count() < 0 ||
+      config.shared_region_row_retention > std::chrono::seconds(1) || config.maximum_shared_regions_per_dapp == 0 ||
+      config.maximum_shared_region_bytes_per_dapp == 0 || config.identifier_quarantine.count() < 0 ||
+      config.restore_grace.count() < 0 || config.control_assembly_timeout.count() <= 0) {
     return {nullptr, "invalid E3AP SCTP server bounds"};
   }
   try {
@@ -1569,22 +2150,110 @@ e3ap_sctp_server_create_result e3ap_sctp_server::create(management_service*     
     config.transport.payload_protocol_id = e3ap_payload_protocol_id;
     config.transport.nof_streams         = std::max<uint16_t>(config.transport.nof_streams, 2);
     config.transport.maximum_message_bytes =
-        std::max<std::size_t>(config.transport.maximum_message_bytes, e3ap_v2_codec::maximum_pdu_bytes);
+        std::max<std::size_t>(config.transport.maximum_message_bytes, e3ap_asn1_codec::maximum_pdu_bytes);
 
-    auto state =
-        std::make_unique<implementation>(management, std::move(store), std::move(config), std::move(connections));
+    auto state = std::make_unique<implementation>(std::move(config), std::move(connections));
     const uint64_t seed = monotonic_ns();
     std::memcpy(state->ran_instance.bytes.data(), "OCUDUE3A", 8);
     std::memcpy(state->ran_instance.bytes.data() + 8, &seed, sizeof(seed));
-    auto server = std::unique_ptr<e3ap_sctp_server>(new e3ap_sctp_server(std::move(state)));
+    {
+      telemetry_function_config telemetry;
+      telemetry.ran_function_id       = state->config.ran_function_ids.telemetry;
+      telemetry.streams               = state->config.streams;
+      telemetry.cell_ids              = state->config.cell_ids;
+      telemetry.maximum_payload_bytes = state->config.maximum_payload_bytes;
+      telemetry.maximum_subscriptions = state->config.maximum_subscriptions_per_dapp;
+      telemetry.queue_depth_chunks    = state->config.queue_depth_chunks;
+      telemetry.lease_us              = state->config.lease_us;
+      telemetry.slot_control          = state->config.slot_control;
+      state->functions.push_back(create_telemetry_function(store, std::move(telemetry)));
+    }
+    // Every function is served under an identifier of its own, whatever the configuration says.
+    const auto add_function = [&state](std::shared_ptr<e3_ran_function> function) {
+      const uint16_t id = function->definition().ran_function_identifier;
+      if (id == 0 || state->function_of(id) != nullptr) {
+        return false;
+      }
+      state->functions.push_back(std::move(function));
+      return true;
+    };
+    static constexpr const char* identifier_clash = "a RAN function identifier is zero or served twice";
+    if (state->functions.front()->definition().ran_function_identifier == 0) {
+      return {nullptr, identifier_clash};
+    }
+    if (management != nullptr &&
+        !add_function(create_management_function(*management, state->config.ran_function_ids.management))) {
+      return {nullptr, identifier_clash};
+    }
+    if (state->config.ran_events && (state->config.seams || state->config.slot_control)) {
+      ran_events_function_config events;
+      events.ran_function_id = state->config.ran_function_ids.ran_events;
+      events.seams        = state->config.seams;
+      events.slot_control = state->config.slot_control;
+      events.cell_ids     = state->config.cell_ids;
+      if (!add_function(create_ran_events_function(std::move(events)))) {
+        return {nullptr, identifier_clash};
+      }
+    }
+    if (state->config.rc_control.enabled &&
+        !add_function(create_rc_function(
+            state->config.slot_control, state->config.rc_control, state->config.ran_function_ids.rc))) {
+      return {nullptr, identifier_clash};
+    }
+    if (state->config.isac.enabled) {
+      isac_function_config isac;
+      isac.ran_function_id       = state->config.ran_function_ids.isac;
+      isac.isac                  = state->config.isac;
+      isac.maximum_payload_bytes = state->config.maximum_payload_bytes;
+      isac.maximum_subscriptions = state->config.maximum_subscriptions_per_dapp;
+      isac.queue_depth_chunks    = state->config.queue_depth_chunks;
+      isac.lease_us              = state->config.lease_us;
+      isac.slot_control          = state->config.slot_control;
+      // The compatibility function has the configuration of E3SM-ISAC and its own identifier.
+      isac_function_config spectrum = isac;
+      spectrum.ran_function_id      = state->config.ran_function_ids.spectrum;
+      if (!add_function(create_isac_function(store, std::move(isac)))) {
+        return {nullptr, identifier_clash};
+      }
+      if (state->config.spectrum_compatibility && !add_function(create_spectrum_function(store, std::move(spectrum)))) {
+        return {nullptr, identifier_clash};
+      }
+    } else if (state->config.spectrum_compatibility) {
+      return {nullptr, "the Spectrum compatibility function needs E3SM-ISAC (isac)"};
+    }
+    for (const auto& function : state->config.ran_functions) {
+      if (function == nullptr || !add_function(function)) {
+        return {nullptr, "an additional RAN function is missing or repeats an identifier"};
+      }
+    }
+    if (state->config.slot_control) {
+      state->supported_capabilities.set(e3ap_capability::radio_time);
+    }
+    if (state->config.data_channel_enabled) {
+      auto channel = e3_data_channel::create(state->config.data_channel);
+      if (!channel.first) {
+        return {nullptr, "E3 data channel: " + channel.second};
+      }
+      state->channel = std::move(channel.first);
+      state->supported_capabilities.set(e3ap_capability::data_channel);
+      state->supported_capabilities.set(e3ap_capability::by_reference);
+    }
+    auto server    = std::unique_ptr<e3ap_sctp_server>(new e3ap_sctp_server(std::move(state)));
     if (server->state->config.zmq) {
-      server->state->config.libe3_profile = true;
       auto zmq                            = zmq_association_server::create(*server, *server->state->config.zmq);
       if (!zmq) {
         return {nullptr, std::move(zmq.detail)};
       }
       server->state->zmq_transport = std::move(zmq.server);
       return {std::move(server), {}};
+    }
+    // Draining waits until the association's queue has room for one object of the largest size in
+    // fragments. A queue that can never have that room would deliver no indication at all.
+    if (server->state->required_headroom() > server->state->config.transport.maximum_queued_messages) {
+      return {nullptr,
+              "E3AP outbound queue (" + std::to_string(server->state->config.transport.maximum_queued_messages) +
+                  " messages) cannot hold one object of maximum_payload_bytes in fragments of fragment_bytes (" +
+                  std::to_string(server->state->required_headroom()) + " messages)"};
     }
     auto transport = sctp_association_server::create(*server, server->state->config.transport);
     if (!transport) {
@@ -1606,11 +2275,27 @@ e3ap_sctp_server::~e3ap_sctp_server()
 
 void e3ap_sctp_server::stop() noexcept
 {
-  if (state != nullptr && state->transport != nullptr) {
+  if (state == nullptr) {
+    return;
+  }
+  // Every dApp is told that the RAN ends its session before the link goes down. The release is
+  // sent from the carrier thread at its next timer tick; this waits, briefly and boundedly, for
+  // the associations to flush and close.
+  if (!state->stopping.exchange(true) && (state->transport != nullptr || state->zmq_transport != nullptr)) {
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
+    while (state->open_sessions.load(std::memory_order_relaxed) != 0 && std::chrono::steady_clock::now() < deadline) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+  }
+  if (state->transport != nullptr) {
     state->transport->stop();
   }
-  if (state != nullptr && state->zmq_transport != nullptr) {
+  if (state->zmq_transport != nullptr) {
     state->zmq_transport->stop();
+  }
+  // The worker has ended: nothing serves the data channel any more.
+  if (state->channel != nullptr) {
+    state->channel->stop();
   }
 }
 
@@ -1644,12 +2329,28 @@ e3ap_sctp_server_metrics e3ap_sctp_server::metrics() const noexcept
   result.protocol_errors           = state->protocol_errors.load(std::memory_order_relaxed);
   result.live_subscriptions        = state->live_subscriptions.load(std::memory_order_relaxed);
   result.indications_by_reference  = state->indications_by_reference.load(std::memory_order_relaxed);
+  result.subscriptions_without_data_channel = state->subscriptions_without_data_channel.load(std::memory_order_relaxed);
+  result.shared_regions                     = state->regions.account->regions.load(std::memory_order_relaxed);
+  result.shared_region_bytes                = state->regions.account->bytes.load(std::memory_order_relaxed);
+  if (state->channel != nullptr) {
+    result.data_channel = state->channel->metrics();
+  }
   result.reports_received          = state->reports_received.load(std::memory_order_relaxed);
   result.xapp_controls_sent        = state->xapp_controls_sent.load(std::memory_order_relaxed);
   result.xapp_controls_dropped     = state->xapp_controls_dropped.load(std::memory_order_relaxed);
-  result.libe3_setups_completed    = state->libe3_setups_completed.load(std::memory_order_relaxed);
-  result.libe3_indications_dropped = state->libe3_indications_dropped.load(std::memory_order_relaxed);
-  result.protobuf_setups_completed = state->protobuf_setups_completed.load(std::memory_order_relaxed);
+  result.root_grammar_setups_completed = state->root_grammar_setups_completed.load(std::memory_order_relaxed);
+  result.indications_not_representable = state->indications_not_representable.load(std::memory_order_relaxed);
+  result.protobuf_setups_completed     = state->protobuf_setups_completed.load(std::memory_order_relaxed);
+  result.subscriptions_repeated        = state->subscriptions_repeated.load(std::memory_order_relaxed);
+  result.subscriptions_modified        = state->subscriptions_modified.load(std::memory_order_relaxed);
+  result.sessions_restored             = state->sessions_restored.load(std::memory_order_relaxed);
+  result.releases_sent                 = state->releases_sent.load(std::memory_order_relaxed);
+  result.control_responses_sent        = state->control_responses_sent.load(std::memory_order_relaxed);
+  result.control_fragments_discarded   = state->control_fragments_discarded.load(std::memory_order_relaxed);
+  result.xapp_control_responses_received =
+      state->xapp_control_responses_received.load(std::memory_order_relaxed);
+  result.xapp_control_responses_unmatched = state->xapp_control_responses_unmatched.load(std::memory_order_relaxed);
+  result.xapp_controls_unanswered         = state->xapp_controls_unanswered.load(std::memory_order_relaxed);
   return result;
 }
 
@@ -1660,6 +2361,23 @@ void e3ap_sctp_server::set_dapp_report_handler(std::function<void(const e3ap_dap
   }
   std::lock_guard<std::mutex> lock(state->cross_thread_mutex);
   state->report_handler = std::move(handler);
+}
+
+void e3ap_sctp_server::set_xapp_control_response_handler(
+    std::function<void(const e3ap_xapp_control_response_event&)> handler) noexcept
+{
+  if (state == nullptr) {
+    return;
+  }
+  implementation::xapp_response_handler_ptr shared;
+  try {
+    if (handler) {
+      shared = std::make_shared<const std::function<void(const e3ap_xapp_control_response_event&)>>(std::move(handler));
+    }
+  } catch (...) {
+  }
+  std::lock_guard<std::mutex> lock(state->cross_thread_mutex);
+  state->xapp_response_handler = std::move(shared);
 }
 
 std::vector<e3ap_dapp_report_event> e3ap_sctp_server::recent_reports() const noexcept
@@ -1684,30 +2402,26 @@ bool e3ap_sctp_server::send_xapp_control_action(uint16_t                dapp_ide
                                                 uint16_t                ran_function_identifier,
                                                 std::vector<uint8_t>    data,
                                                 uint64_t                expected_association_id,
-                                                std::optional<uint32_t> sequence_identifier) noexcept
+                                                std::optional<uint32_t> sequence_identifier,
+                                                bool                    request_ack) noexcept
 {
-  if (state == nullptr || data.empty() || data.size() > e3ap_maximum_fragment_bytes) {
+  if (state == nullptr) {
     return false;
   }
-  std::lock_guard<std::mutex> lock(state->cross_thread_mutex);
-  if (state->pending_xapp_controls.size() >= implementation::maximum_pending_xapp_controls) {
-    return false;
+  e3ap_xapp_control_request request;
+  request.dapp_identifier         = dapp_identifier;
+  request.ran_function_identifier = ran_function_identifier;
+  request.data                    = std::move(data);
+  request.expected_association_id = expected_association_id;
+  request.sequence_identifier     = sequence_identifier;
+  request.request_ack             = request_ack;
+  return state->enqueue_xapp_control(std::move(request), true) == e3ap_xapp_control_admission::queued;
+}
+
+e3ap_xapp_control_admission e3ap_sctp_server::submit_xapp_control(e3ap_xapp_control_request request) noexcept
+{
+  if (state == nullptr) {
+    return e3ap_xapp_control_admission::dapp_not_connected;
   }
-  const uint64_t association_id = state->dapp_associations[dapp_identifier];
-  if (expected_association_id != 0 && expected_association_id != association_id) {
-    return false;
-  }
-  try {
-    if (!sequence_identifier) {
-      sequence_identifier = state->next_sequence_identifier;
-      state->next_sequence_identifier =
-          state->next_sequence_identifier == 0xFFFFFFFFU ? 1U : state->next_sequence_identifier + 1;
-    }
-    state->pending_xapp_controls.push_back(
-        {dapp_identifier, ran_function_identifier, std::move(data), association_id, sequence_identifier});
-  } catch (...) {
-    return false;
-  }
-  state->pending_xapp_count.fetch_add(1, std::memory_order_relaxed);
-  return true;
+  return state->enqueue_xapp_control(std::move(request), false);
 }

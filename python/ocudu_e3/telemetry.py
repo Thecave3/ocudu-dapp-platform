@@ -142,6 +142,7 @@ class PuschCrcRecord:
     rnti: int
     radio_slot: RadioSlot
     crc_ok: bool
+    nof_codeblocks: Optional[int] = None
 
 
 @dataclass
@@ -236,20 +237,12 @@ class GnbMetricsJsonRecord:
         return _json.loads(self.json_bytes)
 
 
-@dataclass
-class ClassCPortableRecord:
-    interface_id: int
-    metadata: bytes = field(repr=False)
-    tensor: bytes = field(repr=False)
-
-
 TelemetryRecord = Union[
     PuschSymbolsRecord,
     PuschCrcRecord,
     SrsChannelRecord,
     PuschDmrsChannelRecord,
     GnbMetricsJsonRecord,
-    ClassCPortableRecord,
     PuschGridRecord,
 ]
 
@@ -267,6 +260,15 @@ class TelemetryIndication:
     # fills the bulk field from the shared region, and keeps the descriptor
     # for callers that want a zero-copy view instead.
     by_reference: Optional[object] = None
+    #: ``E3-IndicationMessage.radioTime``: the slot of the record, when ``radioTime`` was granted.
+    radio_time: Optional[object] = None
+    subscription_id: Optional[int] = None
+    #: ``E3-IndicationMessage.sequence``: the number of the indication in this stream of its
+    #: subscription, counted by the RAN from one and through modifications. A gap is an indication
+    #: that was lost on the way. ``sequence`` above is the producer's number of the object, and
+    #: ``dropped_objects`` what the RAN lost before the indication was made. ``None`` from a
+    #: root-grammar RAN.
+    indication_sequence: Optional[int] = None
 
     @property
     def stream(self) -> str:
@@ -315,7 +317,12 @@ def _record_from_asn(kind: str, body: dict) -> TelemetryRecord:
             resource_elements=body["resourceElements"],
         )
     if kind == "puschCrc":
-        return PuschCrcRecord(rnti=body["rnti"], radio_slot=_slot(body["radioSlot"]), crc_ok=bool(body["crcOk"]))
+        return PuschCrcRecord(
+            rnti=body["rnti"],
+            radio_slot=_slot(body["radioSlot"]),
+            crc_ok=bool(body["crcOk"]),
+            nof_codeblocks=body.get("nofCodeblocks"),
+        )
     if kind == "srsChannel":
         return SrsChannelRecord(
             rnti=body["rnti"],
@@ -378,8 +385,6 @@ def _record_from_asn(kind: str, body: dict) -> TelemetryRecord:
         )
     if kind == "gnbMetricsJson":
         return GnbMetricsJsonRecord(json_bytes=body["json"])
-    if kind == "classCPortable":
-        return ClassCPortableRecord(interface_id=body["interfaceId"], metadata=body.get("metadata", b""), tensor=body["tensor"])
     raise ValueError(f"unknown telemetry object {kind}")
 
 
@@ -432,8 +437,6 @@ def attach_bulk(record: TelemetryRecord, data: bytes) -> None:
         record.estimates = data
     elif isinstance(record, GnbMetricsJsonRecord):
         record.json_bytes = data
-    elif isinstance(record, ClassCPortableRecord):
-        record.tensor = data
 
 
 def decode_indication(codec: E3Codec, payload: bytes) -> TelemetryIndication:
@@ -459,7 +462,7 @@ _HEADER = struct.Struct("<IHHQ")  # magic, version, kind, monotonic_ns
 _MAGIC = 0x3345544F
 _SLOT = struct.Struct("<HBB")
 _PUSCH_SYMBOLS = struct.Struct("<H" + "HBB" + "HBBBB" + "7f")
-_PUSCH_CRC = struct.Struct("<H" + "HBB" + "B3x")
+_PUSCH_CRC = struct.Struct("<H" + "HBB" + "BxH")
 _SRS = struct.Struct("<H" + "HBB" + "H" + "12B" + "7H" + "4f")
 #: srs_channel_metadata_v2 tail: pilot length, pilot symbols, reserved.
 _SRS_PILOTS = struct.Struct("<HBB")
@@ -502,12 +505,13 @@ def _finite(value: float) -> Optional[float]:
 def decode_store_publication(interface_id: int, metadata: bytes, tensor: bytes) -> TelemetryRecord:
     """Decode a portable-store publication (metadata + reassembled tensor).
 
-    Telemetry interfaces carry the packed ``telemetry_metadata_header`` record;
-    Class-C interfaces are returned as :class:`ClassCPortableRecord`.
+    Telemetry interfaces carry the packed ``telemetry_metadata_header`` record. The sensing
+    publications of the store (interfaces ``0x0001xxxx``) are not telemetry records: they reach a
+    dApp as products of E3SM-ISAC (:mod:`ocudu_e3.isac`).
     """
     kind = _INTERFACE_TO_KIND.get(interface_id)
     if kind is None:
-        return ClassCPortableRecord(interface_id=interface_id, metadata=metadata, tensor=tensor)
+        raise ValueError(f"store interface 0x{interface_id:08x} carries no telemetry record")
     if len(metadata) < _HEADER.size:
         raise ValueError("telemetry metadata is shorter than its header")
     magic, version, header_kind, _monotonic = _HEADER.unpack_from(metadata, 0)
@@ -559,7 +563,12 @@ def decode_store_publication(interface_id: int, metadata: bytes, tensor: bytes) 
         )
     if kind == 2:
         fields = _PUSCH_CRC.unpack(body)
-        return PuschCrcRecord(rnti=fields[0], radio_slot=RadioSlot(*fields[1:4]), crc_ok=bool(fields[4]))
+        return PuschCrcRecord(
+            rnti=fields[0],
+            radio_slot=RadioSlot(*fields[1:4]),
+            crc_ok=bool(fields[4]),
+            nof_codeblocks=fields[5] or None,
+        )
     if kind == 3:
         f = _SRS.unpack_from(body, 0)
         coefficients, pilots, reference = tensor, b"", b""

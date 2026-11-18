@@ -97,6 +97,8 @@ table SrsIsacMetadata {
   cfo_hz : int;
   calibration_id : Id128;
   estimate_ready_time_ns : ulong;
+  // C-RNTI of the sounding UE. Zero: not attributed.
+  rnti : ushort;
 }
 
 table UlAllocationSpan {

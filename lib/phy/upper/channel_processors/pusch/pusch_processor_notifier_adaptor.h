@@ -13,7 +13,9 @@
 #include "ocudu/phy/upper/channel_processors/pusch/pusch_processor_result_notifier.h"
 #include "ocudu/phy/upper/diagnostics/phy_diagnostics.h"
 #include "ocudu/ran/slot_point.h"
+#include <algorithm>
 #include <complex>
+#include <cstdint>
 #include <limits>
 #include <vector>
 
@@ -355,7 +357,11 @@ private:
     notifier->on_sch(result_data);
 
     if (crc_sink_ != nullptr) {
-      crc_sink_->on_pusch_crc({.rnti = crc_rnti_, .slot = crc_slot_, .crc_ok = result.tb_crc_ok});
+      crc_sink_->on_pusch_crc({.rnti           = crc_rnti_,
+                               .slot           = crc_slot_,
+                               .crc_ok         = result.tb_crc_ok,
+                               .nof_codeblocks = static_cast<uint16_t>(
+                                   std::min<unsigned>(result.nof_codeblocks_total, UINT16_MAX))});
       crc_sink_ = nullptr;
     }
     if (sym_sink_ != nullptr) {

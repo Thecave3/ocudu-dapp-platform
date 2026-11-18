@@ -5,7 +5,7 @@
 
 #ifdef OCUDU_DAPP_E3_HAVE_ZMQ
 
-#include "ocudu/dapp/e3/e3ap_v2_codec.h"
+#include "ocudu/dapp/e3/e3ap_asn1_codec.h"
 #include "ocudu/dapp/e3/e3ap_protobuf_codec.h"
 #include <algorithm>
 #include <atomic>
@@ -75,8 +75,7 @@ std::optional<route> route_of(e3ap_encoding encoding, ocudu::span<const uint8_t>
     result.positive        = view->positive;
     return result;
   }
-  // Every addition read: OCUDU-profile sessions share the sockets with libe3 ones.
-  auto decoded = e3ap_v2_codec::decode(bytes, e3ap_profile::ocudu);
+  auto decoded = e3ap_asn1_codec::decode(bytes);
   if (!decoded) {
     return std::nullopt;
   }
@@ -489,12 +488,22 @@ private:
   void run() noexcept
   {
     auto next_timer = clock_type::now();
+    // The carrier may have a descriptor of its own to watch, such as the data channel of the E3 agent.
+    const int carrier_event = carrier.event_descriptor();
     while (running.load(std::memory_order_relaxed)) {
-      zmq_pollitem_t items[] = {{rep, 0, ZMQ_POLLIN, 0}, {sub, 0, ZMQ_POLLIN, 0}};
-      const auto     wait_ms = std::max<long>(
+      zmq_pollitem_t items[] = {
+          {rep, 0, ZMQ_POLLIN, 0}, {sub, 0, ZMQ_POLLIN, 0}, {nullptr, carrier_event, ZMQ_POLLIN, 0}};
+      const auto wait_ms = std::max<long>(
           0, std::chrono::duration_cast<std::chrono::milliseconds>(next_timer - clock_type::now()).count());
-      if (zmq_poll(items, 2, std::min<long>(wait_ms, 50)) < 0 && zmq_errno() != EINTR) {
+      if (zmq_poll(items, carrier_event >= 0 ? 3 : 2, std::min<long>(wait_ms, 50)) < 0 && zmq_errno() != EINTR) {
         ++metrics.transport_failures;
+      }
+      if (carrier_event >= 0 && (items[2].revents & ZMQ_POLLIN) != 0) {
+        try {
+          carrier.on_event();
+        } catch (...) {
+          ++metrics.transport_failures;
+        }
       }
       if ((items[0].revents & ZMQ_POLLIN) != 0) {
         handle_setup_socket();

@@ -49,6 +49,9 @@ public:
   /// \brief Contains ue index.
   bool contains(du_ue_index_t ue_index) const { return ues.contains(ue_index); }
 
+  /// Logical channels of the UEs of the cell group.
+  const logical_channel_system& logical_channel_sys() const { return lc_ch_sys; }
+
   ue&       operator[](du_ue_index_t ue_index) { return ues[ue_index]; }
   const ue& operator[](du_ue_index_t ue_index) const { return ues[ue_index]; }
 

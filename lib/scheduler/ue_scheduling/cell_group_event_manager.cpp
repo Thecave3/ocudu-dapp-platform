@@ -441,9 +441,64 @@ bool cell_group_event_handler_impl::handle_dl_buffer_state_indication(const dl_b
   return true;
 }
 
-void cell_group_event_handler_impl::handle_slice_reconfiguration(const du_cell_slice_reconfig_request& req)
+unsigned cell_group_event_handler_impl::apply_slice_allocation(const slice_allocation_actuation& allocation)
 {
-  slice_sched.handle_slice_reconfiguration_request(req);
+  return slice_sched.apply_slice_allocation(allocation);
+}
+
+unsigned cell_group_event_handler_impl::apply_lc_delegation(const lc_delegation_actuation& delegation)
+{
+  if (delegation.release_others != 0) {
+    // Release the UEs of this cell that the actuation does not name. A release moves the last entry of the list of
+    // delegated UEs into the freed one, thus an entry is looked at again after a release.
+    const logical_channel_system& channels = ue_db.logical_channel_sys();
+    for (unsigned i = 0; i < channels.nof_dl_delegated_ues();) {
+      const du_ue_index_t ue_index = channels.dl_delegated_ue(i);
+      const auto*         end      = delegation.ues + delegation.nof_ues;
+      const bool          named    = std::any_of(
+          delegation.ues, end, [ue_index](const lc_delegation_entry& entry) { return entry.ue_index == ue_index; });
+      ue* u = ue_db.find(ue_index);
+      if (named or u == nullptr or u->get_pcell().cell_index != cfg.cell_index) {
+        ++i;
+        continue;
+      }
+      u->logical_channels().set_delegated_dl_lcids(0);
+    }
+  }
+
+  unsigned nof_applied = 0;
+  for (unsigned i = 0; i != delegation.nof_ues; ++i) {
+    const lc_delegation_entry& entry = delegation.ues[i];
+    ue*                        u     = ue_db.find(to_du_ue_index(entry.ue_index));
+    if (u == nullptr or u->get_pcell().cell_index != cfg.cell_index) {
+      continue;
+    }
+    auto&          channels = u->logical_channels();
+    const uint64_t wanted   = (channels.delegated_dl_lcids() | entry.dl_lcids_to_add) & ~entry.dl_lcids_to_release;
+    // A channel to add that is not a configured data radio bearer of the UE, or a full table, leaves a difference.
+    if (channels.set_delegated_dl_lcids(wanted) == wanted) {
+      ++nof_applied;
+    }
+  }
+  return nof_applied;
+}
+
+void cell_group_event_handler_impl::capture_lc_delegation(lc_delegation_actuation& delegation) const
+{
+  delegation.nof_ues                     = 0;
+  delegation.release_others              = 1;
+  const logical_channel_system& channels = ue_db.logical_channel_sys();
+  for (unsigned i = 0, e = channels.nof_dl_delegated_ues(); i != e; ++i) {
+    const ue* u = ue_db.find(channels.dl_delegated_ue(i));
+    if (u == nullptr or u->get_pcell().cell_index != cfg.cell_index) {
+      continue;
+    }
+    lc_delegation_entry& entry = delegation.ues[delegation.nof_ues++];
+    entry                      = {};
+    entry.ue_index             = static_cast<uint16_t>(channels.dl_delegated_ue(i));
+    entry.dl_lcids_to_add      = channels.dl_delegated_lcids(i);
+    entry.dl_lcids_to_release  = lc_delegation_entry::delegable_lcids & ~entry.dl_lcids_to_add;
+  }
 }
 
 void cell_group_event_handler_impl::handle_cg_activation_complete_indication(du_ue_index_t ue_index)

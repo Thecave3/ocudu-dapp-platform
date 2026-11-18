@@ -9,6 +9,7 @@
 #include "ocudu/dapp/runtime/native_hook_point.h"
 #include "ocudu/ran/pdsch/pdsch_mcs.h"
 #include "ocudu/ran/pusch/pusch_mcs.h"
+#include "ocudu/scheduler/slot_control/slot_control.h"
 #include <algorithm>
 #include <atomic>
 #include <cmath>
@@ -297,6 +298,9 @@ public:
     interference(std::move(interference_)),
     reservations(std::move(reservations_)),
     guardrails(guardrails_),
+    sensing_control(guardrails.slot_control != nullptr
+                        ? guardrails.slot_control->cell(to_du_cell_index(context.cell_id))
+                        : nullptr),
     deadline(deadline_),
     mode(mode_),
     workspace(std::move(workspace_))
@@ -389,9 +393,12 @@ private:
           reservations->lookup(context.cell_id, transmission_slot, monotonic_now_ns(), workspace->reserved_avoidance);
       have_reservations = lookup.reservation_count != 0;
     }
-    // A sensing slot is a standing reservation of every PRB.
-    const bool sensing = guardrails.quiet_slots.contains(transmission_slot);
-    if (sensing) {
+    // A sensing slot is a standing reservation of every PRB. The quiet windows and the sensing-slot schedule that
+    // slot actuations set join the reservations of the host: one mask, one enforcement.
+    if (sensing_control != nullptr) {
+      have_reservations |= sensing_control->mark_quiet_prbs(
+          transmission_slot, guardrails.quiet_slots, have_reservations, workspace->reserved_avoidance);
+    } else if (guardrails.quiet_slots.contains(transmission_slot)) {
       std::fill(workspace->reserved_avoidance.begin(), workspace->reserved_avoidance.end(), uint8_t{1});
       have_reservations = true;
     }
@@ -944,6 +951,8 @@ private:
   std::shared_ptr<scheduler_dapp_interference_cache> interference;
   std::shared_ptr<quiet_reservation_manager>         reservations;
   scheduler_dapp_guardrails                          guardrails;
+  /// Sensing state of the cell that slot actuations set. Null without a slot control plane.
+  const slot_cell_control*                           sensing_control;
   std::chrono::nanoseconds                           deadline;
   scheduler_dapp_policy_mode                         mode;
   std::unique_ptr<scheduler_workspace>               workspace;

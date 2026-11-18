@@ -39,12 +39,6 @@ def validate_load(operation):
     assert operation[1]["backend"] == "cuda"
 
 
-def validate_quiet_reservations(operation):
-    assert operation[0] == "quietReservations"
-    assert operation[1]["cellId"] == 2
-    assert operation[1]["maximumRecords"] == 7
-
-
 def validate_data_subscription(operation):
     assert operation[0] == "dataSubscriptions"
     value = operation[1]
@@ -155,8 +149,6 @@ def main():
          "configSet", validate_config),
         (("incidents", "list", "--instance", INSTANCE), "incidents", None),
         (("jobs", "cancel", "--job", JOB), "jobs", None),
-        (("quiet-reservations", "--instance", INSTANCE, "--cell", "2", "--limit", "7"),
-         "quietReservations", validate_quiet_reservations),
         (("data", "subscribe", "--subscription", SUBSCRIPTION, "--interface", "0x3001",
           "--cell", "2", "--sample-every", "3", "--queue-depth", "7",
           "--chunk-bytes", "4096", "--lease-us", "500000",

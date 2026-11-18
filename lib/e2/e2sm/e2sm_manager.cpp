@@ -36,6 +36,16 @@ e2sm_interface* e2sm_manager::get_e2sm_interface(uint16_t ran_func_id)
   return get_e2sm_interface(it->second);
 }
 
+std::optional<uint16_t> e2sm_manager::get_supported_ran_function_id(const std::string& oid) const
+{
+  for (const auto& [ran_func_id, ran_func_oid] : supported_ran_functions) {
+    if (ran_func_oid == oid) {
+      return ran_func_id;
+    }
+  }
+  return std::nullopt;
+}
+
 void e2sm_manager::add_supported_ran_function(uint16_t ran_func_id, std::string oid)
 {
   if (e2sm_iface_list.count(oid)) {

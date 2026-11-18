@@ -308,14 +308,6 @@ def build_request(args, transaction):
             "header": request_header(args, transaction),
             "operation": ("jobs", query),
         }
-    if args.operation == "quiet-reservations":
-        query = {"maximumRecords": args.limit}
-        if args.cell is not None:
-            query["cellId"] = args.cell
-        return {
-            "header": request_header(args, transaction, args.instance),
-            "operation": ("quietReservations", query),
-        }
     if args.operation == "data-subscribe":
         query = {
             "action": "create",
@@ -541,14 +533,6 @@ def make_parser():
         command.add_argument("--job", type=identifier, required=True)
         command.set_defaults(operation=f"jobs-{name}")
 
-    quiet_reservations = commands.add_parser(
-        "quiet-reservations", help="List authoritative bounded quiet reservations"
-    )
-    quiet_reservations.add_argument("--instance", type=identifier)
-    quiet_reservations.add_argument("--cell", type=bounded_integer(0, 65535))
-    quiet_reservations.add_argument("--limit", type=bounded_integer(1, 1024), default=100)
-    quiet_reservations.set_defaults(operation="quiet-reservations")
-
     data = commands.add_parser(
         "data", help="Manage the bounded portable Class-C E3 payload profile"
     ).add_subparsers(required=True)
@@ -711,9 +695,6 @@ IDENTIFIER_FIELDS = {
     "instanceId",
     "packageId",
     "jobId",
-    "requestId",
-    "reservationId",
-    "sourceInstanceId",
     "subscriptionId",
     "instance",
 }
@@ -768,10 +749,6 @@ COUNTER_FIELDS = {
     "quarantined",
     "historyEvictions",
     "sourceRingDrops",
-    "reservationGeneration",
-    "sourceGeneration",
-    "sourceSequence",
-    "expiryMonotonicNs",
     "leaseExpiryNs",
     "queuedChunks",
     "publishedObjects",
@@ -820,6 +797,10 @@ def normalize(value, field=None):
     return value
 
 
+class AgentRefusal(Exception):
+    """The agent refused the request over E3AP without a ManagementResponse to print."""
+
+
 def exchange_sctp(endpoint, dapp_name, timeout_ms, request):
     """Carry the same ManagementRequest as an E3AP dApp control action over SCTP."""
     candidates = [
@@ -838,9 +819,16 @@ def exchange_sctp(endpoint, dapp_name, timeout_ms, request):
     host, _, port = endpoint.rpartition(":")
     if not host or not port.isdigit():
         raise ValueError("--sctp expects HOST:PORT")
-    with ocudu_e3.E3Client(host, int(port), dapp_name=dapp_name, timeout=timeout_ms / 1000) as client:
-        client.setup()
-        return client.management(request)
+    try:
+        with ocudu_e3.E3Client(host, int(port), dapp_name=dapp_name, timeout=timeout_ms / 1000) as client:
+            client.setup()
+            return client.management(request)
+    except ocudu_e3.E3TransportError as error:
+        # No association, or it was lost before the answer: a transport failure, as on the local socket.
+        raise ConnectionError(str(error)) from error
+    except ocudu_e3.E3ProtocolError as error:
+        # The agent refused the setup or the control and attached no ManagementResponse.
+        raise AgentRefusal(str(error)) from error
 
 
 def exchange(codec, path, expected_uid, timeout_ms, request):
@@ -885,6 +873,9 @@ def main():
         #   0 = operation accepted, 1 = transport failure, 2 = invalid input,
         #   3 = the agent refused the operation.
         return 0 if response.get("code") in ("success", "dryRunSuccess", "accepted") else 3
+    except AgentRefusal as error:
+        print(f"ocudu-dappctl.py: refused: {error}", file=sys.stderr)
+        return 3
     except (ConnectionError, TimeoutError, OSError) as error:
         print(f"ocudu-dappctl.py: transport: {error}", file=sys.stderr)
         return 1

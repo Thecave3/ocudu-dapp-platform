@@ -27,6 +27,8 @@ struct o_cu_cp_dependencies {
   e2_connection_client* e2_client = nullptr;
   /// E2 CU metrics interface.
   e2_cu_metrics_interface* e2_cu_metric_iface = nullptr;
+  /// E3 side of the E2SM-DAPP service model. Null if the node of the CU-CP hosts no E3 agent.
+  std::shared_ptr<e2sm_dapp_e3_bridge> e2sm_dapp_bridge = nullptr;
   // E2 CU configurator.
   cu_configurator* cu_cfg = nullptr;
   /// CU-CP dependencies.

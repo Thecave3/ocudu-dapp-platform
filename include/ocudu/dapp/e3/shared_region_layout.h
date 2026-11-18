@@ -1,9 +1,11 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
 // SPDX-License-Identifier: BSD-3-Clause-Clear
 
-/// Layout of the POSIX shared-memory region used for by-reference E3AP
-/// delivery (E3-SharedRegion / E3-TensorDescriptor). Frozen v1; consumers in
-/// any language mirror these offsets. All integers are little-endian.
+/// Layout of the shared-memory region used for by-reference E3AP delivery
+/// (E3-SharedRegion / E3-TensorDescriptor). The region is a sealed memory
+/// file whose descriptor a consumer receives on the E3 data channel. Frozen
+/// v1; consumers in any language mirror these offsets. All integers are
+/// little-endian.
 ///
 ///   region = region_header (64 B) | row[0] | row[1] | ... | row[nof_rows-1]
 ///   row    = row_header (64 B)    | tensor bytes (row_bytes - 64)
@@ -13,6 +15,9 @@
 /// descriptor carries the even value. Readers copy the bytes, then re-read the
 /// row generation and discard the copy if it changed. The region header's
 /// write_index and generation name the most recent complete row.
+///
+/// A region that the writer has retired keeps an odd generation in every row
+/// and write_index NO_ROW: a reader that still maps it discards every copy.
 
 #ifndef OCUDU_DAPP_E3_SHARED_REGION_LAYOUT_H
 #define OCUDU_DAPP_E3_SHARED_REGION_LAYOUT_H

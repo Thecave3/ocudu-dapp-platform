@@ -26,9 +26,7 @@ OCUDUASN_CODE skip_ignored_ie(cbit_ref& bref, crit_e crit, uint32_t id)
     log_error("Unpacked object ID={} is not recognized", id);
     return OCUDUASN_ERROR_DECODE_FAIL;
   }
-  uint32_t len;
-  HANDLE_CODE(unpack_length(len, bref, true));
-  return bref.advance_bytes(len);
+  return skip_unconstrained_octets(bref, true);
 }
 
 // The columns of the criticality, the value and the presence.

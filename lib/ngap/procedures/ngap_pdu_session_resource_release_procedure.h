@@ -6,6 +6,7 @@
 #pragma once
 
 #include "../ue_context/ngap_ue_context.h"
+#include "ngap_procedure_seam.h"
 #include "ocudu/ngap/ngap.h"
 #include "ocudu/support/async/async_task.h"
 
@@ -34,6 +35,8 @@ private:
   ngap_cu_cp_notifier&                       cu_cp_notifier;
   ngap_message_notifier&                     amf_notifier;
   ngap_ue_logger                             logger;
+  /// Reports the start and the end of the procedure to seam \c ngap.procedure.
+  ngap_procedure_seam seam{seams::ngap_procedure_record::procedure_pdu_session_resource_release};
 };
 
 } // namespace ocudu::ocucp

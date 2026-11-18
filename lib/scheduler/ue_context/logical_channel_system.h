@@ -13,6 +13,7 @@
 #include "ocudu/mac/mac_pdu_format.h"
 #include "ocudu/ran/logical_channel/lcid_dl_sch.h"
 #include "ocudu/scheduler/result/pdsch_info.h"
+#include "ocudu/scheduler/slot_control/slot_actuation.h"
 #include "ocudu/support/math/exponential_averager.h"
 #include "ocudu/support/units.h"
 
@@ -304,10 +305,52 @@ public:
     return fallback_pending_ul_ues;
   }
 
+  /// Number of UEs that have DL logical channels delegated to an external scheduler.
+  unsigned nof_dl_delegated_ues() const { return nof_dl_delegations; }
+
+  /// DU UE index of the i-th UE with delegated DL logical channels.
+  du_ue_index_t dl_delegated_ue(unsigned i) const { return dl_delegations[i].ue_index; }
+
+  /// Delegated DL logical channels of the i-th UE with delegated channels. Bit \c i is set for LCID \c i.
+  uint64_t dl_delegated_lcids(unsigned i) const { return dl_delegations[i].lcids; }
+
 private:
   friend class ue_logical_channel_repository;
   friend class ue_logical_channel_repository_view;
   static constexpr size_t MAX_RAN_SLICES_PER_UE = 8;
+
+  /// \brief DL logical channels of a UE that an external scheduler serves.
+  ///
+  /// The buffer state of a delegated channel that the scheduler sees is zero, thus no decision of the scheduler
+  /// selects the channel. The state that the RLC reports meanwhile is held here and handed back at the release.
+  struct dl_delegation_context {
+    du_ue_index_t ue_index = INVALID_DU_UE_INDEX;
+    /// Bit \c i is set when the channel with LCID \c i is delegated.
+    uint64_t lcids = 0;
+    /// Last DL buffer state reported for each delegated channel, in bytes.
+    std::array<unsigned, MAX_NOF_RB_LCIDS> held_bytes{};
+  };
+
+  dl_delegation_context* find_dl_delegation(du_ue_index_t ue_index)
+  {
+    for (unsigned i = 0; i != nof_dl_delegations; ++i) {
+      if (dl_delegations[i].ue_index == ue_index) {
+        return &dl_delegations[i];
+      }
+    }
+    return nullptr;
+  }
+  const dl_delegation_context* find_dl_delegation(du_ue_index_t ue_index) const
+  {
+    return const_cast<logical_channel_system*>(this)->find_dl_delegation(ue_index);
+  }
+
+  /// \brief Sets the DL logical channels of a UE that an external scheduler serves.
+  /// \return The delegated channels of the UE: those requested that are configured data radio bearers.
+  uint64_t set_dl_delegation(soa::row_id ue_rid, uint64_t lcids);
+
+  /// Releases the delegated channels of a UE that its configuration no longer holds.
+  void drop_removed_dl_delegations(soa::row_id ue_rid);
 
   /// Information relative to a slice of the scheduler.
   struct ran_slice_context {
@@ -457,6 +500,11 @@ private:
 
   /// \brief Returns the next highest priority LCID. The prioritization policy is implementation-defined.
   lcid_t get_max_prio_lcid(const const_ue_row& ue_row) const;
+
+  /// UEs with delegated DL logical channels. The first \c nof_dl_delegations entries are in use.
+  std::array<dl_delegation_context, MAX_LC_DELEGATION_UES> dl_delegations;
+  /// Zero unless a logical channel is delegated: the one value that the buffer state updates test.
+  unsigned nof_dl_delegations = 0;
 
   /// Bitset of configured UEs.
   bounded_bitset<MAX_NOF_DU_UES> configured_ues;
@@ -834,6 +882,34 @@ public:
   {
     auto rid = parent->lc_mapper.find_row_id(ue_index, lcid);
     return rid.has_value() ? parent->dl_pending_bytes(*rid) : 0;
+  }
+
+  /// \brief Sets the DL logical channels of the UE that an external scheduler serves instead of the DU.
+  /// \param[in] lcids Bit \c i is set for LCID \c i. Zero releases all channels.
+  /// \return The delegated channels of the UE: those requested that are configured data radio bearers.
+  uint64_t set_delegated_dl_lcids(uint64_t lcids) { return parent->set_dl_delegation(ue_row_id, lcids); }
+
+  /// Delegated DL logical channels of the UE. Bit \c i is set for LCID \c i.
+  uint64_t delegated_dl_lcids() const
+  {
+    if (OCUDU_LIKELY(parent->nof_dl_delegations == 0)) {
+      return 0;
+    }
+    const auto* delegation = parent->find_dl_delegation(ue_index);
+    return delegation != nullptr ? delegation->lcids : 0;
+  }
+
+  /// \brief DL pending bytes of a logical channel that the DU holds back while the channel is delegated (MAC
+  /// subheader included). Zero for a channel that is not delegated.
+  unsigned delegated_pending_bytes(lcid_t lcid) const
+  {
+    if (OCUDU_LIKELY(parent->nof_dl_delegations == 0)) {
+      return 0;
+    }
+    const auto* delegation = parent->find_dl_delegation(ue_index);
+    return delegation != nullptr and ((delegation->lcids >> lcid) & 1U) != 0
+               ? get_mac_sdu_required_bytes(delegation->held_bytes[lcid])
+               : 0;
   }
 
   /// \brief Last UL buffer status for given LCG-ID (MAC subheader included).

@@ -137,6 +137,39 @@ TEST_F(du_manager_du_rrm_config_update_test, when_rrm_policy_change_required_the
   ASSERT_TRUE(resp.success);
 }
 
+TEST_F(du_manager_du_rrm_config_update_test, when_no_slot_control_is_given_then_the_mac_request_carries_none)
+{
+  du_param_config_request  req  = make_dummy_rrm_request();
+  du_param_config_response resp = du_mng->get_operation_configurator().handle_sync_operator_config(req);
+  ASSERT_TRUE(resp.success);
+
+  ASSERT_TRUE(dependencies.mac.mac_cell.last_cell_recfg_req.has_value());
+  ASSERT_TRUE(dependencies.mac.mac_cell.last_cell_recfg_req->slice_reconf_req.has_value());
+  EXPECT_FALSE(dependencies.mac.mac_cell.last_cell_recfg_req->slice_reconf_req->slot_control.has_value());
+}
+
+TEST_F(du_manager_du_rrm_config_update_test, when_slot_control_is_given_then_it_reaches_the_mac_with_the_rrm_policy)
+{
+  du_param_config_request req = make_dummy_rrm_request();
+  req.cells[0].rrm_policy_slot_control.emplace();
+  req.cells[0].rrm_policy_slot_control->target         = slot_target::at(512, 7);
+  req.cells[0].rrm_policy_slot_control->request_id     = 99;
+  req.cells[0].rrm_policy_slot_control->mailbox_client = 2;
+  du_param_config_response resp = du_mng->get_operation_configurator().handle_sync_operator_config(req);
+  ASSERT_TRUE(resp.success);
+
+  ASSERT_TRUE(dependencies.mac.mac_cell.last_cell_recfg_req.has_value());
+  const auto& slice_req = dependencies.mac.mac_cell.last_cell_recfg_req->slice_reconf_req;
+  ASSERT_TRUE(slice_req.has_value());
+  ASSERT_EQ(slice_req->rrm_policies.size(), 1U);
+  ASSERT_TRUE(slice_req->slot_control.has_value());
+  EXPECT_EQ(slice_req->slot_control->target.kind, slot_target::kind_t::absolute);
+  EXPECT_EQ(slice_req->slot_control->target.sfn, 512U);
+  EXPECT_EQ(slice_req->slot_control->target.slot, 7U);
+  EXPECT_EQ(slice_req->slot_control->request_id, 99U);
+  EXPECT_EQ(slice_req->slot_control->mailbox_client, 2U);
+}
+
 // ============================================================================================
 // Value Tag Increment Tests
 // ============================================================================================

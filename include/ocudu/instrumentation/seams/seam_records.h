@@ -1,0 +1,752 @@
+// SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
+// SPDX-License-Identifier: BSD-3-Clause-Open-MPI
+
+#pragma once
+
+#include "ocudu/instrumentation/seams/seam.h"
+#include <cstdint>
+
+namespace ocudu {
+namespace seams {
+
+/// \brief Header that the registry prepends to every record.
+///
+/// Records are plain data with a versioned layout, see \c seam_descriptor::record_version. They never hold pointers nor
+/// types of the RAN, thus a refactor of the RAN does not change them.
+struct seam_record_header {
+  /// Flag of \c flags: the record holds a valid SFN, slot and numerology.
+  static constexpr uint8_t flag_has_slot = 1U << 0U;
+
+  /// Monotonic time at which the record was taken, in nanoseconds.
+  uint64_t monotonic_ns;
+  /// Position of the record in its seam, starting at zero. It wraps at 2^32.
+  uint32_t sequence;
+  /// Value of the \c seam_id.
+  uint16_t seam;
+  /// Size of the payload that follows in bytes.
+  uint16_t payload_bytes;
+  /// Cell index within the DU, or \c seam_point::none.
+  uint16_t cell;
+  /// RNTI that the record refers to, or \c seam_point::none.
+  uint16_t rnti;
+  uint16_t sfn;
+  uint16_t slot;
+  uint8_t  numerology;
+  uint8_t  flags;
+  uint8_t  reserved[6];
+};
+static_assert(sizeof(seam_record_header) == 32, "Unexpected seam record header layout");
+
+/// Number of buckets of the copy-time histogram of a seam.
+constexpr unsigned nof_copy_time_buckets = 8;
+
+/// \brief Upper bounds in nanoseconds of the first buckets of the copy-time histogram. The last bucket is unbounded.
+constexpr uint32_t copy_time_bucket_bounds_ns[nof_copy_time_buckets - 1] = {32, 64, 128, 256, 512, 1024, 4096};
+
+/// \brief Record of seam \c seam.stats: counters of one seam since the process started.
+///
+/// Counterpart of the periodic statistics report of the hook frameworks that inspired the seam catalogue.
+struct seam_stats_record {
+  static constexpr seam_id id = seam_id::seam_stats;
+
+  /// Value of the \c seam_id that the counters belong to.
+  uint16_t seam;
+  /// Number of consumers that subscribe to the seam.
+  uint16_t nof_subscribers;
+  uint32_t reserved;
+  /// Records offered by the call site while the seam was armed.
+  uint64_t hits;
+  /// Records rejected by the filter of the seam.
+  uint64_t filtered;
+  /// Records copied into the ring.
+  uint64_t emitted;
+  /// Records lost because the ring was full.
+  uint64_t dropped;
+  /// Number of copies whose duration was sampled.
+  uint64_t copy_samples;
+  /// Sum of the sampled copy durations in nanoseconds.
+  uint64_t copy_sum_ns;
+  /// Longest sampled copy in nanoseconds.
+  uint32_t copy_max_ns;
+  /// Histogram of the sampled copy durations, see \c copy_time_bucket_bounds_ns.
+  uint32_t copy_hist[nof_copy_time_buckets];
+};
+
+/// \brief Record of seam \c slot.clock: the scheduler of a cell starts to decide a slot.
+///
+/// The slot is ahead of the slot on the air by the processing delay of the cell.
+struct slot_clock_record {
+  static constexpr seam_id id = seam_id::slot_clock;
+
+  /// Number of slots that the scheduler ran or skipped for the cell before this one. It never wraps.
+  uint64_t slot_count;
+  /// Monotonic time at the start of the decision, in nanoseconds.
+  uint64_t monotonic_ns;
+  /// Wall-clock time at the start of the decision, in nanoseconds since the Unix epoch.
+  uint64_t realtime_ns;
+  uint16_t hyper_sfn;
+  uint16_t sfn;
+  uint16_t slot;
+  uint8_t  numerology;
+  uint8_t  reserved;
+};
+
+/// \brief Record of seam \c slot.control_applied: the scheduler of a cell acted on a slot-targeted control.
+///
+/// The header of the record carries the cell and the slot at which the scheduler acted.
+struct slot_control_applied_record {
+  static constexpr seam_id id = seam_id::slot_control_applied;
+
+  /// Identifier that the submitter gave the control.
+  uint64_t request_id;
+  /// Count of the slot at which the scheduler acted, as in \c slot_clock_record::slot_count.
+  uint64_t slot_count;
+  /// Count of the slot that the control targeted.
+  uint64_t target_slot_count;
+  /// Monotonic time of the start of the decision of the slot, in nanoseconds.
+  uint64_t monotonic_ns;
+  /// Result: 0 applied, 1 applied partially, 2 target slot missed, 3 reverted, 4 superseded, 5 discarded.
+  uint8_t result;
+  /// Kind of the control: 1 slice allocation.
+  uint8_t kind;
+  /// Handle of the submitter, or 0xff.
+  uint8_t  client;
+  uint8_t  reserved;
+  uint16_t hyper_sfn;
+  uint16_t reserved2;
+};
+
+/// \brief Record of seam \c ue.identity: a layer created, updated or removed the context of a UE.
+///
+/// The records of the DU and of the CU-CP of one UE join on the PCI and the C-RNTI. The header of the record carries
+/// the C-RNTI, and the cell index for the records of the DU.
+struct ue_identity_record {
+  static constexpr seam_id id = seam_id::ue_identity;
+
+  /// Values of \c source.
+  static constexpr uint8_t source_du    = 0;
+  static constexpr uint8_t source_cu_cp = 1;
+  /// Values of \c event.
+  static constexpr uint8_t event_add    = 0;
+  static constexpr uint8_t event_update = 1;
+  static constexpr uint8_t event_remove = 2;
+  /// Bits of \c valid: the fields that the layer knows at the time of the event.
+  static constexpr uint16_t valid_du_ue_index       = 1U << 0U;
+  static constexpr uint16_t valid_cu_cp_ue_index    = 1U << 1U;
+  static constexpr uint16_t valid_crnti             = 1U << 2U;
+  static constexpr uint16_t valid_pci               = 1U << 3U;
+  static constexpr uint16_t valid_plmn              = 1U << 4U;
+  static constexpr uint16_t valid_nci               = 1U << 5U;
+  static constexpr uint16_t valid_tac               = 1U << 6U;
+  static constexpr uint16_t valid_gnb_du_id         = 1U << 7U;
+  static constexpr uint16_t valid_gnb_du_ue_f1ap_id = 1U << 8U;
+  static constexpr uint16_t valid_pcell_index       = 1U << 9U;
+  static constexpr uint16_t valid_cu_cp_du_index    = 1U << 10U;
+
+  uint8_t  source;
+  uint8_t  event;
+  uint16_t valid;
+  /// UE index in the DU.
+  uint32_t du_ue_index;
+  /// UE index in the CU-CP.
+  uint64_t cu_cp_ue_index;
+  uint16_t crnti;
+  uint16_t pci;
+  /// Index of the primary cell within its DU.
+  uint16_t pcell_index;
+  /// Index of the DU within the CU-CP.
+  uint16_t cu_cp_du_index;
+  /// PLMN identity in BCD form.
+  uint32_t plmn_bcd;
+  uint32_t tac;
+  /// NR cell identity, 36 bits.
+  uint64_t nci;
+  uint64_t gnb_du_id;
+  uint32_t gnb_du_ue_f1ap_id;
+  uint32_t reserved;
+};
+
+/// Value of an index or identifier that a FAPI record does not carry.
+constexpr uint16_t fapi_record_none = 0xffff;
+
+/// \brief Record of seam \c fapi.dl_tti: one PDU of a DL_TTI.request message.
+///
+/// The header of the record carries the sector, the slot and the RNTI of the PDU.
+struct fapi_dl_tti_record {
+  static constexpr seam_id id = seam_id::fapi_dl_tti;
+
+  /// Values of \c pdu_type.
+  static constexpr uint8_t pdu_pdcch  = 0;
+  static constexpr uint8_t pdu_pdsch  = 1;
+  static constexpr uint8_t pdu_csi_rs = 2;
+  static constexpr uint8_t pdu_ssb    = 3;
+  static constexpr uint8_t pdu_prs    = 4;
+  /// Flag of \c flags: the frequency allocation is a bitmap. \c rb_start is its first RB, \c nof_rbs its RB count.
+  static constexpr uint8_t flag_non_contiguous = 1U << 0U;
+
+  uint8_t pdu_type;
+  /// Position of the PDU in the message.
+  uint8_t  pdu_index;
+  uint16_t rnti;
+  /// Bandwidth part of the PDU in common RBs.
+  uint16_t bwp_start;
+  uint16_t bwp_size;
+  /// PDSCH: virtual RBs of the allocation.
+  uint16_t rb_start;
+  uint16_t nof_rbs;
+  uint8_t  symbol_start;
+  uint8_t  nof_symbols;
+  /// PDSCH: number of layers and of codewords, and the parameters of the first codeword.
+  uint8_t nof_layers;
+  uint8_t nof_codewords;
+  uint8_t mcs;
+  uint8_t mcs_table;
+  /// Bits per modulation symbol.
+  uint8_t  modulation_bits;
+  uint8_t  rv;
+  uint32_t tbs_bytes;
+  /// Precoding matrix index of the first PRG, or \c fapi_record_none.
+  uint16_t precoding_matrix_index;
+  uint16_t prg_size;
+  /// PDCCH: first CCE, aggregation level and DCI payload size.
+  uint8_t  cce_index;
+  uint8_t  aggregation_level;
+  uint16_t dci_payload_bits;
+  uint8_t  flags;
+  uint8_t  reserved[3];
+};
+
+/// \brief Record of seam \c fapi.ul_tti: one PDU of an UL_TTI.request message.
+///
+/// The header of the record carries the sector, the slot and the RNTI of the PDU.
+struct fapi_ul_tti_record {
+  static constexpr seam_id id = seam_id::fapi_ul_tti;
+
+  /// Values of \c pdu_type.
+  static constexpr uint8_t pdu_prach = 0;
+  static constexpr uint8_t pdu_pusch = 1;
+  static constexpr uint8_t pdu_pucch = 2;
+  static constexpr uint8_t pdu_srs   = 3;
+  /// Flags of \c flags.
+  static constexpr uint8_t flag_new_data       = 1U << 0U;
+  static constexpr uint8_t flag_has_pusch_data = 1U << 1U;
+  static constexpr uint8_t flag_has_pusch_uci  = 1U << 2U;
+  static constexpr uint8_t flag_sr             = 1U << 3U;
+
+  uint8_t  pdu_type;
+  uint8_t  pdu_index;
+  uint16_t rnti;
+  /// Handle that the indications of the PDU carry back.
+  uint32_t handle;
+  uint16_t bwp_start;
+  uint16_t bwp_size;
+  /// PUSCH: virtual RBs. PUCCH: physical RBs.
+  uint16_t rb_start;
+  uint16_t nof_rbs;
+  uint8_t  symbol_start;
+  uint8_t  nof_symbols;
+  /// PUSCH parameters.
+  uint8_t  nof_layers;
+  uint8_t  mcs;
+  uint8_t  mcs_table;
+  uint8_t  modulation_bits;
+  uint8_t  rv;
+  uint8_t  harq_id;
+  uint32_t tbs_bytes;
+  /// PUCCH format, 0 to 4. PRACH: format as in TS 38.211, Tables 6.3.3.1-1 and 6.3.3.1-2.
+  uint8_t format;
+  uint8_t flags;
+  /// PUCCH and PUSCH UCI: expected number of HARQ-ACK and CSI part 1 bits.
+  uint16_t harq_ack_bits;
+  uint16_t csi_part1_bits;
+  /// PRACH: number of occasions, frequency index and range of preambles.
+  uint8_t  prach_nof_occasions;
+  uint8_t  prach_fd_index;
+  uint8_t  prach_preamble_start;
+  uint8_t  prach_nof_preambles;
+  /// SRS: repetition factor (1, 2 or 4) and time-domain behaviour of the resource (0 aperiodic, 1 semi-persistent,
+  /// 2 periodic), as the FAPI SRS PDU states them. Zero for the other PDU types.
+  uint8_t srs_nof_repetitions;
+  uint8_t srs_resource_type;
+  /// SRS: periodicity and slot offset of the resource, in slots. Meaningful for a resource that is not aperiodic.
+  uint16_t srs_periodicity_slots;
+  uint16_t srs_slot_offset;
+};
+
+/// \brief Record of seam \c fapi.ul_dci: one PDCCH PDU of an UL_DCI.request message.
+struct fapi_ul_dci_record {
+  static constexpr seam_id id = seam_id::fapi_ul_dci;
+
+  uint8_t  pdu_index;
+  uint8_t  cce_index;
+  uint16_t rnti;
+  /// CORESET bandwidth part in common RBs.
+  uint16_t bwp_start;
+  uint16_t bwp_size;
+  uint8_t  symbol_start;
+  uint8_t  nof_symbols;
+  uint8_t  aggregation_level;
+  uint8_t  reserved;
+  uint16_t dci_payload_bits;
+  /// Precoding matrix index of the first PRG, or \c fapi_record_none.
+  uint16_t precoding_matrix_index;
+};
+
+/// \brief Record of seam \c fapi.tx_data: size of one PDU of a Tx_Data.request message.
+struct fapi_tx_data_record {
+  static constexpr seam_id id = seam_id::fapi_tx_data;
+
+  /// Index of the PDSCH PDU of the DL_TTI.request message that the transport block belongs to.
+  uint16_t pdu_index;
+  uint8_t  cw_index;
+  uint8_t  reserved;
+  uint32_t tb_bytes;
+};
+
+/// Bits of the \c valid field of the records of the FAPI indications.
+constexpr uint8_t fapi_valid_sinr = 1U << 0U;
+constexpr uint8_t fapi_valid_ta   = 1U << 1U;
+constexpr uint8_t fapi_valid_rssi = 1U << 2U;
+constexpr uint8_t fapi_valid_rsrp = 1U << 3U;
+
+/// \brief Record of seam \c fapi.crc: one CRC.indication message.
+struct fapi_crc_record {
+  static constexpr seam_id id = seam_id::fapi_crc;
+
+  uint32_t handle;
+  uint16_t rnti;
+  uint8_t  harq_id;
+  uint8_t  crc_ok;
+  /// Fields that the PHY reported, see \c fapi_valid_sinr and the following constants.
+  uint8_t valid;
+  /// RAPID of a Msg3, or 0xff.
+  uint8_t  rapid;
+  uint16_t reserved;
+  float    sinr_db;
+  /// Timing advance offset in nanoseconds.
+  int32_t ta_offset_ns;
+  /// Powers in dBFS.
+  float rssi_dbfs;
+  float rsrp_dbfs;
+};
+
+/// [Implementation-defined] Largest numbers of raw UCI bytes that a record of seam \c fapi.uci holds.
+constexpr unsigned fapi_uci_max_harq_bytes      = 16;
+constexpr unsigned fapi_uci_max_csi_part1_bytes = 16;
+constexpr unsigned fapi_uci_max_csi_part2_bytes = 96;
+
+/// \brief Record of seam \c fapi.uci: one UCI.indication message.
+///
+/// The CSI payloads are the bits as decoded, not interpreted. Bit \c i of a payload is bit <tt>7 - i % 8</tt> of byte
+/// <tt>i / 8</tt>.
+struct fapi_uci_record {
+  static constexpr seam_id id = seam_id::fapi_uci;
+
+  /// Values of \c pdu_type.
+  static constexpr uint8_t pdu_pusch       = 0;
+  static constexpr uint8_t pdu_pucch_f0_f1 = 1;
+  static constexpr uint8_t pdu_pucch_f2_f4 = 2;
+  /// Flags of \c flags.
+  static constexpr uint8_t flag_sr_present     = 1U << 0U;
+  static constexpr uint8_t flag_sr_detected    = 1U << 1U;
+  static constexpr uint8_t flag_harq_present   = 1U << 2U;
+  static constexpr uint8_t flag_csi1_present   = 1U << 3U;
+  static constexpr uint8_t flag_csi2_present   = 1U << 4U;
+  static constexpr uint8_t flag_harq_truncated = 1U << 5U;
+  static constexpr uint8_t flag_csi1_truncated = 1U << 6U;
+  static constexpr uint8_t flag_csi2_truncated = 1U << 7U;
+  /// Values of the detection status fields: CRC pass, CRC failure, DTX, no DTX and DTX not checked, as in FAPI.
+  /// PUCCH formats 0 and 1 report one value per HARQ-ACK bit in \c harq instead: 0 NACK, 1 ACK, 2 DTX.
+
+  uint32_t handle;
+  uint16_t rnti;
+  uint8_t  pdu_type;
+  /// PUCCH format, 0 to 4.
+  uint8_t pucch_format;
+  uint8_t valid;
+  uint8_t flags;
+  /// SR payload of PUCCH formats 2 to 4 and its size in bits.
+  uint8_t sr_bits;
+  uint8_t sr_nof_bits;
+  float   sinr_db;
+  int32_t ta_offset_ns;
+  float   rssi_dbfs;
+  float   rsrp_dbfs;
+  uint8_t harq_status;
+  uint8_t csi1_status;
+  uint8_t csi2_status;
+  uint8_t reserved;
+  /// Numbers of bits that the PHY reported, before any truncation of the payloads below.
+  uint16_t harq_nof_bits;
+  uint16_t csi1_nof_bits;
+  uint16_t csi2_nof_bits;
+  uint16_t reserved2;
+  uint8_t  harq[fapi_uci_max_harq_bytes];
+  uint8_t  csi1[fapi_uci_max_csi_part1_bytes];
+  uint8_t  csi2[fapi_uci_max_csi_part2_bytes];
+};
+
+/// \brief Record of seam \c fapi.srs: one SRS.indication message, without its channel matrix.
+struct fapi_srs_record {
+  static constexpr seam_id id = seam_id::fapi_srs;
+
+  /// Flags of \c flags.
+  static constexpr uint8_t flag_has_matrix      = 1U << 0U;
+  static constexpr uint8_t flag_has_positioning = 1U << 1U;
+
+  uint32_t handle;
+  uint16_t rnti;
+  uint8_t  valid;
+  uint8_t  flags;
+  int32_t  ta_offset_ns;
+  /// Dimensions of the channel matrix that the indication carries.
+  uint8_t  nof_rx_ports;
+  uint8_t  nof_tx_ports;
+  uint16_t reserved;
+  /// Positioning report: RSRP in dBFS.
+  float rsrp_dbfs;
+};
+
+/// \brief Record of seam \c fapi.rach: one detected preamble of a RACH.indication message.
+struct fapi_rach_record {
+  static constexpr seam_id id = seam_id::fapi_rach;
+
+  uint32_t handle;
+  uint8_t  symbol_index;
+  uint8_t  slot_index;
+  uint8_t  ra_index;
+  uint8_t  preamble_index;
+  /// Fields that the PHY reported: \c fapi_valid_ta, \c fapi_valid_rssi for the power and \c fapi_valid_sinr.
+  uint8_t valid;
+  uint8_t reserved[3];
+  int32_t ta_offset_ns;
+  /// Power of the preamble in dBFS.
+  float power_dbfs;
+  float snr_db;
+  /// Average RSSI of the occasion in dBFS. Valid with \c fapi_valid_rsrp.
+  float avg_rssi_dbfs;
+};
+
+/// \brief Record of seam \c fapi.rx_data: size of the transport block of one Rx_Data.indication message.
+struct fapi_rx_data_record {
+  static constexpr seam_id id = seam_id::fapi_rx_data;
+
+  uint32_t handle;
+  uint16_t rnti;
+  uint8_t  harq_id;
+  /// RAPID of a Msg3, or 0xff.
+  uint8_t  rapid;
+  uint32_t tb_bytes;
+};
+
+/// \brief Record of seam \c slice.allocation: RB limits of one slice of a cell and the RBs it holds in a slot.
+///
+/// The header of the record carries the cell and the slot. A slot produces one record per slice.
+struct slice_allocation_record {
+  static constexpr seam_id id = seam_id::slice_allocation;
+
+  /// Value of \c sd when the S-NSSAI has no slice differentiator.
+  static constexpr uint32_t no_sd = 0xffffff;
+
+  /// PLMN identity in BCD form.
+  uint32_t plmn_bcd;
+  uint32_t sd;
+  uint8_t  sst;
+  /// Identifier of the slice in the scheduler of the cell. Slices 0 and 1 are the default SRB and DRB slices.
+  uint8_t slice_id;
+  uint8_t priority;
+  uint8_t nof_slices;
+  /// Dedicated, dedicated plus prioritized, and dedicated plus prioritized plus shared RBs.
+  uint16_t ded_rbs;
+  uint16_t min_rbs;
+  uint16_t max_rbs;
+  /// RBs of the PDSCHs and PUSCHs that the slice holds in the slot.
+  uint16_t pdsch_rbs;
+  uint16_t pusch_rbs;
+  /// RBs of the downlink bandwidth of the cell, to convert the limits into ratios.
+  uint16_t cell_nof_rbs;
+};
+
+/// [Implementation-defined] Largest number of bytes of one part of a CSI report that a record of seam \c uci.csi_raw
+/// holds. The MAC handles CSI reports of at most 101 bits.
+constexpr unsigned uci_csi_raw_max_part_bytes = 16;
+
+/// \brief Record of seam \c uci.csi_raw: one CSI report of a UCI indication, as the MAC receives it.
+///
+/// The record exists for the reports that the PHY decoded and whose CSI report configuration the MAC knows. The
+/// payloads are the bits as decoded, not interpreted. Bit \c i of a payload is bit <tt>7 - i % 8</tt> of byte
+/// <tt>i / 8</tt>. The header of the record carries the cell, the slot of the UCI and the RNTI.
+struct uci_csi_raw_record {
+  static constexpr seam_id id = seam_id::uci_csi_raw;
+
+  /// Values of \c channel.
+  static constexpr uint8_t channel_pucch = 0;
+  static constexpr uint8_t channel_pusch = 1;
+  /// Flag of \c flags: the report has a second part.
+  static constexpr uint8_t flag_part2_present = 1U << 0U;
+
+  uint16_t du_ue_index;
+  uint16_t rnti;
+  /// \c CSI-ReportConfigId of the report, as per TS 38.331. Values: {0, ..., 47}.
+  uint8_t report_cfg_id;
+  uint8_t channel;
+  uint8_t flags;
+  uint8_t reserved;
+  /// Numbers of bits of the two parts.
+  uint16_t part1_nof_bits;
+  uint16_t part2_nof_bits;
+  uint8_t  part1[uci_csi_raw_max_part_bytes];
+  uint8_t  part2[uci_csi_raw_max_part_bytes];
+};
+
+/// \brief Record of seam \c rlc.dl_buffer_state: one buffer state that a transmitting RLC entity reports to the MAC.
+struct rlc_dl_buffer_state_record {
+  static constexpr seam_id id = seam_id::rlc_dl_buffer_state;
+
+  /// Flag of \c flags: \c hol_toa_monotonic_ns holds the arrival of the head-of-line packet.
+  static constexpr uint8_t flag_hol_toa_valid = 1U << 0U;
+
+  uint16_t du_ue_index;
+  uint8_t  lcid;
+  uint8_t  flags;
+  /// Bytes pending for transmission in the RLC entity.
+  uint32_t pending_bytes;
+  /// Monotonic time of arrival of the oldest SDU or retransmission that is queued, in nanoseconds.
+  uint64_t hol_toa_monotonic_ns;
+};
+
+/// \brief Record of seam \c sched.input: one indication that the MAC hands to the scheduler.
+///
+/// The fields that the kind of the indication does not use are zero. The header of the record carries the cell, the
+/// RNTI when the indication states it, and the slot of reception of a PHR and of a Timing Advance Report.
+struct sched_input_record {
+  static constexpr seam_id id = seam_id::sched_input;
+
+  /// Values of \c kind.
+  static constexpr uint8_t kind_ul_bsr          = 0;
+  static constexpr uint8_t kind_ul_phr          = 1;
+  static constexpr uint8_t kind_dl_mac_ce       = 2;
+  static constexpr uint8_t kind_dl_buffer_state = 3;
+  static constexpr uint8_t kind_ul_ta_report    = 4;
+  static constexpr uint8_t kind_crnti_ce        = 5;
+  /// Flags of \c flags.
+  static constexpr uint8_t flag_p_cmax_valid = 1U << 0U;
+  /// The PHR has more entries than the one that the record holds, see \c nof_ph_entries.
+  static constexpr uint8_t flag_ph_truncated = 1U << 1U;
+  /// Value of \c rnti when the indication does not state it.
+  static constexpr uint16_t no_rnti = 0xffff;
+  /// Number of logical channel groups, as per TS 38.321.
+  static constexpr unsigned nof_lcgs = 8;
+
+  uint16_t du_ue_index;
+  uint16_t rnti;
+  uint8_t  kind;
+  uint8_t  flags;
+  /// UL BSR: format as per TS 38.321, Section 6.1.3.1: 0 short, 1 long, 2 short truncated, 3 long truncated.
+  uint8_t bsr_format;
+  /// UL BSR: bit \c i is set when the report holds the buffer size of LCG \c i.
+  uint8_t lcg_bitmap;
+  /// UL BSR: buffer size of each reported LCG in bytes, indexed by LCG ID.
+  uint32_t lcg_buffer_bytes[nof_lcgs];
+  /// PHR: type of the PH field (0 type 1, 1 type 2, 2 type 3) and serving cell of the first entry of the report.
+  uint8_t ph_type;
+  uint8_t serv_cell_index;
+  /// PHR: number of entries of the report. The record holds the first one.
+  uint8_t nof_ph_entries;
+  /// DL buffer state: LCID of the bearer. DL MAC CE: LCID of the DL-SCH, as per TS 38.321, Table 6.2.1-1.
+  uint8_t lcid;
+  /// PHR: power headroom interval in dB, as per TS 38.133, Table 10.1.17.1-1.
+  int8_t ph_db_min;
+  int8_t ph_db_max;
+  /// PHR: P_CMAX,f,c interval in dBm, as per TS 38.133, Table 10.1.18.1-1. Valid with \c flag_p_cmax_valid.
+  int8_t p_cmax_dbm_min;
+  int8_t p_cmax_dbm_max;
+  /// DL buffer state: bytes pending in the RLC entity of the bearer.
+  uint32_t dl_buffer_bytes;
+  /// Timing Advance Report: T_TA in microseconds.
+  uint32_t ul_ta_us;
+};
+
+/// \brief Record of seam \c sched.harq: one event of a HARQ process of the scheduler.
+///
+/// The header of the record carries the RNTI and the slot: of the PDSCH or PUSCH for a transmission, of the expected
+/// HARQ-ACK or CRC for a feedback, and the slot at which the scheduler gave up for a timeout. It carries no cell: the
+/// HARQ manager of a cell does not know its index.
+struct sched_harq_record {
+  static constexpr seam_id id = seam_id::sched_harq;
+
+  /// Values of \c direction.
+  static constexpr uint8_t direction_dl = 0;
+  static constexpr uint8_t direction_ul = 1;
+  /// Values of \c event.
+  static constexpr uint8_t event_new_tx   = 0;
+  static constexpr uint8_t event_retx     = 1;
+  static constexpr uint8_t event_feedback = 2;
+  static constexpr uint8_t event_timeout  = 3;
+  /// Values of \c feedback. A DL process reports the HARQ-ACK and an UL process the CRC as ACK or NACK.
+  static constexpr uint8_t feedback_nack = 0;
+  static constexpr uint8_t feedback_ack  = 1;
+  static constexpr uint8_t feedback_dtx  = 2;
+  /// Timeout: no HARQ-ACK or CRC arrived for the transmission.
+  static constexpr uint8_t feedback_missing = 3;
+  /// Timeout: the scheduler did not retransmit in time.
+  static constexpr uint8_t feedback_not_rescheduled = 4;
+  /// The event is a transmission.
+  static constexpr uint8_t feedback_none = 0xff;
+  /// Value of \c rv for the events that are not a transmission.
+  static constexpr uint8_t no_rv = 0xff;
+  /// Flag of \c flags: the transport block leaves the process without having been acknowledged.
+  static constexpr uint8_t flag_tb_discarded = 1U << 0U;
+
+  uint16_t du_ue_index;
+  uint16_t rnti;
+  uint8_t  direction;
+  uint8_t  event;
+  uint8_t  harq_process_id;
+  /// New data indicator of the transport block.
+  uint8_t ndi;
+  /// Redundancy version of the transmission, or \c no_rv.
+  uint8_t rv;
+  /// MCS index and MCS table (the value of the PDSCH or PUSCH MCS table enumeration) of the last transmission.
+  uint8_t mcs;
+  uint8_t mcs_table;
+  uint8_t nof_layers;
+  /// Retransmissions of the transport block so far, and the number after which it is discarded.
+  uint8_t nof_retxs;
+  uint8_t max_nof_harq_retxs;
+  uint8_t feedback;
+  uint8_t flags;
+  /// Transport block size in bytes.
+  uint32_t tbs_bytes;
+};
+
+/// \brief Record of seam \c ue.lifecycle: the MAC scheduler accepted a request that creates, reconfigures or removes
+/// a UE, or was told that the UE applied its configuration.
+///
+/// The header of the record carries the index of the primary cell and the C-RNTI when the request states it.
+struct ue_lifecycle_record {
+  static constexpr seam_id id = seam_id::ue_lifecycle;
+
+  /// Values of \c event.
+  static constexpr uint8_t event_creation        = 0;
+  static constexpr uint8_t event_reconfiguration = 1;
+  static constexpr uint8_t event_config_applied  = 2;
+  static constexpr uint8_t event_removal         = 3;
+  /// Flags of \c flags, for a creation: the UE starts without its dedicated configuration; the UE expects a
+  /// contention-free random access.
+  static constexpr uint8_t flag_starts_in_fallback = 1U << 0U;
+  static constexpr uint8_t flag_cfra               = 1U << 1U;
+  /// Value of \c crnti when the request does not state it.
+  static constexpr uint16_t no_rnti = 0xffff;
+
+  uint16_t du_ue_index;
+  uint16_t crnti;
+  /// Index of the primary cell within the DU.
+  uint16_t pcell_index;
+  uint8_t  event;
+  uint8_t  flags;
+};
+
+/// \brief Record of seam \c rrc.procedure: an RRC procedure of a UE started or completed in the CU-CP.
+///
+/// The header of the record carries the C-RNTI. The records join those of \c ue.identity on the CU-CP UE index, or on
+/// the PCI and the C-RNTI.
+struct rrc_procedure_record {
+  static constexpr seam_id id = seam_id::rrc_procedure;
+
+  /// Values of \c procedure.
+  static constexpr uint8_t procedure_setup           = 0;
+  static constexpr uint8_t procedure_reconfiguration = 1;
+  static constexpr uint8_t procedure_reestablishment = 2;
+  static constexpr uint8_t procedure_release         = 3;
+  /// Values of \c event.
+  static constexpr uint8_t event_started   = 0;
+  static constexpr uint8_t event_completed = 1;
+  /// Values of \c outcome.
+  static constexpr uint8_t outcome_success = 0;
+  static constexpr uint8_t outcome_failure = 1;
+  /// The event is the start of a procedure.
+  static constexpr uint8_t outcome_none = 0xff;
+
+  /// UE index in the CU-CP.
+  uint64_t cu_cp_ue_index;
+  /// Completed: time since the start of the procedure in microseconds.
+  uint32_t duration_us;
+  uint16_t crnti;
+  uint16_t pci;
+  uint8_t  procedure;
+  uint8_t  event;
+  uint8_t  outcome;
+  uint8_t  reserved[5];
+};
+
+/// \brief Record of seam \c ngap.procedure: an NGAP procedure of a UE started or completed in the CU-CP.
+///
+/// The records join those of \c ue.identity and \c rrc.procedure on the CU-CP UE index.
+struct ngap_procedure_record {
+  static constexpr seam_id id = seam_id::ngap_procedure;
+
+  /// Values of \c procedure, the elementary procedures of TS 38.413.
+  static constexpr uint8_t procedure_initial_context_setup        = 0;
+  static constexpr uint8_t procedure_ue_context_release           = 1;
+  static constexpr uint8_t procedure_pdu_session_resource_setup   = 2;
+  static constexpr uint8_t procedure_pdu_session_resource_modify  = 3;
+  static constexpr uint8_t procedure_pdu_session_resource_release = 4;
+  /// Values of \c event.
+  static constexpr uint8_t event_started   = 0;
+  static constexpr uint8_t event_completed = 1;
+  /// Values of \c outcome.
+  static constexpr uint8_t outcome_success = 0;
+  static constexpr uint8_t outcome_failure = 1;
+  /// The event is the start of a procedure.
+  static constexpr uint8_t outcome_none = 0xff;
+
+  /// UE index in the CU-CP.
+  uint64_t cu_cp_ue_index;
+  /// AMF UE NGAP ID and RAN UE NGAP ID, as per TS 38.413.
+  uint64_t amf_ue_ngap_id;
+  uint32_t ran_ue_ngap_id;
+  /// Completed: time since the start of the procedure in microseconds.
+  uint32_t duration_us;
+  uint8_t  procedure;
+  uint8_t  event;
+  uint8_t  outcome;
+  uint8_t  reserved[5];
+};
+
+/// \brief Record of seam \c e1ap.bearer: an E1AP bearer context procedure started or completed in the CU-CP.
+///
+/// The records join those of \c ue.identity, \c rrc.procedure and \c ngap.procedure on the CU-CP UE index.
+struct e1ap_bearer_record {
+  static constexpr seam_id id = seam_id::e1ap_bearer;
+
+  /// Values of \c procedure, the bearer context procedures of TS 37.483.
+  static constexpr uint8_t procedure_bearer_context_setup        = 0;
+  static constexpr uint8_t procedure_bearer_context_modification = 1;
+  static constexpr uint8_t procedure_bearer_context_release      = 2;
+  /// Values of \c event.
+  static constexpr uint8_t event_started   = 0;
+  static constexpr uint8_t event_completed = 1;
+  /// Values of \c outcome.
+  static constexpr uint8_t outcome_success = 0;
+  static constexpr uint8_t outcome_failure = 1;
+  /// The event is the start of a procedure.
+  static constexpr uint8_t outcome_none = 0xff;
+  /// Flag of \c flags: the CU-UP had assigned its identifier when the procedure started.
+  static constexpr uint8_t flag_cu_up_ue_e1ap_id_valid = 1U << 0U;
+
+  /// UE index in the CU-CP.
+  uint64_t cu_cp_ue_index;
+  /// gNB-CU-CP UE E1AP ID and gNB-CU-UP UE E1AP ID, as per TS 37.483.
+  uint32_t gnb_cu_cp_ue_e1ap_id;
+  uint32_t gnb_cu_up_ue_e1ap_id;
+  /// Completed: time since the start of the procedure in microseconds.
+  uint32_t duration_us;
+  uint8_t  procedure;
+  uint8_t  event;
+  uint8_t  outcome;
+  uint8_t  flags;
+};
+
+} // namespace seams
+} // namespace ocudu

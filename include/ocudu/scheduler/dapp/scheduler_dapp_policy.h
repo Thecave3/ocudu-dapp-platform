@@ -14,6 +14,7 @@
 namespace ocudu {
 
 class scheduler_policy;
+class slot_control_plane;
 class slot_point;
 class sched_slot_ul_result_reader;
 
@@ -43,6 +44,9 @@ struct scheduler_dapp_guardrails {
   /// Uplink slots kept for spectrum sensing: no new PUSCH on any PRB of them (dapp.sensing_slots, quiet_pusch).
   /// Retransmissions, PUCCH and SRS are not affected.
   dapp::sensing_slot_schedule quiet_slots;
+  /// Slot control plane of the scheduler. With it, the quiet windows and the sensing-slot schedule that slot
+  /// actuations set are enforced as the quiet reservations and \c quiet_slots are.
+  std::shared_ptr<slot_control_plane> slot_control;
 };
 
 enum class scheduler_dapp_policy_mode : uint8_t {

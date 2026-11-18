@@ -11,10 +11,6 @@
 using namespace asn1;
 using namespace asn1::e2sm;
 
-template const asn1::detail::dyn_array_ops asn1::dyn_array<asn1::e2sm::supported_sul_band_list_l::value_type>::ops;
-template const asn1::detail::dyn_array_ops asn1::dyn_array<asn1::e2sm::nr_freq_band_list_l::value_type>::ops;
-template const asn1::detail::dyn_array_ops asn1::dyn_array<asn1::e2sm::ue_id_gnb_cu_f1ap_id_list_l::value_type>::ops;
-template const asn1::detail::dyn_array_ops asn1::dyn_array<asn1::e2sm::ue_id_gnb_cu_cp_e1ap_id_list_l::value_type>::ops;
 template const asn1::detail::dyn_array_ops asn1::dyn_array<asn1::e2sm::bin_range_list_l::value_type>::ops;
 template const asn1::detail::dyn_array_ops asn1::dyn_array<asn1::e2sm::dist_meas_bin_range_list_l::value_type>::ops;
 template const asn1::detail::dyn_array_ops asn1::dyn_array<asn1::e2sm::label_info_list_l::value_type>::ops;

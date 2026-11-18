@@ -25,6 +25,7 @@
 #include "lib/du/du_high/du_high_impl.h"
 #include "lib/gtpu/gtpu_teid_pool_impl.h"
 #include "lib/mac/mac_ul/ul_bsr.h"
+#include "tests/benchmarks/instrumentation/bench_observation.h"
 #include "tests/test_doubles/du/test_du_high_worker_manager.h"
 #include "tests/test_doubles/f1ap/f1ap_test_messages.h"
 #include "tests/test_doubles/mac/dummy_phy_cell_operation_controller.h"
@@ -609,6 +610,7 @@ public:
     dependencies.du_notifier        = &metrics_handler;
     dependencies.mac_p              = &mac_pcap;
     dependencies.rlc_p              = &rlc_pcap;
+    dependencies.slot_control       = observation.plane;
     phy_cell_op_ctrls.resize(cfg.ran.cells.size());
     for (auto& ctrl : phy_cell_op_ctrls) {
       dependencies.phy_cell_op_controllers.push_back(&ctrl);
@@ -1158,6 +1160,8 @@ public:
   /// One PHY cell operation controller per cell, declared before the dependencies that point at them.
   std::vector<dummy_phy_cell_operation_controller> phy_cell_op_ctrls;
   du_high_dependencies                             dependencies{};
+  /// Seams and slot control plane as an E3 agent would hold them, see \c bench_observation.
+  bench_observation observation;
   /// Size of the DL buffer status to push for DL Tx.
   unsigned     f1u_dl_pdu_bytes_per_slot;
   units::bytes f1u_pdu_size{DEFAULT_DL_PDU_SIZE};

@@ -16,6 +16,26 @@
 
 namespace ocudu {
 
+/// Sends the RIC Indications of one report action of a subscription when its service model has one to report.
+class e2ap_indication_sender final : public e2sm_indication_sender
+{
+public:
+  e2ap_indication_sender(e2_message_notifier&          notif_,
+                         const e2_subscription_info_t& subscription_info_,
+                         const ric_action_t&           action_,
+                         ocudulog::basic_logger&       logger_);
+
+  // See interface for documentation.
+  void send_report(const byte_buffer& ind_hdr, const byte_buffer& ind_msg) override;
+
+private:
+  e2_message_notifier&         notifier;
+  asn1::e2ap::ric_request_id_s request_id;
+  uint16_t                     ran_function_id;
+  uint16_t                     ric_action_id;
+  ocudulog::basic_logger&      logger;
+};
+
 /// E2 INDICATION procedure will be used to send the measurement data to the RIC in response to the E2 SUBSCRIPTION
 /// REQUEST, it will execute periodically until the E2 SUBSCRIPTION DELETE REQUEST is received.
 class e2ap_indication_procedure

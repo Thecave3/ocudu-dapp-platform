@@ -276,15 +276,18 @@ class PackedStoreLayoutTests(unittest.TestCase):
 
     # -- pusch_crc (26 B) ---------------------------------------------------
     def test_pusch_crc_round_trip(self):
-        metadata = header(kind=2) + _PUSCH_CRC.pack(0x4602, 512, 7, 2, 1)
+        metadata = header(kind=2) + _PUSCH_CRC.pack(0x4602, 512, 7, 2, 1, 0)
         self.assertEqual(len(metadata), SIZEOF_PUSCH_CRC)
         record = decode_store_publication(STORE_INTERFACES["pusch.crc"], metadata, b"\x01")
         self.assertIsInstance(record, PuschCrcRecord)
         self.assertEqual(record.rnti, 0x4602)
         self.assertEqual((record.radio_slot.sfn, record.radio_slot.slot, record.radio_slot.numerology), (512, 7, 2))
         self.assertIs(record.crc_ok, True)
-        metadata = header(kind=2) + _PUSCH_CRC.pack(0x4602, 512, 7, 2, 0)
-        self.assertIs(decode_store_publication(STORE_INTERFACES["pusch.crc"], metadata, b"\x00").crc_ok, False)
+        self.assertIsNone(record.nof_codeblocks)
+        metadata = header(kind=2) + _PUSCH_CRC.pack(0x4602, 512, 7, 2, 0, 37)
+        record = decode_store_publication(STORE_INTERFACES["pusch.crc"], metadata, b"\x00")
+        self.assertIs(record.crc_ok, False)
+        self.assertEqual(record.nof_codeblocks, 37)
 
     # -- srs (66 B) ---------------------------------------------------------
     def test_srs_round_trip(self):
@@ -405,7 +408,7 @@ class PackedStoreLayoutTests(unittest.TestCase):
             self.assertEqual(getattr(record.grant, name), expected, f"grid grant field {name}")
 
     def test_truncated_metadata_and_bad_header_rejected(self):
-        good = header(kind=2) + _PUSCH_CRC.pack(1, 2, 3, 0, 1)
+        good = header(kind=2) + _PUSCH_CRC.pack(1, 2, 3, 0, 1, 0)
         # Truncated header -> ValueError; truncated body -> struct.error.
         with self.assertRaises(ValueError):
             decode_store_publication(STORE_INTERFACES["pusch.crc"], good[: _HEADER.size - 1], b"")
@@ -576,223 +579,6 @@ class NormalizeTests(unittest.TestCase):
         self.assertEqual(mgmt.unwrap_typed_value(("bytesValue", b"\x01\x02")), "hex:0102")
         self.assertEqual(mgmt.unwrap_typed_value(42), 42)
 
-
-# ---------------------------------------------------------------------------
-# Class-C FlatBuffers decoding
-# ---------------------------------------------------------------------------
-
-try:
-    import flatbuffers  # noqa: F401
-    import numpy as np
-
-    from ocudu_e3 import classc  # adds _classc_fbs to sys.path
-    from Ocudu.Dapp.ClassC.V1 import (  # noqa: E402
-        ElementType,
-        Id128,
-        ObservationContext,
-        PublicationEnvelope,
-        PublicationKind,
-        PublicationMetadata,
-        RadioTime,
-        SpectrumMetadata,
-        SrsIsacMetadata,
-        TensorDescriptor,
-    )
-
-    HAVE_CLASSC = True
-except ImportError:  # pragma: no cover - optional dependency missing
-    HAVE_CLASSC = False
-
-
-def _build_context(builder, *, sfn, slot, numerology, cell_id, obs_ns, ref_hz, ue_token_low=None):
-    ObservationContext.Start(builder)
-    ObservationContext.AddRadioTime(
-        builder, RadioTime.CreateRadioTime(builder, sfn, slot, numerology, 0x3FFF)
-    )
-    ObservationContext.AddCellId(builder, cell_id)
-    ObservationContext.AddObservationTimeNs(builder, obs_ns)
-    if ue_token_low is not None:
-        ObservationContext.AddUeToken(builder, Id128.CreateId128(builder, ue_token_low, 0))
-    ObservationContext.AddReferenceFrequencyHz(builder, ref_hz)
-    return ObservationContext.End(builder)
-
-
-def _build_tensor_descriptor(builder, element_type, byte_length):
-    TensorDescriptor.Start(builder)
-    TensorDescriptor.AddElementType(builder, element_type)
-    TensorDescriptor.AddByteOffset(builder, 0)
-    TensorDescriptor.AddByteLength(builder, byte_length)
-    return TensorDescriptor.End(builder)
-
-
-def _finish_envelope(builder, *, kind, metadata_type, metadata_off, context_off, tensor_off, sequence):
-    PublicationEnvelope.Start(builder)
-    PublicationEnvelope.AddPublicationKind(builder, kind)
-    PublicationEnvelope.AddPublicationSequence(builder, sequence)
-    PublicationEnvelope.AddContext(builder, context_off)
-    PublicationEnvelope.AddTensor(builder, tensor_off)
-    PublicationEnvelope.AddMetadataType(builder, metadata_type)
-    PublicationEnvelope.AddMetadata(builder, metadata_off)
-    envelope = PublicationEnvelope.End(builder)
-    builder.Finish(envelope, file_identifier=b"OCC3")
-    return bytes(builder.Output())
-
-
-def _float32_to_bf16_bytes(values: "np.ndarray") -> bytes:
-    """Truncate float32 to bfloat16 (the top half of the binary32)."""
-    return ((values.astype(np.float32).view("<u4") >> 16).astype("<u2")).tobytes()
-
-
-@unittest.skipUnless(HAVE_CLASSC, "flatbuffers and numpy are required for Class-C tests")
-class ClassCDecodeTests(unittest.TestCase):
-    RX, SYMBOLS, SUBCARRIERS = 2, 2, 24  # 2 PRBs
-    SCALE = 2.0
-
-    def _spectrum_envelope(self):
-        n = self.RX * self.SYMBOLS * self.SUBCARRIERS
-        grid = (np.arange(n, dtype=np.float32) - 3.0) + 1j * (np.arange(n, dtype=np.float32) * 0.5)
-        grid = grid.astype(np.complex64)
-        tensor = (grid * self.SCALE).astype(np.complex64).tobytes()
-
-        builder = flatbuffers.Builder(1024)
-        occupancy = builder.CreateByteVector(bytes([2, 3, 4, 0]))  # symbol_prb: 2 symbols x 2 PRBs
-        SpectrumMetadata.Start(builder)
-        SpectrumMetadata.AddBandwidthHz(builder, 20_000_000)
-        SpectrumMetadata.AddRxPorts(builder, self.RX)
-        SpectrumMetadata.AddSymbols(builder, self.SYMBOLS)
-        SpectrumMetadata.AddSubcarriers(builder, self.SUBCARRIERS)
-        SpectrumMetadata.AddScale(builder, self.SCALE)
-        SpectrumMetadata.AddOccupancyAnnotations(builder, occupancy)
-        SpectrumMetadata.AddPlanGeneration(builder, 9)
-        SpectrumMetadata.AddOccupancyGranularity(builder, 2)  # symbol_prb
-        SpectrumMetadata.AddOccupancyComplete(builder, True)
-        meta = SpectrumMetadata.End(builder)
-        descriptor = _build_tensor_descriptor(builder, ElementType.ElementType.ComplexFp32, len(tensor))
-        context = _build_context(
-            builder, sfn=200, slot=5, numerology=1, cell_id=3, obs_ns=123_456_789, ref_hz=3_500_000_000
-        )
-        metadata = _finish_envelope(
-            builder,
-            kind=PublicationKind.PublicationKind.Spectrum,
-            metadata_type=PublicationMetadata.PublicationMetadata.SpectrumMetadata,
-            metadata_off=meta,
-            context_off=context,
-            tensor_off=descriptor,
-            sequence=42,
-        )
-        return metadata, tensor, grid
-
-    def test_decode_spectrum(self):
-        metadata, tensor, grid = self._spectrum_envelope()
-        snapshot = classc.decode_spectrum(metadata, tensor)
-        self.assertEqual(snapshot.publication_sequence, 42)
-        self.assertEqual((snapshot.sfn, snapshot.slot, snapshot.numerology), (200, 5, 1))
-        self.assertEqual(snapshot.cell_id, 3)
-        self.assertEqual(snapshot.observation_time_ns, 123_456_789)
-        self.assertEqual(snapshot.reference_frequency_hz, 3_500_000_000)
-        self.assertEqual(snapshot.bandwidth_hz, 20_000_000)
-        self.assertEqual((snapshot.rx_ports, snapshot.symbols, snapshot.subcarriers), (2, 2, 24))
-        self.assertEqual(snapshot.scale, self.SCALE)
-        self.assertEqual(snapshot.plan_generation, 9)
-        self.assertEqual(snapshot.occupancy_granularity, "symbol_prb")
-        self.assertTrue(snapshot.occupancy_complete)
-        self.assertEqual(snapshot.nof_prb, 2)
-        self.assertEqual(snapshot.subcarrier_spacing_hz, 30_000)
-        self.assertEqual(snapshot.grid.shape, (2, 2, 24))
-        self.assertEqual(snapshot.grid.dtype, np.complex64)
-        # The decoder divides the scaled tensor back down.
-        np.testing.assert_allclose(snapshot.grid.reshape(-1), grid, rtol=1e-6)
-        self.assertIsNotNone(snapshot.occupancy)
-        self.assertEqual(snapshot.occupancy.shape, (2, 2))
-        np.testing.assert_array_equal(snapshot.occupancy, np.array([[2, 3], [4, 0]]))
-        self.assertEqual(snapshot.prb_power().shape, (2, 2))
-        centers = snapshot.prb_center_frequencies_hz()
-        self.assertEqual(centers.shape, (2,))
-        self.assertAlmostEqual(centers[1] - centers[0], 12 * 30_000)
-
-    def test_decode_spectrum_rejects_bad_identifier_and_kind(self):
-        with self.assertRaises(ValueError):
-            classc.decode_spectrum(b"\x00" * 32, b"")
-        metadata, tensor, _grid = self._spectrum_envelope()
-        with self.assertRaises(ValueError):
-            classc.decode_srs_isac(metadata, tensor)  # spectrum envelope is not SrsIsac
-
-    def test_decode_spectrum_rejects_tensor_size_mismatch(self):
-        metadata, tensor, _grid = self._spectrum_envelope()
-        with self.assertRaises(ValueError):
-            classc.decode_spectrum(metadata, tensor[:-8])
-
-    def test_decode_srs_isac_bf16(self):
-        rx, tx, points = 2, 1, 8
-        n = rx * tx * points
-        # Values exactly representable in bfloat16 so the round trip is exact.
-        re = np.array([1.0, -2.0, 0.5, 4.0, -0.25, 3.0, -1.5, 8.0] * (n // 8), dtype=np.float32)
-        im = np.array([0.5, 1.0, -4.0, 0.125, 2.0, -8.0, 0.75, -1.0] * (n // 8), dtype=np.float32)
-        interleaved = np.empty(2 * n, dtype=np.float32)
-        interleaved[0::2] = re
-        interleaved[1::2] = im
-        tensor = _float32_to_bf16_bytes(interleaved)
-
-        builder = flatbuffers.Builder(1024)
-        SrsIsacMetadata.Start(builder)
-        SrsIsacMetadata.AddSrsResourceId(builder, 3)
-        SrsIsacMetadata.AddSrsConfigId(builder, 1)
-        SrsIsacMetadata.AddRxPorts(builder, rx)
-        SrsIsacMetadata.AddTxPorts(builder, tx)
-        SrsIsacMetadata.AddCombSize(builder, 4)
-        SrsIsacMetadata.AddCombOffset(builder, 1)
-        SrsIsacMetadata.AddFirstSubcarrier(builder, 24)
-        SrsIsacMetadata.AddSubcarrierSpacingHz(builder, 30_000)
-        SrsIsacMetadata.AddFrequencyPoints(builder, points)
-        SrsIsacMetadata.AddNoiseVariance(builder, 0.125)
-        SrsIsacMetadata.AddRsrp(builder, -70.5)
-        SrsIsacMetadata.AddEpre(builder, -72.0)
-        SrsIsacMetadata.AddTimingAdvanceNs(builder, -40)
-        SrsIsacMetadata.AddCfoHz(builder, 120)
-        meta = SrsIsacMetadata.End(builder)
-        descriptor = _build_tensor_descriptor(builder, ElementType.ElementType.ComplexBf16, len(tensor))
-        context = _build_context(
-            builder, sfn=10, slot=2, numerology=1, cell_id=1, obs_ns=55, ref_hz=3_600_000_000,
-            ue_token_low=0xABCD4601,
-        )
-        metadata = _finish_envelope(
-            builder,
-            kind=PublicationKind.PublicationKind.SrsIsac,
-            metadata_type=PublicationMetadata.PublicationMetadata.SrsIsacMetadata,
-            metadata_off=meta,
-            context_off=context,
-            tensor_off=descriptor,
-            sequence=7,
-        )
-        snapshot = classc.decode_srs_isac(metadata, tensor)
-        self.assertEqual(snapshot.publication_sequence, 7)
-        self.assertEqual(snapshot.rnti, 0x4601)  # ue_token low word
-        self.assertEqual((snapshot.sfn, snapshot.slot, snapshot.numerology), (10, 2, 1))
-        self.assertEqual(snapshot.cell_id, 1)
-        self.assertEqual(snapshot.observation_time_ns, 55)
-        self.assertEqual(snapshot.reference_frequency_hz, 3_600_000_000)
-        self.assertEqual(snapshot.srs_resource_id, 3)
-        self.assertEqual(snapshot.srs_config_id, 1)
-        self.assertEqual((snapshot.rx_ports, snapshot.tx_ports), (2, 1))
-        self.assertEqual(snapshot.comb_size, 4)
-        self.assertEqual(snapshot.first_subcarrier, 24)
-        self.assertEqual(snapshot.subcarrier_spacing_hz, 30_000)
-        self.assertEqual(snapshot.frequency_points, points)
-        self.assertEqual(snapshot.tone_spacing_hz, 120_000)
-        self.assertAlmostEqual(snapshot.noise_variance, 0.125)
-        self.assertAlmostEqual(snapshot.rsrp_db, -70.5)
-        self.assertAlmostEqual(snapshot.epre_db, -72.0)
-        self.assertEqual(snapshot.timing_advance_ns, -40)
-        self.assertEqual(snapshot.cfo_hz, 120)
-        self.assertEqual(snapshot.h.shape, (2, 1, 8))
-        self.assertEqual(snapshot.h.dtype, np.complex64)
-        expected = (re + 1j * im).astype(np.complex64).reshape(rx, tx, points)
-        np.testing.assert_array_equal(snapshot.h, expected)
-
-    def test_bf16_pairs_to_complex64(self):
-        values = np.array([1.5, -0.5, 2.0, 3.0], dtype=np.float32)
-        result = classc.bf16_pairs_to_complex64(_float32_to_bf16_bytes(values))
-        np.testing.assert_array_equal(result, np.array([1.5 - 0.5j, 2.0 + 3.0j], dtype=np.complex64))
 
 
 if __name__ == "__main__":

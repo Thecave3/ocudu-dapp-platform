@@ -4,9 +4,10 @@
 """OCUDU <-> libe3 interoperability report.
 
 Runs the fail-closed interop gate (scripts/check_dapp_interop_gate.py) against a build configured with
-OCUDU_DAPP_LIBE3_INTEROP=ON and renders what it proved: provenance (commits, submodules, patches,
-toolchain), every test with status, time and captured output, the coverage of libe3's E3AP procedures,
-the sessions the real libe3 dApp reported, and the pinned byte-exact vectors. Markdown is always written;
+OCUDU_DAPP_LIBE3_INTEROP=ON and renders what it proved for two libe3 variants, libe3 0.6.0 as it is
+upstream and the same libe3 with the proposed shared-grammar series: provenance (commits, submodules,
+series, toolchain), every test with status, time and captured output, the coverage of libe3's E3AP
+messages, the sessions the real libe3 dApp reported, and the pinned byte-exact vectors. Markdown is always written;
 a PDF when pdflatex is available. The exit code is the gate's, so CI can keep publishing the report of a
 failed run.
 """
@@ -27,37 +28,43 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 from check_dapp_interop_gate import REQUIRED
-from libe3_issue_coverage import BASELINE, TRACKER, issue_coverage
+from libe3_issue_coverage import APER, BASELINE, DISPOSITIONS, PROTOBUF, TRACKER, issue_coverage
 
 REPO = Path(__file__).resolve().parents[1]
 GATE = REPO / "scripts" / "check_dapp_interop_gate.py"
 PINNED = REPO / "python" / "tests" / "fixtures" / "libe3_vectors.json"
 PATCHES = REPO / "tests" / "interop" / "libe3" / "patches"
 PROCEDURES = ["SetupRequest", "SetupResponse", "SubscriptionRequest", "SubscriptionResponse", "SubscriptionDelete",
-              "IndicationMessage", "DAppControlAction", "DAppReport", "XAppControlAction", "ReleaseMessage", "MessageAck"]
-# Which summary flags of the end-to-end session exercise which procedures on the wire.
+              "IndicationMessage", "DAppControlAction", "ControlResponse", "DAppReport", "XAppControlAction",
+              "ReleaseMessage", "MessageAck"]
+# Which summary fields of the end-to-end session say that which messages crossed the wire.
 SESSION_STEPS = [
     ("setup", "setup completed", ["SetupRequest", "SetupResponse"]),
     ("subscribed", "subscription accepted", ["SubscriptionRequest", "SubscriptionResponse"]),
     ("indications", "indications received", ["IndicationMessage"]),
-    ("control_ack", "control action acknowledged", ["DAppControlAction", "MessageAck"]),
-    ("report_ack", "report acknowledged", ["DAppReport", "MessageAck"]),
+    ("control_response", "control answered with one E3-ControlResponse", ["DAppControlAction", "ControlResponse"]),
+    ("report_sequence", "report sent with its sequence id", ["DAppReport"]),
     ("xapp_controls", "xApp control action delivered to the dApp", ["XAppControlAction"]),
     ("unsubscribed", "subscription delete confirmed", ["SubscriptionDelete", "SubscriptionResponse"]),
-    ("released", "release accepted", ["ReleaseMessage"]),
+    ("released", "release sent", ["ReleaseMessage"]),
+]
+# The two libe3 builds the gate runs against the agent: CTest name prefix and what the build is.
+VARIANTS = [
+    ("upstream", "dapp_e3ap_libe3", "libe3 0.6.0 as it is upstream"),
+    ("shared", "dapp_e3ap_libe3_shared", "libe3 0.6.0 with the proposed shared-grammar series"),
 ]
 CATEGORIES = [
-    (r"^dapp_e3ap_libe3\.e2e_sctp$", "End to end against the upstream libe3 library, SCTP link layer"),
-    (r"^dapp_e3ap_libe3\.e2e_zmq$", "End to end against the upstream libe3 library, ZMQ link layer (ipc and tcp)"),
-    (r"^dapp_e3ap_libe3\.interop$", "Schema-level interoperability and Python (ocudu_e3.libe3) against libe3's encoder"),
-    (r"^dapp_e3ap_v2_codec\.", "E3AP-OCUDU-V2 APER codec (libe3's module + OCUDU additions; APER = Protobuf)"),
-    (r"^dapp_e3ap_libe3_codec\.", "libe3 profile of the E3AP-OCUDU-V2 APER codec against libe3's own vectors"),
-    (r"^dapp_e3ap_protobuf_codec\.", "E3AP Protobuf codec (hand-written; libe3 and OCUDU profiles)"),
-    (r"^dapp_e3ap_protobuf_conformance\.", "E3AP Protobuf codec against libprotobuf (libe3 and OCUDU schemas)"),
-    (r"^dapp_e3ap_sctp_server\..*libe3", "E3AP SCTP agent, libe3 profile"),
-    (r"^dapp_e3ap_sctp_server\..*protobuf", "E3AP SCTP agent, Protobuf peers (libe3 and OCUDU profiles)"),
-    (r"^dapp_e3ap_sctp_server\.", "E3AP SCTP agent, OCUDU profile and shared regions"),
-    (r"^dapp_e3ap_codec\.|^dapp_e3_aper_codec\.|^dapp_e3_python_codec\.", "Native E3AP and service-model codecs"),
+    (r"^dapp_e3ap_libe3\.e2e_sctp$", "End to end, libe3 0.6.0 as it is upstream, its POSIX link over SCTP"),
+    (r"^dapp_e3ap_libe3\.e2e_zmq$", "End to end, libe3 0.6.0 as it is upstream, its ZMQ link (ipc and tcp)"),
+    (r"^dapp_e3ap_libe3_shared\.e2e_sctp$", "End to end, libe3 0.6.0 with the proposed series, its POSIX link over SCTP"),
+    (r"^dapp_e3ap_libe3_shared\.e2e_zmq$", "End to end, libe3 0.6.0 with the proposed series, its ZMQ link (ipc and tcp)"),
+    (r"^dapp_e3ap_libe3\.interop$", "Shared grammar against libe3's grammar and libe3's encoder vectors (Python)"),
+    (r"^dapp_e3ap_libe3\.report$", "Integrity of this report and its gate"),
+    (r"^dapp_e3ap_asn1_codec\.", "Shared-grammar APER codec"),
+    (r"^dapp_e3ap_protobuf_codec\.", "Shared-grammar Protobuf codec (hand-written)"),
+    (r"^dapp_e3ap_protobuf_conformance\.", "Protobuf codec against libprotobuf (libe3's schema and the shared schema)"),
+    (r"^dapp_e3ap_sctp_server\.", "E3 agent procedures on the shared grammar"),
+    (r"^dapp_e3ap_codec\.|^dapp_e3_aper_codec\.|^dapp_e3_python_codec\.", "E3AP and service-model codecs"),
     (r"cross_language|python_codec", "Cross-language wire checks (Python client against the C++ agent)"),
     (r"shared_region", "Shared-memory region validation"),
     (r"telemetry_isolation|portable_data_store", "Telemetry store and producer isolation"),
@@ -85,7 +92,7 @@ def cache_value(build: Path, key: str) -> str:
 def provenance(build: Path) -> dict:
     binaries = {}
     for name in ("e3ap_test_server", "dapp_runtime_test", "dapp_telemetry_allocation_test", "libe3_interop_dapp",
-                 "libe3_interop_vectors"):
+                 "libe3_interop_vectors", "libe3_interop_dapp_shared", "libe3_interop_vectors_shared"):
         binary = build / "tests/unittests/dapp" / ("interop/libe3" if name.startswith("libe3_") else "") / name
         binaries[name] = (dt.datetime.fromtimestamp(binary.stat().st_mtime).isoformat(timespec="minutes")
                           if binary.is_file() else "not built")
@@ -158,10 +165,9 @@ def coverage(tests: list[dict], summaries: list[dict]) -> list[dict]:
     pinned = json.loads(PINNED.read_text()) if PINNED.exists() else {}
     vectors = {v["name"]: v for v in pinned.get("vectors", [])}
     protobuf_vectors = {v["name"]: v for v in pinned.get("protobuf_vectors", [])}
-    codec_ok = "dapp_e3ap_libe3_codec.decodes_and_reproduces_vectors_from_the_upstream_libe3_encoder" in passed
-    protobuf_ok = ("dapp_e3ap_protobuf_codec.decodes_and_reproduces_vectors_from_the_upstream_libe3_protobuf_encoder"
-                   in passed)
-    e2e_ok = bool({"dapp_e3ap_libe3.e2e_sctp", "dapp_e3ap_libe3.e2e_zmq"} & passed)
+    codec_ok = APER in passed
+    protobuf_ok = PROTOBUF in passed
+    e2e_ok = bool({f"{prefix}.e2e_{layer}" for _, prefix, _ in VARIANTS for layer in ("sctp", "zmq")} & passed)
     # Which link layers carried each procedure in a full session ("<transport>:test_full_session").
     on_wire: dict[str, set[str]] = {}
     for s in summaries:
@@ -171,7 +177,12 @@ def coverage(tests: list[dict], summaries: list[dict]) -> list[dict]:
             value = s.get(key)
             if value and value != "negative":
                 for proc in procs:
-                    on_wire.setdefault(proc, set()).add(f"{s.get('transport', '?')}/{s.get('encoding', 'asn1')}")
+                    on_wire.setdefault(proc, set()).add(
+                        f"{s.get('variant', 'upstream')}:{s.get('transport', '?')}/{s.get('encoding', 'asn1')}")
+        # A clean session must not see the deprecated acknowledgement at all.
+        if s.get("message_acks", 0):
+            on_wire.setdefault("MessageAck", set()).add(
+                f"{s.get('variant', 'upstream')}:{s.get('transport', '?')}/{s.get('encoding', 'asn1')}")
     rows = []
     for name in PROCEDURES:
         rows.append({
@@ -180,10 +191,11 @@ def coverage(tests: list[dict], summaries: list[dict]) -> list[dict]:
             "codec": "yes" if codec_ok and name in vectors else "no",
             "protobuf": (f"yes ({len(protobuf_vectors[name]['hex']) // 2} B)" if protobuf_ok and name in protobuf_vectors
                          else "no"),
-            # Python (ocudu_e3.libe3, asn1c-equivalent) reproduces libe3's vector and libe3 decodes Python's bytes.
+            # asn1tools on the shared grammar reproduces libe3's vector, and the linked libe3 decodes its bytes.
             "asn1tools": "yes" if e2e_ok and "dapp_e3ap_libe3.interop" in passed else "no",
             "session": (", ".join(sorted(on_wire[name])) if name in on_wire
-                        else ("codec and vectors only" if e2e_ok else "no")),
+                        else ("never sent in a clean session (deprecated)" if e2e_ok and name == "MessageAck"
+                              else "codec and vectors only" if e2e_ok else "no")),
         })
     return rows
 
@@ -237,17 +249,17 @@ def gate_verdict(tests: list[dict], returncode: int, profile: str) -> str:
 
 
 def link_layers(tests: list[dict], summaries: list[dict], profile: str, kernel_sctp: bool) -> list[dict]:
-    """One row per libe3 link layer: what ran against the OCUDU agent, and if not, why."""
+    """One row per libe3 variant, link layer and encoding: what ran against the OCUDU agent, and if not, why."""
     status = {t["name"]: t["status"] for t in tests}
     sessions = {}
     for s in summaries:
         transport = s.get("transport")
         if transport:
-            entry = sessions.setdefault((transport, s.get("encoding", "asn1")), [0, 0])
+            entry = sessions.setdefault((s.get("variant", "upstream"), transport, s.get("encoding", "asn1")), [0, 0])
             entry[0] += 1
             entry[1] += 1 if s.get("ok") else 0
 
-    def row(name, libe3_side, agent_side, test, transport, encoding, label):
+    def row(variant, variant_label, name, libe3_side, agent_side, test, transport, encoding, label):
         state = status.get(test)
         if state is None:
             reason = (("this runner's kernel has no SCTP (zmq gate profile)" if not kernel_sctp
@@ -255,23 +267,41 @@ def link_layers(tests: list[dict], summaries: list[dict], profile: str, kernel_s
             verdict = "SKIPPED" if profile == "zmq" and test.endswith("sctp") else "NOT RUN"
         else:
             verdict, reason = state.upper(), ""
-        done, ok = sessions.get((transport, encoding), [0, 0])
+        done, ok = sessions.get((variant, transport, encoding), [0, 0])
         if verdict == "PASSED" and not done:
             # The suite passed but this encoding never ran in it (libe3 built without Protobuf).
             verdict, reason = "NOT RUN", f"no {label} session recorded"
-        return {"layer": name, "encoding": label, "libe3": libe3_side, "agent": agent_side, "verdict": verdict,
-                "sessions": f"{ok}/{done} sessions ok" if done else "-", "reason": reason}
+        return {"variant": variant_label, "layer": name, "encoding": label, "libe3": libe3_side, "agent": agent_side,
+                "verdict": verdict, "sessions": f"{ok}/{done} sessions ok" if done else "-", "reason": reason}
 
     layers = [
-        ("SCTP association", "E3LinkLayer::SCTP_ASSOCIATION (OCUDU patch 0001)", "SCTP carrier, port 36423",
-         "dapp_e3ap_libe3.e2e_sctp", "sctp"),
-        ("ZMQ over ipc://", "E3LinkLayer::ZMQ, stock connector", "libe3 ZMQ carrier (REP/PUB/SUB)",
-         "dapp_e3ap_libe3.e2e_zmq", "zmq-ipc"),
-        ("ZMQ over tcp://", "E3LinkLayer::ZMQ, stock connector", "libe3 ZMQ carrier (REP/PUB/SUB)",
-         "dapp_e3ap_libe3.e2e_zmq", "zmq-tcp"),
+        ("SCTP association", "libe3 POSIX link over SCTP (one endpoint per dApp)", "SCTP carrier", "e2e_sctp", "sctp"),
+        ("ZMQ over ipc://", "libe3 ZMQ link (three sockets)", "libe3 ZMQ carrier (REP/PUB/SUB)", "e2e_zmq", "zmq-ipc"),
+        ("ZMQ over tcp://", "libe3 ZMQ link (three sockets)", "libe3 ZMQ carrier (REP/PUB/SUB)", "e2e_zmq", "zmq-tcp"),
     ]
-    return [row(name, libe3_side, agent_side, test, transport, encoding, label)
-            for name, libe3_side, agent_side, test, transport in layers for encoding, label in ENCODINGS]
+    return [row(variant, variant_label, name, libe3_side, agent_side, f"{prefix}.{leg}", transport, encoding, label)
+            for variant, prefix, variant_label in VARIANTS
+            for name, libe3_side, agent_side, leg, transport in layers for encoding, label in ENCODINGS]
+
+
+def variant_summary(tests: list[dict], summaries: list[dict]) -> list[dict]:
+    """Per libe3 variant: the CTest legs and the sessions the libe3 dApp reported in them."""
+    status = {t["name"]: t["status"] for t in tests}
+    rows = []
+    for variant, prefix, label in VARIANTS:
+        mine = [s for s in summaries if s.get("variant", "upstream") == variant]
+        rows.append({"variant": label,
+                     "legs": ", ".join(f"{leg} {status.get(f'{prefix}.{leg}', 'not run')}" for leg in ("e2e_sctp", "e2e_zmq")),
+                     "sessions": len(mine), "sessions_ok": sum(1 for s in mine if s.get("ok")),
+                     "capabilities": sorted({s["granted_capabilities"] for s in mine if "granted_capabilities" in s})})
+    return rows
+
+
+SESSION_FIELDS = ("libe3_version", "granted_capabilities", "dapp_id", "ran_identifier", "ran_functions", "telemetry_ids",
+                  "control_ids", "subscription_id", "granted_ran_function", "granted_periodicity_us", "refused_cause",
+                  "indications", "indication_bytes", "control_response", "control_outcome_bytes",
+                  "quiet_control_answered", "malformed_control_cause", "message_acks", "xapp_controls",
+                  "xapp_control_hex", "xapp_sequence", "reissue_response", "unsubscribed", "released", "disconnect", "ok")
 
 
 def render_markdown(ctx: dict) -> str:
@@ -281,17 +311,30 @@ def render_markdown(ctx: dict) -> str:
            f"**Result: {ctx['verdict']}** ({counts['passed']} passed, {counts['failed']} failed, "
            f"{counts['skipped']} skipped of {len(tests)} required tests, gate profile `{ctx['profile']}`). "
            f"Generated {p['generated']} on {p['host']} (kernel SCTP: {'yes' if ctx['kernel_sctp'] else 'no'}).",
-           "", "## Link layers", "",
-           "| link layer | encoding | libe3 side | OCUDU agent side | result | full sessions | note |",
-           "|---|---|---|---|---|---|---|"]
-    out += [f"| {r['layer']} | {r['encoding']} | {r['libe3']} | {r['agent']} | **{r['verdict']}** | {r['sessions']} "
-            f"| {r['reason']} |" for r in ctx["link_layers"]]
+           "", "## libe3 variants", "",
+           "The same OCUDU agent is run against two builds of libe3 0.6.0: as it is upstream (what a third party has "
+           "today; it states no capabilities and is served libe3's own grammar), and with the series in "
+           "`tests/interop/libe3/patches` (the shared grammar proposed to libe3; its dApp asks for the fragmentation "
+           "capability). `granted capabilities` is what the libe3 dApp reported: -1 means this libe3 has no "
+           "capabilities, 1 is the fragmentation bit.", "",
+           "| libe3 variant | CTest legs | sessions reported ok | granted capabilities |",
+           "|---|---|---|---|"]
+    out += [f"| {r['variant']} | {r['legs']} | {r['sessions_ok']}/{r['sessions']} | "
+            f"{', '.join(str(c) for c in r['capabilities']) or '-'} |" for r in ctx.get("variants", [])]
+    out += ["", "## Link layers", "",
+            "| libe3 variant | link layer | encoding | libe3 side | OCUDU agent side | result | sessions | note |",
+            "|---|---|---|---|---|---|---|---|"]
+    out += [f"| {r['variant']} | {r['layer']} | {r['encoding']} | {r['libe3']} | {r['agent']} | **{r['verdict']}** "
+            f"| {r['sessions']} | {r['reason']} |" for r in ctx["link_layers"]]
     out += ["", "## libe3 issue #84: item-by-item comparison", "",
             f"Tracking [wineslab/libe3#84]({TRACKER}). {BASELINE}", "",
             "Test success describes the stated scope, not closure of the upstream issue. Remaining differences, "
             "documentation-only items and untested transports do **not** fail CI. Regressions in required checks do.", "",
             "`TESTED` means all named evidence passed; `PARTIAL`/`NOT RUN` means some/all evidence is absent or skipped. "
-            "SCTP evidence requires the host profile. APER uses a matched compiler; SCTP uses patch 0001, not stock libe3 SCTP.", "",
+            "SCTP evidence requires the host profile. Both sides generate APER with the same asn1c commit; SCTP is "
+            "libe3's own POSIX link, unpatched.", ""]
+    out += [f"- `{name}`: {meaning}" for name, meaning in DISPOSITIONS.items()]
+    out += ["",
             "| issue | topic | disposition | evidence this run | remaining difference / qualification |",
             "|---|---|---|---|---|"]
     out += [f"| [#{r['number']}]({r['url']}) | {r['topic']} | {r['disposition']} | {r['evidence_result']} | {r['note']} |"
@@ -299,26 +342,27 @@ def render_markdown(ctx: dict) -> str:
     out += ["", "### Exact evidence for each issue", ""]
     for r in ctx["issues"]:
         out.append(f"- [#{r['number']}]({r['url']}): " + ("; ".join(
-            f"`{e['test']}` ({e['status']})" for e in r["evidence"]) or "documentation review only; no runtime check"))
+            f"`{e['test']}` ({e['status']})" for e in r["evidence"]) or "no runtime check"))
     out += ["", "## Provenance", "",
            f"- ocudu `{p['ocudu_commit']}` ({p['ocudu_branch']}, uncommitted changes: {p['ocudu_dirty']})"]
     out += [f"- {k} `{v}`" for k, v in p["submodules"].items()]
-    out += [f"- libe3 patches applied: {', '.join(p['patches']) or 'none'}",
+    out += [f"- Proposed libe3 series (applied to the second variant only): {', '.join(p['patches']) or 'none'}",
             f"- Pinned vector source: {p['vector_source']}",
             "- CMake: " + ", ".join(f"{k}={v}" for k, v in p["cmake_options"].items() if v),
             "- Toolchain: " + ", ".join(f"{k} {v}" for k, v in p["toolchain"].items() if v),
             "- Binaries: " + ", ".join(f"{k} {v}" for k, v in p["binaries"].items()), "",
-            "## libe3 E3AP 1.0.0 procedure coverage", "",
-            "| procedure | pinned libe3 APER vector | OCUDU APER codec decodes and reproduces | OCUDU Protobuf codec reproduces libe3's Protobuf vector | Python (ocudu_e3.libe3) <-> libe3 | on the wire in the E2E session (link layer/encoding) |",
+            "## libe3 0.6.0 E3AP message coverage", "",
+            "The APER column says the shared-grammar codec reads libe3's vector and writes it back; a vector that "
+            "carries an extension addition is written with the longer presence bitmap of the shared grammar and is "
+            "equal in content, not in bytes.", "",
+            "| message | pinned libe3 APER vector | OCUDU APER codec reads it and writes it back | OCUDU Protobuf codec reproduces libe3's Protobuf vector | asn1tools <-> linked libe3 | on the wire in the E2E session (variant:link layer/encoding) |",
             "|---|---|---|---|---|---|"]
     out += [f"| {r['procedure']} | {r['vector']} | {r['codec']} | {r['protobuf']} | {r['asn1tools']} | {r['session']} |"
             for r in ctx["coverage"]]
     out += ["", "## End-to-end sessions reported by the libe3 dApp", ""]
     for s in ctx["summaries"]:
         out.append(f"- `{s['test']}` args `{brief_args(s['args'])}`: " + ", ".join(
-            f"{k}={s[k]}" for k in ("dapp_id", "ran_identifier", "ran_functions", "telemetry_ids", "control_ids",
-                                    "subscription_id", "indications", "indication_bytes", "control_ack", "report_ack",
-                                    "xapp_controls", "xapp_control_hex", "unsubscribed", "released", "ok") if k in s))
+            f"{k}={s[k]}" for k in SESSION_FIELDS if k in s))
     out += ["", "## Tests", "", "| test | category | status | s |", "|---|---|---|---|"]
     out += [f"| {t['name']} | {t['category']} | {t['status']} | {t['time']:.2f} |" for t in tests]
     out += ["", "## Captured output of the interoperability tests", ""]
@@ -348,12 +392,20 @@ def render_latex(ctx: dict) -> str:
          f"not skip; profile \\texttt{{{esc(ctx['profile'])}}}). Host {esc(p['host'])}, kernel SCTP: "
          f"{'yes' if ctx['kernel_sctp'] else 'no'}.",
          r"\Needspace*{10\baselineskip}\section*{Link layers}",
-         r"Each libe3 link layer exercised end to end between the real upstream libe3 dApp and the OCUDU E3 agent.",
-         r"\small\begin{longtable}{@{}>{\raggedright\arraybackslash}p{2.2cm}>{\raggedright\arraybackslash}p{1.4cm}"
-         r">{\raggedright\arraybackslash}p{3.6cm}>{\raggedright\arraybackslash}p{3.0cm}>{\raggedright\arraybackslash}p{1.6cm}"
-         r">{\raggedright\arraybackslash}p{1.7cm}>{\raggedright\arraybackslash}p{2.3cm}@{}}\toprule",
-         r"link layer & encoding & libe3 side & OCUDU agent side & result & full sessions & note\\\midrule\endhead"]
-    L += [" & ".join([esc(r["layer"]), esc(r["encoding"]), " ".join(path(word) for word in r["libe3"].split()), esc(r["agent"]),
+         r"Each libe3 link layer exercised end to end between a real libe3 0.6.0 dApp and the OCUDU E3 agent, for libe3 "
+         r"as it is upstream (it states no capabilities) and for libe3 with the proposed shared-grammar series (its dApp "
+         r"asks for the fragmentation capability).",
+         r"\begin{itemize}\raggedright\setlength{\itemsep}{0pt}"]
+    L += [r"\item " + esc(f"{r['variant']}: {r['legs']}; {r['sessions_ok']}/{r['sessions']} sessions reported ok; granted "
+                          f"capabilities {', '.join(str(c) for c in r['capabilities']) or '-'} (-1: this libe3 has none, "
+                          "1: fragmentation)") for r in ctx.get("variants", [])]
+    L += [r"\end{itemize}",
+         r"\small\begin{longtable}{@{}>{\raggedright\arraybackslash}p{2.6cm}>{\raggedright\arraybackslash}p{1.9cm}"
+         r">{\raggedright\arraybackslash}p{1.3cm}"
+         r">{\raggedright\arraybackslash}p{2.8cm}>{\raggedright\arraybackslash}p{2.4cm}>{\raggedright\arraybackslash}p{1.5cm}"
+         r">{\raggedright\arraybackslash}p{1.6cm}>{\raggedright\arraybackslash}p{1.6cm}@{}}\toprule",
+         r"libe3 variant & link layer & encoding & libe3 side & OCUDU agent side & result & sessions & note\\\midrule\endhead"]
+    L += [" & ".join([esc(r["variant"]), esc(r["layer"]), esc(r["encoding"]), esc(r["libe3"]), esc(r["agent"]),
                       r"\textbf{\textcolor{" + ("green!50!black" if r["verdict"] == "PASSED" else
                                                  "orange!80!black" if r["verdict"] == "SKIPPED" else "red!70!black")
                       + "}{" + r["verdict"] + "}}", esc(r["sessions"]), esc(r["reason"])]) + r"\\"
@@ -363,7 +415,11 @@ def render_latex(ctx: dict) -> str:
           r"Tracker: \url{" + TRACKER + "}. " + esc(BASELINE),
           "Remaining differences and absent optional transport coverage are informational, not CI failures. "
           "TESTED means all listed evidence passed, not that the upstream issue is closed. PARTIAL/NOT RUN marks "
-          "missing or skipped evidence. APER uses a matched compiler; SCTP uses local patch 0001."]
+          "missing or skipped evidence. Both sides generate APER with the same asn1c commit; SCTP is libe3's own POSIX "
+          "link, unpatched.",
+          r"\begin{itemize}\raggedright\setlength{\itemsep}{0pt}"]
+    L += [r"\item \texttt{" + esc(name) + "}: " + esc(meaning) for name, meaning in DISPOSITIONS.items()]
+    L += [r"\end{itemize}"]
     for r in ctx["issues"]:
         L += [r"\Needspace*{5\baselineskip}\subsection*{\href{" + r["url"] + "}{\\#" + str(r["number"])
               + "}: " + esc(r["topic"]) + "}",
@@ -376,35 +432,33 @@ def render_latex(ctx: dict) -> str:
          r"\item ocudu \texttt{" + esc(p["ocudu_commit"]) + "} (" + esc(p["ocudu_branch"]) + ", uncommitted changes: "
          + p["ocudu_dirty"] + ")"]
     L += [r"\item " + esc(k) + r" \texttt{" + esc(v) + "}" for k, v in p["submodules"].items()]
-    L += [r"\item libe3 patches applied: " + (", ".join(path(x) for x in p["patches"]) or "none"),
+    L += [r"\item Proposed libe3 series (applied to the second variant only): "
+          + (", ".join(path(x) for x in p["patches"]) or "none"),
           r"\item Pinned vector source: " + esc(p["vector_source"]),
           r"\item CMake: " + ", ".join(esc(k) + "=" + path(v) for k, v in p["cmake_options"].items() if v),
           r"\item Toolchain: " + ", ".join(esc(f"{k} {v}") for k, v in p["toolchain"].items() if v),
           r"\item Binaries (build time): " + ", ".join(esc(k) + " " + esc(v) for k, v in p["binaries"].items()),
           r"\end{itemize}",
-          r"\Needspace*{12\baselineskip}\section*{libe3 E3AP 1.0.0 procedure coverage}",
-          r"Every procedure of the upstream module: the pinned vector is what libe3's own encoder produced; the OCUDU "
-          r"libe3 codec must decode it and reproduce the bytes; the Python codec (ocudu\_e3.libe3, the vendored grammar "
-          r"compiled the way asn1c encodes constrained UTF8String) must reproduce it and libe3 must decode what Python "
-          r"emits, field for field; the Protobuf column says the hand-written OCUDU Protobuf codec decodes libe3's own "
-          r"ProtobufE3Encoder output and reproduces it byte for byte (that codec is further checked against libprotobuf "
-          r"on random PDUs of both the libe3 schema and the OCUDU superset schema); the last column says over which link "
-          r"layer and encoding the real libe3 dApp exchanged the procedure with the OCUDU agent in the end-to-end session.",
+          r"\Needspace*{12\baselineskip}\section*{libe3 0.6.0 E3AP message coverage}",
+          r"Every message of libe3 0.6.0: the pinned vector is what libe3's own encoder produced; the OCUDU APER codec "
+          r"(the shared grammar) must read it and write it back, byte for byte unless the vector carries an extension "
+          r"addition, in which case the shared grammar writes a longer presence bitmap and the content is equal; "
+          r"asn1tools must reproduce what the linked libe3 encodes and libe3 must decode what asn1tools emits; the "
+          r"Protobuf column says the hand-written OCUDU Protobuf codec decodes libe3's own ProtobufE3Encoder output and "
+          r"reproduces it byte for byte; the last column says in which libe3 variant, over which link layer and in "
+          r"which encoding the real libe3 dApp exchanged the message with the OCUDU agent.",
           r"\small\begin{longtable}{@{}>{\raggedright\arraybackslash}p{3.1cm}>{\raggedright\arraybackslash}p{1.3cm}"
           r">{\raggedright\arraybackslash}p{1.6cm}>{\raggedright\arraybackslash}p{1.8cm}>{\raggedright\arraybackslash}p{1.6cm}"
           r">{\raggedright\arraybackslash}p{6.4cm}@{}}\toprule",
-          r"procedure & APER vector & APER codec reproduces & Protobuf codec reproduces & Python $\leftrightarrow$ libe3 & "
-          r"on the wire (E2E, link layer/encoding)\\\midrule\endhead"]
+          r"message & APER vector & APER codec reads and writes back & Protobuf codec reproduces & asn1tools $\leftrightarrow$ libe3 & "
+          r"on the wire (E2E, variant:link layer/encoding)\\\midrule\endhead"]
     L += [" & ".join(esc(r[k]) for k in ("procedure", "vector", "codec", "protobuf", "asn1tools", "session")) + r"\\"
           for r in ctx["coverage"]]
     L += [r"\bottomrule\end{longtable}\normalsize", r"\Needspace*{8\baselineskip}\section*{End-to-end sessions reported by the libe3 dApp}"]
     if ctx["summaries"]:
         L += [r"\small\begin{longtable}{@{}>{\raggedright\arraybackslash}p{4.4cm}>{\raggedright\arraybackslash}p{11.6cm}@{}}\toprule session & what the libe3 dApp reported\\\midrule\endhead"]
         for s in ctx["summaries"]:
-            fields = ", ".join(f"{k}={s[k]}" for k in ("dapp_id", "ran_identifier", "ran_functions", "telemetry_ids",
-                                                       "control_ids", "subscription_id", "indications", "indication_bytes",
-                                                       "control_ack", "report_ack", "xapp_controls", "xapp_control_hex",
-                                                       "unsubscribed", "released", "ok") if k in s)
+            fields = ", ".join(f"{k}={s[k]}" for k in SESSION_FIELDS if k in s)
             L.append(path(s["test"].replace("test_", "")) + r"\newline args: "
                      + " ".join(r"\texttt{" + esc(a) + "}" for a in brief_args(s["args"]).split())
                      + " & " + esc(fields) + r"\\")
@@ -459,11 +513,12 @@ def main() -> int:
     ctx["profile"] = args.profile
     ctx["kernel_sctp"] = kernel_sctp
     ctx["link_layers"] = link_layers(tests, ctx["summaries"], args.profile, ctx["kernel_sctp"])
+    ctx["variants"] = variant_summary(tests, ctx["summaries"])
     (out / "libe3_interop_report.md").write_text(render_markdown(ctx))
     (out / "libe3_interop_report.tex").write_text(render_latex(ctx))
     (out / "libe3_issue_coverage.json").write_text(json.dumps(
         {"tracker": TRACKER, "audit_baseline": BASELINE, "profile": args.profile, "verdict": ctx["verdict"],
-         "provenance": ctx["provenance"], "issues": ctx["issues"]}, indent=2) + "\n")
+         "provenance": ctx["provenance"], "variants": ctx["variants"], "issues": ctx["issues"]}, indent=2) + "\n")
     # Keep the current gate failure, including preflight diagnostics, with the artifact.
     (out / "dapp-interop.log").write_text(plain(log))
     for name in ("dapp-interop.xml",):

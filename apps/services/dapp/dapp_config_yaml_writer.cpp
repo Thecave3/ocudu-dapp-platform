@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: BSD-3-Clause-Clear
 
 #include "dapp_config_yaml_writer.h"
+#include "fmt/format.h"
 #include <chrono>
 
 using namespace ocudu::app_services;
@@ -156,22 +157,36 @@ void ocudu::app_services::fill_dapp_service_config_in_yaml_schema(YAML::Node&   
     e3ap["setup_timeout_ms"]               = config->e3ap_sctp->setup_timeout.count();
     e3ap["maximum_subscriptions_per_dapp"] = config->e3ap_sctp->maximum_subscriptions_per_dapp;
     e3ap["ran_identifier"]                 = config->e3ap_sctp->ran_identifier;
+    e3ap["ran_events"]                     = config->e3ap_sctp->ran_events;
+    e3ap["seam_poll_period_us"]            = config->e3ap_sctp->seam_poll_period.count();
+    e3ap["indication_period_us"]           = config->e3ap_sctp->indication_period.count();
+    e3ap["llc"]                            = config->e3ap_sctp->llc;
+    e3ap["rc_control"]                     = config->e3ap_sctp->rc_control;
+    e3ap["rc_minimum_lead_slots"]          = config->e3ap_sctp->rc_minimum_lead_slots;
+    e3ap["isac"]                           = config->e3ap_sctp->isac;
+    e3ap["isac_default_interval_us"]       = config->e3ap_sctp->isac_default_interval.count();
+    e3ap["isac_hard_floor_interval_us"]    = config->e3ap_sctp->isac_hard_floor_interval.count();
+    e3ap["isac_tasks"]                     = config->e3ap_sctp->isac_tasks;
+    e3ap["isac_minimum_lead_slots"]        = config->e3ap_sctp->isac_minimum_lead_slots;
+    e3ap["isac_air_lead_slots"]            = config->e3ap_sctp->isac_air_lead_slots;
+    e3ap["isac_budget_window_slots"]       = config->e3ap_sctp->isac_budget_window_slots;
+    e3ap["isac_maximum_muted_permille"]    = config->e3ap_sctp->isac_maximum_muted_permille;
+    e3ap["isac_maximum_quiet_prbs"]        = config->e3ap_sctp->isac_maximum_quiet_prbs;
+    e3ap["spectrum_sm"]                    = config->e3ap_sctp->spectrum_sm;
+    e3ap["data_channel"]                   = config->e3ap_sctp->data_channel;
+    e3ap["data_channel_path"]              = config->e3ap_sctp->data_channel_path;
+    e3ap["data_channel_mode"]              = fmt::format("{:04o}", config->e3ap_sctp->data_channel_mode);
+    if (config->e3ap_sctp->data_channel_uid) {
+      e3ap["data_channel_uid"] = *config->e3ap_sctp->data_channel_uid;
+    }
+    e3ap["shared_region_rows"]                = config->e3ap_sctp->shared_region_rows;
+    e3ap["shared_region_row_retention_us"]    = config->e3ap_sctp->shared_region_row_retention.count();
+    e3ap["shared_region_budget_mib"]          = config->e3ap_sctp->shared_region_budget_mib;
+    e3ap["shared_regions_per_dapp"]           = config->e3ap_sctp->shared_regions_per_dapp;
+    e3ap["shared_region_budget_per_dapp_mib"] = config->e3ap_sctp->shared_region_budget_per_dapp_mib;
     if (!config->e3ap_sctp->allowed_peers.empty()) {
       YAML::Node peers = e3ap["allowed_peers"];
       for (const auto& peer : config->e3ap_sctp->allowed_peers) {
-        peers.push_back(peer);
-      }
-    }
-  }
-  if (config->e3dp_sctp) {
-    YAML::Node e3dp              = dapp["e3dp_sctp"];
-    e3dp["bind_address"]         = config->e3dp_sctp->bind_address;
-    e3dp["port"]                 = config->e3dp_sctp->port;
-    e3dp["maximum_associations"] = config->e3dp_sctp->maximum_associations;
-    e3dp["idle_timeout_ms"]      = config->e3dp_sctp->idle_timeout.count();
-    if (!config->e3dp_sctp->allowed_peers.empty()) {
-      YAML::Node peers = e3dp["allowed_peers"];
-      for (const auto& peer : config->e3dp_sctp->allowed_peers) {
         peers.push_back(peer);
       }
     }

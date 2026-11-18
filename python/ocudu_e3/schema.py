@@ -10,15 +10,93 @@ from pathlib import Path
 from typing import Iterable, Sequence
 
 MANAGEMENT_SCHEMA = "e3sm-ocudu-dapp-mgmt-v1.asn1"
-# E3AP-OCUDU-V2: libe3's E3AP 1.0.0 module with OCUDU extension additions (one protocol with libe3).
-E3AP_SCHEMA = "e3ap-ocudu-v2.asn1"
+# The shared E3AP grammar: libe3 0.6.0's E3AP 1.0.0 root plus the additions libe3 and OCUDU both
+# declare. One wire; optional features are negotiated per connection as E3-Capabilities.
+E3AP_SCHEMA = "e3ap-shared-1.0.0.asn1"
 TELEMETRY_SCHEMA = "e3sm-ocudu-telemetry-v1.asn1"
 MANAGEMENT_CARRIER_SCHEMA = "e3sm-ocudu-dapp-mgmt-carrier-v1.asn1"
-ALL_SCHEMAS = (E3AP_SCHEMA, TELEMETRY_SCHEMA, MANAGEMENT_CARRIER_SCHEMA, MANAGEMENT_SCHEMA)
+RAN_EVENTS_SCHEMA = "e3sm-ocudu-ran-events-v1.asn1"
+RC_SCHEMA = "e3sm-rc-v1.asn1"
+ISAC_SCHEMA = "e3sm-isac-v1.asn1"
+ALL_SCHEMAS = (E3AP_SCHEMA, TELEMETRY_SCHEMA, MANAGEMENT_CARRIER_SCHEMA, MANAGEMENT_SCHEMA, RAN_EVENTS_SCHEMA, RC_SCHEMA, ISAC_SCHEMA)
 
+#: Names of the service models this package implements, as a RAN advertises them in
+#: ``ranFunctionName``. A dApp finds a RAN function by this name: the number a RAN serves it under
+#: is that RAN's choice (``E3Client.ran_function(name)``).
+SERVICE_MODEL_TELEMETRY = "E3SM-OCUDU-PHY-DATA"
+SERVICE_MODEL_MANAGEMENT = "E3SM-DAPP-MGMT"
+#: Selected E2SM-RC controls over E3. Served only when the RAN enables it.
+SERVICE_MODEL_RC = "E3SM-RC"
+#: The RAN seams and the slot snapshot.
+SERVICE_MODEL_RAN_EVENTS = "E3SM-OCUDU-RAN-EVENTS"
+#: Sensing products and sensing tasks.
+SERVICE_MODEL_ISAC = "E3SM-ISAC"
+#: The Spectrum service model of the OpenAirInterface dApp framework (Northeastern University), which
+#: OCUDU can serve as a compatibility function. This package does not decode it: its indications
+#: arrive as ``RawIndication``.
+SERVICE_MODEL_SPECTRUM = "spectrum_sm"
+
+#: The numbers OCUDU serves these service models under by default. They identify a service model
+#: only for a RAN function that states no name (a RAN of the root grammar, or a client that set up
+#: as a root-grammar peer); everywhere else the advertised name decides.
 RAN_FUNCTION_TELEMETRY = 10
 RAN_FUNCTION_MANAGEMENT = 11
 MANAGEMENT_CONTROL_REQUEST = 1
+RAN_FUNCTION_RAN_EVENTS = 17
+RAN_FUNCTION_RC = 15
+RAN_FUNCTION_ISAC = 12
+RAN_FUNCTION_SPECTRUM = 1
+#: The REPORT services of O-RAN E2SM-LLC over E3 (``ocudu_e3.llc``).
+SERVICE_MODEL_LLC = "E3SM-LLC"
+RAN_FUNCTION_LLC = 13
+WELL_KNOWN_RAN_FUNCTIONS = {
+    RAN_FUNCTION_LLC: SERVICE_MODEL_LLC,
+    RAN_FUNCTION_TELEMETRY: SERVICE_MODEL_TELEMETRY,
+    RAN_FUNCTION_MANAGEMENT: SERVICE_MODEL_MANAGEMENT,
+    RAN_FUNCTION_RC: SERVICE_MODEL_RC,
+    RAN_FUNCTION_RAN_EVENTS: SERVICE_MODEL_RAN_EVENTS,
+    RAN_FUNCTION_ISAC: SERVICE_MODEL_ISAC,
+    RAN_FUNCTION_SPECTRUM: SERVICE_MODEL_SPECTRUM,
+}
+#: Control of RAN function 15: slice-level PRB quota (E2SM-RC CONTROL style 2, action 6).
+RC_CONTROL_SLICE_PRB_QUOTA = 1
+
+#: Telemetry identifiers of E3SM-OCUDU-RAN-EVENTS.
+RAN_EVENTS_IDS = {
+    "ue.identity": 1,
+    "fapi.dl_tti": 2,
+    "fapi.ul_tti": 3,
+    "fapi.ul_dci": 4,
+    "fapi.tx_data": 5,
+    "fapi.crc": 6,
+    "fapi.uci": 7,
+    "fapi.srs": 8,
+    "fapi.rach": 9,
+    "fapi.rx_data": 10,
+    "slice.allocation": 11,
+    "seam.stats": 12,
+    "slot.snapshot": 13,
+    "sched.input": 14,
+    "sched.harq": 15,
+    "ue.lifecycle": 16,
+    "rrc.procedure": 17,
+    "ngap.procedure": 18,
+    "e1ap.bearer": 19,
+}
+RAN_EVENTS_NAMES = {value: key for key, value in RAN_EVENTS_IDS.items()}
+
+#: Telemetry identifiers of E3SM-ISAC: the products.
+ISAC_PRODUCT_IDS = {
+    "iqGrid": 1,
+    "powerSpectrum": 2,
+    "channelFrequencyResponse": 3,
+    "channelImpulseResponse": 4,
+    "delayDopplerMap": 5,
+    "angleSpectrum": 6,
+    "detections": 7,
+    "sensingTasks": 8,
+}
+ISAC_PRODUCT_NAMES = {value: key for key, value in ISAC_PRODUCT_IDS.items()}
 
 TELEMETRY_IDS = {
     "pusch.symbols": 1,
@@ -26,8 +104,6 @@ TELEMETRY_IDS = {
     "srs.channel": 3,
     "pusch.dmrs_channel": 4,
     "gnb.metrics_json": 5,
-    "classc.spectrum": 6,
-    "classc.srs_isac": 7,
     "pusch.grid": 8,
 }
 TELEMETRY_NAMES = {value: key for key, value in TELEMETRY_IDS.items()}
@@ -39,17 +115,69 @@ STORE_INTERFACES = {
     "srs.channel": 0x00020003,
     "pusch.dmrs_channel": 0x00020004,
     "gnb.metrics_json": 0x00020005,
-    "classc.spectrum": 0x00010001,
-    "classc.srs_isac": 0x00010002,
     "pusch.grid": 0x00020006,
 }
 
 E3AP_DEFAULT_PORT = 36423
-# libe3's 32 KiB payload bound: larger service-model payloads travel in fragments.
+# The root bound of one message's payload: larger service-model payloads travel in fragments, and
+# only on a connection where the fragmentation capability was granted.
 E3AP_MAX_FRAGMENT_BYTES = 32768
-# E3-SetupRequest.ocuduProfile this client asks for (the OCUDU procedures).
-E3AP_OCUDU_PROFILE = 1
 E3AP_MAX_PAYLOAD_BYTES = 16 * 1024 * 1024
+# E3-SubscriptionRequest.periodicity is in microseconds, 0..60 s.
+E3AP_MAX_PERIODICITY_US = 60_000_000
+E3AP_MAX_SUBSCRIPTION_TIME_S = 86_400
+
+# E3-Capabilities, in bit order. The names are the grammar's.
+E3AP_CAPABILITIES = (
+    "fragmentation",
+    "byReference",
+    "radioTime",
+    "dataChannel",
+    "subscriptionModification",
+    "serviceUpdate",
+)
+# What this client implements, and therefore all it may ask for.
+E3AP_SUPPORTED_CAPABILITIES = frozenset(
+    {"fragmentation", "byReference", "dataChannel", "subscriptionModification", "radioTime"}
+)
+# What E3Client asks for unless told otherwise. A dApp that wants slot-aligned streams, the slot
+# of its indications or slot-targeted controls passes ``capabilities=E3AP_SUPPORTED_CAPABILITIES``.
+# ``byReference`` and ``dataChannel`` go together: the RAN grants both or neither, because a region
+# reaches the dApp over the data channel only.
+E3AP_DEFAULT_CAPABILITIES = frozenset({"fragmentation", "byReference", "dataChannel", "subscriptionModification"})
+
+
+def encode_capabilities(names: Iterable[str]) -> tuple[bytes, int]:
+    """An E3-Capabilities value for asn1tools: ``(octets, number of bits)``.
+
+    Written with the fewest bits that hold the highest set one (at least one), as the RAN writes
+    it, so equal sets are equal octets and an empty set is still present on the wire.
+    """
+    bits = 0
+    top = 0
+    for name in names:
+        try:
+            index = E3AP_CAPABILITIES.index(name)
+        except ValueError as error:
+            raise ValueError(f"unknown E3 capability {name!r}; known: {list(E3AP_CAPABILITIES)}") from error
+        bits |= 1 << index
+        top = max(top, index)
+    nof_bits = top + 1
+    octets = bytearray((nof_bits + 7) // 8)
+    for index in range(nof_bits):
+        if bits >> index & 1:
+            octets[index // 8] |= 0x80 >> (index % 8)
+    return bytes(octets), nof_bits
+
+
+def decode_capabilities(value) -> frozenset[str]:
+    """The names in a decoded E3-Capabilities; bits this client does not know are ignored."""
+    octets, nof_bits = value
+    return frozenset(
+        name
+        for index, name in enumerate(E3AP_CAPABILITIES)
+        if index < nof_bits and octets[index // 8] & (0x80 >> (index % 8))
+    )
 
 
 def _candidate_directories(explicit: str | os.PathLike[str] | None) -> Iterable[Path]:
@@ -75,7 +203,7 @@ def _candidate_directories(explicit: str | os.PathLike[str] | None) -> Iterable[
 
 
 def locate_schemas(explicit_dir: str | os.PathLike[str] | None = None) -> list[Path]:
-    """Return the four E3 ASN.1 module paths, searching the usual locations.
+    """Return the E3 ASN.1 module paths, searching the usual locations.
 
     The search order is: the explicit directory, ``OCUDU_E3_SCHEMA_DIR``, the
     directory of ``OCUDU_DAPP_E3_SCHEMA``, the source tree relative to this
@@ -99,13 +227,9 @@ class E3Codec:
         except ImportError as error:  # pragma: no cover - environment dependent
             raise RuntimeError("the OCUDU E3 client requires the asn1tools package") from error
         self.paths = [Path(path) for path in paths]
-        # E3AP-OCUDU-V2 keeps libe3's SIZE-constrained UTF8String fields, which asn1c (the agent and
-        # libe3) encodes with a PER-visible length; compile them the same way (see ocudu_e3.libe3).
-        # Text fields therefore cross this API as UTF-8 bytes, as they always have.
-        from .libe3 import asn1c_equivalent_grammar
-
-        texts = [asn1c_equivalent_grammar(path.read_text()) for path in self.paths]
-        self._codec = asn1tools.compile_string("\n".join(texts), "per")
+        # Names, versions and text are bounded OCTET STRINGs in the shared grammar, so asn1tools and
+        # asn1c (the agent, libe3) agree on every type; text crosses this API as UTF-8 bytes.
+        self._codec = asn1tools.compile_files([str(path) for path in self.paths], "per")
 
     def encode(self, type_name: str, value) -> bytes:
         return self._codec.encode(type_name, value)
@@ -116,7 +240,7 @@ class E3Codec:
     # E3AP envelope helpers -------------------------------------------------
 
     def encode_pdu(self, pdu_id: int, message_name: str, body: dict, timestamp_ns: int | None = None) -> bytes:
-        """Encode one E3-PDU; ``timestamp_ns`` fills the optional libe3-style envelope timestamp."""
+        """Encode one E3-PDU; ``timestamp_ns`` fills the optional envelope timestamp."""
         pdu = {"id": pdu_id, "msg": (message_name, body)}
         if timestamp_ns is not None:
             pdu["timestamp"] = int(timestamp_ns)

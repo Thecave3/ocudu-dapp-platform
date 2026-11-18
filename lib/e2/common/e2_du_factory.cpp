@@ -10,9 +10,12 @@
 #include "e2sm/e2sm_ccc/e2sm_ccc_control_action_du_executor.h"
 #include "e2sm/e2sm_ccc/e2sm_ccc_control_service_impl.h"
 #include "e2sm/e2sm_ccc/e2sm_ccc_impl.h"
+#include "e2sm/e2sm_dapp/e2sm_dapp_factory.h"
 #include "e2sm/e2sm_kpm/e2sm_kpm_asn1_packer.h"
 #include "e2sm/e2sm_kpm/e2sm_kpm_du_meas_provider_impl.h"
 #include "e2sm/e2sm_kpm/e2sm_kpm_impl.h"
+#include "e2sm/e2sm_llc/e2sm_llc_asn1_packer.h"
+#include "e2sm/e2sm_llc/e2sm_llc_impl.h"
 #include "e2sm/e2sm_rc/e2sm_rc_asn1_packer.h"
 #include "e2sm/e2sm_rc/e2sm_rc_control_action_du_executor.h"
 #include "e2sm/e2sm_rc/e2sm_rc_control_service_impl.h"
@@ -90,5 +93,29 @@ std::unique_ptr<e2_agent> ocudu::create_e2_du_agent(const e2ap_config& e2ap_cfg_
                                                              std::move(e2sm_ccc_iface)});
   }
 
-  return std::make_unique<e2_entity>(e2ap_cfg_, std::move(agent_dependencies));
+  // E2SM-LLC
+  e2ap_config e2ap_cfg = e2ap_cfg_;
+  if (e2ap_cfg.e2sm_llc_enabled) {
+    const auto& service = dependencies.llc_service;
+    if (service == nullptr or not(service->offers(llc::report_style::measurements) or
+                                  service->offers(llc::report_style::information_copy))) {
+      // A function that serves no style is not announced.
+      dependencies.logger.warning(
+          "E2SM-LLC is enabled but this node has no source for its reports. The service model is left out");
+      e2ap_cfg.e2sm_llc_enabled = false;
+    } else {
+      auto e2sm_llc_packer = std::make_unique<e2sm_llc_asn1_packer>(service);
+      auto e2sm_llc_iface =
+          std::make_unique<e2sm_llc_impl>(dependencies.logger, *e2sm_llc_packer, service, dependencies.e2_exec);
+      agent_dependencies.e2sm_modules.emplace_back(e2sm_module{e2sm_llc_asn1_packer::ran_func_id,
+                                                               e2sm_llc_asn1_packer::oid,
+                                                               std::move(e2sm_llc_packer),
+                                                               std::move(e2sm_llc_iface)});
+    }
+  }
+
+  // E2SM-DAPP
+  add_e2sm_dapp_module(agent_dependencies, e2ap_cfg, std::move(dependencies.dapp_e3_bridge));
+
+  return std::make_unique<e2_entity>(e2ap_cfg, std::move(agent_dependencies));
 }

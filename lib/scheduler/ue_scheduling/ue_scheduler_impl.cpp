@@ -7,6 +7,7 @@
 #include "../configured_grant/configured_grant_type1_sched_impl.h"
 #include "../configured_grant/configured_grant_type2_sched_impl.h"
 #include "../logging/cell_metrics_handler.h"
+#include "ocudu/instrumentation/seams/seam.h"
 
 using namespace ocudu;
 
@@ -162,6 +163,8 @@ void ue_scheduler_impl::post_process_results(du_cell_index_t cell_index, slot_po
   // The post processing is done for DL and UL slots.
   cell.intra_slice_sched.post_process_results();
 
+  OCUDU_SEAM(slice_allocation, cell.slice_sched.emit_slice_allocation_seam(sl_tx));
+
   // Update the PUCCH power control data.
   const auto& slot_alloc = (*cell.cell_res_alloc)[0];
   for (const auto& pucch : slot_alloc.result_reader().ul().pucchs()) {
@@ -254,3 +257,157 @@ ue_scheduler_impl::cell_context::cell_context(ue_scheduler_impl&                
 }
 
 ue_scheduler_impl::cell_context::~cell_context() = default;
+
+void ue_scheduler_impl::cell_context::capture_slice_allocation(slice_allocation_actuation& allocation) const
+{
+  allocation.nof_slices = 0;
+  // The two default slices have no RRM policy member of their own, thus an actuation cannot name them.
+  for (unsigned i = DEFAULT_DRB_RAN_SLICE_ID.value() + 1, e = slice_sched.nof_slices();
+       i != e and allocation.nof_slices != MAX_SLICE_ALLOCATION_ENTRIES;
+       ++i) {
+    const slice_rrm_policy_config& cfg = slice_sched.slice_config(ran_slice_id_t{i});
+    slice_allocation_entry&        out = allocation.slices[allocation.nof_slices++];
+    out                                = {};
+    out.plmn_bcd                       = cfg.rrc_member.plmn_id.to_bcd();
+    out.sd  = cfg.rrc_member.s_nssai.sd.is_set() ? cfg.rrc_member.s_nssai.sd.value() : slice_allocation_entry::no_sd;
+    out.sst = cfg.rrc_member.s_nssai.sst.value();
+    out.ded_rbs = static_cast<uint16_t>(cfg.rbs.dedicated());
+    out.min_rbs = static_cast<uint16_t>(cfg.rbs.min());
+    out.max_rbs = static_cast<uint16_t>(cfg.rbs.max());
+  }
+}
+
+void ue_scheduler_impl::cell_context::fill_lower_layers_snapshot(slot_point                  sl_tx,
+                                                                slot_lower_layers_snapshot& snapshot)
+{
+  // The other cells of the group may be updating the UEs read below.
+  std::unique_lock<std::mutex> lock(parent.cell_group_mutex, std::defer_lock);
+  if (parent.cells.size() > 1) {
+    lock.lock();
+  }
+  const du_cell_index_t cell_index = cell_res_alloc->cfg.cell_index;
+
+  snapshot.nof_ues = 0;
+  snapshot.nof_lcs = 0;
+  for (const ue& u : parent.ue_db) {
+    const ue_cell* ue_cc = u.find_cell(cell_index);
+    if (ue_cc == nullptr) {
+      continue;
+    }
+    if (snapshot.nof_ues == MAX_SLOT_LOWER_LAYERS_UES) {
+      snapshot.flags |= slot_lower_layers_snapshot::flag_ues_truncated;
+      break;
+    }
+    slot_lower_layers_ue& out = snapshot.ues[snapshot.nof_ues++];
+    out.ue_index              = static_cast<uint16_t>(u.ue_index);
+    out.rnti                  = static_cast<uint16_t>(u.crnti);
+    out.first_lc              = snapshot.nof_lcs;
+    out.nof_lcs               = 0;
+    const auto& feedback      = ue_cc->dl_harq_feedback();
+    out.dl_harq_acks          = feedback.nof_acks;
+    out.dl_harq_nacks         = feedback.nof_nacks;
+    out.dl_harq_dtxs          = feedback.nof_dtxs;
+
+    // The logical channels belong to the UE, not to one of its cells: they are listed with its primary cell.
+    if (not ue_cc->is_pcell() or u.ue_cfg_dedicated() == nullptr) {
+      continue;
+    }
+    const auto& channels = u.logical_channels();
+    for (logical_channel_config_ptr lc : *u.ue_cfg_dedicated()->logical_channels()) {
+      if (snapshot.nof_lcs == MAX_SLOT_LOWER_LAYERS_LCS) {
+        snapshot.flags |= slot_lower_layers_snapshot::flag_lcs_truncated;
+        break;
+      }
+      slot_lower_layers_lc& lc_out = snapshot.lcs[snapshot.nof_lcs++];
+      lc_out                       = {};
+      lc_out.lcid                  = static_cast<uint8_t>(lc->lcid);
+      // A delegated channel has no bytes for the scheduler of the DU; the report shows what waits in the RLC.
+      lc_out.pending_bytes = channels.pending_bytes(lc->lcid) + channels.delegated_pending_bytes(lc->lcid);
+      if (lc->qos.has_value()) {
+        lc_out.pdb_ms = static_cast<uint16_t>(std::min<unsigned>(lc->qos->qos.packet_delay_budget_ms, UINT16_MAX));
+        lc_out.flags |= slot_lower_layers_lc::flag_pdb_valid;
+      }
+      if (lc_out.pending_bytes != 0) {
+        const slot_point hol_toa = channels.hol_toa(lc->lcid);
+        if (hol_toa.valid() and sl_tx >= hol_toa) {
+          lc_out.hol_age_slots = static_cast<uint32_t>(sl_tx - hol_toa);
+          lc_out.flags |= slot_lower_layers_lc::flag_hol_age_valid;
+        }
+      }
+      ++out.nof_lcs;
+    }
+  }
+}
+
+void ue_scheduler_impl::cell_context::fill_slot_snapshot(slot_point sl_tx, slot_snapshot& snapshot)
+{
+  // The other cells of the group may be updating the UEs and the slices read below.
+  std::unique_lock<std::mutex> lock(parent.cell_group_mutex, std::defer_lock);
+  if (parent.cells.size() > 1) {
+    lock.lock();
+  }
+  const du_cell_index_t cell_index = cell_res_alloc->cfg.cell_index;
+
+  snapshot.nof_slices = 0;
+  for (unsigned i = 0, e = slice_sched.nof_slices(); i != e and snapshot.nof_slices != MAX_SLOT_SNAPSHOT_SLICES; ++i) {
+    slice_sched.fill_slice_state(ran_slice_id_t{i}, sl_tx, snapshot.slices[snapshot.nof_slices++]);
+  }
+
+  snapshot.nof_ues = 0;
+  for (const ue& u : parent.ue_db) {
+    const ue_cell* ue_cc = u.find_cell(cell_index);
+    if (ue_cc == nullptr) {
+      continue;
+    }
+    if (snapshot.nof_ues == MAX_SLOT_SNAPSHOT_UES) {
+      snapshot.flags |= slot_snapshot::flag_ues_truncated;
+      break;
+    }
+    slot_snapshot_ue& out = snapshot.ues[snapshot.nof_ues++];
+    out                   = {};
+    out.ue_index          = static_cast<uint16_t>(u.ue_index);
+    out.rnti              = static_cast<uint16_t>(u.crnti);
+    out.dl_pending_bytes  = u.logical_channels().dl_pending_bytes();
+    out.ul_pending_bytes  = static_cast<uint32_t>(u.pending_ul_newtx_bytes().value());
+    if (u.logical_channels().has_pending_sr()) {
+      out.flags |= slot_snapshot_ue::flag_pending_sr;
+    }
+    if (ue_cc->is_in_fallback_mode()) {
+      out.flags |= slot_snapshot_ue::flag_fallback;
+    }
+    if (ue_cc->harqs.find_pending_dl_retx().has_value()) {
+      out.flags |= slot_snapshot_ue::flag_dl_retx_pending;
+    }
+    if (ue_cc->harqs.find_pending_ul_retx().has_value()) {
+      out.flags |= slot_snapshot_ue::flag_ul_retx_pending;
+    }
+
+    const auto& channel  = ue_cc->channel_state_manager();
+    const auto& link     = ue_cc->link_adaptation_controller();
+    out.wideband_cqi     = static_cast<uint8_t>(channel.get_wideband_cqi().value());
+    out.dl_nof_layers    = static_cast<uint8_t>(channel.get_nof_dl_layers());
+    out.ul_nof_layers    = static_cast<uint8_t>(channel.get_nof_ul_layers());
+    out.pusch_snr_db     = channel.get_pusch_snr();
+    out.dl_olla_db       = link.dl_cqi_offset();
+    out.ul_olla_db       = link.ul_snr_offset_db();
+    const auto& init_bwp = ue_cc->cfg().init_bwp();
+    if (not ue_cc->is_in_fallback_mode()) {
+      // The MCS tables follow the dedicated configuration, which a UE in fallback mode does not use.
+      const pdsch_mcs_table dl_table =
+          init_bwp.dl.pdsch().ded() != nullptr ? init_bwp.dl.pdsch().ded()->mcs_table : pdsch_mcs_table::qam64;
+      if (const auto mcs = link.calculate_dl_mcs(dl_table); mcs.has_value()) {
+        out.dl_mcs = static_cast<uint8_t>(mcs->value());
+        out.flags |= slot_snapshot_ue::flag_dl_mcs_valid;
+      }
+      const pusch_mcs_table ul_table =
+          init_bwp.ul.pusch_ded() != nullptr ? init_bwp.ul.pusch_ded()->mcs_table : pusch_mcs_table::qam64;
+      out.ul_mcs = static_cast<uint8_t>(
+          link.calculate_ul_mcs(ul_table, ue_cc->cfg().use_pusch_transform_precoding_dci_0_1()).value());
+      out.flags |= slot_snapshot_ue::flag_ul_mcs_valid;
+    }
+    if (const auto ph = ue_cc->get_pusch_power_controller().latest_ph_db(); ph.has_value()) {
+      out.ph_db = *ph;
+      out.flags |= slot_snapshot_ue::flag_ph_valid;
+    }
+  }
+}

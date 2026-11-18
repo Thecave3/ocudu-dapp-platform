@@ -10,7 +10,7 @@
 namespace ocudu::dapp::e3 {
 
 /// Generated ASN.1 aligned-PER bindings for the service models E3AP carries: OCUDU-TELEMETRY-SM and
-/// OCUDU-DAPP-MGMT-CARRIER-SM (the E3AP envelope itself is e3ap_v2_codec / e3ap_protobuf_codec). The codec owns decoded storage and returns
+/// OCUDU-DAPP-MGMT-CARRIER-SM (the E3AP envelope itself is e3ap_asn1_codec / e3ap_protobuf_codec). The codec owns decoded storage and returns
 /// plain C++ values; it never touches sockets or the data store.
 class e3ap_codec
 {
@@ -27,7 +27,7 @@ public:
 
   /// Converts one reassembled portable publication (metadata + tensor) into a
   /// telemetry indication. Telemetry streams decode the packed metadata
-  /// record; Class-C portable interfaces are forwarded verbatim.
+  /// record. An interface that is no telemetry stream is refused.
   /// Builds the telemetry record for a store publication. With \c include_bulk
   /// false the record's bulk field is left empty (the bytes travel by
   /// reference) while \c tensor is still used for validation, so no copy of

@@ -80,6 +80,12 @@ private:
     void start() override { parent.do_start_cell(cell_res_alloc->cfg.cell_index); }
 
     void stop() override { parent.do_stop_cell(cell_res_alloc->cfg.cell_index); }
+
+    void fill_slot_snapshot(slot_point sl_tx, slot_snapshot& snapshot) override;
+
+    void fill_lower_layers_snapshot(slot_point sl_tx, slot_lower_layers_snapshot& snapshot) override;
+
+    void capture_slice_allocation(slice_allocation_actuation& allocation) const override;
   };
   const scheduler_ue_expert_config&             expert_cfg;
   std::shared_ptr<scheduler_dapp_hook_provider> dapp_hooks;

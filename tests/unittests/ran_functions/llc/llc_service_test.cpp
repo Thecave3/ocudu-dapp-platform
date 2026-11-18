@@ -1,0 +1,917 @@
+// SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
+// SPDX-License-Identifier: BSD-3-Clause-Open-MPI
+
+#include "llc_test_doubles.h"
+#include "ocudu/instrumentation/seams/seam_drain_worker.h"
+#include "ocudu/instrumentation/seams/seam_point_helpers.h"
+#include "ocudu/instrumentation/seams/seam_records.h"
+#include <gtest/gtest.h>
+#include <map>
+
+using namespace ocudu;
+using namespace ocudu::llc;
+using namespace asn1::e2sm_llc;
+
+namespace {
+
+/// Seconds between the prime epoch of NTP and the Unix epoch.
+constexpr uint64_t ntp_unix_offset_s = 2208988800ULL;
+
+uint64_t ntp_seconds(const std::array<uint8_t, 8>& stamp)
+{
+  return (static_cast<uint64_t>(stamp[0]) << 24U) | (static_cast<uint64_t>(stamp[1]) << 16U) |
+         (static_cast<uint64_t>(stamp[2]) << 8U) | stamp[3];
+}
+
+uint64_t ntp_fraction(const std::array<uint8_t, 8>& stamp)
+{
+  return (static_cast<uint64_t>(stamp[4]) << 24U) | (static_cast<uint64_t>(stamp[5]) << 16U) |
+         (static_cast<uint64_t>(stamp[6]) << 8U) | stamp[7];
+}
+
+/// UTC of a slot time stamp in nanoseconds since the Unix epoch.
+uint64_t utc_ns_of(const slot_time_stamp_s& stamp)
+{
+  return (ntp_seconds(stamp.slot_start_time) - ntp_unix_offset_s) * 1'000'000'000ULL +
+         ((ntp_fraction(stamp.slot_start_time) * 1'000'000'000ULL) >> 32U);
+}
+
+/// Core over a scripted slot control plane with one cell of 30 kHz, and the seams of the process.
+class llc_service_test : public ::testing::Test
+{
+protected:
+  llc_service_test()
+  {
+    ue_ids.ids = {{to_du_ue_index(0), 100}, {to_du_ue_index(1), 101}, {to_du_ue_index(2), 102}};
+    drain->start(std::chrono::microseconds(200));
+    make_service();
+  }
+
+  ~llc_service_test() override
+  {
+    service.reset();
+    drain->stop();
+  }
+
+  void make_service(bool with_seams = true, bool with_plane = true)
+  {
+    service_config config;
+    config.slot_control = with_plane ? plane : nullptr;
+    config.seams        = with_seams ? drain : nullptr;
+    cell_config cell;
+    cell.cell_index = to_du_cell_index(0);
+    cell.scs        = subcarrier_spacing::kHz30;
+    cell.plmn       = {0x00, 0xf1, 0x10};
+    cell.nci        = 0x00066c001ULL;
+    config.cells.push_back(cell);
+    config.maximum_indication_bytes = max_bytes;
+    config.host_clock_utc_offset    = utc_offset;
+    service                         = create_llc_service(std::move(config));
+    service->set_ue_id_resolver(&ue_ids);
+  }
+
+  scripted_cell_control& cell() { return plane->cells[0]; }
+
+  admission subscribe(std::vector<uint8_t>           trigger,
+                      std::vector<uint8_t>           action,
+                      collecting_sink&               sink,
+                      std::optional<slot_alignment>  alignment = std::nullopt,
+                      std::optional<du_cell_index_t> cell_index = std::nullopt)
+  {
+    subscription_request request;
+    request.event_trigger     = trigger;
+    request.action_definition = action;
+    request.alignment         = alignment;
+    request.cell              = cell_index;
+    return service->subscribe(request, sink);
+  }
+
+  refusal check(const std::vector<uint8_t>& trigger, const std::vector<uint8_t>& action)
+  {
+    subscription_request request;
+    request.event_trigger     = trigger;
+    request.action_definition = action;
+    return service->check(request, &detail);
+  }
+
+  /// Snapshot with the given number of UEs, each with SRB1 and one DRB of LCID 4 with a budget of 300 ms.
+  static std::unique_ptr<slot_lower_layers_snapshot> make_snapshot(unsigned nof_ues)
+  {
+    auto snapshot = std::make_unique<slot_lower_layers_snapshot>();
+    std::memset(static_cast<void*>(snapshot.get()), 0, offsetof(slot_lower_layers_snapshot, ues));
+    for (unsigned i = 0; i != nof_ues; ++i) {
+      auto& ue    = snapshot->ues[snapshot->nof_ues++];
+      ue          = {};
+      ue.ue_index = static_cast<uint16_t>(i);
+      ue.rnti     = static_cast<uint16_t>(0x4601 + i);
+      ue.first_lc = snapshot->nof_lcs;
+      ue.nof_lcs  = 2;
+      auto& srb   = snapshot->lcs[snapshot->nof_lcs++];
+      srb         = {};
+      srb.lcid    = 1;
+      auto& drb   = snapshot->lcs[snapshot->nof_lcs++];
+      drb         = {};
+      drb.lcid    = 4;
+      drb.flags   = slot_lower_layers_lc::flag_pdb_valid;
+      drb.pdb_ms  = 300;
+    }
+    return snapshot;
+  }
+
+  /// Runs the scheduler of the test for one slot: the clock moves to the slot, and its snapshot is published when
+  /// the slot is on the grid that the core asked for.
+  slot_clock_reading run_slot(uint64_t index, const slot_lower_layers_snapshot& content)
+  {
+    const slot_clock_reading clock  = cell().start_slot(index);
+    const uint32_t           period = cell().current_period();
+    if (period != 0 and index % period == 0) {
+      cell().publish(content);
+    }
+    return clock;
+  }
+
+  static const e2sm_llc_ind_msg_format2_s& format2(const e2sm_llc_ind_msg_s& message)
+  {
+    return std::get<e2sm_llc_ind_msg_format2_s>(message.ric_ind_msg_formats);
+  }
+
+  std::shared_ptr<scripted_control_plane>   plane = std::make_shared<scripted_control_plane>();
+  std::shared_ptr<seams::seam_drain_worker> drain = std::make_shared<seams::seam_drain_worker>();
+  scripted_ue_ids                           ue_ids;
+  uint32_t                                  max_bytes = 8000;
+  std::chrono::seconds                      utc_offset{0};
+  std::shared_ptr<llc_service>              service;
+  std::string                               detail;
+};
+
+// LLC-01: the function definition names the function and lists the styles whose sources the core has.
+TEST_F(llc_service_test, function_definition_lists_the_styles_that_the_core_serves)
+{
+  e2sm_llc_ran_function_definition_s def;
+  ASSERT_TRUE(unpack_llc(def, service->ran_function_definition()));
+  EXPECT_EQ(def.ran_function_name.ran_function_short_name.to_string(), "ORAN-E2SM-LLC");
+  EXPECT_EQ(def.ran_function_name.ran_function_e2sm_o_id.to_string(), "1.3.6.1.4.1.53148.1.1.2.5");
+  EXPECT_EQ(def.ran_function_name.ran_function_description.to_string(), "Lower Layers Control");
+  ASSERT_EQ(def.ric_event_trigger_style_list.size(), 2U);
+  EXPECT_EQ(def.ric_event_trigger_style_list[0].ric_event_trigger_style_type, 1);
+  EXPECT_EQ(def.ric_event_trigger_style_list[0].ric_event_trigger_format_type, 1);
+  EXPECT_EQ(def.ric_event_trigger_style_list[1].ric_event_trigger_style_type, 2);
+  EXPECT_EQ(def.ric_event_trigger_style_list[1].ric_event_trigger_format_type, 2);
+  ASSERT_EQ(def.ric_report_style_list.size(), 2U);
+  EXPECT_EQ(def.ric_report_style_list[0].ric_report_style_name.to_string(), "Lower Layers Information Copy");
+  EXPECT_EQ(def.ric_report_style_list[0].ric_supported_event_trigger_style_type, 1);
+  EXPECT_EQ(def.ric_report_style_list[0].ric_report_action_format_type, 1);
+  EXPECT_EQ(def.ric_report_style_list[0].ric_ind_hdr_format_type, 1);
+  EXPECT_EQ(def.ric_report_style_list[0].ric_ind_msg_format_type, 1);
+  EXPECT_EQ(def.ric_report_style_list[1].ric_report_style_name.to_string(), "Lower Layers Measurements");
+  EXPECT_EQ(def.ric_report_style_list[1].ric_supported_event_trigger_style_type, 2);
+  EXPECT_EQ(def.ric_report_style_list[1].ric_report_action_format_type, 2);
+  EXPECT_EQ(def.ric_report_style_list[1].ric_ind_hdr_format_type, 1);
+  EXPECT_EQ(def.ric_report_style_list[1].ric_ind_msg_format_type, 2);
+  // No CONTROL service is implemented.
+  EXPECT_TRUE(def.ric_ctrl_style_list.empty());
+  EXPECT_TRUE(service->offers(report_style::information_copy));
+  EXPECT_TRUE(service->offers(report_style::measurements));
+
+  // Without the seams there is no source of CSI copies: style 1 is neither offered nor listed.
+  make_service(false, true);
+  ASSERT_TRUE(unpack_llc(def, service->ran_function_definition()));
+  ASSERT_EQ(def.ric_report_style_list.size(), 1U);
+  EXPECT_EQ(def.ric_report_style_list[0].ric_report_style_type, 2);
+  ASSERT_EQ(def.ric_event_trigger_style_list.size(), 1U);
+  EXPECT_EQ(def.ric_event_trigger_style_list[0].ric_event_trigger_style_type, 2);
+  EXPECT_FALSE(service->offers(report_style::information_copy));
+  EXPECT_EQ(check(csi_trigger(), copy_action()), refusal::event_trigger_not_supported);
+
+  // Without the slot control plane there is no source at all.
+  make_service(true, false);
+  ASSERT_TRUE(unpack_llc(def, service->ran_function_definition()));
+  EXPECT_TRUE(def.ric_report_style_list.empty());
+  EXPECT_TRUE(def.ric_event_trigger_style_list.empty());
+  EXPECT_FALSE(service->offers(report_style::measurements));
+  EXPECT_EQ(check(periodic_trigger(10), measurements_action({lower_layers_meas_type_e::slot_time_stamp})),
+            refusal::event_trigger_not_supported);
+}
+
+// LLC-02, LLC-05: what the core cannot evaluate or report is refused with a cause, and nothing is reserved for it.
+TEST_F(llc_service_test, requests_that_cannot_be_served_are_refused)
+{
+  const auto rlc_action = measurements_action({lower_layers_meas_type_e::dl_rlc_buffer_status});
+
+  // Valid requests.
+  EXPECT_EQ(check(periodic_trigger(10), rlc_action), refusal::none) << detail;
+  EXPECT_EQ(check(csi_trigger(), copy_action()), refusal::none) << detail;
+  // An event trigger alone is checked without its action.
+  EXPECT_EQ(check(periodic_trigger(10), {}), refusal::none) << detail;
+
+  // Octets that are not the elements.
+  EXPECT_EQ(check({0xff, 0xff, 0xff}, rlc_action), refusal::event_trigger_not_supported);
+  EXPECT_EQ(check({}, rlc_action), refusal::event_trigger_not_supported);
+  EXPECT_EQ(check(periodic_trigger(10), {0xff, 0xff}), refusal::action_not_supported);
+
+  // SRS is not copied.
+  e2sm_llc_event_trigger_s trigger;
+  auto&                    event = trigger.ric_event_trigger_formats.emplace<e2sm_llc_event_trigger_format1_s>();
+  event.msg_list.push_back({1, lower_layers_info_type_e::srs, std::nullopt, std::nullopt});
+  EXPECT_EQ(check(pack_llc(trigger), copy_action()), refusal::event_trigger_not_supported);
+  EXPECT_NE(detail.find("SRS"), std::string::npos);
+  EXPECT_EQ(check(csi_trigger(), copy_action(lower_layers_info_type_e::srs)), refusal::action_not_supported);
+
+  // Two events connected by "and".
+  event.msg_list.clear();
+  event.msg_list.push_back({1, lower_layers_info_type_e::csi, std::nullopt, logical_or_e::false_value});
+  event.msg_list.push_back({2, lower_layers_info_type_e::csi, std::nullopt, std::nullopt});
+  EXPECT_EQ(check(pack_llc(trigger), copy_action()), refusal::event_trigger_not_supported);
+  // The same events connected by "or" are served.
+  event.msg_list[0].logical_or = logical_or_e::true_value;
+  EXPECT_EQ(check(pack_llc(trigger), copy_action()), refusal::none) << detail;
+
+  // A UE that is not identified as a UE of a gNB-DU.
+  event_trigger_ue_info_item_s item;
+  asn1::e2sm::ue_id_c           gnb_ue;
+  gnb_ue.set(asn1::e2sm::ue_id_c::types::gnb_cu_up_ue_id);
+  item.ue_type = gnb_ue;
+  e2sm_llc_event_trigger_s periodic;
+  auto& format         = periodic.ric_event_trigger_formats.emplace<e2sm_llc_event_trigger_format2_s>();
+  format.report_period = 10;
+  format.associated_ue_info.emplace().ue_info_list.push_back(item);
+  EXPECT_EQ(check(pack_llc(periodic), rlc_action), refusal::event_trigger_not_supported);
+
+  // A group of UEs of a cell that the DU does not serve, and a group that names nothing.
+  group_of_ues_s group;
+  group.cell_global_id.emplace().set(asn1::e2sm::cgi_c::types::nr_cgi);
+  group.cell_global_id->nr_cgi().plmn_id.from_number(0x00f110);
+  group.cell_global_id->nr_cgi().nr_cell_id.from_number(0x123456789ULL);
+  format.associated_ue_info->ue_info_list[0].ue_type = group;
+  EXPECT_EQ(check(pack_llc(periodic), rlc_action), refusal::event_trigger_not_supported);
+  format.associated_ue_info->ue_info_list[0].ue_type = group_of_ues_s{};
+  EXPECT_EQ(check(pack_llc(periodic), rlc_action), refusal::event_trigger_not_supported);
+  // The cell of the DU is accepted.
+  group.cell_global_id->nr_cgi().nr_cell_id.from_number(0x00066c001ULL);
+  format.associated_ue_info->ue_info_list[0].ue_type = group;
+  EXPECT_EQ(check(pack_llc(periodic), rlc_action), refusal::none) << detail;
+
+  // The DU has no PDCP.
+  EXPECT_EQ(check(periodic_trigger(10),
+                  measurements_action({lower_layers_meas_type_e::dl_rlc_buffer_status,
+                                       lower_layers_meas_type_e::dl_pdcp_buffer_status})),
+            refusal::action_not_supported);
+  EXPECT_NE(detail.find("PDCP"), std::string::npos);
+
+  // A style with the trigger or the format of the other.
+  EXPECT_EQ(check(periodic_trigger(10), copy_action()), refusal::action_not_supported);
+  EXPECT_EQ(check(csi_trigger(), rlc_action), refusal::action_not_supported);
+  e2sm_llc_action_definition_s wrong_style;
+  wrong_style.ric_style_type = 1;
+  wrong_style.ric_action_definition_formats.emplace<e2sm_llc_action_definition_format2_s>().meas_to_report_list = {
+      lower_layers_meas_type_e::slot_time_stamp};
+  EXPECT_EQ(check(periodic_trigger(10), pack_llc(wrong_style)), refusal::action_not_supported);
+
+  // Slot alignments and cells.
+  collecting_sink sink;
+  EXPECT_EQ(subscribe(periodic_trigger(10), rlc_action, sink, slot_alignment{0, 0}).cause, refusal::invalid_request);
+  EXPECT_EQ(subscribe(periodic_trigger(10), rlc_action, sink, slot_alignment{4, 4}).cause, refusal::invalid_request);
+  EXPECT_EQ(subscribe(csi_trigger(), copy_action(), sink, slot_alignment{4, 0}).cause, refusal::invalid_request);
+  EXPECT_EQ(subscribe(periodic_trigger(10), rlc_action, sink, std::nullopt, to_du_cell_index(1)).cause,
+            refusal::invalid_request);
+
+  // Nothing was reserved by the refused requests.
+  EXPECT_EQ(service->stats().nof_streams, 0U);
+  EXPECT_TRUE(cell().periods.empty());
+  EXPECT_EQ(seams::seam_registry::instance().nof_subscribers(seams::seam_id::uci_csi_raw), 0U);
+  EXPECT_EQ(seams::seam_registry::instance().nof_subscribers(seams::seam_id::rlc_dl_buffer_state), 0U);
+}
+
+// LLC-05, LLC-06, LLC-09: a periodic report holds the buffer of every data radio bearer of every UE at a slot of
+// the report grid, with its time to live and the time stamp of that slot.
+TEST_F(llc_service_test, periodic_buffer_status_reports_follow_the_slot_grid)
+{
+  collecting_sink sink;
+  auto            admitted =
+      subscribe(periodic_trigger(10), measurements_action({lower_layers_meas_type_e::dl_rlc_buffer_status}), sink);
+  ASSERT_NE(admitted.admitted, nullptr) << admitted.detail;
+  EXPECT_EQ(admitted.admitted->style(), report_style::measurements);
+  // 10 ms are 20 slots of 30 kHz.
+  EXPECT_EQ(admitted.admitted->period(), std::chrono::microseconds(10000));
+  EXPECT_EQ(cell().current_period(), 20U);
+
+  auto snapshot = make_snapshot(3);
+  // UE 0: 1500 bytes whose head-of-line packet is 21 slots old, which is 10.5 ms.
+  snapshot->lcs[1].pending_bytes = 1500;
+  snapshot->lcs[1].hol_age_slots = 21;
+  snapshot->lcs[1].flags |= slot_lower_layers_lc::flag_hol_age_valid;
+  // UE 1: a head-of-line packet older than its budget of 300 ms.
+  snapshot->lcs[3].pending_bytes = 4000000;
+  snapshot->lcs[3].hol_age_slots = 700;
+  snapshot->lcs[3].flags |= slot_lower_layers_lc::flag_hol_age_valid;
+  // UE 2: nothing buffered, and a budget above the largest time to live.
+  snapshot->lcs[5].pdb_ms = 2000;
+  // The signalling bearer of UE 2 has data and no budget.
+  snapshot->lcs[4].pending_bytes = 77;
+
+  // Slots 12340 to 12379: two of them, 12340 and 12360, are on the grid of 20 slots.
+  std::vector<slot_clock_reading> due;
+  for (uint64_t index = 12340; index != 12380; ++index) {
+    const slot_clock_reading clock = run_slot(index, *snapshot);
+    if (index % 20 == 0) {
+      due.push_back(clock);
+      ASSERT_TRUE(sink.wait_for(due.size()));
+    }
+  }
+  std::this_thread::sleep_for(std::chrono::milliseconds(30));
+  const auto reports = sink.take();
+  ASSERT_EQ(reports.size(), 2U);
+
+  for (size_t n = 0; n != reports.size(); ++n) {
+    const auto& got = reports[n];
+    EXPECT_EQ(got.style, report_style::measurements);
+    EXPECT_EQ(got.cell_index, to_du_cell_index(0));
+    EXPECT_EQ(got.slot, due[n].slot);
+
+    // The header is of format 1 and names no condition.
+    e2sm_llc_ind_hdr_s header;
+    ASSERT_TRUE(unpack_llc(header, got.header));
+    EXPECT_FALSE(header.ric_event_trigger_condition_id.has_value());
+
+    e2sm_llc_ind_msg_s message;
+    ASSERT_TRUE(unpack_llc(message, got.message));
+    const auto& items = format2(message).lower_layers_meas_list;
+    ASSERT_EQ(items.size(), 1U);
+
+    // Slot time stamp: frame, slot of 30 kHz, and the UTC of the start of the decision of the slot.
+    const auto& stamp = items[0].slot_time_stamp;
+    EXPECT_EQ(stamp.slot_info.sfn, due[n].slot.sfn);
+    EXPECT_EQ(stamp.slot_info.scs, slot_info_s::scs_e::scs_30);
+    EXPECT_EQ(stamp.slot_info.slot_index, due[n].slot.slot);
+    const int64_t error = static_cast<int64_t>(utc_ns_of(stamp)) - static_cast<int64_t>(due[n].realtime_ns);
+    EXPECT_LT(std::abs(error), 200'000) << "the time stamp is the wall-clock time of the slot";
+    EXPECT_EQ(stamp.slot_start_time, to_ntp_timestamp(got.utc_ns));
+
+    const auto& rlc = std::get<dl_rlc_buffer_status_s>(items[0].lower_layers_meas_type);
+    ASSERT_EQ(rlc.dl_rlc_ue_ids_list.size(), 3U);
+    for (unsigned ue = 0; ue != 3; ++ue) {
+      const auto& entry = rlc.dl_rlc_ue_ids_list[ue];
+      EXPECT_EQ(entry.ue_id.gnb_du_ue_id().gnb_cu_ue_f1ap_id, 100U + ue);
+      ASSERT_TRUE(entry.ue_id.gnb_du_ue_id().cell_rnti.is_present());
+      EXPECT_EQ(entry.ue_id.gnb_du_ue_id().cell_rnti->c_rnti, 0x4601U + ue);
+      EXPECT_EQ(entry.ue_id.gnb_du_ue_id().cell_rnti->cell_global_id.nr_cgi().nr_cell_id.to_number(), 0x00066c001ULL);
+      EXPECT_EQ(entry.ue_id.gnb_du_ue_id().cell_rnti->cell_global_id.nr_cgi().plmn_id.to_number(), 0x00f110U);
+      // SRB1 and the data radio bearer, in the order of the scheduler.
+      ASSERT_EQ(entry.dl_rlc_ue_bearers_list.size(), 2U);
+      EXPECT_EQ(entry.dl_rlc_ue_bearers_list[0].lc_id, 1);
+      EXPECT_EQ(entry.dl_rlc_ue_bearers_list[1].lc_id, 4);
+    }
+    // 300 ms less 10.5 ms, in units of 0.5 ms.
+    EXPECT_EQ(rlc.dl_rlc_ue_ids_list[0].dl_rlc_ue_bearers_list[1].dl_rlc_buffer_occupancy, 1500);
+    EXPECT_EQ(rlc.dl_rlc_ue_ids_list[0].dl_rlc_ue_bearers_list[1].dl_rlc_hol_time_to_live, 600 - 21);
+    // The budget is spent: the time to live is zero, not negative.
+    EXPECT_EQ(rlc.dl_rlc_ue_ids_list[1].dl_rlc_ue_bearers_list[1].dl_rlc_buffer_occupancy, 4000000);
+    EXPECT_EQ(rlc.dl_rlc_ue_ids_list[1].dl_rlc_ue_bearers_list[1].dl_rlc_hol_time_to_live, 0);
+    // An empty buffer has its whole budget, which is clamped to 1023.
+    EXPECT_EQ(rlc.dl_rlc_ue_ids_list[2].dl_rlc_ue_bearers_list[1].dl_rlc_buffer_occupancy, 0);
+    EXPECT_EQ(rlc.dl_rlc_ue_ids_list[2].dl_rlc_ue_bearers_list[1].dl_rlc_hol_time_to_live, 1023);
+    // A signalling radio bearer has no budget to violate: the largest time to live, with its buffer.
+    EXPECT_EQ(rlc.dl_rlc_ue_ids_list[2].dl_rlc_ue_bearers_list[0].dl_rlc_buffer_occupancy, 77);
+    EXPECT_EQ(rlc.dl_rlc_ue_ids_list[2].dl_rlc_ue_bearers_list[0].dl_rlc_hol_time_to_live, 1023);
+    EXPECT_EQ(rlc.dl_rlc_ue_ids_list[0].dl_rlc_ue_bearers_list[0].dl_rlc_buffer_occupancy, 0);
+  }
+  EXPECT_EQ(service->stats().nof_collections, 2U);
+  EXPECT_EQ(service->stats().nof_indications, 2U);
+
+  // The end of the subscription stops the snapshots of the scheduler.
+  admitted.admitted.reset();
+  EXPECT_EQ(cell().current_period(), 0U);
+  EXPECT_EQ(service->stats().nof_streams, 0U);
+}
+
+// LLC-06: where the scheduler was not told the arrival of the head-of-line packet, the core takes it from the
+// buffer states that the RLC entities report; where the DU has none, the time to live is the whole budget.
+TEST_F(llc_service_test, head_of_line_arrival_comes_from_the_rlc_seam)
+{
+  collecting_sink sink;
+  auto            admitted =
+      subscribe(periodic_trigger(1), measurements_action({lower_layers_meas_type_e::dl_rlc_buffer_status}), sink);
+  ASSERT_NE(admitted.admitted, nullptr) << admitted.detail;
+  EXPECT_EQ(cell().current_period(), 2U);
+  // The seam is armed for the life of the subscription.
+  EXPECT_EQ(seams::seam_registry::instance().nof_subscribers(seams::seam_id::rlc_dl_buffer_state), 1U);
+
+  auto snapshot                  = make_snapshot(2);
+  snapshot->lcs[1].pending_bytes = 9000;
+  snapshot->lcs[3].pending_bytes = 500;
+
+  // The RLC entity of UE 0, LCID 4 reports a head-of-line packet that arrived 40 ms ago.
+  const uint64_t now_ns = static_cast<uint64_t>(
+      std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch())
+          .count());
+  seams::rlc_dl_buffer_state_record record{};
+  record.du_ue_index          = 0;
+  record.lcid                 = 4;
+  record.pending_bytes        = 9000;
+  record.flags                = seams::rlc_dl_buffer_state_record::flag_hol_toa_valid;
+  record.hol_toa_monotonic_ns = now_ns - 40'000'000ULL;
+  ASSERT_TRUE(seams::armed(seams::seam_id::rlc_dl_buffer_state));
+  seams::emit(record);
+  // The drain worker hands the record to the core within its period.
+  std::this_thread::sleep_for(std::chrono::milliseconds(20));
+
+  const slot_clock_reading clock = run_slot(2000, *snapshot);
+  ASSERT_TRUE(sink.wait_for(1));
+  const auto         reports = sink.take();
+  e2sm_llc_ind_msg_s message;
+  ASSERT_TRUE(unpack_llc(message, reports[0].message));
+  const auto& rlc = std::get<dl_rlc_buffer_status_s>(format2(message).lower_layers_meas_list[0].lower_layers_meas_type);
+  ASSERT_EQ(rlc.dl_rlc_ue_ids_list.size(), 2U);
+  // 300 ms less the age of the packet at the slot of the report, in units of 0.5 ms.
+  const uint64_t age = (clock.monotonic_ns - record.hol_toa_monotonic_ns) / 500'000U;
+  EXPECT_GE(age, 80U);
+  EXPECT_EQ(rlc.dl_rlc_ue_ids_list[0].dl_rlc_ue_bearers_list[1].dl_rlc_hol_time_to_live, 600 - age);
+  // No arrival is known for the buffer of UE 1: its whole budget, and the core counts it.
+  EXPECT_EQ(rlc.dl_rlc_ue_ids_list[1].dl_rlc_ue_bearers_list[1].dl_rlc_buffer_occupancy, 500);
+  EXPECT_EQ(rlc.dl_rlc_ue_ids_list[1].dl_rlc_ue_bearers_list[1].dl_rlc_hol_time_to_live, 600);
+  EXPECT_EQ(service->stats().nof_unknown_hol, 1U);
+
+  admitted.admitted.reset();
+  EXPECT_EQ(seams::seam_registry::instance().nof_subscribers(seams::seam_id::rlc_dl_buffer_state), 0U);
+}
+
+// LLC-08: the HARQ statistics of a report are the counts since the previous report of the stream.
+TEST_F(llc_service_test, harq_statistics_count_since_the_last_report)
+{
+  collecting_sink sink;
+  auto            admitted =
+      subscribe(periodic_trigger(1), measurements_action({lower_layers_meas_type_e::dl_harq_statistics}), sink);
+  ASSERT_NE(admitted.admitted, nullptr) << admitted.detail;
+
+  const auto harq_of = [](const received_report& got) {
+    e2sm_llc_ind_msg_s message;
+    EXPECT_TRUE(unpack_llc(message, got.message));
+    const auto& items = std::get<e2sm_llc_ind_msg_format2_s>(message.ric_ind_msg_formats).lower_layers_meas_list;
+    EXPECT_EQ(items.size(), 1U);
+    return std::get<dl_harq_statistics_s>(items[0].lower_layers_meas_type);
+  };
+
+  auto snapshot = make_snapshot(2);
+  // The UEs were active before the subscription.
+  snapshot->ues[0].dl_harq_acks  = 1000;
+  snapshot->ues[0].dl_harq_nacks = 50;
+  snapshot->ues[1].dl_harq_acks  = 0xfffffff0U;
+
+  // The first collection is the start of the counts: it has no statistics to report.
+  run_slot(100, *snapshot);
+  std::this_thread::sleep_for(std::chrono::milliseconds(50));
+  EXPECT_EQ(sink.size(), 0U);
+  EXPECT_EQ(service->stats().nof_collections, 1U);
+
+  // Second collection: the difference, also across the wrap of a counter.
+  snapshot->ues[0].dl_harq_acks  = 1090;
+  snapshot->ues[0].dl_harq_nacks = 58;
+  snapshot->ues[0].dl_harq_dtxs  = 2;
+  snapshot->ues[1].dl_harq_acks  = 0x00000010U;
+  run_slot(102, *snapshot);
+  ASSERT_TRUE(sink.wait_for(1));
+  auto reports = sink.take();
+  auto harq    = harq_of(reports[0]);
+  ASSERT_EQ(harq.dl_harq_ue_id_list.size(), 2U);
+  EXPECT_EQ(harq.dl_harq_ue_id_list[0].harq_ue_id.gnb_du_ue_id().gnb_cu_ue_f1ap_id, 100U);
+  // One codeword: the scheduler transmits one per PDSCH.
+  ASSERT_EQ(harq.dl_harq_ue_id_list[0].dl_harq_codeword_list.size(), 1U);
+  EXPECT_EQ(harq.dl_harq_ue_id_list[0].dl_harq_codeword_list[0].dl_su_ack_count, 90);
+  EXPECT_EQ(harq.dl_harq_ue_id_list[0].dl_harq_codeword_list[0].dl_su_nack_count, 8);
+  EXPECT_EQ(harq.dl_harq_ue_id_list[0].dl_harq_codeword_list[0].dl_su_dtx_count, 2);
+  // There is no MU-MIMO: its counts are zero.
+  EXPECT_EQ(harq.dl_harq_ue_id_list[0].dl_harq_codeword_list[0].dl_mu_ack_count, 0);
+  EXPECT_EQ(harq.dl_harq_ue_id_list[0].dl_harq_codeword_list[0].dl_mu_nack_count, 0);
+  EXPECT_EQ(harq.dl_harq_ue_id_list[0].dl_harq_codeword_list[0].dl_mu_dtx_count, 0);
+  EXPECT_EQ(harq.dl_harq_ue_id_list[1].dl_harq_codeword_list[0].dl_su_ack_count, 0x20);
+
+  // Third collection: only UE 1 had feedback, and a UE was created since the last report, whose counts start at
+  // zero. A UE without feedback is left out.
+  snapshot->ues[1].dl_harq_acks = 0x00000015U;
+  auto with_new                 = make_snapshot(3);
+  with_new->ues[0]              = snapshot->ues[0];
+  with_new->ues[1]              = snapshot->ues[1];
+  with_new->ues[2].dl_harq_acks = 7;
+  with_new->ues[2].dl_harq_dtxs = 1;
+  run_slot(104, *with_new);
+  ASSERT_TRUE(sink.wait_for(1));
+  reports = sink.take();
+  harq    = harq_of(reports[0]);
+  ASSERT_EQ(harq.dl_harq_ue_id_list.size(), 2U);
+  EXPECT_EQ(harq.dl_harq_ue_id_list[0].harq_ue_id.gnb_du_ue_id().gnb_cu_ue_f1ap_id, 101U);
+  EXPECT_EQ(harq.dl_harq_ue_id_list[0].dl_harq_codeword_list[0].dl_su_ack_count, 5);
+  EXPECT_EQ(harq.dl_harq_ue_id_list[1].harq_ue_id.gnb_du_ue_id().gnb_cu_ue_f1ap_id, 102U);
+  EXPECT_EQ(harq.dl_harq_ue_id_list[1].dl_harq_codeword_list[0].dl_su_ack_count, 7);
+  EXPECT_EQ(harq.dl_harq_ue_id_list[1].dl_harq_codeword_list[0].dl_su_dtx_count, 1);
+
+  // Fourth collection: the UE index 0 now belongs to another UE (another C-RNTI), whose counts start at zero.
+  with_new->ues[0].rnti          = 0x4700;
+  with_new->ues[0].dl_harq_acks  = 3;
+  with_new->ues[0].dl_harq_nacks = 0;
+  with_new->ues[0].dl_harq_dtxs  = 0;
+  run_slot(106, *with_new);
+  ASSERT_TRUE(sink.wait_for(1));
+  reports = sink.take();
+  harq    = harq_of(reports[0]);
+  ASSERT_EQ(harq.dl_harq_ue_id_list.size(), 1U);
+  EXPECT_EQ(harq.dl_harq_ue_id_list[0].harq_ue_id.gnb_du_ue_id().cell_rnti->c_rnti, 0x4700U);
+  EXPECT_EQ(harq.dl_harq_ue_id_list[0].dl_harq_codeword_list[0].dl_su_ack_count, 3);
+
+  // Fifth collection: nothing happened, and no indication is sent.
+  run_slot(108, *with_new);
+  std::this_thread::sleep_for(std::chrono::milliseconds(50));
+  EXPECT_EQ(sink.size(), 0U);
+}
+
+// LLC-05, LLC-09: the measurements of an indication follow the order of the action definition, and the slot time
+// stamp measurement states the slot at the time the indication is made.
+TEST_F(llc_service_test, measurements_follow_the_action_definition)
+{
+  collecting_sink sink;
+  auto            admitted = subscribe(periodic_trigger(1),
+                                       measurements_action({lower_layers_meas_type_e::slot_time_stamp,
+                                                            lower_layers_meas_type_e::dl_harq_statistics,
+                                                            lower_layers_meas_type_e::dl_rlc_buffer_status,
+                                                            lower_layers_meas_type_e::slot_time_stamp}),
+                                       sink);
+  ASSERT_NE(admitted.admitted, nullptr) << admitted.detail;
+
+  auto snapshot = make_snapshot(1);
+  // First report: no HARQ statistics yet.
+  const slot_clock_reading first = run_slot(500, *snapshot);
+  ASSERT_TRUE(sink.wait_for(1));
+  auto               reports = sink.take();
+  e2sm_llc_ind_msg_s message;
+  ASSERT_TRUE(unpack_llc(message, reports[0].message));
+  ASSERT_EQ(format2(message).lower_layers_meas_list.size(), 2U);
+  EXPECT_TRUE(std::holds_alternative<slot_time_stamp_meas_s>(
+      format2(message).lower_layers_meas_list[0].lower_layers_meas_type));
+  EXPECT_EQ(format2(message).lower_layers_meas_list[0].slot_time_stamp.slot_info.slot_index, first.slot.slot);
+  EXPECT_TRUE(std::holds_alternative<dl_rlc_buffer_status_s>(
+      format2(message).lower_layers_meas_list[1].lower_layers_meas_type));
+
+  snapshot->ues[0].dl_harq_acks = 4;
+  run_slot(502, *snapshot);
+  ASSERT_TRUE(sink.wait_for(1));
+  reports = sink.take();
+  ASSERT_TRUE(unpack_llc(message, reports[0].message));
+  const auto& items = format2(message).lower_layers_meas_list;
+  ASSERT_EQ(items.size(), 3U);
+  EXPECT_TRUE(std::holds_alternative<slot_time_stamp_meas_s>(items[0].lower_layers_meas_type));
+  EXPECT_TRUE(std::holds_alternative<dl_harq_statistics_s>(items[1].lower_layers_meas_type));
+  EXPECT_TRUE(std::holds_alternative<dl_rlc_buffer_status_s>(items[2].lower_layers_meas_type));
+  // The measurements carry the slot of the collected data.
+  EXPECT_EQ(items[1].slot_time_stamp, items[2].slot_time_stamp);
+  EXPECT_EQ(items[1].slot_time_stamp.slot_info.sfn, (502 / 20) % 1024);
+  EXPECT_EQ(items[1].slot_time_stamp.slot_info.slot_index, 502 % 20);
+}
+
+// LLC-05: the associated UE information of the trigger selects the UEs of the reports.
+TEST_F(llc_service_test, associated_ue_information_selects_the_ues)
+{
+  const auto action = measurements_action({lower_layers_meas_type_e::dl_rlc_buffer_status});
+  collecting_sink two_ues;
+  collecting_sink whole_cell;
+  auto            first = subscribe(periodic_trigger(1, {102, 100, 555}), action, two_ues);
+  ASSERT_NE(first.admitted, nullptr) << first.detail;
+
+  e2sm_llc_event_trigger_s trigger;
+  auto& format         = trigger.ric_event_trigger_formats.emplace<e2sm_llc_event_trigger_format2_s>();
+  format.report_period = 1;
+  group_of_ues_s group;
+  group.cell_global_id.emplace().set(asn1::e2sm::cgi_c::types::nr_cgi);
+  group.cell_global_id->nr_cgi().plmn_id.from_number(0x00f110);
+  group.cell_global_id->nr_cgi().nr_cell_id.from_number(0x00066c001ULL);
+  event_trigger_ue_info_item_s item;
+  item.ue_type = group;
+  format.associated_ue_info.emplace().ue_info_list.push_back(item);
+  auto second = subscribe(pack_llc(trigger), action, whole_cell);
+  ASSERT_NE(second.admitted, nullptr) << second.detail;
+  EXPECT_EQ(service->stats().nof_streams, 2U);
+
+  // UE 3 has no identifier yet: the CU has not answered. It is left out and counted.
+  auto snapshot = make_snapshot(4);
+  run_slot(40, *snapshot);
+  ASSERT_TRUE(two_ues.wait_for(1));
+  ASSERT_TRUE(whole_cell.wait_for(1));
+
+  const auto ues_of = [](const received_report& got) {
+    e2sm_llc_ind_msg_s message;
+    EXPECT_TRUE(unpack_llc(message, got.message));
+    std::vector<uint64_t> ids;
+    for (const auto& ue : std::get<dl_rlc_buffer_status_s>(std::get<e2sm_llc_ind_msg_format2_s>(
+                                                               message.ric_ind_msg_formats)
+                                                               .lower_layers_meas_list[0]
+                                                               .lower_layers_meas_type)
+                              .dl_rlc_ue_ids_list) {
+      ids.push_back(ue.ue_id.gnb_du_ue_id().gnb_cu_ue_f1ap_id);
+    }
+    return ids;
+  };
+  EXPECT_EQ(ues_of(two_ues.take()[0]), (std::vector<uint64_t>{100, 102}));
+  EXPECT_EQ(ues_of(whole_cell.take()[0]), (std::vector<uint64_t>{100, 101, 102}));
+  EXPECT_EQ(service->stats().nof_ues_without_id, 2U);
+
+  // The identifier arrives: the UE is in the next report of the cell.
+  ue_ids.ids[to_du_ue_index(3)] = 103;
+  run_slot(42, *snapshot);
+  ASSERT_TRUE(whole_cell.wait_for(1));
+  EXPECT_EQ(ues_of(whole_cell.take()[0]), (std::vector<uint64_t>{100, 101, 102, 103}));
+  // An identifier is looked up once per UE, not once per report.
+  const unsigned lookups = ue_ids.nof_lookups;
+  run_slot(44, *snapshot);
+  ASSERT_TRUE(whole_cell.wait_for(1));
+  EXPECT_EQ(ue_ids.nof_lookups, lookups);
+}
+
+// One service core: subscriptions that ask for the same report share one collection and receive the same octets;
+// the scheduler writes its snapshot at the greatest common divisor of the grids.
+TEST_F(llc_service_test, identical_subscriptions_share_one_collection)
+{
+  const auto action = measurements_action(
+      {lower_layers_meas_type_e::dl_rlc_buffer_status, lower_layers_meas_type_e::slot_time_stamp});
+  collecting_sink e2;
+  collecting_sink e3;
+  collecting_sink other;
+  auto            first  = subscribe(periodic_trigger(10), action, e2);
+  auto            second = subscribe(periodic_trigger(10), action, e3);
+  ASSERT_NE(first.admitted, nullptr);
+  ASSERT_NE(second.admitted, nullptr);
+  EXPECT_EQ(service->stats().nof_streams, 1U);
+  EXPECT_EQ(cell().current_period(), 20U);
+
+  // A grid of 20 slots stated in slots is the same grid: the subscription joins the stream.
+  collecting_sink aligned;
+  auto            same = subscribe(periodic_trigger(3), action, aligned, slot_alignment{20, 0});
+  ASSERT_NE(same.admitted, nullptr);
+  EXPECT_EQ(service->stats().nof_streams, 1U);
+  same.admitted.reset();
+
+  // A subscription on a grid of 8 slots, phase 4: the scheduler now writes every 4 slots.
+  auto third = subscribe(periodic_trigger(10), action, other, slot_alignment{8, 4});
+  ASSERT_NE(third.admitted, nullptr);
+  EXPECT_EQ(third.admitted->period(), std::chrono::microseconds(4000));
+  EXPECT_EQ(service->stats().nof_streams, 2U);
+  EXPECT_EQ(cell().current_period(), 4U);
+
+  auto snapshot                  = make_snapshot(2);
+  snapshot->lcs[1].pending_bytes = 100;
+  for (uint64_t index = 0; index != 41; ++index) {
+    run_slot(index, *snapshot);
+    if (index % 4 == 0) {
+      // Let the worker take the snapshot before the scheduler of the test runs ahead of it.
+      std::this_thread::sleep_for(std::chrono::milliseconds(3));
+    }
+  }
+  ASSERT_TRUE(e2.wait_for(3));
+  ASSERT_TRUE(e3.wait_for(3));
+  ASSERT_TRUE(other.wait_for(5));
+  const auto from_e2    = e2.take();
+  const auto from_e3    = e3.take();
+  const auto from_other = other.take();
+  // Slots 0, 20 and 40 for the grid of 20 slots; 4, 12, 20, 28 and 36 for the grid of 8 slots, phase 4.
+  ASSERT_EQ(from_e2.size(), 3U);
+  ASSERT_EQ(from_e3.size(), 3U);
+  ASSERT_EQ(from_other.size(), 5U);
+  for (size_t i = 0; i != 3; ++i) {
+    EXPECT_EQ(from_e2[i].message, from_e3[i].message);
+    EXPECT_EQ(from_e2[i].header, from_e3[i].header);
+    EXPECT_EQ(from_e2[i].slot, from_e3[i].slot);
+    EXPECT_EQ(from_e2[i].utc_ns, from_e3[i].utc_ns);
+    EXPECT_EQ(from_e2[i].slot.sfn * 20U + from_e2[i].slot.slot, i * 20U);
+  }
+  for (size_t i = 0; i != 5; ++i) {
+    EXPECT_EQ(from_other[i].slot.sfn * 20U + from_other[i].slot.slot, 4U + i * 8U);
+  }
+  // Eight collections for eleven indications.
+  EXPECT_EQ(service->stats().nof_collections, 8U);
+  EXPECT_EQ(service->stats().nof_indications, 11U);
+
+  // Each subscription that leaves gives back what only it needed.
+  third.admitted.reset();
+  EXPECT_EQ(cell().current_period(), 20U);
+  first.admitted.reset();
+  EXPECT_EQ(cell().current_period(), 20U);
+  EXPECT_EQ(service->stats().nof_streams, 1U);
+  run_slot(60, *snapshot);
+  ASSERT_TRUE(e3.wait_for(1));
+  EXPECT_EQ(e2.size(), 0U);
+  second.admitted.reset();
+  EXPECT_EQ(cell().current_period(), 0U);
+}
+
+// A report on more UEs than fit an indication travels as several indications, each within the limit.
+TEST_F(llc_service_test, a_large_report_is_split_into_several_indications)
+{
+  max_bytes = 2000;
+  make_service();
+  for (unsigned i = 0; i != 300; ++i) {
+    ue_ids.ids[to_du_ue_index(i)] = 1000 + i;
+  }
+  collecting_sink sink;
+  auto            admitted = subscribe(periodic_trigger(1),
+                                       measurements_action({lower_layers_meas_type_e::dl_rlc_buffer_status,
+                                                            lower_layers_meas_type_e::slot_time_stamp}),
+                                       sink);
+  ASSERT_NE(admitted.admitted, nullptr) << admitted.detail;
+
+  auto snapshot = make_snapshot(300);
+  run_slot(10, *snapshot);
+  ASSERT_TRUE(sink.wait_for(4));
+  std::this_thread::sleep_for(std::chrono::milliseconds(30));
+  const auto            reports = sink.take();
+  std::vector<uint64_t> ues;
+  unsigned              nof_stamps = 0;
+  for (size_t n = 0; n != reports.size(); ++n) {
+    EXPECT_LE(reports[n].message.size(), 2000U);
+    e2sm_llc_ind_msg_s message;
+    ASSERT_TRUE(unpack_llc(message, reports[n].message));
+    const auto& items = format2(message).lower_layers_meas_list;
+    EXPECT_LE(items.size(), maxnoof_meass);
+    for (const auto& item : items) {
+      if (const auto* rlc = std::get_if<dl_rlc_buffer_status_s>(&item.lower_layers_meas_type)) {
+        for (const auto& ue : rlc->dl_rlc_ue_ids_list) {
+          ues.push_back(ue.ue_id.gnb_du_ue_id().gnb_cu_ue_f1ap_id);
+        }
+      } else {
+        ++nof_stamps;
+        // The slot time stamp travels with the last indication of the report.
+        EXPECT_EQ(n + 1, reports.size());
+      }
+    }
+  }
+  EXPECT_GE(reports.size(), 4U);
+  EXPECT_EQ(nof_stamps, 1U);
+  ASSERT_EQ(ues.size(), 300U);
+  for (unsigned i = 0; i != 300; ++i) {
+    EXPECT_EQ(ues[i], 1000U + i);
+  }
+}
+
+// LLC-04: a CSI report that the MAC receives is copied with its bits, its report configuration and its channel,
+// under the condition of the trigger that its UE satisfies.
+TEST_F(llc_service_test, csi_reports_are_copied_as_received)
+{
+  // Two conditions: the CSI of UE 101, and the CSI of any UE.
+  e2sm_llc_event_trigger_s trigger;
+  auto&                    event = trigger.ric_event_trigger_formats.emplace<e2sm_llc_event_trigger_format1_s>();
+  event.msg_list.push_back({7, lower_layers_info_type_e::csi, std::nullopt, logical_or_e::true_value});
+  event.msg_list[0].associated_ue_info.emplace().ue_info_list.resize(1);
+  event.msg_list[0].associated_ue_info->ue_info_list[0].ue_type = du_ue_id(101);
+  event.msg_list.push_back({9, lower_layers_info_type_e::csi, std::nullopt, std::nullopt});
+
+  collecting_sink sink;
+  EXPECT_FALSE(seams::armed(seams::seam_id::uci_csi_raw));
+  auto admitted = subscribe(pack_llc(trigger), copy_action(), sink);
+  ASSERT_NE(admitted.admitted, nullptr) << admitted.detail;
+  EXPECT_EQ(admitted.admitted->style(), report_style::information_copy);
+  EXPECT_FALSE(admitted.admitted->period().has_value());
+  ASSERT_TRUE(seams::armed(seams::seam_id::uci_csi_raw));
+  // A copy needs no snapshot of the scheduler.
+  EXPECT_TRUE(cell().periods.empty());
+
+  // The scheduler is at frame 100, slot 12. The UCIs below were received in slot 8 of that frame.
+  const slot_clock_reading clock = cell().start_slot(100 * 20 + 12);
+  const slot_point         sl_rx(subcarrier_spacing::kHz30, 100, 8);
+
+  const auto emit_csi = [&sl_rx](uint16_t ue_index, uint8_t channel, uint8_t cfg_id, uint8_t first, uint16_t bits) {
+    seams::uci_csi_raw_record record{};
+    record.du_ue_index    = ue_index;
+    record.rnti           = static_cast<uint16_t>(0x4601 + ue_index);
+    record.report_cfg_id  = cfg_id;
+    record.channel        = channel;
+    record.part1_nof_bits = bits;
+    record.part1[0]       = first;
+    if (channel == seams::uci_csi_raw_record::channel_pusch) {
+      record.flags          = seams::uci_csi_raw_record::flag_part2_present;
+      record.part2_nof_bits = 11;
+      record.part2[0]       = 0xab;
+      record.part2[1]       = 0xc0;
+    }
+    seams::emit(record, seams::make_seam_point(0, sl_rx, to_rnti(record.rnti)));
+  };
+  emit_csi(0, seams::uci_csi_raw_record::channel_pucch, 0, 0xb4, 7);
+  emit_csi(1, seams::uci_csi_raw_record::channel_pusch, 3, 0xf8, 5);
+  emit_csi(2, seams::uci_csi_raw_record::channel_pucch, 0, 0x80, 4);
+  // UE 5 has no identifier: its report is not copied.
+  emit_csi(5, seams::uci_csi_raw_record::channel_pucch, 0, 0x00, 4);
+
+  ASSERT_TRUE(sink.wait_for(2));
+  std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  const auto reports = sink.take();
+  // The reports of a slot that reach the core together travel in one indication per condition. The drain worker may
+  // hand them over in two turns, thus the copies are gathered per condition here.
+  ASSERT_GE(reports.size(), 2U);
+  ASSERT_LE(reports.size(), 3U);
+  std::map<uint32_t, std::vector<csi_ue_id_item_s>> copies;
+  for (const auto& got : reports) {
+    EXPECT_EQ(got.style, report_style::information_copy);
+    e2sm_llc_ind_hdr_s header;
+    ASSERT_TRUE(unpack_llc(header, got.header));
+    ASSERT_TRUE(header.ric_event_trigger_condition_id.has_value());
+    e2sm_llc_ind_msg_s message;
+    ASSERT_TRUE(unpack_llc(message, got.message));
+    const auto* format1 = std::get_if<e2sm_llc_ind_msg_format1_s>(&message.ric_ind_msg_formats);
+    ASSERT_NE(format1, nullptr);
+    // The slot in which the reports were received.
+    EXPECT_EQ(format1->slot_time_stamp.slot_info.sfn, 100);
+    EXPECT_EQ(format1->slot_time_stamp.slot_info.scs, slot_info_s::scs_e::scs_30);
+    EXPECT_EQ(format1->slot_time_stamp.slot_info.slot_index, 8);
+    // Four slots of 0.5 ms before the slot that the scheduler is deciding.
+    const int64_t error = static_cast<int64_t>(clock.realtime_ns) - 2'000'000 -
+                          static_cast<int64_t>(utc_ns_of(format1->slot_time_stamp));
+    EXPECT_LT(std::abs(error), 200'000);
+    EXPECT_EQ(got.slot.sfn, 100);
+    EXPECT_EQ(got.slot.slot, 8);
+    for (const auto& ue : std::get<csi_s>(format1->lower_layers_info_type).csi_ue_id_list) {
+      copies[*header.ric_event_trigger_condition_id].push_back(ue);
+    }
+  }
+  ASSERT_EQ(copies.size(), 2U);
+
+  // Condition 7 holds the report of UE 101, received on PUSCH with a second part.
+  const auto& first = copies[7];
+  ASSERT_EQ(first.size(), 1U);
+  EXPECT_EQ(first[0].ue_id.gnb_du_ue_id().gnb_cu_ue_f1ap_id, 101U);
+  EXPECT_EQ(first[0].ue_id.gnb_du_ue_id().cell_rnti->c_rnti, 0x4602U);
+  EXPECT_EQ(first[0].ch_carrying_uci, csi_ue_id_item_s::ch_carrying_uci_e::pusch);
+  ASSERT_EQ(first[0].csi_report_list.size(), 1U);
+  EXPECT_EQ(first[0].csi_report_list[0].csi_report_cfg_id, 3);
+  EXPECT_EQ(first[0].csi_report_list[0].csi_fields_csi_report_part1.nof_bits, 5U);
+  EXPECT_EQ(first[0].csi_report_list[0].csi_fields_csi_report_part1.octets, (std::vector<uint8_t>{0xf8}));
+  ASSERT_TRUE(first[0].csi_report_list[0].csi_fields_csi_report_part2.has_value());
+  EXPECT_EQ(first[0].csi_report_list[0].csi_fields_csi_report_part2->nof_bits, 11U);
+  EXPECT_EQ(first[0].csi_report_list[0].csi_fields_csi_report_part2->octets, (std::vector<uint8_t>{0xab, 0xc0}));
+
+  // Condition 9 holds the reports of the two other UEs, received on PUCCH in one part.
+  const auto& others = copies[9];
+  ASSERT_EQ(others.size(), 2U);
+  EXPECT_EQ(others[0].ue_id.gnb_du_ue_id().gnb_cu_ue_f1ap_id, 100U);
+  EXPECT_EQ(others[0].ch_carrying_uci, csi_ue_id_item_s::ch_carrying_uci_e::pucch);
+  EXPECT_EQ(others[0].csi_report_list[0].csi_report_cfg_id, 0);
+  EXPECT_EQ(others[0].csi_report_list[0].csi_fields_csi_report_part1.nof_bits, 7U);
+  EXPECT_EQ(others[0].csi_report_list[0].csi_fields_csi_report_part1.octets, (std::vector<uint8_t>{0xb4}));
+  EXPECT_FALSE(others[0].csi_report_list[0].csi_fields_csi_report_part2.has_value());
+  EXPECT_EQ(others[1].ue_id.gnb_du_ue_id().gnb_cu_ue_f1ap_id, 102U);
+  EXPECT_EQ(service->stats().nof_ues_without_id, 1U);
+
+  // The seam is armed only while a subscription wants copies.
+  admitted.admitted.reset();
+  EXPECT_FALSE(seams::armed(seams::seam_id::uci_csi_raw));
+}
+
+// A cell whose lower layers snapshots cannot be allocated refuses the subscription and keeps nothing of it.
+TEST_F(llc_service_test, a_subscription_whose_sources_cannot_be_reserved_is_refused)
+{
+  cell().fail_allocation = true;
+  collecting_sink sink;
+  auto admitted = subscribe(periodic_trigger(10), measurements_action({lower_layers_meas_type_e::dl_rlc_buffer_status}),
+                            sink);
+  EXPECT_EQ(admitted.admitted, nullptr);
+  EXPECT_EQ(admitted.cause, refusal::resources_unavailable);
+  EXPECT_EQ(service->stats().nof_streams, 0U);
+  EXPECT_EQ(seams::seam_registry::instance().nof_subscribers(seams::seam_id::rlc_dl_buffer_state), 0U);
+
+  cell().fail_allocation = false;
+  admitted = subscribe(periodic_trigger(10), measurements_action({lower_layers_meas_type_e::dl_rlc_buffer_status}),
+                       sink);
+  EXPECT_NE(admitted.admitted, nullptr) << admitted.detail;
+}
+
+// LLC-09: the time stamp is UTC in the 64-bit format of NTP; a host clock that keeps TAI is corrected.
+TEST(llc_time_stamp, ntp_format_and_utc)
+{
+  // The Unix epoch is 2208988800 s after the prime epoch of NTP.
+  EXPECT_EQ(to_ntp_timestamp(0), (std::array<uint8_t, 8>{0x83, 0xaa, 0x7e, 0x80, 0, 0, 0, 0}));
+  // Half a second is 2^31 units of the fraction.
+  EXPECT_EQ(to_ntp_timestamp(1'500'000'000ULL), (std::array<uint8_t, 8>{0x83, 0xaa, 0x7e, 0x81, 0x80, 0, 0, 0}));
+  // 2026-11-18 10:00:00.25 UTC.
+  EXPECT_EQ(to_ntp_timestamp(1794996000'250'000'000ULL),
+            (std::array<uint8_t, 8>{0xee, 0xa7, 0xf5, 0xa0, 0x40, 0, 0, 0}));
+  // One nanosecond is 4 units of the fraction, rounded down.
+  EXPECT_EQ(to_ntp_timestamp(1), (std::array<uint8_t, 8>{0x83, 0xaa, 0x7e, 0x80, 0, 0, 0, 4}));
+  // The seconds wrap on 2036-02-07 06:28:16 UTC, when NTP era 1 begins.
+  EXPECT_EQ(to_ntp_timestamp(2085978496'000'000'000ULL), (std::array<uint8_t, 8>{0, 0, 0, 0, 0, 0, 0, 0}));
+  EXPECT_EQ(to_ntp_timestamp(2085978495'999'999'999ULL)[0], 0xff);
+}
+
+TEST_F(llc_service_test, a_host_clock_that_keeps_tai_is_corrected_to_utc)
+{
+  utc_offset = std::chrono::seconds(37);
+  make_service();
+  collecting_sink sink;
+  auto admitted = subscribe(periodic_trigger(1), measurements_action({lower_layers_meas_type_e::slot_time_stamp}), sink);
+  ASSERT_NE(admitted.admitted, nullptr) << admitted.detail;
+  auto                     snapshot = make_snapshot(0);
+  const slot_clock_reading clock    = run_slot(8, *snapshot);
+  ASSERT_TRUE(sink.wait_for(1));
+  const auto         reports = sink.take();
+  e2sm_llc_ind_msg_s message;
+  ASSERT_TRUE(unpack_llc(message, reports[0].message));
+  const auto&   stamp = format2(message).lower_layers_meas_list[0].slot_time_stamp;
+  const int64_t error = static_cast<int64_t>(clock.realtime_ns) - 37'000'000'000LL -
+                        static_cast<int64_t>(utc_ns_of(stamp));
+  EXPECT_LT(std::abs(error), 200'000);
+}
+
+} // namespace

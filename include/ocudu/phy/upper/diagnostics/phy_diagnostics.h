@@ -30,6 +30,8 @@ struct pusch_crc_diagnostic {
   uint16_t   rnti   = 0;
   slot_point slot   = {};
   bool       crc_ok = false;
+  /// Code blocks of the transport block, as the decoder reports them with the CRC. Zero when it reports none.
+  uint16_t nof_codeblocks = 0;
 };
 
 /// Everything an offline receiver needs to regenerate the DM-RS, descramble,

@@ -44,7 +44,7 @@ public:
 
   bool is_ue_supported(const asn1::e2sm::ue_id_c& ueid) override;
 
-  bool is_test_cond_supported(const asn1::e2sm::test_cond_type_c& test_cond_type) override;
+  bool is_test_cond_supported(const asn1::e2sm::test_cond_info_s& test_cond_info) override;
 
   bool is_metric_supported(const asn1::e2sm::meas_type_c&   meas_type,
                            const asn1::e2sm::meas_label_s&  label,

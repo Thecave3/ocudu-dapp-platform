@@ -37,7 +37,6 @@ functional conformance does not certify timing, CUDA, or OTA performance.
 | Codec round trips and cross-language golden vectors | `dapp_runtime_test --gtest_filter='dapp_e3ap_codec.*'` and `python/tests/test_e3ap_client.py` pin identical setup bytes |
 | Producer never blocks | `dapp_telemetry_publisher.*` (gate before capture, per-RNTI floors, drop accounting) |
 | E3AP procedures | `dapp_e3ap_sctp_server.*`: setup/refusal, fragmented indications with RNTI filter, management as control action, setup-required, garbage close, idle/setup timeouts |
-| Data-profile compatibility | `dapp_e3dp_sctp_server.*`: reference-client create/renew/conflict/poll/remove flow and semantic-error handling |
 | Python client against the loopback agent | `ctest -R dapp_e3ap_python.cross_language` |
 | Live observer | `python3 -m ocudu_e3 subscribe pusch.crc gnb.metrics_json` against the reference cell; dashboard `/api/health` reports `e3_stream.connected` |
 | Documentation | `e3_wire.md`, `e3_management.md`, `yaml_configuration.md`, `known_limitations.md` mention every new key, stream, bound and limitation |

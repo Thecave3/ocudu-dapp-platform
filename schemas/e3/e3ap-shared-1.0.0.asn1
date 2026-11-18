@@ -1,0 +1,496 @@
+-- SPDX-FileCopyrightText: Copyright (c) 2026 Northeastern University
+-- SPDX-License-Identifier: Apache-2.0
+
+E3 DEFINITIONS AUTOMATIC TAGS ::= BEGIN
+
+    E3-SetupRequest ::= SEQUENCE {
+        e3apProtocolVersion  E3-Version,
+        dAppName             E3-Name,
+        dAppVersion          E3-Version,
+        vendor               E3-Name,
+        ...,
+        -- Shared grammar (declared for every RAN and dApp; first used by OCUDU).
+        -- The optional features of this grammar the dApp implements. Absent: none,
+        -- and the RAN sends that dApp nothing beyond the root and the additions
+        -- libe3 itself writes.
+        capabilities         E3-Capabilities OPTIONAL,
+        -- A stable identity that the same dApp presents again when it reconnects,
+        -- so the RAN can tell a returning dApp from a new one.
+        dAppInstance         E3-Identifier OPTIONAL
+    }
+
+    E3-SetupResponse ::= SEQUENCE {
+        requestId            E3-MessageID,
+        responseCode         E3-ResponseCode,
+        ranIdentifier        E3-Name,
+        e3apProtocolVersion  E3-Version OPTIONAL,
+        dAppIdentifier       E3-DAppID OPTIONAL,
+        ranFunctionList      SEQUENCE (SIZE (0..64)) OF E3-RanFunctionDefinition OPTIONAL,
+        ...,
+        cause                E3-Cause OPTIONAL,
+        detail               E3-Text OPTIONAL,
+        -- Shared grammar. The features of the request that the RAN grants; a
+        -- feature is in use on the connection only when it is in both lists.
+        capabilities         E3-Capabilities OPTIONAL,
+        -- Changes when the RAN restarts, so a dApp can tell a restart from a
+        -- connection that was only interrupted.
+        ranInstance          E3-Identifier OPTIONAL,
+        -- With the fragmentation capability: the largest reassembled payload the
+        -- RAN accepts or sends, and the largest piece of it in one message.
+        maximumPayloadBytes  INTEGER (1..maxE3PayloadBytes) OPTIONAL,
+        maximumFragmentBytes INTEGER (1..maxE3FragmentBytes) OPTIONAL,
+        -- With the dataChannel capability: where a dApp on the same host collects
+        -- the descriptors of the memory regions it was granted.
+        dataChannel          E3-DataChannel OPTIONAL
+    }
+
+    E3-SubscriptionRequest ::= SEQUENCE {
+        dAppIdentifier          E3-DAppID,
+        ranFunctionIdentifier   INTEGER (1..65535),
+        telemetryIdentifierList SEQUENCE (SIZE (0..256)) OF INTEGER (1..65535),
+        controlIdentifierList   SEQUENCE (SIZE (0..256)) OF INTEGER (1..65535),
+        subscriptionTime        INTEGER (0..86400) OPTIONAL,
+        periodicity             INTEGER (0..60000000) OPTIONAL,
+        ...,
+        -- Shared grammar. Parameters of the subscription that the Service Model
+        -- defines (filters, rates, formats), opaque here as ranFunctionData is:
+        -- the event trigger and action definition of an E2 subscription.
+        subscriptionData        OCTET STRING (SIZE (1..maxE3FunctionData)) OPTIONAL,
+        -- With the byReference capability: ask for the bulk part of each
+        -- indication in shared memory, and say below which size it stays in the
+        -- message.
+        deliveryMode            E3-DeliveryMode OPTIONAL,
+        minimumByReferenceBytes INTEGER (0..maxE3PayloadBytes) OPTIONAL,
+        -- With the radioTime capability: indications on the RAN's own slot grid
+        -- (every N slots, at a phase) instead of a period in microseconds, which
+        -- the RAN would have to resample.
+        timeAlignment           E3-TimeAlignment OPTIONAL
+    }
+
+    E3-SubscriptionDelete ::= SEQUENCE {
+        dAppIdentifier        E3-DAppID,
+        subscriptionId        INTEGER (1..65535),
+        ...
+    }
+
+    E3-SubscriptionResponse ::= SEQUENCE {
+        requestId            E3-MessageID,
+        dAppIdentifier       E3-DAppID,
+        responseCode         E3-ResponseCode,
+        subscriptionId       INTEGER (1..65535) OPTIONAL,
+        telemetryIdentifierList SEQUENCE (SIZE (0..256)) OF INTEGER (1..65535) OPTIONAL,
+        controlIdentifierList   SEQUENCE (SIZE (0..256)) OF INTEGER (1..65535) OPTIONAL,
+        ...,
+        cause                   E3-Cause OPTIONAL,
+        detail                  E3-Text OPTIONAL,
+        ranFunctionIdentifier   INTEGER (1..65535) OPTIONAL,
+        periodicity             INTEGER (0..60000000) OPTIONAL,
+        -- Shared grammar. Present when delivery by reference was granted: the
+        -- memory region the indications of this subscription point into.
+        sharedRegion            E3-SharedRegion OPTIONAL
+    }
+
+    E3-RanFunctionDefinition ::= SEQUENCE {
+        ranFunctionIdentifier   INTEGER (1..65535),
+        telemetryIdentifierList SEQUENCE (SIZE (0..256)) OF INTEGER (1..65535),
+        controlIdentifierList   SEQUENCE (SIZE (0..256)) OF INTEGER (1..65535),
+        ranFunctionData         OCTET STRING (SIZE (1..262144)),
+        ...,
+        -- Shared grammar. What the function is, independent of the number a RAN
+        -- gave it: the name and version of its Service Model, and its object
+        -- identifier as in E2AP's RANfunctionOID. Two RANs may number their
+        -- functions differently; a dApp that matches on these is not misled.
+        ranFunctionName         E3-Name OPTIONAL,
+        ranFunctionVersion      E3-Version OPTIONAL,
+        ranFunctionOid          OBJECT IDENTIFIER OPTIONAL
+    }
+
+    E3-IndicationMessage ::= SEQUENCE {
+        dAppIdentifier          E3-DAppID,
+        ranFunctionIdentifier   INTEGER (1..65535),
+        protocolData            OCTET STRING (SIZE (1..32768)),
+        ...,
+        -- Shared grammar. Which subscription and telemetry the indication answers,
+        -- and its number among the indications of that telemetry of that
+        -- subscription: it starts at 1 and goes on through a modification of the
+        -- subscription, so a gap is an indication that did not arrive.
+        subscriptionId          INTEGER (1..65535) OPTIONAL,
+        telemetryIdentifier     INTEGER (1..65535) OPTIONAL,
+        sequence                E3-Unsigned64 OPTIONAL,
+        -- With the fragmentation capability: a payload above 32768 octets travels
+        -- in fragmentCount messages that carry the same subscriptionId,
+        -- telemetryIdentifier and sequence, in order; payloadBytes is the size of
+        -- the whole. Absent: one whole payload, encoded as it always was.
+        fragmentIndex           INTEGER (0..65535) OPTIONAL,
+        fragmentCount           INTEGER (1..65536) OPTIONAL,
+        payloadBytes            INTEGER (1..maxE3PayloadBytes) OPTIONAL,
+        -- With the byReference capability: where the bulk part of the payload is.
+        byReference             E3-TensorDescriptor OPTIONAL,
+        -- With the radioTime capability: the slot the data was taken in.
+        radioTime               E3-RadioTime OPTIONAL
+    }
+
+    E3-DAppControlAction ::= SEQUENCE {
+        dAppIdentifier          E3-DAppID,
+        ranFunctionIdentifier   INTEGER (1..65535),
+        controlIdentifier       INTEGER (1..65535),
+        -- Present only when the dApp is re-issuing a control it received as an
+        -- E3-XAppControlAction, carrying that action's sequenceId back down so the
+        -- RAN can match the applied control to the xApp procedure that asked for
+        -- it. Absent on a control the dApp decided on its own.
+        sequenceId              E3-SequenceID OPTIONAL,
+        actionData              OCTET STRING (SIZE (1..32768)),
+        ...,
+        -- True when the dApp wants an E3-ControlResponse for this control. Absent
+        -- reads as false. An extension addition, so a control that does not ask
+        -- is encoded as it always was.
+        requestAck              BOOLEAN OPTIONAL,
+        -- Shared grammar. With the fragmentation capability, as on an indication;
+        -- the fragments of one control carry the same E3-PDU id.
+        fragmentIndex           INTEGER (0..65535) OPTIONAL,
+        fragmentCount           INTEGER (1..65536) OPTIONAL,
+        payloadBytes            INTEGER (1..maxE3PayloadBytes) OPTIONAL,
+        -- With the radioTime capability: the slot at which the RAN applies the
+        -- control, and for how many slots it holds before the RAN reverts it
+        -- (0 or absent: until changed). A control that arrives after its slot is
+        -- refused with cause targetTimeMissed; it is never applied late.
+        targetTime              E3-TimeTarget OPTIONAL,
+        validitySlots           INTEGER (0..1048575) OPTIONAL
+    }
+
+    E3-DAppReport ::= SEQUENCE {
+        dAppIdentifier          E3-DAppID,
+        ranFunctionIdentifier   INTEGER (1..65535),
+        -- Assigned by the dApp. A report is the head of the E2-E3 loop, so this is
+        -- the identifier every later message in that procedure carries: the RAN
+        -- copies it into the E2SM-DAPP indication header as sequence-id, and an
+        -- xApp reacting to this report echoes it on its control.
+        sequenceId              E3-SequenceID,
+        reportData              OCTET STRING (SIZE (1..32768)),
+        ...
+    }
+
+    E3-XAppControlAction ::= SEQUENCE {
+        dAppIdentifier          E3-DAppID,
+        ranFunctionIdentifier   INTEGER (1..65535),
+        -- Copied by the RAN's E2-E3 bridge from the E2SM-DAPP control header's
+        -- sequence-id. Mandatory: a relayed xApp control that carried no id could
+        -- never be matched to the control acknowledge the RAN owes the xApp.
+        sequenceId              E3-SequenceID,
+        xAppControlData         OCTET STRING (SIZE (1..32768)),
+        ...,
+        -- True when the RAN wants an E3-ControlResponse from the dApp for this
+        -- control. Absent reads as false.
+        requestAck              BOOLEAN OPTIONAL
+    }
+
+    E3-ReleaseMessage ::= SEQUENCE {
+        dAppIdentifier       E3-DAppID,
+        ...
+    }
+
+    -- DEPRECATED TO BE REMOVED. libe3 no longer sends it: the answer to a control
+    -- is E3-ControlResponse. It stays in the grammar so that its index, and with it
+    -- the index of controlResponse, is the one OCUDU's grammar has, and so that a
+    -- libe3 dApp still reads the one that another RAN sends.
+    E3-MessageAck ::= SEQUENCE {
+        requestId            E3-MessageID,
+        responseCode         E3-ResponseCode,
+        ...,
+        cause                E3-Cause OPTIONAL,
+        detail               E3-Text OPTIONAL
+    }
+
+    -- The answer to a dApp control or an xApp control that carried requestAck
+    -- true, sent by the receiver of the control: the RAN for a dApp control, the
+    -- dApp for an xApp control. requestId is the id of the control's E3-PDU.
+    -- The root is the same on every RAN, so a response without additions is the
+    -- same octets from libe3 and from OCUDU. controlOutcome is service-model
+    -- content and opaque here.
+    E3-ControlResponse ::= SEQUENCE {
+        requestId             E3-MessageID,
+        dAppIdentifier        E3-DAppID,
+        ranFunctionIdentifier INTEGER (1..65535),
+        controlIdentifier     INTEGER (1..65535),
+        responseCode          E3-ResponseCode,
+        cause                 E3-Cause OPTIONAL,
+        detail                E3-Text OPTIONAL,
+        controlOutcome        OCTET STRING (SIZE (1..32768)) OPTIONAL,
+        ...,
+        -- Shared grammar. With the fragmentation capability: an outcome above
+        -- 32768 octets, as on an indication; the fragments carry the same
+        -- requestId.
+        fragmentIndex         INTEGER (0..65535) OPTIONAL,
+        fragmentCount         INTEGER (1..65536) OPTIONAL,
+        payloadBytes          INTEGER (1..maxE3PayloadBytes) OPTIONAL,
+        -- With the radioTime capability: the slot at which the control took
+        -- effect, or, with cause targetTimeMissed, the slot the RAN was in when it
+        -- found the target had passed.
+        appliedTime           E3-RadioTime OPTIONAL
+    }
+
+    -- Correlation identifier for one detection-to-mitigation procedure, assigned
+    -- by whichever component originates it and propagated unchanged by everyone
+    -- downstream. It is what crosses into E2SM-DAPP as sequence-id, so the E2 and
+    -- E3 legs of a loop join per message instead of by nearest-in-time pairing.
+    --
+    -- Same range as E3-MessageID deliberately: both are producer-assigned counters
+    -- with the same lifetime, and a shared range means neither can silently
+    -- truncate when one is stored in a field sized for the other. Unlike a message
+    -- id it is not reassigned per hop.
+    E3-SequenceID ::= INTEGER (1..4294967295)
+
+    E3-DAppID ::= INTEGER (1..65535)
+    E3-MessageID ::= INTEGER (1..4294967295)
+    E3-Name ::= OCTET STRING (SIZE (1..64))
+    E3-Version ::= OCTET STRING (SIZE (1..32))
+    -- Deliberately not extensible. An extensible ENUMERATED makes asn1c pass
+    -- unknown values through as bare integers, which would turn every
+    -- response-code switch in the encoders into a partial function. Adding a
+    -- response code is a wire change we are willing to pay for explicitly.
+    E3-ResponseCode ::= ENUMERATED { positive(0), negative(1) }
+
+    -- Why a request was refused. Sent with a negative response next to a
+    -- free-text detail. The names, the values and the text bound are OCUDU's,
+    -- so a refusal reads the same on every RAN; the enumeration is extensible
+    -- as it is there, and a receiver reads a value it does not know as
+    -- unspecified. A negative response is still negative without either field.
+    E3-Cause ::= ENUMERATED {
+        unspecified(0), protocolError(1), setupRequired(2), setupAlreadyComplete(3),
+        unsupportedProtocolVersion(4), unsupportedRanFunction(5), unsupportedIdentifier(6),
+        invalidRequest(7), notFound(8), duplicate(9), resourceExhausted(10),
+        authorizationRejected(11), payloadTooLarge(12), transportOverrun(13),
+        shuttingDown(14), ...,
+        targetTimeMissed(15)
+    }
+
+    -- UTF-8 text of up to 512 bytes, carried as an OCTET STRING as E3-Name is.
+    E3-Text ::= OCTET STRING (SIZE (0..512))
+
+    -- Nanoseconds since the Unix epoch on the realtime (UTC) clock. Never
+    -- subtract it from a monotonic stamp.
+    --
+    -- Absent means "no producer reference", which is a normal message, not a
+    -- malformed one: a producer that does not want the clock read on its data
+    -- path simply omits it.
+    --
+    -- Unconstrained on purpose. asn1c renders this as a native signed integer
+    -- and APER length-prefixes it, so the field widens by itself instead of
+    -- capping the range, and the codec stays allocation-free on the
+    -- indication path.
+    --
+    -- Do not "tighten" this to INTEGER (0..MAX): a semi-constrained INTEGER is
+    -- APC_SEMI_CONSTRAINED, and asn1c 0.9.29's APER decoder has no branch for
+    -- that flag and fails every decode. An explicit upper bound works but
+    -- forces the arbitrary-precision INTEGER_t and a heap allocation per PDU.
+    E3-Timestamp ::= INTEGER
+
+    E3-PDU ::= SEQUENCE {
+        id        E3-MessageID,
+        timestamp E3-Timestamp OPTIONAL,
+        msg       CHOICE {
+            setupRequest          [0]  E3-SetupRequest,
+            setupResponse         [1]  E3-SetupResponse,
+            subscriptionRequest   [2]  E3-SubscriptionRequest,
+            subscriptionDelete    [3]  E3-SubscriptionDelete,
+            subscriptionResponse  [4]  E3-SubscriptionResponse,
+            indicationMessage     [5]  E3-IndicationMessage,
+            dAppControlAction     [6]  E3-DAppControlAction,
+            dAppReport            [7]  E3-DAppReport,
+            xAppControlAction     [8]  E3-XAppControlAction,
+            releaseMessage        [9]  E3-ReleaseMessage,
+            messageAck            [10] E3-MessageAck,   -- DEPRECATED TO BE REMOVED
+            controlResponse       [11] E3-ControlResponse,
+            ...,
+            -- Shared grammar; each is sent only when its capability was granted.
+            subscriptionModification [12] E3-SubscriptionModification,
+            serviceUpdate            [13] E3-ServiceUpdate
+        },
+        ...
+    }
+
+    -- =======================================================================
+    -- Shared grammar: types used by the additions above.
+    --
+    -- libe3 and OCUDU share this file. Everything before an extension marker
+    -- ("...") is the root every E3AP peer encodes; everything after it is an
+    -- addition that a peer may leave out and that an older peer skips. An
+    -- addition keeps its place for good: new ones are appended, in the order of
+    -- the ledger in docs/interop.md, never inserted. A peer declares the
+    -- additions it acts on in E3-Capabilities; none of them carries RAN
+    -- semantics, which belong to the Service Models.
+    -- =======================================================================
+
+    -- Largest reassembled opaque service-model payload (16 MiB).
+    maxE3PayloadBytes  INTEGER ::= 16777216
+    -- Largest payload carried by one message: the root bound of protocolData.
+    maxE3FragmentBytes INTEGER ::= 32768
+    -- Largest service-model blob of a subscription: the root bound of ranFunctionData.
+    maxE3FunctionData  INTEGER ::= 262144
+
+    E3-Identifier ::= OCTET STRING (SIZE (16))
+    -- An unsigned 64-bit number, most significant octet first. An OCTET STRING
+    -- and not an INTEGER so that asn1c keeps it out of the heap.
+    E3-Unsigned64 ::= OCTET STRING (SIZE (8))
+
+    -- The optional features of the shared grammar. A peer sets the bits of the
+    -- features it implements; a feature is used on a connection when the dApp
+    -- asked for it and the RAN granted it. A bit a peer does not know is ignored.
+    E3-Capabilities ::= BIT STRING {
+        -- Payloads above 32768 octets in ordered fragments.
+        fragmentation(0),
+        -- Bulk data in shared memory, located by an E3-TensorDescriptor.
+        byReference(1),
+        -- Slot-aligned subscriptions, the slot of an indication, controls
+        -- applied at a target slot and the slot reported back.
+        radioTime(2),
+        -- Memory regions handed over as file descriptors on a local data channel.
+        dataChannel(3),
+        -- E3-SubscriptionModification.
+        subscriptionModification(4),
+        -- E3-ServiceUpdate.
+        serviceUpdate(5)
+    } (SIZE (1..64))
+
+    -- A point on the air-interface timeline of one cell, in units every radio
+    -- access technology with a framed air interface has: a frame counter, a
+    -- slot within the frame, and how many slots the frame has (which fixes the
+    -- slot duration without naming a numerology). utc is the start of the slot
+    -- in nanoseconds since the Unix epoch, when the RAN is disciplined to it.
+    E3-RadioTime ::= SEQUENCE {
+        frame         INTEGER (0..1023),
+        slot          INTEGER (0..639),
+        slotsPerFrame INTEGER (1..640),
+        hyperFrame    INTEGER (0..1023) OPTIONAL,
+        utc           E3-Unsigned64 OPTIONAL,
+        cell          INTEGER (0..65535) OPTIONAL,
+        ...
+    }
+
+    -- When a control takes effect: at the next slot the RAN can still reach, at
+    -- an absolute slot, or a number of slots after the one the control arrives in.
+    E3-TimeTarget ::= CHOICE {
+        next          NULL,
+        absolute      E3-RadioTime,
+        relativeSlots INTEGER (1..20480),
+        ...
+    }
+
+    -- Indications every everyNSlots slots, at the slots whose count since frame 0
+    -- slot 0 is phase modulo everyNSlots.
+    E3-TimeAlignment ::= SEQUENCE {
+        everyNSlots INTEGER (1..10240),
+        phase       INTEGER (0..10239),
+        cell        INTEGER (0..65535) OPTIONAL,
+        ...
+    }
+
+    -- A local socket on which the RAN hands a dApp on the same host the file
+    -- descriptors of the memory regions it was granted (SCM_RIGHTS on an AF_UNIX
+    -- sequenced-packet socket). The dApp connects, sends the token, and receives
+    -- one descriptor for each region, named as in E3-SharedRegion.
+    E3-DataChannel ::= SEQUENCE {
+        path   E3-Text,
+        token  E3-Identifier,
+        ...
+    }
+
+    -- Changes a subscription in place: what is present replaces what the
+    -- subscription had, what is absent stays. Answered with an
+    -- E3-SubscriptionResponse that names the subscription and what is now
+    -- granted. No indication is lost across the change.
+    E3-SubscriptionModification ::= SEQUENCE {
+        dAppIdentifier          E3-DAppID,
+        subscriptionId          INTEGER (1..65535),
+        subscriptionTime        INTEGER (0..86400) OPTIONAL,
+        periodicity             INTEGER (0..60000000) OPTIONAL,
+        subscriptionData        OCTET STRING (SIZE (1..maxE3FunctionData)) OPTIONAL,
+        deliveryMode            E3-DeliveryMode OPTIONAL,
+        minimumByReferenceBytes INTEGER (0..maxE3PayloadBytes) OPTIONAL,
+        timeAlignment           E3-TimeAlignment OPTIONAL,
+        ...
+    }
+
+    -- From the RAN, when its RAN functions change after setup: the functions
+    -- that were added or whose definition changed, and the identifiers of those
+    -- that are gone (their subscriptions end with them). Not answered.
+    E3-ServiceUpdate ::= SEQUENCE {
+        dAppIdentifier        E3-DAppID,
+        ranFunctionList       SEQUENCE (SIZE (0..64)) OF E3-RanFunctionDefinition,
+        removedRanFunctions   SEQUENCE (SIZE (0..64)) OF INTEGER (1..65535),
+        ...
+    }
+
+    -- By-reference bulk data. The RAN maps one region for a subscription and
+    -- names it in the subscription response; it writes the bulk part of each
+    -- indication into the next row and sends the indication with that part
+    -- empty and an E3-TensorDescriptor. The descriptor is generic tensor
+    -- metadata (where, how long, element type, shape); what the tensor means is
+    -- the Service Model's.
+    E3-DeliveryMode ::= ENUMERATED { inBand(0), byReference(1), ... }
+
+    E3-MemoryDomain ::= ENUMERATED {
+        host(0), hostPinned(1), acceleratorDevice(2), managedCoherent(3),
+        posixShared(4), acceleratorIpcExport(5), ...,
+        -- A sealed memory file whose descriptor arrives on the data channel.
+        sharedFd(6)
+    }
+
+    E3-ElementType ::= ENUMERATED {
+        int8(0), uint8(1), int16(2), uint16(3), int32(4), fp16(5), bf16(6), fp32(7),
+        complexInt16(8), complexBf16(9), complexFp16(10), complexFp32(11), ...
+    }
+
+    -- A 64-octet region header followed by nofRows rows of rowBytes; each row
+    -- starts with a 64-octet row header (generation, sequence, length) followed
+    -- by the tensor. A reader copies a row and then checks that its generation
+    -- is still the one in the descriptor.
+    E3-SharedRegion ::= SEQUENCE {
+        memoryDomain  E3-MemoryDomain,
+        regionName    E3-Name,
+        regionBytes   E3-Unsigned64,
+        headerBytes   INTEGER (0..65535),
+        rowBytes      E3-Unsigned64,
+        nofRows       INTEGER (1..65535),
+        layoutVersion INTEGER (0..65535),
+        ...
+    }
+
+    -- A row of a shared region (a consumer on the CPU), or an export of
+    -- accelerator memory (a consumer on the same GPU; the handles are opaque
+    -- and read only by the accelerator's runtime).
+    E3-TensorLocation ::= CHOICE {
+        posixShared SEQUENCE {
+            regionName E3-Name,
+            rowIndex   INTEGER (0..65535),
+            byteOffset E3-Unsigned64,
+            ...
+        },
+        acceleratorIpc SEQUENCE {
+            deviceOrdinal    INTEGER (0..65535),
+            allocationId     E3-Unsigned64,
+            memoryHandle     OCTET STRING (SIZE (64)),
+            readyEventHandle OCTET STRING (SIZE (64)) OPTIONAL,
+            byteOffset       E3-Unsigned64,
+            ...
+        },
+        ...
+    }
+
+    E3-TensorDescriptor ::= SEQUENCE {
+        memoryDomain  E3-MemoryDomain,
+        location      E3-TensorLocation,
+        byteLength    E3-Unsigned64,
+        -- The generation of the row when it was written. A reader that finds
+        -- another value after copying has read a row that was being rewritten,
+        -- and discards the copy.
+        generation    E3-Unsigned64,
+        elementType   E3-ElementType OPTIONAL,
+        dimensions    SEQUENCE (SIZE (1..8)) OF INTEGER (0..4294967295) OPTIONAL,
+        byteStrides   SEQUENCE (SIZE (1..8)) OF E3-Unsigned64 OPTIONAL,
+        layoutId      INTEGER (0..65535) OPTIONAL,
+        leaseExpiryNs E3-Unsigned64 OPTIONAL,
+        ...
+    }
+
+END

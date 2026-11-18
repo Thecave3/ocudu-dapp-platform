@@ -13,6 +13,7 @@
 #include "ocudu/ran/band_helper.h"
 #include "ocudu/ran/bs_channel_bandwidth.h"
 #include "ocudu/ran/subcarrier_spacing.h"
+#include "ocudu/scheduler/slot_control/slot_control.h"
 #endif
 #include "apps/helpers/e2/e2_metric_connector_manager.h"
 #include "apps/helpers/ntn/ntn_config_update_remote_command.h"
@@ -28,6 +29,7 @@
 #include "ocudu/du/du_high/du_high_clock_controller.h"
 #include "ocudu/du/o_du_factory.h"
 #include "ocudu/e2/e2_du_metrics_connector.h"
+#include "ocudu/e2/e2sm/e2sm_dapp_bridge_relay.h"
 #include "ocudu/fapi_adaptor/mac/mac_fapi_fastpath_adaptor.h"
 #include "ocudu/fapi_adaptor/mac/mac_fapi_sector_fastpath_adaptor.h"
 #include "ocudu/fapi_adaptor/mac/p5/mac_fapi_p5_sector_fastpath_adaptor.h"
@@ -36,8 +38,11 @@
 #include "ocudu/fapi_adaptor/phy/p7/phy_fapi_p7_sector_fastpath_adaptor.h"
 #include "ocudu/fapi_adaptor/phy/phy_fapi_fastpath_adaptor.h"
 #include "ocudu/fapi_adaptor/phy/phy_fapi_sector_fastpath_adaptor.h"
+#include "ocudu/instrumentation/seams/seam_drain_worker.h"
 #include "ocudu/ntn/ntn_configuration_manager.h"
 #include "ocudu/ran/ntn_cell_params.h"
+#include "ocudu/ran_functions/llc/llc_service.h"
+#include "ocudu/scheduler/slot_control/slot_control.h"
 #include <algorithm>
 #include <numeric>
 
@@ -49,7 +54,8 @@ derive_dapp_service_config(app_services::dapp_service_config               confi
                            span<const o_du_low_unit_config::du_low_config> low_cells,
                            span<const odu::du_cell_config>                 high_cells,
                            const upper_phy_execution_configuration&        execution,
-                           bool                                            pusch_acceleration_enabled)
+                           bool                                            pusch_acceleration_enabled,
+                           const du_low_unit_expert_upper_phy_config&      expert_phy)
 {
   config.cells.clear();
   config.cells.reserve(low_cells.size());
@@ -61,10 +67,43 @@ derive_dapp_service_config(app_services::dapp_service_config               confi
     cell.nof_uplink_producer_shards = nof_slots_per_frame + 1;
     cell.nof_ul_prbs =
         static_cast<uint16_t>(high_cells[cell_id].ran.ul_cfg_common.init_ul_bwp.generic_params.crbs.length());
+    // The RBs that the DU applies the PRB ratios of the slice policies to.
+    cell.nof_dl_prbs = static_cast<uint16_t>(
+        band_helper::get_n_rbs_from_bw(high_cells[cell_id].ran.dl_carrier.carrier_bw,
+                                       high_cells[cell_id].ran.dl_cfg_common.init_dl_bwp.generic_params.scs,
+                                       band_helper::get_freq_range(high_cells[cell_id].ran.dl_carrier.band)));
     // The uplink carrier center is the RF placement reported on E3 subscription
     // records; a single-cell RU window is centered on the cell, so the offset is zero.
     cell.rf_center_frequency_hz =
         static_cast<uint64_t>(band_helper::nr_arfcn_to_freq(high_cells[cell_id].ran.ul_carrier.arfcn_f_ref));
+    // What the configuration states of the receiver, for the sensing products. The geometry of the array is known
+    // only when the operator configured it for the direction-of-arrival estimator.
+    cell.pci                   = high_cells[cell_id].ran.pci;
+    cell.subcarrier_spacing_hz = scs_to_khz(low_cells[cell_id].scs_common) * 1000U;
+    cell.nof_rx_ports          = static_cast<uint16_t>(low_cells[cell_id].nof_rx_antennas);
+    if (expert_phy.doa_enabled) {
+      cell.array_spacing_wavelengths = expert_phy.doa_antenna_distance_over_wavelength;
+      cell.array_cross_polarised     = expert_phy.doa_cross_polarized;
+    }
+    // The placement of the uplink carrier and the TDD pattern, as the Spectrum compatibility function reports them.
+    const auto& ul_frequency  = high_cells[cell_id].ran.ul_cfg_common.freq_info_ul;
+    cell.ul_point_a_arfcn     = ul_frequency.absolute_freq_point_a.value();
+    cell.ul_offset_to_carrier = ul_frequency.scs_carrier_list.empty()
+                                    ? 0
+                                    : static_cast<uint16_t>(ul_frequency.scs_carrier_list.front().offset_to_carrier);
+    if (low_cells[cell_id].tdd_pattern.has_value()) {
+      // Full downlink slots, then the slots that are neither, then full uplink slots.
+      const auto pattern = [&cell](const tdd_ul_dl_pattern& item) {
+        for (unsigned slot = 0; slot != item.dl_ul_tx_period_nof_slots; ++slot) {
+          const bool uplink = slot + item.nof_ul_slots >= item.dl_ul_tx_period_nof_slots;
+          cell.tdd_pattern += slot < item.nof_dl_slots ? 'D' : uplink ? 'U' : 'S';
+        }
+      };
+      pattern(low_cells[cell_id].tdd_pattern->pattern1);
+      if (low_cells[cell_id].tdd_pattern->pattern2.has_value()) {
+        pattern(*low_cells[cell_id].tdd_pattern->pattern2);
+      }
+    }
     config.cells.push_back(cell);
   }
   config.nof_pusch_lanes = 2 * execution.pusch_executor.max_concurrency;
@@ -246,6 +285,39 @@ o_du_unit flexible_o_du_factory::create_flexible_o_du(const o_du_unit_dependenci
 
   o_du_low_unit_config odu_low_cfg =
       generate_o_du_low_config(du_lo, config.ru_cfg.rx_gain_dB, du_cells, du_hi.cells_cfg);
+  // The Lower Layers Control core serves E2SM-LLC through the E2 agent of the DU and E3SM-LLC through the E3AP
+  // endpoint of the dApp service. It reads the slot control plane of the DU scheduler and the seams, which are
+  // created here when either interface asks for the function. Without a subscription the scheduler writes no
+  // snapshot for it and no seam is armed.
+  std::shared_ptr<slot_control_plane>       slot_control;
+  std::shared_ptr<seams::seam_drain_worker> seam_worker;
+  std::shared_ptr<llc::llc_service>         llc_service;
+  bool llc_wanted =
+      config.odu_high_cfg.e2_cfg.base_cfg.enable_unit_e2 and config.odu_high_cfg.e2_cfg.base_cfg.e2sm_llc_enabled;
+  std::chrono::microseconds seam_poll_period{1000};
+#ifdef OCUDU_FLEXIBLE_DU_DAPP
+  if (config.dapp and config.dapp->e3ap_sctp) {
+    llc_wanted       = llc_wanted or config.dapp->e3ap_sctp->llc;
+    seam_poll_period = config.dapp->e3ap_sctp->seam_poll_period;
+  }
+#endif
+  if (llc_wanted) {
+    slot_control = create_slot_control_plane();
+    seam_worker  = std::make_shared<seams::seam_drain_worker>();
+    seam_worker->start(seam_poll_period);
+    llc::service_config llc_config;
+    llc_config.slot_control = slot_control;
+    llc_config.seams        = seam_worker;
+    for (unsigned i = 0, e = du_cells.size(); i != e; ++i) {
+      llc::cell_config cell;
+      cell.cell_index = to_du_cell_index(i);
+      cell.scs        = du_cells[i].ran.dl_cfg_common.init_dl_bwp.generic_params.scs;
+      cell.plmn       = du_cells[i].nr_cgi.plmn_id.to_bytes();
+      cell.nci        = du_cells[i].nr_cgi.nci.value();
+      llc_config.cells.push_back(cell);
+    }
+    llc_service = llc::create_llc_service(std::move(llc_config));
+  }
 #ifdef OCUDU_FLEXIBLE_DU_DAPP
   std::unique_ptr<app_services::dapp_service> dapp_service;
   if (config.dapp) {
@@ -254,8 +326,19 @@ o_du_unit flexible_o_du_factory::create_flexible_o_du(const o_du_unit_dependenci
                                    odu_low_cfg.cells,
                                    du_cells,
                                    dependencies.workers->get_du_low_executor_mapper().get_upper_phy_execution_config(),
-                                   du_lo.expert_phy_cfg.pusch_acceleration_mode != "disabled");
+                                   du_lo.expert_phy_cfg.pusch_acceleration_mode != "disabled",
+                                   du_lo.expert_phy_cfg);
     dapp_config.ran_control = dependencies.dapp_ran_control;
+    // The E3AP endpoint shares the slot control plane of the DU scheduler: slot clock, slot snapshots and the slot
+    // mailbox. Without the endpoint the scheduler keeps a private plane and nothing else is created.
+    if (dapp_config.e3ap_sctp) {
+      if (slot_control == nullptr) {
+        slot_control = create_slot_control_plane();
+      }
+      dapp_config.slot_control = slot_control;
+      dapp_config.llc_service  = llc_service;
+      dapp_config.seam_worker  = seam_worker;
+    }
     auto created            = app_services::dapp_service::create(std::move(dapp_config));
     report_fatal_error_if_not(created, "Unable to create dApp service: {}", created.detail);
     dapp_service = std::move(created.service);
@@ -297,9 +380,17 @@ o_du_unit flexible_o_du_factory::create_flexible_o_du(const o_du_unit_dependenci
                                                           {}};
 #ifdef OCUDU_FLEXIBLE_DU_DAPP
   if (dapp_service) {
+    // The E2 agents of the node relay between xApps and dApps through the E3AP endpoint of the dApp service.
+    odu_hi_unit_dependencies.o_du_hi_dependencies.e2sm_dapp_bridge = dapp_service->e2sm_dapp_bridge();
+    if (dependencies.e2sm_dapp_relay != nullptr and dapp_service->e2sm_dapp_bridge() != nullptr) {
+      dependencies.e2sm_dapp_relay->attach(dapp_service->e2sm_dapp_bridge());
+    }
     odu_hi_unit_dependencies.o_du_hi_dependencies.du_hi.dapp_hooks = dapp_service->scheduler_hooks();
   }
 #endif
+  // The scheduler of the DU shares the slot control plane with its readers. It keeps a private one when there is none.
+  odu_hi_unit_dependencies.o_du_hi_dependencies.du_hi.slot_control = slot_control;
+  odu_hi_unit_dependencies.o_du_hi_dependencies.llc_service        = llc_service;
 
   // Bridge the NTN configuration manager of the DU-high to the RU, which is created further below. The adapter is
   // owned by the flexible O-DU, so it outlives both.

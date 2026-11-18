@@ -21,8 +21,7 @@ Reference docs: [e3_wire.md](e3_wire.md) (wire formats),
 | `srs.channel` | 3 | SRS channel coefficients + RSRP/EPRE/noise/TA(ns), with the received pilots and reference sequence (the SRS channel-estimator dApp input; the SDK's `examples/e3_srs_dataset` turns it into datasets) |
 | `pusch.dmrs_channel` | 4 | DM-RS channel estimates + per-grant quality |
 | `gnb.metrics_json` | 5 | the gNB's JSON metrics report, byte-for-byte |
-| `classc.spectrum` | 6 | Class-C spectrum snapshot (FlatBuffers metadata + tensor) |
-| `classc.srs_isac` | 7 | Class-C SRS/ISAC snapshot |
+| (retired) | 6, 7 | the Class-C snapshots `classc.spectrum` and `classc.srs_isac`: the uplink grid and the SRS channel estimate are products of E3SM-ISAC, RAN function 12 ([e3sm_isac.md](e3sm_isac.md)) |
 | `pusch.grid` | 8 | **raw pre-equalization REs** + grant — re-run CE/EQ offline; the largest stream |
 
 Every indication carries `sequence`, `route_epoch`, `monotonic_ns`, and
@@ -52,8 +51,8 @@ dapp:
 ```
 
 then request `--interval-ms 0` / `minimum_interval_ms=0` client-side. The
-Class-C snapshot streams (`classc.*`) carry no floor — full rate is theirs by
-default. Floors are checked *before* any capture work, so an unsubscribed or
+sensing products of E3SM-ISAC have their own interval keys
+(`isac_default_interval_us`, `isac_hard_floor_interval_us`). Floors are checked *before* any capture work, so an unsubscribed or
 floored stream costs the radio near-nothing (one atomic load).
 
 Per-subscription knobs (library `SubscriptionConfig`; the CLI exposes a
@@ -135,18 +134,7 @@ REs + grant, so you can re-run channel estimation and equalization too.
 > opened and, for complete codewords, `--only-complete` to skip truncated
 > captures).
 
-## 6. The pull path: E3DP for minimal consumers
-
-Besides E3AP's push subscriptions, a deliberately tiny **poll** carrier
-serves the same store: the E3 data profile (FlatBuffers over SCTP, default
-port 38472). Two operations only — create/remove/list subscriptions and
-`dataPoll` — with chunked tensors, lease renewal on every poll, and the same
-eight streams reachable by interface id. Use it when embedding a full APER
-stack is unwarranted; use E3AP for everything else. Wire details and the
-reference-client interop notes (including the schema-regeneration warning)
-are in [e3_wire.md](e3_wire.md) § E3 data profile.
-
-## 7. Capture etiquette on a shared cell
+## 6. Capture etiquette on a shared cell
 
 - Floors are per-stream and shared: your full-rate `pusch.grid` capture and a
   colleague's dashboard ride the same publication path. The carrier thins

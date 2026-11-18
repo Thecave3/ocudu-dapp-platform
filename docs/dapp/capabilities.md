@@ -37,8 +37,8 @@ returns the radio to stock behavior, never to silence.
 Everything is controlled and observed over **E3**: an embedded management
 agent speaks a project-defined ASN.1 APER service model
 (`E3SM-OCUDU-DAPP-MGMT-V1`) over a credentialed local socket and over SCTP
-(`E3AP-OCUDU-V2`, libe3 E3AP 1.0.0 with OCUDU extension additions, APER or Protobuf), and a telemetry service model (`OCUDU-TELEMETRY-SM`)
-streams per-UE PHY records, gNB metrics, and Class-C snapshots to
+(the E3AP grammar shared with libe3: libe3 0.6.0's root and additions plus the additions proposed to libe3, APER or Protobuf; see [e3_alignment.md](e3_alignment.md)), and a telemetry service model (`OCUDU-TELEMETRY-SM`)
+streams per-UE PHY records, gNB metrics, and sensing products (E3SM-ISAC) to
 out-of-process consumers. The same agent exposes inventory, lifecycle jobs,
 typed configuration, model staging, metrics, incidents, health, quiet
 reservations, cell information, and a bounded set of RAN controls. Carrier and
@@ -285,8 +285,9 @@ source grid sequence and plan generation) lands in the scheduler's context
 cache, and **quiet-period intents** (`ocudu_dapp_quiet_period_intent_v1`) go
 to the host reservation authority, which alone accepts, clamps, or rejects
 them (status, reason, and duty accounting per
-`use_cases/v1/coordination.h`); reservations are observable over management
-`quietReservations`. The host stamps identity, time, and generation on every
+`use_cases/v1/coordination.h`); granted reservations are listed by the
+`sensingTasks` product of E3SM-ISAC
+(`python3 -m ocudu_e3 --port 36423 sensing-tasks`). The host stamps identity, time, and generation on every
 result — a request is advice until the host returns a reservation.
 
 Bounded Class-C publications are also snapshotted into the portable E3 store
@@ -306,7 +307,7 @@ results.
 
 ## Telemetry streams
 
-The upper PHY publishes eight streams (`OCUDU-TELEMETRY-SM`, RAN function 10;
+The upper PHY publishes eight streams (`E3SM-OCUDU-PHY-DATA`, RAN function 10;
 ids in `python/ocudu_e3/schema.py`, store records in
 `include/ocudu/dapp/e3/telemetry_types.h`). All are reachable by **push**
 (E3AP subscriptions with fragmented indications) and by **pull**
@@ -320,19 +321,20 @@ Full record layouts: [e3_wire.md](e3_wire.md).
 | 3 | `srs.channel` | `0x00020003` | Per-subcarrier least-squares SRS channel response per rx/tx port pair, TA phase ramp removed; RSRP/EPRE/noise/TA and the full SRS resource parameter set | 20 ms |
 | 4 | `pusch.dmrs_channel` | `0x00020004` | PUSCH DM-RS channel estimate per rx port and layer with DM-RS parameters, SINR/EPRE/RSRP/noise/TA/CFO | 20 ms |
 | 5 | `gnb.metrics_json` | `0x00020005` | The periodic gNB JSON metrics report, byte for byte (requires `metrics.enable_json`) | none (report period) |
-| 6 | `classc.spectrum` | `0x00010001` | Class-C spectrum snapshot: `OCC3` FlatBuffers envelope + complete uplink resource grid tensor | producer rate |
-| 7 | `classc.srs_isac` | `0x00010002` | Class-C SRS-ISAC snapshot: `OCC3` envelope + channel-estimate tensor | producer rate |
+| 6, 7 | (retired) | `0x00010001`, `0x00010002` | The uplink grid and the SRS channel estimate of the Class-C routes are served as products of E3SM-ISAC, RAN function 12 ([e3sm_isac.md](e3sm_isac.md)) | — |
 | 8 | `pusch.grid` | `0x00020006` | Raw **pre-equalization** REs of one grant, all rx ports, DM-RS included, plus `PuschGrantParameters` — everything needed to re-run CE/EQ/decode offline (HARQ/RV/NDI, scrambling ids, LDPC base graph, TBS/LBRM, MCS index+table, DM-RS mask/type/CDM, BWP and 275-bit CRB mask, DC position, UCI bit counts and beta offsets) | 100 ms; **20 ms default hard floor** |
 
 Rate control has three layers ([yaml_configuration.md](yaml_configuration.md)
 § Telemetry publication floors): the `telemetry_*_min_interval_ms` **default
 per-RNTI floor** applies to subscribers that request no rate; a subscription
-may request its own capture interval (`periodicity` or
+may request its own capture interval (`periodicity`, in microseconds, or
 `Telemetry-SubscriptionConfig.minimumIntervalMs`, 0 = every event) and the
 producer runs at the fastest active request while the E3AP carrier **thins
 each subscription back to its own interval**; the configured
 `telemetry_*_hard_floor_ms` is an **aggregate per-stream bound** — the stream
 as a whole never publishes faster, whatever the mix of UEs and subscribers.
+The subscription response states the interval the RAN applies (`periodicity`,
+microseconds).
 Floors are checked before any capture work, so an idle stream costs one atomic
 load per event. Per-subscription filters add cell, `sampleEveryN`, drop policy
 (`coalesceLatest` default), and an RNTI list.
@@ -394,7 +396,6 @@ authoritative) → `activate`, re-reading the generation at each step, with
 | `incidents` | Bounded ring of attributable failures — cause (errors, exceptions, invalid I/O, deadline, device, resource, process exit, heartbeat loss, lease expired, quiescence timeout, security violation, policy rejection), action taken (fallback, breaker opened, quarantined, restarted, …), phase, latency vs deadline — with filtered `list` and acknowledged `clearThrough` |
 | `health` | Aggregate counters: exceptions, deadline misses, breaker opens, fallbacks, quarantines, ring drops, last incident id |
 | `jobs` | `get` / `list` / `cancel` on async mutations; states `accepted`, `running`, `waitingBoundary`, `succeeded`, `failed`, `cancelled`, with progress and the final `OperationResult` (including new generations) |
-| `quietReservations` | Host-authoritative quiet grants per cell: request/reservation ids, source instance, start/duration/repeat, PRB span, achieved level, status (accepted/clamped/rejected/cancelled/expired), and reason |
 | `dataSubscriptions` / `dataPoll` | Leased pull subscriptions on any store interface (Class-C snapshots and telemetry streams) with sampling, queue depth, chunk size, and drop policy; polls return up to 8 chunks and renew the lease |
 | `cellInfo` | Served-cell descriptors — PCI, PLMN/TAC, NR cell identity, band, DL/UL ARFCN and center frequency, bandwidth/PRBs, SCS, antenna counts, barred flag, TDD pattern, PRACH configuration, RU TX/RX gains, radio sampling rate (when the radio exposes one) — plus the `RanControlCapabilities` the host will honor |
 | `puschRouting` | Per-UE routing of Class-A PUSCH grants: `query`, `replace` (default + entries), `update` (insert/overwrite/remove UEs) and `clear` a table of up to 512 (cell, C-RNTI) → `primary` / `conventional` / instance routes; answers with the table, the hook-slot bindings and a stale-route counter, supports `dryRun`. See [pusch_routing.md](pusch_routing.md) |
@@ -402,14 +403,13 @@ authoritative) → `activate`, re-reading the generation at each step, with
 
 ## Carriers and clients
 
-Three carriers front the same `management_service` and portable data store
+Two carriers front the same `management_service` and portable data store
 ([e3_wire.md](e3_wire.md) is the wire reference):
 
 | Carrier | Transport | Authentication |
 |---------|-----------|----------------|
 | `dapp.local_e3` | `AF_UNIX` `SOCK_SEQPACKET`, one APER PDU per datagram | **Credentialed**: `SO_PEERCRED` UID equality on a mode-0600 socket |
-| `dapp.e3ap_sctp` | SCTP, `E3AP-OCUDU-V2` (libe3 E3AP 1.0.0 + OCUDU additions, APER or Protobuf; libe3 ZMQ link layer optional), default port 36423, 32 KiB fragments up to 16 MiB payloads | **None** — peers are admitted by literal address (`allowed_peers`; empty admits all). Loopback by default; a peer holds full management authority. See [security_model.md](security_model.md) |
-| `dapp.e3dp_sctp` | Size-prefixed FlatBuffers `E3DP`, default port 38472 | **None** — same address-only admission; serves only `dataSubscriptions`/`dataPoll` for the standalone reference client |
+| `dapp.e3ap_sctp` | SCTP, the shared E3AP grammar (APER or Protobuf; libe3 ZMQ link layer optional), default port 36423; with the `fragmentation` capability 32 KiB fragments up to 16 MiB payloads, without it whole payloads of at most 32 KiB | **None** — peers are admitted by literal address (`allowed_peers`; empty admits all). Loopback by default; a peer holds full management authority. See [security_model.md](security_model.md) |
 
 Clients: `python/ocudu_e3` (`python3 -m ocudu_e3` — catalog, telemetry
 subscriptions with fragment reassembly, management, cell info, RAN control),

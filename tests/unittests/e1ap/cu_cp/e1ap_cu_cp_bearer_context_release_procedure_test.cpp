@@ -5,7 +5,9 @@
 
 #include "e1ap_cu_cp_test_helpers.h"
 #include "tests/test_doubles/utils/test_rng.h"
+#include "tests/unittests/instrumentation/seam_test_helpers.h"
 #include "ocudu/adt/format.h"
+#include "ocudu/instrumentation/seams/seam_records.h"
 #include "ocudu/support/async/async_test_utils.h"
 #include <gtest/gtest.h>
 
@@ -108,4 +110,29 @@ TEST_F(e1ap_cu_cp_bearer_context_release_test,
 
   ASSERT_TRUE(stop_task.ready());
   ASSERT_TRUE(t.ready());
+}
+
+// Seam e1ap.bearer: a bearer context release leaves a record when it starts and one when the CU-UP completes it.
+TEST_F(e1ap_cu_cp_bearer_context_release_test, bearer_context_release_reaches_the_bearer_seam)
+{
+  using rec = seams::e1ap_bearer_record;
+  seams::seam_collector<rec> collector;
+
+  auto command = generate_bearer_context_release_command(uint_to_ue_index(7));
+  this->start_procedure(command);
+  auto& ue = test_ues[command.ue_index];
+  e1ap->handle_message(
+      generate_bearer_context_release_complete(ue.cu_cp_ue_e1ap_id.value(), ue.cu_up_ue_e1ap_id.value()));
+  ASSERT_TRUE(was_bearer_context_release_complete_received());
+
+  // The preamble of the test may set the bearer context up: the last two records are those of the release.
+  ASSERT_GE(collector.drain(), 2U);
+  const rec& started   = collector.records[collector.records.size() - 2];
+  const rec& completed = collector.records.back();
+  EXPECT_EQ(started.procedure, rec::procedure_bearer_context_release);
+  EXPECT_EQ(started.event, rec::event_started);
+  EXPECT_EQ(started.cu_cp_ue_index, 7U);
+  EXPECT_EQ(completed.procedure, rec::procedure_bearer_context_release);
+  EXPECT_EQ(completed.event, rec::event_completed);
+  EXPECT_EQ(completed.outcome, rec::outcome_success);
 }

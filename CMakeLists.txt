@@ -117,11 +117,6 @@ if(ENABLE_DAPP)
   else()
     set(OCUDU_DAPP_CLASS_C_METADATA OFF)
   endif()
-  if(ENABLE_E3 AND ENABLE_E3_ASN1_CODEC AND OCUDU_DAPP_CLASS_C_METADATA)
-    set(OCUDU_DAPP_E3DP_CARRIER ON)
-  else()
-    set(OCUDU_DAPP_E3DP_CARRIER OFF)
-  endif()
 endif()
 # Set linker options and default value.
 set(LINKER "default" CACHE STRING "Which linker to use")
@@ -836,6 +831,7 @@ if (BUILD_TESTING)
         add_subdirectory(tests/test_doubles)
         add_subdirectory(tests/unittests)
         add_subdirectory(tests/integrationtests)
+        add_subdirectory(tests/conformance)
         add_subdirectory(tests/benchmarks)
         if (TEST_GDB_PRINTERS)
             add_subdirectory(tests/utils/gdb/pretty_printers)
@@ -914,8 +910,12 @@ if(ENABLE_DAPP)
       FILES_MATCHING PATTERN "*.h")
     install(FILES
       ${PROJECT_SOURCE_DIR}/include/ocudu/dapp/e3/aper_codec.h
+      ${PROJECT_SOURCE_DIR}/include/ocudu/dapp/e3/data_channel_client.h
+      ${PROJECT_SOURCE_DIR}/include/ocudu/dapp/e3/data_channel_protocol.h
+      ${PROJECT_SOURCE_DIR}/include/ocudu/dapp/e3/shared_region_layout.h
       ${PROJECT_SOURCE_DIR}/include/ocudu/dapp/e3/e3ap_codec.h
-      ${PROJECT_SOURCE_DIR}/include/ocudu/dapp/e3/e3ap_libe3_codec.h
+      ${PROJECT_SOURCE_DIR}/include/ocudu/dapp/e3/e3ap_asn1_codec.h
+      ${PROJECT_SOURCE_DIR}/include/ocudu/dapp/e3/e3ap_protobuf_codec.h
       ${PROJECT_SOURCE_DIR}/include/ocudu/dapp/e3/e3ap_protocol.h
       ${PROJECT_SOURCE_DIR}/include/ocudu/dapp/e3/local_client.h
       ${PROJECT_SOURCE_DIR}/include/ocudu/dapp/e3/management_protocol.h
@@ -926,17 +926,28 @@ if(ENABLE_DAPP)
       COMPONENT dapp_sdk)
     install(FILES
       ${PROJECT_SOURCE_DIR}/schemas/e3/e3sm-ocudu-dapp-mgmt-v1.asn1
-      ${PROJECT_SOURCE_DIR}/schemas/e3/e3ap-ocudu-v2.asn1
+      ${PROJECT_SOURCE_DIR}/schemas/e3/e3ap-shared-1.0.0.asn1
       ${PROJECT_SOURCE_DIR}/schemas/e3/e3sm-ocudu-telemetry-v1.asn1
       ${PROJECT_SOURCE_DIR}/schemas/e3/e3sm-ocudu-dapp-mgmt-carrier-v1.asn1
-      ${PROJECT_SOURCE_DIR}/schemas/dapp/e3-data-profile-v1.fbs
+      ${PROJECT_SOURCE_DIR}/schemas/e3/e3sm-ocudu-ran-events-v1.asn1
+      ${PROJECT_SOURCE_DIR}/schemas/e3/e3sm-rc-v1.asn1
+      ${PROJECT_SOURCE_DIR}/schemas/e3/e3sm-isac-v1.asn1
+      ${PROJECT_SOURCE_DIR}/schemas/e3/interop/libe3/e3sm-spectrum-v1.asn1
+      ${PROJECT_SOURCE_DIR}/schemas/e3/e3sm-llc-v1.asn1
       DESTINATION ${OCUDU_DAPP_SCHEMA_DIR}
+      COMPONENT dapp_sdk)
+    # The O-RAN modules that E3SM-LLC is read with, under the licence they are distributed with.
+    install(FILES
+      ${PROJECT_SOURCE_DIR}/schemas/e2/e2sm/o-ran-wg3-e2sm.asn
+      ${PROJECT_SOURCE_DIR}/schemas/e2/e2sm-llc/o-ran-wg3-e2sm-llc.asn
+      ${PROJECT_SOURCE_DIR}/schemas/e2/e2sm-llc/LICENSE
+      DESTINATION ${OCUDU_DAPP_SCHEMA_DIR}/o-ran
       COMPONENT dapp_sdk)
     install(FILES ${PROJECT_SOURCE_DIR}/schemas/e3/interop/libe3/e3ap-1.0.0.asn1
       ${PROJECT_SOURCE_DIR}/schemas/e3/interop/libe3/e3ap-1.0.0.proto
       DESTINATION ${OCUDU_DAPP_SCHEMA_DIR}/interop/libe3
       COMPONENT dapp_sdk)
-    install(FILES ${PROJECT_SOURCE_DIR}/schemas/e3/protobuf/e3ap-ocudu-v2.proto
+    install(FILES ${PROJECT_SOURCE_DIR}/schemas/e3/protobuf/e3ap-shared-1.0.0.proto
       DESTINATION ${OCUDU_DAPP_SCHEMA_DIR}/protobuf
       COMPONENT dapp_sdk)
     # Python E3 client: independent dApps import it from

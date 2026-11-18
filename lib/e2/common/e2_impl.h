@@ -59,6 +59,9 @@ public:
   async_task<e2_setup_response_message> handle_e2_setup_request(const e2_setup_request_message& request) override;
 
   // See interface for documentation.
+  async_task<bool> handle_ric_service_update_request(const e2_ric_service_update_message& request) override;
+
+  // See interface for documentation.
   void handle_connection_loss() override {}
 
   // See interface for documentation.
@@ -105,6 +108,9 @@ private:
 
   e2_connection_handler                connection_handler;
   std::unique_ptr<e2_message_notifier> tx_pdu_notifier;
+
+  /// Transaction identifier of the next RIC SERVICE UPDATE.
+  uint8_t next_service_update_transaction_id = 0;
 };
 
 } // namespace ocudu

@@ -19,6 +19,60 @@ target_compile_definitions(dapp_runtime_benchmark PRIVATE
   DAPP_CLASS_C_FIXTURE="$<TARGET_FILE:dapp_class_c_fixture>"
   DAPP_CLASS_C_PROCESS_WORKER="$<TARGET_FILE:dapp_class_c_process_worker>")
 
+# Stand-alone: the backings of a by-reference region (named shared memory, sealed memory file).
+add_executable(shared_region_backing_benchmark shared_region_backing_benchmark.cpp)
+target_include_directories(shared_region_backing_benchmark PRIVATE ${PROJECT_SOURCE_DIR}/include)
+target_link_libraries(shared_region_backing_benchmark PRIVATE Threads::Threads rt)
+if(CUDA_ACCEL_FOUND)
+  target_compile_definitions(shared_region_backing_benchmark PRIVATE SRB_WITH_CUDA)
+  target_link_libraries(shared_region_backing_benchmark PRIVATE CUDA::cudart)
+endif()
+add_test(NAME shared_region_backing_benchmark.shm
+  COMMAND shared_region_backing_benchmark -m pingpong -b shm -r process -s 1500000 -n 500)
+add_test(NAME shared_region_backing_benchmark.memfd
+  COMMAND shared_region_backing_benchmark -m pingpong -b memfd -r process -s 1500000 -n 500)
+
+if(TARGET ocudu_dapp_e3_sctp)
+  # Cost of one record of each product of E3SM-ISAC on the worker of the E3 agent.
+  add_executable(isac_product_benchmark isac_product_benchmark.cpp)
+  target_include_directories(isac_product_benchmark PRIVATE ${PROJECT_SOURCE_DIR} ${PROJECT_SOURCE_DIR}/include)
+  target_link_libraries(isac_product_benchmark PRIVATE ocudu_dapp_e3_sctp ocudu_dapp_e3ap_codec ocudu_dapp_e3_codec
+    ocudu_dapp_runtime ocudu_support ocudulog)
+  add_test(NAME isac_product_benchmark COMMAND isac_product_benchmark 20)
+
+  # Replaces the allocator of the benchmarks that link it, to count their heap allocations.
+  add_library(dapp_bench_allocation_counter STATIC allocation_counter.cpp)
+
+  add_executable(e3ap_codec_benchmark e3ap_codec_benchmark.cpp)
+  target_link_libraries(e3ap_codec_benchmark PRIVATE
+    dapp_bench_allocation_counter
+    ocudu_dapp_e3ap_codec
+    ocudu_support)
+  add_test(NAME e3ap_codec_benchmark COMMAND e3ap_codec_benchmark -R 200)
+
+  add_executable(e3_agent_benchmark e3_agent_benchmark.cpp)
+  target_link_libraries(e3_agent_benchmark PRIVATE
+    dapp_bench_allocation_counter
+    ocudu_dapp_e3_sctp
+    ocudu_dapp_e3ap_codec
+    ocudu_dapp_e3_codec
+    ocudu_dapp_runtime
+    ocudu_support
+    Threads::Threads
+    rt)
+  target_compile_definitions(e3_agent_benchmark PRIVATE
+    DAPP_TEST_CATALOG="$<TARGET_FILE_DIR:dapp_class_c_fixture>")
+  add_dependencies(e3_agent_benchmark dapp_class_c_fixture)
+  add_test(NAME e3_agent_benchmark.indication
+    COMMAND e3_agent_benchmark -m indication -r 0 -n 2000)
+  add_test(NAME e3_agent_benchmark.by_reference
+    COMMAND e3_agent_benchmark -m indication -p large -d by_reference -r 0 -n 50)
+  add_test(NAME e3_agent_benchmark.control
+    COMMAND e3_agent_benchmark -m control -n 500)
+  set_tests_properties(e3_agent_benchmark.indication e3_agent_benchmark.by_reference e3_agent_benchmark.control
+    PROPERTIES LABELS "dapp;e3;sctp" RUN_SERIAL TRUE)
+endif()
+
 if(OCUDU_DAPP_REFERENCE_BUILD_DIR)
   if(NOT OCUDU_DAPP_REFERENCE_INCLUDE_DIR)
     get_filename_component(OCUDU_DAPP_REFERENCE_INCLUDE_DIR

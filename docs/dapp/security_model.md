@@ -46,11 +46,48 @@ consumes bounded, validated intent only ([capabilities.md](capabilities.md)).
 |---------|----------------|-------------------|
 | `dapp.local_e3` (`AF_UNIX` seqpacket) | **Credentialed**: `SO_PEERCRED` UID equality (`allowed_uid`, default the DU euid) on a mode-0600 socket; clients verify the server UID symmetrically (`lib/dapp/e3/local_client.cpp`, `local_connector.cpp`) | Full management service model |
 | `dapp.e3ap_sctp` (E3AP over SCTP) | **None.** After `accept`, the peer's literal address is compared against `allowed_peers` — an empty list admits all (`lib/dapp/e3/sctp_association_server.cpp`). No TLS/DTLS, no token layer in v1 | **Full management authority, equal to the local socket**: UE release to idle, UE handover, RU TX/RX gain changes, and complete dApp lifecycle/configuration/model control, plus all telemetry |
-| `dapp.e3dp_sctp` (FlatBuffers data profile) | **None** — same address-only admission | Data plane only: `dataSubscriptions` / `dataPoll` (per-UE I/Q, channel estimates, Class-C snapshots) |
+
+| E3 data channel (`AF_UNIX` seqpacket, `e3ap_sctp.data_channel*`) | **One-time token** of the E3 setup response: 16 random octets, bound to the association and the dApp identifier, single use, 30 s; `SO_PEERCRED` recorded, user optionally enforced (`data_channel_uid`). It inherits the trust of the E3AP association that issued the token and adds none | **Read-only** access to the shared regions that the dApp's own subscriptions use. No message of a dApp on this channel has any effect on the RAN |
 
 Treat the E3AP port exactly like root access to the management socket.
 `allowed_peers` is an address filter, not authentication — any host that can
 source an admitted address holds the authority above.
+
+## E3 data channel and shared regions
+
+Bulk data by reference ([e3_data_channel.md](e3_data_channel.md)) crosses a process boundary through memory. What
+holds, and what does not:
+
+- **A consumer cannot write a region.** A region is a memory file sealed with
+  `F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_FUTURE_WRITE | F_SEAL_SEAL` after the writer's one mapping exists, and the
+  descriptor a dApp receives is opened read-only. The kernel refuses a write, a writable mapping, a resize and a
+  change of the seals through any descriptor of the file, also one that the dApp opens again through `/proc`
+  (`dapp_e3_shared_region.a_consumer_can_neither_write_nor_map_writable_nor_resize`). A dApp therefore cannot
+  corrupt what the RAN or another dApp reads, nor truncate a mapping under the gNB (`SIGBUS`).
+- **No name, no residue.** Regions are not in `/dev/shm`: no other process can open, pre-create or squat on one,
+  and a crash leaves none. Only the descriptor grants access. The one named object of the E3 agent is the sensing ring
+  `/e3_l2_sensing` of the Spectrum compatibility function, which exists only with `spectrum_sm: true`, is
+  world-readable as that service model defines it, and lists which symbols and resource blocks the scheduler left
+  free in each uplink slot: an operator who enables the function publishes that to every user of the host.
+- **The token is a bearer secret for one connection.** It travels in the E3 setup response, so it is as
+  confidential as that association: E3AP over SCTP has no encryption, and on a non-loopback bind an observer of the
+  association can read the token. It is useless off the host (the channel is an `AF_UNIX` socket) and after its one
+  use, and a stolen token must also beat the dApp to the socket and state the right dApp identifier. Refusals say
+  nothing about why; tokens are compared in constant time. The resume token of a connection travels on the
+  authenticated channel only.
+- **Reaching the socket is not being served.** The file mode (`data_channel_mode`) or the network namespace
+  (abstract address) decides who can connect; a connection without a valid token gets one refusal and is closed.
+  At most 32 unauthenticated connections exist at a time, each for at most 2 s; the worker of the agent never
+  waits for a peer. Descriptors sent by a peer are never received.
+- **Not isolation between dApps.** Every dApp that holds a region can read every row of it, and the subscriptions
+  by reference of a RAN function share one region: the RNTI filter and the rate of a subscription are delivery
+  filters, not access control. A dApp that ignores a revocation keeps its mapping of a region that others still
+  use. A region without a user is retired (every row unreadable by the seqlock rule) before it is freed, but the
+  pages a dApp still maps stay with it until it unmaps. Treat every dApp admitted to by-reference delivery of a
+  function as trusted with all the bulk data of that function.
+- **Quotas** bound what a dApp can make the gNB allocate: regions and bytes per dApp, and bytes in total.
+- **Across containers** the peer credentials are those the gNB's user namespace sees; `data_channel_uid` is
+  meaningful only when the dApp container maps its user into it.
 
 ## Class-C process containment
 

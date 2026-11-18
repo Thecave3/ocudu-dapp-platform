@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: BSD-3-Clause-Open-MPI
 // Portions of this file may implement 3GPP specifications, which may be subject to additional licensing requirements.
 
+#include "ngap_seam_test_helpers.h"
 #include "ngap_test_helpers.h"
 #include "tests/ocudu_test_requirements.h"
 #include "tests/test_doubles/utils/test_rng.h"
@@ -824,4 +825,46 @@ TEST_F(ngap_ue_context_management_procedure_test,
   ASSERT_TRUE(was_error_indication_sent());
   ASSERT_EQ(n2_gw.last_ngap_msgs.back().pdu.init_msg().value.error_ind()->cause.radio_network(),
             asn1::ngap::cause_radio_network_e::options::inconsistent_remote_ue_ngap_id);
+}
+
+// Seam ngap.procedure: the Initial Context Setup and the UE Context Release leave a record at their start and one at
+// their end while the seam is armed, and none while it is not.
+TEST_F(ngap_ue_context_management_procedure_test, initial_context_setup_and_release_reach_the_procedure_seam)
+{
+  using rec                 = seams::ngap_procedure_record;
+  cu_cp_ue_index_t ue_index = this->start_procedure();
+  auto&            ue       = test_ues.at(ue_index);
+  const uint64_t   amf_id   = static_cast<uint64_t>(ue.amf_ue_id.value());
+  const uint64_t   ran_id   = static_cast<uint64_t>(ue.ran_ue_id.value());
+
+  seams::seam_collector<rec> collector;
+  EXPECT_EQ(collector.drain(), 0U);
+
+  ngap->handle_message(
+      generate_valid_initial_context_setup_request_message(ue.amf_ue_id.value(), ue.ran_ue_id.value()));
+  ASSERT_TRUE(was_initial_context_setup_response_sent());
+  ASSERT_EQ(collector.drain(), 2U);
+  expect_ngap_procedure_records(
+      collector.records, 0, rec::procedure_initial_context_setup, rec::outcome_success, ue_index, amf_id, ran_id);
+
+  ngap->handle_message(generate_valid_ue_context_release_command_with_amf_ue_ngap_id(ue.amf_ue_id.value()));
+  ASSERT_TRUE(was_ue_context_release_complete_sent());
+  ASSERT_EQ(collector.drain(), 2U);
+  expect_ngap_procedure_records(
+      collector.records, 2, rec::procedure_ue_context_release, rec::outcome_success, ue_index, amf_id, ran_id);
+}
+
+// A procedure that runs while the seam is not armed leaves nothing.
+TEST_F(ngap_ue_context_management_procedure_test, an_initial_context_setup_reaches_no_seam_while_it_is_not_armed)
+{
+  using rec                 = seams::ngap_procedure_record;
+  cu_cp_ue_index_t ue_index = this->start_procedure();
+  auto&            ue       = test_ues.at(ue_index);
+
+  ngap->handle_message(
+      generate_valid_initial_context_setup_request_message(ue.amf_ue_id.value(), ue.ran_ue_id.value()));
+  ASSERT_TRUE(was_initial_context_setup_response_sent());
+
+  seams::seam_collector<rec> collector;
+  EXPECT_EQ(collector.drain(), 0U);
 }

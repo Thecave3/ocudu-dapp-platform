@@ -4,6 +4,8 @@
 // Portions of this file may implement 3GPP specifications, which may be subject to additional licensing requirements.
 
 #include "scheduler_impl.h"
+#include "sched_input_seam.h"
+#include "slot_control/slot_control_plane_impl.h"
 #include "ue_scheduling/ue_scheduler_impl.h"
 #include "ocudu/support/rtsan.h"
 
@@ -12,6 +14,7 @@ using namespace ocudu;
 scheduler_impl::scheduler_impl(const scheduler_config& sched_cfg_) :
   expert_params(sched_cfg_.expert_params),
   dapp_hooks(sched_cfg_.dapp_hooks),
+  slot_control(sched_cfg_.slot_control != nullptr ? sched_cfg_.slot_control : create_slot_control_plane()),
   logger(ocudulog::fetch_basic_logger("SCHED")),
   cfg_mng(sched_cfg_)
 {
@@ -30,9 +33,17 @@ bool scheduler_impl::handle_cell_configuration_request(const sched_cell_configur
     groups.emplace(msg.cell_group_index, std::make_unique<ue_scheduler_impl>(expert_params.ue, dapp_hooks));
   }
 
+  slot_cell_control_impl* cell_slot_control = slot_control_plane_impl::from(*slot_control).cell_impl(msg.cell_index);
+  if (cell_slot_control == nullptr) {
+    logger.error("cell={}: Failed to create the slot control of the cell.", msg.cell_index);
+    cfg_mng.rem_cell(msg.cell_index);
+    return false;
+  }
+
   // Create a new cell scheduler instance.
   cells.emplace(msg.cell_index,
-                std::make_unique<cell_scheduler>(expert_params, msg, *cell_cfg, *groups[msg.cell_group_index]));
+                std::make_unique<cell_scheduler>(
+                    expert_params, msg, *cell_cfg, *groups[msg.cell_group_index], *cell_slot_control));
 
   return true;
 }
@@ -101,6 +112,8 @@ void scheduler_impl::handle_ue_creation_request(const sched_ue_creation_request_
   // Fetch cell group associated with the UE PCell.
   const du_cell_index_t pcell_idx = ue_cfg_ev.next_config().pcell_common_cfg().cell_index;
 
+  OCUDU_SEAM(ue_lifecycle, emit_ue_lifecycle_seam(pcell_idx, ue_request));
+
   // Create UE context.
   cells[pcell_idx]->get_ue_configurator().handle_ue_creation(std::move(ue_cfg_ev));
 }
@@ -116,6 +129,7 @@ void scheduler_impl::handle_ue_reconfiguration_request(const sched_ue_reconfigur
 
   // Dispatch UE reconfiguration to UE scheduler associated to the cell group.
   const du_cell_index_t pcell_idx = ue_cfg_ev.next_config().pcell_common_cfg().cell_index;
+  OCUDU_SEAM(ue_lifecycle, emit_ue_lifecycle_seam(pcell_idx, ue_request));
   cells[pcell_idx]->get_ue_configurator().handle_ue_reconfiguration(std::move(ue_cfg_ev));
 }
 
@@ -127,6 +141,7 @@ void scheduler_impl::handle_ue_removal_request(du_ue_index_t ue_index)
     return;
   }
   const du_cell_index_t pcell_idx = ue_del_ev.pcell_index();
+  OCUDU_SEAM(ue_lifecycle, emit_ue_lifecycle_seam(seams::ue_lifecycle_record::event_removal, pcell_idx, ue_index));
   cells[pcell_idx]->get_ue_configurator().handle_ue_deletion(std::move(ue_del_ev));
 }
 
@@ -137,6 +152,8 @@ void scheduler_impl::handle_ue_config_applied(du_ue_index_t ue_index)
     logger.error("ue={}: Discarding ue config applied event. Cause: UE does not exist", ue_index);
     return;
   }
+  OCUDU_SEAM(ue_lifecycle,
+             emit_ue_lifecycle_seam(seams::ue_lifecycle_record::event_config_applied, pcell_idx, ue_index));
   cells[pcell_idx]->get_ue_configurator().handle_ue_config_applied(ue_index);
 }
 
@@ -159,12 +176,14 @@ void scheduler_impl::handle_rach_indication(const rach_indication_message& msg)
 void scheduler_impl::handle_ul_bsr_indication(const ul_bsr_indication_message& bsr)
 {
   ocudu_assert(cells.contains(bsr.cell_index), "cell={} does not exist", bsr.cell_index);
+  OCUDU_SEAM(sched_input, emit_sched_input_seam(bsr));
   cells[bsr.cell_index]->get_feedback_handler().handle_ul_bsr_indication(bsr);
 }
 
 void scheduler_impl::handle_ul_phr_indication(const ul_phr_indication_message& phr_ind)
 {
   ocudu_assert(cells.contains(phr_ind.cell_index), "cell={} does not exist", phr_ind.cell_index);
+  OCUDU_SEAM(sched_input, emit_sched_input_seam(phr_ind));
 
   // Early return if UE has not been created in the scheduler.
   if (phr_ind.ue_index == INVALID_DU_UE_INDEX) {
@@ -178,6 +197,7 @@ void scheduler_impl::handle_ul_phr_indication(const ul_phr_indication_message& p
 void scheduler_impl::handle_ul_ta_report_indication(const ul_ta_report_indication_message& ta_report_ind)
 {
   ocudu_assert(cells.contains(ta_report_ind.cell_index), "cell={} does not exist", ta_report_ind.cell_index);
+  OCUDU_SEAM(sched_input, emit_sched_input_seam(ta_report_ind));
 
   // Early return if UE has not been created in the scheduler.
   if (ta_report_ind.ue_index == INVALID_DU_UE_INDEX) {
@@ -208,6 +228,7 @@ void scheduler_impl::handle_dl_buffer_state_indication(const dl_buffer_state_ind
     logger.warning("ue={}: Discarding DL buffer status update. Cause: UE not recognized", bs.ue_index);
     return;
   }
+  OCUDU_SEAM(sched_input, emit_sched_input_seam(pcell_index, bs));
   cells[pcell_index]->get_dl_buffer_state_indication_handler().handle_dl_buffer_state_indication(bs);
 }
 
@@ -238,6 +259,7 @@ void scheduler_impl::handle_dl_mac_ce_indication(const dl_mac_ce_indication& mac
     logger.warning("ue={}: Discarding MAC CE update. Cause: UE not recognized", mac_ce.ue_index);
     return;
   }
+  OCUDU_SEAM(sched_input, emit_sched_input_seam(pcell_idx, mac_ce));
   cells[pcell_idx]->get_feedback_handler().handle_dl_mac_ce_indication(mac_ce);
 }
 
@@ -248,6 +270,7 @@ void scheduler_impl::handle_crnti_ce_received(du_ue_index_t ue_index)
     logger.warning("ue={}: Discarding MAC CE update. Cause: UE not recognized", ue_index);
     return;
   }
+  OCUDU_SEAM(sched_input, emit_sched_input_seam(pcell_idx, ue_index));
   cells[pcell_idx]->get_feedback_handler().handle_crnti_ce_received(ue_index);
 }
 

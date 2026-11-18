@@ -47,16 +47,12 @@ mutation, `dryRunSuccess` outcome. The default for every mutating MCP tool.
 [e3_management.md](e3_management.md)
 
 **E3** — The umbrella name for the gNB's dApp management + telemetry plane:
-the local socket, E3AP, and E3DP carriers over one service model.
+the local socket and E3AP carriers over one service model.
 [e3_system_design.md](e3_system_design.md)
 
 **E3AP** — The SCTP carrier (default `127.0.0.1:36423`): APER-encoded setup,
 push telemetry subscriptions, and management control actions.
 [e3_wire.md](e3_wire.md)
-
-**E3DP** — The minimal FlatBuffers data-profile carrier (default port
-38472): subscription + poll only, for consumers that don't want an APER
-stack. [e3_wire.md](e3_wire.md)
 
 **evaluation mode** — `scheduler_evaluation_only: true`: the Class-B dApp is
 invoked and validated on every decision but its output is discarded —
@@ -120,8 +116,9 @@ a live kernel. [tutorial_troubleshooting.md](tutorial_troubleshooting.md)
 
 **quiet reservation** — A host-granted, budget-clamped UL quiet window
 requested by a sensing dApp (via the in-process host API); applied to
-scheduling even if the requester dies. Observe with
-`dappctl quiet-reservations`.
+scheduling even if the requester dies. Listed by the `sensingTasks` product
+of E3SM-ISAC as quiet windows of origin `hostApplication`; observe with
+`python3 -m ocudu_e3 --port 36423 sensing-tasks`.
 [tutorial_class_b_scheduler.md](tutorial_class_b_scheduler.md)
 
 **resident (Class-A)** — A dApp whose kernels run inside the L1 slot
@@ -145,9 +142,10 @@ configurable, model-loadable, **zero traffic exposure**. The safe staging
 ground for anything you intend to A/B.
 [tutorial_dappctl_operations.md](tutorial_dappctl_operations.md)
 
-**telemetry stream** — One of the eight named E3 data feeds
+**telemetry stream** — One of the six named E3 data feeds of RAN function 10
 (`pusch.symbols`, `pusch.crc`, `srs.channel`, `pusch.dmrs_channel`,
-`gnb.metrics_json`, `classc.spectrum`, `classc.srs_isac`, `pusch.grid`).
+`gnb.metrics_json`, `pusch.grid`). The sensing data (uplink grid, SRS channel)
+are *products* of E3SM-ISAC, RAN function 12 ([e3sm_isac.md](e3sm_isac.md)).
 [tutorial_telemetry_capture.md](tutorial_telemetry_capture.md)
 
 **trust policy** — The operator's offline file of trusted vendor keys,

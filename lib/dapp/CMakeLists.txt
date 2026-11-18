@@ -76,7 +76,11 @@ if (ENABLE_E3)
   set(E3_SCHEMAS
     ${E3_SCHEMA}
     ${PROJECT_SOURCE_DIR}/schemas/e3/e3sm-ocudu-telemetry-v1.asn1
-    ${PROJECT_SOURCE_DIR}/schemas/e3/e3sm-ocudu-dapp-mgmt-carrier-v1.asn1)
+    ${PROJECT_SOURCE_DIR}/schemas/e3/e3sm-ocudu-dapp-mgmt-carrier-v1.asn1
+    ${PROJECT_SOURCE_DIR}/schemas/e3/e3sm-ocudu-ran-events-v1.asn1
+    ${PROJECT_SOURCE_DIR}/schemas/e3/e3sm-rc-v1.asn1
+    ${PROJECT_SOURCE_DIR}/schemas/e3/e3sm-isac-v1.asn1
+    ${PROJECT_SOURCE_DIR}/schemas/e3/interop/libe3/e3sm-spectrum-v1.asn1)
   find_program(ASN1TOOLS_EXECUTABLE asn1tools)
   if (ASN1TOOLS_EXECUTABLE)
     set(E3_SCHEMA_IR ${CMAKE_CURRENT_BINARY_DIR}/e3-schemas.json)
@@ -109,7 +113,7 @@ if (ENABLE_E3)
         message(FATAL_ERROR "schemas/e3/interop/libe3/e3ap-1.0.0.asn1 differs from third_party/libe3; re-vendor it")
       endif ()
     endif ()
-    # Likewise its Protobuf schema (schemas/e3/protobuf/e3ap-ocudu-v2.proto is a wire superset of it).
+    # Likewise its Protobuf schema (schemas/e3/protobuf/e3ap-shared-1.0.0.proto is a wire superset of it).
     set(E3_LIBE3_SUBMODULE_PROTO ${PROJECT_SOURCE_DIR}/third_party/libe3/messages/proto/V1/e3ap-1.0.0.proto)
     if (EXISTS ${E3_LIBE3_SUBMODULE_PROTO})
       file(READ ${E3_LIBE3_SUBMODULE_PROTO} E3_LIBE3_UPSTREAM_PROTO)
@@ -136,6 +140,13 @@ if (ENABLE_E3)
         -pdu=ManagementRequest -pdu=ManagementResponse
         -pdu=Telemetry-IndicationData -pdu=Telemetry-RanFunctionData
         -pdu=Telemetry-SubscriptionData -pdu=Mgmt-RanFunctionData
+        -pdu=RanEvents-IndicationData -pdu=RanEvents-RanFunctionData
+        -pdu=RanEvents-SubscriptionData
+        -pdu=E3RC-ControlMessage -pdu=E3RC-ControlOutcome -pdu=E3RC-RanFunctionData
+        -pdu=ISAC-IndicationData -pdu=ISAC-SubscriptionData -pdu=ISAC-RanFunctionData
+        -pdu=ISAC-TaskRequest -pdu=ISAC-TaskOutcome
+        -pdu=Spectrum-RanFunctionData -pdu=Spectrum-Indication -pdu=Spectrum-DAppControlData
+        -pdu=Spectrum-ApplyOutcomeData
         -gen-APER -no-gen-UPER -no-gen-JER -no-gen-BER -no-gen-XER
         -no-gen-CBOR -no-gen-OER -no-gen-print -no-gen-random-fill
         -fgen-only-pdu-deps -fno-include-deps -fcompound-names
@@ -160,15 +171,14 @@ if (ENABLE_E3)
     target_compile_options(ocudu_dapp_e3sm_asn1 PRIVATE -w)
     target_link_libraries(ocudu_dapp_e3sm_asn1 PUBLIC m)
 
-    # E3AP-OCUDU-V2 (schemas/e3/e3ap-ocudu-v2.asn1): the upstream libe3 E3AP
-    # 1.0.0 module with OCUDU extension additions, generated with a type prefix
-    # (E3V2_) so its names never meet the service-model modules'. One codec
-    # serves libe3 peers (additions omitted) and OCUDU peers. Only the prefixed
-    # module files are compiled here; the asn1c runtime is shared with
+    # The shared E3AP grammar (schemas/e3/e3ap-shared-1.0.0.asn1): libe3's E3AP 1.0.0
+    # root with the additions libe3 and OCUDU both declare. Generated with a type
+    # prefix (E3AP_) so its names never meet the service-model modules'. Only the
+    # prefixed module files are compiled here; the asn1c runtime is shared with
     # ocudu_dapp_e3sm_asn1 (same generator, same skeletons), except for the few
-    # runtime units the service models never needed (UTF8String).
-    set(E3_LIBE3_SCHEMA ${PROJECT_SOURCE_DIR}/schemas/e3/e3ap-ocudu-v2.asn1)
-    set(E3_LIBE3_GENERATED_DIR ${CMAKE_CURRENT_BINARY_DIR}/e3ap_v2_asn1)
+    # runtime units the service models never needed.
+    set(E3_LIBE3_SCHEMA ${PROJECT_SOURCE_DIR}/schemas/e3/e3ap-shared-1.0.0.asn1)
+    set(E3_LIBE3_GENERATED_DIR ${CMAKE_CURRENT_BINARY_DIR}/e3ap_asn1)
     file(MAKE_DIRECTORY ${E3_LIBE3_GENERATED_DIR})
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${E3_LIBE3_SCHEMA})
     file(GLOB E3_LIBE3_STALE ${E3_LIBE3_GENERATED_DIR}/*.c ${E3_LIBE3_GENERATED_DIR}/*.h)
@@ -182,18 +192,18 @@ if (ENABLE_E3)
         -no-gen-CBOR -no-gen-OER -no-gen-print -no-gen-random-fill
         -fgen-only-pdu-deps -fno-include-deps -fcompound-names
         -findirect-choice -flong-size=${E3_ASN1_LONG_BITS} -no-gen-example
-        -fprefix=E3V2_
+        -fprefix=E3AP_
         -D ${E3_LIBE3_GENERATED_DIR} ${E3_LIBE3_SCHEMA}
       RESULT_VARIABLE E3_LIBE3_ASN1C_RESULT
       OUTPUT_QUIET ERROR_VARIABLE E3_LIBE3_ASN1C_ERROR)
     if (NOT E3_LIBE3_ASN1C_RESULT EQUAL 0)
-      message(FATAL_ERROR "asn1c failed to generate the E3AP-OCUDU-V2 codec: ${E3_LIBE3_ASN1C_ERROR}")
+      message(FATAL_ERROR "asn1c failed to generate the E3AP codec: ${E3_LIBE3_ASN1C_ERROR}")
     endif ()
-    file(GLOB E3_LIBE3_MODULE_SOURCES CONFIGURE_DEPENDS ${E3_LIBE3_GENERATED_DIR}/E3V2_*.c)
+    file(GLOB E3_LIBE3_MODULE_SOURCES CONFIGURE_DEPENDS ${E3_LIBE3_GENERATED_DIR}/E3AP_*.c)
     file(GLOB E3_LIBE3_RUNTIME_SOURCES CONFIGURE_DEPENDS ${E3_LIBE3_GENERATED_DIR}/*.c)
     foreach (runtime_source ${E3_LIBE3_RUNTIME_SOURCES})
       get_filename_component(runtime_name ${runtime_source} NAME)
-      if (runtime_name MATCHES "^E3V2_" OR EXISTS ${E3_ASN1_GENERATED_DIR}/${runtime_name})
+      if (runtime_name MATCHES "^E3AP_" OR EXISTS ${E3_ASN1_GENERATED_DIR}/${runtime_name})
         continue()
       endif ()
       list(APPEND E3_LIBE3_MODULE_SOURCES ${runtime_source})
@@ -235,11 +245,10 @@ if (ENABLE_E3)
     target_include_directories(ocudu_dapp_e3_local PUBLIC ${PROJECT_SOURCE_DIR}/include)
     target_link_libraries(ocudu_dapp_e3_local PUBLIC ocudu_dapp_e3_codec PRIVATE ocudu_dapp_runtime fmt)
 
-    # E3AP codecs: E3AP-OCUDU-V2 (libe3 module + additions) in APER and Protobuf,
-    # plus the telemetry and management-carrier
-    # service models. Independent clients may link it without the runtime.
+    # E3AP codecs: the shared grammar in APER and Protobuf, plus the telemetry and
+    # management-carrier service models. Independent clients may link it without the runtime.
     add_library(ocudu_dapp_e3ap_codec STATIC
-      e3/e3ap_codec.cpp e3/e3ap_v2_codec.cpp e3/e3ap_libe3_codec.cpp e3/e3ap_protobuf_codec.cpp
+      e3/e3ap_codec.cpp e3/e3ap_asn1_codec.cpp e3/e3ap_protobuf_codec.cpp
       e3/e3ap_protocol.cpp)
     set_target_properties(ocudu_dapp_e3ap_codec PROPERTIES
       EXPORT_NAME DAppE3apCodec
@@ -250,18 +259,33 @@ if (ENABLE_E3)
     target_include_directories(ocudu_dapp_e3ap_codec SYSTEM PRIVATE ${E3_ASN1_GENERATED_DIR} ${E3_LIBE3_GENERATED_DIR})
     target_link_libraries(ocudu_dapp_e3ap_codec PUBLIC ocudu_dapp_e3sm_asn1 ocudu_dapp_libe3_asn1 ocudu_dapp_management)
 
-    # SCTP carriers: shared association core, E3AP endpoint, and the optional
-    # FlatBuffers data-profile endpoint compatible with the E3 SCTP reference
-    # client. The telemetry publisher bridges upper-PHY diagnostics into the
-    # portable data store; it depends only on headers from the PHY tree.
+    # SCTP carriers: shared association core and E3AP endpoint. The telemetry
+    # publisher bridges upper-PHY diagnostics into the portable data store; it
+    # depends only on headers from the PHY tree.
     add_library(ocudu_dapp_e3_sctp STATIC
       e3/sctp_association_server.cpp
       e3/e3ap_sctp_server.cpp
       e3/zmq_association_server.cpp
       e3/shared_region.cpp
-      e3/telemetry_publisher.cpp)
+      e3/data_channel.cpp
+      e3/telemetry_publisher.cpp
+      e3/ran_functions/ran_function.cpp
+      e3/ran_functions/management_function.cpp
+      e3/ran_functions/telemetry_function.cpp
+      e3/ran_functions/ran_events_codec.cpp
+      e3/ran_functions/ran_events_function.cpp
+      e3/ran_functions/rc_codec.cpp
+      e3/ran_functions/rc_function.cpp
+      e3/ran_functions/isac_codec.cpp
+      e3/ran_functions/isac_processing.cpp
+      e3/ran_functions/isac_function.cpp
+      e3/ran_functions/isac_tasks.cpp
+      e3/ran_functions/spectrum_function.cpp)
+    target_include_directories(ocudu_dapp_e3_sctp SYSTEM PRIVATE ${E3_ASN1_GENERATED_DIR})
     target_include_directories(ocudu_dapp_e3_sctp PUBLIC ${PROJECT_SOURCE_DIR}/include)
-    target_link_libraries(ocudu_dapp_e3_sctp PUBLIC ocudu_dapp_e3ap_codec ocudu_dapp_e3_codec PRIVATE ocudu_dapp_runtime)
+    target_link_libraries(ocudu_dapp_e3_sctp
+      PUBLIC ocudu_dapp_e3ap_codec ocudu_dapp_e3_codec ocudu_slot_control ocudu_seams
+      PRIVATE ocudu_dapp_runtime)
     # libe3's ZMQ link layer (RAN side), for libe3 dApps that do not speak SCTP. Compiled in only with
     # libzmq; instantiated only when the E3AP server configuration asks for it.
     if (ZEROMQ_FOUND)
@@ -294,24 +318,6 @@ if (FLATC_EXECUTABLE AND FLATBUFFERS_INCLUDE_DIR)
 else ()
   target_sources(ocudu_dapp_runtime PRIVATE ipc/class_c_publication_encoder_unavailable.cpp)
   message(WARNING "flatc or FlatBuffers headers not found; OCUDU Class-C metadata validation is unavailable")
-endif ()
-
-# Optional FlatBuffers data-profile SCTP carrier ("E3DP"), compatible with the
-# standalone E3 SCTP reference client. Requires the asn1c E3 codecs and flatc.
-if (ENABLE_E3 AND ENABLE_E3_ASN1_CODEC AND OCUDU_DAPP_CLASS_C_METADATA)
-  set(E3DP_SCHEMA ${PROJECT_SOURCE_DIR}/schemas/dapp/e3-data-profile-v1.fbs)
-  set(E3DP_GENERATED_HEADER ${CLASS_C_GENERATED_DIR}/e3-data-profile-v1_generated.h)
-  add_custom_command(
-    OUTPUT ${E3DP_GENERATED_HEADER}
-    COMMAND ${CMAKE_COMMAND} -E make_directory ${CLASS_C_GENERATED_DIR}
-    COMMAND ${FLATC_EXECUTABLE} --cpp --scoped-enums -o ${CLASS_C_GENERATED_DIR} ${E3DP_SCHEMA}
-    DEPENDS ${E3DP_SCHEMA}
-    COMMENT "Generating OCUDU E3 data-profile FlatBuffers bindings")
-  add_custom_target(ocudu_dapp_e3dp_schema DEPENDS ${E3DP_GENERATED_HEADER})
-  add_dependencies(ocudu_dapp_e3_sctp ocudu_dapp_e3dp_schema)
-  target_sources(ocudu_dapp_e3_sctp PRIVATE e3/fbs_codec.cpp e3/e3dp_sctp_server.cpp)
-  target_include_directories(ocudu_dapp_e3_sctp PRIVATE ${CLASS_C_GENERATED_DIR} ${FLATBUFFERS_INCLUDE_DIR})
-  target_compile_definitions(ocudu_dapp_e3_sctp PUBLIC OCUDU_DAPP_E3DP_CARRIER=1)
 endif ()
 
 if (ENABLE_EXPORT)

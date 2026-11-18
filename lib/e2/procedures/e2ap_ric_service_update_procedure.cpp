@@ -1,0 +1,78 @@
+// SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
+// SPDX-License-Identifier: BSD-3-Clause-Open-MPI
+
+#include "e2ap_ric_service_update_procedure.h"
+#include "../common/e2ap_asn1_utils.h"
+
+using namespace ocudu;
+using namespace asn1::e2ap;
+
+/// [Implementation-defined] Longest wait for the answer of the Near-RT RIC to a RIC SERVICE UPDATE.
+static constexpr std::chrono::milliseconds ric_service_update_timeout{5000};
+
+e2ap_ric_service_update_procedure::e2ap_ric_service_update_procedure(const e2_ric_service_update_message& request_,
+                                                                     uint8_t                 transaction_id_,
+                                                                     e2_message_notifier&    notif_,
+                                                                     e2_event_manager&       ev_mng_,
+                                                                     ocudulog::basic_logger& logger_) :
+  request(request_), transaction_id(transaction_id_), notifier(notif_), ev_mng(ev_mng_), logger(logger_)
+{
+}
+
+void e2ap_ric_service_update_procedure::operator()(coro_context<async_task<bool>>& ctx)
+{
+  CORO_BEGIN(ctx);
+
+  transaction_sink.subscribe_to(ev_mng.ric_service_update_outcome, ric_service_update_timeout);
+  send_ric_service_update();
+  CORO_AWAIT(transaction_sink);
+
+  if (transaction_sink.timeout_expired()) {
+    logger.warning("\"{}\" timed out waiting for the RIC", name());
+    CORO_EARLY_RETURN(false);
+  }
+  if (transaction_sink.protocol_transaction_failed()) {
+    logger.info("\"{}\" was cancelled", name());
+    CORO_EARLY_RETURN(false);
+  }
+  if (not transaction_id_matches(transaction_sink, transaction_id)) {
+    logger.warning("\"{}\" received an answer with an unexpected transaction id", name());
+    CORO_EARLY_RETURN(false);
+  }
+  if (transaction_sink.failed()) {
+    logger.warning("\"{}\" failed: cause={}", name(), get_cause_str(transaction_sink.failure()->cause));
+    CORO_EARLY_RETURN(false);
+  }
+  if (transaction_sink.response()->ran_functions_rejected_present) {
+    for (const auto& rejected : transaction_sink.response()->ran_functions_rejected) {
+      logger.warning("RIC rejected the update of RAN function {}: cause={}",
+                     rejected.value().ran_function_i_ecause_item().ran_function_id,
+                     get_cause_str(rejected.value().ran_function_i_ecause_item().cause));
+    }
+  }
+  logger.info("\"{}\" finished successfully", name());
+  CORO_RETURN(true);
+}
+
+void e2ap_ric_service_update_procedure::send_ric_service_update()
+{
+  e2_message msg = {};
+  msg.pdu.set_init_msg();
+  msg.pdu.init_msg().load_info_obj(ASN1_E2AP_ID_RIC_SERVICE_UPD);
+  ric_service_upd_s& update              = msg.pdu.init_msg().value.ric_service_upd();
+  update->transaction_id                 = transaction_id;
+  update->ran_functions_modified_present = true;
+  update->ran_functions_modified.resize(request.modified.size());
+  for (unsigned i = 0, e = request.modified.size(); i != e; ++i) {
+    update->ran_functions_modified[i].load_info_obj(ASN1_E2AP_ID_RAN_FUNCTION_ITEM);
+    ran_function_item_s& item    = update->ran_functions_modified[i].value().ran_function_item();
+    item.ran_function_id         = request.modified[i].ran_function_id;
+    item.ran_function_revision   = request.modified[i].revision;
+    item.ran_function_definition = request.modified[i].definition.copy();
+    item.ran_function_o_id.from_string(request.modified[i].oid);
+  }
+  logger.info("Sending RIC Service Update of {} modified RAN function(s), transaction id={}",
+              request.modified.size(),
+              transaction_id);
+  notifier.on_new_message(msg);
+}

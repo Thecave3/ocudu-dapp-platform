@@ -1,0 +1,1389 @@
+From d3a26f09ada4b360bbe15cbd1b760e970e977fed Mon Sep 17 00:00:00 2001
+From: Tim O'Shea <tim@deepsig.ai>
+Date: Wed, 18 Nov 2026 03:35:20 +0000
+Subject: [PATCH 3/4] dapp: ask for capabilities, and hand fragmented payloads
+ to the handler whole
+
+A RAN that implements the fragmentation capability of the shared grammar sends a
+payload above 32768 bytes in pieces: OCUDU's uplink grids are megabytes. A libe3 dApp
+could not ask for the capability, so such a RAN sent it nothing of that size, and had
+it been sent the pieces its handler would have got them one by one.
+
+E3Config::capabilities (dApp role, 0 by default) is the set of features the dApp asks
+for, sent as capabilities in the setup request. With 0 the member is absent and the
+request is the bytes it always was. libe3 asks only for what it acts on: fragmentation.
+Another bit is left out of the request with a warning, so a dApp never negotiates a
+feature the library cannot serve. A feature is in use when it was asked for and the RAN
+granted it; E3Agent::granted_capabilities() says which are, and reads 0 again once the
+RAN is gone.
+
+With fragmentation in use the dApp puts the pieces together and calls the existing
+indication and control response handlers once, with the whole payload and no fragment
+fields. The pieces of an indication are those with the same RAN function,
+subscriptionId, telemetryIdentifier and sequence; those of a control response have the
+same requestId. An absent fragmentIndex is 0 and an absent fragmentCount is 1, which is
+how OCUDU writes the first piece. FragmentReassembler keeps one payload in progress for
+each stream, at most 16, and no timer: every link libe3 runs on delivers in order, so a
+piece that does not continue the payload in progress drops it, and a first piece starts
+the next. The drop is logged once, as a warning; what remains of that payload is stray
+and is dropped at debug level. The whole is bounded by the maximumPayloadBytes of the setup response, 16 MiB
+when absent, and no memory is set aside for a size the sender has only stated.
+
+A message that is not a piece costs one atomic load more on the inbound path. Without
+the capability in use nothing is put together, so a dApp that does not set the option
+sees no change. The RAN role is unchanged: it grants nothing and sends no fragments.
+The C API has no field for the option yet.
+
+Tests:
+- test_fragment_reassembler: pieces in order, interleaved streams, a missing piece, a
+  piece of another payload, a payload cut short, the stated size, the limit, fragment
+  fields that make no payload, and the bound on payloads in progress.
+- test_dapp_fragmentation_e2e: a real dApp against a fake RAN built from the connector
+  and the encoder, since libe3's RAN role does not fragment. Over POSIX IPC, POSIX TCP
+  and ZeroMQ, with ASN.1 and with Protobuf: 100000 bytes in four pieces arrive once and
+  whole, two interleaved streams both arrive, a payload with a piece missing is dropped
+  and the next arrives, a control outcome of 70000 bytes arrives whole, and a dApp that
+  did not ask, or was not granted, gets every piece as it was sent.
+
+Mutations, each failing the test named and nothing else of the two: reassembling
+without the capability in use (e2e, 2 cases), asking for every capability (e2e),
+taking the RAN's grant without having asked (e2e), dropping the order check
+(reassembler).
+
+Checked: Release build with ASN.1, Protobuf, ZeroMQ, SCTP, examples and integration
+tests, JSON off (64 of 65 pass) and JSON on (66 of 67); the one failure is
+test_role_pair_sctp, as on 2d337a4 in the same container.
+
+Assisted-by: Claude:claude-fable-5-2
+---
+ cmake/libe3Sources.cmake               |   1 +
+ docs/interop.md                        |   1 +
+ include/libe3/e3_agent.hpp             |  10 +
+ include/libe3/e3_interface.hpp         |  17 +
+ include/libe3/fragment_reassembler.hpp | 175 ++++++++
+ include/libe3/types.hpp                |  16 +
+ src/core/e3_agent.cpp                  |   5 +
+ src/core/e3_interface.cpp              | 144 +++++-
+ tests/test_dapp_fragmentation_e2e.cpp  | 585 +++++++++++++++++++++++++
+ tests/test_fragment_reassembler.cpp    | 187 ++++++++
+ 10 files changed, 1133 insertions(+), 8 deletions(-)
+ create mode 100644 include/libe3/fragment_reassembler.hpp
+ create mode 100644 tests/test_dapp_fragmentation_e2e.cpp
+ create mode 100644 tests/test_fragment_reassembler.cpp
+
+diff --git a/cmake/libe3Sources.cmake b/cmake/libe3Sources.cmake
+index ed177fe..bcfd384 100644
+--- a/cmake/libe3Sources.cmake
++++ b/cmake/libe3Sources.cmake
+@@ -12,6 +12,7 @@ set(LIBE3_PUBLIC_HEADERS
+     include/libe3/subscription_manager.hpp
+     include/libe3/lockfree_queue.hpp
+     include/libe3/sm_interface.hpp
++    include/libe3/fragment_reassembler.hpp
+     include/libe3/e3_interface.hpp
+     include/libe3/e3_agent.hpp
+     include/libe3/libe3.hpp
+diff --git a/docs/interop.md b/docs/interop.md
+index 75865c5..f6cbb29 100644
+--- a/docs/interop.md
++++ b/docs/interop.md
+@@ -650,6 +650,7 @@ the same PR as the change. Newest first.
+ 
+ | Change | PR | Kind | Who has to act | Status |
+ |---|---|---|---|---|
++| A libe3 dApp can ask the RAN for the fragmentation capability and gets fragmented payloads whole. `E3Config::capabilities` (dApp role, default 0) is sent as `capabilities` in the setup request; with 0 the request carries none and is the bytes it always was. libe3 asks only for what it acts on, which is `fragmentation`: any other bit is left out with a warning. A feature is in use when the dApp asked for it and the RAN granted it in its setup response; `E3Agent::granted_capabilities()` says which are. With fragmentation in use the dApp puts together the pieces of an indication (same RAN function, `subscriptionId`, `telemetryIdentifier` and `sequence`) and of a control response (same `requestId`), reading an absent `fragmentIndex` as 0 and an absent `fragmentCount` as 1, as OCUDU writes them, and hands the handler one message with the whole payload and no fragment fields. The payload may then exceed 32768 bytes, up to the `maximumPayloadBytes` of the setup response (16 MiB when absent). Pieces arrive in order on every link; a piece that does not continue the payload in progress drops that payload, with a warning. Without the capability in use nothing is put together and a handler gets each message as it was sent. A libe3 RAN grants nothing and sends no fragments | | Behavior, C++ API | Nobody, until a dApp sets `E3Config::capabilities`: nothing changes on the wire or in what a handler gets. A dApp that sets it must accept an indication or a control outcome larger than 32768 bytes in its handler. The C API (`e3_config_t`) has no field for it yet, so OAI's dApps cannot ask; `E3Config.capabilities` and `capability_bit` are in libe3py. `E3Config` grew by one field: a program built against the older header is rebuilt. Against a libe3 RAN of before the shared grammar the request is still read, as its decoder skips `capabilities`, and nothing is granted | unmerged |
+ | libe3 carries the simple shared additions in its message structs and writes and reads them over ASN.1 and Protobuf: `capabilities` and `dAppInstance` of a setup request; `capabilities`, `ranInstance`, `maximumPayloadBytes` and `maximumFragmentBytes` of a setup response; `ranFunctionName`, `ranFunctionVersion` and `ranFunctionOid` of a RAN function; `subscriptionData` of a subscription request; `sharedRegion` of a subscription response; `subscriptionId`, `telemetryIdentifier`, `sequence`, `fragmentIndex`, `fragmentCount`, `payloadBytes` and `radioTime` of an indication; `fragmentIndex`, `fragmentCount`, `payloadBytes`, `targetTime` and `validitySlots` of a dApp control; `fragmentIndex`, `fragmentCount`, `payloadBytes` and `appliedTime` of a control response. Each is a `std::optional` member, absent by default. New types: `Capability`, `Identifier`, `RadioTime`, `TimeTarget`, `MemoryDomain`, `SharedRegion`. A capability set is a `uint64_t` whose bit n is feature n; over ASN.1 it is written no longer than its highest set bit. An object identifier is a string in dotted form. Not carried: `dataChannel`, `deliveryMode`, `minimumByReferenceBytes`, `timeAlignment`, `byReference` and the two new messages; libe3 skips them when a peer sends them. JSON carries none of the additions | | C++ API, ASN.1 and Protobuf extension | Nothing on the wire unless a caller sets a new member: a libe3 RAN and dApp set none, and all 21 earlier vectors of `test_asn1_golden` and the pins of `test_asn1_boundary` are unchanged. `test_asn1_golden` gains 11 vectors with additions set, for OCUDU to pin too, and `test_shared_grammar_encoders` checks each addition through both encoders. A program built against the older `types.hpp` is rebuilt: the structs grew. A libe3 without this row decodes a PDU that carries these additions and ignores them, with one exception that is asn1c's: its APER decoder (`844f9caa` and `e4ee5e4` alike) skips only the first addition it does not know in a SEQUENCE, so a setup response whose RAN function entry carries two or three of name, version and OID is refused by such a libe3 when anything follows that entry, another function or an addition of the response. A RAN that may face one sends at most one of the three per function. A JSON peer does not see the additions | unmerged |
+ | The grammar declares the shared additions that libe3 and OCUDU both encode, after the extension marker of each message and after libe3's own additions, in this order. `E3-SetupRequest`: `capabilities`, `dAppInstance`. `E3-SetupResponse`: `capabilities`, `ranInstance`, `maximumPayloadBytes`, `maximumFragmentBytes`, `dataChannel`. `E3-SubscriptionRequest`: `subscriptionData`, `deliveryMode`, `minimumByReferenceBytes`, `timeAlignment`. `E3-SubscriptionResponse`: `sharedRegion`. `E3-RanFunctionDefinition`: `ranFunctionName`, `ranFunctionVersion`, `ranFunctionOid`. `E3-IndicationMessage`: `subscriptionId`, `telemetryIdentifier`, `sequence`, `fragmentIndex`, `fragmentCount`, `payloadBytes`, `byReference`, `radioTime`. `E3-DAppControlAction`: `fragmentIndex`, `fragmentCount`, `payloadBytes`, `targetTime`, `validitySlots`. `E3-ControlResponse`: `fragmentIndex`, `fragmentCount`, `payloadBytes`, `appliedTime`. The `E3-PDU` choice gets two extension alternatives, `subscriptionModification` (12) and `serviceUpdate` (13), and `E3-Cause` the extension value `targetTimeMissed` (15). The root of every message is untouched and nothing is reordered or renamed. This row declares them: libe3 writes none of the additions yet, refuses the two new alternatives with `DECODE_FAILED` on ASN.1 and on Protobuf, and reads cause 15 as `Cause::TARGET_TIME_MISSED` (JSON name `targetTimeMissed`). Protobuf has the same fields, numbered from 100 in each message in the grammar's order, the two messages as cases 100 and 101 of the `oneof`, and `CAUSE_TARGET_TIME_MISSED = 15` | | ASN.1 wire of the PDUs that carry an extension addition, Protobuf extension | APER writes one presence bit for each addition a message declares, whenever at least one of them is present, so a PDU that carries an addition has other bytes once more are declared, and a PDU that carries none keeps its bytes. What changes, of the PDUs libe3 writes: an `E3-SetupResponse` with `cause` or `detail` (the count and presence bits go from 2 additions to 7: the octet `03` becomes `0d`, same length); an `E3-SubscriptionResponse` with `cause`, `detail`, `ranFunctionIdentifier` or `periodicity` (4 to 5: `83` becomes `84` in a refusal, same length); an `E3-DAppControlAction` with `requestAck` (1 to 6: `01 01 80` becomes `0b 00 01 80`, one octet longer). What does not: every PDU without an addition, `E3-MessageAck` and `E3-XAppControlAction`, which gain none, and an `E3-ControlResponse`, an `E3-IndicationMessage`, an `E3-SetupRequest` and an `E3-SubscriptionRequest` as libe3 writes them. In `test_asn1_golden` 4 of 21 vectors change (`SetupResponseRefused`, `SubscriptionResponseRefused`, `SubscriptionResponseGranted`, `DAppControlActionRequestAck`); in `test_asn1_boundary` 21 of 193 change (the 3 `subscription-response-list` cases that encode and the 18 `setup-response-cause` and `subscription-response-cause` cases of causes 0, 7 and 14), the 9 cases of cause 15 encode where they were refused, and 9 cases of cause 16 are added and refused. `scripts/update_asn1_pins.py` wrote the pins from `--print-pins` of the two tests. An older libe3 still decodes all of these: it reads the presence bits it knows and skips the rest, and reads cause 15 as `unspecified`. It refuses a PDU of the two new alternatives. libe3, OAI's E3 agent and the dApp library are rebuilt together only to write and read the same bytes for the three PDUs above; old and new exchange them without error. The ASN.1 block of the E3AP specification (`docs/e3ap/04-encoding.md`) and its Word file do not have the additions yet | unmerged |
+ | asn1c moves from `940dd5fa` to `e4ee5e4` (v1.5.3-124). `build_libe3` installs it, CMake refuses an asn1c older than 1.5.1-44 (the asn1c of apt, 0.9.29, and `940dd5fa`, which also prints v0.9.29) and warns below 1.5.3-124, and the files asn1c writes are no longer listed: CMake takes what it wrote, 265 files for the E3AP grammar where 194 were listed ([#109](https://github.com/wineslab/libe3/issues/109)) | | Build, nothing on the wire | Every PDU of the conformance fixtures and the 193 boundary PDUs of `test_asn1_boundary` encode to the same bytes on `940dd5fa`, `844f9caa` and `e4ee5e4`, and each build decodes the others'. Anything compiled against libe3's installed asn1c headers, that is anything that links `libe3::asn1_e3ap`, is rebuilt, since the runtime layout differs from `940dd5fa`'s. A machine whose `/opt/asn1c` still holds `940dd5fa` and passes it to libe3 gets the configure error and runs `./build_libe3 -I`. Two members of the types generated for the E2SM-DAPP codec are pointers now; only libe3's own codec source is affected | unmerged |
+diff --git a/include/libe3/e3_agent.hpp b/include/libe3/e3_agent.hpp
+index 74d0444..52a01af 100644
+--- a/include/libe3/e3_agent.hpp
++++ b/include/libe3/e3_agent.hpp
+@@ -311,6 +311,16 @@ public:
+      */
+     std::optional<uint32_t> dapp_id() const noexcept;
+ 
++    /**
++     * @brief Shared-grammar features in use with the RAN (dApp role).
++     *
++     * The features this dApp asked for in E3Config::capabilities and the RAN
++     * granted in its setup response, as a set of capability_bit() values.
++     * @return 0 before setup completes, once the RAN released the dApp or the link
++     *         to it was lost, and on a RAN
++     */
++    uint64_t granted_capabilities() const noexcept;
++
+     /**
+      * RAN functions this dApp is currently subscribed to.
+      *
+diff --git a/include/libe3/e3_interface.hpp b/include/libe3/e3_interface.hpp
+index b43e3de..ef09adb 100644
+--- a/include/libe3/e3_interface.hpp
++++ b/include/libe3/e3_interface.hpp
+@@ -20,6 +20,7 @@
+ #include "lockfree_queue.hpp"
+ #include "sm_interface.hpp"
+ #include "dapp_subscription_state.hpp"
++#include "fragment_reassembler.hpp"
+ #include <memory>
+ #include <thread>
+ #include <atomic>
+@@ -215,6 +216,9 @@ public:
+     std::vector<uint32_t> subscribed_ran_functions() const;
+     /// @return The RAN functions the RAN advertised in its setup response
+     std::vector<RanFunctionDef> remote_ran_functions() const;
++    /// @return The shared-grammar features in use with the RAN (capability_bit values): those this dApp
++    ///         asked for and the RAN granted; 0 before setup, once the RAN is gone, and on a RAN
++    uint64_t granted_capabilities() const noexcept;
+ 
+     // dApp-side outbound helpers (queue PDUs that the outbound loop will encode + send)
+     /**
+@@ -334,6 +338,13 @@ private:
+     };
+     std::mutex pending_subscriptions_mutex_;
+     std::unordered_map<uint32_t, PendingSubscriptionOp> pending_subscriptions_;
++
++    // dApp-only: the shared-grammar features in use with the RAN, and the
++    // payloads being put together when fragmentation is one of them. For a
++    // message that is not a piece the cost on the inbound path is one load.
++    std::atomic<uint64_t> granted_capabilities_{0};
++    std::mutex reassembler_mu_;
++    FragmentReassembler reassembler_;
+     std::unique_ptr<LockFreeQueue<Pdu>> response_queue_;
+ 
+     // dApp-report queue: subscriber/inbound thread hands reports off to the
+@@ -587,6 +598,12 @@ private:
+     void handle_message_ack(const MessageAck& ack);  // DEPRECATED TO BE REMOVED
+     void handle_control_response_from_ran(const ControlResponse& response, uint64_t latrec_seq);
+     void handle_release_from_ran(const ReleaseMessage& release);
++    /// Hand an indication that is whole to the application.
++    void deliver_indication(const IndicationMessage& msg, uint64_t latrec_seq);
++    /// Hand a control response that is whole to the application.
++    void deliver_control_response(const ControlResponse& response);
++    /// Forget what the RAN granted and every payload in progress (the session ended).
++    void clear_granted_capabilities();
+ 
+     /// End the dApp session: clear its state and tell the application, once.
+     void on_ran_gone(DisconnectReason reason);
+diff --git a/include/libe3/fragment_reassembler.hpp b/include/libe3/fragment_reassembler.hpp
+new file mode 100644
+index 0000000..0884701
+--- /dev/null
++++ b/include/libe3/fragment_reassembler.hpp
+@@ -0,0 +1,175 @@
++/**
++ * @file fragment_reassembler.hpp
++ * @brief Puts the pieces of a fragmented payload back together (dApp role).
++ *
++ * With the fragmentation capability of the shared grammar, a payload above
++ * MAX_FRAGMENT_BYTES travels in `fragmentCount` messages that carry
++ * `fragmentIndex` 0, 1, 2 and so on, in order, and `payloadBytes`, the size of
++ * the whole. The pieces of one indication carry the same `subscriptionId` and
++ * `sequence`; those of one control response the same `requestId`. An absent
++ * `fragmentIndex` is 0 and an absent `fragmentCount` is 1, so a message without
++ * either is a whole payload, as it always was.
++ *
++ * The reassembler keeps one payload in progress for each stream it is given
++ * pieces of, and nothing else: no timer and no reordering, since every link
++ * libe3 runs on delivers in order. A piece that does not continue the payload
++ * in progress drops that payload, and a first piece starts a new one.
++ *
++ * Not thread-safe; E3Interface calls it under a lock.
++ *
++ * SPDX-FileCopyrightText: Copyright (c) 2026 Northeastern University
++ * SPDX-License-Identifier: Apache-2.0
++ */
++
++#ifndef LIBE3_FRAGMENT_REASSEMBLER_HPP
++#define LIBE3_FRAGMENT_REASSEMBLER_HPP
++
++#include "types.hpp"
++
++#include <cstddef>
++#include <cstdint>
++#include <map>
++#include <optional>
++#include <utility>
++#include <vector>
++
++namespace libe3 {
++
++/**
++ * @brief Reassembles fragmented payloads, one in progress for each stream
++ */
++class FragmentReassembler {
++public:
++    /// What add() made of a piece.
++    enum class Result : uint8_t {
++        INCOMPLETE = 0,  ///< The piece was kept; more are to come
++        COMPLETE = 1,    ///< The piece was the last; the whole payload is in `whole`
++        REFUSED = 2,     ///< The piece was dropped, and with it the payload in progress on its stream, if any
++        STRAY = 3        ///< The piece was dropped: it is not a first piece and its stream has no payload in progress
++    };
++
++    /// Most payloads in progress at once; a piece of one more stream drops the oldest.
++    static constexpr size_t MAX_STREAMS = 16;
++
++    /**
++     * @brief Set the largest payload that is put together
++     * @param maximum_payload_bytes Limit in bytes, 1..MAX_PAYLOAD_BYTES; a value outside reads as MAX_PAYLOAD_BYTES
++     */
++    void set_maximum_payload_bytes(size_t maximum_payload_bytes) noexcept {
++        maximum_payload_bytes_ = (maximum_payload_bytes == 0 || maximum_payload_bytes > MAX_PAYLOAD_BYTES)
++            ? MAX_PAYLOAD_BYTES : maximum_payload_bytes;
++    }
++
++    /// @return The largest payload that is put together, in bytes
++    size_t maximum_payload_bytes() const noexcept { return maximum_payload_bytes_; }
++
++    /**
++     * @brief Take one piece of a fragmented payload
++     *
++     * @param stream What tells this payload's stream from the others (a subscription, a kind of message)
++     * @param message What tells this payload from the next of its stream (`sequence`, `requestId`)
++     * @param fragment_index Position of the piece, from 0
++     * @param fragment_count Number of pieces of the payload, 2..MAX_FRAGMENT_COUNT
++     * @param payload_bytes Size of the whole, when the sender states it
++     * @param piece The bytes of this piece
++     * @param whole Receives the payload when the result is COMPLETE; untouched otherwise
++     * @return INCOMPLETE, COMPLETE, REFUSED or STRAY. After a REFUSED, the pieces that
++     *         remain of the dropped payload are STRAY, so one lost piece is reported once.
++     */
++    Result add(uint64_t stream, uint64_t message, uint32_t fragment_index, uint32_t fragment_count,
++               const std::optional<uint32_t>& payload_bytes, const std::vector<uint8_t>& piece,
++               std::vector<uint8_t>& whole) {
++        const auto found = streams_.find(stream);
++        if (fragment_count < 2 || fragment_count > MAX_FRAGMENT_COUNT || fragment_index >= fragment_count
++            || piece.empty() || piece.size() > MAX_FRAGMENT_BYTES
++            || (payload_bytes && (*payload_bytes == 0 || *payload_bytes > maximum_payload_bytes_))) {
++            if (found != streams_.end()) streams_.erase(found);
++            ++refused_;
++            return Result::REFUSED;
++        }
++
++        if (fragment_index == 0) {
++            // A first piece starts a payload. One in progress was cut short.
++            if (found != streams_.end()) {
++                streams_.erase(found);
++                ++refused_;
++            }
++            if (streams_.size() >= MAX_STREAMS) drop_oldest();
++            Assembly& assembly = streams_[stream];
++            assembly.message = message;
++            assembly.fragment_count = fragment_count;
++            assembly.payload_bytes = payload_bytes;
++            assembly.next_index = 1;
++            assembly.started = ++clock_;
++            // No room is set aside for the size the sender states: it has not sent it yet.
++            assembly.bytes.assign(piece.begin(), piece.end());
++            return Result::INCOMPLETE;
++        }
++
++        if (found == streams_.end()) {
++            ++refused_;
++            return Result::STRAY;
++        }
++        Assembly& assembly = found->second;
++        const size_t limit = assembly.payload_bytes ? *assembly.payload_bytes : maximum_payload_bytes_;
++        if (assembly.message != message || assembly.next_index != fragment_index
++            || assembly.fragment_count != fragment_count || assembly.payload_bytes != payload_bytes
++            || assembly.bytes.size() + piece.size() > limit) {
++            streams_.erase(found);
++            ++refused_;
++            return Result::REFUSED;
++        }
++        assembly.bytes.insert(assembly.bytes.end(), piece.begin(), piece.end());
++        assembly.next_index = fragment_index + 1;
++        if (assembly.next_index != fragment_count) return Result::INCOMPLETE;
++
++        // The last piece: the size has to be the one that was stated.
++        if (assembly.payload_bytes && assembly.bytes.size() != *assembly.payload_bytes) {
++            streams_.erase(found);
++            ++refused_;
++            return Result::REFUSED;
++        }
++        whole = std::move(assembly.bytes);
++        streams_.erase(found);
++        return Result::COMPLETE;
++    }
++
++    /// Drop every payload in progress (the session ended).
++    void clear() noexcept { streams_.clear(); }
++
++    /// @return Number of payloads in progress
++    size_t in_progress() const noexcept { return streams_.size(); }
++
++    /// @return Number of pieces dropped (REFUSED or STRAY) and of payloads dropped before they were whole
++    uint64_t refused() const noexcept { return refused_; }
++
++private:
++    struct Assembly {
++        uint64_t message{0};
++        uint32_t fragment_count{0};
++        std::optional<uint32_t> payload_bytes;
++        uint32_t next_index{0};
++        uint64_t started{0};
++        std::vector<uint8_t> bytes;
++    };
++
++    void drop_oldest() {
++        auto oldest = streams_.begin();
++        for (auto it = streams_.begin(); it != streams_.end(); ++it) {
++            if (it->second.started < oldest->second.started) oldest = it;
++        }
++        if (oldest != streams_.end()) {
++            streams_.erase(oldest);
++            ++refused_;
++        }
++    }
++
++    std::map<uint64_t, Assembly> streams_;
++    size_t maximum_payload_bytes_{MAX_PAYLOAD_BYTES};
++    uint64_t clock_{0};
++    uint64_t refused_{0};
++};
++
++} // namespace libe3
++
++#endif // LIBE3_FRAGMENT_REASSEMBLER_HPP
+diff --git a/include/libe3/types.hpp b/include/libe3/types.hpp
+index 54fed92..02a4b19 100644
+--- a/include/libe3/types.hpp
++++ b/include/libe3/types.hpp
+@@ -701,6 +701,22 @@ struct E3Config {
+     std::string vendor;                     ///< Vendor name for SetupRequest (optional)
+ 
+     std::string e3ap_version{"1.0.0"};  ///< E3AP protocol version advertised during setup
++    /**
++     * @brief Features of the shared grammar a dApp asks the RAN for (dApp role).
++     *
++     * A set of capability_bit() values, sent as `capabilities` in the setup
++     * request. 0, the default, sends none, and the setup request is the bytes
++     * it always was. A feature is in use only when the RAN grants it in its
++     * setup response; E3Agent::granted_capabilities() says which are.
++     *
++     * libe3 implements Capability::FRAGMENTATION on the dApp side: it puts the
++     * pieces of a fragmented indication or control response together and hands
++     * the whole payload, which may then exceed MAX_PROTOCOL_DATA_SIZE, to the
++     * handler. Any other bit is left out of the request, with a warning: a
++     * dApp does not ask for what it cannot act on. Ignored by a RAN, which
++     * grants nothing, and over JSON, which does not carry the field.
++     */
++    uint64_t capabilities{0};
+ 
+     // Transport configuration
+ #if defined(LIBE3_HAS_ZMQ) && !LIBE3_HAS_ZMQ
+diff --git a/src/core/e3_agent.cpp b/src/core/e3_agent.cpp
+index 4497cc0..86f1552 100644
+--- a/src/core/e3_agent.cpp
++++ b/src/core/e3_agent.cpp
+@@ -426,6 +426,11 @@ std::optional<uint32_t> E3Agent::dapp_id() const noexcept {
+     return impl_->interface->dapp_id();
+ }
+ 
++uint64_t E3Agent::granted_capabilities() const noexcept {
++    if (!impl_->interface || impl_->config.role != E3Role::DAPP) return 0;
++    return impl_->interface->granted_capabilities();
++}
++
+ std::vector<uint32_t> E3Agent::subscribed_ran_functions() const {
+     if (!impl_->interface || impl_->config.role != E3Role::DAPP) return {};
+     return impl_->interface->subscribed_ran_functions();
+diff --git a/src/core/e3_interface.cpp b/src/core/e3_interface.cpp
+index d88fee5..037c587 100644
+--- a/src/core/e3_interface.cpp
++++ b/src/core/e3_interface.cpp
+@@ -158,6 +158,12 @@ constexpr size_t MAX_VERSION_BYTES = 32;
+ // Largest periodicity e3ap-1.0.0.asn1 carries, in microseconds.
+ constexpr uint32_t MAX_PERIODICITY_US = 60000000;
+ 
++// The shared-grammar features the dApp role acts on, and so the only ones it
++// asks a RAN for: it puts fragmented payloads back together.
++constexpr uint64_t DAPP_CAPABILITIES = capability_bit(Capability::FRAGMENTATION);
++// Keeps the reassembly streams of control responses apart from those of indications.
++constexpr uint64_t CONTROL_RESPONSE_STREAMS = uint64_t{1} << 63;
++
+ // OCTET STRING (SIZE (1..n)) refuses an empty string, so a name the config
+ // left unset goes out as a placeholder on every encoding.
+ std::string name_or_unknown(const std::string& name) {
+@@ -355,6 +361,7 @@ ErrorCode E3Interface::start_locked() {
+     started_before_ = true;
+     if (dapp_state_) {
+         dapp_state_->clear_session();
++        clear_granted_capabilities();
+         std::lock_guard<std::mutex> lk(pending_subscriptions_mutex_);
+         pending_subscriptions_.clear();
+     }
+@@ -1616,14 +1623,27 @@ void E3Interface::setup_loop_dapp() {
+     latrec_tls_open_as(LATREC_ROLE_SETUP);
+     E3_LOG_INFO(LOG_TAG) << "Setup loop (dApp) started";
+ 
+-    // Encode the SetupRequest from config_'s dApp identification fields.
+-    auto enc = encoder_->encode_setup_request(
+-        generate_message_id(),
+-        config_.e3ap_version,
+-        config_.dapp_name,
+-        config_.dapp_version,
+-        name_or_unknown(config_.vendor)
+-    );
++    // Encode the SetupRequest from config_'s dApp identification fields. The
++    // capabilities are the ones this library acts on; with none asked for the
++    // member stays absent and the request is the bytes it always was.
++    Pdu setup_pdu(PduType::SETUP_REQUEST);
++    setup_pdu.message_id = generate_message_id();
++    {
++        SetupRequest request;
++        request.e3ap_protocol_version = config_.e3ap_version;
++        request.dapp_name = config_.dapp_name;
++        request.dapp_version = config_.dapp_version;
++        request.vendor = name_or_unknown(config_.vendor);
++        const uint64_t asked = config_.capabilities & DAPP_CAPABILITIES;
++        if (asked != config_.capabilities) {
++            E3_LOG_WARN(LOG_TAG) << "Not asking the RAN for capabilities this dApp library does not act on "
++                                    "(bits 0x" << std::hex << (config_.capabilities & ~DAPP_CAPABILITIES)
++                                 << std::dec << ")";
++        }
++        if (asked != 0) request.capabilities = asked;
++        setup_pdu.choice = std::move(request);
++    }
++    auto enc = encoder_->encode(setup_pdu);
+     if (!enc) {
+         E3_LOG_ERROR(LOG_TAG) << "Failed to encode SetupRequest";
+         std::lock_guard<std::mutex> lk(setup_complete_mu_);
+@@ -1829,6 +1849,7 @@ void E3Interface::on_ran_gone(DisconnectReason reason) {
+                          << (reason == DisconnectReason::RELEASED_BY_RAN
+                                  ? "released by RAN" : "connection lost") << ")";
+     dapp_state_->clear_session();
++    clear_granted_capabilities();
+     {
+         std::lock_guard<std::mutex> lk(pending_subscriptions_mutex_);
+         pending_subscriptions_.clear();
+@@ -1864,6 +1885,17 @@ void E3Interface::handle_setup_response(const SetupResponse& resp) {
+     if (dapp_state_ && resp.response_code == ResponseCode::POSITIVE) {
+         uint32_t dapp_id = resp.dapp_identifier.value_or(0);
+         dapp_state_->record_setup_response(dapp_id, resp.ran_function_list);
++        // A feature is in use when this dApp asked for it and the RAN granted it.
++        const uint64_t granted = config_.capabilities & DAPP_CAPABILITIES & resp.capabilities.value_or(0);
++        {
++            std::lock_guard<std::mutex> lk(reassembler_mu_);
++            reassembler_.clear();
++            reassembler_.set_maximum_payload_bytes(resp.maximum_payload_bytes.value_or(MAX_PAYLOAD_BYTES));
++        }
++        granted_capabilities_.store(granted, std::memory_order_release);
++        if (granted != 0) {
++            E3_LOG_INFO(LOG_TAG) << "Capabilities in use with the RAN: 0x" << std::hex << granted << std::dec;
++        }
+     }
+     if (setup_response_handler_) {
+         setup_response_handler_(resp);
+@@ -1936,6 +1968,52 @@ void E3Interface::handle_indication(const IndicationMessage& msg, uint64_t latre
+             return;  // not for us
+         }
+     }
++    // With fragmentation in use, a piece of a larger payload is kept until the
++    // last one arrives, and the application gets the payload whole. An absent
++    // index is 0 and an absent count is 1: a message without either is whole.
++    const uint32_t fragment_count = msg.fragment_count.value_or(1);
++    const uint32_t fragment_index = msg.fragment_index.value_or(0);
++    if ((fragment_count != 1 || fragment_index != 0)
++        && (granted_capabilities_.load(std::memory_order_acquire) & capability_bit(Capability::FRAGMENTATION))) {
++        // The pieces of one payload carry the same function, subscription,
++        // telemetry and sequence; streams may interleave, pieces of one do not.
++        const uint64_t stream = (static_cast<uint64_t>(msg.ran_function_identifier) << 32)
++                              | (static_cast<uint64_t>(msg.subscription_id.value_or(0) & 0xFFFFu) << 16)
++                              | static_cast<uint64_t>(msg.telemetry_identifier.value_or(0) & 0xFFFFu);
++        std::vector<uint8_t> whole;
++        FragmentReassembler::Result result;
++        {
++            std::lock_guard<std::mutex> lk(reassembler_mu_);
++            result = reassembler_.add(stream, msg.sequence.value_or(0), fragment_index, fragment_count,
++                                      msg.payload_bytes, msg.protocol_data, whole);
++        }
++        if (result == FragmentReassembler::Result::INCOMPLETE) return;
++        if (result == FragmentReassembler::Result::REFUSED) {
++            // Once for a payload: what remains of it is stray and is dropped quietly.
++            E3_LOG_WARN(LOG_TAG) << "Dropping a fragmented indication of RAN function "
++                                 << msg.ran_function_identifier << " at piece " << fragment_index << " of "
++                                 << fragment_count << ": the piece does not continue the payload in progress";
++            return;
++        }
++        if (result == FragmentReassembler::Result::STRAY) {
++            E3_LOG_DEBUG(LOG_TAG) << "Dropping piece " << fragment_index << " of " << fragment_count
++                                  << " of an indication of RAN function " << msg.ran_function_identifier
++                                  << ": no payload in progress";
++            return;
++        }
++        // The members of the last piece, with the payload whole and no fragment fields.
++        IndicationMessage complete = msg;
++        complete.protocol_data = std::move(whole);
++        complete.fragment_index.reset();
++        complete.fragment_count.reset();
++        complete.payload_bytes.reset();
++        deliver_indication(complete, latrec_seq);
++        return;
++    }
++    deliver_indication(msg, latrec_seq);
++}
++
++void E3Interface::deliver_indication(const IndicationMessage& msg, uint64_t latrec_seq) {
+     latrec_tstamp(latrec_seq, LATREC_DELIVER_BEGIN, 0, 0);
+     // The application's own stages key on this: it is handed the message, not
+     // the seq, so publish it the way the outbound direction already does for
+@@ -2010,6 +2088,46 @@ void E3Interface::handle_control_response_from_ran(const ControlResponse& resp,
+             return;
+         }
+     }
++    // With fragmentation in use, an outcome above one message arrives in
++    // pieces that carry the same requestId, and the application gets it whole.
++    const uint32_t fragment_count = resp.fragment_count.value_or(1);
++    const uint32_t fragment_index = resp.fragment_index.value_or(0);
++    if ((fragment_count != 1 || fragment_index != 0)
++        && (granted_capabilities_.load(std::memory_order_acquire) & capability_bit(Capability::FRAGMENTATION))) {
++        static const std::vector<uint8_t> no_outcome;
++        std::vector<uint8_t> whole;
++        FragmentReassembler::Result result;
++        {
++            std::lock_guard<std::mutex> lk(reassembler_mu_);
++            result = reassembler_.add(CONTROL_RESPONSE_STREAMS | resp.request_id, resp.request_id,
++                                      fragment_index, fragment_count, resp.payload_bytes,
++                                      resp.control_outcome ? *resp.control_outcome : no_outcome, whole);
++        }
++        if (result == FragmentReassembler::Result::INCOMPLETE) return;
++        if (result == FragmentReassembler::Result::REFUSED) {
++            E3_LOG_WARN(LOG_TAG) << "Dropping the fragmented ControlResponse for request " << resp.request_id
++                                 << " at piece " << fragment_index << " of " << fragment_count
++                                 << ": the piece does not continue the outcome in progress";
++            return;
++        }
++        if (result == FragmentReassembler::Result::STRAY) {
++            E3_LOG_DEBUG(LOG_TAG) << "Dropping piece " << fragment_index << " of " << fragment_count
++                                  << " of the ControlResponse for request " << resp.request_id
++                                  << ": no outcome in progress";
++            return;
++        }
++        ControlResponse complete = resp;
++        complete.control_outcome = std::move(whole);
++        complete.fragment_index.reset();
++        complete.fragment_count.reset();
++        complete.payload_bytes.reset();
++        deliver_control_response(complete);
++        return;
++    }
++    deliver_control_response(resp);
++}
++
++void E3Interface::deliver_control_response(const ControlResponse& resp) {
+     if (resp.response_code == ResponseCode::NEGATIVE) {
+         E3_LOG_WARN(LOG_TAG) << "ControlResponse for request " << resp.request_id << " is negative"
+                              << reason_suffix(resp);
+@@ -2025,6 +2143,12 @@ void E3Interface::handle_control_response_from_ran(const ControlResponse& resp,
+     }
+ }
+ 
++void E3Interface::clear_granted_capabilities() {
++    granted_capabilities_.store(0, std::memory_order_release);
++    std::lock_guard<std::mutex> lk(reassembler_mu_);
++    reassembler_.clear();
++}
++
+ void E3Interface::handle_control_response_from_dapp(const ControlResponse& resp) {
+     if (!subscription_manager_->is_dapp_registered(resp.dapp_identifier)) {
+         E3_LOG_WARN(LOG_TAG) << "Dropping ControlResponse of unregistered dApp " << resp.dapp_identifier;
+@@ -2049,6 +2173,10 @@ std::optional<uint32_t> E3Interface::dapp_id() const noexcept {
+     return dapp_state_->assigned_dapp_id;
+ }
+ 
++uint64_t E3Interface::granted_capabilities() const noexcept {
++    return granted_capabilities_.load(std::memory_order_acquire);
++}
++
+ std::vector<uint32_t> E3Interface::active_subscription_ids() const {
+     if (!dapp_state_) return {};
+     return dapp_state_->active_subscriptions();
+diff --git a/tests/test_dapp_fragmentation_e2e.cpp b/tests/test_dapp_fragmentation_e2e.cpp
+new file mode 100644
+index 0000000..0de1a2e
+--- /dev/null
++++ b/tests/test_dapp_fragmentation_e2e.cpp
+@@ -0,0 +1,585 @@
++/**
++ * @file test_dapp_fragmentation_e2e.cpp
++ * @brief A dApp that asked for fragmentation gets fragmented payloads whole.
++ *
++ * A fake RAN, built from the connector and the encoder, answers the setup of a
++ * real dApp and then sends what a RAN with the fragmentation capability sends:
++ * payloads above 32768 bytes in pieces that carry fragmentIndex, fragmentCount
++ * and payloadBytes, written the way OCUDU writes them (no fragmentIndex on the
++ * first piece). libe3's own RAN role does not fragment, hence the fake one.
++ * Properties verified, for each link and each encoding that carries the
++ * additions (ASN.1, Protobuf):
++ *   (1) the dApp asks for the capability only when E3Config::capabilities says
++ *       so, and a setup request that does not ask carries no capabilities;
++ *   (2) granted: an indication in pieces reaches the handler once, whole, with
++ *       no fragment fields, and a whole indication reaches it as before;
++ *   (3) two streams whose pieces interleave both arrive whole;
++ *   (4) a payload with a missing piece is dropped and the next one arrives;
++ *   (5) a control response in pieces reaches the handler once, whole;
++ *   (6) not asked, or asked and not granted: nothing is put together, and the
++ *       handler gets each message as the RAN sent it;
++ *   (7) once the RAN is gone, nothing is in use.
++ *
++ * SPDX-FileCopyrightText: Copyright (c) 2026 Northeastern University
++ * SPDX-License-Identifier: Apache-2.0
++ */
++
++#include "test_framework.hpp"
++#include "libe3/libe3.hpp"
++#include "libe3/e3_agent.hpp"
++#include "libe3/e3_connector.hpp"
++#include "libe3/e3_encoder.hpp"
++#include "libe3/types.hpp"
++
++#include <algorithm>
++#include <atomic>
++#include <chrono>
++#include <cstdlib>
++#include <functional>
++#include <iostream>
++#include <memory>
++#include <mutex>
++#include <string>
++#include <thread>
++#include <vector>
++
++#include <sys/stat.h>
++#include <unistd.h>
++
++using namespace libe3;
++using namespace std::chrono_literals;
++
++namespace {
++
++constexpr uint32_t DAPP_ID = 7;
++constexpr uint32_t RAN_FUNCTION = 10;
++constexpr uint32_t CONTROL_ID = 3;
++constexpr uint64_t FRAGMENTATION = capability_bit(Capability::FRAGMENTATION);
++
++uint16_t unique_port() {
++    static std::atomic<int> next{0};
++    return static_cast<uint16_t>(46000 + (getpid() % 2000) * 8 + (next.fetch_add(1) % 8));
++}
++
++std::string make_tmpdir() {
++    char tmpl[] = "/tmp/libe3_fragment_XXXXXX";
++    char* d = mkdtemp(tmpl);
++    if (!d) throw std::runtime_error("mkdtemp failed");
++    chmod(d, 0777);
++    return std::string(d);
++}
++
++bool wait_until(const std::function<bool()>& pred, std::chrono::milliseconds timeout) {
++    const auto deadline = std::chrono::steady_clock::now() + timeout;
++    while (std::chrono::steady_clock::now() < deadline) {
++        if (pred()) return true;
++        std::this_thread::sleep_for(10ms);
++    }
++    return pred();
++}
++
++std::vector<uint8_t> pattern(size_t n, uint8_t seed) {
++    std::vector<uint8_t> v(n);
++    uint32_t s = 0x9E3779B9u + seed;
++    for (auto& b : v) {
++        s = s * 1103515245u + 12345u;
++        b = static_cast<uint8_t>(s >> 16);
++    }
++    return v;
++}
++
++struct Where {
++    E3LinkLayer link;
++    E3TransportLayer transport;
++    std::string endpoint;   ///< setup endpoint (IPC path or URI); empty for TCP
++    uint16_t port;
++    EncodingFormat encoding;
++};
++
++/// A RAN that grants what it is told to and sends what the test hands it.
++class FragmentingRan {
++public:
++    FragmentingRan(const Where& where, std::optional<uint64_t> grant)
++        : encoder_(create_encoder(where.encoding)), grant_(grant) {
++        connector_ = create_connector(where.link, where.transport, where.endpoint,
++                                      where.endpoint.empty() ? "" : where.endpoint + "_sub",
++                                      where.endpoint.empty() ? "" : where.endpoint + "_pub",
++                                      where.port, static_cast<uint16_t>(where.port + 1),
++                                      static_cast<uint16_t>(where.port + 2), 1, E3Role::RAN);
++    }
++
++    bool start() {
++        if (!connector_ || connector_->setup_initial_connection() != ErrorCode::SUCCESS) return false;
++        connector_->setup_inbound_connection();
++        connector_->setup_outbound_connection();
++        setup_thread_ = std::thread([this] { serve_setup(); });
++        inbound_thread_ = std::thread([this] { serve_controls(); });
++        return true;
++    }
++
++    // A failed assertion unwinds through here: the threads are joined all the same.
++    ~FragmentingRan() { stop(); }
++
++    void stop() {
++        if (stop_.exchange(true)) return;
++        if (connector_) connector_->shutdown();
++        if (setup_thread_.joinable()) setup_thread_.join();
++        if (inbound_thread_.joinable()) inbound_thread_.join();
++        if (connector_) connector_->dispose();
++    }
++
++    /// True once a setup request was answered.
++    bool setup_seen() const { return setup_seen_.load(); }
++    /// The capabilities of the last setup request; nothing when it carried none.
++    std::optional<uint64_t> asked() {
++        std::lock_guard<std::mutex> lk(mu_);
++        return asked_;
++    }
++
++    /// The outcome the next control is answered with, in pieces of `piece` bytes.
++    void answer_controls_with(std::vector<uint8_t> outcome, size_t piece) {
++        std::lock_guard<std::mutex> lk(mu_);
++        outcome_ = std::move(outcome);
++        outcome_piece_ = piece;
++    }
++
++    void send(const IndicationMessage& message) {
++        Pdu pdu(PduType::INDICATION_MESSAGE);
++        pdu.message_id = next_id_.fetch_add(1);
++        pdu.choice = message;
++        send(pdu, PduClass::INDICATION);
++    }
++
++    /// One indication without any addition: what a RAN sent before the shared grammar.
++    void send_whole(uint32_t marker) {
++        IndicationMessage m;
++        m.dapp_identifier = DAPP_ID;
++        m.ran_function_identifier = RAN_FUNCTION;
++        m.protocol_data = {static_cast<uint8_t>(marker >> 8), static_cast<uint8_t>(marker)};
++        send(m);
++    }
++
++    /// The pieces of `payload`, as OCUDU writes them: no index on the first piece.
++    std::vector<IndicationMessage> pieces(const std::vector<uint8_t>& payload, uint32_t telemetry,
++                                          uint64_t sequence, size_t piece = MAX_FRAGMENT_BYTES) {
++        std::vector<IndicationMessage> out;
++        const uint32_t count = static_cast<uint32_t>((payload.size() + piece - 1) / piece);
++        for (uint32_t index = 0; index < count; ++index) {
++            IndicationMessage m;
++            m.dapp_identifier = DAPP_ID;
++            m.ran_function_identifier = RAN_FUNCTION;
++            m.subscription_id = 1;
++            m.telemetry_identifier = telemetry;
++            m.sequence = sequence;
++            if (index != 0) m.fragment_index = index;
++            if (count != 1) {
++                m.fragment_count = count;
++                m.payload_bytes = static_cast<uint32_t>(payload.size());
++            }
++            const size_t from = index * piece;
++            const size_t n = std::min(piece, payload.size() - from);
++            m.protocol_data.assign(payload.begin() + static_cast<std::ptrdiff_t>(from),
++                                   payload.begin() + static_cast<std::ptrdiff_t>(from + n));
++            out.push_back(std::move(m));
++        }
++        return out;
++    }
++
++private:
++    void send(const Pdu& pdu, PduClass kind) {
++        auto encoded = encoder_->encode(pdu);
++        if (!encoded) {
++            std::cerr << "fake RAN: encode failed\n";
++            return;
++        }
++        std::lock_guard<std::mutex> lk(send_mu_);
++        connector_->send_to(0, encoded->buffer, kind);
++    }
++
++    void serve_setup() {
++        while (!stop_.load()) {
++            std::vector<uint8_t> buf;
++            const int n = connector_->recv_setup_request(buf);
++            if (n <= 0) continue;
++            auto request = encoder_->decode(buf.data(), static_cast<size_t>(n));
++            if (!request || request->type != PduType::SETUP_REQUEST) continue;
++            {
++                std::lock_guard<std::mutex> lk(mu_);
++                asked_ = std::get<SetupRequest>(request->choice).capabilities;
++            }
++            SetupResponse response;
++            response.request_id = request->message_id;
++            response.response_code = ResponseCode::POSITIVE;
++            response.e3ap_protocol_version = "1.0.0";
++            response.dapp_identifier = DAPP_ID;
++            response.ran_identifier = "fragmenting-ran";
++            RanFunctionDef function;
++            function.ran_function_identifier = RAN_FUNCTION;
++            function.telemetry_identifier_list = {1, 2};
++            function.control_identifier_list = {CONTROL_ID};
++            function.ran_function_data = {1};
++            response.ran_function_list = {function};
++            if (grant_) {
++                response.capabilities = *grant_;
++                response.maximum_payload_bytes = 1048576;
++                response.maximum_fragment_bytes = static_cast<uint32_t>(MAX_FRAGMENT_BYTES);
++            }
++            Pdu pdu(PduType::SETUP_RESPONSE);
++            pdu.message_id = next_id_.fetch_add(1);
++            pdu.choice = response;
++            auto reply = encoder_->encode(pdu);
++            if (reply && connector_->send_response(reply->buffer) == ErrorCode::SUCCESS) setup_seen_.store(true);
++        }
++    }
++
++    void serve_controls() {
++        while (!stop_.load()) {
++            std::vector<uint8_t> buf;
++            const int n = connector_->receive(buf);
++            if (n <= 0) {
++                if (n < 0) std::this_thread::sleep_for(5ms);
++                continue;
++            }
++            auto pdu = encoder_->decode(buf.data(), static_cast<size_t>(n));
++            if (!pdu || pdu->type != PduType::DAPP_CONTROL_ACTION) continue;
++            const auto& action = std::get<DAppControlAction>(pdu->choice);
++            std::vector<uint8_t> outcome;
++            size_t piece = MAX_FRAGMENT_BYTES;
++            {
++                std::lock_guard<std::mutex> lk(mu_);
++                outcome = outcome_;
++                piece = outcome_piece_;
++            }
++            const uint32_t count = static_cast<uint32_t>((outcome.size() + piece - 1) / piece);
++            for (uint32_t index = 0; index < count; ++index) {
++                ControlResponse response;
++                response.request_id = pdu->message_id;
++                response.dapp_identifier = action.dapp_identifier;
++                response.ran_function_identifier = action.ran_function_identifier;
++                response.control_identifier = action.control_identifier;
++                response.response_code = ResponseCode::POSITIVE;
++                if (index != 0) response.fragment_index = index;
++                if (count != 1) {
++                    response.fragment_count = count;
++                    response.payload_bytes = static_cast<uint32_t>(outcome.size());
++                }
++                const size_t from = index * piece;
++                const size_t len = std::min(piece, outcome.size() - from);
++                response.control_outcome = std::vector<uint8_t>(
++                    outcome.begin() + static_cast<std::ptrdiff_t>(from),
++                    outcome.begin() + static_cast<std::ptrdiff_t>(from + len));
++                Pdu reply(PduType::CONTROL_RESPONSE);
++                reply.message_id = next_id_.fetch_add(1);
++                reply.choice = response;
++                send(reply, PduClass::PROCEDURE);
++            }
++        }
++    }
++
++    std::unique_ptr<E3Encoder> encoder_;
++    std::unique_ptr<E3Connector> connector_;
++    std::optional<uint64_t> grant_;
++    std::thread setup_thread_;
++    std::thread inbound_thread_;
++    std::atomic<bool> stop_{false};
++    std::atomic<bool> setup_seen_{false};
++    std::atomic<uint32_t> next_id_{1};
++    std::mutex mu_;
++    std::mutex send_mu_;
++    std::optional<uint64_t> asked_;
++    std::vector<uint8_t> outcome_;
++    size_t outcome_piece_{MAX_FRAGMENT_BYTES};
++};
++
++/// What the dApp's handlers were given.
++struct Received {
++    std::mutex mu;
++    std::vector<IndicationMessage> indications;
++    std::vector<ControlResponse> responses;
++
++    void attach(E3Agent& dapp) {
++        dapp.set_indication_handler([this](const IndicationMessage& m) {
++            std::lock_guard<std::mutex> lk(mu);
++            indications.push_back(m);
++        });
++        dapp.set_control_response_handler([this](const ControlResponse& r) {
++            std::lock_guard<std::mutex> lk(mu);
++            responses.push_back(r);
++        });
++    }
++    size_t count() {
++        std::lock_guard<std::mutex> lk(mu);
++        return indications.size();
++    }
++    size_t response_count() {
++        std::lock_guard<std::mutex> lk(mu);
++        return responses.size();
++    }
++    std::vector<IndicationMessage> take() {
++        std::lock_guard<std::mutex> lk(mu);
++        std::vector<IndicationMessage> out;
++        out.swap(indications);
++        return out;
++    }
++    /// True once a whole indication carrying `marker` arrived.
++    bool has_marker(uint32_t marker) {
++        std::lock_guard<std::mutex> lk(mu);
++        for (const auto& m : indications) {
++            if (m.protocol_data.size() == 2 && !m.fragment_count
++                && m.protocol_data[0] == static_cast<uint8_t>(marker >> 8)
++                && m.protocol_data[1] == static_cast<uint8_t>(marker)) return true;
++        }
++        return false;
++    }
++};
++
++E3Config dapp_config(const Where& where, uint64_t capabilities) {
++    E3Config c;
++    c.role = E3Role::DAPP;
++    c.link_layer = where.link;
++    c.transport_layer = where.transport;
++    if (!where.endpoint.empty()) {
++        c.setup_endpoint = where.endpoint;
++        c.subscriber_endpoint = where.endpoint + "_sub";
++        c.publisher_endpoint = where.endpoint + "_pub";
++    }
++    c.setup_port = where.port;
++    c.subscriber_port = static_cast<uint16_t>(where.port + 1);
++    c.publisher_port = static_cast<uint16_t>(where.port + 2);
++    c.encoding = where.encoding;
++    c.log_level = 0;
++    c.dapp_name = "FragmentDApp";
++    c.dapp_version = "1.0.0";
++    c.reconnect_interval_ms = 0;
++    c.capabilities = capabilities;
++    return c;
++}
++
++/// Starts the pair and waits until an indication from the RAN reaches the dApp.
++/// A ZeroMQ subscriber joins late, so the first ones may be lost: markers are
++/// sent until one arrives, and the handlers start clean after that.
++struct Pair {
++    FragmentingRan ran;
++    E3Agent dapp;
++    Received received;
++    uint32_t marker{1};
++
++    Pair(const Where& where, uint64_t ask, std::optional<uint64_t> grant)
++        : ran(where, grant), dapp(dapp_config(where, ask)) {}
++
++    // The dApp stops before its handlers' target goes away, whatever ends the test.
++    ~Pair() { stop(); }
++
++    bool start() {
++        if (!ran.start()) return false;
++        received.attach(dapp);
++        if (dapp.start() != ErrorCode::SUCCESS) return false;
++        if (!wait_until([&] { return dapp.dapp_id().has_value() && ran.setup_seen(); }, 15000ms)) return false;
++        const bool joined = wait_until([&] {
++            ran.send_whole(marker);
++            return received.has_marker(marker);
++        }, 15000ms);
++        // Let the markers still on their way arrive, then forget them.
++        std::this_thread::sleep_for(200ms);
++        received.take();
++        return joined;
++    }
++
++    /// Sends a marker and waits for it: everything sent before it was handled.
++    bool flush() {
++        ++marker;
++        ran.send_whole(marker);
++        return wait_until([&] { return received.has_marker(marker); }, 15000ms);
++    }
++
++    void stop() {
++        dapp.stop();
++        ran.stop();
++    }
++};
++
++void run_granted(const Where& where) {
++    Pair pair(where, FRAGMENTATION, FRAGMENTATION | capability_bit(Capability::RADIO_TIME));
++    ASSERT_TRUE(pair.start());
++
++    // (1) Asked for fragmentation and nothing else; in use: what was asked and granted.
++    ASSERT_TRUE(pair.ran.asked().has_value());
++    ASSERT_EQ(*pair.ran.asked(), FRAGMENTATION);
++    ASSERT_EQ(pair.dapp.granted_capabilities(), FRAGMENTATION);
++
++    // (2) 100000 bytes in four pieces arrive once, whole.
++    const auto payload = pattern(100000, 1);
++    const auto four = pair.ran.pieces(payload, 1, 41);
++    ASSERT_EQ(four.size(), 4u);
++    ASSERT_FALSE(four[0].fragment_index.has_value());
++    for (const auto& piece : four) pair.ran.send(piece);
++    ASSERT_TRUE(pair.flush());
++    auto got = pair.received.take();
++    ASSERT_EQ(got.size(), 2u);  // the payload and the marker
++    ASSERT_TRUE(got[0].protocol_data == payload);
++    ASSERT_FALSE(got[0].fragment_index.has_value());
++    ASSERT_FALSE(got[0].fragment_count.has_value());
++    ASSERT_FALSE(got[0].payload_bytes.has_value());
++    ASSERT_EQ(got[0].subscription_id.value_or(0), 1u);
++    ASSERT_EQ(got[0].telemetry_identifier.value_or(0), 1u);
++    ASSERT_EQ(got[0].sequence.value_or(0), 41u);
++    // The marker is a whole indication, delivered as it always was.
++    ASSERT_EQ(got[1].protocol_data.size(), 2u);
++
++    // (3) Two streams, pieces interleaved.
++    const auto first = pattern(70000, 2);
++    const auto second = pattern(40000, 3);
++    const auto a = pair.ran.pieces(first, 1, 42);
++    const auto b = pair.ran.pieces(second, 2, 7);
++    pair.ran.send(a[0]);
++    pair.ran.send(b[0]);
++    pair.ran.send(a[1]);
++    pair.ran.send(b[1]);
++    pair.ran.send(a[2]);
++    ASSERT_TRUE(pair.flush());
++    got = pair.received.take();
++    ASSERT_EQ(got.size(), 3u);
++    ASSERT_TRUE(got[0].protocol_data == second);
++    ASSERT_EQ(got[0].telemetry_identifier.value_or(0), 2u);
++    ASSERT_TRUE(got[1].protocol_data == first);
++    ASSERT_EQ(got[1].telemetry_identifier.value_or(0), 1u);
++
++    // (4) A payload with a piece missing is dropped; the next one arrives.
++    const auto lost = pair.ran.pieces(pattern(90000, 4), 1, 43);
++    pair.ran.send(lost[0]);
++    pair.ran.send(lost[2]);
++    const auto next = pattern(33000, 5);
++    for (const auto& piece : pair.ran.pieces(next, 1, 44)) pair.ran.send(piece);
++    ASSERT_TRUE(pair.flush());
++    got = pair.received.take();
++    ASSERT_EQ(got.size(), 2u);
++    ASSERT_TRUE(got[0].protocol_data == next);
++    ASSERT_EQ(got[0].sequence.value_or(0), 44u);
++
++    // (5) A control response of 70000 bytes in three pieces arrives once, whole.
++    const auto outcome = pattern(70000, 6);
++    pair.ran.answer_controls_with(outcome, MAX_FRAGMENT_BYTES);
++    uint32_t control_message_id = 0;
++    ASSERT_EQ(static_cast<int>(pair.dapp.send_control(RAN_FUNCTION, CONTROL_ID, {0xaa}, 0, &control_message_id, true)),
++              static_cast<int>(ErrorCode::SUCCESS));
++    ASSERT_TRUE(wait_until([&] { return pair.received.response_count() >= 1; }, 15000ms));
++    ASSERT_TRUE(pair.flush());
++    {
++        std::lock_guard<std::mutex> lk(pair.received.mu);
++        ASSERT_EQ(pair.received.responses.size(), 1u);
++        const ControlResponse& response = pair.received.responses[0];
++        ASSERT_EQ(response.request_id, control_message_id);
++        ASSERT_TRUE(response.control_outcome.has_value());
++        ASSERT_TRUE(*response.control_outcome == outcome);
++        ASSERT_FALSE(response.fragment_index.has_value());
++        ASSERT_FALSE(response.fragment_count.has_value());
++        ASSERT_FALSE(response.payload_bytes.has_value());
++    }
++
++    // The RAN goes away: nothing is in use any more. (ZeroMQ notices by a missed
++    // heartbeat only, which test_dapp_ran_loss covers.)
++    if (where.link == E3LinkLayer::POSIX) {
++        pair.ran.stop();
++        ASSERT_TRUE(wait_until([&] { return pair.dapp.granted_capabilities() == 0; }, 15000ms));
++        ASSERT_FALSE(pair.dapp.dapp_id().has_value());
++        pair.dapp.stop();
++        return;
++    }
++    pair.stop();
++}
++
++/// Not in use: the handler gets each piece as the RAN sent it.
++void run_not_in_use(const Where& where, uint64_t ask, std::optional<uint64_t> grant) {
++    Pair pair(where, ask, grant);
++    ASSERT_TRUE(pair.start());
++
++    // (1) A dApp that asks for nothing sends no capabilities at all.
++    if (ask == 0) {
++        ASSERT_FALSE(pair.ran.asked().has_value());
++    } else {
++        ASSERT_TRUE(pair.ran.asked().has_value());
++        ASSERT_EQ(*pair.ran.asked(), ask);
++    }
++    ASSERT_EQ(pair.dapp.granted_capabilities(), 0u);
++
++    // (6) Three pieces arrive as three indications, fragment fields and all.
++    const auto payload = pattern(70000, 7);
++    const auto three = pair.ran.pieces(payload, 1, 50);
++    for (const auto& piece : three) pair.ran.send(piece);
++    ASSERT_TRUE(pair.flush());
++    const auto got = pair.received.take();
++    ASSERT_EQ(got.size(), 4u);
++    for (size_t i = 0; i < 3; ++i) {
++        ASSERT_TRUE(got[i].protocol_data == three[i].protocol_data);
++        ASSERT_EQ(got[i].fragment_count.value_or(0), 3u);
++        ASSERT_EQ(got[i].fragment_index.value_or(0), static_cast<uint32_t>(i));
++        ASSERT_EQ(got[i].payload_bytes.value_or(0), 70000u);
++    }
++
++    pair.stop();
++}
++
++std::vector<EncodingFormat> encodings() {
++    std::vector<EncodingFormat> formats;
++    for (auto f : {EncodingFormat::ASN1, EncodingFormat::PROTOBUF}) {
++        if (create_encoder(f) != nullptr) formats.push_back(f);
++    }
++    if (formats.empty()) std::cout << "NOT RUN: this build has neither ASN.1 nor Protobuf\n";
++    return formats;
++}
++
++Where posix_ipc(EncodingFormat f) {
++    mkdir("/tmp/dapps", 0777);
++    return {E3LinkLayer::POSIX, E3TransportLayer::IPC, "ipc://" + make_tmpdir() + "/e3", 0, f};
++}
++
++Where posix_tcp(EncodingFormat f) {
++    return {E3LinkLayer::POSIX, E3TransportLayer::TCP, "", unique_port(), f};
++}
++
++}  // namespace
++
++TEST(fragmentation_granted_payloads_arrive_whole_posix_ipc) {
++    for (auto f : encodings()) run_granted(posix_ipc(f));
++}
++
++TEST(fragmentation_granted_payloads_arrive_whole_posix_tcp) {
++    for (auto f : encodings()) run_granted(posix_tcp(f));
++}
++
++TEST(fragmentation_not_asked_pieces_arrive_as_sent_posix_ipc) {
++    // The RAN grants it all the same; the dApp did not ask, so it is not in use.
++    for (auto f : encodings()) run_not_in_use(posix_ipc(f), 0, FRAGMENTATION);
++}
++
++TEST(fragmentation_asked_and_not_granted_pieces_arrive_as_sent_posix_ipc) {
++    for (auto f : encodings()) {
++        run_not_in_use(posix_ipc(f), FRAGMENTATION, std::nullopt);
++        run_not_in_use(posix_ipc(f), FRAGMENTATION, capability_bit(Capability::RADIO_TIME));
++    }
++}
++
++TEST(capabilities_the_library_does_not_act_on_are_not_asked_for_posix_ipc) {
++    for (auto f : encodings()) {
++        Pair pair(posix_ipc(f), FRAGMENTATION | capability_bit(Capability::BY_REFERENCE)
++                                    | capability_bit(Capability::DATA_CHANNEL), ~uint64_t{0});
++        ASSERT_TRUE(pair.start());
++        ASSERT_TRUE(pair.ran.asked().has_value());
++        ASSERT_EQ(*pair.ran.asked(), FRAGMENTATION);
++        ASSERT_EQ(pair.dapp.granted_capabilities(), FRAGMENTATION);
++        pair.stop();
++    }
++}
++
++#if LIBE3_HAS_ZMQ
++TEST(fragmentation_granted_payloads_arrive_whole_zmq_ipc) {
++    mkdir("/tmp/dapps", 0777);
++    for (auto f : encodings()) {
++        run_granted({E3LinkLayer::ZMQ, E3TransportLayer::IPC, "ipc://" + make_tmpdir() + "/setup", 0, f});
++    }
++}
++#endif
++
++int main() {
++    return RUN_ALL_TESTS();
++}
+diff --git a/tests/test_fragment_reassembler.cpp b/tests/test_fragment_reassembler.cpp
+new file mode 100644
+index 0000000..cad67e3
+--- /dev/null
++++ b/tests/test_fragment_reassembler.cpp
+@@ -0,0 +1,187 @@
++/**
++ * @file test_fragment_reassembler.cpp
++ * @brief FragmentReassembler puts the pieces of a payload together, and nothing else.
++ *
++ * SPDX-FileCopyrightText: Copyright (c) 2026 Northeastern University
++ * SPDX-License-Identifier: Apache-2.0
++ */
++
++#include "test_framework.hpp"
++#include "libe3/fragment_reassembler.hpp"
++
++#include <cstdint>
++#include <optional>
++#include <vector>
++
++using namespace libe3;
++using Result = FragmentReassembler::Result;
++
++namespace {
++
++std::vector<uint8_t> bytes(size_t n, uint8_t seed) {
++    std::vector<uint8_t> v(n);
++    for (size_t i = 0; i < n; ++i) v[i] = static_cast<uint8_t>(seed + i * 7);
++    return v;
++}
++
++std::vector<uint8_t> slice(const std::vector<uint8_t>& v, size_t from, size_t n) {
++    return std::vector<uint8_t>(v.begin() + static_cast<std::ptrdiff_t>(from),
++                                v.begin() + static_cast<std::ptrdiff_t>(from + n));
++}
++
++}  // namespace
++
++TEST(Reassembler_pieces_in_order_give_the_whole_payload) {
++    FragmentReassembler r;
++    const auto payload = bytes(70000, 3);
++    std::vector<uint8_t> whole;
++    ASSERT_TRUE(r.add(1, 9, 0, 3, 70000u, slice(payload, 0, 32768), whole) == Result::INCOMPLETE);
++    ASSERT_EQ(r.in_progress(), 1u);
++    ASSERT_TRUE(r.add(1, 9, 1, 3, 70000u, slice(payload, 32768, 32768), whole) == Result::INCOMPLETE);
++    ASSERT_TRUE(whole.empty());
++    ASSERT_TRUE(r.add(1, 9, 2, 3, 70000u, slice(payload, 65536, 4464), whole) == Result::COMPLETE);
++    ASSERT_TRUE(whole == payload);
++    ASSERT_EQ(r.in_progress(), 0u);
++    ASSERT_EQ(r.refused(), 0u);
++}
++
++TEST(Reassembler_the_size_of_the_whole_may_be_left_out) {
++    FragmentReassembler r;
++    const auto payload = bytes(40000, 5);
++    std::vector<uint8_t> whole;
++    ASSERT_TRUE(r.add(1, 1, 0, 2, std::nullopt, slice(payload, 0, 32768), whole) == Result::INCOMPLETE);
++    ASSERT_TRUE(r.add(1, 1, 1, 2, std::nullopt, slice(payload, 32768, 7232), whole) == Result::COMPLETE);
++    ASSERT_TRUE(whole == payload);
++}
++
++TEST(Reassembler_streams_interleave_and_stay_apart) {
++    FragmentReassembler r;
++    const auto a = bytes(50000, 1);
++    const auto b = bytes(60000, 2);
++    std::vector<uint8_t> whole;
++    ASSERT_TRUE(r.add(1, 7, 0, 2, 50000u, slice(a, 0, 32768), whole) == Result::INCOMPLETE);
++    ASSERT_TRUE(r.add(2, 7, 0, 2, 60000u, slice(b, 0, 32768), whole) == Result::INCOMPLETE);
++    ASSERT_EQ(r.in_progress(), 2u);
++    ASSERT_TRUE(r.add(2, 7, 1, 2, 60000u, slice(b, 32768, 27232), whole) == Result::COMPLETE);
++    ASSERT_TRUE(whole == b);
++    ASSERT_TRUE(r.add(1, 7, 1, 2, 50000u, slice(a, 32768, 17232), whole) == Result::COMPLETE);
++    ASSERT_TRUE(whole == a);
++}
++
++TEST(Reassembler_a_piece_out_of_order_drops_the_payload) {
++    FragmentReassembler r;
++    const auto payload = bytes(90000, 3);
++    std::vector<uint8_t> whole;
++    ASSERT_TRUE(r.add(1, 9, 0, 3, 90000u, slice(payload, 0, 32768), whole) == Result::INCOMPLETE);
++    // Piece 1 is missing.
++    ASSERT_TRUE(r.add(1, 9, 2, 3, 90000u, slice(payload, 65536, 24464), whole) == Result::REFUSED);
++    ASSERT_EQ(r.in_progress(), 0u);
++    // What remains of the dropped payload is stray: one lost piece, one refusal.
++    ASSERT_TRUE(r.add(1, 9, 1, 3, 90000u, slice(payload, 32768, 32768), whole) == Result::STRAY);
++    ASSERT_TRUE(whole.empty());
++    // Without a stated size the order is all there is to check, and it is checked.
++    ASSERT_TRUE(r.add(1, 9, 0, 3, std::nullopt, slice(payload, 0, 32768), whole) == Result::INCOMPLETE);
++    ASSERT_TRUE(r.add(1, 9, 2, 3, std::nullopt, slice(payload, 65536, 24464), whole) == Result::REFUSED);
++    ASSERT_TRUE(whole.empty());
++    // The next payload of the stream is taken.
++    ASSERT_TRUE(r.add(1, 10, 0, 2, 40000u, slice(payload, 0, 32768), whole) == Result::INCOMPLETE);
++    ASSERT_TRUE(r.add(1, 10, 1, 2, 40000u, slice(payload, 32768, 7232), whole) == Result::COMPLETE);
++    ASSERT_EQ(whole.size(), 40000u);
++}
++
++TEST(Reassembler_a_piece_of_another_payload_drops_the_one_in_progress) {
++    FragmentReassembler r;
++    const auto piece = bytes(32768, 3);
++    std::vector<uint8_t> whole;
++    ASSERT_TRUE(r.add(1, 9, 0, 3, 90000u, piece, whole) == Result::INCOMPLETE);
++    // Same stream, another sequence.
++    ASSERT_TRUE(r.add(1, 10, 1, 3, 90000u, piece, whole) == Result::REFUSED);
++    ASSERT_TRUE(r.add(1, 9, 0, 3, 90000u, piece, whole) == Result::INCOMPLETE);
++    // Another count, then another size of the whole.
++    ASSERT_TRUE(r.add(1, 9, 1, 4, 90000u, piece, whole) == Result::REFUSED);
++    ASSERT_TRUE(r.add(1, 9, 0, 3, 90000u, piece, whole) == Result::INCOMPLETE);
++    ASSERT_TRUE(r.add(1, 9, 1, 3, 90001u, piece, whole) == Result::REFUSED);
++    ASSERT_EQ(r.in_progress(), 0u);
++}
++
++TEST(Reassembler_a_first_piece_replaces_a_payload_that_was_cut_short) {
++    FragmentReassembler r;
++    const auto payload = bytes(40000, 9);
++    std::vector<uint8_t> whole;
++    ASSERT_TRUE(r.add(1, 1, 0, 3, 90000u, bytes(32768, 1), whole) == Result::INCOMPLETE);
++    ASSERT_TRUE(r.add(1, 2, 0, 2, 40000u, slice(payload, 0, 32768), whole) == Result::INCOMPLETE);
++    ASSERT_EQ(r.in_progress(), 1u);
++    ASSERT_EQ(r.refused(), 1u);
++    ASSERT_TRUE(r.add(1, 2, 1, 2, 40000u, slice(payload, 32768, 7232), whole) == Result::COMPLETE);
++    ASSERT_TRUE(whole == payload);
++}
++
++TEST(Reassembler_the_whole_has_the_size_that_was_stated) {
++    FragmentReassembler r;
++    std::vector<uint8_t> whole;
++    // Short: two pieces of 100 for a stated 300.
++    ASSERT_TRUE(r.add(1, 1, 0, 2, 300u, bytes(100, 1), whole) == Result::INCOMPLETE);
++    ASSERT_TRUE(r.add(1, 1, 1, 2, 300u, bytes(100, 1), whole) == Result::REFUSED);
++    // Long: the second piece would pass the stated size.
++    ASSERT_TRUE(r.add(1, 2, 0, 3, 150u, bytes(100, 1), whole) == Result::INCOMPLETE);
++    ASSERT_TRUE(r.add(1, 2, 1, 3, 150u, bytes(100, 1), whole) == Result::REFUSED);
++    ASSERT_TRUE(whole.empty());
++    ASSERT_EQ(r.in_progress(), 0u);
++}
++
++TEST(Reassembler_nothing_above_the_limit_is_put_together) {
++    FragmentReassembler r;
++    r.set_maximum_payload_bytes(50000);
++    ASSERT_EQ(r.maximum_payload_bytes(), 50000u);
++    std::vector<uint8_t> whole;
++    // Stated above the limit: refused at the first piece.
++    ASSERT_TRUE(r.add(1, 1, 0, 2, 50001u, bytes(32768, 1), whole) == Result::REFUSED);
++    // Not stated: refused when the pieces pass it.
++    ASSERT_TRUE(r.add(1, 2, 0, 2, std::nullopt, bytes(32768, 1), whole) == Result::INCOMPLETE);
++    ASSERT_TRUE(r.add(1, 2, 1, 2, std::nullopt, bytes(32768, 1), whole) == Result::REFUSED);
++    // At the limit: taken.
++    ASSERT_TRUE(r.add(1, 3, 0, 2, 50000u, bytes(32768, 1), whole) == Result::INCOMPLETE);
++    ASSERT_TRUE(r.add(1, 3, 1, 2, 50000u, bytes(17232, 1), whole) == Result::COMPLETE);
++    ASSERT_EQ(whole.size(), 50000u);
++    // A limit outside the grammar reads as the grammar's.
++    r.set_maximum_payload_bytes(0);
++    ASSERT_EQ(r.maximum_payload_bytes(), MAX_PAYLOAD_BYTES);
++    r.set_maximum_payload_bytes(MAX_PAYLOAD_BYTES + 1);
++    ASSERT_EQ(r.maximum_payload_bytes(), MAX_PAYLOAD_BYTES);
++}
++
++TEST(Reassembler_refuses_fragment_fields_that_make_no_payload) {
++    FragmentReassembler r;
++    std::vector<uint8_t> whole;
++    const auto piece = bytes(10, 1);
++    ASSERT_TRUE(r.add(1, 1, 0, 0, 20u, piece, whole) == Result::REFUSED);       // no pieces
++    ASSERT_TRUE(r.add(1, 1, 0, 1, 20u, piece, whole) == Result::REFUSED);       // one piece is a whole payload
++    ASSERT_TRUE(r.add(1, 1, 2, 2, 20u, piece, whole) == Result::REFUSED);       // index past the count
++    ASSERT_TRUE(r.add(1, 1, 0, 65537, 20u, piece, whole) == Result::REFUSED);   // count past the grammar
++    ASSERT_TRUE(r.add(1, 1, 0, 2, 0u, piece, whole) == Result::REFUSED);        // a whole of nothing
++    ASSERT_TRUE(r.add(1, 1, 0, 2, 20u, {}, whole) == Result::REFUSED);          // an empty piece
++    ASSERT_TRUE(r.add(1, 1, 0, 2, 70000u, bytes(32769, 1), whole) == Result::REFUSED);  // a piece past one message
++    ASSERT_TRUE(r.add(1, 1, 1, 2, 20u, piece, whole) == Result::STRAY);         // nothing in progress
++    ASSERT_EQ(r.in_progress(), 0u);
++    ASSERT_EQ(r.refused(), 8u);
++}
++
++TEST(Reassembler_keeps_a_bounded_number_of_payloads_and_drops_the_oldest) {
++    FragmentReassembler r;
++    std::vector<uint8_t> whole;
++    const auto piece = bytes(10, 1);
++    for (uint64_t stream = 0; stream < FragmentReassembler::MAX_STREAMS + 1; ++stream) {
++        ASSERT_TRUE(r.add(stream, 1, 0, 2, 20u, piece, whole) == Result::INCOMPLETE);
++    }
++    ASSERT_EQ(r.in_progress(), FragmentReassembler::MAX_STREAMS);
++    // Stream 0 was the oldest and is gone; stream 1 is still there.
++    ASSERT_TRUE(r.add(0, 1, 1, 2, 20u, piece, whole) == Result::STRAY);
++    ASSERT_TRUE(r.add(1, 1, 1, 2, 20u, piece, whole) == Result::COMPLETE);
++    ASSERT_EQ(whole.size(), 20u);
++    r.clear();
++    ASSERT_EQ(r.in_progress(), 0u);
++}
++
++int main() {
++    return RUN_ALL_TESTS();
++}
+-- 
+2.34.1
+

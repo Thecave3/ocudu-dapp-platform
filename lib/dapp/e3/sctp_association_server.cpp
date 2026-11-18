@@ -203,8 +203,9 @@ struct sctp_association_server::implementation {
       return false;
     }
     listen_port = *port;
+    wake_event  = ocudu::unique_fd(::eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK));
     stop_event  = ocudu::unique_fd(::eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK));
-    if (!stop_event.is_open()) {
+    if (!stop_event.is_open() || !wake_event.is_open()) {
       detail = error_text("create SCTP stop event");
       return false;
     }
@@ -214,6 +215,14 @@ struct sctp_association_server::implementation {
   void start()
   {
     worker = std::thread([this] { run(); });
+  }
+
+  void wake() noexcept
+  {
+    if (wake_event.is_open()) {
+      const uint64_t signal = 1;
+      static_cast<void>(!::write(wake_event.value(), &signal, sizeof(signal)));
+    }
   }
 
   void stop() noexcept
@@ -251,10 +260,17 @@ private:
   void run() noexcept
   {
     std::vector<pollfd> descriptors;
+    // The carrier may have a descriptor of its own to watch, such as the data channel of the E3 agent.
+    const int         carrier_event = carrier.event_descriptor();
+    const std::size_t fixed         = carrier_event >= 0 ? 4 : 3;
     while (!stopping.load(std::memory_order_acquire)) {
       descriptors.clear();
       descriptors.push_back({listener.value(), POLLIN, 0});
       descriptors.push_back({stop_event.value(), POLLIN, 0});
+      descriptors.push_back({wake_event.value(), POLLIN, 0});
+      if (carrier_event >= 0) {
+        descriptors.push_back({carrier_event, POLLIN, 0});
+      }
       for (const auto& item : associations) {
         short events = POLLIN;
         if (item->wants_write()) {
@@ -262,9 +278,20 @@ private:
         }
         descriptors.push_back({item->fd(), events, 0});
       }
-      const int timeout_ms =
-          associations.empty() ? 1000 : static_cast<int>(std::max<int64_t>(1, config.timer_period.count()));
-      const int ready = ::poll(descriptors.data(), descriptors.size(), timeout_ms);
+      // The timer period, or less when the carrier has work with a deadline. ppoll, because the
+      // shorter interval is below a millisecond.
+      std::chrono::microseconds wait = associations.empty() ? std::chrono::microseconds(std::chrono::seconds(1))
+                                                            : std::chrono::microseconds(config.timer_period);
+      if (!associations.empty()) {
+        const auto wanted = carrier.wanted_timer_interval();
+        if (wanted.count() > 0 && wanted < wait) {
+          wait = wanted;
+        }
+      }
+      timespec timeout{};
+      timeout.tv_sec  = static_cast<time_t>(wait.count() / 1'000'000);
+      timeout.tv_nsec = static_cast<long>((wait.count() % 1'000'000) * 1000);
+      const int ready = ::ppoll(descriptors.data(), descriptors.size(), &timeout, nullptr);
       if (ready < 0) {
         if (errno == EINTR) {
           continue;
@@ -275,16 +302,30 @@ private:
       if ((descriptors[1].revents & POLLIN) != 0) {
         break;
       }
+      const bool woken = (descriptors[2].revents & POLLIN) != 0;
+      if (woken) {
+        uint64_t drained = 0;
+        static_cast<void>(!::read(wake_event.value(), &drained, sizeof(drained)));
+      }
       // Service only the associations that were polled: accepting first would
       // append entries with no pollfd behind them and read stale revents.
-      const std::size_t polled = descriptors.size() - 2;
+      const std::size_t polled = descriptors.size() - fixed;
       for (std::size_t index = 0; index != polled && index != associations.size(); ++index) {
-        service(*associations[index], descriptors[index + 2].revents);
+        service(*associations[index], descriptors[index + fixed].revents);
+      }
+      if (carrier_event >= 0 && (descriptors[3].revents & POLLIN) != 0) {
+        try {
+          carrier.on_event();
+        } catch (...) {
+          failures.fetch_add(1, std::memory_order_relaxed);
+        }
       }
       if ((descriptors[0].revents & POLLIN) != 0) {
         accept_pending();
       }
-      if (!associations.empty()) {
+      // A wake runs the carrier's timer even with no association: work queued for a peer that is
+      // not there must still be ended and reported.
+      if (!associations.empty() || woken) {
         try {
           std::vector<sctp_association*> live_list;
           live_list.reserve(associations.size());
@@ -507,6 +548,7 @@ private:
   sctp_server_config                                 config;
   ocudu::unique_fd                                   listener;
   ocudu::unique_fd                                   stop_event;
+  ocudu::unique_fd                                   wake_event;
   std::thread                                        worker;
   std::atomic<bool>                                  stopping{false};
   std::vector<std::unique_ptr<association>>          associations;
@@ -555,6 +597,13 @@ void sctp_association_server::stop() noexcept
 {
   if (state != nullptr) {
     state->stop();
+  }
+}
+
+void sctp_association_server::wake() noexcept
+{
+  if (state != nullptr) {
+    state->wake();
   }
 }
 

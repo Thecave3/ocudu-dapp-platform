@@ -118,30 +118,17 @@ bool validate_sctp_carriers(const dapp_service_config& config)
       fmt::print("E3AP SCTP setup timeout, subscription bound, or RAN identifier is invalid.\n");
       return false;
     }
+    if (e3ap.seam_poll_period < std::chrono::microseconds(100) ||
+        e3ap.seam_poll_period > std::chrono::milliseconds(100) || e3ap.rc_minimum_lead_slots == 0 ||
+        e3ap.rc_minimum_lead_slots > 20480) {
+      fmt::print("E3AP SCTP seam poll period (100 us to 100 ms) or minimum lead of the RC controls (1 to 20480 slots) "
+                 "is invalid.\n");
+      return false;
+    }
     if (!config.portable_e3_data) {
       fmt::print("E3AP SCTP requires the portable_e3_data store.\n");
       return false;
     }
-  }
-  if (config.e3dp_sctp) {
-#ifndef OCUDU_DAPP_APP_CONFIG_E3DP
-    fmt::print("The E3 data-profile SCTP endpoint requires FlatBuffers support (flatc) at build time.\n");
-    return false;
-#else
-    const auto& e3dp = *config.e3dp_sctp;
-    if (!validate_sctp_endpoint("E3 data-profile SCTP",
-                                e3dp.bind_address,
-                                e3dp.port,
-                                e3dp.allowed_peers,
-                                e3dp.maximum_associations,
-                                e3dp.idle_timeout)) {
-      return false;
-    }
-    if (!config.portable_e3_data) {
-      fmt::print("The E3 data-profile SCTP endpoint requires the portable_e3_data store.\n");
-      return false;
-    }
-#endif
   }
   if (config.sensing_slots) {
     const auto& schedule = config.sensing_slots->schedule;
@@ -152,11 +139,6 @@ bool validate_sctp_carriers(const dapp_service_config& config)
       fmt::print("dapp.sensing_slots: the period must divide 10240 and hold slot_offset + duration_slots.\n");
       return false;
     }
-  }
-  if (config.e3ap_sctp && config.e3dp_sctp && config.e3ap_sctp->port == config.e3dp_sctp->port &&
-      config.e3ap_sctp->bind_address == config.e3dp_sctp->bind_address) {
-    fmt::print("E3AP and E3 data-profile endpoints must not share one bind address and port.\n");
-    return false;
   }
   for (const auto interval : {config.telemetry.pusch_symbols_minimum_interval,
                               config.telemetry.pusch_crc_minimum_interval,
@@ -182,7 +164,7 @@ bool validate_portable_e3_data(const dapp_service_config& config)
     return true;
   }
   const auto& portable    = *config.portable_e3_data;
-  const bool  has_carrier = config.local_e3 || config.e3ap_sctp || config.e3dp_sctp;
+  const bool  has_carrier = config.local_e3 || config.e3ap_sctp;
   if (!has_carrier || portable.maximum_subscriptions == 0 || portable.maximum_subscriptions > 32 ||
       portable.maximum_retained_bytes < 1024 * 1024 || portable.maximum_retained_bytes > 1024ULL * 1024 * 1024 ||
       portable.maximum_object_bytes == 0 || portable.maximum_object_bytes > 64 * 1024 * 1024 ||
@@ -190,7 +172,7 @@ bool validate_portable_e3_data(const dapp_service_config& config)
       portable.minimum_chunk_bytes < 1024 || portable.minimum_chunk_bytes > portable.maximum_chunk_bytes ||
       portable.maximum_chunk_bytes > 64 * 1024 || portable.minimum_lease_us == 0 ||
       portable.minimum_lease_us > portable.maximum_lease_us || portable.maximum_lease_us > 60'000'000) {
-    fmt::print("Portable E3 data needs an E3 carrier (local_e3, e3ap_sctp, or e3dp_sctp) and valid bounded "
+    fmt::print("Portable E3 data needs an E3 carrier (local_e3 or e3ap_sctp) and valid bounded "
                "subscription, storage, chunk, and lease values.\n");
     return false;
   }

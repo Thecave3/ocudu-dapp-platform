@@ -58,8 +58,9 @@ endif ()
 # another checkout instead; the git fetch is a fallback for trees without the
 # submodule.
 set(OCUDU_LIBE3_GIT_REPOSITORY "https://github.com/wineslab/libe3.git" CACHE STRING "Upstream libe3 repository (fallback when the submodule is absent)")
-# Release 0.2.2. Use the immutable commit, not a movable tag, for fallback builds.
-set(OCUDU_LIBE3_GIT_TAG "840b00f7583ee22160bc9b000aa067de9793df2c" CACHE STRING "Upstream libe3 commit (fallback when the submodule is absent)")
+# 0.6.0 with the asn1c e4ee5e4 runtime (upstream branch fix/109-asn1c-runtime). The immutable commit,
+# not a movable tag or branch, for fallback builds.
+set(OCUDU_LIBE3_GIT_TAG "2d337a4ab2f0dc4e0518e003e62019d7953bd48c" CACHE STRING "Upstream libe3 commit (fallback when the submodule is absent)")
 set(OCUDU_LIBE3_SOURCE_DIR "" CACHE PATH "libe3 checkout to build instead of the submodule")
 set(OCUDU_LIBE3_SUBMODULE_DIR ${PROJECT_SOURCE_DIR}/third_party/libe3)
 
@@ -92,128 +93,176 @@ list(SORT OCUDU_LIBE3_PATCHES)
 # A CMake list would be split into separate arguments by the patch step; the
 # script splits on '|' instead.
 string(REPLACE ";" "|" OCUDU_LIBE3_PATCH_ARGUMENT "${OCUDU_LIBE3_PATCHES}")
-# A changed pin must rebuild the external library even in an existing build tree.
-string(SHA256 OCUDU_LIBE3_SOURCE_KEY "${OCUDU_LIBE3_SELECTED_SOURCE}:${OCUDU_LIBE3_REVISION}")
-string(SUBSTRING "${OCUDU_LIBE3_SOURCE_KEY}" 0 16 OCUDU_LIBE3_SOURCE_KEY)
-set(OCUDU_LIBE3_PREFIX ${CMAKE_CURRENT_BINARY_DIR}/libe3-${OCUDU_LIBE3_SOURCE_KEY}-prefix)
-set(OCUDU_LIBE3_INSTALL_DIR ${OCUDU_LIBE3_PREFIX}/install)
-set(OCUDU_LIBE3_LIBRARY ${OCUDU_LIBE3_INSTALL_DIR}/lib/liblibe3.a)
-set(OCUDU_LIBE3_ASN1_LIBRARY ${OCUDU_LIBE3_INSTALL_DIR}/lib/libasn1_e3ap.a)
-set(OCUDU_LIBE3_PB_LIBRARY ${OCUDU_LIBE3_INSTALL_DIR}/lib/libpb_e3ap.a)
-set(OCUDU_LIBE3_BYPRODUCTS ${OCUDU_LIBE3_LIBRARY} ${OCUDU_LIBE3_ASN1_LIBRARY})
-if (OCUDU_LIBE3_PROTOBUF)
-  list(APPEND OCUDU_LIBE3_BYPRODUCTS ${OCUDU_LIBE3_PB_LIBRARY})
-endif ()
-
-set(OCUDU_LIBE3_SOURCE_ARGS)
-if (OCUDU_LIBE3_SELECTED_SOURCE)
-  set(OCUDU_LIBE3_SOURCE_ARGS
-    # Remove Git metadata only from the private build copy: a submodule has a
-    # gitfile, while an explicit source checkout may have a .git directory.
-    DOWNLOAD_COMMAND ${CMAKE_COMMAND} -E rm -rf <SOURCE_DIR>
-            COMMAND ${CMAKE_COMMAND} -E copy_directory ${OCUDU_LIBE3_SELECTED_SOURCE} <SOURCE_DIR>
-            COMMAND ${CMAKE_COMMAND} -E rm -rf <SOURCE_DIR>/.git)
-else ()
-  message(STATUS "libe3 submodule not checked out; fetching ${OCUDU_LIBE3_GIT_TAG} from ${OCUDU_LIBE3_GIT_REPOSITORY}")
-  set(OCUDU_LIBE3_SOURCE_ARGS
-    GIT_REPOSITORY ${OCUDU_LIBE3_GIT_REPOSITORY}
-    GIT_TAG ${OCUDU_LIBE3_GIT_TAG}
-    GIT_SHALLOW OFF
-    UPDATE_DISCONNECTED ON)
-endif ()
-
-ExternalProject_Add(libe3_upstream
-  PREFIX ${OCUDU_LIBE3_PREFIX}
-  ${OCUDU_LIBE3_SOURCE_ARGS}
-  PATCH_COMMAND ${CMAKE_COMMAND}
-    -DSOURCE_DIR=<SOURCE_DIR>
-    "-DPATCHES=${OCUDU_LIBE3_PATCH_ARGUMENT}"
-    -P ${CMAKE_CURRENT_SOURCE_DIR}/apply_patches.cmake
-  CMAKE_ARGS
-    -DCMAKE_BUILD_TYPE=Release
-    -DCMAKE_INSTALL_PREFIX=${OCUDU_LIBE3_INSTALL_DIR}
-    -DCMAKE_C_COMPILER=${CMAKE_C_COMPILER}
-    -DCMAKE_CXX_COMPILER=${CMAKE_CXX_COMPILER}
-    -DASN1C_EXEC=${ASN1C_EXECUTABLE}
-    -DLIBE3_ENABLE_ASN1=ON
-    -DLIBE3_ENABLE_JSON=OFF
-    -DLIBE3_ENABLE_PROTOBUF=${OCUDU_LIBE3_PROTOBUF}
-    -DProtobuf_PROTOC_EXECUTABLE=${Protobuf_PROTOC_EXECUTABLE}
-    -DLIBE3_ENABLE_ZMQ=${OCUDU_LIBE3_ZMQ}
-    -DLIBE3_ENABLE_SCTP=ON
-    -DLIBE3_BUILD_TESTS=OFF
-    -DLIBE3_BUILD_EXAMPLES=OFF
-    -DLIBE3_BUILD_INTEGRATION_TESTS=OFF
-  BUILD_BYPRODUCTS ${OCUDU_LIBE3_BYPRODUCTS})
-
-add_library(libe3_upstream_asn1 STATIC IMPORTED)
-set_target_properties(libe3_upstream_asn1 PROPERTIES IMPORTED_LOCATION ${OCUDU_LIBE3_ASN1_LIBRARY})
-set(OCUDU_LIBE3_INTERFACE_LIBRARIES libe3_upstream_asn1)
-set(OCUDU_LIBE3_DEFINITIONS LIBE3_ENABLE_ASN1 LIBE3_ENABLE_SCTP LIBE3_HAS_ZMQ=${OCUDU_LIBE3_HAS_ZMQ}
-    LIBE3_HAS_PROTOBUF=${OCUDU_LIBE3_HAS_PROTOBUF})
-if (OCUDU_LIBE3_PROTOBUF)
-  add_library(libe3_upstream_pb STATIC IMPORTED)
-  set_target_properties(libe3_upstream_pb PROPERTIES IMPORTED_LOCATION ${OCUDU_LIBE3_PB_LIBRARY})
-  list(APPEND OCUDU_LIBE3_INTERFACE_LIBRARIES libe3_upstream_pb protobuf::libprotobuf)
-  list(APPEND OCUDU_LIBE3_DEFINITIONS LIBE3_ENABLE_PROTOBUF)
-endif ()
-add_library(libe3_upstream_lib STATIC IMPORTED)
-set_target_properties(libe3_upstream_lib PROPERTIES
-  IMPORTED_LOCATION ${OCUDU_LIBE3_LIBRARY}
-  INTERFACE_INCLUDE_DIRECTORIES ${OCUDU_LIBE3_INSTALL_DIR}/include
-  INTERFACE_COMPILE_DEFINITIONS "${OCUDU_LIBE3_DEFINITIONS}"
-  INTERFACE_LINK_LIBRARIES "${OCUDU_LIBE3_INTERFACE_LIBRARIES};Threads::Threads;$<$<BOOL:${OCUDU_LIBE3_ZMQ}>:${ZEROMQ_LIBRARIES}>")
-add_dependencies(libe3_upstream_lib libe3_upstream)
 find_package(Threads REQUIRED)
-file(MAKE_DIRECTORY ${OCUDU_LIBE3_INSTALL_DIR}/include)
 
-foreach (tool libe3_interop_dapp libe3_interop_vectors)
-  add_executable(${tool} ${tool}.cpp)
-  target_link_libraries(${tool} PRIVATE libe3_upstream_lib)
-  # Third-party headers: keep the project's warning set off them.
-  target_compile_options(${tool} PRIVATE -w)
-  add_dependencies(${tool} libe3_upstream)
-endforeach ()
+# Builds libe3 once per variant and the two tools against it:
+#   upstream  the pinned libe3 as it is, with no patch: what a third party has today.
+#   shared    the same libe3 with ./patches applied: the series proposed to libe3 that declares the
+#             additions of the shared grammar and lets a libe3 dApp ask for capabilities.
+# Both run against the same OCUDU agent, so the gate shows that the agent serves today's libe3 and
+# the proposed one, and that the proposal breaks neither.
+function(ocudu_libe3_variant variant patches suffix)
+  # A changed pin or patch set must rebuild the external library even in an existing build tree.
+  string(SHA256 key "${OCUDU_LIBE3_SELECTED_SOURCE}:${OCUDU_LIBE3_REVISION}:${variant}")
+  foreach (patch ${OCUDU_LIBE3_PATCHES})
+    if (patches)
+      file(SHA256 ${patch} patch_hash)
+      string(SHA256 key "${key}:${patch_hash}")
+    endif ()
+  endforeach ()
+  string(SUBSTRING "${key}" 0 16 key)
+  set(prefix ${CMAKE_CURRENT_BINARY_DIR}/libe3-${variant}-${key}-prefix)
+  set(install_dir ${prefix}/install)
+  set(library ${install_dir}/lib/liblibe3.a)
+  set(asn1_library ${install_dir}/lib/libasn1_e3ap.a)
+  set(pb_library ${install_dir}/lib/libpb_e3ap.a)
+  set(byproducts ${library} ${asn1_library})
+  if (OCUDU_LIBE3_PROTOBUF)
+    list(APPEND byproducts ${pb_library})
+  endif ()
+
+  set(source_args)
+  if (OCUDU_LIBE3_SELECTED_SOURCE)
+    set(source_args
+      # Remove Git metadata only from the private build copy: a submodule has a
+      # gitfile, while an explicit source checkout may have a .git directory.
+      DOWNLOAD_COMMAND ${CMAKE_COMMAND} -E rm -rf <SOURCE_DIR>
+              COMMAND ${CMAKE_COMMAND} -E copy_directory ${OCUDU_LIBE3_SELECTED_SOURCE} <SOURCE_DIR>
+              COMMAND ${CMAKE_COMMAND} -E rm -rf <SOURCE_DIR>/.git)
+  else ()
+    set(source_args
+      GIT_REPOSITORY ${OCUDU_LIBE3_GIT_REPOSITORY}
+      GIT_TAG ${OCUDU_LIBE3_GIT_TAG}
+      GIT_SHALLOW OFF
+      UPDATE_DISCONNECTED ON)
+  endif ()
+  set(patch_args)
+  if (patches)
+    set(patch_args PATCH_COMMAND ${CMAKE_COMMAND}
+      -DSOURCE_DIR=<SOURCE_DIR>
+      "-DPATCHES=${OCUDU_LIBE3_PATCH_ARGUMENT}"
+      -P ${CMAKE_CURRENT_SOURCE_DIR}/apply_patches.cmake)
+  endif ()
+
+  ExternalProject_Add(libe3_${variant}
+    PREFIX ${prefix}
+    ${source_args}
+    ${patch_args}
+    CMAKE_ARGS
+      -DCMAKE_BUILD_TYPE=Release
+      -DCMAKE_INSTALL_PREFIX=${install_dir}
+      -DCMAKE_C_COMPILER=${CMAKE_C_COMPILER}
+      -DCMAKE_CXX_COMPILER=${CMAKE_CXX_COMPILER}
+      -DASN1C_EXEC=${ASN1C_EXECUTABLE}
+      -DLIBE3_ENABLE_ASN1=ON
+      -DLIBE3_ENABLE_JSON=OFF
+      -DLIBE3_ENABLE_PROTOBUF=${OCUDU_LIBE3_PROTOBUF}
+      -DProtobuf_PROTOC_EXECUTABLE=${Protobuf_PROTOC_EXECUTABLE}
+      -DLIBE3_ENABLE_ZMQ=${OCUDU_LIBE3_ZMQ}
+      -DLIBE3_ENABLE_SCTP=ON
+      -DLIBE3_BUILD_TESTS=OFF
+      -DLIBE3_BUILD_EXAMPLES=OFF
+      -DLIBE3_BUILD_INTEGRATION_TESTS=OFF
+    BUILD_BYPRODUCTS ${byproducts})
+
+  add_library(libe3_${variant}_asn1 STATIC IMPORTED)
+  set_target_properties(libe3_${variant}_asn1 PROPERTIES IMPORTED_LOCATION ${asn1_library})
+  set(interface_libraries libe3_${variant}_asn1)
+  set(definitions LIBE3_ENABLE_ASN1 LIBE3_ENABLE_SCTP LIBE3_HAS_ZMQ=${OCUDU_LIBE3_HAS_ZMQ}
+      LIBE3_HAS_PROTOBUF=${OCUDU_LIBE3_HAS_PROTOBUF})
+  if (patches)
+    list(APPEND definitions OCUDU_LIBE3_SHARED_GRAMMAR)
+  endif ()
+  if (OCUDU_LIBE3_PROTOBUF)
+    add_library(libe3_${variant}_pb STATIC IMPORTED)
+    set_target_properties(libe3_${variant}_pb PROPERTIES IMPORTED_LOCATION ${pb_library})
+    list(APPEND interface_libraries libe3_${variant}_pb protobuf::libprotobuf)
+    list(APPEND definitions LIBE3_ENABLE_PROTOBUF)
+  endif ()
+  add_library(libe3_${variant}_lib STATIC IMPORTED)
+  file(MAKE_DIRECTORY ${install_dir}/include)
+  set_target_properties(libe3_${variant}_lib PROPERTIES
+    IMPORTED_LOCATION ${library}
+    INTERFACE_INCLUDE_DIRECTORIES ${install_dir}/include
+    INTERFACE_COMPILE_DEFINITIONS "${definitions}"
+    INTERFACE_LINK_LIBRARIES "${interface_libraries};Threads::Threads;$<$<BOOL:${OCUDU_LIBE3_ZMQ}>:${ZEROMQ_LIBRARIES}>")
+  add_dependencies(libe3_${variant}_lib libe3_${variant})
+
+  foreach (tool libe3_interop_dapp libe3_interop_vectors libe3_spectrum_dapp)
+    add_executable(${tool}${suffix} ${tool}.cpp)
+    target_link_libraries(${tool}${suffix} PRIVATE libe3_${variant}_lib)
+    # Third-party headers: keep the project's warning set off them.
+    target_compile_options(${tool}${suffix} PRIVATE -w)
+    add_dependencies(${tool}${suffix} libe3_${variant})
+  endforeach ()
+endfunction()
+
+if (NOT OCUDU_LIBE3_SELECTED_SOURCE)
+  message(STATUS "libe3 submodule not checked out; fetching ${OCUDU_LIBE3_GIT_TAG} from ${OCUDU_LIBE3_GIT_REPOSITORY}")
+endif ()
+ocudu_libe3_variant(upstream OFF "")
+ocudu_libe3_variant(shared ON "_shared")
 
 if (DAPP_TEST_PYTHON_EXECUTABLE AND TARGET e3ap_test_server)
-  # One end-to-end suite per link layer, so CI can run the ZMQ leg on runners without kernel SCTP:
-  #  - e2e_zmq:  libe3's own (unpatched) ZMQ connector over ipc:// and tcp:// against the agent's ZMQ
-  #              carrier, plus libe3's encoder vectors (APER and Protobuf). Needs only libzmq.
-  #  - e2e_sctp: libe3's SCTP association link layer (our patch) against the agent's SCTP carrier.
-  #              Exits 77 (CTest: skipped) when the kernel cannot open SCTP sockets.
+  # One end-to-end suite per libe3 variant and link layer, so CI can run the ZMQ leg on runners
+  # without kernel SCTP:
+  #  - e2e_zmq:  libe3's ZMQ connector over ipc:// and tcp:// against the agent's ZMQ carrier, plus
+  #              libe3's encoder vectors (APER and Protobuf). Needs only libzmq.
+  #  - e2e_sctp: libe3's POSIX link over SCTP against the agent's SCTP carrier. Exits 77 (CTest:
+  #              skipped) when the kernel cannot open SCTP sockets.
   # Each link layer runs once per encoding libe3 was built with: APER always, Protobuf with libprotobuf.
   if (OCUDU_LIBE3_PROTOBUF)
     set(OCUDU_LIBE3_ENCODINGS asn1,protobuf)
   else ()
     set(OCUDU_LIBE3_ENCODINGS asn1)
   endif ()
-  set(OCUDU_LIBE3_E2E_COMMAND ${DAPP_TEST_PYTHON_EXECUTABLE} ${PROJECT_SOURCE_DIR}/python/tests/test_libe3_e2e.py
-      --server $<TARGET_FILE:e3ap_test_server> --dapp $<TARGET_FILE:libe3_interop_dapp>
-      --encodings ${OCUDU_LIBE3_ENCODINGS})
-  if (OCUDU_LIBE3_ZMQ)
-    add_test(NAME dapp_e3ap_libe3.e2e_zmq
-      COMMAND ${OCUDU_LIBE3_E2E_COMMAND} --vectors $<TARGET_FILE:libe3_interop_vectors> --transports zmq-ipc,zmq-tcp)
-    set_tests_properties(dapp_e3ap_libe3.e2e_zmq PROPERTIES
+  foreach (variant upstream shared)
+    if (variant STREQUAL "upstream")
+      set(suffix "")
+      set(name dapp_e3ap_libe3)
+    else ()
+      set(suffix "_shared")
+      set(name dapp_e3ap_libe3_shared)
+    endif ()
+    set(command ${DAPP_TEST_PYTHON_EXECUTABLE} ${PROJECT_SOURCE_DIR}/python/tests/test_libe3_e2e.py
+        --server $<TARGET_FILE:e3ap_test_server> --dapp $<TARGET_FILE:libe3_interop_dapp${suffix}>
+        --variant ${variant} --encodings ${OCUDU_LIBE3_ENCODINGS})
+    if (OCUDU_LIBE3_ZMQ)
+      add_test(NAME ${name}.e2e_zmq
+        COMMAND ${command} --vectors $<TARGET_FILE:libe3_interop_vectors${suffix}> --transports zmq-ipc,zmq-tcp)
+      set_tests_properties(${name}.e2e_zmq PROPERTIES
+        ENVIRONMENT "OCUDU_E3_SCHEMA_DIR=${PROJECT_SOURCE_DIR}/schemas/e3"
+        TIMEOUT 300
+        LABELS "dapp;e3;python;interop;libe3;zmq")
+      add_test(NAME ${name}.e2e_sctp COMMAND ${command} --transports sctp)
+    else ()
+      add_test(NAME ${name}.e2e_sctp
+        COMMAND ${command} --vectors $<TARGET_FILE:libe3_interop_vectors${suffix}> --transports sctp)
+    endif ()
+    set_tests_properties(${name}.e2e_sctp PROPERTIES
       ENVIRONMENT "OCUDU_E3_SCHEMA_DIR=${PROJECT_SOURCE_DIR}/schemas/e3"
       TIMEOUT 300
-      LABELS "dapp;e3;python;interop;libe3;zmq")
-    add_test(NAME dapp_e3ap_libe3.e2e_sctp COMMAND ${OCUDU_LIBE3_E2E_COMMAND} --transports sctp)
-  else ()
-    add_test(NAME dapp_e3ap_libe3.e2e_sctp
-      COMMAND ${OCUDU_LIBE3_E2E_COMMAND} --vectors $<TARGET_FILE:libe3_interop_vectors> --transports sctp)
-  endif ()
-  set_tests_properties(dapp_e3ap_libe3.e2e_sctp PROPERTIES
-    ENVIRONMENT "OCUDU_E3_SCHEMA_DIR=${PROJECT_SOURCE_DIR}/schemas/e3"
-    TIMEOUT 300
-    SKIP_RETURN_CODE 77
-    LABELS "dapp;e3;python;interop;libe3;sctp")
+      SKIP_RETURN_CODE 77
+      LABELS "dapp;e3;python;interop;libe3;sctp")
+    # The Spectrum service model of the OpenAirInterface dApp framework (RAN function 1) through a libe3 dApp:
+    # the agent serves it as a compatibility function over E3SM-ISAC. The sensing ring is one object per host.
+    add_test(NAME ${name}.spectrum_sm
+      COMMAND ${DAPP_TEST_PYTHON_EXECUTABLE} ${PROJECT_SOURCE_DIR}/python/tests/test_spectrum_sm.py
+        --server $<TARGET_FILE:e3ap_test_server> --libe3-dapp $<TARGET_FILE:libe3_spectrum_dapp${suffix}>)
+    set_tests_properties(${name}.spectrum_sm PROPERTIES
+      ENVIRONMENT "OCUDU_E3_SCHEMA_DIR=${PROJECT_SOURCE_DIR}/schemas/e3"
+      TIMEOUT 300
+      RESOURCE_LOCK e3_l2_sensing
+      LABELS "dapp;e3;python;interop;libe3;sctp")
+  endforeach ()
   # Runs the fail-closed interop gate and renders its report (Markdown, and PDF when pdflatex is
   # present) into <build>/dapp-interop-report; see scripts/libe3_interop_report.py.
   add_custom_target(libe3_interop_report
     COMMAND ${DAPP_TEST_PYTHON_EXECUTABLE} ${PROJECT_SOURCE_DIR}/scripts/libe3_interop_report.py --build ${PROJECT_BINARY_DIR}
     USES_TERMINAL
     COMMENT "libe3 interoperability gate + report")
-  add_dependencies(libe3_interop_report libe3_interop_dapp libe3_interop_vectors e3ap_test_server
+  add_dependencies(libe3_interop_report libe3_interop_dapp libe3_interop_vectors libe3_interop_dapp_shared
+                   libe3_interop_vectors_shared e3ap_test_server
                    dapp_runtime_test dapp_telemetry_allocation_test)
   if (TARGET dapp_e3ap_protobuf_conformance_test)
     add_dependencies(libe3_interop_report dapp_e3ap_protobuf_conformance_test)

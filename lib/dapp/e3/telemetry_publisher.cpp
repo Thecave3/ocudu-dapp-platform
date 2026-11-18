@@ -269,6 +269,7 @@ void telemetry_publisher::on_pusch_crc(const pusch_crc_diagnostic& event)
   metadata.rnti       = event.rnti;
   metadata.radio_slot = to_radio_slot(event.slot);
   metadata.crc_ok     = event.crc_ok ? 1 : 0;
+  metadata.nof_codeblocks = event.nof_codeblocks;
   state->publish(telemetry_stream_pusch_crc, state->config.default_cell_id, metadata, &metadata.crc_ok, 1);
 }
 

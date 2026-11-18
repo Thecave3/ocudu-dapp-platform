@@ -175,7 +175,10 @@ struct pusch_crc_metadata_v1 {
   uint16_t                  rnti{};
   telemetry_radio_slot      radio_slot{};
   uint8_t                   crc_ok{};
-  uint8_t                   reserved[3]{};
+  uint8_t                   reserved{};
+  /// Code blocks of the transport block; zero when the decoder reports none. These two octets were reserved
+  /// (zero) before, so the size and the offsets of the record are unchanged.
+  uint16_t nof_codeblocks{};
 };
 
 struct srs_channel_metadata_v1 {

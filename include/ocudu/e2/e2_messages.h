@@ -8,6 +8,8 @@
 #include "ocudu/asn1/e2ap/e2ap.h"
 #include "ocudu/asn1/e2ap/e2ap_pdu_contents.h"
 #include <optional>
+#include <string>
+#include <vector>
 
 namespace ocudu {
 
@@ -57,6 +59,19 @@ struct e2_subscribe_delete_response_message {
 struct e2_indication_message {
   asn1::e2ap::ric_request_id_s request_id;
   asn1::e2ap::ric_ind_s        indication;
+};
+
+/// RAN function whose description the E2 node modified.
+struct e2_ran_function_update {
+  uint16_t    ran_function_id = 0;
+  uint16_t    revision        = 0;
+  std::string oid;
+  byte_buffer definition;
+};
+
+/// RIC Service Update initiated by the E2 node.
+struct e2_ric_service_update_message {
+  std::vector<e2_ran_function_update> modified;
 };
 
 struct e2_ric_control_request {

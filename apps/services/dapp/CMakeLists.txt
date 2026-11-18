@@ -29,8 +29,11 @@ if (ENABLE_E3 AND ENABLE_E3_ASN1_CODEC)
   target_compile_definitions(ocudu_dapp_app_config PRIVATE
     OCUDU_DAPP_APP_CONFIG_LOCAL_E3=1
     OCUDU_DAPP_APP_CONFIG_SCTP_E3=1)
-  target_link_libraries(ocudu_dapp_app_service PRIVATE ocudu_dapp_e3_local ocudu_dapp_e3_sctp)
-  if (OCUDU_DAPP_E3DP_CARRIER)
-    target_compile_definitions(ocudu_dapp_app_config PRIVATE OCUDU_DAPP_APP_CONFIG_E3DP=1)
-  endif ()
+  target_link_libraries(ocudu_dapp_app_service PRIVATE ocudu_dapp_e3_local ocudu_dapp_e3_sctp ocudu_e3sm_llc)
+
+  # E3 side of E2SM-DAPP on the E3AP endpoint, which the E2 agents of the node relay through.
+  add_library(ocudu_dapp_e2sm_bridge STATIC dapp_e2sm_bridge.cpp)
+  target_include_directories(ocudu_dapp_e2sm_bridge PUBLIC ${CMAKE_SOURCE_DIR})
+  target_link_libraries(ocudu_dapp_e2sm_bridge PUBLIC ocudu_dapp_e3_sctp ocudu_support)
+  target_link_libraries(ocudu_dapp_app_service PRIVATE ocudu_dapp_e2sm_bridge)
 endif ()

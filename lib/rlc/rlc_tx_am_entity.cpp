@@ -5,6 +5,7 @@
 
 #include "rlc_tx_am_entity.h"
 #include "ocudu/adt/scope_exit.h"
+#include "ocudu/instrumentation/seams/seam.h"
 #include "ocudu/instrumentation/traces/du_traces.h"
 #include "ocudu/ran/pdcp/pdcp_sn_util.h"
 #include "ocudu/ran/pdsch/pdsch_constants.h"
@@ -1030,6 +1031,8 @@ void rlc_tx_am_entity::update_mac_buffer_state(bool force_notify) noexcept OCUDU
         "Buffer state very large. Avoiding sending buffer state to lower layer. bs={} prev_buffer_state={}",
         bs,
         prev_buffer_state);
+    // An observer of the buffers still sees the state that the scheduler is spared.
+    OCUDU_SEAM(rlc_dl_buffer_state, lower_dn.on_buffer_state_withheld(bs));
   }
   prev_buffer_state = bs;
 }

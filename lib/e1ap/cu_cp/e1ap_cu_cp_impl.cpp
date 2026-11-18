@@ -144,7 +144,7 @@ e1ap_cu_cp_impl::handle_bearer_context_setup_request(const e1ap_bearer_context_s
   bearer_context_setup_request->gnb_cu_cp_ue_e1ap_id = to_underlying(ue_ctxt.ue_ids.cu_cp_ue_e1ap_id);
 
   return launch_async<bearer_context_setup_procedure>(
-      e1ap_cfg, e1ap_msg, ue_ctxt.bearer_ev_mng, ue_ctxt_list, pdu_notifier, ue_ctxt.logger);
+      e1ap_cfg, e1ap_msg, ue_ctxt.bearer_ev_mng, ue_ctxt_list, pdu_notifier, ue_ctxt.logger, ue_ctxt.ue_ids);
 }
 
 async_task<e1ap_bearer_context_modification_response>
@@ -175,7 +175,7 @@ e1ap_cu_cp_impl::handle_bearer_context_modification_request(const e1ap_bearer_co
   fill_asn1_bearer_context_modification_request(bearer_context_mod_request, request);
 
   return launch_async<bearer_context_modification_procedure>(
-      e1ap_cfg, e1ap_msg, ue_ctxt.bearer_ev_mng, pdu_notifier, ue_ctxt.logger);
+      e1ap_cfg, e1ap_msg, ue_ctxt.bearer_ev_mng, pdu_notifier, ue_ctxt.logger, ue_ctxt.ue_ids);
 }
 
 async_task<void>

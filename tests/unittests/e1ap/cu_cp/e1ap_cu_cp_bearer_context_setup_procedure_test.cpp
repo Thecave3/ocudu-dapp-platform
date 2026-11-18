@@ -5,7 +5,9 @@
 
 #include "e1ap_cu_cp_test_helpers.h"
 #include "tests/test_doubles/utils/test_rng.h"
+#include "tests/unittests/instrumentation/seam_test_helpers.h"
 #include "ocudu/adt/format.h"
+#include "ocudu/instrumentation/seams/seam_records.h"
 #include "ocudu/support/async/async_test_utils.h"
 #include <gtest/gtest.h>
 
@@ -193,4 +195,49 @@ TEST_F(e1ap_cu_cp_bearer_context_setup_test,
   e1ap->cancel_ue_tasks(request.ue_index);
 
   ASSERT_TRUE(caller_task.ready());
+}
+
+// Seam e1ap.bearer: a bearer context setup leaves a record when it starts and one when the CU-UP answers, while the
+// seam is armed.
+TEST_F(e1ap_cu_cp_bearer_context_setup_test, bearer_context_setup_reaches_the_bearer_seam)
+{
+  using rec = seams::e1ap_bearer_record;
+  seams::seam_collector<rec> collector;
+
+  auto request = generate_bearer_context_setup_request(uint_to_ue_index(7));
+  this->start_procedure(request);
+  auto& ue = test_ues[request.ue_index];
+  ASSERT_EQ(collector.drain(), 1U);
+  EXPECT_EQ(collector.records[0].procedure, rec::procedure_bearer_context_setup);
+  EXPECT_EQ(collector.records[0].event, rec::event_started);
+  EXPECT_EQ(collector.records[0].outcome, rec::outcome_none);
+  EXPECT_EQ(collector.records[0].cu_cp_ue_index, 7U);
+  EXPECT_EQ(collector.records[0].gnb_cu_cp_ue_e1ap_id, static_cast<uint32_t>(ue.cu_cp_ue_e1ap_id.value()));
+  // The CU-UP has not assigned its identifier yet.
+  EXPECT_EQ(collector.records[0].flags, 0U);
+
+  ue.cu_up_ue_e1ap_id = int_to_gnb_cu_up_ue_e1ap_id(9);
+  e1ap->handle_message(
+      generate_bearer_context_setup_response(ue.cu_cp_ue_e1ap_id.value(), ue.cu_up_ue_e1ap_id.value()));
+  ASSERT_TRUE(was_bearer_context_setup_successful());
+  ASSERT_EQ(collector.drain(), 1U);
+  EXPECT_EQ(collector.records[1].procedure, rec::procedure_bearer_context_setup);
+  EXPECT_EQ(collector.records[1].event, rec::event_completed);
+  EXPECT_EQ(collector.records[1].outcome, rec::outcome_success);
+  EXPECT_EQ(collector.records[1].cu_cp_ue_index, 7U);
+}
+
+// A procedure that starts while the seam is not armed reports nothing.
+TEST_F(e1ap_cu_cp_bearer_context_setup_test, a_bearer_context_setup_started_unarmed_reaches_no_seam)
+{
+  auto request = generate_bearer_context_setup_request(uint_to_ue_index(7));
+  this->start_procedure(request);
+  auto& ue = test_ues[request.ue_index];
+
+  seams::seam_collector<seams::e1ap_bearer_record> collector;
+  ue.cu_up_ue_e1ap_id = int_to_gnb_cu_up_ue_e1ap_id(9);
+  e1ap->handle_message(
+      generate_bearer_context_setup_response(ue.cu_cp_ue_e1ap_id.value(), ue.cu_up_ue_e1ap_id.value()));
+  ASSERT_TRUE(was_bearer_context_setup_successful());
+  EXPECT_EQ(collector.drain(), 0U);
 }

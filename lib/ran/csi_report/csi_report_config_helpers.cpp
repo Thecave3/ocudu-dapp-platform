@@ -18,6 +18,7 @@ csi_report_configuration ocudu::create_csi_report_configuration(const csi_meas_c
 
   // TODO: support more CSI reports.
   const csi_report_config& csi_rep_cfg = csi_meas.csi_report_cfg_list[0];
+  csi_rep.report_cfg_id                = static_cast<uint8_t>(csi_rep_cfg.report_cfg_id);
 
   // TODO: support more CSI resource sets.
   nzp_csi_rs_res_set_id_t nzp_csi_set_id =

@@ -21,10 +21,18 @@
 
 namespace ocudu {
 
+class e2sm_dapp_e3_bridge;
 class phy_diagnostic_sink;
 class scheduler_dapp_hook_provider;
 class scheduler_dapp_interference_cache;
 class quiet_reservation_manager;
+class slot_control_plane;
+namespace llc {
+class llc_service;
+} // namespace llc
+namespace seams {
+class seam_drain_worker;
+} // namespace seams
 class upper_phy_dapp_hook_provider;
 
 namespace dapp {
@@ -61,6 +69,24 @@ struct dapp_service_cell_config {
   /// Uplink carrier center reported on E3 subscription records; zero when unknown.
   uint64_t rf_center_frequency_hz{};
   int64_t  cell_frequency_offset_hz{};
+  /// RBs of the downlink carrier, to which the PRB ratios of the slice policies apply.
+  uint16_t nof_dl_prbs{};
+  /// Physical cell identity.
+  uint16_t pci{};
+  /// Subcarrier spacing of the uplink grid in hertz.
+  uint32_t subcarrier_spacing_hz{};
+  /// Receive ports of the cell.
+  uint16_t nof_rx_ports{1};
+  /// Distance between the elements of the uniform linear receive array in wavelengths. Absent: the geometry of the
+  /// array is not configured.
+  std::optional<float> array_spacing_wavelengths;
+  /// Consecutive receive ports are the two polarisations of one element.
+  bool array_cross_polarised{false};
+  /// Point A of the uplink carrier as an NR-ARFCN, and the first RB of the carrier counted from point A.
+  uint32_t ul_point_a_arfcn{0};
+  uint16_t ul_offset_to_carrier{0};
+  /// One character per slot of the TDD period: D, U or S. Empty for an FDD cell.
+  std::string tdd_pattern;
 };
 
 struct dapp_local_e3_config {
@@ -80,17 +106,60 @@ struct dapp_e3ap_sctp_config {
   uint32_t                  maximum_subscriptions_per_dapp{16};
   /// RAN identifier returned in setup responses; defaults to the gNB name.
   std::string ran_identifier{"ocudu-gnb"};
-};
-
-/// Compatibility endpoint for the FlatBuffers E3 data profile (reference SCTP client).
-struct dapp_e3dp_sctp_config {
-  std::string               bind_address{"127.0.0.1"};
-  uint16_t                  port{38472};
-  std::vector<std::string>  allowed_peers;
-  uint32_t                  maximum_associations{16};
-  std::chrono::milliseconds idle_timeout{30000};
-  /// Data-profile subscriptions one association may hold concurrently.
-  uint32_t maximum_subscriptions_per_association{8};
+  /// Serve RAN function 17 (E3SM-OCUDU-RAN-EVENTS): the RAN seams and the slot snapshot.
+  bool ran_events{true};
+  /// Period at which the seam drain worker hands the records of the armed seams to RAN function 17.
+  std::chrono::microseconds seam_poll_period{1000};
+  /// Longest an object published by the RAN waits in the E3 agent before it is sent to a subscribed dApp.
+  std::chrono::microseconds indication_period{1000};
+  /// Serve RAN function 13 (E3SM-LLC): the REPORT services of O-RAN E2SM-LLC for subscribed dApps.
+  bool llc{true};
+  /// Serve RAN function 15 (E3SM-RC): dApps may set the PRB quota of slices. It is the authority of the function.
+  bool rc_control{false};
+  /// Smallest distance in slots between the arrival of a control of RAN function 15 and its target slot.
+  unsigned rc_minimum_lead_slots{2};
+  /// Serve RAN function 12 (E3SM-ISAC): the sensing products of the uplink grid and of the SRS channel estimates.
+  bool isac{true};
+  /// Interval between two records of a sensing product when a subscription states none.
+  std::chrono::microseconds isac_default_interval{100000};
+  /// Shortest interval between two records of a sensing product that a subscription may ask for. Zero: every one.
+  std::chrono::microseconds isac_hard_floor_interval{0};
+  /// Let dApps set the sensing tasks of RAN function 12: quiet windows and the sensing-slot schedule. It is the
+  /// authority of the tasks.
+  bool isac_tasks{false};
+  /// Smallest distance in slots between the arrival of a sensing task and the slot at which the scheduler takes it up.
+  unsigned isac_minimum_lead_slots{2};
+  /// Largest distance in slots between a scheduling decision and the uplink slot that it allocates.
+  unsigned isac_air_lead_slots{8};
+  /// Slots over which the share of the uplink that sensing tasks mute is counted.
+  unsigned isac_budget_window_slots{100};
+  /// Largest share of the uplink RBs of a budget window that sensing tasks may mute, in thousandths.
+  unsigned isac_maximum_muted_permille{100};
+  /// Largest number of RBs that a quiet window may mute in one slot.
+  unsigned isac_maximum_quiet_prbs{16};
+  /// Serve RAN function 1, the Spectrum service model of the OpenAirInterface dApp framework, over the sources and
+  /// tasks of RAN function 12. It creates the POSIX shared memory object /e3_l2_sensing of that service model.
+  bool spectrum_sm{false};
+  /// Serve the data channel on which dApps of the same host receive the descriptors of their shared regions. Without
+  /// it no dApp is granted delivery by reference.
+  bool data_channel{true};
+  /// Address of the data channel socket. Empty: an abstract address of the network namespace of the process. A path
+  /// in the file system reaches dApps in other containers that mount its directory.
+  std::string data_channel_path;
+  /// File mode of a data channel socket in the file system.
+  unsigned data_channel_mode{0660};
+  /// User that a peer of the data channel must run as. Absent admits every user that can reach the socket.
+  std::optional<uint32_t> data_channel_uid;
+  /// Rows of a shared region.
+  unsigned shared_region_rows{8};
+  /// Shortest time for which a row of a shared region keeps an object.
+  std::chrono::microseconds shared_region_row_retention{1000};
+  /// Memory of all shared regions together, in MiB.
+  unsigned shared_region_budget_mib{128};
+  /// Shared regions that one dApp may hold.
+  unsigned shared_regions_per_dapp{8};
+  /// Memory of the shared regions that one dApp may hold, in MiB.
+  unsigned shared_region_budget_per_dapp_mib{64};
 };
 
 /// Uplink slots kept for spectrum sensing (dapp.sensing_slots): a repeating slot pattern on which the scheduler puts
@@ -212,12 +281,20 @@ struct dapp_service_config {
   /// Optional gNB-wide mutation authority. It must enqueue work onto the
   /// owning component's control executor.
   std::shared_ptr<dapp::e3::ran_control_handler> ran_control;
+  /// Slot control plane of the DU scheduler, shared with the E3AP endpoint. Set by the application when
+  /// \c e3ap_sctp is configured.
+  std::shared_ptr<slot_control_plane>            slot_control;
+  /// Core of the Lower Layers Control RAN function, shared with the E2 agent of the DU. Set by the application when
+  /// \c e3ap_sctp is configured with \c llc, or when the E2 agent serves E2SM-LLC.
+  std::shared_ptr<llc::llc_service>              llc_service;
+  /// Worker that drains the seams, when the application created it for the Lower Layers Control core. The service
+  /// creates its own otherwise.
+  std::shared_ptr<seams::seam_drain_worker>      seam_worker;
   dapp_class_c_process_config                    class_c_process;
   std::optional<dapp_portable_e3_data_config>    portable_e3_data;
   dapp_quiet_reservation_config                  quiet_reservation;
   std::optional<dapp_local_e3_config>            local_e3;
   std::optional<dapp_e3ap_sctp_config>           e3ap_sctp;
-  std::optional<dapp_e3dp_sctp_config>           e3dp_sctp;
   dapp_telemetry_config                          telemetry;
   std::optional<dapp_sensing_slots_config>       sensing_slots;
 };
@@ -249,7 +326,8 @@ public:
   bool                                               has_embedded_e3() const noexcept;
   bool                                               has_local_e3() const noexcept;
   bool                                               has_e3ap_sctp() const noexcept;
-  bool                                               has_e3dp_sctp() const noexcept;
+  /// Returns the SCTP port of the E3AP endpoint, or zero when the endpoint is not configured.
+  uint16_t e3ap_sctp_port() const noexcept;
 
   /// Upper-PHY diagnostic sink feeding the E3 telemetry streams; null when the
   /// portable E3 data store is not configured.
@@ -261,6 +339,9 @@ public:
 
   /// Sink for the same stream that may be retained beyond the service lifetime.
   std::shared_ptr<dapp_metrics_json_sink> metrics_json_sink() const noexcept;
+
+  /// E3 side of the E2SM-DAPP service model on the E3AP endpoint; null when the endpoint is not configured.
+  std::shared_ptr<e2sm_dapp_e3_bridge> e2sm_dapp_bridge() const noexcept;
 
   /// Stops management ingress and its job executor. Call only after DU producers have stopped.
   void stop() noexcept;

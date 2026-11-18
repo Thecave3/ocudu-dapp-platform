@@ -21,6 +21,7 @@
 #include "logging/scheduler_result_logger.h"
 #include "pdcch_scheduling/pdcch_resource_allocator_impl.h"
 #include "pucch_scheduling/pucch_allocator_impl.h"
+#include "slot_control/slot_cell_control_impl.h"
 #include "srs/srs_allocator_impl.h"
 #include "srs/srs_scheduler_impl.h"
 #include "uci_scheduling/uci_allocator_impl.h"
@@ -28,6 +29,7 @@
 #include "uci_scheduling/uci_scheduler_impl.h"
 #include "ue_context/ue_cell_repository.h"
 #include "ue_scheduling/ue_scheduler.h"
+#include <chrono>
 
 namespace ocudu {
 
@@ -54,13 +56,14 @@ private:
 
 /// \brief This class holds all the resources that are specific to a cell.
 /// This includes the SIB and RA scheduler objects, PDCCH scheduler object, the cell resource grid, etc.
-class cell_scheduler
+class cell_scheduler final : private slot_actuation_handler
 {
 public:
   explicit cell_scheduler(const scheduler_expert_config&                  sched_cfg,
                           const sched_cell_configuration_request_message& msg,
                           const cell_configuration&                       cell_cfg,
-                          ue_scheduler&                                   ue_sched);
+                          ue_scheduler&                                   ue_sched,
+                          slot_cell_control_impl&                         slot_ctrl);
 
   /// Handles a slot indication for this cell and returns the result scheduled for it.
   sched_slot_result_reader run_slot(slot_point_extended sl_tx);
@@ -99,6 +102,19 @@ public:
 
 private:
   void reset_resource_grid(slot_point sl_tx);
+
+  // See slot_actuation_handler for documentation.
+  slot_actuation_result apply(const slot_actuation& actuation) noexcept override;
+  void                  capture(slot_actuation_kind kind, slot_actuation& baseline) noexcept override;
+
+  /// Writes the snapshot of the slot that the scheduler completed.
+  void write_slot_snapshot(slot_point                            sl_tx,
+                           const sched_slot_result_reader&       slot_result,
+                           std::chrono::steady_clock::time_point slot_start_tp,
+                           std::chrono::steady_clock::time_point slot_stop_tp);
+
+  /// Writes the lower layers snapshot of the slot that the scheduler completed.
+  void write_lower_layers_snapshot(slot_point sl_tx, std::chrono::steady_clock::time_point slot_start_tp);
 
   /// Resource grid of this cell.
   cell_resource_allocator res_grid;
@@ -145,6 +161,9 @@ private:
 
   /// Handler of the events of this cell.
   cell_event_manager ev_mng;
+
+  /// Slot clock, snapshots and mailbox of this cell.
+  slot_cell_control_impl& slot_ctrl;
 
   /// Current state of the cell.
   bool active = false;

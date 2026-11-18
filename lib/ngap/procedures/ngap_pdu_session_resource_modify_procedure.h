@@ -7,6 +7,7 @@
 
 #include "../ngap_validators/ngap_validators.h"
 #include "../ue_context/ngap_ue_context.h"
+#include "ngap_procedure_seam.h"
 #include "ocudu/ngap/ngap.h"
 #include "ocudu/support/async/async_task.h"
 
@@ -41,6 +42,8 @@ private:
   ngap_message_notifier&                             amf_notifier;
   ngap_control_message_handler&                      ngap_ctrl_handler;
   ngap_ue_logger                                     logger;
+  /// Reports the start and the end of the procedure to seam \c ngap.procedure.
+  ngap_procedure_seam seam{seams::ngap_procedure_record::procedure_pdu_session_resource_modify};
 
   cu_cp_ue_context_release_request ue_context_release_request;
 

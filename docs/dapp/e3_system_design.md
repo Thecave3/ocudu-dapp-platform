@@ -25,16 +25,16 @@ Working version **v1**.
 ## Component diagram
 
 ```text
-   Operator / automation          Out-of-process dApps, dashboards        Reference
-   ocudu-dappctl / Python         python -m ocudu_e3, dappctl --sctp      SCTP client
-            | APER, AF_UNIX                 | E3AP-OCUDU-V2, SCTP                | E3DP FlatBuffers, SCTP
-            v                               v                                    v
+   Operator / automation          Out-of-process dApps, dashboards
+   ocudu-dappctl / Python         python -m ocudu_e3, dappctl --sctp
+            | APER, AF_UNIX                 | E3AP shared grammar, SCTP
+            v                               v
 +------------------------------------------------------------------------------------------+
 | DU process                                                                                |
 |  +---------------------+   +------------------------------------------------------------+ |
 |  | dapp_service        |   | embedded E3 agent                                          | |
 |  |  catalog + verifier |<->|  job dispatcher  management_service  (shared by carriers)  | |
-|  |  instance_manager   |   |  local_management_server | e3ap_sctp_server | e3dp_server  | |
+|  |  instance_manager   |   |  local_management_server | e3ap_sctp_server                | |
 |  |  native_hook_reg.   |   |  portable_data_store  <-- telemetry_publisher (PHY sink)   | |
 |  +----------+----------+   +------------------------------------------------------------+ |
 |             |                          ^                        ^                          |
@@ -160,6 +160,11 @@ requests; host reservation manager enforces duty.
   associations, frames PDUs by SCTP message boundaries, runs procedures, and
   drains admitted publications every few milliseconds.  
 - Job queue bounds: max transactions, queued jobs, retained jobs (config).  
+- E3AP is the grammar shared with libe3 (`schemas/e3/e3ap-shared-1.0.0.asn1`),
+  in APER or Protobuf, detected per association. What a peer is sent beyond
+  libe3's own messages follows the capabilities of its setup request; there are
+  no profiles ([e3_wire.md](e3_wire.md#one-wire-capabilities-instead-of-profiles),
+  [e3_alignment.md](e3_alignment.md)).  
 - Never called from slot indication or PUSCH worker threads. Producers touch
   only the store: one metadata memcpy plus a bounded copy, no codec, no lock
   wait (`try_lock` → counted busy drop).  
@@ -226,8 +231,9 @@ See Doxygen `dapp_observability`.
 
 ## Versioning
 
-- Package manifest schema **v1**, management ASN.1 **v1**, E3AP and telemetry
-  ASN.1 **v1**, Class-C FlatBuffers **v1**, E3 data-profile FlatBuffers **v1**,
+- Package manifest schema **v1**, management ASN.1 **v1**, E3AP **1.0.0** (the
+  grammar shared with libe3; additions are appended, never inserted), telemetry
+  ASN.1 **v1**, Class-C FlatBuffers **v1**,
   public C ABI **v1**.  
 - SPDX 2.3 is the external SBOM format id, not a local package version.  
 - Breaking changes require a formal release and dual-run story; do not silently

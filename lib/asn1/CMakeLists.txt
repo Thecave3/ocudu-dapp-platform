@@ -24,9 +24,19 @@ target_compile_options(e1ap_asn1 PRIVATE -Os -fno-exceptions)
 target_link_libraries(e1ap_asn1 asn1_utils)
 
 # E2AP ASN1
-add_library(e2ap_asn1 STATIC e2ap/common.cpp e2ap/e2ap_ies.cpp e2ap/e2ap_pdu_contents.cpp e2ap/e2ap.cpp e2ap/e2ap_lists.cpp e2sm/common.cpp e2sm/e2sm_common_ies.cpp e2sm/e2sm_kpm_ies.cpp e2sm/e2sm.cpp e2sm/e2sm_lists.cpp)
+# E2SM common IEs ASN1. A library of its own, since E2SM-LLC serves them without the rest of E2AP.
+add_library(e2sm_common_asn1 STATIC e2sm/common.cpp e2sm/e2sm_common_ies.cpp e2sm/e2sm_common_lists.cpp)
+target_compile_options(e2sm_common_asn1 PRIVATE -Os -fno-exceptions)
+target_link_libraries(e2sm_common_asn1 asn1_utils)
+
+add_library(e2ap_asn1 STATIC e2ap/common.cpp e2ap/e2ap_ies.cpp e2ap/e2ap_pdu_contents.cpp e2ap/e2ap.cpp e2ap/e2ap_lists.cpp e2sm/e2sm_kpm_ies.cpp e2sm/e2sm_dapp.cpp e2sm/e2sm.cpp e2sm/e2sm_lists.cpp)
 target_compile_options(e2ap_asn1 PRIVATE -Os -fno-exceptions)
-target_link_libraries(e2ap_asn1 asn1_utils)
+target_link_libraries(e2ap_asn1 e2sm_common_asn1 asn1_utils)
+
+# E2SM LLC ASN1
+add_library(e2sm_llc_asn1 STATIC e2sm_llc/e2sm_llc.cpp e2sm_llc/e3sm_llc.cpp)
+target_compile_options(e2sm_llc_asn1 PRIVATE -Os -fno-exceptions)
+target_link_libraries(e2sm_llc_asn1 e2sm_common_asn1 asn1_utils)
 
 # E2SM CCC ASN1
 add_library(e2sm_ccc_asn1 STATIC e2sm_ccc/e2sm_ccc.cpp e2sm_ccc/e2sm_ccc_lists.cpp

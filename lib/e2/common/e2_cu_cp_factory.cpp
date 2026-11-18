@@ -6,6 +6,7 @@
 #include "ocudu/e2/e2_cu_cp_factory.h"
 #include "e2_entity.h"
 #include "e2_impl.h"
+#include "e2sm/e2sm_dapp/e2sm_dapp_factory.h"
 #include "e2sm/e2sm_kpm/e2sm_kpm_asn1_packer.h"
 #include "e2sm/e2sm_kpm/e2sm_kpm_cu_meas_provider_impl.h"
 #include "e2sm/e2sm_kpm/e2sm_kpm_du_meas_provider_impl.h"
@@ -26,7 +27,8 @@ ocudu::create_e2_cu_cp_agent(const e2ap_config&                                 
                              cu_configurator&                                   cu_configurator_,
                              timer_factory                                      timers_,
                              task_executor&                                     e2_exec_,
-                             std::unique_ptr<e2_node_component_config_provider> node_component_config_provider_)
+                             std::unique_ptr<e2_node_component_config_provider> node_component_config_provider_,
+                             std::shared_ptr<e2sm_dapp_e3_bridge>               dapp_e3_bridge_)
 {
   ocudulog::basic_logger& logger = ocudulog::fetch_basic_logger("E2-CU-CP");
   e2_agent_dependencies   dependencies{.logger                         = logger,
@@ -64,6 +66,10 @@ ocudu::create_e2_cu_cp_agent(const e2ap_config&                                 
                                                        std::move(e2sm_rc_iface)});
   }
 
-  auto e2_ext = std::make_unique<e2_entity>(e2ap_cfg_, std::move(dependencies));
+  // E2SM-DAPP
+  e2ap_config e2ap_cfg = e2ap_cfg_;
+  add_e2sm_dapp_module(dependencies, e2ap_cfg, std::move(dapp_e3_bridge_));
+
+  auto e2_ext = std::make_unique<e2_entity>(e2ap_cfg, std::move(dependencies));
   return e2_ext;
 }

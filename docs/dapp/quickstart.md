@@ -125,8 +125,11 @@ Mutations are async jobs. See [e3_management.md](e3_management.md).
 ## Monitor and verify
 
 ```text
-metrics schema/get · health · incidents list · jobs list · quiet-reservations
+metrics schema/get · health · incidents list · jobs list
 ```
+
+The quiet reservations that the host granted are listed by the `sensingTasks`
+product of E3SM-ISAC: `python3 -m ocudu_e3 --port 36423 sensing-tasks`.
 
 Working: package in inventory; active state; invoke/publication counters advance
 without spike fallbacks for in-profile traffic; process heartbeats healthy.

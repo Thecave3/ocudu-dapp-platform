@@ -24,6 +24,7 @@ create_e2_cu_cp_agent(const e2ap_config&                                 e2ap_cf
                       cu_configurator&                                   cu_configurator_,
                       timer_factory                                      timers_,
                       task_executor&                                     e2_exec_,
-                      std::unique_ptr<e2_node_component_config_provider> node_component_config_provider_);
+                      std::unique_ptr<e2_node_component_config_provider> node_component_config_provider_,
+                      std::shared_ptr<e2sm_dapp_e3_bridge>               dapp_e3_bridge_ = nullptr);
 
 } // namespace ocudu

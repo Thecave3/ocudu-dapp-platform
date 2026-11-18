@@ -5,7 +5,9 @@
 
 #include "e1ap_cu_cp_test_helpers.h"
 #include "tests/test_doubles/utils/test_rng.h"
+#include "tests/unittests/instrumentation/seam_test_helpers.h"
 #include "ocudu/adt/format.h"
+#include "ocudu/instrumentation/seams/seam_records.h"
 #include "ocudu/support/async/async_test_utils.h"
 #include <gtest/gtest.h>
 
@@ -109,4 +111,32 @@ TEST_F(e1ap_cu_cp_bearer_context_modification_test, when_ue_setup_failure_receiv
 
   // The BEARER CONTEXT MODIFICATION FAILURE was received and the CU-CP completed the procedure with failure.
   ASSERT_FALSE(was_bearer_context_modification_successful());
+}
+
+// Seam e1ap.bearer: a bearer context modification leaves a record when it starts and one when the CU-UP answers.
+TEST_F(e1ap_cu_cp_bearer_context_modification_test, bearer_context_modification_reaches_the_bearer_seam)
+{
+  using rec = seams::e1ap_bearer_record;
+  seams::seam_collector<rec> collector;
+
+  auto request = generate_bearer_context_modification_request(uint_to_ue_index(7));
+  this->start_procedure(request);
+  auto& ue = test_ues[request.ue_index];
+  e1ap->handle_message(
+      generate_bearer_context_modification_response(ue.cu_cp_ue_e1ap_id.value(), ue.cu_up_ue_e1ap_id.value()));
+  ASSERT_TRUE(t.ready());
+
+  // The preamble of the test may set the bearer context up: the last two records are those of the modification.
+  ASSERT_GE(collector.drain(), 2U);
+  const rec& started   = collector.records[collector.records.size() - 2];
+  const rec& completed = collector.records.back();
+  EXPECT_EQ(started.procedure, rec::procedure_bearer_context_modification);
+  EXPECT_EQ(started.event, rec::event_started);
+  EXPECT_EQ(started.cu_cp_ue_index, 7U);
+  EXPECT_EQ(started.gnb_cu_cp_ue_e1ap_id, static_cast<uint32_t>(ue.cu_cp_ue_e1ap_id.value()));
+  EXPECT_EQ(started.flags, rec::flag_cu_up_ue_e1ap_id_valid);
+  EXPECT_EQ(started.gnb_cu_up_ue_e1ap_id, static_cast<uint32_t>(ue.cu_up_ue_e1ap_id.value()));
+  EXPECT_EQ(completed.procedure, rec::procedure_bearer_context_modification);
+  EXPECT_EQ(completed.event, rec::event_completed);
+  EXPECT_EQ(completed.outcome, rec::outcome_success);
 }

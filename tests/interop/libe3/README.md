@@ -2,177 +2,221 @@
 
 This directory proves, with the real upstream library, that a dApp built on
 [libe3](https://github.com/wineslab/libe3) (Northeastern University) attaches
-to the OCUDU E3AP agent and runs a complete E3AP session, and that the two
-ASN.1 encoders agree byte for byte **with a matched ASN.1 compiler**. It is not
-a claim of compatibility with every stock libe3 compiler/transport combination.
+to the OCUDU E3AP agent and runs complete E3AP sessions, over libe3's own link
+layers and in both of its binary encodings.
 
-The current upstream test dependency is release **0.2.2** (October 5, 2026),
-commit `840b00f7583ee22160bc9b000aa067de9793df2c`. Its APER/Protobuf schemas and
-transport implementation are unchanged from 0.2.1. The older pinned vectors
-remain regression fixtures and are also checked against the freshly built
-0.2.2 encoder; their historical provenance is intentionally retained.
+The upstream dependency is libe3 **0.6.0**, commit
+`2d337a4ab2f0dc4e0518e003e62019d7953bd48c` (upstream branch
+`fix/109-asn1c-runtime`), selected by the `third_party/libe3` submodule. It is
+built **twice**:
+
+| Variant | What it is | CTest prefix |
+|---------|------------|--------------|
+| `upstream` | libe3 0.6.0 exactly as it is, no patch: what a third party has today. Its dApp states no capabilities, so the agent serves it libe3's own grammar | `dapp_e3ap_libe3` |
+| `shared` | the same libe3 with the series in `patches/` applied: the shared grammar proposed to libe3. Its dApp asks for the `fragmentation` capability | `dapp_e3ap_libe3_shared` |
+
+Both run against the same OCUDU agent, so the gate shows that the agent serves
+today's libe3 and the proposed one, and that the proposal breaks neither.
+
+OCUDU carries no transport patch for libe3 any more: libe3 0.6.0's POSIX link
+has one endpoint per dApp and, on SCTP, uses one PDU per message, PPID
+`0x00E3A001` and the stream split the agent uses. Both projects generate their
+APER codecs with the same asn1c commit (`e4ee5e4`, the `third_party/asn1c`
+submodule), which libe3 0.6.0 pins itself.
 
 ## What is built
 
 With `-DOCUDU_DAPP_LIBE3_INTEROP=ON` the build:
 
-1. copies the `third_party/libe3` submodule (github.com/wineslab/libe3,
-   pinned; the grammar in `schemas/e3/interop/libe3` is checked against it at
-   configure time) into the build tree, or copies
+1. copies the `third_party/libe3` submodule (the grammar in
+   `schemas/e3/interop/libe3` is checked against it at configure time) into
+   the build tree once per variant, or copies
    `-DOCUDU_LIBE3_SOURCE_DIR=<checkout>`, or, without the submodule, fetches
    `OCUDU_LIBE3_GIT_TAG`;
-2. applies `patches/*.patch` to that copy (skipping any already present);
-3. builds libe3 with `LIBE3_ENABLE_SCTP=ON`, `LIBE3_ENABLE_ZMQ=ON` when libzmq is found,
-   `LIBE3_ENABLE_PROTOBUF=ON` when libprotobuf and protoc are found, and the ASN.1
-   encoder, against the same `asn1c` OCUDU uses: the
-   `third_party/asn1c` submodule (github.com/mouse07410/asn1c, pinned), built
-   at configure time by `cmake/modules/OCUDUAsn1c.cmake`;
-4. builds `libe3_interop_dapp` and `libe3_interop_vectors`, which link libe3
-   and nothing from OCUDU;
-5. registers two CTest legs that run `python/tests/test_libe3_e2e.py`:
-   `dapp_e3ap_libe3.e2e_zmq` (libe3's own ZMQ connector over `ipc://` and
-   `tcp://` against the agent's ZMQ carrier, plus the encoder vectors; needs
-   only libzmq) and `dapp_e3ap_libe3.e2e_sctp` (the patched SCTP association
-   link layer; exits 77, reported as skipped, when the kernel has no SCTP).
-   Each leg runs once per encoding libe3 was built with (APER, Protobuf).
+2. applies `patches/*.patch` to the `shared` copy only;
+3. builds each copy with `LIBE3_ENABLE_SCTP=ON`, `LIBE3_ENABLE_JSON=OFF`,
+   `LIBE3_ENABLE_ZMQ=ON` when libzmq is found, `LIBE3_ENABLE_PROTOBUF=ON` when
+   libprotobuf and protoc are found, and the ASN.1 encoder, against the asn1c
+   built at configure time by `cmake/modules/OCUDUAsn1c.cmake`;
+4. builds `libe3_interop_dapp` and `libe3_interop_vectors` (and their
+   `_shared` twins), which link libe3 and nothing from OCUDU;
+5. registers two CTest legs per variant that run
+   `python/tests/test_libe3_e2e.py --variant <variant>`: `.e2e_zmq` (libe3's
+   ZMQ link over `ipc://` and `tcp://` against the agent's ZMQ carrier, plus
+   the encoder cross-checks; needs only libzmq) and `.e2e_sctp` (libe3's POSIX
+   link over SCTP against the agent's SCTP carrier; exits 77, reported as
+   skipped, when the kernel has no SCTP). Each leg runs once per encoding
+   libe3 was built with (APER, Protobuf).
 
 ```
 git submodule update --init third_party/asn1c third_party/libe3
 cmake -S . -B build -DOCUDU_DAPP_LIBE3_INTEROP=ON
-cmake --build build --target libe3_interop_dapp libe3_interop_vectors e3ap_test_server
+cmake --build build --target libe3_interop_dapp libe3_interop_vectors \
+      libe3_interop_dapp_shared libe3_interop_vectors_shared e3ap_test_server
 ctest --test-dir build -R 'dapp_e3ap_libe3'
 cmake --build build --target libe3_interop_report   # gate + report in build/dapp-interop-report/
 ```
+
+## What the tests assert
+
+Per link layer and encoding (SCTP, ZMQ `ipc://`, ZMQ `tcp://`; APER, Protobuf),
+for both variants:
+
+- `test_full_session`: the libe3 dApp reports version 0.6.0; completes setup
+  and sees RAN functions 10 (telemetry identifiers 1..8) and 11 (control 1);
+  subscribes and reads the granted function (10) and the granted interval
+  (20000 µs) from the response; has a subscription to an unknown telemetry
+  refused and reads cause 6 (`unsupportedIdentifier`) and the detail text;
+  receives indications of at most 32 KiB; sends a management control with
+  `requestAck` and gets one positive `E3-ControlResponse` with the outcome;
+  sends one without `requestAck` and gets no answer; sends an unreadable
+  control and gets a refusal with cause 7 (`invalidRequest`); sees no
+  `E3-MessageAck`; sends a report with its sequence identifier, which the
+  agent hands on; receives an xApp control with `requestAck` and sequence
+  identifier 3000000000, answers it, and the answer reaches the RAN side;
+  re-issues it with the same sequence identifier; has the delete confirmed by
+  an `E3-SubscriptionResponse`; releases. The `upstream` dApp reports that it
+  has no capabilities; the `shared` dApp that `fragmentation` was granted.
+- `test_two_libe3_dapps_in_a_row_get_different_identifiers`: a freed
+  identifier is not handed to the next dApp.
+- `test_catalog_admission_extension_over_real_libe3_control_action`: a
+  management extension carried as a libe3 control action.
+- `test_payloads_above_32_kib_reach_a_libe3_dapp_that_negotiated_fragmentation`
+  (**`shared` only**; skipped by design for `upstream`, which has no way to
+  receive them): PUSCH-symbol payloads above 32 KiB arrive in fragments and
+  libe3 hands each to its handler whole.
+- `test_two_concurrent_libe3_dapps_share_the_zmq_sockets` (ZMQ legs): two
+  dApps on the agent's sockets do not see each other's traffic as their own.
+- `test_a_stopping_ran_releases_the_libe3_dapp` (SCTP, APER): on agent
+  shutdown the dApp reports "released by RAN".
+
+Cross-checks against the linked libe3's encoder, once per variant (in the ZMQ
+leg when libzmq is present):
+
+- asn1tools reproduces every PDU the linked libe3 encodes, on libe3's grammar
+  (`upstream`) or on the shared grammar (`shared`);
+- the shared grammar reads everything libe3 writes;
+- libe3 reads what the shared grammar writes without additions, and a setup
+  request that states capabilities;
+- the pinned Protobuf vectors are what libe3's `ProtobufE3Encoder` encodes.
+
+Measured on the builder image (aarch64, kernel SCTP, libzmq and libprotobuf
+present, 2026-11-18): `upstream` runs 28 tests (23 end-to-end, 5 cross-checks)
+and skips the fragmentation test in each of its 6 link-layer/encoding
+combinations; `shared` runs 34 (29 end-to-end, 5 cross-checks) with no skip.
+
+libe3's own vectors are also checked in the default build, without this
+option: `dapp_e3ap_asn1_codec.writes_what_libe3_writes_for_every_message_of_its_golden_test`,
+`dapp_e3ap_protobuf_codec.decodes_and_reproduces_vectors_from_the_libe3_protobuf_encoder`
+and `python/tests/test_libe3_interop.py` (`dapp_e3ap_libe3.interop`).
+
+### What is not covered
+
+- libe3 in the RAN role against an OCUDU dApp: the proposed series changes
+  libe3's dApp side only (a libe3 RAN grants no capability).
+- By-reference delivery, subscription modification, `dAppInstance` and the two
+  new messages with libe3: the series declares them and does not act on them.
+- libe3's TCP and IPC POSIX links, and its JSON encoding (built off here, and
+  not implemented by OCUDU by decision).
+- A decoder generated by an unpatched asn1c reading several unknown additions
+  in one SEQUENCE; see the next section.
+
+## The proposed series (`patches/`)
+
+Four patches against libe3 `2d337a4`, applied in order to the `shared` variant
+only. They are a proposal to libe3's maintainers and have not been offered
+upstream yet; they carry no `Signed-off-by` (libe3's contribution rules ask the
+submitter to add their own).
+
+| Patch | Subject | What it does |
+|-------|---------|--------------|
+| 0001 | `messages: declare the grammar additions shared with OCUDU` | the shared grammar in ASN.1 and Protobuf (`schemas/e3/e3ap-shared-1.0.0.asn1` is byte-identical to the resulting `messages/asn1/V1/e3ap-1.0.0.asn1`), regenerated pins, cause `targetTimeMissed`, the ledger row |
+| 0002 | `types, encoder: carry the simple shared additions over ASN.1 and Protobuf` | the simple additions through libe3's public types and both encoders, absent by default |
+| 0003 | `dapp: ask for capabilities, and hand fragmented payloads to the handler whole` | capability request and reassembly of fragmented indications and control responses on the dApp side |
+| 0004 | `docs: propose the rules of the shared grammar and a table of RAN function ids` | the append-only rule, the ledger, capabilities instead of vendor profiles, the identifier registry |
+
+Not in the series: granting and fragmenting on libe3's RAN side, a
+`dAppInstance` option, the two new messages, by-reference delivery. libe3's
+JSON encoder is left untouched and compiling.
+
+Two facts found while building it, both documented in
+[docs/dapp/e3_alignment.md](../../../docs/dapp/e3_alignment.md):
+
+- APER writes one presence bit per *declared* extension addition, so a PDU that
+  carries an addition changes bytes when the grammar declares more additions.
+  That is why patch 0001 regenerates some of libe3's pins, and why OCUDU's codec
+  writes four of libe3 0.6.0's twenty golden messages with a longer bitmap.
+- asn1c's APER decoder skips only the first unknown extension addition of a
+  SEQUENCE. OCUDU's asn1c build carries the fix
+  (`cmake/modules/asn1c-patches/0001-aper-skip-every-unknown-extension-addition.patch`);
+  libe3's build does not, so the agent sends a root-grammar peer no RAN function
+  name or version.
 
 ## The report
 
 `scripts/libe3_interop_report.py --build build` (the `libe3_interop_report`
 target) runs the fail-closed gate `scripts/check_dapp_interop_gate.py` and
-renders what it proved into `build/dapp-interop-report/`: provenance (OCUDU
-commit, libe3 and asn1c submodule commits, patches applied, CMake options,
-toolchain, binary build times), the coverage of every libe3 E3AP 1.0.0
-procedure (pinned vector, codec reproduction, asn1tools crossing, exchanged
-on the wire in the end-to-end session), the sessions the real libe3 dApp
-reported, every required test with status and time, and the captured output
-of the interoperability tests. Markdown always, PDF when `pdflatex` is on the
-path; the `libe3 interoperability report` CI job publishes the directory as an
-artifact exposed on the merge request. The exit code is
-nonzero for a failed gate or incomplete required test evidence, including when
-rendering saved results with `--no-run`.
+renders what it proved into `build/dapp-interop-report/`: the result per libe3
+variant, a table per variant, link layer and encoding (passed, or skipped and
+why), the issue-by-issue comparison, provenance (OCUDU commit, libe3 and asn1c
+submodule commits, the proposed series, CMake options, toolchain, binary build
+times), the coverage of every libe3 0.6.0 message (pinned vector, codec,
+asn1tools crossing, exchanged on the wire and in which variant), the sessions
+the real libe3 dApp reported, every required test with status and time, and
+the captured output of the interoperability tests. Markdown always, PDF when
+`pdflatex` is on the path. The exit code is nonzero for a failed gate or
+incomplete required test evidence, including when rendering saved results with
+`--no-run`.
+
+The gate requires every listed test to exist, run and not skip. The one skip
+it accepts is the fragmentation test inside the two `upstream` legs, for the
+reason stated above; the same skip in a `shared` leg fails the gate.
+
+- `--profile auto` (default) probes kernel SCTP. With it the `host` profile
+  runs: both variants over SCTP and ZMQ, and every test the issue table cites.
+  Without it the `zmq` profile runs and SCTP is recorded as **SKIPPED**, not as
+  a failure. An explicit `host` requires SCTP.
 
 ### Issue-by-issue compatibility artifact
 
 Every report links [wineslab/libe3#84](https://github.com/wineslab/libe3/issues/84)
-and each of its 27 OCUDU-related items, plus the related subscription-lifetime
-issue #95. The tracker originally audited OCUDU `38fc00bb526c` against libe3
-0.2.1; its descriptions are not assumed to describe the current checkout.
+and each of its 33 sub-issues (#85 to #102, #104 to #116, #119, #121), plus the
+related CI issue #81. The tracker audited an older OCUDU (`38fc00bb526c`); its
+descriptions are not assumed to describe the current checkout.
 
-Markdown and PDF list each issue's current disposition, exact test names and
-their results, and remaining limitations. `libe3_issue_coverage.json` carries
-the same evidence and provenance for automated consumers. The mapping is
-maintained in `scripts/libe3_issue_coverage.py` and tested by
-`dapp_e3ap_libe3.report`.
+Markdown and PDF list each issue's disposition, exact test names and their
+results, and remaining limitations. `libe3_issue_coverage.json` carries the
+same evidence and provenance for automated consumers. The mapping is maintained
+in `scripts/libe3_issue_coverage.py` and tested by `dapp_e3ap_libe3.report`
+(`python/tests/test_libe3_interop_report.py`).
 
-- `ALIGNED` describes the current implementation under the stated scope;
-  `PROFILE-QUALIFIED` is conditional coverage; `REMAINING-DIFFERENCE` is an
-  intentional or unresolved difference. None asserts that an upstream issue
-  is closed.
-- Independently, `TESTED`, `PARTIAL`, `NOT RUN`, `FAILED`, and `DOCUMENTATION`
-  describe evidence from this run. A generic codec pass cannot substitute for
-  a missing named lifecycle or transport test.
+- Disposition: `ALIGNED` (OCUDU behaves as libe3 0.6.0 does, or libe3 took
+  OCUDU's behaviour); `PROPOSED` (aligned on what libe3 has, plus an addition
+  or rule OCUDU proposes, never sent to a peer that did not ask for it);
+  `REMAINING-DIFFERENCE`; `NOT-APPLICABLE` (between libe3 and another peer
+  only); `DOCUMENTED`. None asserts that an upstream issue is closed.
+- Independently, `TESTED`, `PARTIAL`, `NOT RUN`, `FAILED`, `DOCUMENTATION` and
+  `NOT APPLICABLE` describe evidence from this run. A generic codec pass cannot
+  substitute for a missing named test.
 - Known differences **do not fail CI**. Required test failures, missing tests,
-  or unexpected skips within the selected profile do fail CI.
-- The default `--profile auto` probes kernel SCTP. With support it runs the
-  host profile; without support it runs the ZMQ profile and records SCTP as
-  **SKIPPED**, without failure. Explicit `host` requires SCTP and is useful
-  when qualifying a designated SCTP runner.
+  or unexpected skips within the selected profile do.
 
-CI requires the exact 0.2.2 revision via `OCUDU_LIBE3_EXPECTED_REVISION`; the
-report records `OCUDU_LIBE3_EFFECTIVE_VERSION` and
+In the run of 2026-11-18 on the builder image (`host` profile, 149 tests, all
+passed): 20 items `ALIGNED`, 8 `PROPOSED`, 1 `REMAINING-DIFFERENCE` (#85: no
+JSON, no TCP/IPC POSIX link), 4 `NOT-APPLICABLE`, 1 `DOCUMENTED`; every item
+with named evidence was `TESTED`.
+
+CI can require an exact libe3 revision with `OCUDU_LIBE3_EXPECTED_REVISION`;
+the report records `OCUDU_LIBE3_EFFECTIVE_VERSION` and
 `OCUDU_LIBE3_EFFECTIVE_REVISION` selected at configure time. Source selection
 is explicit checkout, then submodule, then fallback Git pin. Changing the
 fallback pin alone does not override a checked-out submodule. The external
-build path changes with the selected revision to avoid reusing an older
-library after upgrading the submodule.
-
-For example, the #88 check asserts granted telemetry/control lists on APER
-and the OCUDU Protobuf profile, but their **absence** on the libe3 Protobuf
-profile: its upstream `SubscriptionResponse` has no such fields. Neither
-encoding returns an effective granted periodicity. These limitations are
-recorded, not converted into CI failures or undocumented wire extensions.
-
-## The patches
-
-`patches/0002-*.patch` moves libe3's own `build_libe3` asn1c pin from a
-2024 commit to the one `third_party/asn1c` pins (two years of APER decoder
-and fuzzer fixes) and lists the runtime units that generator emits, so
-`libasn1_e3ap` links without compiling codecs out. Both projects then
-generate from one `asn1c` commit, which is what makes the byte-exact vector
-checks meaningful.
-
-`patches/0001-*.patch` adds `E3LinkLayer::SCTP_ASSOCIATION` and
-`SctpAssociationE3Connector` to libe3: one SCTP one-to-one association per
-peer carries the setup, inbound and outbound channels, one E3-PDU per SCTP
-message with `MSG_EOR` boundaries and no length prefix. This is how E2AP,
-F1AP and NGAP frame their PDUs, how the OCUDU agent frames E3AP, and the
-transport the operator community asked for on E3. The RAN role serves many
-peers on one listener (setup is the first message of a fresh association,
-later messages are inbound, outbound messages are broadcast to set-up peers,
-as with the ZMQ and POSIX connectors); the dApp role gates `receive()` until
-the setup thread has consumed the `SetupResponse`. Send and receive buffers
-are preset before `listen()`/`connect()` and delayed SACK is off, so
-multi-chunk messages do not stall on the kernel's 200 ms SACK timer.
-
-The patch carries its own tests (`tests/test_role_aware_connector_sctp.cpp`,
-`tests/integration/test_role_pair_sctp.cpp`, both skip on hosts without
-SCTP) and is intended for submission upstream; it is kept here so the
-interoperability tests do not wait on that.
-
-## What the tests assert
-
-`dapp_e3ap_libe3.e2e_sctp` and `dapp_e3ap_libe3.e2e_zmq` (each test runs once per link layer):
-
-- a libe3 dApp completes setup with a dApp identifier in 1..100, sees RAN
-  functions 10 (telemetry, identifiers 1..8) and 11 (management, control 1);
-- subscribes to the PUSCH CRC stream with a plain libe3 subscription request,
-  receives indications (each at most 32 KiB), and gets the delete confirmed
-  by an `E3-SubscriptionResponse`, which is what libe3's state machine waits
-  for;
-- sends a management control action (an APER `ManagementRequest` inventory
-  query) and gets one positive `E3-MessageAck`; sends a report and gets one;
-- carries libe3 0.2's `E3-SequenceID` end to end: the agent decodes the
-  report's id, the dApp receives an xApp control's id (3000000000, beyond the
-  old 1..1000 range) and its re-issue of that control with the id is acked;
-- over ZMQ, two concurrent dApps share the agent's sockets without seeing each
-  other's traffic as their own;
-- releases, after which the agent closes the association;
-- two consecutive dApps both succeed (identifiers are returned to the pool);
-- `libe3_interop_vectors encode` still matches the pinned
-  `python/tests/fixtures/libe3_vectors.json`, and libe3 decodes what
-  asn1tools emits for the nine procedures that carry no `UTF8String`.
-
-The pinned vectors are also checked, byte for byte, by the always-on C++ test
-`dapp_e3ap_libe3_codec.decodes_and_reproduces_vectors_from_the_upstream_libe3_encoder`
-and by `python/tests/test_libe3_interop.py`, so a default build without this
-option still gates OCUDU's libe3 codec against libe3's real encoder output.
+build path changes with the selected revision and with the patch set, so an
+older library is not reused after either changes.
 
 ## Regenerating the vectors
 
-After bumping `third_party/libe3`, one command rewrites both pinned files from
-libe3's own encoder (a wire change shows up as a diff):
-
-```
-python3 scripts/regen_libe3_vectors.py --vectors build/tests/unittests/dapp/interop/libe3/libe3_interop_vectors
-```
-
-## CI and the report
-
-`scripts/libe3_interop_report.py --build <build> --profile auto|host|zmq` runs the
-fail-closed gate (`scripts/check_dapp_interop_gate.py`) and renders Markdown
-and PDF: result, a per-link-layer table (passed, or skipped and why), the
-procedure coverage against libe3's encoder vectors, every session the libe3
-dApp reported, and the captured test output. The GitLab job "libe3
-interoperability report" runs on every runner: with kernel SCTP it uses the
-`host` profile (SCTP and ZMQ legs), without it the `zmq` profile (the report
-lists SCTP as skipped); the PDF is the job artifact. "dapp interoperability
-release gate" needs SCTP and passes with a SKIPPED notice on runners without it.
+After bumping `third_party/libe3`, `scripts/regen_libe3_vectors.py` rewrites the
+pinned files (`python/tests/fixtures/libe3_vectors.json`,
+`tests/unittests/dapp/e3ap_libe3_vectors.inc`); a wire change shows up as a
+diff. Run it with `--help` for the sources it accepts.

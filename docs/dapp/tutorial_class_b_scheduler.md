@@ -145,7 +145,10 @@ each other**:
   budgets (lead time, horizon, duration, PRBs/slot, duty cycle): a sensing
   dApp *requests*, the host *grants and clamps*, and granted windows apply
   to UL scheduling even if the requesting dApp dies — or if no scheduler
-  dApp is bound at all. Inspect live: `$DCTL quiet-reservations --cell 0`.
+  dApp is bound at all. Inspect live:
+  `python3 -m ocudu_e3 --port 36423 sensing-tasks` (the `sensingTasks`
+  product of E3SM-ISAC lists them as quiet windows of origin
+  `hostApplication`).
   (Reservations are created by in-process/supervised dApps through the host
   API; E3 clients observe them.)
 

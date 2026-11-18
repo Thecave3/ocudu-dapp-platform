@@ -587,7 +587,7 @@ public:
   }
   virtual bool is_cell_supported(const asn1::e2sm::cgi_c& cell_global_id) override { return true; }
   virtual bool is_ue_supported(const asn1::e2sm::ue_id_c& ueid) override { return true; }
-  virtual bool is_test_cond_supported(const asn1::e2sm::test_cond_type_c& test_cond_type) override { return true; }
+  virtual bool is_test_cond_supported(const asn1::e2sm::test_cond_info_s& test_cond_info) override { return true; }
 
   virtual bool get_ues_matching_test_conditions(const asn1::e2sm::matching_cond_list_l& matching_cond_list,
                                                 std::vector<asn1::e2sm::ue_id_c>&       ues) override
@@ -1459,6 +1459,14 @@ public:
     return launch_async([](coro_context<async_task<void>>& ctx) {
       CORO_BEGIN(ctx);
       CORO_RETURN();
+    });
+  }
+
+  async_task<bool> handle_ric_service_update_request(const e2_ric_service_update_message& /*request*/) override
+  {
+    return launch_async([](coro_context<async_task<bool>>& ctx) {
+      CORO_BEGIN(ctx);
+      CORO_RETURN(true);
     });
   }
 

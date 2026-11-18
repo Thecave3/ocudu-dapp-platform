@@ -10,7 +10,8 @@ using namespace ocudu;
 cell_scheduler::cell_scheduler(const scheduler_expert_config&                  sched_cfg,
                                const sched_cell_configuration_request_message& msg,
                                const cell_configuration&                       cell_cfg_,
-                               ue_scheduler&                                   ue_sched_) :
+                               ue_scheduler&                                   ue_sched_,
+                               slot_cell_control_impl&                         slot_ctrl_) :
   cell_cfg(cell_cfg_),
   res_grid(cell_cfg),
   event_logger(cell_cfg.cell_index, cell_cfg.params.pci),
@@ -65,7 +66,8 @@ cell_scheduler::cell_scheduler(const scheduler_expert_config&                  s
          metrics,
          event_logger,
          *cell_tracer,
-         logger)
+         logger),
+  slot_ctrl(slot_ctrl_)
 {
   // The event manager consumes the UCI timeouts detected by the UCI indication handler.
   uci_timeout_fwd.connect(ev_mng);
@@ -83,7 +85,87 @@ void cell_scheduler::handle_si_update_request(const si_scheduling_update_request
 
 void cell_scheduler::handle_slice_reconfiguration_request(const du_cell_slice_reconfig_request& slice_reconf_req)
 {
-  ev_mng.handle_slice_reconfiguration_request(slice_reconf_req);
+  // The reconfiguration reaches the scheduler thread through the slot mailbox, as every slot-targeted control does.
+  static_assert(MAX_SLICE_RECONF_POLICIES <= MAX_SLICE_ALLOCATION_ENTRIES,
+                "A slice reconfiguration request does not fit a slice allocation actuation");
+  slot_actuation actuation;
+  actuation.kind                    = slot_actuation_kind::slice_allocation;
+  slice_allocation_actuation& alloc = actuation.slice_allocation;
+  for (const auto& policy : slice_reconf_req.rrm_policies) {
+    slice_allocation_entry& entry = alloc.slices[alloc.nof_slices++];
+    entry.plmn_bcd                = policy.rrc_member.plmn_id.to_bcd();
+    entry.sd =
+        policy.rrc_member.s_nssai.sd.is_set() ? policy.rrc_member.s_nssai.sd.value() : slice_allocation_entry::no_sd;
+    entry.sst     = policy.rrc_member.s_nssai.sst.value();
+    entry.ded_rbs = static_cast<uint16_t>(policy.rbs.dedicated());
+    entry.min_rbs = static_cast<uint16_t>(policy.rbs.min());
+    entry.max_rbs = static_cast<uint16_t>(policy.rbs.max());
+  }
+
+  slot_mailbox_client_id client = no_slot_mailbox_client;
+  if (slice_reconf_req.slot_control.has_value()) {
+    actuation.target     = slice_reconf_req.slot_control->target;
+    actuation.request_id = slice_reconf_req.slot_control->request_id;
+    client               = slice_reconf_req.slot_control->mailbox_client;
+  }
+  const slot_submit_result result = slot_ctrl.submit(client, actuation);
+  if (result.status != slot_submit_status::queued) {
+    logger.warning("cell={}: Discarding slice reconfiguration. Cause: {}",
+                   cell_cfg.cell_index,
+                   result.status == slot_submit_status::target_slot_missed
+                       ? "the target slot is too close or has passed"
+                   : result.status == slot_submit_status::mailbox_full ? "the slot mailbox is full"
+                                                                       : "the request is invalid");
+    // This method runs on the scheduler thread of the cell, which is the one that writes the outcomes.
+    slot_ctrl.report_refused(client, actuation, result);
+  }
+}
+
+slot_actuation_result cell_scheduler::apply(const slot_actuation& actuation) noexcept
+{
+  switch (actuation.kind) {
+    case slot_actuation_kind::slice_allocation: {
+      const slice_allocation_actuation& alloc       = actuation.slice_allocation;
+      const unsigned                    nof_applied = ue_sched->get_event_handler().apply_slice_allocation(alloc);
+      event_logger.enqueue(scheduler_event_logger::slice_reconfiguration_event{cell_cfg.cell_index});
+      return nof_applied == alloc.nof_slices ? slot_actuation_result::applied
+                                             : slot_actuation_result::applied_partially;
+    }
+    case slot_actuation_kind::lc_delegation: {
+      const lc_delegation_actuation& delegation  = actuation.lc_delegation;
+      const unsigned                 nof_applied = ue_sched->get_event_handler().apply_lc_delegation(delegation);
+      // A delegated channel is served by nobody until it is released: leave a trace of who holds what.
+      logger.info("cell={}: Delegation of DL logical channels applied for {} of {} UEs{}",
+                  cell_cfg.cell_index,
+                  nof_applied,
+                  delegation.nof_ues,
+                  delegation.release_others != 0 ? ", other UEs released" : "");
+      return nof_applied == delegation.nof_ues ? slot_actuation_result::applied
+                                               : slot_actuation_result::applied_partially;
+    }
+    case slot_actuation_kind::quiet_window:
+    case slot_actuation_kind::sensing_schedule:
+      // The slot control of the cell keeps the sensing state itself; the scheduler policy reads it there.
+      break;
+  }
+  return slot_actuation_result::applied_partially;
+}
+
+void cell_scheduler::capture(slot_actuation_kind kind, slot_actuation& baseline) noexcept
+{
+  baseline      = slot_actuation{};
+  baseline.kind = kind;
+  switch (kind) {
+    case slot_actuation_kind::slice_allocation:
+      ue_sched->capture_slice_allocation(baseline.slice_allocation);
+      break;
+    case slot_actuation_kind::lc_delegation:
+      ue_sched->get_event_handler().capture_lc_delegation(baseline.lc_delegation);
+      break;
+    case slot_actuation_kind::quiet_window:
+    case slot_actuation_kind::sensing_schedule:
+      break;
+  }
 }
 
 void cell_scheduler::handle_crc_indication(const ul_crc_indication& crc_ind)
@@ -97,6 +179,9 @@ sched_slot_result_reader cell_scheduler::run_slot(slot_point_extended sl_tx_ext)
   // Mark the start of the slot.
   slot_point sl_tx         = sl_tx_ext.without_hyper_sfn();
   auto       slot_start_tp = std::chrono::steady_clock::now();
+
+  // Publish the slot clock of the cell and apply the controls that target this slot.
+  slot_ctrl.on_slot_start(sl_tx_ext, slot_start_tp, *this);
 
   // If there are skipped slots, handle them. Otherwise, the cell grid and cached results are not correctly cleared.
   if (OCUDU_LIKELY(res_grid.slot_tx().valid())) {
@@ -170,7 +255,120 @@ sched_slot_result_reader cell_scheduler::run_slot(slot_point_extended sl_tx_ext)
   // > Push the scheduler results to the metrics handler.
   metrics.push_result(sl_tx_ext, slot_result, slot_dur);
 
+  // > Publish the snapshot of the slot if it has a reader.
+  if (OCUDU_UNLIKELY(slot_ctrl.snapshot_armed())) {
+    write_slot_snapshot(sl_tx, slot_result, slot_start_tp, slot_stop_tp);
+  }
+
+  // > Publish the lower layers snapshot of the slot if it is due.
+  if (slot_ctrl.lower_layers_snapshot_due()) {
+    write_lower_layers_snapshot(sl_tx, slot_start_tp);
+  }
+
   return slot_result;
+}
+
+/// Converts a VRB allocation into the plain-data form of a snapshot grant.
+static void fill_snapshot_rbs(slot_snapshot_grant& out, const vrb_alloc& rbs)
+{
+  if (rbs.is_type1()) {
+    out.rb_start = static_cast<uint16_t>(rbs.type1().start());
+    out.nof_rbs  = static_cast<uint16_t>(rbs.type1().length());
+    return;
+  }
+  const int first = rbs.type0().find_lowest();
+  out.rb_start    = static_cast<uint16_t>(first < 0 ? 0 : first);
+  out.nof_rbs     = static_cast<uint16_t>(rbs.type0().count());
+  out.flags |= slot_snapshot_grant::flag_non_contiguous;
+}
+
+void cell_scheduler::write_lower_layers_snapshot(slot_point sl_tx, std::chrono::steady_clock::time_point slot_start_tp)
+{
+  slot_lower_layers_snapshot& snapshot = slot_ctrl.begin_lower_layers_snapshot();
+  snapshot.clock.slot                  = to_slot_time(slot_ctrl.current_slot());
+  snapshot.clock.slot_count            = slot_ctrl.current_slot_count();
+  snapshot.clock.monotonic_ns =
+      std::chrono::duration_cast<std::chrono::nanoseconds>(slot_start_tp.time_since_epoch()).count();
+  snapshot.cell_index = static_cast<uint16_t>(cell_cfg.cell_index);
+  ue_sched->fill_lower_layers_snapshot(sl_tx, snapshot);
+  slot_ctrl.commit_lower_layers_snapshot();
+}
+
+void cell_scheduler::write_slot_snapshot(slot_point                            sl_tx,
+                                         const sched_slot_result_reader&       slot_result,
+                                         std::chrono::steady_clock::time_point slot_start_tp,
+                                         std::chrono::steady_clock::time_point slot_stop_tp)
+{
+  slot_snapshot& snapshot   = slot_ctrl.begin_snapshot();
+  snapshot.clock.slot       = to_slot_time(slot_ctrl.current_slot());
+  snapshot.clock.slot_count = slot_ctrl.current_slot_count();
+  snapshot.clock.monotonic_ns =
+      std::chrono::duration_cast<std::chrono::nanoseconds>(slot_start_tp.time_since_epoch()).count();
+  snapshot.decision_ns =
+      static_cast<uint32_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(slot_stop_tp - slot_start_tp).count());
+  snapshot.cell_index      = static_cast<uint16_t>(cell_cfg.cell_index);
+  snapshot.cell_nof_dl_rbs = static_cast<uint16_t>(cell_cfg.nof_dl_prbs);
+  snapshot.cell_nof_ul_rbs = static_cast<uint16_t>(cell_cfg.nof_ul_prbs);
+
+  for (const dl_msg_alloc& grant : slot_result.dl().ue_grants()) {
+    if (snapshot.nof_dl_grants == MAX_SLOT_SNAPSHOT_GRANTS) {
+      snapshot.flags |= slot_snapshot::flag_grants_truncated;
+      break;
+    }
+    const pdsch_information& pdsch = grant.pdsch_cfg;
+    slot_snapshot_grant&     out   = snapshot.dl_grants[snapshot.nof_dl_grants++];
+    out                            = {};
+    out.rnti                       = static_cast<uint16_t>(pdsch.rnti);
+    out.ue_index                   = static_cast<uint16_t>(grant.context.ue_index);
+    fill_snapshot_rbs(out, pdsch.rbs);
+    out.symbol_start = static_cast<uint8_t>(pdsch.symbols.start());
+    out.nof_symbols  = static_cast<uint8_t>(pdsch.symbols.length());
+    out.mcs_table    = static_cast<uint8_t>(pdsch.mcs_table);
+    out.nof_layers   = static_cast<uint8_t>(pdsch.nof_layers);
+    out.harq_id      = static_cast<uint8_t>(pdsch.harq_id);
+    out.nof_retxs    = grant.context.nof_retxs;
+    out.k            = grant.context.k1;
+    if (not pdsch.codewords.empty()) {
+      const pdsch_codeword& cw = pdsch.codewords[0];
+      out.mcs                  = static_cast<uint8_t>(cw.mcs_index.value());
+      out.rv                   = cw.rv_index;
+      out.tbs_bytes            = static_cast<uint32_t>(cw.tb_size_bytes.value());
+      if (cw.new_data) {
+        out.flags |= slot_snapshot_grant::flag_new_data;
+      }
+    }
+    snapshot.dl_rbs_used += out.nof_rbs;
+  }
+
+  for (const ul_sched_info& grant : slot_result.ul().puschs()) {
+    if (snapshot.nof_ul_grants == MAX_SLOT_SNAPSHOT_GRANTS) {
+      snapshot.flags |= slot_snapshot::flag_grants_truncated;
+      break;
+    }
+    const pusch_information& pusch = grant.pusch_cfg;
+    slot_snapshot_grant&     out   = snapshot.ul_grants[snapshot.nof_ul_grants++];
+    out                            = {};
+    out.rnti                       = static_cast<uint16_t>(pusch.rnti);
+    out.ue_index                   = static_cast<uint16_t>(grant.context.ue_index);
+    fill_snapshot_rbs(out, pusch.rbs);
+    out.symbol_start = static_cast<uint8_t>(pusch.symbols.start());
+    out.nof_symbols  = static_cast<uint8_t>(pusch.symbols.length());
+    out.mcs          = static_cast<uint8_t>(pusch.mcs_index.value());
+    out.mcs_table    = static_cast<uint8_t>(pusch.mcs_table);
+    out.nof_layers   = pusch.nof_layers;
+    out.harq_id      = static_cast<uint8_t>(pusch.harq_id);
+    out.rv           = pusch.rv_index;
+    out.nof_retxs    = grant.context.nof_retxs;
+    out.k            = grant.context.k2;
+    out.tbs_bytes    = static_cast<uint32_t>(pusch.tb_size_bytes.value());
+    if (pusch.new_data) {
+      out.flags |= slot_snapshot_grant::flag_new_data;
+    }
+    snapshot.ul_rbs_used += out.nof_rbs;
+  }
+
+  ue_sched->fill_slot_snapshot(sl_tx, snapshot);
+  slot_ctrl.commit_snapshot();
 }
 
 void cell_scheduler::handle_error_indication(slot_point sl_tx, scheduler_slot_handler::error_outcome event)
@@ -221,6 +419,7 @@ void cell_scheduler::stop()
 
   // Halt any pending events associated with this cell.
   ev_mng.stop();
+  slot_ctrl.on_cell_stop();
 
   // Stop sub-schedulers.
   ssb_sch.stop();

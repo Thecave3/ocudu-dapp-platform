@@ -50,16 +50,24 @@ def require(condition, detail):
         raise RuntimeError(detail)
 
 
-def unsigned_value(sample):
-    encoded = sample["value"]["unsignedValue"]
-    return int(encoded.removeprefix("hex:"), 16)
-
-
 def fixed_unsigned(value):
     if isinstance(value, int):
         return value
     require(isinstance(value, str) and value.startswith("hex:"), f"invalid fixed-width unsigned value: {value}")
     return int(value.removeprefix("hex:"), 16)
+
+
+def metric_value(sample):
+    """Value of one sample of ``metrics get`` as dappctl prints it: a counter as an integer, and a signed, real,
+    boolean, text or octet value unchanged. A package may export any of the kinds of ``TypedValue``."""
+    value = sample["value"]
+    require(isinstance(value, dict) and len(value) == 1, f"invalid metric value: {value}")
+    if "unsignedValue" in value:
+        return fixed_unsigned(value["unsignedValue"])
+    kind, item = next(iter(value.items()))
+    require(kind in {"signedValue", "realValue", "booleanValue", "stringValue", "bytesValue"},
+            f"unknown metric value kind: {kind}")
+    return item
 
 
 class ManagementJobError(RuntimeError):
@@ -407,7 +415,7 @@ class E3Client:
     def metrics(self, instance_id):
         response = self.request("metrics", "get", "--instance", instance_id)
         samples = response["payload"]["metrics"]["samples"]
-        return {sample["name"]: unsigned_value(sample) for sample in samples}
+        return {sample["name"]: metric_value(sample) for sample in samples}
 
     def config(self, instance_id):
         response = self.request("config", "get", "--instance", instance_id)

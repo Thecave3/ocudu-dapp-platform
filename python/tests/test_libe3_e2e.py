@@ -6,27 +6,27 @@
 Two checks, each driven by a binary that links upstream libe3 only (built by
 ``tests/interop/libe3`` when ``OCUDU_DAPP_LIBE3_INTEROP=ON``):
 
-* ``libe3_interop_dapp`` (libe3 dApp role) attaches to ``e3ap_test_server`` and runs
-  setup, subscription, indications, a management control action, a report (with its
-  libe3 >= 0.2 sequenceId), an xApp control action and its re-issue, subscription
-  delete and release -- once per transport:
+* ``libe3_interop_dapp`` (libe3 dApp role, libe3's own link layers, no patch) attaches to
+  ``e3ap_test_server`` and runs setup, a subscription with a requested interval, indications, a
+  refused subscription, a management control that asks for its answer, one that does not, one the
+  RAN cannot read, a report, an xApp control and the dApp's answer to it, the control's re-issue,
+  subscription delete and release (or the RAN's own release at shutdown) -- once per transport:
 
-  - ``sctp``: ``E3LinkLayer::SCTP_ASSOCIATION`` (our patch to libe3) against the
-    agent's SCTP carrier. Skipped, not failed, when the kernel cannot open an SCTP
+  - ``sctp``: libe3's POSIX link over SCTP (one association per dApp, one PDU per message)
+    against the agent's SCTP carrier. Skipped, not failed, when the kernel cannot open an SCTP
     socket (no ``sctp`` module, e.g. in containers).
-  - ``zmq-ipc`` / ``zmq-tcp``: libe3's own, unpatched ``E3LinkLayer::ZMQ``
-    connector against the agent's libe3 ZMQ carrier. Needs only libzmq, so it runs
-    everywhere the build has ZeroMQ.
+  - ``zmq-ipc`` / ``zmq-tcp``: libe3's ``E3LinkLayer::ZMQ`` connector against the agent's libe3 ZMQ
+    carrier. Needs only libzmq, so it runs everywhere the build has ZeroMQ.
 
   ``--transports`` (or ``OCUDU_LIBE3_TRANSPORTS``) restricts the set. Every transport
   runs once per encoding: libe3 ``EncodingFormat::ASN1`` (APER) and
   ``EncodingFormat::PROTOBUF`` (libe3 built with ``LIBE3_ENABLE_PROTOBUF``), restricted
   by ``--encodings`` (or ``OCUDU_LIBE3_ENCODINGS``). The SCTP agent detects the
   encoding from the setup request; the ZMQ agent is configured with it, as libe3 is.
-* ``libe3_interop_vectors`` encodes every procedure with libe3's encoders and
-  decodes what asn1tools (vendored libe3 module) emits; the encode output must
-  also match the pinned ``fixtures/libe3_vectors.json`` (APER and Protobuf) so
-  drift is visible.
+* ``libe3_interop_vectors`` encodes every procedure with libe3's encoders; asn1tools must
+  reproduce each PDU octet for octet on the grammar libe3 was built from, the shared grammar must
+  read all of them, libe3 must read what the shared grammar writes, and the Protobuf output must
+  match the pinned ``fixtures/libe3_vectors.json`` so drift is visible.
 
 Run::
 
@@ -63,6 +63,9 @@ DAPP = os.environ.get("OCUDU_LIBE3_INTEROP_DAPP")
 VECTORS = os.environ.get("OCUDU_LIBE3_INTEROP_VECTORS")
 TRANSPORTS = os.environ.get("OCUDU_LIBE3_TRANSPORTS", "sctp,zmq-ipc,zmq-tcp")
 ENCODINGS = os.environ.get("OCUDU_LIBE3_ENCODINGS", "asn1,protobuf")
+# Which libe3 the dApp binary links: "upstream" (the pinned release as it is) or "shared" (with the
+# proposed shared-grammar series of tests/interop/libe3/patches applied).
+VARIANT = os.environ.get("OCUDU_LIBE3_VARIANT", "upstream")
 
 # The skip conditions below are evaluated when the classes are defined, so the
 # command line has to be read before that point, not in __main__.
@@ -74,6 +77,7 @@ if __name__ == "__main__":
     _parser.add_argument("--vectors", help="path to libe3_interop_vectors")
     _parser.add_argument("--transports", help="comma list of sctp, zmq-ipc, zmq-tcp")
     _parser.add_argument("--encodings", help="comma list of asn1, protobuf")
+    _parser.add_argument("--variant", choices=("upstream", "shared"), help="which libe3 --dapp links")
     _args, _rest = _parser.parse_known_args()
     _REMAINING_ARGV += _rest
     SERVER = _args.server or SERVER
@@ -81,6 +85,7 @@ if __name__ == "__main__":
     VECTORS = _args.vectors or VECTORS
     TRANSPORTS = _args.transports or TRANSPORTS
     ENCODINGS = _args.encodings or ENCODINGS
+    VARIANT = _args.variant or VARIANT
 LIBE3_MODULE = REPO / "schemas" / "e3" / "interop" / "libe3" / "e3ap-1.0.0.asn1"
 PINNED = HERE / "fixtures" / "libe3_vectors.json"
 
@@ -115,8 +120,9 @@ def free_zmq_tcp_base() -> int:
 
 
 class _AgentProcess:
-    """e3ap_test_server with its stdout drained on a thread: replies ("xapp sent") and decoded reports
-    ("report <dApp> <RAN function> <sequenceId> <bytes>") arrive interleaved."""
+    """e3ap_test_server with its stdout drained on a thread: replies ("xapp sent"), decoded reports
+    ("report <dApp> <RAN function> <sequenceId> <bytes>") and the dApps' answers to xApp controls
+    ("xapp_response <dApp> <request id> <code> <outcome bytes>") arrive interleaved."""
 
     def __init__(self, transport: str, catalog: str, encoding: str = "asn1"):
         command = [SERVER, "--catalog", catalog, "--period-ms", "5"]
@@ -137,6 +143,7 @@ class _AgentProcess:
                                         stderr=subprocess.PIPE, text=True)
         self.lines: queue.Queue[str] = queue.Queue()
         self.reports: list[list[int]] = []
+        self.xapp_responses: list[list[str]] = []
         port = 0
         deadline = time.monotonic() + 10
         while time.monotonic() < deadline:
@@ -163,6 +170,8 @@ class _AgentProcess:
             line = line.strip()
             if line.startswith("report "):
                 self.reports.append([int(field) for field in line.split()[1:]])
+            elif line.startswith("xapp_response "):
+                self.xapp_responses.append(line.split()[1:])
             else:
                 self.lines.put(line)
 
@@ -202,13 +211,17 @@ class _LibE3DAppAgainstOcuduAgent:
         return subprocess.Popen([DAPP, *self.agent.endpoint_args, *extra], stdout=subprocess.PIPE,
                                 stderr=subprocess.PIPE, text=True)
 
-    def run_dapp(self, *extra: str, xapp: bytes | None = None, xapp_sequence: int = 0) -> dict:
+    def run_dapp(self, *extra: str, xapp: bytes | None = None, xapp_sequence: int = 0, xapp_ack: bool = False,
+                 on_awaiting_release=None) -> dict:
         """Run the libe3 dApp to completion. With ``xapp`` the agent is told, as soon as the dApp
-        announces its identifier, to queue that xApp control action to it (RAN function 11)."""
-        return self.finish_dapp(self.start_dapp(*extra), xapp=xapp, xapp_sequence=xapp_sequence, args=extra)
+        announces its identifier, to queue that xApp control action to it (RAN function 11), asking
+        the dApp for an answer when ``xapp_ack``. ``on_awaiting_release`` runs when the dApp says it
+        waits for the RAN to end the session."""
+        return self.finish_dapp(self.start_dapp(*extra), xapp=xapp, xapp_sequence=xapp_sequence, xapp_ack=xapp_ack,
+                                on_awaiting_release=on_awaiting_release, args=extra)
 
     def finish_dapp(self, process: subprocess.Popen, *, xapp: bytes | None = None, xapp_sequence: int = 0,
-                    args=()) -> dict:
+                    xapp_ack: bool = False, on_awaiting_release=None, args=()) -> dict:
         records = []
         for line in process.stdout:
             if not line.startswith("{"):
@@ -216,8 +229,11 @@ class _LibE3DAppAgainstOcuduAgent:
             record = json.loads(line)
             records.append(record)
             if record.get("event") == "setup" and xapp is not None:
-                reply = self.agent.command(f"xapp {record['dapp_id']} 11 {xapp.hex()} {xapp_sequence}")
+                ask = " ack" if xapp_ack else ""
+                reply = self.agent.command(f"xapp {record['dapp_id']} 11 {xapp.hex()} {xapp_sequence}{ask}")
                 self.assertEqual(reply, "xapp sent")
+            if record.get("event") == "awaiting_release" and on_awaiting_release is not None:
+                on_awaiting_release()
         stderr = process.communicate(timeout=60)[1]
         summaries = [record for record in records if "event" not in record]
         self.assertTrue(summaries, "dApp printed no JSON summary: " + stderr[-2000:])
@@ -227,70 +243,136 @@ class _LibE3DAppAgainstOcuduAgent:
         record = os.environ.get("OCUDU_LIBE3_E2E_SUMMARY")
         if record:
             with open(record, "a", encoding="utf-8") as sink:
-                sink.write(json.dumps({"test": f"{self.TRANSPORT}/{self.ENCODING}:{self._testMethodName}",
-                                       "transport": self.TRANSPORT, "args": list(args), **summary}) + "\n")
+                sink.write(json.dumps({"test": f"{VARIANT}:{self.TRANSPORT}/{self.ENCODING}:{self._testMethodName}",
+                                       "variant": VARIANT, "transport": self.TRANSPORT, "args": list(args),
+                                       **summary}) + "\n")
         return summary
 
     def test_full_session(self):
         codec = load_codec(os.environ.get("OCUDU_E3_SCHEMA_DIR"))
         control = codec.encode("ManagementRequest", management.inventory_request())
         before = len(self.agent.reports)
+        answers = len(self.agent.xapp_responses)
         summary = self.run_dapp("--telemetry", "2", "--indications", "3", "--control-hex", control.hex(),
                                 "--expect-xapp", "1", "--reissue", "1", "--report-sequence", "4242",
-                                xapp=control, xapp_sequence=3000000000)
+                                "--periodicity-us", "20000", xapp=control, xapp_sequence=3000000000, xapp_ack=True)
+        self.assertEqual(summary["libe3_version"], "0.6.0")
+        if VARIANT == "shared":
+            # The proposed libe3 asks for fragmentation and the agent grants it (bit 0).
+            self.assertEqual(summary["granted_capabilities"], 1)
+        else:
+            self.assertEqual(summary["granted_capabilities"], -1)
         self.assertEqual(summary["transport"], self.TRANSPORT)
         self.assertEqual(summary["encoding"], self.ENCODING)
         self.assertTrue(summary["setup"], summary)
         self.assertGreaterEqual(summary["dapp_id"], 1)
-        self.assertLessEqual(summary["dapp_id"], 100, "this RAN numbers libe3 dApps 1..100 (the 0.2 wire allows 1..65535)")
         self.assertEqual(summary["ran_identifier"], "ocudu-e3-test-agent")
         self.assertEqual(summary["ran_functions"], [10, 11])
-        self.assertEqual(summary["telemetry_ids"], [1, 2, 3, 4, 5, 6, 7, 8])
+        self.assertEqual(summary["telemetry_ids"], [1, 2, 3, 4, 5, 8])
         self.assertEqual(summary["control_ids"], [1])
         self.assertTrue(summary["subscribed"], summary)
-        self.assertLessEqual(summary["subscription_id"], 100)
+        # #88/#119: the response names its function and the interval the RAN applies, in microseconds.
+        self.assertEqual(summary["granted_ran_function"], 10)
+        self.assertTrue(summary["granted_periodicity_present"])
+        self.assertEqual(summary["granted_periodicity_us"], 20000)
+        # #100: libe3 reads why the RAN refused, from the extension additions both grammars declare.
+        self.assertTrue(summary["refused"], summary)
+        self.assertEqual(summary["refused_cause"], 6, "unsupportedIdentifier")
+        self.assertIn("65000", summary["refused_detail"])
         self.assertGreaterEqual(summary["indications"], 3)
         for size in summary["indication_bytes"]:
             self.assertGreater(size, 0)
             self.assertLessEqual(size, 32768)
-        self.assertEqual(summary["control_ack"], "positive", "management inventory query over libe3")
-        self.assertEqual(summary["report_ack"], "positive")
+        # #111: one E3-ControlResponse for a control that asks, none for one that does not, a
+        # refusal either way, and no E3-MessageAck anywhere in a clean session.
+        self.assertEqual(summary["control_response"], "positive", "management inventory query over libe3")
+        self.assertGreater(summary["control_outcome_bytes"], 0, "the outcome carries the management response")
+        self.assertFalse(summary["quiet_control_answered"], "a control that does not ask is not answered")
+        self.assertEqual(summary["malformed_control_response"], "negative")
+        self.assertEqual(summary["malformed_control_cause"], 7, "invalidRequest")
+        self.assertEqual(summary["message_acks"], 0)
         self.assertEqual(summary["xapp_controls"], 1, "the xApp control action must reach the libe3 dApp")
         # The xApp control is a real management request, so the dApp's re-issue of it is accepted.
         self.assertEqual(summary["xapp_control_hex"], control.hex())
         self.assertEqual(summary["xapp_ran_function"], 11)
-        # libe3 >= 0.2 E3-SequenceID end to end: the report's id reaches the RAN, the xApp control's id
-        # (beyond the old 1..1000 range) reaches the dApp, and the dApp's re-issue carrying it is acked.
+        self.assertTrue(summary["xapp_asked"], "requestAck reaches the dApp")
+        # E3-SequenceID end to end: the report's id reaches the RAN, the xApp control's id (beyond the
+        # old 1..1000 range) reaches the dApp, and the dApp's re-issue carrying it is answered.
         self.assertEqual(summary["xapp_sequence"], 3000000000)
         self.assertEqual(summary["reissue_sequence"], 3000000000)
-        self.assertEqual(summary["reissue_ack"], "positive")
+        self.assertEqual(summary["reissue_response"], "positive")
         reports = self.agent.reports[before:]
         self.assertIn([summary["dapp_id"], 10, 4242, 3], reports, reports)
+        # The dApp's answer to the xApp control reaches the RAN side (what an E2SM-DAPP bridge turns
+        # into the RIC control outcome).
+        responses = self.agent.xapp_responses[answers:]
+        self.assertEqual(len(responses), 1, responses)
+        self.assertEqual(responses[0][0], str(summary["dapp_id"]))
+        self.assertEqual(responses[0][2:], ["positive", "2"])
         self.assertTrue(summary["unsubscribed"], "delete confirmed by a SubscriptionResponse")
         self.assertTrue(summary["released"])
         self.assertTrue(summary["ok"])
         self.assertEqual(summary["_exit"], 0)
 
-    def test_two_libe3_dapps_in_a_row_get_fresh_identifiers(self):
+    def test_payloads_above_32_kib_reach_a_libe3_dapp_that_negotiated_fragmentation(self):
+        """#110: PUSCH symbol records are tens of KiB. Today's libe3 has no way to receive them, so
+        the agent does not send them to it; a libe3 that states the fragmentation capability gets
+        them in ordered fragments and hands each to its handler as one payload."""
+        if VARIANT != "shared":
+            self.skipTest("needs libe3 with the shared-grammar series")
+        summary = self.run_dapp("--telemetry", "1", "--indications", "2")
+        self.assertTrue(summary["ok"], summary)
+        self.assertGreater(max(summary["indication_bytes"]), 32768, summary["indication_bytes"])
+
+    def test_two_libe3_dapps_in_a_row_get_different_identifiers(self):
         first = self.run_dapp("--indications", "1")
         second = self.run_dapp("--indications", "1")
         self.assertTrue(first["ok"] and second["ok"], (first, second))
-        # The released identifier is returned to the pool, so both sessions see
-        # the same (top of pool) identifier; what matters is that setup
-        # succeeded twice without leaking one.
-        self.assertEqual(first["dapp_id"], second["dapp_id"])
+        # #99: a freed identifier is not handed to the next dApp, so a late message of the first
+        # cannot land on the second.
+        self.assertNotEqual(first["dapp_id"], second["dapp_id"])
 
     def test_catalog_admission_extension_over_real_libe3_control_action(self):
-        # The positive carrier ACK means the bounded management job was
-        # accepted, not that an unsigned/unconfigured package was admitted.
+        # The positive answer means the bounded management job was accepted, not that an
+        # unsigned/unconfigured package was admitted.
         codec = load_codec(os.environ.get("OCUDU_E3_SCHEMA_DIR"))
         request = management.catalog_admit_request(bytes.fromhex("00112233445566778899aabbccddeeff"), dry_run=True)
         control = codec.encode("ManagementRequest", request)
         summary = self.run_dapp("--indications", "1", "--control-hex", control.hex())
         self.assertTrue(summary["setup"], summary)
-        self.assertEqual(summary["control_ack"], "positive", summary)
+        self.assertEqual(summary["control_response"], "positive", summary)
         self.assertTrue(summary["released"], summary)
         self.assertTrue(summary["ok"], summary)
+
+
+class _RanRelease:
+    """The RAN ends the session: the libe3 dApp must learn it from an E3-ReleaseMessage, not from a
+    dead link (#90). Its own agent, because the test stops it."""
+
+    TRANSPORT = ""
+    ENCODING = "asn1"
+
+    def test_a_stopping_ran_releases_the_libe3_dapp(self):
+        with tempfile.TemporaryDirectory() as catalog:
+            agent = _AgentProcess(self.TRANSPORT, catalog, self.ENCODING)
+            try:
+                process = subprocess.Popen([DAPP, *agent.endpoint_args, "--indications", "1", "--await-ran-release", "1"],
+                                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                summary = None
+                for line in process.stdout:
+                    if not line.startswith("{"):
+                        continue
+                    record = json.loads(line)
+                    if record.get("event") == "awaiting_release":
+                        agent.close()
+                    elif "event" not in record:
+                        summary = record
+                process.communicate(timeout=60)
+            finally:
+                agent.close()
+            self.assertIsNotNone(summary)
+            self.assertEqual(summary["disconnect"], "released_by_ran", summary)
+            self.assertTrue(summary["ok"], summary)
 
 
 _HAVE_AGENT = bool(SERVER and DAPP)
@@ -310,6 +392,12 @@ class LibE3OverSctp(_LibE3DAppAgainstOcuduAgent, unittest.TestCase):
 class LibE3ProtobufOverSctp(_LibE3DAppAgainstOcuduAgent, unittest.TestCase):
     TRANSPORT = "sctp"
     ENCODING = "protobuf"
+
+
+@unittest.skipUnless(_HAVE_AGENT, "needs --server and --dapp (or the OCUDU_* environment)")
+@unittest.skipUnless(kernel_has_sctp(), "kernel has no SCTP support (load the sctp module); ZMQ legs still run")
+class LibE3RanReleaseOverSctp(_RanRelease, unittest.TestCase):
+    TRANSPORT = "sctp"
 
 
 class _ZmqLeg(_LibE3DAppAgainstOcuduAgent):
@@ -352,15 +440,21 @@ class LibE3ProtobufOverZmqTcp(_ZmqLeg, unittest.TestCase):
 
 @unittest.skipUnless(VECTORS, "needs --vectors (or OCUDU_LIBE3_INTEROP_VECTORS)")
 class LibE3EncoderAgainstAsn1tools(unittest.TestCase):
-    """The upstream encoder binary versus asn1tools on the vendored module."""
+    """The encoder of the linked libe3 (``libe3_interop_vectors``) against asn1tools on the grammars.
+
+    The tool encodes one PDU per procedure with libe3's own encoder. An independent PER
+    implementation must agree with it octet for octet on the grammar that libe3 was built from:
+    libe3's own module for the upstream variant, the shared grammar for the variant with the
+    proposed series. And OCUDU's grammar must read everything either libe3 writes.
+    """
 
     @classmethod
     def setUpClass(cls):
         from ocudu_e3.libe3 import load_libe3_codec
 
-        # libe3's grammar compiled the way asn1c encodes it (see ocudu_e3/libe3.py).
         cls.libe3 = load_libe3_codec(LIBE3_MODULE.parents[2])
-        cls.pinned = json.loads(PINNED.read_text())
+        cls.shared = load_codec(os.environ.get("OCUDU_E3_SCHEMA_DIR"))
+        cls.own = cls.shared if VARIANT == "shared" else cls.libe3
 
     def encode_all(self, encoding: str = "asn1") -> list[dict]:
         output = subprocess.run([VECTORS, "encode", encoding], stdout=subprocess.PIPE, text=True, check=True).stdout
@@ -370,63 +464,57 @@ class LibE3EncoderAgainstAsn1tools(unittest.TestCase):
         output = subprocess.run([VECTORS, "decode", hex_text, encoding], stdout=subprocess.PIPE, text=True).stdout
         return json.loads(output.strip() or '{"error": "no output"}')
 
-    def test_pinned_vectors_are_current(self):
-        fresh = {row["name"]: row["hex"] for row in self.encode_all()}
-        pinned = {row["name"]: row["hex"] for row in self.pinned["vectors"]}
-        self.assertEqual(fresh, pinned, "regenerate fixtures/libe3_vectors.json and e3ap_libe3_vectors.inc")
+    def test_asn1tools_reproduces_every_pdu_libe3_encodes(self):
+        rows = self.encode_all()
+        self.assertGreaterEqual(len(rows), 20)
+        for row in rows:
+            with self.subTest(row["name"]):
+                wire = bytes.fromhex(row["hex"])
+                self.assertEqual(self.own.encode("E3-PDU", self.own.decode("E3-PDU", wire)).hex(), row["hex"])
 
-    def test_libe3_decodes_what_python_encodes(self):
-        """All eleven procedures cross from Python (ocudu_e3.libe3) to the real libe3
-        decoder field for field, the two text-carrying setup PDUs included."""
-        for vector in self.pinned["vectors"]:
-            with self.subTest(vector["name"]):
-                decoded = self.libe3.decode("E3-PDU", bytes.fromhex(vector["hex"]))
-                re_encoded = self.libe3.encode("E3-PDU", decoded)
-                seen = self.decode_one(re_encoded.hex())
-                self.assertNotIn("error", seen, vector["name"])
-                self.assertEqual(seen["id"], self.pinned["message_id"])
-                self.assertEqual(seen["timestamp"], self.pinned["timestamp"])
-                self.assertEqual(seen, vector["fields"])
+    def test_the_shared_grammar_reads_what_libe3_writes(self):
+        for row in self.encode_all():
+            with self.subTest(row["name"]):
+                wire = bytes.fromhex(row["hex"])
+                theirs = self.own.decode("E3-PDU", wire)
+                ours = self.shared.decode("E3-PDU", wire)
+                self.assertEqual(ours, theirs)
 
-    def test_libe3_reads_ocudu_native_pdus(self):
-        """E3AP-OCUDU-V2 is libe3's module plus extension additions: the real libe3 decoder reads OCUDU's
-        own setup request (OCUDU profile requested, instance identity attached) as that setup."""
+    def test_libe3_reads_what_the_shared_grammar_writes(self):
+        """Without additions the shared grammar writes libe3's own octets, so the libe3 decoder
+        reads them; the ids and the timestamp come back as sent."""
+        for row in self.encode_all():
+            with self.subTest(row["name"]):
+                value = self.shared.decode("E3-PDU", bytes.fromhex(row["hex"]))
+                seen = self.decode_one(self.shared.encode("E3-PDU", value).hex())
+                self.assertNotIn("error", seen, row["name"])
+                self.assertEqual(seen["id"], value["id"])
+                self.assertEqual(seen["timestamp"], value["timestamp"])
+
+    def test_libe3_reads_a_setup_request_that_states_capabilities(self):
+        """A setup request with the shared-grammar additions reaches a libe3 that does not declare
+        them as the setup request it knows: extension additions are skipped."""
         ocudu = load_codec(os.environ.get("OCUDU_E3_SCHEMA_DIR"))
-        body = {"e3apProtocolVersion": b"1.0.0", "dAppName": b"x", "dAppVersion": b"0", "vendor": b"v"}
-        native = ocudu.encode_pdu(1, "setupRequest", {**body, "ocuduProfile": 1, "dAppInstance": bytes(range(16))},
-                                  timestamp_ns=1756800000000000000)
+        body = {"e3apProtocolVersion": b"1.0.0", "dAppName": b"x", "dAppVersion": b"0", "vendor": b"v",
+                "capabilities": (b"\xc0", 2), "dAppInstance": bytes(range(16))}
+        native = ocudu.encode_pdu(1, "setupRequest", body, timestamp_ns=1756800000000000000)
         seen = self.decode_one(native.hex())
-        self.assertEqual(seen, {"name": "SetupRequest", "id": 1, "timestamp": 1756800000000000000,
-                                "e3apProtocolVersion": "1.0.0", "dAppName": "x", "dAppVersion": "0", "vendor": "v"})
-        report = ocudu.encode_pdu(9, "dAppReport", {"dAppIdentifier": 101, "ranFunctionIdentifier": 10,
-                                                     "sequenceId": 4242, "reportData": b"\x01"})
-        self.assertEqual(self.decode_one(report.hex())["sequenceId"], 4242)
+        self.assertNotIn("error", seen)
+        self.assertEqual({key: seen.get(key) for key in ("name", "id", "timestamp", "dAppName", "vendor")},
+                         {"name": "SetupRequest", "id": 1, "timestamp": 1756800000000000000, "dAppName": "x",
+                          "vendor": "v"})
+
 
 @unittest.skipUnless(VECTORS, "needs --vectors (or OCUDU_LIBE3_INTEROP_VECTORS)")
 class LibE3ProtobufVectors(unittest.TestCase):
-    """libe3's ProtobufE3Encoder against the pinned vectors (which OCUDU's hand-written codec
-    reproduces byte for byte in e3ap_protobuf_codec_test), and against its own APER encoding."""
+    """libe3's ProtobufE3Encoder against the pinned vectors, which OCUDU's hand-written codec
+    reproduces byte for byte in e3ap_protobuf_codec_test."""
 
-    @classmethod
-    def setUpClass(cls):
-        cls.pinned = json.loads(PINNED.read_text())
-
-    def run_tool(self, *args: str) -> str:
-        return subprocess.run([VECTORS, *args], stdout=subprocess.PIPE, text=True, check=True).stdout
-
-    def test_pinned_protobuf_vectors_are_current(self):
-        rows = [json.loads(line) for line in self.run_tool("encode", "protobuf").splitlines() if line.strip()]
-        fresh = {row["name"]: row["hex"] for row in rows}
-        pinned = {row["name"]: row["hex"] for row in self.pinned["protobuf_vectors"]}
+    def test_pinned_protobuf_vectors_are_what_libe3_encodes(self):
+        output = subprocess.run([VECTORS, "encode", "protobuf"], stdout=subprocess.PIPE, text=True, check=True).stdout
+        fresh = {row["name"]: row["hex"] for row in map(json.loads, filter(str.strip, output.splitlines()))}
+        pinned = {row["name"]: row["hex"] for row in json.loads(PINNED.read_text())["protobuf_vectors"]}
         self.assertEqual(fresh, pinned, "regenerate fixtures/libe3_vectors.json and e3ap_libe3_protobuf_vectors.inc")
-
-    def test_both_libe3_encodings_carry_the_same_fields(self):
-        aper = {row["name"]: row["fields"] for row in self.pinned["vectors"]}
-        for vector in self.pinned["protobuf_vectors"]:
-            with self.subTest(vector["name"]):
-                seen = json.loads(self.run_tool("decode", vector["hex"], "protobuf"))
-                self.assertEqual(seen, vector["fields"])
-                self.assertEqual(seen, aper[vector["name"]])
 
 
 if __name__ == "__main__":
@@ -438,7 +526,7 @@ if __name__ == "__main__":
     # fails closed on skips), it is simply not part of this run.
     selected = []
     if _HAVE_AGENT:
-        legs = (LibE3OverSctp, LibE3OverZmqIpc, LibE3OverZmqTcp,
+        legs = (LibE3OverSctp, LibE3OverZmqIpc, LibE3OverZmqTcp, LibE3RanReleaseOverSctp,
                 LibE3ProtobufOverSctp, LibE3ProtobufOverZmqIpc, LibE3ProtobufOverZmqTcp)
         selected += [cls for cls in legs if cls.TRANSPORT in _WANTED and cls.ENCODING in _WANTED_ENCODINGS]
     if VECTORS:

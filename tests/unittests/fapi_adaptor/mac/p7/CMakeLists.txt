@@ -40,11 +40,13 @@ target_link_libraries(fapi_to_mac_slot_indication_fastpath_translator_test PRIVA
 gtest_discover_tests(fapi_to_mac_slot_indication_fastpath_translator_test)
 
 add_executable(mac_to_fapi_fastpath_translator_test mac_to_fapi_fastpath_translator_test.cpp)
-target_include_directories(mac_to_fapi_fastpath_translator_test PRIVATE ${CMAKE_SOURCE_DIR}/lib/fapi_adaptor/mac/p7)
+target_include_directories(mac_to_fapi_fastpath_translator_test PRIVATE ${CMAKE_SOURCE_DIR}/lib/fapi_adaptor/mac/p7
+        ${CMAKE_SOURCE_DIR})
 target_link_libraries(mac_to_fapi_fastpath_translator_test PRIVATE
         ocudu_support
         ocudu_mac_to_fapi_p7_fastpath_translator
         ocudu_fapi_precoding_codebook_tools
+        ocudu_seams
         ocudulog
         ocudu_mac_translator_helpers
         gtest

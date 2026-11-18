@@ -6,10 +6,13 @@
 // and speaks JSON lines on stdout:
 //
 //   libe3_interop_vectors encode [asn1|protobuf]
-//       one {"name": <procedure>, "hex": <bytes>} per libe3 E3AP 1.0.0
-//       procedure, encoded by libe3's own Asn1E3Encoder (APER, the default) or
-//       ProtobufE3Encoder with fixed content (message id 42, timestamp
-//       1756800000123456789);
+//       one {"name": <vector>, "hex": <bytes>} per vector, encoded by libe3's
+//       own Asn1E3Encoder (APER, the default) or ProtobufE3Encoder with fixed
+//       content (message id 42, timestamp 1756800000123456789). There is one
+//       vector named after each libe3 E3AP 1.0.0 message, and further ones
+//       named <message>.<what> for the fields libe3 0.6.0 writes besides
+//       (causes and texts of refusals, granted lists, requestAck, the control
+//       response);
 //   libe3_interop_vectors decode <hex> [asn1|protobuf]
 //       {"name": ..., "id": ..., "timestamp": ..., <procedure fields>} for the
 //       PDU libe3's decoder reads from those bytes.
@@ -83,9 +86,25 @@ Pdu make(PduType type)
   return pdu;
 }
 
-std::vector<Pdu> vectors()
+/// A PDU and the name of its vector.
+struct named_pdu {
+  std::string name;
+  Pdu         pdu;
+};
+
+/// Collects vectors; one that is given no name is named after its message.
+struct vector_list {
+  std::vector<named_pdu> items;
+  void                   push_back(const Pdu& pdu) { items.push_back({pdu_type_to_string(pdu.type), pdu}); }
+  void                   add(const char* what, const Pdu& pdu)
+  {
+    items.push_back({std::string(pdu_type_to_string(pdu.type)) + "." + what, pdu});
+  }
+};
+
+std::vector<named_pdu> vectors()
 {
-  std::vector<Pdu> result;
+  vector_list result;
   {
     SetupRequest request;
     request.e3ap_protocol_version = "1.0.0";
@@ -199,7 +218,112 @@ std::vector<Pdu> vectors()
     pdu.choice        = ack;
     result.push_back(pdu);
   }
-  return result;
+  // libe3 0.6.0: what its encoders write beyond the 1.0.0 root of each message.
+  {
+    SetupResponse response;
+    response.request_id     = vector_message_id;
+    response.response_code  = ResponseCode::NEGATIVE;
+    response.ran_identifier = "vector-ran";
+    response.cause          = Cause::UNSUPPORTED_PROTOCOL_VERSION;
+    response.detail         = "E3AP 9.9.9 is not served";
+    Pdu pdu                 = make(PduType::SETUP_RESPONSE);
+    pdu.choice              = response;
+    result.add("refused", pdu);
+  }
+  {
+    SubscriptionRequest request;
+    request.dapp_identifier         = 7;
+    request.ran_function_identifier = 1;
+    request.control_identifier_list = {3};
+    request.subscription_time       = 86400;
+    request.periodicity             = 60000000; // microseconds
+    Pdu pdu                         = make(PduType::SUBSCRIPTION_REQUEST);
+    pdu.choice                      = request;
+    result.add("bounds", pdu);
+  }
+  {
+    SubscriptionResponse response;
+    response.request_id                = vector_message_id;
+    response.dapp_identifier           = 7;
+    response.response_code             = ResponseCode::POSITIVE;
+    response.subscription_id           = 65535;
+    response.telemetry_identifier_list = std::vector<uint32_t>{1, 2, 300};
+    response.control_identifier_list   = std::vector<uint32_t>{};
+    response.ran_function_identifier   = 1;
+    response.periodicity               = 2500;
+    Pdu pdu                            = make(PduType::SUBSCRIPTION_RESPONSE);
+    pdu.choice                         = response;
+    result.add("granted", pdu);
+  }
+  {
+    SubscriptionResponse response;
+    response.request_id      = vector_message_id;
+    response.dapp_identifier = 7;
+    response.response_code   = ResponseCode::NEGATIVE;
+    response.cause           = Cause::UNSUPPORTED_IDENTIFIER;
+    response.detail          = "telemetry 9 is not advertised";
+    Pdu pdu                  = make(PduType::SUBSCRIPTION_RESPONSE);
+    pdu.choice               = response;
+    result.add("refused", pdu);
+  }
+  {
+    DAppControlAction control;
+    control.dapp_identifier         = 7;
+    control.ran_function_identifier = 1;
+    control.control_identifier      = 2;
+    control.action_data             = {0x01};
+    control.request_ack             = true; // and no sequence id: a control the dApp decided itself
+    Pdu pdu                         = make(PduType::DAPP_CONTROL_ACTION);
+    pdu.choice                      = control;
+    result.add("requestAck", pdu);
+  }
+  {
+    XAppControlAction xapp;
+    xapp.dapp_identifier         = 7;
+    xapp.ran_function_identifier = 1;
+    xapp.xapp_control_data       = {0x10, 0x20};
+    xapp.sequence_id             = 4294967295U;
+    xapp.request_ack             = true;
+    Pdu pdu                      = make(PduType::XAPP_CONTROL_ACTION);
+    pdu.choice                   = xapp;
+    result.add("requestAck", pdu);
+  }
+  {
+    MessageAck ack;
+    ack.request_id    = vector_message_id;
+    ack.response_code = ResponseCode::NEGATIVE;
+    ack.cause         = Cause::SHUTTING_DOWN;
+    ack.detail        = "stopping";
+    Pdu pdu           = make(PduType::MESSAGE_ACK);
+    pdu.choice        = ack;
+    result.add("refused", pdu);
+  }
+  {
+    ControlResponse response;
+    response.request_id              = vector_message_id;
+    response.dapp_identifier         = 7;
+    response.ran_function_identifier = 1;
+    response.control_identifier      = 2;
+    response.response_code           = ResponseCode::POSITIVE;
+    response.control_outcome         = std::vector<uint8_t>{0xCA, 0xFE};
+    Pdu pdu                          = make(PduType::CONTROL_RESPONSE);
+    pdu.choice                       = response;
+    result.push_back(pdu);
+  }
+  {
+    ControlResponse response;
+    response.request_id              = vector_message_id;
+    response.dapp_identifier         = 65535;
+    response.ran_function_identifier = 65535;
+    response.control_identifier      = 65535;
+    response.response_code           = ResponseCode::NEGATIVE;
+    response.cause                   = Cause::UNSPECIFIED; // zero, and still written: the field is optional
+    response.detail                  = "refus\xC3\xA9";
+    Pdu pdu                          = make(PduType::CONTROL_RESPONSE);
+    pdu.choice                       = response;
+    result.add("refused", pdu);
+  }
+  return result.items;
 }
 
 std::string describe(const Pdu& pdu)
@@ -299,14 +423,13 @@ int main(int argc, char** argv)
     return 2;
   }
   if (mode == "encode") {
-    for (const Pdu& pdu : vectors()) {
-      auto encoded = encoder->encode(pdu);
+    for (const named_pdu& item : vectors()) {
+      auto encoded = encoder->encode(item.pdu);
       if (!encoded) {
-        std::fprintf(stderr, "encode failed for %s\n", pdu_type_to_string(pdu.type));
+        std::fprintf(stderr, "encode failed for %s\n", item.name.c_str());
         return 1;
       }
-      std::cout << "{\"name\": \"" << pdu_type_to_string(pdu.type) << "\", \"hex\": \"" << hex_of(encoded->buffer)
-                << "\"}\n";
+      std::cout << "{\"name\": \"" << item.name << "\", \"hex\": \"" << hex_of(encoded->buffer) << "\"}\n";
     }
     return 0;
   }

@@ -13,6 +13,9 @@
 #include "ocudu/scheduler/scheduler_feedback_handler.h"
 #include "ocudu/scheduler/scheduler_positioning_handler.h"
 #include "ocudu/scheduler/scheduler_slot_handler.h"
+#include "ocudu/scheduler/slot_control/slot_actuation.h"
+#include "ocudu/scheduler/slot_control/slot_lower_layers_snapshot.h"
+#include "ocudu/scheduler/slot_control/slot_snapshot.h"
 
 namespace ocudu {
 
@@ -69,6 +72,15 @@ public:
 
   /// Called when cell is deactivated.
   virtual void stop() = 0;
+
+  /// Fills the slice and UE lists of the snapshot of a slot that the cell completed.
+  virtual void fill_slot_snapshot(slot_point sl_tx, slot_snapshot& snapshot) = 0;
+
+  /// Fills the UE and logical channel lists of the lower layers snapshot of a slot that the cell completed.
+  virtual void fill_lower_layers_snapshot(slot_point sl_tx, slot_lower_layers_snapshot& snapshot) = 0;
+
+  /// Writes the RB limits of the configured slices of the cell.
+  virtual void capture_slice_allocation(slice_allocation_actuation& allocation) const = 0;
 };
 
 /// Interface of data scheduler that is used to allocate UE DL and UL grants in a given slot

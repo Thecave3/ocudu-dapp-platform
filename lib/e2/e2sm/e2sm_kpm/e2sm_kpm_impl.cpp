@@ -164,7 +164,7 @@ bool e2sm_kpm_impl::process_action_definition_format3(const e2sm_kpm_action_defi
       matching_cond_item_choice_c::types test_type          = matching_cond_item.matching_cond_choice.type();
       if (test_type == matching_cond_item_choice_c::types_opts::test_cond_info) {
         const test_cond_info_s& test_cond_info = matching_cond_item.matching_cond_choice.test_cond_info();
-        if (not du_meas_provider.is_test_cond_supported(test_cond_info.test_type)) {
+        if (not du_meas_provider.is_test_cond_supported(test_cond_info)) {
           logger.debug("Matching UE test condition [test_cond] not supported -> do not admit action");
           return false;
         }
@@ -187,9 +187,7 @@ bool e2sm_kpm_impl::process_action_definition_format4(const e2sm_kpm_action_defi
       action_def_generic.action_definition_formats.action_definition_format4();
 
   for (uint32_t i = 0; i < action_definition.matching_ue_cond_list.size(); ++i) {
-    const test_cond_type_c& test_cond_type = action_definition.matching_ue_cond_list[i].test_cond_info.test_type;
-
-    if (not du_meas_provider.is_test_cond_supported(test_cond_type)) {
+    if (not du_meas_provider.is_test_cond_supported(action_definition.matching_ue_cond_list[i].test_cond_info)) {
       logger.debug("Matching UE test condition not supported -> do not admit action");
       return false;
     }

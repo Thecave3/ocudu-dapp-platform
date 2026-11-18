@@ -1,15 +1,67 @@
 # SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
 # SPDX-License-Identifier: BSD-3-Clause-Clear
 
-if (NOT ENABLE_E3 OR NOT ENABLE_E3_ASN1_CODEC OR NOT OCUDU_DAPP_REFERENCE_BUILD_DIR)
+if (NOT ENABLE_E3 OR NOT ENABLE_E3_ASN1_CODEC)
   return()
 endif ()
 if (ENABLE_ASAN OR ENABLE_UBSAN OR ENABLE_TSAN OR ENABLE_RTSAN OR CMAKE_CXX_FLAGS MATCHES "-fsanitize=")
   return()
 endif ()
 
+# Sensing benchmark without a radio (plan item ISAC-07): a synthetic scene in the uplink grids, the SRS estimator
+# and the Class-C route of the PHY, RAN function 12 over SCTP, and the products scored against the scene. The
+# measured values are the lines of its output that start with "ISAC-BENCH".
+if (TARGET ocudu_dapp_e3_sctp AND TARGET ocudu_phy_dapp_adapters AND TARGET ocudu_doa_estimator AND
+    OCUDU_DAPP_CLASS_C_METADATA)
+  add_executable(isac_sensing_benchmark_test isac_sensing_benchmark_test.cpp)
+  target_include_directories(isac_sensing_benchmark_test PRIVATE ${PROJECT_SOURCE_DIR} ${PROJECT_SOURCE_DIR}/include)
+  target_link_libraries(isac_sensing_benchmark_test
+    ocudu_dapp_e3_sctp ocudu_dapp_e3ap_codec ocudu_dapp_e3_codec ocudu_dapp_runtime
+    ocudu_phy_dapp_adapters ocudu_srs_estimator ocudu_doa_estimator ocudu_phy_support ocudu_sequence_generators
+    ocudu_dft ocudu_slot_control ocudu_support ocudulog GTest::gtest ocudu_gtest_main)
+  gtest_discover_tests(isac_sensing_benchmark_test PROPERTIES LABELS "dapp;e3;isac;benchmark" TIMEOUT 300)
+endif ()
+
 find_program(DAPP_E2E_PYTHON_EXECUTABLE python3)
 if (NOT DAPP_E2E_PYTHON_EXECUTABLE)
+  return()
+endif ()
+
+# The drivers below read the metrics of packages through dappctl: every kind of metric value must be readable.
+add_test(NAME dapp_dummy_ru_e2e.metric_value_kinds
+  COMMAND ${DAPP_E2E_PYTHON_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/metric_value_test.py)
+set_tests_properties(dapp_dummy_ru_e2e.metric_value_kinds PROPERTIES LABELS "dapp;integration;python" TIMEOUT 30)
+
+# Slot timing over E3 against the scheduler of a real DU (dummy RU, test-mode UE): slot-aligned snapshots, the
+# slice.allocation seam, a slice quota applied at exactly its target slot, and the control latency. It needs no
+# reference package.
+execute_process(
+  COMMAND ${DAPP_E2E_PYTHON_EXECUTABLE} -c "import asn1tools"
+  RESULT_VARIABLE DAPP_E3_SLOT_ASN1TOOLS_RESULT
+  OUTPUT_QUIET ERROR_QUIET)
+if (DAPP_E3_SLOT_ASN1TOOLS_RESULT EQUAL 0 AND TARGET odu AND TARGET ocudu-dapp-preflight)
+  add_test(NAME dapp_dummy_ru_e2e.e3_slot_control
+    COMMAND ${DAPP_E2E_PYTHON_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/e3_slot_control_e2e_test.py
+      --odu $<TARGET_FILE:odu>
+      --preflight-helper $<TARGET_FILE:ocudu-dapp-preflight>)
+  set_tests_properties(dapp_dummy_ru_e2e.e3_slot_control PROPERTIES
+    ENVIRONMENT "OCUDU_E3_SCHEMA_DIR=${PROJECT_SOURCE_DIR}/schemas/e3"
+    LABELS "dapp;integration;e2e;ru_dummy;e3"
+    RUN_SERIAL TRUE
+    TIMEOUT 120)
+  # E3SM-LLC of the same DU: periodic measurements and CSI copies of the test-mode UE.
+  add_test(NAME dapp_dummy_ru_e2e.e3_llc
+    COMMAND ${DAPP_E2E_PYTHON_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/e3_llc_e2e_test.py
+      --odu $<TARGET_FILE:odu>
+      --preflight-helper $<TARGET_FILE:ocudu-dapp-preflight>)
+  set_tests_properties(dapp_dummy_ru_e2e.e3_llc PROPERTIES
+    ENVIRONMENT "OCUDU_E3_SCHEMA_DIR=${PROJECT_SOURCE_DIR}/schemas/e3"
+    LABELS "dapp;integration;e2e;ru_dummy;e3;e2ap"
+    RUN_SERIAL TRUE
+    TIMEOUT 120)
+endif ()
+
+if (NOT OCUDU_DAPP_REFERENCE_BUILD_DIR)
   return()
 endif ()
 execute_process(

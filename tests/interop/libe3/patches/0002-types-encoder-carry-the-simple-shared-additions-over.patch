@@ -1,0 +1,1915 @@
+From fda0036e85effd96a822a66a5f8122fe309a6f7b Mon Sep 17 00:00:00 2001
+From: Tim O'Shea <tim@deepsig.ai>
+Date: Wed, 18 Nov 2026 03:21:09 +0000
+Subject: [PATCH 2/4] types, encoder: carry the simple shared additions over
+ ASN.1 and Protobuf
+
+The grammar declares the additions libe3 shares with OCUDU, and libe3 had no place to
+put them: a dApp could not read the name of a RAN function, the slot of an indication
+or the limits a RAN grants, and could not ask for anything. The message structs get an
+optional member for each of the simple ones, and the ASN.1 and the Protobuf encoder
+write and read them:
+
+- SetupRequest: capabilities, dapp_instance
+- SetupResponse: capabilities, ran_instance, maximum_payload_bytes,
+  maximum_fragment_bytes
+- RanFunctionDef: ran_function_name, ran_function_version, ran_function_oid
+- SubscriptionRequest: subscription_data
+- SubscriptionResponse: shared_region
+- IndicationMessage: subscription_id, telemetry_identifier, sequence, fragment_index,
+  fragment_count, payload_bytes, radio_time
+- DAppControlAction: fragment_index, fragment_count, payload_bytes, target_time,
+  validity_slots
+- ControlResponse: fragment_index, fragment_count, payload_bytes, applied_time
+
+Every member is absent by default and nothing in libe3 sets one, so no existing caller
+and no byte on the wire changes: the 21 earlier vectors of test_asn1_golden and the
+pins of test_asn1_boundary pass unchanged across this commit.
+
+A capability set is a uint64_t whose bit n is feature n of E3-Capabilities
+(capability_bit, has_capability). Over ASN.1 it is written no longer than its highest
+set bit, as PER asks of a BIT STRING with named bits, and a bit this version has no
+name for is kept. An object identifier is a string in dotted form; the ASN.1 encoder
+refuses one that is not. An empty subscription_data is sent as absent, as an empty
+control_outcome already is: the grammar has no empty one and asn1c does not check the
+size of a string that may exceed 64 KiB.
+
+handle_setup_request moves each RanFunctionDef into its list instead of copying it.
+With three optional strings in the struct, GCC 13 at -O3 otherwise reports
+-Wmaybe-uninitialized for the destructor of the copy that is left behind.
+
+Left out on purpose, and skipped when a peer sends them: dataChannel, deliveryMode,
+minimumByReferenceBytes, timeAlignment, byReference, and the messages
+E3-SubscriptionModification and E3-ServiceUpdate. libe3 maps no memory and has no slot
+clock, so it would carry them without being able to act on them. JSON carries none of
+the additions; its encoder is untouched.
+
+Tests:
+- test_shared_grammar_encoders: every addition alone and all together through each
+  encoder, the ASN.1 and the Protobuf result compared member by member, a message
+  without additions decoding without them, the capability bits and their length on
+  the wire, the ranges APER refuses, and the forms of an object identifier.
+- test_asn1_golden: 11 vectors with additions set, written by --print-pins, in the
+  shape OCUDU pins.
+
+Checked: Release build with ASN.1, Protobuf, ZeroMQ, SCTP, examples and integration
+tests, JSON off (62 of 63 pass) and JSON on (64 of 65); the one failure is
+test_role_pair_sctp, as on 2d337a4 in the same container.
+
+Assisted-by: Claude:claude-fable-5-2
+---
+ docs/interop.md                        |  19 +-
+ include/libe3/types.hpp                | 182 ++++++++
+ src/core/e3_interface.cpp              |   2 +-
+ src/encoder/asn1_encoder.cpp           | 369 ++++++++++++++-
+ src/encoder/protobuf_encoder.cpp       | 141 ++++++
+ swig/libe3.i                           |   4 +
+ tests/test_asn1_golden.cpp             |  97 ++++
+ tests/test_shared_grammar_encoders.cpp | 617 +++++++++++++++++++++++++
+ 8 files changed, 1421 insertions(+), 10 deletions(-)
+ create mode 100644 tests/test_shared_grammar_encoders.cpp
+
+diff --git a/docs/interop.md b/docs/interop.md
+index 58af2f9..75865c5 100644
+--- a/docs/interop.md
++++ b/docs/interop.md
+@@ -150,8 +150,9 @@ for any unknown subscription.
+ ## RAN function ids
+ 
+ A function entry in the setup response carries `ranFunctionIdentifier`, the telemetry and control id
+-lists and an opaque `ranFunctionData`. It has no name and no version, so on the wire the id is the only
+-thing that says which service model a function is. libe3 does not interpret it.
++lists and an opaque `ranFunctionData`. Its name, version and object identifier are optional, so on the
++wire the id is often the only thing that says which service model a function is. libe3 does not
++interpret it.
+ 
+ | Id | Service model | Served by |
+ |---|---|---|
+@@ -161,12 +162,13 @@ thing that says which service model a function is. libe3 does not interpret it.
+ 
+ Id 2 is one service model on both stacks, not two that happen to share a number, so a dApp written for
+ Aerial connects to OAI unchanged. The agreement lives in the two codebases, not in the protocol:
+-nothing on the wire says "NVIDIA L1 KPM, version 1", and libe3 cannot check it. OCUDU's entry has an
+-optional `ranFunctionName` and `ranFunctionVersion` for this. libe3's has neither, and
+-`RanFunctionDefinition::sm_name` and `sm_version` are declared but never sent. Carrying a name and
+-version would let a dApp verify the id, and tell apart two services that pick the same number later.
+-It is not done; [#87](https://github.com/wineslab/libe3/issues/87) records it. Until then a dApp should
+-treat an id as an agreement with the RAN's vendor, not as something it can verify.
++nothing on the wire says "NVIDIA L1 KPM, version 1", and libe3 cannot check it. The grammar now has an
++optional `ranFunctionName`, `ranFunctionVersion` and `ranFunctionOid` for this, shared with OCUDU, and
++`RanFunctionDef` carries them over ASN.1 and Protobuf, so a dApp reads them when a RAN sends them. A
++libe3 RAN does not fill them yet: `RanFunctionDefinition::sm_name` and `sm_version` are declared but
++never sent. A name and version let a dApp verify the id, and tell apart two services that pick the same
++number later; [#87](https://github.com/wineslab/libe3/issues/87) records it. Against a RAN that sends
++none, a dApp should treat an id as an agreement with the RAN's vendor, not as something it can verify.
+ 
+ All rows are *Source*, not tested: OCUDU at dApp platform `38fc00bb526c`, Aerial and OAI at the commits
+ cited on [#87](https://github.com/wineslab/libe3/issues/87). The telemetry ids OAI advertises are as
+@@ -648,6 +650,7 @@ the same PR as the change. Newest first.
+ 
+ | Change | PR | Kind | Who has to act | Status |
+ |---|---|---|---|---|
++| libe3 carries the simple shared additions in its message structs and writes and reads them over ASN.1 and Protobuf: `capabilities` and `dAppInstance` of a setup request; `capabilities`, `ranInstance`, `maximumPayloadBytes` and `maximumFragmentBytes` of a setup response; `ranFunctionName`, `ranFunctionVersion` and `ranFunctionOid` of a RAN function; `subscriptionData` of a subscription request; `sharedRegion` of a subscription response; `subscriptionId`, `telemetryIdentifier`, `sequence`, `fragmentIndex`, `fragmentCount`, `payloadBytes` and `radioTime` of an indication; `fragmentIndex`, `fragmentCount`, `payloadBytes`, `targetTime` and `validitySlots` of a dApp control; `fragmentIndex`, `fragmentCount`, `payloadBytes` and `appliedTime` of a control response. Each is a `std::optional` member, absent by default. New types: `Capability`, `Identifier`, `RadioTime`, `TimeTarget`, `MemoryDomain`, `SharedRegion`. A capability set is a `uint64_t` whose bit n is feature n; over ASN.1 it is written no longer than its highest set bit. An object identifier is a string in dotted form. Not carried: `dataChannel`, `deliveryMode`, `minimumByReferenceBytes`, `timeAlignment`, `byReference` and the two new messages; libe3 skips them when a peer sends them. JSON carries none of the additions | | C++ API, ASN.1 and Protobuf extension | Nothing on the wire unless a caller sets a new member: a libe3 RAN and dApp set none, and all 21 earlier vectors of `test_asn1_golden` and the pins of `test_asn1_boundary` are unchanged. `test_asn1_golden` gains 11 vectors with additions set, for OCUDU to pin too, and `test_shared_grammar_encoders` checks each addition through both encoders. A program built against the older `types.hpp` is rebuilt: the structs grew. A libe3 without this row decodes a PDU that carries these additions and ignores them, with one exception that is asn1c's: its APER decoder (`844f9caa` and `e4ee5e4` alike) skips only the first addition it does not know in a SEQUENCE, so a setup response whose RAN function entry carries two or three of name, version and OID is refused by such a libe3 when anything follows that entry, another function or an addition of the response. A RAN that may face one sends at most one of the three per function. A JSON peer does not see the additions | unmerged |
+ | The grammar declares the shared additions that libe3 and OCUDU both encode, after the extension marker of each message and after libe3's own additions, in this order. `E3-SetupRequest`: `capabilities`, `dAppInstance`. `E3-SetupResponse`: `capabilities`, `ranInstance`, `maximumPayloadBytes`, `maximumFragmentBytes`, `dataChannel`. `E3-SubscriptionRequest`: `subscriptionData`, `deliveryMode`, `minimumByReferenceBytes`, `timeAlignment`. `E3-SubscriptionResponse`: `sharedRegion`. `E3-RanFunctionDefinition`: `ranFunctionName`, `ranFunctionVersion`, `ranFunctionOid`. `E3-IndicationMessage`: `subscriptionId`, `telemetryIdentifier`, `sequence`, `fragmentIndex`, `fragmentCount`, `payloadBytes`, `byReference`, `radioTime`. `E3-DAppControlAction`: `fragmentIndex`, `fragmentCount`, `payloadBytes`, `targetTime`, `validitySlots`. `E3-ControlResponse`: `fragmentIndex`, `fragmentCount`, `payloadBytes`, `appliedTime`. The `E3-PDU` choice gets two extension alternatives, `subscriptionModification` (12) and `serviceUpdate` (13), and `E3-Cause` the extension value `targetTimeMissed` (15). The root of every message is untouched and nothing is reordered or renamed. This row declares them: libe3 writes none of the additions yet, refuses the two new alternatives with `DECODE_FAILED` on ASN.1 and on Protobuf, and reads cause 15 as `Cause::TARGET_TIME_MISSED` (JSON name `targetTimeMissed`). Protobuf has the same fields, numbered from 100 in each message in the grammar's order, the two messages as cases 100 and 101 of the `oneof`, and `CAUSE_TARGET_TIME_MISSED = 15` | | ASN.1 wire of the PDUs that carry an extension addition, Protobuf extension | APER writes one presence bit for each addition a message declares, whenever at least one of them is present, so a PDU that carries an addition has other bytes once more are declared, and a PDU that carries none keeps its bytes. What changes, of the PDUs libe3 writes: an `E3-SetupResponse` with `cause` or `detail` (the count and presence bits go from 2 additions to 7: the octet `03` becomes `0d`, same length); an `E3-SubscriptionResponse` with `cause`, `detail`, `ranFunctionIdentifier` or `periodicity` (4 to 5: `83` becomes `84` in a refusal, same length); an `E3-DAppControlAction` with `requestAck` (1 to 6: `01 01 80` becomes `0b 00 01 80`, one octet longer). What does not: every PDU without an addition, `E3-MessageAck` and `E3-XAppControlAction`, which gain none, and an `E3-ControlResponse`, an `E3-IndicationMessage`, an `E3-SetupRequest` and an `E3-SubscriptionRequest` as libe3 writes them. In `test_asn1_golden` 4 of 21 vectors change (`SetupResponseRefused`, `SubscriptionResponseRefused`, `SubscriptionResponseGranted`, `DAppControlActionRequestAck`); in `test_asn1_boundary` 21 of 193 change (the 3 `subscription-response-list` cases that encode and the 18 `setup-response-cause` and `subscription-response-cause` cases of causes 0, 7 and 14), the 9 cases of cause 15 encode where they were refused, and 9 cases of cause 16 are added and refused. `scripts/update_asn1_pins.py` wrote the pins from `--print-pins` of the two tests. An older libe3 still decodes all of these: it reads the presence bits it knows and skips the rest, and reads cause 15 as `unspecified`. It refuses a PDU of the two new alternatives. libe3, OAI's E3 agent and the dApp library are rebuilt together only to write and read the same bytes for the three PDUs above; old and new exchange them without error. The ASN.1 block of the E3AP specification (`docs/e3ap/04-encoding.md`) and its Word file do not have the additions yet | unmerged |
+ | asn1c moves from `940dd5fa` to `e4ee5e4` (v1.5.3-124). `build_libe3` installs it, CMake refuses an asn1c older than 1.5.1-44 (the asn1c of apt, 0.9.29, and `940dd5fa`, which also prints v0.9.29) and warns below 1.5.3-124, and the files asn1c writes are no longer listed: CMake takes what it wrote, 265 files for the E3AP grammar where 194 were listed ([#109](https://github.com/wineslab/libe3/issues/109)) | | Build, nothing on the wire | Every PDU of the conformance fixtures and the 193 boundary PDUs of `test_asn1_boundary` encode to the same bytes on `940dd5fa`, `844f9caa` and `e4ee5e4`, and each build decodes the others'. Anything compiled against libe3's installed asn1c headers, that is anything that links `libe3::asn1_e3ap`, is rebuilt, since the runtime layout differs from `940dd5fa`'s. A machine whose `/opt/asn1c` still holds `940dd5fa` and passes it to libe3 gets the configure error and runs `./build_libe3 -I`. Two members of the types generated for the E2SM-DAPP codec are pointers now; only libe3's own codec source is affected | unmerged |
+ | libe3's asn1c runtime is private to the library. `liblibe3.so` exported 268 symbols of it (`asn_*`, `OCTET_STRING_*`, `asn_DEF_E3_*` and others) and exports none now; the installed `libasn1_e3ap.a` is built hidden too, so whatever links it keeps its own copy. A gNB that links libe3 and carries an asn1c runtime of its own (OAI links `-rdynamic`) no longer has libe3's calls resolved to that runtime, which ended in a crash on the first encode whenever the two runtimes had different layouts. asn1c is installed under `/opt/libe3/asn1c`, so building libe3 no longer replaces the one OAI keeps in `/opt/asn1c` ([#109](https://github.com/wineslab/libe3/issues/109)) | | ABI and build | A program that took asn1c symbols from `liblibe3.so` fails to link with `undefined reference` and links `libe3::asn1_e3ap` instead. Nothing on the wire changes. Not isolated: a program that links `libe3.a` statically next to a runtime of another layout still binds to one of the two | unmerged |
+diff --git a/include/libe3/types.hpp b/include/libe3/types.hpp
+index fb2f13c..54fed92 100644
+--- a/include/libe3/types.hpp
++++ b/include/libe3/types.hpp
+@@ -13,6 +13,7 @@
+ #ifndef LIBE3_TYPES_HPP
+ #define LIBE3_TYPES_HPP
+ 
++#include <array>
+ #include <cstdint>
+ #include <cstddef>
+ #include <string>
+@@ -210,6 +211,10 @@ constexpr size_t MAX_RAN_FUNCTIONS = 64;           ///< ranFunctionList SIZE (0.
+ constexpr size_t MAX_IDENTIFIER_LIST_SIZE = 256;   ///< telemetry and control lists SIZE (0..256)
+ constexpr size_t DEFAULT_BUFFER_SIZE = 60000;      ///< Default encode and receive buffer size, in bytes
+ constexpr size_t MAX_DETAIL_SIZE = 512;            ///< Largest `detail` text of a negative response, in bytes (E3-Text)
++constexpr size_t MAX_SUBSCRIPTION_DATA_SIZE = 262144;  ///< Largest `subscriptionData` of a subscription request, in bytes (maxE3FunctionData)
++constexpr size_t MAX_PAYLOAD_BYTES = 16777216;     ///< Largest payload carried in fragments, in bytes (maxE3PayloadBytes)
++constexpr size_t MAX_FRAGMENT_BYTES = 32768;       ///< Largest piece of a fragmented payload in one message, in bytes (maxE3FragmentBytes)
++constexpr uint32_t MAX_FRAGMENT_COUNT = 65536;     ///< Most fragments of one payload (`fragmentCount` 1..65536)
+ 
+ // Protocol version
+ constexpr uint32_t LIBE3_PROTOCOL_VERSION = 1;  ///< Protocol version this library speaks
+@@ -241,6 +246,147 @@ struct EncodedMessage {
+     uint8_t* data() noexcept { return buffer.data(); }
+ };
+ 
++// ---------------------------------------------------------------------------
++// Shared grammar
++//
++// The types below, and every member marked "shared grammar" further down, are
++// the extension additions that libe3 and OCUDU share (messages/asn1/V1,
++// "Shared grammar"). All of them are optional and absent by default: a message
++// that sets none is encoded as it was before they existed. JSON does not carry
++// them.
++// ---------------------------------------------------------------------------
++
++/**
++ * @brief An optional feature of the shared grammar (a named bit of E3-Capabilities)
++ *
++ * The value is the bit number in the grammar. A dApp lists the features it
++ * implements in its setup request, the RAN answers with those it grants, and a
++ * feature is in use on a connection only when it is in both lists.
++ */
++enum class Capability : uint8_t {
++    FRAGMENTATION = 0,              ///< Payloads above MAX_FRAGMENT_BYTES in ordered fragments
++    BY_REFERENCE = 1,               ///< Bulk data in shared memory, located by a descriptor
++    RADIO_TIME = 2,                 ///< Slot-aligned subscriptions, the slot of an indication, controls at a target slot
++    DATA_CHANNEL = 3,               ///< Memory regions handed over on a local data channel
++    SUBSCRIPTION_MODIFICATION = 4,  ///< E3-SubscriptionModification
++    SERVICE_UPDATE = 5              ///< E3-ServiceUpdate
++};
++
++/**
++ * @brief The bit of a feature in a capability set
++ *
++ * A capability set is a `uint64_t`: feature `c` is bit `1 << c`. On the wire it
++ * is a BIT STRING of 1 to 64 bits, written no longer than its highest set bit.
++ *
++ * @param c Feature
++ * @return The mask with that one bit set
++ */
++constexpr uint64_t capability_bit(Capability c) noexcept {
++    return uint64_t{1} << static_cast<unsigned>(c);
++}
++
++/**
++ * @brief Whether a capability set has a feature
++ * @param capabilities Capability set, absent for a peer that sent none
++ * @param c Feature to look for
++ * @return True when the set is present and has the bit of `c`
++ */
++inline bool has_capability(const std::optional<uint64_t>& capabilities, Capability c) noexcept {
++    return capabilities.has_value() && (*capabilities & capability_bit(c)) != 0;
++}
++
++/// A 16-octet identity (E3-Identifier): `dAppInstance` and `ranInstance`.
++using Identifier = std::array<uint8_t, 16>;
++
++/**
++ * @brief A point on the air-interface timeline of one cell (E3-RadioTime)
++ */
++struct RadioTime {
++    uint32_t frame{0};                   ///< Frame counter, 0..1023
++    uint32_t slot{0};                    ///< Slot within the frame, 0..639
++    uint32_t slots_per_frame{1};         ///< Slots in a frame, 1..640; fixes the slot duration
++    std::optional<uint32_t> hyper_frame; ///< Hyper frame counter, 0..1023
++    std::optional<uint64_t> utc_ns;      ///< Start of the slot, nanoseconds since the Unix epoch
++    std::optional<uint32_t> cell;        ///< Cell the timeline belongs to, 0..65535
++
++    /// @param o Time to compare with
++    /// @return True when every member is equal
++    bool operator==(const RadioTime& o) const noexcept {
++        return frame == o.frame && slot == o.slot && slots_per_frame == o.slots_per_frame
++            && hyper_frame == o.hyper_frame && utc_ns == o.utc_ns && cell == o.cell;
++    }
++    /// @param o Time to compare with
++    /// @return True when a member differs
++    bool operator!=(const RadioTime& o) const noexcept { return !(*this == o); }
++};
++
++/**
++ * @brief When a control takes effect (E3-TimeTarget)
++ */
++struct TimeTarget {
++    /// Which alternative of the target is set.
++    enum class Kind : uint8_t {
++        NEXT = 0,           ///< At the next slot the RAN can still reach
++        ABSOLUTE = 1,       ///< At the slot in `absolute`
++        RELATIVE_SLOTS = 2  ///< `relative_slots` slots after the one the control arrives in
++    };
++    Kind kind{Kind::NEXT};       ///< The alternative that is set
++    RadioTime absolute;          ///< The slot, when `kind` is ABSOLUTE
++    uint32_t relative_slots{0};  ///< 1..20480, when `kind` is RELATIVE_SLOTS
++
++    /// @param o Target to compare with
++    /// @return True when both name the same alternative with the same value
++    bool operator==(const TimeTarget& o) const noexcept {
++        if (kind != o.kind) return false;
++        if (kind == Kind::ABSOLUTE) return absolute == o.absolute;
++        if (kind == Kind::RELATIVE_SLOTS) return relative_slots == o.relative_slots;
++        return true;
++    }
++    /// @param o Target to compare with
++    /// @return True when the two differ
++    bool operator!=(const TimeTarget& o) const noexcept { return !(*this == o); }
++};
++
++/**
++ * @brief Where the memory of a shared region lives (E3-MemoryDomain)
++ */
++enum class MemoryDomain : uint8_t {
++    HOST = 0,                    ///< Host memory
++    HOST_PINNED = 1,             ///< Page-locked host memory
++    ACCELERATOR_DEVICE = 2,      ///< Memory of an accelerator
++    MANAGED_COHERENT = 3,        ///< Memory the host and the accelerator both see
++    POSIX_SHARED = 4,            ///< A POSIX shared memory object
++    ACCELERATOR_IPC_EXPORT = 5,  ///< An export of accelerator memory to another process
++    SHARED_FD = 6                ///< A sealed memory file whose descriptor arrives on the data channel
++};
++
++/**
++ * @brief The memory region the indications of a subscription point into (E3-SharedRegion)
++ *
++ * libe3 carries the description and does not map the region.
++ */
++struct SharedRegion {
++    MemoryDomain memory_domain{MemoryDomain::HOST}; ///< Where the region lives
++    std::string region_name;      ///< Name of the region, 1..64 bytes
++    uint64_t region_bytes{0};     ///< Size of the whole region
++    uint32_t header_bytes{0};     ///< Size of the region header, 0..65535
++    uint64_t row_bytes{0};        ///< Size of one row
++    uint32_t nof_rows{1};         ///< Number of rows, 1..65535
++    uint32_t layout_version{0};   ///< Version of the row layout, 0..65535
++
++    /// @param o Region to compare with
++    /// @return True when every member is equal
++    bool operator==(const SharedRegion& o) const noexcept {
++        return memory_domain == o.memory_domain && region_name == o.region_name
++            && region_bytes == o.region_bytes && header_bytes == o.header_bytes
++            && row_bytes == o.row_bytes && nof_rows == o.nof_rows
++            && layout_version == o.layout_version;
++    }
++    /// @param o Region to compare with
++    /// @return True when a member differs
++    bool operator!=(const SharedRegion& o) const noexcept { return !(*this == o); }
++};
++
+ /**
+  * @brief RAN Function definition (SM identification)
+  */
+@@ -258,6 +404,8 @@ struct SetupRequest {
+     std::string dapp_name;               ///< Name of the dApp; 1..64 bytes over ASN.1
+     std::string dapp_version;            ///< Version of the dApp (e.g., "0.0.0"); 1..32 bytes over ASN.1
+     std::string vendor;                  ///< Vendor name; 1..64 bytes over ASN.1
++    std::optional<uint64_t> capabilities;    ///< Shared grammar: the features the dApp implements (see capability_bit); absent: none
++    std::optional<Identifier> dapp_instance; ///< Shared grammar: an identity the same dApp presents again when it reconnects
+ };
+ 
+ /**
+@@ -268,6 +416,11 @@ struct RanFunctionDef {
+     std::vector<uint32_t> telemetry_identifier_list;  ///< List of telemetry identifiers
+     std::vector<uint32_t> control_identifier_list;    ///< List of control identifiers
+     std::vector<uint8_t> ran_function_data;           ///< Opaque description of the function, 1..262144 bytes over ASN.1
++    std::optional<std::string> ran_function_name;     ///< Shared grammar: name of the Service Model, 1..64 bytes
++    std::optional<std::string> ran_function_version;  ///< Shared grammar: version of the Service Model, 1..32 bytes
++    /// Shared grammar: object identifier of the Service Model in dotted form, for
++    /// example "1.3.6.1.4.1.53148.1.1.2.2", as E2AP's RANfunctionOID.
++    std::optional<std::string> ran_function_oid;
+ };
+ 
+ /**
+@@ -282,6 +435,10 @@ struct SetupResponse {
+     std::vector<RanFunctionDef> ran_function_list;      ///< List of available RAN functions (optional)
+     std::optional<Cause> cause;                         ///< Why the setup was refused (negative only)
+     std::optional<std::string> detail;                  ///< UTF-8 text for the cause, up to MAX_DETAIL_SIZE bytes
++    std::optional<uint64_t> capabilities;               ///< Shared grammar: the features of the request that the RAN grants; absent: none
++    std::optional<Identifier> ran_instance;             ///< Shared grammar: changes when the RAN restarts
++    std::optional<uint32_t> maximum_payload_bytes;      ///< Shared grammar: largest reassembled payload the RAN accepts or sends, 1..MAX_PAYLOAD_BYTES
++    std::optional<uint32_t> maximum_fragment_bytes;     ///< Shared grammar: largest piece of a payload in one message, 1..MAX_FRAGMENT_BYTES
+ };
+ 
+ /**
+@@ -294,6 +451,9 @@ struct SubscriptionRequest {
+     std::vector<uint32_t> control_identifier_list;   ///< List of control identifiers
+     std::optional<uint32_t> subscription_time;       ///< How long to keep the subscription (0-86400 sec)
+     std::optional<uint32_t> periodicity;             ///< Microseconds between indications, 0 = every event (ASN.1: 0 to 60000000)
++    /// Shared grammar: parameters of the subscription that the Service Model
++    /// defines, opaque here; 1..MAX_SUBSCRIPTION_DATA_SIZE bytes. Empty is sent as absent.
++    std::optional<std::vector<uint8_t>> subscription_data;
+ };
+ 
+ /**
+@@ -318,6 +478,7 @@ struct SubscriptionResponse {
+     std::optional<uint32_t> periodicity;              ///< Least microseconds the RAN keeps between two indications (absent = not reported)
+     std::optional<Cause> cause;                       ///< Why the subscription was refused (negative only)
+     std::optional<std::string> detail;                ///< UTF-8 text for the cause, up to MAX_DETAIL_SIZE bytes
++    std::optional<SharedRegion> shared_region;        ///< Shared grammar: the region a RAN that delivers by reference writes into
+ };
+ 
+ /**
+@@ -327,6 +488,16 @@ struct IndicationMessage {
+     uint32_t dapp_identifier{0};         ///< dApp the indication is for
+     uint32_t ran_function_identifier{0}; ///< RAN function identifier
+     std::vector<uint8_t> protocol_data;  ///< Opaque payload of the service model
++    std::optional<uint32_t> subscription_id;      ///< Shared grammar: the subscription the indication answers
++    std::optional<uint32_t> telemetry_identifier; ///< Shared grammar: the telemetry the indication carries
++    std::optional<uint64_t> sequence;             ///< Shared grammar: number of the indication in its stream, so a gap shows
++    /// Shared grammar: with fragmentation, `protocol_data` is piece
++    /// `fragment_index` (from 0) of `fragment_count`, and `payload_bytes` is the
++    /// size of the whole payload. All three are absent on a whole payload.
++    std::optional<uint32_t> fragment_index;
++    std::optional<uint32_t> fragment_count;       ///< Shared grammar: number of pieces, 1..MAX_FRAGMENT_COUNT
++    std::optional<uint32_t> payload_bytes;        ///< Shared grammar: size of the whole payload, 1..MAX_PAYLOAD_BYTES
++    std::optional<RadioTime> radio_time;          ///< Shared grammar: the slot the data was taken in
+ };
+ 
+ /**
+@@ -343,6 +514,11 @@ struct DAppControlAction {
+     /// True when the dApp wants a ControlResponse for this control. Written on
+     /// the wire only when true, so false and absent are the same.
+     bool request_ack{false};
++    std::optional<uint32_t> fragment_index;  ///< Shared grammar: piece of a fragmented `action_data`, from 0
++    std::optional<uint32_t> fragment_count;  ///< Shared grammar: number of pieces, 1..MAX_FRAGMENT_COUNT
++    std::optional<uint32_t> payload_bytes;   ///< Shared grammar: size of the whole payload, 1..MAX_PAYLOAD_BYTES
++    std::optional<TimeTarget> target_time;   ///< Shared grammar: the slot at which the RAN applies the control
++    std::optional<uint32_t> validity_slots;  ///< Shared grammar: slots the control holds, 0..1048575; 0 or absent: until changed
+ };
+ 
+ /**
+@@ -377,6 +553,12 @@ struct ControlResponse {
+     /// What the Service Model reports about applying the control: opaque
+     /// service-model content, 1..MAX_CONTROL_OUTCOME_SIZE bytes, absent when it has none.
+     std::optional<std::vector<uint8_t>> control_outcome;
++    std::optional<uint32_t> fragment_index;  ///< Shared grammar: piece of a fragmented `control_outcome`, from 0
++    std::optional<uint32_t> fragment_count;  ///< Shared grammar: number of pieces, 1..MAX_FRAGMENT_COUNT
++    std::optional<uint32_t> payload_bytes;   ///< Shared grammar: size of the whole outcome, 1..MAX_PAYLOAD_BYTES
++    /// Shared grammar: the slot at which the control took effect, or, with
++    /// Cause::TARGET_TIME_MISSED, the slot the RAN was in when it found the target had passed.
++    std::optional<RadioTime> applied_time;
+ };
+ 
+ /**
+diff --git a/src/core/e3_interface.cpp b/src/core/e3_interface.cpp
+index bf0894f..d88fee5 100644
+--- a/src/core/e3_interface.cpp
++++ b/src/core/e3_interface.cpp
+@@ -1070,7 +1070,7 @@ void E3Interface::handle_setup_request(const SetupRequest& request, uint32_t req
+                                   << MAX_RAN_FUNCTIONS;
+             continue;
+         }
+-        ran_function_list.push_back(func);
++        ran_function_list.push_back(std::move(func));
+     }
+     E3_LOG_DEBUG(LOG_TAG) << "Constructed ran_function_list size: " << ran_function_list.size();
+     for (const auto &rf : ran_function_list) {
+diff --git a/src/encoder/asn1_encoder.cpp b/src/encoder/asn1_encoder.cpp
+index fcc27d2..939dc74 100644
+--- a/src/encoder/asn1_encoder.cpp
++++ b/src/encoder/asn1_encoder.cpp
+@@ -28,9 +28,14 @@ extern "C" {
+ #include "E3-MessageAck.h"
+ #include "E3-ControlResponse.h"
+ #include "E3-Timestamp.h"
++#include "E3-RadioTime.h"
++#include "E3-TimeTarget.h"
++#include "E3-SharedRegion.h"
+ }
+ 
+ #include <algorithm>
++#include <cerrno>
++#include <cstdlib>
+ #include <cstring>
+ 
+ namespace libe3 {
+@@ -132,6 +137,177 @@ void get_reason(const Resp* in, std::optional<Cause>& cause, std::optional<std::
+         detail = std::string(reinterpret_cast<const char*>(in->detail->buf), in->detail->size);
+     }
+ }
++
++// ---------------------------------------------------------------------------
++// Shared grammar: the additions libe3 and OCUDU share. Each helper writes one
++// optional member, and leaves the pointer null when the value is absent, so a
++// message that sets none of them is encoded as it was before they existed.
++// ---------------------------------------------------------------------------
++
++long* new_long(uint32_t value) {
++    long* out = static_cast<long*>(calloc(1, sizeof(long)));
++    if (out) *out = static_cast<long>(value);
++    return out;
++}
++
++void set_optional(long*& dst, const std::optional<uint32_t>& value) {
++    if (value) dst = new_long(*value);
++}
++
++void get_optional(const long* src, std::optional<uint32_t>& value) {
++    if (src) value = static_cast<uint32_t>(*src);
++}
++
++OCTET_STRING_t* new_octets(const void* data, size_t size) {
++    OCTET_STRING_t* out = static_cast<OCTET_STRING_t*>(calloc(1, sizeof(OCTET_STRING_t)));
++    if (out) OCTET_STRING_fromBuf(out, static_cast<const char*>(data), static_cast<int>(size));
++    return out;
++}
++
++// E3-Unsigned64: eight octets, most significant first.
++void set_unsigned64(OCTET_STRING_t* out, uint64_t value) {
++    uint8_t octets[8];
++    for (size_t i = 0; i < 8; i++) octets[i] = static_cast<uint8_t>(value >> (56 - 8 * i));
++    OCTET_STRING_fromBuf(out, reinterpret_cast<const char*>(octets), 8);
++}
++
++OCTET_STRING_t* new_unsigned64(uint64_t value) {
++    OCTET_STRING_t* out = static_cast<OCTET_STRING_t*>(calloc(1, sizeof(OCTET_STRING_t)));
++    if (out) set_unsigned64(out, value);
++    return out;
++}
++
++uint64_t get_unsigned64(const OCTET_STRING_t& in) {
++    uint64_t value = 0;
++    for (size_t i = 0; i < in.size && i < 8; i++) value = (value << 8) | in.buf[i];
++    return value;
++}
++
++// E3-Identifier: sixteen octets.
++std::optional<Identifier> get_identifier(const OCTET_STRING_t* in) {
++    if (!in || !in->buf || in->size != std::tuple_size<Identifier>::value) return std::nullopt;
++    Identifier id;
++    std::copy(in->buf, in->buf + in->size, id.begin());
++    return id;
++}
++
++// E3-Capabilities: a BIT STRING whose bit n is feature n. Written no longer
++// than the highest bit that is set, and at least one bit, as PER asks of a
++// BIT STRING with named bits.
++BIT_STRING_t* new_capabilities(uint64_t mask) {
++    BIT_STRING_t* out = static_cast<BIT_STRING_t*>(calloc(1, sizeof(BIT_STRING_t)));
++    if (!out) return nullptr;
++    size_t bits = 1;
++    for (size_t n = 0; n < 64; n++) {
++        if ((mask >> n) & 1u) bits = n + 1;
++    }
++    const size_t octets = (bits + 7) / 8;
++    out->buf = static_cast<uint8_t*>(calloc(octets, 1));
++    if (!out->buf) { free(out); return nullptr; }
++    out->size = octets;
++    out->bits_unused = static_cast<int>(octets * 8 - bits);
++    for (size_t n = 0; n < bits; n++) {
++        if ((mask >> n) & 1u) out->buf[n / 8] = static_cast<uint8_t>(out->buf[n / 8] | (0x80u >> (n % 8)));
++    }
++    return out;
++}
++
++// A bit this version has no name for is kept: the caller masks what it knows.
++uint64_t get_capabilities(const BIT_STRING_t& in) {
++    uint64_t mask = 0;
++    if (!in.buf) return mask;
++    const size_t unused = in.bits_unused > 0 ? static_cast<size_t>(in.bits_unused) : 0;
++    const size_t bits = std::min<size_t>(in.size * 8 > unused ? in.size * 8 - unused : 0, 64);
++    for (size_t n = 0; n < bits; n++) {
++        if (in.buf[n / 8] & (0x80u >> (n % 8))) mask |= uint64_t{1} << n;
++    }
++    return mask;
++}
++
++// An OBJECT IDENTIFIER from its dotted form, "1.3.6.1.4.1.53148". Null for a
++// text that is not one, which fails the encode.
++constexpr size_t MAX_OID_ARCS = 32;
++
++OBJECT_IDENTIFIER_t* new_oid(const std::string& dotted) {
++    asn_oid_arc_t arcs[MAX_OID_ARCS];
++    size_t count = 0;
++    size_t i = 0;
++    while (i < dotted.size()) {
++        if (count == MAX_OID_ARCS || dotted[i] < '0' || dotted[i] > '9') return nullptr;
++        uint64_t arc = 0;
++        while (i < dotted.size() && dotted[i] >= '0' && dotted[i] <= '9') {
++            arc = arc * 10 + static_cast<uint64_t>(dotted[i] - '0');
++            if (arc > 0xFFFFFFFFull) return nullptr;
++            i++;
++        }
++        arcs[count++] = static_cast<asn_oid_arc_t>(arc);
++        if (i < dotted.size()) {
++            // A dot is followed by another arc.
++            if (dotted[i] != '.' || i + 1 == dotted.size()) return nullptr;
++            i++;
++        }
++    }
++    if (count < 2) return nullptr;
++    OBJECT_IDENTIFIER_t* out = static_cast<OBJECT_IDENTIFIER_t*>(calloc(1, sizeof(OBJECT_IDENTIFIER_t)));
++    if (!out) return nullptr;
++    if (OBJECT_IDENTIFIER_set_arcs(out, arcs, count) != 0) {
++        ASN_STRUCT_FREE(asn_DEF_OBJECT_IDENTIFIER, out);
++        return nullptr;
++    }
++    return out;
++}
++
++std::optional<std::string> get_oid(const OBJECT_IDENTIFIER_t* in) {
++    if (!in) return std::nullopt;
++    asn_oid_arc_t arcs[MAX_OID_ARCS];
++    const ssize_t count = OBJECT_IDENTIFIER_get_arcs(in, arcs, MAX_OID_ARCS);
++    if (count < 2 || static_cast<size_t>(count) > MAX_OID_ARCS) return std::nullopt;
++    std::string dotted;
++    for (ssize_t i = 0; i < count; i++) {
++        if (i) dotted += '.';
++        dotted += std::to_string(arcs[i]);
++    }
++    return dotted;
++}
++
++E3_RadioTime_t* new_radio_time(const RadioTime& in) {
++    E3_RadioTime_t* out = static_cast<E3_RadioTime_t*>(calloc(1, sizeof(E3_RadioTime_t)));
++    if (!out) return nullptr;
++    out->frame = in.frame;
++    out->slot = in.slot;
++    out->slotsPerFrame = in.slots_per_frame;
++    set_optional(out->hyperFrame, in.hyper_frame);
++    if (in.utc_ns) out->utc = new_unsigned64(*in.utc_ns);
++    set_optional(out->cell, in.cell);
++    return out;
++}
++
++RadioTime get_radio_time(const E3_RadioTime_t& in) {
++    RadioTime out;
++    out.frame = static_cast<uint32_t>(in.frame);
++    out.slot = static_cast<uint32_t>(in.slot);
++    out.slots_per_frame = static_cast<uint32_t>(in.slotsPerFrame);
++    get_optional(in.hyperFrame, out.hyper_frame);
++    if (in.utc) out.utc_ns = get_unsigned64(*in.utc);
++    get_optional(in.cell, out.cell);
++    return out;
++}
++
++// fragmentIndex, fragmentCount and payloadBytes are the same three optional
++// members on E3-IndicationMessage, E3-DAppControlAction and E3-ControlResponse.
++template <typename Asn, typename Msg>
++void set_fragment(Asn* out, const Msg& in) {
++    set_optional(out->fragmentIndex, in.fragment_index);
++    set_optional(out->fragmentCount, in.fragment_count);
++    set_optional(out->payloadBytes, in.payload_bytes);
++}
++
++template <typename Asn, typename Msg>
++void get_fragment(const Asn* in, Msg& out) {
++    get_optional(in->fragmentIndex, out.fragment_index);
++    get_optional(in->fragmentCount, out.fragment_count);
++    get_optional(in->payloadBytes, out.payload_bytes);
++}
+ } // anonymous namespace
+ 
+ // ============================================================================
+@@ -259,7 +435,8 @@ E3_PDU* Asn1E3Encoder::pdu_to_asn1(const Pdu& pdu) const {
+         }
+     }
+ 
+-    
++    bool valid = true;
++
+     switch (pdu.type) {
+         case PduType::SETUP_REQUEST: {
+             const auto* req = std::get_if<SetupRequest>(&pdu.choice);
+@@ -289,6 +466,15 @@ E3_PDU* Asn1E3Encoder::pdu_to_asn1(const Pdu& pdu) const {
+             OCTET_STRING_fromBuf(&asn1_pdu->msg.choice.setupRequest->vendor,
+                 req->vendor.c_str(),
+                 static_cast<int>(req->vendor.size()));
++
++            // Shared grammar.
++            if (req->capabilities) {
++                asn1_pdu->msg.choice.setupRequest->capabilities = new_capabilities(*req->capabilities);
++            }
++            if (req->dapp_instance) {
++                asn1_pdu->msg.choice.setupRequest->dAppInstance =
++                    new_octets(req->dapp_instance->data(), req->dapp_instance->size());
++            }
+             break;
+         }
+         
+@@ -351,6 +537,25 @@ E3_PDU* Asn1E3Encoder::pdu_to_asn1(const Pdu& pdu) const {
+                         reinterpret_cast<const char*>(func.ran_function_data.data()),
+                         static_cast<int>(func.ran_function_data.size()));
+ 
++                    // Shared grammar: what the function is, whatever its number.
++                    if (func.ran_function_name) {
++                        ran_func->ranFunctionName =
++                            new_octets(func.ran_function_name->data(), func.ran_function_name->size());
++                    }
++                    if (func.ran_function_version) {
++                        ran_func->ranFunctionVersion =
++                            new_octets(func.ran_function_version->data(), func.ran_function_version->size());
++                    }
++                    if (func.ran_function_oid) {
++                        ran_func->ranFunctionOid = new_oid(*func.ran_function_oid);
++                        if (!ran_func->ranFunctionOid) {
++                            E3_LOG_ERROR(LOG_TAG) << "RAN function " << func.ran_function_identifier
++                                                  << ": '" << *func.ran_function_oid
++                                                  << "' is not an object identifier";
++                            valid = false;
++                        }
++                    }
++
+                     // Ensure ranFunctionList container is allocated (optional field)
+                     if (!asn1_pdu->msg.choice.setupResponse->ranFunctionList) {
+                         asn1_pdu->msg.choice.setupResponse->ranFunctionList =
+@@ -363,6 +568,17 @@ E3_PDU* Asn1E3Encoder::pdu_to_asn1(const Pdu& pdu) const {
+                 }
+             }
+             set_reason(asn1_pdu->msg.choice.setupResponse, resp->cause, resp->detail);
++
++            // Shared grammar.
++            if (resp->capabilities) {
++                asn1_pdu->msg.choice.setupResponse->capabilities = new_capabilities(*resp->capabilities);
++            }
++            if (resp->ran_instance) {
++                asn1_pdu->msg.choice.setupResponse->ranInstance =
++                    new_octets(resp->ran_instance->data(), resp->ran_instance->size());
++            }
++            set_optional(asn1_pdu->msg.choice.setupResponse->maximumPayloadBytes, resp->maximum_payload_bytes);
++            set_optional(asn1_pdu->msg.choice.setupResponse->maximumFragmentBytes, resp->maximum_fragment_bytes);
+             break;
+         }
+         
+@@ -404,6 +620,11 @@ E3_PDU* Asn1E3Encoder::pdu_to_asn1(const Pdu& pdu) const {
+                     static_cast<long*>(malloc(sizeof(long)));
+                 *asn1_pdu->msg.choice.subscriptionRequest->periodicity = req->periodicity.value();
+             }
++            // Shared grammar. The grammar has no empty subscriptionData: empty is absent.
++            if (req->subscription_data && !req->subscription_data->empty()) {
++                asn1_pdu->msg.choice.subscriptionRequest->subscriptionData =
++                    new_octets(req->subscription_data->data(), req->subscription_data->size());
++            }
+             break;
+         }
+         
+@@ -460,6 +681,22 @@ E3_PDU* Asn1E3Encoder::pdu_to_asn1(const Pdu& pdu) const {
+                 *asn1_pdu->msg.choice.subscriptionResponse->periodicity = resp->periodicity.value();
+             }
+             set_reason(asn1_pdu->msg.choice.subscriptionResponse, resp->cause, resp->detail);
++
++            // Shared grammar.
++            if (resp->shared_region) {
++                const SharedRegion& region = *resp->shared_region;
++                E3_SharedRegion_t* out = static_cast<E3_SharedRegion_t*>(calloc(1, sizeof(E3_SharedRegion_t)));
++                if (!out) { ASN_STRUCT_FREE(asn_DEF_E3_PDU, asn1_pdu); return nullptr; }
++                out->memoryDomain = static_cast<long>(region.memory_domain);
++                OCTET_STRING_fromBuf(&out->regionName, region.region_name.data(),
++                                     static_cast<int>(region.region_name.size()));
++                set_unsigned64(&out->regionBytes, region.region_bytes);
++                out->headerBytes = region.header_bytes;
++                set_unsigned64(&out->rowBytes, region.row_bytes);
++                out->nofRows = region.nof_rows;
++                out->layoutVersion = region.layout_version;
++                asn1_pdu->msg.choice.subscriptionResponse->sharedRegion = out;
++            }
+             break;
+         }
+         
+@@ -479,6 +716,14 @@ E3_PDU* Asn1E3Encoder::pdu_to_asn1(const Pdu& pdu) const {
+             OCTET_STRING_fromBuf(&asn1_pdu->msg.choice.indicationMessage->protocolData,
+                 reinterpret_cast<const char*>(msg->protocol_data.data()),
+                 static_cast<int>(msg->protocol_data.size()));
++
++            // Shared grammar.
++            E3_IndicationMessage_t* out = asn1_pdu->msg.choice.indicationMessage;
++            set_optional(out->subscriptionId, msg->subscription_id);
++            set_optional(out->telemetryIdentifier, msg->telemetry_identifier);
++            if (msg->sequence) out->sequence = new_unsigned64(*msg->sequence);
++            set_fragment(out, *msg);
++            if (msg->radio_time) out->radioTime = new_radio_time(*msg->radio_time);
+             break;
+         }
+         
+@@ -522,6 +767,29 @@ E3_PDU* Asn1E3Encoder::pdu_to_asn1(const Pdu& pdu) const {
+                 }
+                 *asn1_pdu->msg.choice.dAppControlAction->requestAck = 1;
+             }
++
++            // Shared grammar.
++            E3_DAppControlAction_t* out = asn1_pdu->msg.choice.dAppControlAction;
++            set_fragment(out, *action);
++            if (action->target_time) {
++                E3_TimeTarget_t* target = static_cast<E3_TimeTarget_t*>(calloc(1, sizeof(E3_TimeTarget_t)));
++                if (!target) { ASN_STRUCT_FREE(asn_DEF_E3_PDU, asn1_pdu); return nullptr; }
++                switch (action->target_time->kind) {
++                    case TimeTarget::Kind::NEXT:
++                        target->present = E3_TimeTarget_PR_next;
++                        break;
++                    case TimeTarget::Kind::ABSOLUTE:
++                        target->present = E3_TimeTarget_PR_absolute;
++                        target->choice.absolute = new_radio_time(action->target_time->absolute);
++                        break;
++                    case TimeTarget::Kind::RELATIVE_SLOTS:
++                        target->present = E3_TimeTarget_PR_relativeSlots;
++                        target->choice.relativeSlots = action->target_time->relative_slots;
++                        break;
++                }
++                out->targetTime = target;
++            }
++            set_optional(out->validitySlots, action->validity_slots);
+             break;
+         }
+         
+@@ -619,6 +887,10 @@ E3_PDU* Asn1E3Encoder::pdu_to_asn1(const Pdu& pdu) const {
+                     reinterpret_cast<const char*>(resp->control_outcome->data()),
+                     static_cast<int>(resp->control_outcome->size()));
+             }
++
++            // Shared grammar.
++            set_fragment(out, *resp);
++            if (resp->applied_time) out->appliedTime = new_radio_time(*resp->applied_time);
+             break;
+         }
+         
+@@ -639,6 +911,12 @@ E3_PDU* Asn1E3Encoder::pdu_to_asn1(const Pdu& pdu) const {
+             free(asn1_pdu);
+             return nullptr;
+     }
++
++    // A value that has no encoding (an object identifier that is not one).
++    if (!valid) {
++        ASN_STRUCT_FREE(asn_DEF_E3_PDU, asn1_pdu);
++        return nullptr;
++    }
+     
+     return asn1_pdu;
+ }
+@@ -684,6 +962,12 @@ Pdu Asn1E3Encoder::asn1_to_pdu(const E3_PDU* asn1_pdu) const {
+             // Extract vendor string
+             const OCTET_STRING_t* vendor = &asn1_pdu->msg.choice.setupRequest->vendor;
+             req.vendor.assign(reinterpret_cast<const char*>(vendor->buf), vendor->size);
++
++            // Shared grammar.
++            if (asn1_pdu->msg.choice.setupRequest->capabilities) {
++                req.capabilities = get_capabilities(*asn1_pdu->msg.choice.setupRequest->capabilities);
++            }
++            req.dapp_instance = get_identifier(asn1_pdu->msg.choice.setupRequest->dAppInstance);
+             
+             pdu.choice = req;
+             break;
+@@ -739,10 +1023,31 @@ Pdu Asn1E3Encoder::asn1_to_pdu(const E3_PDU* asn1_pdu) const {
+                     func.ran_function_data.assign(
+                         asn_func->ranFunctionData.buf,
+                         asn_func->ranFunctionData.buf + asn_func->ranFunctionData.size);
++
++                    // Shared grammar.
++                    if (asn_func->ranFunctionName && asn_func->ranFunctionName->buf) {
++                        func.ran_function_name = std::string(
++                            reinterpret_cast<const char*>(asn_func->ranFunctionName->buf),
++                            asn_func->ranFunctionName->size);
++                    }
++                    if (asn_func->ranFunctionVersion && asn_func->ranFunctionVersion->buf) {
++                        func.ran_function_version = std::string(
++                            reinterpret_cast<const char*>(asn_func->ranFunctionVersion->buf),
++                            asn_func->ranFunctionVersion->size);
++                    }
++                    func.ran_function_oid = get_oid(asn_func->ranFunctionOid);
+                     resp.ran_function_list.push_back(func);
+                 }
+             }
+             get_reason(asn1_pdu->msg.choice.setupResponse, resp.cause, resp.detail);
++
++            // Shared grammar.
++            if (asn1_pdu->msg.choice.setupResponse->capabilities) {
++                resp.capabilities = get_capabilities(*asn1_pdu->msg.choice.setupResponse->capabilities);
++            }
++            resp.ran_instance = get_identifier(asn1_pdu->msg.choice.setupResponse->ranInstance);
++            get_optional(asn1_pdu->msg.choice.setupResponse->maximumPayloadBytes, resp.maximum_payload_bytes);
++            get_optional(asn1_pdu->msg.choice.setupResponse->maximumFragmentBytes, resp.maximum_fragment_bytes);
+             
+             pdu.choice = resp;
+             break;
+@@ -777,6 +1082,11 @@ Pdu Asn1E3Encoder::asn1_to_pdu(const E3_PDU* asn1_pdu) const {
+             if (asn1_pdu->msg.choice.subscriptionRequest->periodicity) {
+                 req.periodicity = static_cast<uint32_t>(*asn1_pdu->msg.choice.subscriptionRequest->periodicity);
+             }
++            // Shared grammar.
++            if (const OCTET_STRING_t* data = asn1_pdu->msg.choice.subscriptionRequest->subscriptionData;
++                data && data->buf) {
++                req.subscription_data = std::vector<uint8_t>(data->buf, data->buf + data->size);
++            }
+             
+             pdu.choice = req;
+             break;
+@@ -819,6 +1129,22 @@ Pdu Asn1E3Encoder::asn1_to_pdu(const E3_PDU* asn1_pdu) const {
+                     *asn1_pdu->msg.choice.subscriptionResponse->periodicity);
+             }
+             get_reason(asn1_pdu->msg.choice.subscriptionResponse, resp.cause, resp.detail);
++
++            // Shared grammar.
++            if (const E3_SharedRegion_t* in = asn1_pdu->msg.choice.subscriptionResponse->sharedRegion) {
++                SharedRegion region;
++                region.memory_domain = static_cast<MemoryDomain>(in->memoryDomain);
++                if (in->regionName.buf) {
++                    region.region_name.assign(reinterpret_cast<const char*>(in->regionName.buf),
++                                              in->regionName.size);
++                }
++                region.region_bytes = get_unsigned64(in->regionBytes);
++                region.header_bytes = static_cast<uint32_t>(in->headerBytes);
++                region.row_bytes = get_unsigned64(in->rowBytes);
++                region.nof_rows = static_cast<uint32_t>(in->nofRows);
++                region.layout_version = static_cast<uint32_t>(in->layoutVersion);
++                resp.shared_region = region;
++            }
+             
+             pdu.choice = resp;
+             break;
+@@ -834,6 +1160,14 @@ Pdu Asn1E3Encoder::asn1_to_pdu(const E3_PDU* asn1_pdu) const {
+             // Copy protocol data
+             const OCTET_STRING_t* data = &asn1_pdu->msg.choice.indicationMessage->protocolData;
+             msg.protocol_data.assign(data->buf, data->buf + data->size);
++
++            // Shared grammar.
++            const E3_IndicationMessage_t* in = asn1_pdu->msg.choice.indicationMessage;
++            get_optional(in->subscriptionId, msg.subscription_id);
++            get_optional(in->telemetryIdentifier, msg.telemetry_identifier);
++            if (in->sequence) msg.sequence = get_unsigned64(*in->sequence);
++            get_fragment(in, msg);
++            if (in->radioTime) msg.radio_time = get_radio_time(*in->radioTime);
+             
+             pdu.choice = msg;
+             break;
+@@ -855,6 +1189,35 @@ Pdu Asn1E3Encoder::asn1_to_pdu(const E3_PDU* asn1_pdu) const {
+ 
+             const OCTET_STRING_t* data = &asn1_pdu->msg.choice.dAppControlAction->actionData;
+             action.action_data.assign(data->buf, data->buf + data->size);
++
++            // Shared grammar. A target of an alternative this version does not
++            // know is left out.
++            const E3_DAppControlAction_t* in = asn1_pdu->msg.choice.dAppControlAction;
++            get_fragment(in, action);
++            if (in->targetTime) {
++                TimeTarget target;
++                switch (in->targetTime->present) {
++                    case E3_TimeTarget_PR_next:
++                        target.kind = TimeTarget::Kind::NEXT;
++                        action.target_time = target;
++                        break;
++                    case E3_TimeTarget_PR_absolute:
++                        if (in->targetTime->choice.absolute) {
++                            target.kind = TimeTarget::Kind::ABSOLUTE;
++                            target.absolute = get_radio_time(*in->targetTime->choice.absolute);
++                            action.target_time = target;
++                        }
++                        break;
++                    case E3_TimeTarget_PR_relativeSlots:
++                        target.kind = TimeTarget::Kind::RELATIVE_SLOTS;
++                        target.relative_slots = static_cast<uint32_t>(in->targetTime->choice.relativeSlots);
++                        action.target_time = target;
++                        break;
++                    default:
++                        break;
++                }
++            }
++            get_optional(in->validitySlots, action.validity_slots);
+             
+             pdu.choice = action;
+             break;
+@@ -923,6 +1286,10 @@ Pdu Asn1E3Encoder::asn1_to_pdu(const E3_PDU* asn1_pdu) const {
+                     in->controlOutcome->buf, in->controlOutcome->buf + in->controlOutcome->size);
+             }
+ 
++            // Shared grammar.
++            get_fragment(in, resp);
++            if (in->appliedTime) resp.applied_time = get_radio_time(*in->appliedTime);
++
+             pdu.choice = resp;
+             break;
+         }
+diff --git a/src/encoder/protobuf_encoder.cpp b/src/encoder/protobuf_encoder.cpp
+index c5e2e19..500bea6 100644
+--- a/src/encoder/protobuf_encoder.cpp
++++ b/src/encoder/protobuf_encoder.cpp
+@@ -10,6 +10,7 @@
+ 
+ #include "e3ap-1.0.0.pb.h"
+ 
++#include <algorithm>
+ #include <string>
+ #include <vector>
+ 
+@@ -54,6 +55,53 @@ std::vector<uint8_t> to_bytes(const std::string& s) {
+     return std::vector<uint8_t>(s.begin(), s.end());
+ }
+ 
++// ---------------------------------------------------------------------------
++// Shared grammar: the additions libe3 and OCUDU share, fields 100 and up.
++// ---------------------------------------------------------------------------
++
++// E3-Identifier is sixteen bytes; anything else reads as absent.
++std::optional<Identifier> to_identifier(const std::string& s) {
++    if (s.size() != std::tuple_size<Identifier>::value) return std::nullopt;
++    Identifier id;
++    std::copy(s.begin(), s.end(), id.begin());
++    return id;
++}
++
++void set_radio_time(pb::RadioTime* m, const RadioTime& s) {
++    m->set_frame(s.frame);
++    m->set_slot(s.slot);
++    m->set_slots_per_frame(s.slots_per_frame);
++    if (s.hyper_frame) m->set_hyper_frame(*s.hyper_frame);
++    if (s.utc_ns) m->set_utc(*s.utc_ns);
++    if (s.cell) m->set_cell(*s.cell);
++}
++
++RadioTime get_radio_time(const pb::RadioTime& m) {
++    RadioTime s;
++    s.frame = m.frame();
++    s.slot = m.slot();
++    s.slots_per_frame = m.slots_per_frame();
++    if (m.has_hyper_frame()) s.hyper_frame = m.hyper_frame();
++    if (m.has_utc()) s.utc_ns = m.utc();
++    if (m.has_cell()) s.cell = m.cell();
++    return s;
++}
++
++// The same three optional fields sit on indications, dApp controls and control responses.
++template <typename PbMsg, typename Msg>
++void set_fragment(PbMsg* m, const Msg& s) {
++    if (s.fragment_index) m->set_fragment_index(*s.fragment_index);
++    if (s.fragment_count) m->set_fragment_count(*s.fragment_count);
++    if (s.payload_bytes) m->set_payload_bytes(*s.payload_bytes);
++}
++
++template <typename PbMsg, typename Msg>
++void get_fragment(const PbMsg& m, Msg& s) {
++    if (m.has_fragment_index()) s.fragment_index = m.fragment_index();
++    if (m.has_fragment_count()) s.fragment_count = m.fragment_count();
++    if (m.has_payload_bytes()) s.payload_bytes = m.payload_bytes();
++}
++
+ } // namespace
+ 
+ bool ProtobufE3Encoder::pdu_to_proto(const Pdu& pdu, pb::E3Pdu& out) const {
+@@ -69,6 +117,8 @@ bool ProtobufE3Encoder::pdu_to_proto(const Pdu& pdu, pb::E3Pdu& out) const {
+             m->set_dapp_name(s->dapp_name);
+             m->set_dapp_version(s->dapp_version);
+             m->set_vendor(s->vendor);
++            if (s->capabilities) m->set_capabilities(*s->capabilities);
++            if (s->dapp_instance) m->set_dapp_instance(s->dapp_instance->data(), s->dapp_instance->size());
+             return true;
+         }
+         case PduType::SETUP_RESPONSE: {
+@@ -86,8 +136,15 @@ bool ProtobufE3Encoder::pdu_to_proto(const Pdu& pdu, pb::E3Pdu& out) const {
+                 for (auto t : rf.telemetry_identifier_list) pf->add_telemetry_identifier_list(t);
+                 for (auto c : rf.control_identifier_list) pf->add_control_identifier_list(c);
+                 pf->set_ran_function_data(rf.ran_function_data.data(), rf.ran_function_data.size());
++                if (rf.ran_function_name) pf->set_ran_function_name(*rf.ran_function_name);
++                if (rf.ran_function_version) pf->set_ran_function_version(*rf.ran_function_version);
++                if (rf.ran_function_oid) pf->set_ran_function_oid(*rf.ran_function_oid);
+             }
+             set_reason(m, *s);
++            if (s->capabilities) m->set_capabilities(*s->capabilities);
++            if (s->ran_instance) m->set_ran_instance(s->ran_instance->data(), s->ran_instance->size());
++            if (s->maximum_payload_bytes) m->set_maximum_payload_bytes(*s->maximum_payload_bytes);
++            if (s->maximum_fragment_bytes) m->set_maximum_fragment_bytes(*s->maximum_fragment_bytes);
+             return true;
+         }
+         case PduType::SUBSCRIPTION_REQUEST: {
+@@ -100,6 +157,9 @@ bool ProtobufE3Encoder::pdu_to_proto(const Pdu& pdu, pb::E3Pdu& out) const {
+             for (auto c : s->control_identifier_list) m->add_control_identifier_list(c);
+             if (s->subscription_time) m->set_subscription_time(*s->subscription_time);
+             if (s->periodicity) m->set_periodicity(*s->periodicity);
++            if (s->subscription_data && !s->subscription_data->empty()) {
++                m->set_subscription_data(s->subscription_data->data(), s->subscription_data->size());
++            }
+             return true;
+         }
+         case PduType::SUBSCRIPTION_DELETE: {
+@@ -129,6 +189,16 @@ bool ProtobufE3Encoder::pdu_to_proto(const Pdu& pdu, pb::E3Pdu& out) const {
+             if (s->ran_function_identifier) m->set_ran_function_identifier(*s->ran_function_identifier);
+             if (s->periodicity) m->set_periodicity(*s->periodicity);
+             set_reason(m, *s);
++            if (s->shared_region) {
++                auto* r = m->mutable_shared_region();
++                r->set_memory_domain(static_cast<pb::MemoryDomain>(static_cast<int>(s->shared_region->memory_domain)));
++                r->set_region_name(s->shared_region->region_name);
++                r->set_region_bytes(s->shared_region->region_bytes);
++                r->set_header_bytes(s->shared_region->header_bytes);
++                r->set_row_bytes(s->shared_region->row_bytes);
++                r->set_nof_rows(s->shared_region->nof_rows);
++                r->set_layout_version(s->shared_region->layout_version);
++            }
+             return true;
+         }
+         case PduType::INDICATION_MESSAGE: {
+@@ -138,6 +208,11 @@ bool ProtobufE3Encoder::pdu_to_proto(const Pdu& pdu, pb::E3Pdu& out) const {
+             m->set_dapp_identifier(s->dapp_identifier);
+             m->set_ran_function_identifier(s->ran_function_identifier);
+             m->set_protocol_data(s->protocol_data.data(), s->protocol_data.size());
++            if (s->subscription_id) m->set_subscription_id(*s->subscription_id);
++            if (s->telemetry_identifier) m->set_telemetry_identifier(*s->telemetry_identifier);
++            if (s->sequence) m->set_sequence(*s->sequence);
++            set_fragment(m, *s);
++            if (s->radio_time) set_radio_time(m->mutable_radio_time(), *s->radio_time);
+             return true;
+         }
+         case PduType::DAPP_CONTROL_ACTION: {
+@@ -150,6 +225,16 @@ bool ProtobufE3Encoder::pdu_to_proto(const Pdu& pdu, pb::E3Pdu& out) const {
+             m->set_sequence_id(s->sequence_id);
+             m->set_request_ack(s->request_ack);
+             m->set_action_data(s->action_data.data(), s->action_data.size());
++            set_fragment(m, *s);
++            if (s->target_time) {
++                auto* t = m->mutable_target_time();
++                switch (s->target_time->kind) {
++                    case TimeTarget::Kind::NEXT: t->set_next(true); break;
++                    case TimeTarget::Kind::ABSOLUTE: set_radio_time(t->mutable_absolute(), s->target_time->absolute); break;
++                    case TimeTarget::Kind::RELATIVE_SLOTS: t->set_relative_slots(s->target_time->relative_slots); break;
++                }
++            }
++            if (s->validity_slots) m->set_validity_slots(*s->validity_slots);
+             return true;
+         }
+         case PduType::DAPP_REPORT: {
+@@ -202,6 +287,8 @@ bool ProtobufE3Encoder::pdu_to_proto(const Pdu& pdu, pb::E3Pdu& out) const {
+             if (s->control_outcome && !s->control_outcome->empty()) {
+                 m->set_control_outcome(s->control_outcome->data(), s->control_outcome->size());
+             }
++            set_fragment(m, *s);
++            if (s->applied_time) set_radio_time(m->mutable_applied_time(), *s->applied_time);
+             return true;
+         }
+     }
+@@ -221,6 +308,8 @@ Pdu ProtobufE3Encoder::proto_to_pdu(const pb::E3Pdu& proto) const {
+             s.dapp_name = m.dapp_name();
+             s.dapp_version = m.dapp_version();
+             s.vendor = m.vendor();
++            if (m.has_capabilities()) s.capabilities = m.capabilities();
++            if (m.has_dapp_instance()) s.dapp_instance = to_identifier(m.dapp_instance());
+             pdu.type = PduType::SETUP_REQUEST;
+             pdu.choice = std::move(s);
+             break;
+@@ -242,9 +331,16 @@ Pdu ProtobufE3Encoder::proto_to_pdu(const pb::E3Pdu& proto) const {
+                 for (int j = 0; j < pf.control_identifier_list_size(); ++j)
+                     rf.control_identifier_list.push_back(pf.control_identifier_list(j));
+                 rf.ran_function_data = to_bytes(pf.ran_function_data());
++                if (pf.has_ran_function_name()) rf.ran_function_name = pf.ran_function_name();
++                if (pf.has_ran_function_version()) rf.ran_function_version = pf.ran_function_version();
++                if (pf.has_ran_function_oid()) rf.ran_function_oid = pf.ran_function_oid();
+                 s.ran_function_list.push_back(std::move(rf));
+             }
+             get_reason(m, s);
++            if (m.has_capabilities()) s.capabilities = m.capabilities();
++            if (m.has_ran_instance()) s.ran_instance = to_identifier(m.ran_instance());
++            if (m.has_maximum_payload_bytes()) s.maximum_payload_bytes = m.maximum_payload_bytes();
++            if (m.has_maximum_fragment_bytes()) s.maximum_fragment_bytes = m.maximum_fragment_bytes();
+             pdu.type = PduType::SETUP_RESPONSE;
+             pdu.choice = std::move(s);
+             break;
+@@ -260,6 +356,7 @@ Pdu ProtobufE3Encoder::proto_to_pdu(const pb::E3Pdu& proto) const {
+                 s.control_identifier_list.push_back(m.control_identifier_list(j));
+             if (m.has_subscription_time()) s.subscription_time = m.subscription_time();
+             if (m.has_periodicity()) s.periodicity = m.periodicity();
++            if (m.has_subscription_data()) s.subscription_data = to_bytes(m.subscription_data());
+             pdu.type = PduType::SUBSCRIPTION_REQUEST;
+             pdu.choice = std::move(s);
+             break;
+@@ -291,6 +388,18 @@ Pdu ProtobufE3Encoder::proto_to_pdu(const pb::E3Pdu& proto) const {
+             if (m.has_ran_function_identifier()) s.ran_function_identifier = m.ran_function_identifier();
+             if (m.has_periodicity()) s.periodicity = m.periodicity();
+             get_reason(m, s);
++            if (m.has_shared_region()) {
++                const auto& r = m.shared_region();
++                SharedRegion region;
++                region.memory_domain = static_cast<MemoryDomain>(static_cast<int>(r.memory_domain()));
++                region.region_name = r.region_name();
++                region.region_bytes = r.region_bytes();
++                region.header_bytes = r.header_bytes();
++                region.row_bytes = r.row_bytes();
++                region.nof_rows = r.nof_rows();
++                region.layout_version = r.layout_version();
++                s.shared_region = region;
++            }
+             pdu.type = PduType::SUBSCRIPTION_RESPONSE;
+             pdu.choice = std::move(s);
+             break;
+@@ -301,6 +410,11 @@ Pdu ProtobufE3Encoder::proto_to_pdu(const pb::E3Pdu& proto) const {
+             s.dapp_identifier = m.dapp_identifier();
+             s.ran_function_identifier = m.ran_function_identifier();
+             s.protocol_data = to_bytes(m.protocol_data());
++            if (m.has_subscription_id()) s.subscription_id = m.subscription_id();
++            if (m.has_telemetry_identifier()) s.telemetry_identifier = m.telemetry_identifier();
++            if (m.has_sequence()) s.sequence = m.sequence();
++            get_fragment(m, s);
++            if (m.has_radio_time()) s.radio_time = get_radio_time(m.radio_time());
+             pdu.type = PduType::INDICATION_MESSAGE;
+             pdu.choice = std::move(s);
+             break;
+@@ -314,6 +428,31 @@ Pdu ProtobufE3Encoder::proto_to_pdu(const pb::E3Pdu& proto) const {
+             s.sequence_id = m.sequence_id();
+             s.request_ack = m.request_ack();
+             s.action_data = to_bytes(m.action_data());
++            get_fragment(m, s);
++            if (m.has_target_time()) {
++                // A target of a case this version does not know is left out.
++                const auto& t = m.target_time();
++                TimeTarget target;
++                switch (t.target_case()) {
++                    case pb::TimeTarget::kNext:
++                        target.kind = TimeTarget::Kind::NEXT;
++                        s.target_time = target;
++                        break;
++                    case pb::TimeTarget::kAbsolute:
++                        target.kind = TimeTarget::Kind::ABSOLUTE;
++                        target.absolute = get_radio_time(t.absolute());
++                        s.target_time = target;
++                        break;
++                    case pb::TimeTarget::kRelativeSlots:
++                        target.kind = TimeTarget::Kind::RELATIVE_SLOTS;
++                        target.relative_slots = t.relative_slots();
++                        s.target_time = target;
++                        break;
++                    case pb::TimeTarget::TARGET_NOT_SET:
++                        break;
++                }
++            }
++            if (m.has_validity_slots()) s.validity_slots = m.validity_slots();
+             pdu.type = PduType::DAPP_CONTROL_ACTION;
+             pdu.choice = std::move(s);
+             break;
+@@ -369,6 +508,8 @@ Pdu ProtobufE3Encoder::proto_to_pdu(const pb::E3Pdu& proto) const {
+             s.response_code = from_pb_response_code(m.response_code());
+             get_reason(m, s);
+             if (m.has_control_outcome()) s.control_outcome = to_bytes(m.control_outcome());
++            get_fragment(m, s);
++            if (m.has_applied_time()) s.applied_time = get_radio_time(m.applied_time());
+             pdu.type = PduType::CONTROL_RESPONSE;
+             pdu.choice = std::move(s);
+             break;
+diff --git a/swig/libe3.i b/swig/libe3.i
+index cb13f78..aa7dad8 100644
+--- a/swig/libe3.i
++++ b/swig/libe3.i
+@@ -120,6 +120,10 @@ namespace std {
+ %ignore libe3::EncodedMessage;
+ %ignore libe3::Pdu::get_if;
+ %ignore libe3::RanFunctionDef;
++%ignore libe3::RadioTime;
++%ignore libe3::TimeTarget;
++%ignore libe3::SharedRegion;
++%ignore libe3::has_capability;
+ %ignore libe3::RanFunctionDefinition;
+ %ignore libe3::DAppEntry;
+ %ignore libe3::SubscriptionEntry;
+diff --git a/tests/test_asn1_golden.cpp b/tests/test_asn1_golden.cpp
+index ef3f7b4..27305c6 100644
+--- a/tests/test_asn1_golden.cpp
++++ b/tests/test_asn1_golden.cpp
+@@ -226,6 +226,103 @@ std::vector<Golden> goldens() {
+     response_refused.detail = "no subscription to this RAN function";
+     out.push_back({"ControlResponseRefused", make(PduType::CONTROL_RESPONSE, response_refused), "4029081861684accc3cd155b0029000600000000a000246e6f20737562736372697074696f6e20746f20746869732052414e2066756e6374696f6e"});
+ 
++    // Shared grammar: the additions libe3 and OCUDU share, in the shape OCUDU pins
++    // too. Each vector is one of the PDUs above with additions set.
++    Identifier dapp_instance;
++    Identifier ran_instance;
++    for (size_t i = 0; i < dapp_instance.size(); ++i) {
++        dapp_instance[i] = static_cast<uint8_t>(i);
++        ran_instance[i] = static_cast<uint8_t>(0x10 + i);
++    }
++    RadioTime radio_time;
++    radio_time.frame = 513;
++    radio_time.slot = 7;
++    radio_time.slots_per_frame = 20;
++    RadioTime radio_time_full = radio_time;
++    radio_time_full.hyper_frame = 3;
++    radio_time_full.utc_ns = kTimestamp;
++    radio_time_full.cell = 2;
++
++    SetupRequest setup_request_shared = setup_request;
++    setup_request_shared.capabilities =
++        capability_bit(Capability::FRAGMENTATION) | capability_bit(Capability::RADIO_TIME);
++    setup_request_shared.dapp_instance = dapp_instance;
++    out.push_back({"SetupRequestShared", make(PduType::SETUP_REQUEST, setup_request_shared), "4029081861684accc3cd150480312e302e3028766563746f722d6461707020302e312e331c77696e65736c616203800208a010000102030405060708090a0b0c0d0e0f"});
++
++    SetupResponse setup_response_shared = setup_response;
++    setup_response_shared.capabilities = capability_bit(Capability::FRAGMENTATION);
++    setup_response_shared.ran_instance = ran_instance;
++    setup_response_shared.maximum_payload_bytes = 16777216;
++    setup_response_shared.maximum_fragment_bytes = 32768;
++    setup_response_shared.ran_function_list[0].ran_function_name = "E3SM-SPECTRUM";
++    setup_response_shared.ran_function_list[0].ran_function_version = "1.0.0";
++    setup_response_shared.ran_function_list[0].ran_function_oid = "1.3.6.1.4.1.53148.1.1.2.2";
++    out.push_back({"SetupResponseShared", make(PduType::SETUP_RESPONSE, setup_response_shared), "4029081861684accc3cd150f802912766563746f722d72616e20312e302e3000060300000002000000010001000002dead05c00e304533534d2d535045435452554d0620312e302e300d0c2b06010401839f1c010102020c7802008010101112131415161718191a1b1c1d1e1f0480ffffff027fff"});
++
++    SubscriptionRequest subscription_request_shared = subscription_request;
++    subscription_request_shared.subscription_data = std::vector<uint8_t>{1, 2, 3};
++    out.push_back({"SubscriptionRequestShared",
++                   make(PduType::SUBSCRIPTION_REQUEST, subscription_request_shared), "4029081861684accc3cd1517000600000002000000010000003c006407000403010203"});
++
++    SubscriptionResponse subscription_response_shared = subscription_granted;
++    SharedRegion region;
++    region.memory_domain = MemoryDomain::POSIX_SHARED;
++    region.region_name = "/e3-region-1";
++    region.region_bytes = 1048576;
++    region.header_bytes = 64;
++    region.row_bytes = 65536;
++    region.nof_rows = 15;
++    region.layout_version = 1;
++    subscription_response_shared.shared_region = region;
++    out.push_back({"SubscriptionResponseShared",
++                   make(PduType::SUBSCRIPTION_RESPONSE, subscription_response_shared), "4029081861684accc3cd152780290006000000000200000001000008700200000200642421602f65332d726567696f6e2d31000000000010000000400000000000010000000e0001"});
++
++    IndicationMessage indication_shared = indication;
++    indication_shared.subscription_id = 1;
++    indication_shared.telemetry_identifier = 2;
++    indication_shared.sequence = 1;
++    indication_shared.radio_time = radio_time_full;
++    out.push_back({"IndicationMessageShared", make(PduType::INDICATION_MESSAGE, indication_shared), "4029081861684accc3cd152c00060000000f0102030405060708090a0b0c0d0e0f100fc2020000020001080000000000000001137002010007001300031861684accc3cd150002"});
++
++    // The second of three pieces of a payload of 70000 bytes.
++    IndicationMessage indication_fragment = indication;
++    indication_fragment.subscription_id = 1;
++    indication_fragment.sequence = 1;
++    indication_fragment.fragment_index = 1;
++    indication_fragment.fragment_count = 3;
++    indication_fragment.payload_bytes = 70000;
++    out.push_back({"IndicationMessageFragment", make(PduType::INDICATION_MESSAGE, indication_fragment), "4029081861684accc3cd152c00060000000f0102030405060708090a0b0c0d0e0f100f78020000080000000000000001020001020002048001116f"});
++
++    DAppControlAction control_shared = control;
++    TimeTarget target;
++    target.kind = TimeTarget::Kind::ABSOLUTE;
++    target.absolute = radio_time;
++    control_shared.target_time = target;
++    control_shared.validity_slots = 100;
++    out.push_back({"DAppControlActionShared", make(PduType::DAPP_CONTROL_ACTION, control_shared), "4029081861684accc3cd15340006000000000001aabb0a180720020100070013020064"});
++
++    DAppControlAction control_fragment = control;
++    control_fragment.fragment_index = 0;
++    control_fragment.fragment_count = 2;
++    control_fragment.payload_bytes = 40000;
++    out.push_back({"DAppControlActionFragment", make(PduType::DAPP_CONTROL_ACTION, control_fragment), "4029081861684accc3cd15340006000000000001aabb0ae002000002000103409c3f"});
++
++    ControlResponse response_shared = response_with_outcome;
++    response_shared.applied_time = radio_time_full;
++    out.push_back({"ControlResponseShared", make(PduType::CONTROL_RESPONSE, response_shared), "4029081861684accc3cd155c8029000600000000000001cafe0620137002010007001300031861684accc3cd150002"});
++
++    ControlResponse response_fragment = response_with_outcome;
++    response_fragment.fragment_index = 0;
++    response_fragment.fragment_count = 2;
++    response_fragment.payload_bytes = 40000;
++    out.push_back({"ControlResponseFragment", make(PduType::CONTROL_RESPONSE, response_fragment), "4029081861684accc3cd155c8029000600000000000001cafe07c002000002000103409c3f"});
++
++    ControlResponse response_late = response_refused;
++    response_late.cause = Cause::TARGET_TIME_MISSED;
++    response_late.detail = "the target slot has passed";
++    response_late.applied_time = radio_time;
++    out.push_back({"ControlResponseTargetTimeMissed", make(PduType::CONTROL_RESPONSE, response_late), "4029081861684accc3cd155f0029000600000000c000001a7468652074617267657420736c6f74206861732070617373656406200700020100070013"});
++
+     return out;
+ }
+ 
+diff --git a/tests/test_shared_grammar_encoders.cpp b/tests/test_shared_grammar_encoders.cpp
+new file mode 100644
+index 0000000..b832e8b
+--- /dev/null
++++ b/tests/test_shared_grammar_encoders.cpp
+@@ -0,0 +1,617 @@
++/**
++ * @file test_shared_grammar_encoders.cpp
++ * @brief The shared-grammar additions go through ASN.1 and Protocol Buffers alike.
++ *
++ * The additions libe3 shares with OCUDU (see docs/interop.md) are optional
++ * members of the PDU structs. For every one of them, alone and all together:
++ *
++ *   1. each encoder returns what it was given (round trip);
++ *   2. the ASN.1 and the Protobuf encoder return the same structure, so a
++ *      member that one of them drops or misplaces shows as a disagreement;
++ *   3. a message that sets none of them decodes with none of them set.
++ *
++ * JSON is left out on purpose: it does not carry the additions.
++ *
++ * The ASN.1 cases at the end pin what the grammar constrains: the length of the
++ * capability bit string, the ranges, and the form of an object identifier.
++ *
++ * SPDX-FileCopyrightText: Copyright (c) 2026 Northeastern University
++ * SPDX-License-Identifier: Apache-2.0
++ */
++
++#include "test_framework.hpp"
++#include "libe3/e3_encoder.hpp"
++#include "libe3/types.hpp"
++
++#include <cstdio>
++#include <functional>
++#include <string>
++#include <vector>
++
++using namespace libe3;
++
++namespace {
++
++std::vector<EncodingFormat> encoders() {
++    std::vector<EncodingFormat> formats;
++    for (auto f : {EncodingFormat::ASN1, EncodingFormat::PROTOBUF}) {
++        if (create_encoder(f) != nullptr) formats.push_back(f);
++    }
++    return formats;
++}
++
++const char* format_name(EncodingFormat f) {
++    return f == EncodingFormat::ASN1 ? "ASN.1" : "protobuf";
++}
++
++// ---------------------------------------------------------------------------
++// Equality of the messages that have shared additions, every member included.
++// ---------------------------------------------------------------------------
++
++bool same(const RanFunctionDef& a, const RanFunctionDef& b) {
++    return a.ran_function_identifier == b.ran_function_identifier
++        && a.telemetry_identifier_list == b.telemetry_identifier_list
++        && a.control_identifier_list == b.control_identifier_list
++        && a.ran_function_data == b.ran_function_data
++        && a.ran_function_name == b.ran_function_name
++        && a.ran_function_version == b.ran_function_version
++        && a.ran_function_oid == b.ran_function_oid;
++}
++
++bool same(const SetupRequest& a, const SetupRequest& b) {
++    return a.e3ap_protocol_version == b.e3ap_protocol_version && a.dapp_name == b.dapp_name
++        && a.dapp_version == b.dapp_version && a.vendor == b.vendor
++        && a.capabilities == b.capabilities && a.dapp_instance == b.dapp_instance;
++}
++
++bool same(const SetupResponse& a, const SetupResponse& b) {
++    if (a.ran_function_list.size() != b.ran_function_list.size()) return false;
++    for (size_t i = 0; i < a.ran_function_list.size(); ++i) {
++        if (!same(a.ran_function_list[i], b.ran_function_list[i])) return false;
++    }
++    return a.request_id == b.request_id && a.response_code == b.response_code
++        && a.e3ap_protocol_version == b.e3ap_protocol_version && a.dapp_identifier == b.dapp_identifier
++        && a.ran_identifier == b.ran_identifier && a.cause == b.cause && a.detail == b.detail
++        && a.capabilities == b.capabilities && a.ran_instance == b.ran_instance
++        && a.maximum_payload_bytes == b.maximum_payload_bytes
++        && a.maximum_fragment_bytes == b.maximum_fragment_bytes;
++}
++
++bool same(const SubscriptionRequest& a, const SubscriptionRequest& b) {
++    return a.dapp_identifier == b.dapp_identifier && a.ran_function_identifier == b.ran_function_identifier
++        && a.telemetry_identifier_list == b.telemetry_identifier_list
++        && a.control_identifier_list == b.control_identifier_list
++        && a.subscription_time == b.subscription_time && a.periodicity == b.periodicity
++        && a.subscription_data == b.subscription_data;
++}
++
++bool same(const SubscriptionResponse& a, const SubscriptionResponse& b) {
++    return a.request_id == b.request_id && a.dapp_identifier == b.dapp_identifier
++        && a.response_code == b.response_code && a.subscription_id == b.subscription_id
++        && a.telemetry_identifier_list == b.telemetry_identifier_list
++        && a.control_identifier_list == b.control_identifier_list
++        && a.ran_function_identifier == b.ran_function_identifier && a.periodicity == b.periodicity
++        && a.cause == b.cause && a.detail == b.detail && a.shared_region == b.shared_region;
++}
++
++bool same(const IndicationMessage& a, const IndicationMessage& b) {
++    return a.dapp_identifier == b.dapp_identifier && a.ran_function_identifier == b.ran_function_identifier
++        && a.protocol_data == b.protocol_data && a.subscription_id == b.subscription_id
++        && a.telemetry_identifier == b.telemetry_identifier && a.sequence == b.sequence
++        && a.fragment_index == b.fragment_index && a.fragment_count == b.fragment_count
++        && a.payload_bytes == b.payload_bytes && a.radio_time == b.radio_time;
++}
++
++bool same(const DAppControlAction& a, const DAppControlAction& b) {
++    return a.dapp_identifier == b.dapp_identifier && a.ran_function_identifier == b.ran_function_identifier
++        && a.control_identifier == b.control_identifier && a.sequence_id == b.sequence_id
++        && a.request_ack == b.request_ack && a.action_data == b.action_data
++        && a.fragment_index == b.fragment_index && a.fragment_count == b.fragment_count
++        && a.payload_bytes == b.payload_bytes && a.target_time == b.target_time
++        && a.validity_slots == b.validity_slots;
++}
++
++bool same(const ControlResponse& a, const ControlResponse& b) {
++    return a.request_id == b.request_id && a.dapp_identifier == b.dapp_identifier
++        && a.ran_function_identifier == b.ran_function_identifier
++        && a.control_identifier == b.control_identifier && a.response_code == b.response_code
++        && a.cause == b.cause && a.detail == b.detail && a.control_outcome == b.control_outcome
++        && a.fragment_index == b.fragment_index && a.fragment_count == b.fragment_count
++        && a.payload_bytes == b.payload_bytes && a.applied_time == b.applied_time;
++}
++
++// The messages without a shared addition are compared by test_encoder_equivalence.
++template <typename T>
++bool same(const T&, const T&) { return true; }
++
++bool same(const Pdu& a, const Pdu& b) {
++    if (a.type != b.type || a.message_id != b.message_id || a.timestamp != b.timestamp) return false;
++    if (a.choice.index() != b.choice.index()) return false;
++    return std::visit(
++        [&b](const auto& lhs) {
++            using T = std::decay_t<decltype(lhs)>;
++            return same(lhs, std::get<T>(b.choice));
++        },
++        a.choice);
++}
++
++// ---------------------------------------------------------------------------
++// Samples: each message without an addition, with each addition alone, and
++// with all of them.
++// ---------------------------------------------------------------------------
++
++struct Sample {
++    std::string name;
++    Pdu pdu;
++};
++
++template <typename T>
++Pdu make(PduType type, const T& message) {
++    Pdu pdu(type);
++    pdu.message_id = 917;
++    pdu.timestamp = 1787097600123456789ULL;
++    pdu.choice = message;
++    return pdu;
++}
++
++Identifier identifier(uint8_t first) {
++    Identifier id;
++    for (size_t i = 0; i < id.size(); ++i) id[i] = static_cast<uint8_t>(first + i);
++    return id;
++}
++
++RadioTime radio_time(bool with_optionals) {
++    RadioTime t;
++    t.frame = 1023;
++    t.slot = 19;
++    t.slots_per_frame = 20;
++    if (with_optionals) {
++        t.hyper_frame = 512;
++        t.utc_ns = 1787097600123456789ULL;
++        t.cell = 65535;
++    }
++    return t;
++}
++
++/// Adds `base`, then `base` with each of `additions` alone, then with all of them.
++template <typename T>
++void variants(std::vector<Sample>& out, const char* name, PduType type, const T& base,
++              const std::vector<std::pair<const char*, std::function<void(T&)>>>& additions) {
++    out.push_back({std::string(name) + "/none", make(type, base)});
++    T all = base;
++    for (const auto& [what, set] : additions) {
++        T one = base;
++        set(one);
++        set(all);
++        out.push_back({std::string(name) + "/" + what, make(type, one)});
++    }
++    out.push_back({std::string(name) + "/all", make(type, all)});
++}
++
++std::vector<Sample> samples() {
++    std::vector<Sample> out;
++
++    SetupRequest setup_request;
++    setup_request.e3ap_protocol_version = "1.0.0";
++    setup_request.dapp_name = "shared-dapp";
++    setup_request.dapp_version = "2.3.4";
++    setup_request.vendor = "wineslab";
++    variants<SetupRequest>(out, "SetupRequest", PduType::SETUP_REQUEST, setup_request, {
++        {"capabilities", [](SetupRequest& m) {
++            m.capabilities = capability_bit(Capability::FRAGMENTATION) | capability_bit(Capability::RADIO_TIME);
++        }},
++        {"dapp_instance", [](SetupRequest& m) { m.dapp_instance = identifier(0x10); }},
++    });
++
++    RanFunctionDef function;
++    function.ran_function_identifier = 5;
++    function.telemetry_identifier_list = {1, 2, 3};
++    function.control_identifier_list = {4};
++    function.ran_function_data = {0xde, 0xad};
++    SetupResponse setup_response;
++    setup_response.request_id = 917;
++    setup_response.response_code = ResponseCode::POSITIVE;
++    setup_response.e3ap_protocol_version = "1.0.0";
++    setup_response.dapp_identifier = 42;
++    setup_response.ran_identifier = "ran-node-1";
++    setup_response.ran_function_list = {function, function};
++    setup_response.ran_function_list[1].ran_function_identifier = 6;
++    variants<SetupResponse>(out, "SetupResponse", PduType::SETUP_RESPONSE, setup_response, {
++        {"capabilities", [](SetupResponse& m) { m.capabilities = capability_bit(Capability::FRAGMENTATION); }},
++        {"ran_instance", [](SetupResponse& m) { m.ran_instance = identifier(0xa0); }},
++        {"maximum_payload_bytes", [](SetupResponse& m) { m.maximum_payload_bytes = 16777216; }},
++        {"maximum_fragment_bytes", [](SetupResponse& m) { m.maximum_fragment_bytes = 32768; }},
++        // On the first function only, so the second shows that the list stays aligned.
++        {"ran_function_name", [](SetupResponse& m) { m.ran_function_list[0].ran_function_name = "E3SM-SPECTRUM"; }},
++        {"ran_function_version", [](SetupResponse& m) { m.ran_function_list[0].ran_function_version = "1.0.0"; }},
++        {"ran_function_oid", [](SetupResponse& m) {
++            m.ran_function_list[0].ran_function_oid = "1.3.6.1.4.1.53148.1.1.2.2";
++        }},
++        {"second_function_name", [](SetupResponse& m) { m.ran_function_list[1].ran_function_name = "L1-KPM"; }},
++    });
++    SetupResponse setup_refused;
++    setup_refused.request_id = 917;
++    setup_refused.response_code = ResponseCode::NEGATIVE;
++    setup_refused.ran_identifier = "ran-node-1";
++    setup_refused.cause = Cause::UNSUPPORTED_PROTOCOL_VERSION;
++    setup_refused.detail = "unsupported version";
++    variants<SetupResponse>(out, "SetupResponseRefused", PduType::SETUP_RESPONSE, setup_refused, {
++        {"ran_instance", [](SetupResponse& m) { m.ran_instance = identifier(0xa0); }},
++    });
++
++    SubscriptionRequest subscription_request;
++    subscription_request.dapp_identifier = 42;
++    subscription_request.ran_function_identifier = 5;
++    subscription_request.telemetry_identifier_list = {1, 2};
++    subscription_request.subscription_time = 600;
++    subscription_request.periodicity = 100000;
++    variants<SubscriptionRequest>(out, "SubscriptionRequest", PduType::SUBSCRIPTION_REQUEST, subscription_request, {
++        {"subscription_data", [](SubscriptionRequest& m) { m.subscription_data = std::vector<uint8_t>{1, 2, 3}; }},
++    });
++
++    SubscriptionResponse subscription_response;
++    subscription_response.request_id = 917;
++    subscription_response.dapp_identifier = 42;
++    subscription_response.response_code = ResponseCode::POSITIVE;
++    subscription_response.subscription_id = 7;
++    subscription_response.telemetry_identifier_list = std::vector<uint32_t>{1, 2};
++    subscription_response.ran_function_identifier = 5;
++    subscription_response.periodicity = 100000;
++    variants<SubscriptionResponse>(out, "SubscriptionResponse", PduType::SUBSCRIPTION_RESPONSE,
++                                   subscription_response, {
++        {"shared_region", [](SubscriptionResponse& m) {
++            SharedRegion region;
++            region.memory_domain = MemoryDomain::SHARED_FD;
++            region.region_name = "/e3-region-7";
++            region.region_bytes = 0x0000000102030405ULL;
++            region.header_bytes = 64;
++            region.row_bytes = 1ULL << 21;
++            region.nof_rows = 16;
++            region.layout_version = 1;
++            m.shared_region = region;
++        }},
++    });
++
++    IndicationMessage indication;
++    indication.dapp_identifier = 42;
++    indication.ran_function_identifier = 5;
++    indication.protocol_data = {1, 2, 3, 4};
++    variants<IndicationMessage>(out, "IndicationMessage", PduType::INDICATION_MESSAGE, indication, {
++        {"subscription_id", [](IndicationMessage& m) { m.subscription_id = 7; }},
++        {"telemetry_identifier", [](IndicationMessage& m) { m.telemetry_identifier = 65535; }},
++        {"sequence", [](IndicationMessage& m) { m.sequence = 0xfedcba9876543210ULL; }},
++        {"fragment_index", [](IndicationMessage& m) { m.fragment_index = 65535; }},
++        {"fragment_count", [](IndicationMessage& m) { m.fragment_count = 65536; }},
++        {"payload_bytes", [](IndicationMessage& m) { m.payload_bytes = 16777216; }},
++        {"radio_time", [](IndicationMessage& m) { m.radio_time = radio_time(true); }},
++    });
++    IndicationMessage indication_bare_time = indication;
++    indication_bare_time.radio_time = radio_time(false);
++    out.push_back({"IndicationMessage/radio_time_without_optionals",
++                   make(PduType::INDICATION_MESSAGE, indication_bare_time)});
++
++    DAppControlAction control;
++    control.dapp_identifier = 42;
++    control.ran_function_identifier = 5;
++    control.control_identifier = 9;
++    control.action_data = {0xaa, 0xbb};
++    variants<DAppControlAction>(out, "DAppControlAction", PduType::DAPP_CONTROL_ACTION, control, {
++        {"request_ack", [](DAppControlAction& m) { m.request_ack = true; }},
++        {"fragment_index", [](DAppControlAction& m) { m.fragment_index = 0; }},
++        {"fragment_count", [](DAppControlAction& m) { m.fragment_count = 2; }},
++        {"payload_bytes", [](DAppControlAction& m) { m.payload_bytes = 40000; }},
++        {"target_time_absolute", [](DAppControlAction& m) {
++            TimeTarget target;
++            target.kind = TimeTarget::Kind::ABSOLUTE;
++            target.absolute = radio_time(true);
++            m.target_time = target;
++        }},
++        {"validity_slots", [](DAppControlAction& m) { m.validity_slots = 1048575; }},
++    });
++    for (auto kind : {TimeTarget::Kind::NEXT, TimeTarget::Kind::RELATIVE_SLOTS}) {
++        DAppControlAction timed = control;
++        TimeTarget target;
++        target.kind = kind;
++        target.relative_slots = kind == TimeTarget::Kind::RELATIVE_SLOTS ? 20480 : 0;
++        timed.target_time = target;
++        out.push_back({kind == TimeTarget::Kind::NEXT ? "DAppControlAction/target_time_next"
++                                                      : "DAppControlAction/target_time_relative",
++                       make(PduType::DAPP_CONTROL_ACTION, timed)});
++    }
++
++    ControlResponse response;
++    response.request_id = 917;
++    response.dapp_identifier = 42;
++    response.ran_function_identifier = 5;
++    response.control_identifier = 9;
++    response.response_code = ResponseCode::POSITIVE;
++    response.control_outcome = std::vector<uint8_t>{0xca, 0xfe};
++    variants<ControlResponse>(out, "ControlResponse", PduType::CONTROL_RESPONSE, response, {
++        {"fragment_index", [](ControlResponse& m) { m.fragment_index = 1; }},
++        {"fragment_count", [](ControlResponse& m) { m.fragment_count = 2; }},
++        {"payload_bytes", [](ControlResponse& m) { m.payload_bytes = 40000; }},
++        {"applied_time", [](ControlResponse& m) { m.applied_time = radio_time(true); }},
++    });
++    ControlResponse late;
++    late.request_id = 917;
++    late.dapp_identifier = 42;
++    late.ran_function_identifier = 5;
++    late.control_identifier = 9;
++    late.response_code = ResponseCode::NEGATIVE;
++    late.cause = Cause::TARGET_TIME_MISSED;
++    late.detail = "the target slot has passed";
++    late.applied_time = radio_time(false);
++    out.push_back({"ControlResponse/target_time_missed", make(PduType::CONTROL_RESPONSE, late)});
++
++    return out;
++}
++
++Pdu through(E3Encoder& encoder, const Pdu& pdu, bool& ok) {
++    auto encoded = encoder.encode(pdu);
++    if (!encoded.has_value()) { ok = false; return Pdu(); }
++    auto decoded = encoder.decode(*encoded);
++    if (!decoded.has_value()) { ok = false; return Pdu(); }
++    ok = true;
++    return *decoded;
++}
++
++/// Whether the ASN.1 encoder writes `message`.
++template <typename T>
++bool asn1_encodes(PduType type, const T& message) {
++    auto encoder = create_encoder(EncodingFormat::ASN1);
++    return encoder->encode(make(type, message)).has_value();
++}
++
++IndicationMessage small_indication() {
++    IndicationMessage m;
++    m.dapp_identifier = 1;
++    m.ran_function_identifier = 1;
++    m.protocol_data = {1};
++    return m;
++}
++
++}  // namespace
++
++TEST(SharedGrammar_every_addition_round_trips_through_each_encoder) {
++    std::string failures;
++    for (auto format : encoders()) {
++        auto encoder = create_encoder(format);
++        for (const auto& s : samples()) {
++            bool ok = false;
++            const Pdu back = through(*encoder, s.pdu, ok);
++            if (!ok) failures += std::string("\n  ") + format_name(format) + " " + s.name + ": does not encode or decode";
++            else if (!same(s.pdu, back)) failures += std::string("\n  ") + format_name(format) + " " + s.name + ": differs";
++        }
++    }
++    ASSERT_STREQ(failures, "");
++}
++
++TEST(SharedGrammar_asn1_and_protobuf_agree_on_every_addition) {
++    const auto formats = encoders();
++    if (formats.size() < 2) {
++        std::printf("       (one encoder only in this build; nothing to compare)\n");
++        return;
++    }
++    auto asn1 = create_encoder(EncodingFormat::ASN1);
++    auto protobuf = create_encoder(EncodingFormat::PROTOBUF);
++    std::string failures;
++    for (const auto& s : samples()) {
++        bool ok_asn1 = false;
++        bool ok_protobuf = false;
++        const Pdu a = through(*asn1, s.pdu, ok_asn1);
++        const Pdu p = through(*protobuf, s.pdu, ok_protobuf);
++        if (!ok_asn1 || !ok_protobuf || !same(a, p)) failures += "\n  " + s.name;
++    }
++    ASSERT_STREQ(failures, "");
++}
++
++TEST(SharedGrammar_a_message_without_additions_decodes_without_them) {
++    for (auto format : encoders()) {
++        auto encoder = create_encoder(format);
++        for (const auto& s : samples()) {
++            if (s.name.size() < 5 || s.name.compare(s.name.size() - 5, 5, "/none") != 0) continue;
++            bool ok = false;
++            const Pdu back = through(*encoder, s.pdu, ok);
++            ASSERT_TRUE(ok);
++            if (auto* m = back.get_if<SetupRequest>()) {
++                ASSERT_FALSE(m->capabilities.has_value());
++                ASSERT_FALSE(m->dapp_instance.has_value());
++            }
++            if (auto* m = back.get_if<SetupResponse>()) {
++                ASSERT_FALSE(m->capabilities.has_value());
++                ASSERT_FALSE(m->ran_instance.has_value());
++                ASSERT_FALSE(m->maximum_payload_bytes.has_value());
++                ASSERT_FALSE(m->maximum_fragment_bytes.has_value());
++                for (const auto& f : m->ran_function_list) {
++                    ASSERT_FALSE(f.ran_function_name.has_value());
++                    ASSERT_FALSE(f.ran_function_version.has_value());
++                    ASSERT_FALSE(f.ran_function_oid.has_value());
++                }
++            }
++            if (auto* m = back.get_if<SubscriptionRequest>()) ASSERT_FALSE(m->subscription_data.has_value());
++            if (auto* m = back.get_if<SubscriptionResponse>()) ASSERT_FALSE(m->shared_region.has_value());
++            if (auto* m = back.get_if<IndicationMessage>()) {
++                ASSERT_FALSE(m->subscription_id.has_value());
++                ASSERT_FALSE(m->telemetry_identifier.has_value());
++                ASSERT_FALSE(m->sequence.has_value());
++                ASSERT_FALSE(m->fragment_index.has_value());
++                ASSERT_FALSE(m->fragment_count.has_value());
++                ASSERT_FALSE(m->payload_bytes.has_value());
++                ASSERT_FALSE(m->radio_time.has_value());
++            }
++            if (auto* m = back.get_if<DAppControlAction>()) {
++                ASSERT_FALSE(m->fragment_index.has_value());
++                ASSERT_FALSE(m->fragment_count.has_value());
++                ASSERT_FALSE(m->payload_bytes.has_value());
++                ASSERT_FALSE(m->target_time.has_value());
++                ASSERT_FALSE(m->validity_slots.has_value());
++            }
++            if (auto* m = back.get_if<ControlResponse>()) {
++                ASSERT_FALSE(m->fragment_index.has_value());
++                ASSERT_FALSE(m->fragment_count.has_value());
++                ASSERT_FALSE(m->payload_bytes.has_value());
++                ASSERT_FALSE(m->applied_time.has_value());
++            }
++        }
++    }
++}
++
++TEST(SharedGrammar_capability_bits_are_the_grammars) {
++    ASSERT_EQ(capability_bit(Capability::FRAGMENTATION), 1u);
++    ASSERT_EQ(capability_bit(Capability::BY_REFERENCE), 2u);
++    ASSERT_EQ(capability_bit(Capability::RADIO_TIME), 4u);
++    ASSERT_EQ(capability_bit(Capability::DATA_CHANNEL), 8u);
++    ASSERT_EQ(capability_bit(Capability::SUBSCRIPTION_MODIFICATION), 16u);
++    ASSERT_EQ(capability_bit(Capability::SERVICE_UPDATE), 32u);
++    ASSERT_FALSE(has_capability(std::nullopt, Capability::FRAGMENTATION));
++    ASSERT_TRUE(has_capability(std::optional<uint64_t>(5), Capability::RADIO_TIME));
++    ASSERT_FALSE(has_capability(std::optional<uint64_t>(5), Capability::BY_REFERENCE));
++}
++
++TEST(SharedGrammar_a_capability_this_version_has_no_name_for_is_kept) {
++    // Bit 63 is the last the grammar allows, bit 40 has no name: both come back,
++    // and so does an empty set, which is present and not the same as absent.
++    for (auto format : encoders()) {
++        auto encoder = create_encoder(format);
++        for (uint64_t mask : {uint64_t{0}, uint64_t{1}, uint64_t{1} << 7, uint64_t{1} << 8, uint64_t{1} << 40,
++                              (uint64_t{1} << 63) | 1u, ~uint64_t{0}}) {
++            SetupRequest request;
++            request.e3ap_protocol_version = "1.0.0";
++            request.dapp_name = "d";
++            request.dapp_version = "1";
++            request.vendor = "v";
++            request.capabilities = mask;
++            bool ok = false;
++            const Pdu back = through(*encoder, make(PduType::SETUP_REQUEST, request), ok);
++            ASSERT_TRUE(ok);
++            ASSERT_TRUE(back.get_if<SetupRequest>()->capabilities.has_value());
++            ASSERT_EQ(*back.get_if<SetupRequest>()->capabilities, mask);
++        }
++    }
++}
++
++TEST(SharedGrammar_asn1_writes_capabilities_no_longer_than_the_highest_bit) {
++    auto encoder = create_encoder(EncodingFormat::ASN1);
++    if (!encoder) return;
++    SetupRequest request;
++    request.e3ap_protocol_version = "1.0.0";
++    request.dapp_name = "d";
++    request.dapp_version = "1";
++    request.vendor = "v";
++    auto size_with = [&](uint64_t mask) {
++        request.capabilities = mask;
++        auto encoded = encoder->encode(make(PduType::SETUP_REQUEST, request));
++        return encoded.has_value() ? encoded->buffer.size() : size_t{0};
++    };
++    const size_t one_bit = size_with(1);
++    ASSERT_GT(one_bit, 0u);
++    // Eight bits fit the octet the first bit already took; the ninth needs another.
++    ASSERT_EQ(size_with(0), one_bit);
++    ASSERT_EQ(size_with(1u << 5), one_bit);
++    ASSERT_EQ(size_with(1u << 7), one_bit);
++    ASSERT_EQ(size_with(1u << 8), one_bit + 1);
++    ASSERT_EQ(size_with(uint64_t{1} << 63), one_bit + 7);
++}
++
++TEST(SharedGrammar_asn1_refuses_values_outside_the_grammar) {
++    if (!create_encoder(EncodingFormat::ASN1)) return;
++
++    IndicationMessage indication = small_indication();
++    ASSERT_TRUE(asn1_encodes(PduType::INDICATION_MESSAGE, indication));
++    auto refused = [&](const std::function<void(IndicationMessage&)>& set) {
++        IndicationMessage m = indication;
++        set(m);
++        return !asn1_encodes(PduType::INDICATION_MESSAGE, m);
++    };
++    ASSERT_TRUE(refused([](IndicationMessage& m) { m.subscription_id = 0; }));
++    ASSERT_TRUE(refused([](IndicationMessage& m) { m.subscription_id = 65536; }));
++    ASSERT_TRUE(refused([](IndicationMessage& m) { m.telemetry_identifier = 0; }));
++    ASSERT_TRUE(refused([](IndicationMessage& m) { m.fragment_index = 65536; }));
++    ASSERT_TRUE(refused([](IndicationMessage& m) { m.fragment_count = 0; }));
++    ASSERT_TRUE(refused([](IndicationMessage& m) { m.fragment_count = 65537; }));
++    ASSERT_TRUE(refused([](IndicationMessage& m) { m.payload_bytes = 0; }));
++    ASSERT_TRUE(refused([](IndicationMessage& m) { m.payload_bytes = 16777217; }));
++    ASSERT_TRUE(refused([](IndicationMessage& m) { RadioTime t; t.frame = 1024; m.radio_time = t; }));
++    ASSERT_TRUE(refused([](IndicationMessage& m) { RadioTime t; t.slot = 640; m.radio_time = t; }));
++    ASSERT_TRUE(refused([](IndicationMessage& m) { RadioTime t; t.slots_per_frame = 0; m.radio_time = t; }));
++    ASSERT_TRUE(refused([](IndicationMessage& m) { RadioTime t; t.slots_per_frame = 641; m.radio_time = t; }));
++    ASSERT_TRUE(refused([](IndicationMessage& m) { RadioTime t; t.hyper_frame = 1024; m.radio_time = t; }));
++    ASSERT_TRUE(refused([](IndicationMessage& m) { RadioTime t; t.cell = 65536; m.radio_time = t; }));
++
++    DAppControlAction control;
++    control.dapp_identifier = 1;
++    control.ran_function_identifier = 1;
++    control.control_identifier = 1;
++    control.action_data = {1};
++    ASSERT_TRUE(asn1_encodes(PduType::DAPP_CONTROL_ACTION, control));
++    for (uint32_t slots : {0u, 20481u}) {
++        DAppControlAction m = control;
++        TimeTarget target;
++        target.kind = TimeTarget::Kind::RELATIVE_SLOTS;
++        target.relative_slots = slots;
++        m.target_time = target;
++        ASSERT_FALSE(asn1_encodes(PduType::DAPP_CONTROL_ACTION, m));
++    }
++    control.validity_slots = 1048576;
++    ASSERT_FALSE(asn1_encodes(PduType::DAPP_CONTROL_ACTION, control));
++
++    SetupResponse response;
++    response.request_id = 1;
++    response.response_code = ResponseCode::POSITIVE;
++    response.ran_identifier = "r";
++    ASSERT_TRUE(asn1_encodes(PduType::SETUP_RESPONSE, response));
++    for (uint32_t bytes : {0u, 32769u}) {
++        SetupResponse m = response;
++        m.maximum_fragment_bytes = bytes;
++        ASSERT_FALSE(asn1_encodes(PduType::SETUP_RESPONSE, m));
++    }
++    for (uint32_t bytes : {0u, 16777217u}) {
++        SetupResponse m = response;
++        m.maximum_payload_bytes = bytes;
++        ASSERT_FALSE(asn1_encodes(PduType::SETUP_RESPONSE, m));
++    }
++
++}
++
++TEST(SharedGrammar_empty_subscription_data_is_sent_as_absent) {
++    // subscriptionData is SIZE (1..262144), so there is no empty one on the wire.
++    for (auto format : encoders()) {
++        auto encoder = create_encoder(format);
++        SubscriptionRequest request;
++        request.dapp_identifier = 1;
++        request.ran_function_identifier = 1;
++        request.subscription_data = std::vector<uint8_t>{};
++        bool ok = false;
++        const Pdu back = through(*encoder, make(PduType::SUBSCRIPTION_REQUEST, request), ok);
++        ASSERT_TRUE(ok);
++        ASSERT_FALSE(back.get_if<SubscriptionRequest>()->subscription_data.has_value());
++    }
++}
++
++TEST(SharedGrammar_asn1_takes_an_object_identifier_in_dotted_form_only) {
++    if (!create_encoder(EncodingFormat::ASN1)) return;
++    auto with_oid = [](const char* oid) {
++        SetupResponse response;
++        response.request_id = 1;
++        response.response_code = ResponseCode::POSITIVE;
++        response.ran_identifier = "r";
++        RanFunctionDef function;
++        function.ran_function_identifier = 1;
++        function.ran_function_data = {1};
++        function.ran_function_oid = std::string(oid);
++        response.ran_function_list = {function};
++        return asn1_encodes(PduType::SETUP_RESPONSE, response);
++    };
++    ASSERT_TRUE(with_oid("1.3.6.1.4.1.53148.1.1.2.2"));
++    ASSERT_TRUE(with_oid("0.0"));
++    ASSERT_TRUE(with_oid("2.999.4294967295"));
++    for (const char* bad : {"", "1", "1.", ".1.3", "1..3", "1.3.x", "1.3 ", "3.1", "1.40", "1.3.4294967296",
++                            "E3SM-SPECTRUM"}) {
++        if (with_oid(bad)) std::fprintf(stderr, "       -> accepted '%s'\n", bad);
++        ASSERT_FALSE(with_oid(bad));
++    }
++}
++
++int main() {
++    return RUN_ALL_TESTS();
++}
+-- 
+2.34.1
+

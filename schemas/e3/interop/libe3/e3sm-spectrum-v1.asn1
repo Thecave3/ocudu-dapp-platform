@@ -1,0 +1,155 @@
+-- SPDX-FileCopyrightText: Copyright (c) 2026 Northeastern University
+-- SPDX-License-Identifier: Apache-2.0
+--
+-- The Spectrum service model of the OpenAirInterface dApp framework (E3SM-SPEC, version 1; E3 RAN
+-- function 1), by Northeastern University. The definitions are those of clause 8 of its specification in
+-- libe3 (docs/e3sm/spectrum/04-encoding.md at commit 2d337a4), unchanged. OCUDU serves the model as a
+-- compatibility function over E3SM-ISAC, see docs/dapp/e3sm_isac.md.
+
+SPECTRUM-SM DEFINITIONS AUTOMATIC TAGS ::= BEGIN
+
+-- ============================================================================
+-- SM SPECTRUM RAN FUNCTION DATA STRUCTURES  
+-- ============================================================================
+
+Spectrum-RanFunctionData ::= SEQUENCE {
+    name                    OCTET STRING (SIZE (1..32)),
+    version                 INTEGER (0..65535),
+    description             OCTET STRING (SIZE (1..128))
+}
+
+-- ============================================================================
+-- INDICATION MESSAGE STRUCTURES
+-- ============================================================================
+
+Spectrum-CellConfigIndication ::= SEQUENCE {
+    timestamp            INTEGER,
+    ulCarrierPRBs        INTEGER (1..maxPRBs),
+    ulOffsetToCarrier    INTEGER (0..maxPRBIndex),
+    ulSubcarrierSpacing  INTEGER (0..3),
+    ulArfcnPointA        INTEGER (0..maxARFCN),
+    slotsPerFrame        INTEGER (1..maxSlotsFrame),
+    tddSlotPattern       OCTET STRING (SIZE (1..maxSlotsFrame)) OPTIONAL,
+    nrPci                INTEGER (0..maxPCI) OPTIONAL,
+    ...
+}
+
+Spectrum-SensingIndication ::= SEQUENCE {
+    timestamp    INTEGER,
+    sfn          INTEGER (0..65535),
+    slot         INTEGER (0..65535),
+    beam         INTEGER (0..3) OPTIONAL,
+    shmName      OCTET STRING,
+    shmWriteIdx  INTEGER (0..65535),
+    nRanges      INTEGER (0..128)
+}
+
+Spectrum-Indication ::= CHOICE {
+    sensingIndication       Spectrum-SensingIndication,
+    cellConfigIndication    Spectrum-CellConfigIndication
+}
+
+-- ============================================================================
+-- CONTROL ACTION STRUCTURES  
+-- ============================================================================
+
+Spectrum-PRBBlacklistControl ::= SEQUENCE {
+    blacklistedPRBs   SEQUENCE (SIZE (0..maxPRBs)) OF INTEGER (0..maxPRBIndex),
+    validityPeriod          INTEGER (1..3600000) OPTIONAL
+}
+
+Spectrum-SensingPolicyControl ::= SEQUENCE {
+    maskPerSlot             SEQUENCE (SIZE (1..maxSlotsFrame)) OF INTEGER (0..maxSymbolMask),
+    deactivate              BOOLEAN DEFAULT FALSE,
+    validityPeriod          INTEGER (1..3600000) OPTIONAL
+}
+
+Spectrum-DAppControlPayload ::= CHOICE {
+    prbBlacklistControl     Spectrum-PRBBlacklistControl,
+    ...,
+    sensingPolicyControl    Spectrum-SensingPolicyControl
+}
+
+Spectrum-DAppControlData ::= SEQUENCE {
+    controlPayload          Spectrum-DAppControlPayload
+}
+
+-- ============================================================================
+-- dAPP REPORT STRUCTURES
+-- ============================================================================
+
+Spectrum-PRBBlacklistReport ::= SEQUENCE {
+    blacklistedPRBs         SEQUENCE (SIZE (0..maxPRBs)) OF INTEGER (0..maxPRBIndex)
+}
+
+Spectrum-DAppReportPayload ::= CHOICE {
+    prbBlacklistReport      Spectrum-PRBBlacklistReport,
+    ...
+}
+
+Spectrum-DAppReportData ::= SEQUENCE {
+    timestamp               INTEGER OPTIONAL,
+    reportPayload           Spectrum-DAppReportPayload
+}
+
+-- ============================================================================
+-- xAPP CONTROL ACTION STRUCTURES  
+-- ============================================================================
+
+
+Spectrum-PRBBlockedControl ::= SEQUENCE {
+    blockedPRBs             SEQUENCE (SIZE (0..maxPRBs)) OF INTEGER (0..maxPRBIndex)
+}
+
+Spectrum-XAppControlPayload ::= CHOICE {
+    prbBlockedControl       Spectrum-PRBBlockedControl,
+    configControl           Spectrum-ConfigControl,
+    ...
+}
+
+Spectrum-XAppControlData ::= SEQUENCE {
+    timestamp               INTEGER OPTIONAL,
+    controlPayload          Spectrum-XAppControlPayload
+}
+
+Spectrum-ConfigControl ::= SEQUENCE {
+    noiseFloorThreshold     INTEGER (-100..100) OPTIONAL,
+    averagingFrames         INTEGER (1..255) OPTIONAL,
+    enable                  BOOLEAN OPTIONAL
+}
+
+
+-- ============================================================================
+-- APPLY OUTCOME STRUCTURES
+-- ============================================================================
+
+Spectrum-PRBBlockApplyOutcome ::= SEQUENCE {
+    installedTimestamp      INTEGER OPTIONAL,
+    onAirTimestamp          INTEGER OPTIONAL,
+    sfn                     INTEGER (0..1023) OPTIONAL,
+    slot                    INTEGER (0..maxSlotIndex) OPTIONAL,
+    ...
+}
+
+Spectrum-ApplyOutcomePayload ::= CHOICE {
+    prbBlockApplyOutcome    Spectrum-PRBBlockApplyOutcome,
+    ...
+}
+
+Spectrum-ApplyOutcomeData ::= SEQUENCE {
+    timestamp               INTEGER OPTIONAL,
+    applyOutcomePayload     Spectrum-ApplyOutcomePayload
+}
+
+-- ============================================================================
+-- CONSTANTS AND CONSTRAINTS
+-- ============================================================================
+maxPRBs                     INTEGER ::= 273
+maxPRBIndex                 INTEGER ::= 272
+maxSlotsFrame               INTEGER ::= 160
+maxSlotIndex                INTEGER ::= 159
+maxSymbolMask               INTEGER ::= 16383
+maxARFCN                    INTEGER ::= 3279165
+maxPCI                      INTEGER ::= 1007
+
+END

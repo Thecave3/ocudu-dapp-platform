@@ -40,8 +40,7 @@ unchanged.
 | `portable_e3_data` | optional block | Bounded host store behind every E3 data path (auto-enabled by the SCTP carriers) |
 | `quiet_*` | see below | Duty bounds for quiet intents |
 | `local_e3` | optional block | Credentialed same-host management socket |
-| `e3ap_sctp` | optional block | E3AP-OCUDU-V1 endpoint over SCTP (out-of-process dApps, dashboards) |
-| `e3dp_sctp` | optional block | FlatBuffers E3 data-profile endpoint (reference SCTP client) |
+| `e3ap_sctp` | optional block | E3AP endpoint over SCTP, on the grammar shared with libe3 (out-of-process dApps, dashboards); see [e3_alignment.md](e3_alignment.md) |
 | `telemetry_*_min_interval_ms` / `telemetry_*_hard_floor_ms` | u32 | Publication floors for the upper-PHY telemetry streams (exact keys below) |
 
 There is **no** `scheduler_deadline` YAML key: the Class-B complete boundary
@@ -103,25 +102,57 @@ even if `ENABLE_E3` is compiled.
 | `setup_timeout_ms` | 5000 | Close associations that never complete E3 setup |
 | `maximum_subscriptions_per_dapp` | 16 | Subscriptions per association |
 | `ran_identifier` | `ocudu-gnb` | `ranIdentifier` in setup responses (≤64 bytes) |
+| `ran_events` | `true` | Serve RAN function 17 (`E3SM-OCUDU-RAN-EVENTS`): the RAN seams and the slot snapshot. Nothing is observed until a dApp subscribes |
+| `indication_period_us` | 1000 | Longest an object published by the RAN waits in the E3 agent before it is sent to a subscribed dApp (100 µs..100 ms). The agent ticks at this period only while a dApp holds a subscription; an endpoint without subscriptions ticks every 5 ms |
+| `seam_poll_period_us` | 1000 | Period of the seam drain worker that feeds RAN function 17 (100 µs..100 ms) |
+| `llc` | `true` | Serve RAN function 13 (`E3SM-LLC`): the REPORT services of O-RAN E2SM-LLC (DL RLC buffer status, DL HARQ statistics, slot time stamp, CSI copy). Nothing is collected until a dApp or an xApp subscribes. See [../e2/e2sm_llc.md](../e2/e2sm_llc.md) |
+| `rc_control` | `false` | Serve RAN function 15 (`E3SM-RC`): any dApp on this endpoint may set the PRB quota of slices at a target slot |
+| `rc_minimum_lead_slots` | 2 | Smallest distance between the arrival of a control of RAN function 15 and its target slot (1..20480) |
+| `isac` | `true` | Serve RAN function 12 (`E3SM-ISAC`): the sensing products of the uplink grid and of the SRS channel estimates |
+| `isac_default_interval_us` | 100000 | Interval between two records of a sensing product when a subscription states none (0: every observation) |
+| `isac_hard_floor_interval_us` | 0 | Shortest interval between two records of a sensing product that a subscription may ask for |
+| `isac_tasks` | `false` | Let dApps set the sensing tasks of RAN function 12: quiet windows and the sensing-slot schedule. Any dApp on this endpoint may then set them, within the budget below |
+| `isac_minimum_lead_slots` | 2 | Smallest distance between the arrival of a sensing task and the slot at which the scheduler takes it up (1..20480) |
+| `isac_air_lead_slots` | 8 | Largest distance between a scheduling decision and the uplink slot that it allocates (0..1024). A task is handed to the scheduler that many slots before its target, so the target is the first quiet slot on the air; set it to the largest k2 of the cell or more |
+| `isac_budget_window_slots` | 100 | Slots over which the share of the uplink that sensing tasks mute is counted (1..10240) |
+| `isac_maximum_muted_permille` | 100 | Largest share of the uplink RBs of a budget window that sensing tasks may mute, in thousandths (0..1000) |
+| `isac_maximum_quiet_prbs` | 16 | Largest number of RBs that a quiet window may mute in one slot (0..275) |
+| `spectrum_sm` | `false` | Serve RAN function 1, the Spectrum service model of the OpenAirInterface dApp framework, over function 12. Creates the POSIX shared memory object `/e3_l2_sensing`; its controls need `isac_tasks` |
+| `data_channel` | `true` | Serve the E3 data channel: the local socket on which dApps of this host collect the descriptors of their shared regions ([e3_data_channel.md](e3_data_channel.md)). `false`: neither `dataChannel` nor `byReference` is granted and every dApp is served in band |
+| `data_channel_path` | empty | Address of the data channel socket. Empty: an abstract address of the network namespace of the gNB (`@ocudu-e3-data-<pid>-<random>`), reachable by dApps in that namespace. A path in the file system (for example `/run/ocudu-e3/data.sock`) serves dApps in other containers that mount its directory **at the same path**. The gNB refuses to start on a path where another process listens, replaces a socket file that nobody listens on, and removes its own at exit |
+| `data_channel_mode` | `"0660"` | File mode of a socket in the file system, octal. It decides who can *connect*; the token decides who is *served* |
+| `data_channel_uid` | absent | User that a peer of the data channel must run as (`SO_PEERCRED`). Absent: every user that can reach the socket and presents a valid token |
+| `shared_region_rows` | 8 | Rows of a shared region (1..64). Each row holds one object of up to the largest payload (4 MiB): a region is `rows` x 4 MiB |
+| `shared_region_row_retention_us` | 1000 | Shortest time for which a row keeps an object (0..1 s); stated to the dApp as `leaseExpiryNs`. It bounds the rate of by-reference objects of a region to `rows / retention`. Zero: no guarantee, no bound |
+| `shared_region_budget_mib` | 128 | Memory of all shared regions together (1..1024). A subscription beyond it is refused with `resourceExhausted` |
+| `shared_regions_per_dapp` | 8 | Shared regions one dApp may hold (1..64) |
+| `shared_region_budget_per_dapp_mib` | 64 | Memory of the shared regions one dApp may hold (1..1024) |
+
+The keys `shared_region_mode` and `shared_region_name_prefix` of the embedded server configuration are gone with
+the named POSIX regions they described.
 
 Enabling `e3ap_sctp` without `portable_e3_data` creates the store with its
-defaults; the store is where telemetry and Class-C snapshots are queued for
+defaults; the store is where telemetry and the sensing publications are queued for
 the E3AP indication drain. Management control actions on E3AP carry the same
 authority as `local_e3`.
 
-## `e3dp_sctp`
+With `e3ap_sctp` the application creates the slot control plane of the DU scheduler and shares it with the
+endpoint, and the endpoint grants the E3AP `radioTime` capability: indications state their slot, `slot.snapshot`
+is delivered on the slot grid, and controls of RAN function 15 take a target slot. With `ran_events` it also starts
+the seam drain worker. Without `e3ap_sctp` neither exists. While no dApp is subscribed no seam is armed and no
+snapshot is written: the radio threads pay the unarmed hooks only (see [seams.md](seams.md) and
+[slot_timing.md](slot_timing.md)).
 
-| Key | Default | Notes |
-|-----|---------|-------|
-| `bind_address` | `127.0.0.1` | Literal address |
-| `port` | `38472` | Port expected by the E3 SCTP reference client |
-| `allowed_peers` | empty | Literal peer addresses |
-| `maximum_associations` | 16 | Concurrent client associations |
-| `idle_timeout_ms` | 30000 | Close quiet associations |
+With `llc` (or with `e2.e2sm_llc_enabled` of the DU, which serves the same reports to xApps as E2SM-LLC) the
+application also creates the Lower Layers Control core and starts the seam drain worker, whether `ran_events` is
+set or not. One core serves both interfaces. `e2.e2sm_llc_enabled` alone, without the `dapp` section, creates the
+slot control plane, the drain worker and the core for the E2 agent.
 
-Requires a FlatBuffers-capable build (`flatc` at configure time). Only
-`dataSubscriptions` / `dataPoll` are served; RF placement on subscription
-records is derived from each cell's uplink carrier.
+`rc_control` is the whole authority of RAN function 15 today, and `isac_tasks` that of the sensing tasks: a switch
+for the endpoint, not a role per dApp. The geometry of the receive array that function 12 advertises comes from
+`expert_phy.doa_enabled`, `doa_antenna_distance_over_wavelength` and `doa_cross_polarized`; without them the array
+is advertised as unknown ([e3sm_isac.md](e3sm_isac.md#the-antenna-array-isac-03)).
+Combine it with `allowed_peers`. The functions are described in [e3_ran_functions.md](e3_ran_functions.md).
 
 ## Telemetry publication floors
 
@@ -180,7 +211,7 @@ Workers must set `no_new_privs` before route transfer. See process hardening in
 
 ## Portable E3 data (`portable_e3_data` block)
 
-Requires at least one carrier (`local_e3`, `e3ap_sctp`, or `e3dp_sctp`); the
+Requires at least one carrier (`local_e3` or `e3ap_sctp`); the
 SCTP carriers auto-create it with defaults when absent. Used by independent
 consumers (`ref_*_e3_cpu`, dashboards), not by high-rate SHM/CUDA routes.
 
@@ -252,9 +283,6 @@ dapp:
     bind_address: 127.0.0.1
     port: 36423
     ran_identifier: ocudu-reference-cell
-  e3dp_sctp:
-    bind_address: 127.0.0.1
-    port: 38472
   telemetry_pusch_symbols_min_interval_ms: 50
 ```
 

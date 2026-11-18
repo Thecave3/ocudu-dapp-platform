@@ -73,6 +73,16 @@ class SctpAssociation:
             finally:
                 self._socket = None
 
+    def abort(self) -> None:
+        """Drop the association without a graceful shutdown (SCTP ABORT): what a crash looks like
+        to the peer. Used by tests of the reconnect path."""
+        if self._socket is not None:
+            try:
+                self._socket.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+            except OSError:
+                pass
+            self.close()
+
     def __enter__(self) -> "SctpAssociation":
         return self
 

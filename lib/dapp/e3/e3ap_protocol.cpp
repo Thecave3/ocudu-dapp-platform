@@ -40,6 +40,8 @@ const char* ocudu::dapp::e3::to_string(e3ap_cause cause) noexcept
       return "transport overrun";
     case e3ap_cause::shutting_down:
       return "shutting down";
+    case e3ap_cause::target_time_missed:
+      return "target time missed";
   }
   return "unknown cause";
 }
@@ -59,10 +61,6 @@ std::optional<uint32_t> ocudu::dapp::e3::telemetry_interface_for(uint16_t teleme
       return telemetry_stream_gnb_metrics_json;
     case telemetry_id_pusch_grid:
       return telemetry_stream_pusch_grid;
-    case telemetry_id_class_c_spectrum:
-      return OCUDU_DAPP_INTERFACE_SPECTRUM_V1;
-    case telemetry_id_class_c_srs_isac:
-      return OCUDU_DAPP_INTERFACE_SRS_ISAC_V1;
     default:
       return std::nullopt;
   }
@@ -83,10 +81,6 @@ std::optional<uint16_t> ocudu::dapp::e3::telemetry_id_for(uint32_t interface_id)
       return telemetry_id_gnb_metrics_json;
     case telemetry_stream_pusch_grid:
       return telemetry_id_pusch_grid;
-    case OCUDU_DAPP_INTERFACE_SPECTRUM_V1:
-      return telemetry_id_class_c_spectrum;
-    case OCUDU_DAPP_INTERFACE_SRS_ISAC_V1:
-      return telemetry_id_class_c_srs_isac;
     default:
       return std::nullopt;
   }
@@ -98,57 +92,37 @@ std::vector<telemetry_stream_record> ocudu::dapp::e3::default_telemetry_streams(
       {telemetry_id_pusch_symbols,
        "pusch.symbols",
        "Per-UE PUSCH link quality with equalized data symbols (binary32 I/Q pairs)",
-       false,
        telemetry_stream_pusch_symbols,
        50'000,
        {}},
       {telemetry_id_pusch_crc,
        "pusch.crc",
        "PUSCH transport-block CRC outcome per UE and slot",
-       false,
        telemetry_stream_pusch_crc,
        std::nullopt,
        {}},
       {telemetry_id_srs_channel,
        "srs.channel",
        "SRS channel estimate per UE, receive port, and transmit port (binary32 pairs)",
-       false,
        telemetry_stream_srs_channel,
        20'000,
        {}},
       {telemetry_id_pusch_dmrs_channel,
        "pusch.dmrs_channel",
        "PUSCH DM-RS channel estimate per UE, receive port, and layer (binary32 pairs)",
-       false,
        telemetry_stream_pusch_dmrs_channel,
        20'000,
        {}},
       {telemetry_id_gnb_metrics_json,
        "gnb.metrics_json",
        "Periodic gNB JSON metrics report (scheduler, MAC, RLC, DU-low, CU) relayed byte for byte",
-       false,
        telemetry_stream_gnb_metrics_json,
-       std::nullopt,
-       {}},
-      {telemetry_id_class_c_spectrum,
-       "classc.spectrum",
-       "Host snapshot of the Class-C Spectrum publication: OCC3 metadata plus uplink resource grid",
-       true,
-       OCUDU_DAPP_INTERFACE_SPECTRUM_V1,
-       std::nullopt,
-       {}},
-      {telemetry_id_class_c_srs_isac,
-       "classc.srs_isac",
-       "Host snapshot of the Class-C SRS-ISAC publication: OCC3 metadata plus channel estimates",
-       true,
-       OCUDU_DAPP_INTERFACE_SRS_ISAC_V1,
        std::nullopt,
        {}},
       {telemetry_id_pusch_grid,
        "pusch.grid",
        "Raw pre-equalization PUSCH resource elements per grant (all receive ports, DM-RS included) with grant "
        "parameters",
-       false,
        telemetry_stream_pusch_grid,
        100'000,
        {}},

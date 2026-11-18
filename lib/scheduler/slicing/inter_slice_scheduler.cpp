@@ -8,9 +8,13 @@
 #include "../policy/scheduler_policy_factory.h"
 #include "../ue_scheduling/ue_cell_grid_allocator.h"
 #include "ocudu/adt/static_vector.h"
+#include "ocudu/instrumentation/seams/seam_point_helpers.h"
+#include "ocudu/instrumentation/seams/seam_records.h"
 #include "ocudu/ocudulog/ocudulog.h"
 #include "ocudu/scheduler/config/pusch_td_resource_indices.h"
 #include "ocudu/scheduler/dapp/scheduler_dapp_policy.h"
+#include "ocudu/scheduler/slot_control/slot_actuation.h"
+#include "ocudu/scheduler/slot_control/slot_snapshot.h"
 #include <algorithm>
 
 using namespace ocudu;
@@ -463,20 +467,75 @@ std::optional<ul_ran_slice_candidate> inter_slice_scheduler::get_next_ul_candida
   return get_next_candidate<false>();
 }
 
-void inter_slice_scheduler::handle_slice_reconfiguration_request(const du_cell_slice_reconfig_request& req)
+unsigned inter_slice_scheduler::apply_slice_allocation(const slice_allocation_actuation& allocation)
 {
-  for (const auto& rrm : req.rrm_policies) {
-    bool found = false;
+  const unsigned cell_max_rbs = std::max(cell_cfg.nof_dl_prbs, cell_cfg.nof_ul_prbs);
+  unsigned       nof_found    = 0;
+  for (unsigned i = 0; i != allocation.nof_slices; ++i) {
+    const slice_allocation_entry& entry = allocation.slices[i];
+    bool                          found = false;
     for (auto& slice : slices) {
-      if (slice.inst.cfg.rrc_member == rrm.rrc_member) {
+      const rrm_policy_member& member = slice.inst.cfg.rrc_member;
+      const uint32_t sd = member.s_nssai.sd.is_set() ? member.s_nssai.sd.value() : slice_allocation_entry::no_sd;
+      if (member.plmn_id.to_bcd() == entry.plmn_bcd and member.s_nssai.sst.value() == entry.sst and sd == entry.sd) {
         found              = true;
-        slice.inst.cfg.rbs = rrm.rbs;
+        slice.inst.cfg.rbs = {std::min<unsigned>(entry.ded_rbs, cell_max_rbs),
+                              std::min<unsigned>(entry.min_rbs, cell_max_rbs),
+                              std::min<unsigned>(entry.max_rbs, cell_max_rbs)};
       }
     }
 
     if (not found) {
-      logger.warning("No slice RRM policy found for {} in cell {}.", rrm.rrc_member, cell_cfg.cell_index);
+      logger.warning("cell={}: No slice found for the RRM policy member plmn={:#x} sst={} sd={:#x}.",
+                     cell_cfg.cell_index,
+                     entry.plmn_bcd,
+                     entry.sst,
+                     entry.sd);
+    } else {
+      ++nof_found;
     }
+  }
+  return nof_found;
+}
+
+void inter_slice_scheduler::fill_slice_state(ran_slice_id_t id, slot_point slot, slot_snapshot_slice& out) const
+{
+  const ran_slice_instance&      inst = slices[id.value()].inst;
+  const slice_rrm_policy_config& cfg  = inst.cfg;
+  out                                 = {};
+  out.plmn_bcd                        = cfg.rrc_member.plmn_id.to_bcd();
+  out.sd        = cfg.rrc_member.s_nssai.sd.is_set() ? cfg.rrc_member.s_nssai.sd.value() : slot_snapshot_slice::no_sd;
+  out.sst       = cfg.rrc_member.s_nssai.sst.value();
+  out.slice_id  = static_cast<uint8_t>(id.value());
+  out.priority  = static_cast<uint8_t>(cfg.priority);
+  out.ded_rbs   = static_cast<uint16_t>(cfg.rbs.dedicated());
+  out.min_rbs   = static_cast<uint16_t>(cfg.rbs.min());
+  out.max_rbs   = static_cast<uint16_t>(cfg.rbs.max());
+  out.pdsch_rbs = static_cast<uint16_t>(inst.nof_pdsch_rbs_allocated(slot));
+  out.pusch_rbs = static_cast<uint16_t>(inst.nof_pusch_rbs_allocated(slot));
+}
+
+void inter_slice_scheduler::emit_slice_allocation_seam(slot_point slot) const noexcept
+{
+  const seams::seam_point where = seams::make_seam_point(cell_cfg.cell_index, slot);
+  // The number of slices of a cell bounds the loop.
+  for (unsigned i = 0, e = slices.size(); i != e; ++i) {
+    slot_snapshot_slice state;
+    fill_slice_state(ran_slice_id_t{i}, slot, state);
+    seams::slice_allocation_record record{};
+    record.plmn_bcd     = state.plmn_bcd;
+    record.sd           = state.sd;
+    record.sst          = state.sst;
+    record.slice_id     = state.slice_id;
+    record.priority     = state.priority;
+    record.nof_slices   = static_cast<uint8_t>(e);
+    record.ded_rbs      = state.ded_rbs;
+    record.min_rbs      = state.min_rbs;
+    record.max_rbs      = state.max_rbs;
+    record.pdsch_rbs    = state.pdsch_rbs;
+    record.pusch_rbs    = state.pusch_rbs;
+    record.cell_nof_rbs = static_cast<uint16_t>(cell_cfg.nof_dl_prbs);
+    seams::emit(record, where);
   }
 }
 

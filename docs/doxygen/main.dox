@@ -31,7 +31,7 @@ Optional dApp Runtime and E3 documentation:
 - \ref dapp_observability — metrics and copy accounting
 - \ref dapp_release_provisioning — offline package signing custody
 - \ref e3_management — E3 management operations and clients
-- \ref e3_wire — APER wire format for E3SM-OCUDU-DAPP-MGMT-V1
+- \ref e3_wire — APER wire format of the management service model (advertised as E3SM-DAPP-MGMT; ASN.1 module E3SM-OCUDU-DAPP-MGMT-V1)
 - \ref e3_system_design — dApp Runtime and E3 architecture
 
 Git-rendered Markdown index: \c docs/dapp/README.md

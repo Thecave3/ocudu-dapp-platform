@@ -8,6 +8,7 @@
 #include <array>
 #include <chrono>
 #include <cstdint>
+#include <initializer_list>
 #include <optional>
 #include <string>
 #include <variant>
@@ -15,12 +16,10 @@
 
 namespace ocudu::dapp::e3 {
 
-/// Transport-neutral C++ representation of E3AP (E3AP-OCUDU-V2: libe3 E3AP 1.0.0 with OCUDU
-/// extension additions, in APER or Protobuf) and the two
-/// service models it carries. Service-model bodies stay opaque at the E3AP
-/// layer: control payloads are APER E3SM-OCUDU-DAPP-MGMT-V1 messages and
-/// indication payloads are APER OCUDU-TELEMETRY-SM messages, each possibly
-/// split into fragments.
+/// Transport-neutral C++ representation of E3AP as the shared grammar defines it
+/// (schemas/e3/e3ap-shared-1.0.0.asn1: libe3's E3AP 1.0.0 root plus the additions both projects
+/// declare, in APER or Protobuf) and of the service models OCUDU carries over it. Service-model
+/// bodies stay opaque at the E3AP layer and may be split into fragments.
 constexpr const char* e3ap_version_string         = "1.0.0";
 constexpr uint32_t    e3ap_maximum_payload_bytes  = 16U * 1024U * 1024U;
 constexpr uint32_t    e3ap_maximum_fragment_bytes = 32U * 1024U;
@@ -30,26 +29,79 @@ constexpr uint16_t    e3ap_procedure_stream       = 0;
 constexpr uint16_t    e3ap_indication_stream      = 1;
 constexpr uint16_t    e3ap_default_port           = 36423;
 
-/// Registered RAN functions.
+/// \brief Default identifiers of the RAN functions.
+///
+/// A RAN function is identified by the name of its service model. The agent serves each function under the
+/// identifier of its configuration, which defaults to these values.
 constexpr uint16_t e3ap_ran_function_telemetry  = 10;
 constexpr uint16_t e3ap_ran_function_management = 11;
+/// Service model E3SM-RC (schemas/e3/e3sm-rc-v1.asn1): selected O-RAN E2SM-RC controls over E3.
+/// Identifier of the Spectrum service model of the OpenAirInterface dApp framework.
+constexpr uint16_t e3ap_ran_function_spectrum = 1;
+/// Default identifier of the RAN function E3SM-ISAC.
+constexpr uint16_t e3ap_ran_function_isac = 12;
+constexpr uint16_t e3ap_ran_function_rc = 15;
+/// Service model E3SM-OCUDU-RAN-EVENTS (schemas/e3/e3sm-ocudu-ran-events-v1.asn1).
+constexpr uint16_t e3ap_ran_function_ran_events = 17;
 /// Control identifier of the management RAN function.
 constexpr uint16_t e3ap_management_control_request = 1;
 
 enum class e3ap_response_code : uint8_t { positive, negative };
 
-/// Which procedures and fields a peer of the libe3-rooted wire (E3AP-OCUDU-V2 APER, or Protobuf) uses.
-/// The two encodings carry the same messages and the same profiles.
-enum class e3ap_profile : uint8_t {
-  /// libe3 E3AP 1.0.0 exactly: OCUDU additions are neither sent nor read.
-  libe3,
-  /// libe3's messages plus the OCUDU additions (fragmentation, by-reference delivery, causes,
-  /// E3-ControlResponse). Selected by a setup request carrying \c ocudu_profile.
-  ocudu
+/// Optional features of the shared grammar (E3-Capabilities). The value is the bit number.
+enum class e3ap_capability : uint8_t {
+  /// Payloads above \ref e3ap_maximum_fragment_bytes in ordered fragments.
+  fragmentation = 0,
+  /// Bulk data in shared memory, located by an \ref e3ap_tensor_descriptor.
+  by_reference = 1,
+  /// Slot-aligned subscriptions, the slot of an indication, target and applied slots of a control.
+  radio_time = 2,
+  /// Memory regions handed over as file descriptors on a local data channel.
+  data_channel = 3,
+  /// E3-SubscriptionModification.
+  subscription_modification = 4,
+  /// E3-ServiceUpdate.
+  service_update = 5
 };
 
-/// Value of \c ocudu_profile this implementation speaks.
-constexpr uint8_t e3ap_ocudu_profile_version = 1;
+/// A set of \ref e3ap_capability. A dApp states what it implements in its setup request and the RAN
+/// answers with what it grants; a feature is used only when it is in both. A peer that sends no set
+/// at all gets the root messages and the additions libe3 itself writes, nothing more.
+class e3ap_capabilities
+{
+public:
+  constexpr e3ap_capabilities() = default;
+  constexpr explicit e3ap_capabilities(uint64_t bits_) : bits(bits_) {}
+  constexpr e3ap_capabilities(std::initializer_list<e3ap_capability> list)
+  {
+    for (const auto capability : list) {
+      bits |= mask(capability);
+    }
+  }
+
+  constexpr bool     has(e3ap_capability capability) const noexcept { return (bits & mask(capability)) != 0; }
+  constexpr void     set(e3ap_capability capability) noexcept { bits |= mask(capability); }
+  constexpr void     reset(e3ap_capability capability) noexcept { bits &= ~mask(capability); }
+  constexpr uint64_t to_bits() const noexcept { return bits; }
+  constexpr bool     empty() const noexcept { return bits == 0; }
+
+  constexpr e3ap_capabilities operator&(e3ap_capabilities other) const noexcept
+  {
+    return e3ap_capabilities(bits & other.bits);
+  }
+  constexpr bool operator==(e3ap_capabilities other) const noexcept { return bits == other.bits; }
+  constexpr bool operator!=(e3ap_capabilities other) const noexcept { return bits != other.bits; }
+
+private:
+  static constexpr uint64_t mask(e3ap_capability capability) noexcept
+  {
+    return uint64_t{1} << static_cast<uint8_t>(capability);
+  }
+
+  /// Bit i set: the capability numbered i. Bits this implementation does not know are kept on
+  /// decode and never acted on.
+  uint64_t bits{};
+};
 
 enum class e3ap_cause : uint8_t {
   unspecified,
@@ -66,8 +118,13 @@ enum class e3ap_cause : uint8_t {
   authorization_rejected,
   payload_too_large,
   transport_overrun,
-  shutting_down
+  shutting_down,
+  /// A control named a target slot that had passed when it reached the RAN.
+  target_time_missed
 };
+
+/// Last cause this implementation knows; a larger wire value reads as \ref e3ap_cause::unspecified.
+constexpr e3ap_cause e3ap_last_cause = e3ap_cause::target_time_missed;
 
 const char* to_string(e3ap_cause cause) noexcept;
 
@@ -82,7 +139,9 @@ enum class e3ap_memory_domain : uint8_t {
   accelerator_device,
   managed_coherent,
   posix_shared,
-  accelerator_ipc_export
+  accelerator_ipc_export,
+  /// A sealed memory file whose descriptor the dApp receives on the data channel.
+  shared_fd
 };
 
 /// Element type of a by-reference tensor. Values mirror the Class-C OCC3
@@ -102,11 +161,11 @@ enum class e3ap_element_type : uint8_t {
   complex_fp32
 };
 
-/// One POSIX shared-memory region mapped by the RAN for a by-reference
-/// subscription and advertised once in the subscription response.
+/// One shared-memory region that the RAN writes for by-reference subscriptions, stated in the
+/// subscription response. Its descriptor reaches the dApp on the data channel.
 struct e3ap_shared_region {
-  e3ap_memory_domain memory_domain{e3ap_memory_domain::posix_shared};
-  /// POSIX shared-memory name (\c shm_open), e.g. "/ocudu-e3-1234-1-1".
+  e3ap_memory_domain memory_domain{e3ap_memory_domain::shared_fd};
+  /// Key of the region on the data channel, e.g. "e3r-1".
   std::string region_name;
   uint64_t    region_bytes{};
   uint16_t    header_bytes{64};
@@ -151,18 +210,65 @@ struct e3ap_tensor_descriptor {
   std::optional<uint64_t>          lease_expiry_ns;
 };
 
+/// A point on the air-interface timeline of one cell (E3-RadioTime). Named without reference to a
+/// radio access technology: a frame counter, a slot in the frame and the number of slots a frame has.
+struct e3ap_radio_time {
+  uint16_t frame{};
+  uint16_t slot{};
+  uint16_t slots_per_frame{10};
+  std::optional<uint16_t> hyper_frame;
+  /// Start of the slot in nanoseconds since the Unix epoch, when the RAN is disciplined to UTC.
+  std::optional<uint64_t> utc_ns;
+  std::optional<uint16_t> cell;
+
+  bool operator==(const e3ap_radio_time& other) const noexcept
+  {
+    return frame == other.frame && slot == other.slot && slots_per_frame == other.slots_per_frame &&
+           hyper_frame == other.hyper_frame && utc_ns == other.utc_ns && cell == other.cell;
+  }
+};
+
+/// The next slot the RAN can still reach.
+struct e3ap_next_slot {};
+/// A number of slots after the slot in which the control reaches the RAN (1..20480).
+struct e3ap_relative_slots {
+  uint16_t slots{1};
+};
+/// When a control takes effect (E3-TimeTarget).
+using e3ap_time_target = std::variant<e3ap_next_slot, e3ap_radio_time, e3ap_relative_slots>;
+
+/// Indications on the RAN's slot grid: every \c every_n_slots slots, at the slots whose count since
+/// frame 0 slot 0 is \c phase modulo \c every_n_slots (E3-TimeAlignment).
+struct e3ap_time_alignment {
+  uint16_t                every_n_slots{1};
+  uint16_t                phase{};
+  std::optional<uint16_t> cell;
+};
+
+/// Local socket on which a dApp on the same host receives the file descriptors of the memory
+/// regions it was granted (E3-DataChannel).
+struct e3ap_data_channel {
+  /// AF_UNIX sequenced-packet socket path; a leading '@' names the abstract namespace.
+  std::string path;
+  /// Presented once by the dApp as its first message on the channel.
+  management::identifier token;
+};
+
 struct e3ap_ran_function_definition {
   uint16_t              ran_function_identifier{};
   std::vector<uint16_t> telemetry_identifiers;
   std::vector<uint16_t> control_identifiers;
   std::vector<uint8_t>  ran_function_data;
-  std::string           ran_function_name;
-  std::string           ran_function_version;
+  /// Name and version of the function's service model; empty when the RAN states none.
+  std::string ran_function_name;
+  std::string ran_function_version;
+  /// Object identifier of the service model, as E2AP's RANfunctionOID; empty when the RAN states none.
+  std::vector<uint32_t> ran_function_oid;
 };
 
-/// First PDU on a new association: identifies the dApp. The exact supported
-/// protocol version (\ref e3ap_version_string) is required; every other procedure before setup
-/// fails with \ref e3ap_cause::setup_required.
+/// First PDU on a new association: identifies the dApp. Any protocol version of major 1 is
+/// accepted; features are chosen by \c capabilities, never by the version text. Every other
+/// procedure before setup fails with \ref e3ap_cause::setup_required.
 struct e3ap_setup_request {
   std::string e3ap_protocol_version{e3ap_version_string};
   std::string dapp_name;
@@ -170,8 +276,8 @@ struct e3ap_setup_request {
   std::string vendor;
   /// Optional stable identity a reconnecting dApp presents.
   std::optional<management::identifier> dapp_instance;
-  /// OCUDU profile requested (\ref e3ap_ocudu_profile_version); absent: the libe3 procedures.
-  std::optional<uint8_t> ocudu_profile;
+  /// Optional features the dApp implements; absent: none (a peer of the root grammar only).
+  std::optional<e3ap_capabilities> capabilities;
 };
 
 /// Positive responses assign the dApp identifier the client must echo on
@@ -196,14 +302,15 @@ struct e3ap_setup_response {
   std::optional<uint32_t> maximum_payload_bytes;
   /// Fragmentation threshold (32 KiB); larger payloads arrive in fragments.
   std::optional<uint32_t> maximum_fragment_bytes;
-  /// Echo of the request's OCUDU profile when the association runs the OCUDU procedures.
-  std::optional<uint8_t> ocudu_profile;
+  /// The requested features the RAN grants; present exactly when the request carried a set.
+  std::optional<e3ap_capabilities> capabilities;
+  /// Present when \ref e3ap_capability::data_channel was granted.
+  std::optional<e3ap_data_channel> data_channel;
 };
 
-/// Subscribes to telemetry streams of one RAN function. Only RAN function 10
-/// (telemetry) accepts subscriptions and \c control_identifiers must stay
-/// empty. Subscriptions live until their requested duration expires, they are
-/// deleted or released, or the association closes.
+/// Subscribes to telemetry of one RAN function, and names the controls of that function the dApp
+/// intends to send. Subscriptions live until their requested duration expires, they are deleted or
+/// released, or the association closes.
 struct e3ap_subscription_request {
   uint16_t              dapp_identifier{};
   uint16_t              ran_function_identifier{};
@@ -213,25 +320,17 @@ struct e3ap_subscription_request {
   /// Absent or zero means no duration limit. Positive durations are measured
   /// from admission with a monotonic clock; store polling never extends them.
   std::optional<uint32_t> subscription_time_s;
-  /// Raw wire interval: microseconds for libe3, milliseconds for legacy OCUDU
-  /// profile 1 (in both APER and Protobuf). Use requested_interval() at admission,
-  /// never interpret this integer directly. Zero means every event; absent uses
-  /// the stream default. Explicit per-stream minimum_interval_ms overrides it.
-  std::optional<uint32_t>                  periodicity;
-  std::optional<std::chrono::microseconds> requested_interval(e3ap_profile profile) const noexcept
-  {
-    if (!periodicity) {
-      return std::nullopt;
-    }
-    return profile == e3ap_profile::libe3 ? std::chrono::microseconds(*periodicity)
-                                          : std::chrono::microseconds(std::chrono::milliseconds(*periodicity));
-  }
-  /// Opaque APER Telemetry-SubscriptionData with per-telemetry filters.
+  /// Requested interval between indications (wire: microseconds, 0..60 s). Zero asks for every
+  /// event; absent uses the stream default. A per-stream interval in \c subscription_data overrides it.
+  std::optional<std::chrono::microseconds> periodicity;
+  /// Opaque service-model subscription parameters (for function 10, APER Telemetry-SubscriptionData).
   std::vector<uint8_t> subscription_data;
   /// Ask for bulk tensors by reference through a shared region.
   std::optional<e3ap_delivery_mode> delivery_mode;
   /// Objects whose tensor is smaller than this stay in band.
   std::optional<uint32_t> minimum_by_reference_bytes;
+  /// Indications on the slot grid instead of at \c periodicity.
+  std::optional<e3ap_time_alignment> time_alignment;
 };
 
 struct e3ap_subscription_delete {
@@ -248,8 +347,25 @@ struct e3ap_subscription_response {
   std::optional<std::vector<uint16_t>> control_identifiers;
   std::optional<e3ap_cause>            cause;
   std::string                          detail;
+  /// The function the subscription belongs to, so a dApp matches a response without its request.
+  std::optional<uint16_t> ran_function_identifier;
+  /// The interval the RAN applies after its floors; differs from the request when a floor is higher.
+  std::optional<std::chrono::microseconds> periodicity;
   /// Present when by-reference delivery was granted.
   std::optional<e3ap_shared_region> shared_region;
+};
+
+/// Changes a subscription in place: present fields replace, absent fields stay. Answered with an
+/// \ref e3ap_subscription_response.
+struct e3ap_subscription_modification {
+  uint16_t                                 dapp_identifier{};
+  uint16_t                                 subscription_id{};
+  std::optional<uint32_t>                  subscription_time_s;
+  std::optional<std::chrono::microseconds> periodicity;
+  std::vector<uint8_t>                     subscription_data;
+  std::optional<e3ap_delivery_mode>        delivery_mode;
+  std::optional<uint32_t>                  minimum_by_reference_bytes;
+  std::optional<e3ap_time_alignment>       time_alignment;
 };
 
 struct e3ap_indication_message {
@@ -264,6 +380,8 @@ struct e3ap_indication_message {
   std::optional<uint32_t> payload_bytes;
   /// Present when the record's bulk field was delivered by reference.
   std::optional<e3ap_tensor_descriptor> by_reference;
+  /// The slot the data was taken in.
+  std::optional<e3ap_radio_time> radio_time;
 };
 
 struct e3ap_dapp_control_action {
@@ -274,9 +392,15 @@ struct e3ap_dapp_control_action {
   /// E3-XAppControlAction.
   std::optional<uint32_t> sequence_identifier;
   std::vector<uint8_t>    action_data;
+  /// The dApp wants an \ref e3ap_control_response. A refused control is answered either way.
+  bool                    request_ack{};
   uint16_t                fragment_index{};
   uint32_t                fragment_count{1};
   std::optional<uint32_t> payload_bytes;
+  /// The slot at which the RAN applies the control; absent: as soon as it can.
+  std::optional<e3ap_time_target> target_time;
+  /// Slots the control holds before the RAN reverts it; absent or zero: until changed.
+  std::optional<uint32_t> validity_slots;
 };
 
 struct e3ap_control_response {
@@ -290,7 +414,11 @@ struct e3ap_control_response {
   std::vector<uint8_t>      control_outcome;
   uint16_t                  fragment_index{};
   uint32_t                  fragment_count{1};
-  uint32_t                  payload_bytes{};
+  /// Size of the whole outcome; absent for an outcome in one message.
+  std::optional<uint32_t> payload_bytes;
+  /// The slot at which the control took effect, or, with \ref e3ap_cause::target_time_missed, the
+  /// slot the RAN was in when it found the target had passed.
+  std::optional<e3ap_radio_time> applied_time;
 };
 
 struct e3ap_dapp_report {
@@ -298,7 +426,7 @@ struct e3ap_dapp_report {
   uint16_t             ran_function_identifier{};
   std::vector<uint8_t> report_data;
   /// E3-SequenceID: assigned by the dApp per detection and
-  /// carried by every later message of the E2-E3 procedure. Mandatory on the E3AP-OCUDU-V2 wire.
+  /// carried by every later message of the E2-E3 procedure. Mandatory on the wire.
   std::optional<uint32_t> sequence_identifier;
 };
 
@@ -306,14 +434,27 @@ struct e3ap_xapp_control_action {
   uint16_t             dapp_identifier{};
   uint16_t             ran_function_identifier{};
   std::vector<uint8_t> xapp_control_data;
-  /// libe3 E3-SequenceID (mandatory on the libe3 wire): copied from the E2SM-DAPP control header.
+  /// E3-SequenceID (mandatory on the wire): copied from the E2SM-DAPP control header.
   std::optional<uint32_t> sequence_identifier;
+  /// The RAN wants an \ref e3ap_control_response from the dApp.
+  bool request_ack{};
 };
 
 struct e3ap_release_message {
   uint16_t dapp_identifier{};
 };
 
+/// From the RAN when its RAN functions change after setup. Not answered.
+struct e3ap_service_update {
+  uint16_t                                  dapp_identifier{};
+  /// Functions that were added or whose definition changed.
+  std::vector<e3ap_ran_function_definition> ran_functions;
+  /// Functions that are gone; their subscriptions end with them.
+  std::vector<uint16_t> removed_ran_functions;
+};
+
+/// Deprecated in the shared grammar (libe3 0.5): kept decodable, and sent only to refuse a message
+/// that has no response of its own.
 struct e3ap_message_ack {
   uint32_t                  request_id{};
   e3ap_response_code        response_code{e3ap_response_code::negative};
@@ -332,7 +473,9 @@ using e3ap_message = std::variant<e3ap_setup_request,
                                   e3ap_xapp_control_action,
                                   e3ap_release_message,
                                   e3ap_message_ack,
-                                  e3ap_control_response>;
+                                  e3ap_control_response,
+                                  e3ap_subscription_modification,
+                                  e3ap_service_update>;
 
 struct e3ap_pdu {
   uint32_t id{1};
@@ -352,7 +495,6 @@ struct telemetry_stream_record {
   uint16_t                telemetry_id{};
   std::string             name;
   std::string             description;
-  bool                    class_c_portable{};
   uint32_t                interface_id{};
   std::optional<uint64_t> minimum_interval_us;
   std::vector<uint16_t>   cell_ids;
@@ -473,6 +615,8 @@ struct pusch_crc_record {
   uint16_t                   rnti{};
   telemetry_radio_slot_value radio_slot{};
   bool                       crc_ok{};
+  /// Code blocks of the transport block (TS 38.212 5.2.2). Absent when the decoder reports none.
+  std::optional<uint16_t> nof_codeblocks;
 };
 
 struct srs_channel_record {
@@ -541,18 +685,11 @@ struct gnb_metrics_json_record {
   std::vector<uint8_t> json;
 };
 
-struct class_c_portable_record {
-  uint32_t             interface_id{};
-  std::vector<uint8_t> metadata;
-  std::vector<uint8_t> tensor;
-};
-
 using telemetry_object = std::variant<pusch_symbols_record,
                                       pusch_crc_record,
                                       srs_channel_record,
                                       pusch_dmrs_channel_record,
                                       gnb_metrics_json_record,
-                                      class_c_portable_record,
                                       pusch_grid_record>;
 
 struct telemetry_indication {
@@ -583,8 +720,7 @@ constexpr uint16_t telemetry_id_pusch_crc          = 2;
 constexpr uint16_t telemetry_id_srs_channel        = 3;
 constexpr uint16_t telemetry_id_pusch_dmrs_channel = 4;
 constexpr uint16_t telemetry_id_gnb_metrics_json   = 5;
-constexpr uint16_t telemetry_id_class_c_spectrum   = 6;
-constexpr uint16_t telemetry_id_class_c_srs_isac   = 7;
+// Identifiers 6 and 7 are retired: the sensing data is served by E3SM-ISAC.
 constexpr uint16_t telemetry_id_pusch_grid         = 8;
 
 std::optional<uint32_t> telemetry_interface_for(uint16_t telemetry_id) noexcept;

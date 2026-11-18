@@ -129,7 +129,7 @@ which controls the host can honour (`ranControlCapabilities`).
 
 ## 6. Out-of-process sensing without a catalog package
 
-A plain process can subscribe to the Class-C snapshots over SCTP — no
+A plain process can subscribe to the sensing products of E3SM-ISAC over SCTP — no
 manifest, no lifecycle, no root:
 
 ```bash
@@ -164,7 +164,7 @@ channel, so attach is exercised under fading too.
 ```bash
 dctl inventory            # dApp view
 python3 -m ocudu_e3 catalog
-dctl quiet-reservations   # authoritative bounded quiet windows
+python3 -m ocudu_e3 sensing-tasks   # quiet windows and sensing schedule (E3SM-ISAC sensingTasks)
 # downstream connections, their subscriptions and control counts:
 #   `connections` field of the `inventory` result (see e3_management.md)
 ```

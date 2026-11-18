@@ -12,8 +12,13 @@
 #                             skip the submodule build and search PATH and
 #                             /opt/asn1c/bin as before
 #
-# Rebuilds are keyed on the submodule commit: bumping the submodule rebuilds
-# the compiler and regenerates the codecs on the next configure.
+# Rebuilds are keyed on the submodule commit and on the patches below: bumping
+# the submodule or changing a patch rebuilds the compiler and regenerates the
+# codecs on the next configure.
+#
+# cmake/modules/asn1c-patches/*.patch are applied to the build copy (never to
+# the submodule): fixes to the runtime that every generated codec carries,
+# kept here until upstream has them. Each file says what it fixes and why.
 
 option(OCUDU_ASN1C_FROM_SUBMODULE "Build asn1c from third_party/asn1c at configure time" ON)
 
@@ -31,6 +36,14 @@ function(_ocudu_asn1c_from_submodule out_var)
       COMMAND ${GIT_EXECUTABLE} -C ${source_dir} rev-parse HEAD
       OUTPUT_VARIABLE commit OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
   endif ()
+  file(GLOB patches ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/asn1c-patches/*.patch)
+  list(SORT patches)
+  foreach (patch ${patches})
+    file(SHA256 ${patch} patch_hash)
+    string(SUBSTRING ${patch_hash} 0 12 patch_hash)
+    string(APPEND commit "+${patch_hash}")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${patch})
+  endforeach ()
   set(work_dir ${PROJECT_BINARY_DIR}/third_party/asn1c-build)
   set(install_dir ${PROJECT_BINARY_DIR}/third_party/asn1c)
   set(stamp ${install_dir}/.ocudu-asn1c-commit)
@@ -56,6 +69,19 @@ function(_ocudu_asn1c_from_submodule out_var)
   # the submodule must stay clean.
   file(REMOVE_RECURSE ${work_dir} ${install_dir})
   file(COPY ${source_dir}/ DESTINATION ${work_dir})
+  find_program(PATCH_EXECUTABLE patch)
+  foreach (patch ${patches})
+    if (NOT PATCH_EXECUTABLE)
+      message(FATAL_ERROR "Building asn1c needs patch(1) to apply ${patch}, or set ASN1C_EXECUTABLE")
+    endif ()
+    execute_process(
+      COMMAND ${PATCH_EXECUTABLE} -p1 --forward --input ${patch}
+      WORKING_DIRECTORY ${work_dir}
+      RESULT_VARIABLE patch_result OUTPUT_VARIABLE patch_output ERROR_VARIABLE patch_output)
+    if (NOT patch_result EQUAL 0)
+      message(FATAL_ERROR "asn1c: cannot apply ${patch}: ${patch_output}")
+    endif ()
+  endforeach ()
   set(log ${PROJECT_BINARY_DIR}/third_party/asn1c-build.log)
   execute_process(
     COMMAND ${AUTORECONF_EXECUTABLE} -iv

@@ -43,8 +43,7 @@ public:
     auto created        = app_services::dapp_service::create(std::move(config));
     require(static_cast<bool>(created), created.detail);
     service = std::move(created.service);
-    require(!service->has_local_e3() && !service->has_e3ap_sctp() && !service->has_e3dp_sctp(),
-            "unexpected management socket");
+    require(!service->has_local_e3() && !service->has_e3ap_sctp(), "unexpected management socket");
     hooks = {service->upper_phy_hooks(),
              {.nof_lanes = lanes, .max_nof_prb = prbs, .max_nof_rx_ports = ports, .max_nof_layers = layers}};
   }

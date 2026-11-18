@@ -57,6 +57,43 @@ enum class portable_publish_result : uint8_t {
   object_too_large
 };
 
+/// Chunk of a queued publication as the store holds it. The spans are valid during the call that hands the view over.
+struct portable_chunk_view {
+  uint32_t interface_id{};
+  uint32_t cell_id{};
+  uint64_t publication_sequence{};
+  uint64_t route_epoch{};
+  uint32_t chunk_index{};
+  uint32_t chunk_count{};
+  /// Complete tensor size in bytes.
+  uint64_t tensor_size{};
+  /// Cumulative drop counter of the subscription at publication time.
+  uint64_t                   dropped_objects{};
+  ocudu::span<const uint8_t> metadata;
+  ocudu::span<const uint8_t> tensor_chunk;
+};
+
+/// Receives the queued chunks of a subscription, oldest first.
+class portable_chunk_visitor
+{
+public:
+  virtual ~portable_chunk_visitor() = default;
+
+  /// \brief Takes one chunk.
+  /// \return False to leave the chunk and those behind it in the queue.
+  virtual bool on_chunk(const portable_chunk_view& chunk) noexcept = 0;
+};
+
+/// Outcome of portable_data_store::take().
+struct portable_take_result {
+  portable_subscription_code code{portable_subscription_code::invalid_request};
+  /// Chunks that the visitor took. They left the queue.
+  uint32_t taken{};
+  /// Drop counter of the subscription.
+  uint64_t dropped_objects{};
+  explicit operator bool() const noexcept { return code == portable_subscription_code::ok; }
+};
+
 /// Bounded low-rate Class-C publication store shared by E3 transport adapters.
 /// Radio producers never allocate, wait for a lock, or invoke a codec here.
 class portable_data_store
@@ -73,6 +110,14 @@ public:
   portable_subscription_result unsubscribe(const management::identifier& subscription_id) noexcept;
   portable_subscription_result subscriptions() const noexcept;
   portable_poll_result         poll(const management::identifier& subscription_id, uint32_t maximum_chunks) noexcept;
+  /// \brief Hands up to \c maximum_chunks queued chunks of a subscription to a visitor without copying them.
+  ///
+  /// The consumer writes each chunk where it belongs, with one copy instead of the two that \c poll() costs. The queue
+  /// of the subscription is held during the call, as during \c poll(): a producer that publishes meanwhile finds it
+  /// busy. Renews the lease of the subscription.
+  portable_take_result take(const management::identifier& subscription_id,
+                            uint32_t                      maximum_chunks,
+                            portable_chunk_visitor&       visitor) noexcept;
 
   /// Constant-time disabled-path predicate used by immutable radio routing.
   bool has_active(uint32_t interface_id) const noexcept;

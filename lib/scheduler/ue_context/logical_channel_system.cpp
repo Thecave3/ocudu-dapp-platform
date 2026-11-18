@@ -421,6 +421,72 @@ void logical_channel_system::configure(soa::row_id ue_rid, logical_channel_confi
 
   refresh_restricted_slices(ue_rid);
   refresh_fallback_pending_data(ue_rid);
+  if (OCUDU_UNLIKELY(nof_dl_delegations != 0)) {
+    drop_removed_dl_delegations(ue_rid);
+  }
+}
+
+uint64_t logical_channel_system::set_dl_delegation(soa::row_id ue_rid, uint64_t lcids)
+{
+  auto                u        = get_ue(ue_rid);
+  const du_ue_index_t ue_index = u.at<ue_config_context>().ue_index;
+  auto&               ue_ch    = u.at<ue_dl_channel_context>();
+
+  // Only a configured data radio bearer is delegated.
+  uint64_t accepted = 0;
+  for (const auto& [lcid, lc_rid] : ue_ch.channels) {
+    if (lcid >= LCID_MIN_DRB and ((lcids >> lcid) & 1U) != 0) {
+      accepted |= uint64_t{1} << lcid;
+    }
+  }
+
+  dl_delegation_context* delegation = find_dl_delegation(ue_index);
+  if (delegation == nullptr) {
+    if (accepted == 0 or nof_dl_delegations == dl_delegations.size()) {
+      return 0;
+    }
+    delegation           = &dl_delegations[nof_dl_delegations++];
+    delegation->ue_index = ue_index;
+    delegation->lcids    = 0;
+  }
+
+  const uint64_t changed = delegation->lcids ^ accepted;
+  for (const auto& [lcid, lc_rid] : ue_ch.channels) {
+    if (((changed >> lcid) & 1U) == 0) {
+      continue;
+    }
+    auto&          buf_st = lc_mapper.dl_buf_st(lc_rid);
+    const unsigned prev   = buf_st.value();
+    // A channel that becomes delegated hands its buffer state over; a released one takes the held state back.
+    const unsigned next = ((accepted >> lcid) & 1U) != 0 ? 0 : delegation->held_bytes[lcid];
+    if (next == 0) {
+      delegation->held_bytes[lcid] = prev;
+    }
+    buf_st = units::bytes{next};
+    on_single_channel_buf_st_update(u, lc_mapper.dl_slice_id(lc_rid), next, prev);
+  }
+  delegation->lcids = accepted;
+  if (accepted == 0) {
+    *delegation = dl_delegations[--nof_dl_delegations];
+  }
+  return accepted;
+}
+
+void logical_channel_system::drop_removed_dl_delegations(soa::row_id ue_rid)
+{
+  auto                   u          = get_ue(ue_rid);
+  dl_delegation_context* delegation = find_dl_delegation(u.at<ue_config_context>().ue_index);
+  if (delegation == nullptr) {
+    return;
+  }
+  uint64_t configured = 0;
+  for (const auto& [lcid, lc_rid] : u.at<ue_dl_channel_context>().channels) {
+    configured |= uint64_t{1} << lcid;
+  }
+  delegation->lcids &= configured;
+  if (delegation->lcids == 0) {
+    *delegation = dl_delegations[--nof_dl_delegations];
+  }
 }
 
 void logical_channel_system::refresh_fallback_pending_data(soa::row_id ue_rid)
@@ -663,9 +729,18 @@ void logical_channel_system::handle_dl_buffer_status_indication(soa::row_id ue_r
     return;
   }
 
-  soa::row_id lc_rid      = ue_ch.channels.at(lcid);
-  auto&       buf_st      = lc_mapper.dl_buf_st(lc_rid);
-  auto        prev_buf_st = buf_st.value();
+  soa::row_id lc_rid = ue_ch.channels.at(lcid);
+  if (OCUDU_UNLIKELY(nof_dl_delegations != 0)) {
+    // A delegated channel keeps a zero buffer state in the scheduler; what the RLC reports waits for the release.
+    dl_delegation_context* delegation = find_dl_delegation(u.at<ue_config_context>().ue_index);
+    if (delegation != nullptr and ((delegation->lcids >> lcid) & 1U) != 0) {
+      delegation->held_bytes[lcid] = std::min(buffer_status, max_buffer_status);
+      lc_mapper.hol_toa(lc_rid)    = hol_toa;
+      return;
+    }
+  }
+  auto& buf_st      = lc_mapper.dl_buf_st(lc_rid);
+  auto  prev_buf_st = buf_st.value();
 
   // Update LC buffer status.
   buf_st                    = units::bytes{std::min(buffer_status, max_buffer_status)};

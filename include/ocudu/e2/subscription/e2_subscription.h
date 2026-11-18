@@ -23,6 +23,8 @@ struct ric_action_t {
   uint16_t                             ric_action_id;
   asn1::e2ap::ric_action_type_e        ric_action_type;
   std::unique_ptr<e2sm_report_service> report_service;
+  /// Set if the report service sends its indications itself, on events of the E2 node.
+  bool event_driven = false;
 };
 
 /// Here we define a subscription struct.
@@ -31,6 +33,8 @@ struct e2_subscription_info_t {
   uint16_t                     ran_function_id;
   std::vector<ric_action_t>    action_list;
   std::chrono::milliseconds    report_period;
+  /// RIC Event Trigger Definition of the subscription, as received.
+  byte_buffer event_trigger_definition;
 };
 
 struct e2_subscription_t {

@@ -40,6 +40,7 @@ void ngap_pdu_session_resource_setup_procedure::operator()(coro_context<async_ta
   CORO_BEGIN(ctx);
 
   logger.log_info("\"{}\" started...", name());
+  OCUDU_SEAM(ngap_procedure, seam.started(ue_ids));
 
   // Verify PDU Session Resource Setup Request.
   verification_outcome = verify_pdu_session_resource_setup_request(request, asn1_request, logger);
@@ -66,8 +67,10 @@ void ngap_pdu_session_resource_setup_procedure::operator()(coro_context<async_ta
 
   if (send_pdu_session_resource_setup_response()) {
     logger.log_info("\"{}\" finished successfully", name());
+    seam.completed(true);
   } else {
     logger.log_warning("\"{}\" failed", name());
+    seam.completed(false);
   }
 
   CORO_RETURN();

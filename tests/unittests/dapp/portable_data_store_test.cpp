@@ -167,6 +167,75 @@ TEST(portable_data_store_test, chunks_and_reassembles_one_complete_publication)
   EXPECT_EQ(polled.subscription->queued_chunks, 0U);
 }
 
+TEST(portable_data_store_test, take_hands_chunks_over_in_place_and_leaves_what_the_visitor_declines)
+{
+  auto [store, detail] = portable_data_store::create(test_config());
+  ASSERT_NE(store, nullptr) << detail;
+  auto subscription               = request(1);
+  subscription.queue_depth_chunks = 4;
+  ASSERT_TRUE(store->subscribe(subscription));
+  const std::vector<uint8_t> metadata(16, 7);
+  std::vector<uint8_t>       first(2048), second(100, 9);
+  for (std::size_t index = 0; index != first.size(); ++index) {
+    first[index] = static_cast<uint8_t>(index);
+  }
+  EXPECT_EQ(store->publish(publication(1, metadata, first)), portable_publish_result::published);
+  EXPECT_EQ(store->publish(publication(2, metadata, second)), portable_publish_result::published);
+
+  /// Takes the chunks of the publications up to a limit and reassembles them.
+  struct collector final : portable_chunk_visitor {
+    bool on_chunk(const portable_chunk_view& chunk) noexcept override
+    {
+      if (chunk.publication_sequence > last_wanted) {
+        return false;
+      }
+      EXPECT_EQ(chunk.chunk_index, next_index);
+      next_index = chunk.chunk_index + 1 == chunk.chunk_count ? 0 : chunk.chunk_index + 1;
+      if (chunk.chunk_index == 0) {
+        seen_metadata.assign(chunk.metadata.begin(), chunk.metadata.end());
+        tensor.clear();
+      }
+      EXPECT_EQ(chunk.tensor_size, expected_size);
+      tensor.insert(tensor.end(), chunk.tensor_chunk.begin(), chunk.tensor_chunk.end());
+      return true;
+    }
+    uint64_t             last_wanted{};
+    uint64_t             expected_size{};
+    uint32_t             next_index{};
+    std::vector<uint8_t> seen_metadata;
+    std::vector<uint8_t> tensor;
+  } visitor;
+
+  // The first object only: its two chunks are taken, the chunk of the second stays.
+  visitor.last_wanted   = 1;
+  visitor.expected_size = first.size();
+  auto taken            = store->take(make_id(1), 8, visitor);
+  ASSERT_TRUE(taken);
+  EXPECT_EQ(taken.taken, 2U);
+  EXPECT_EQ(visitor.tensor, first);
+  EXPECT_EQ(visitor.seen_metadata, metadata);
+  EXPECT_EQ(store->subscriptions().subscriptions[0].queued_chunks, 1U);
+  // Declining again takes nothing and loses nothing.
+  taken = store->take(make_id(1), 8, visitor);
+  ASSERT_TRUE(taken);
+  EXPECT_EQ(taken.taken, 0U);
+  // What was left is what poll() or a later take() delivers.
+  visitor.last_wanted   = 2;
+  visitor.expected_size = second.size();
+  taken                 = store->take(make_id(1), 8, visitor);
+  ASSERT_TRUE(taken);
+  EXPECT_EQ(taken.taken, 1U);
+  EXPECT_EQ(visitor.tensor, second);
+  EXPECT_TRUE(store->poll(make_id(1), 8).chunks.empty());
+  EXPECT_EQ(store->take(make_id(1), 8, visitor).taken, 0U);
+
+  EXPECT_EQ(store->take(make_id(1), 0, visitor).code, portable_subscription_code::invalid_request);
+  EXPECT_EQ(store->take(make_id(1), 9, visitor).code, portable_subscription_code::invalid_request);
+  EXPECT_EQ(store->take(make_id(9), 8, visitor).code, portable_subscription_code::not_found);
+  ASSERT_TRUE(store->unsubscribe(make_id(1)));
+  EXPECT_EQ(store->take(make_id(1), 8, visitor).code, portable_subscription_code::not_found);
+}
+
 TEST(portable_data_store_test, sampling_and_cell_filter_do_not_enqueue)
 {
   auto [store, detail] = portable_data_store::create(test_config());
