@@ -208,6 +208,31 @@ du_param_config_response du_manager_impl::handle_sync_operator_config(const du_p
   return resp;
 }
 
+void du_manager_impl::handle_rrm_policy_commit(du_cell_index_t cell_index,
+                                               std::vector<du_cell_slice_reconfig_request::rrm_policy_config> policies)
+{
+  // The stored configuration of the cells belongs to the DU manager execution context.
+  if (not params.services.du_mng_exec.defer([this, cell_index, policies = std::move(policies)]() {
+        cell_mng.commit_rrm_policies(cell_index, policies);
+      })) {
+    logger.warning("Discarding RRM policy limits of cell {}. Cause: DU manager task queue is full",
+                   fmt::underlying(cell_index));
+  }
+}
+
+std::vector<du_cell_slice_reconfig_request::rrm_policy_config>
+du_manager_impl::get_rrm_policies(du_cell_index_t cell_index)
+{
+  sync_event                                                     ev;
+  std::vector<du_cell_slice_reconfig_request::rrm_policy_config> policies;
+  execute_until_success(
+      params.services.du_mng_exec, params.services.timers, [this, cell_index, &policies, tk = ev.get_token()]() {
+        policies = cell_mng.get_rrm_policies(cell_index);
+      });
+  ev.wait();
+  return policies;
+}
+
 void du_manager_impl::handle_ntn_param_update(du_ntn_param_update_request req)
 {
   // Capture the request by move: the coroutine must own the SI message buffers until the update runs. A by-reference

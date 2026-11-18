@@ -118,8 +118,12 @@ public:
     }
   }
 
+  /// Returns the RAN parameters that the executor fills in the control outcome, by identifier.
+  const std::map<uint32_t, std::string>& get_outcome_params() const { return outcome_params; }
+
 protected:
   std::map<uint32_t, std::string> action_params;
+  std::map<uint32_t, std::string> outcome_params;
 };
 
 /// Sender of the RIC Indications of one action of a RIC subscription.

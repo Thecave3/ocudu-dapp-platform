@@ -4,6 +4,7 @@
 // Portions of this file may implement 3GPP specifications, which may be subject to additional licensing requirements.
 
 #include "e2sm_ccc_control_action_du_executor.h"
+#include "../e2sm_slice_policy.h"
 #include "ocudu/support/format/fmt_to_c_str.h"
 
 using namespace asn1::e2ap;
@@ -133,6 +134,16 @@ static odu::du_param_config_request convert_to_du_config_request(const e2sm_ric_
   return du_request;
 }
 
+/// Builds the request of the slice policy core for one cell of a control request.
+static ran_functions::slice_policy_request make_request(size_t cell, const odu::du_param_config_request& config)
+{
+  ran_functions::slice_policy_request request;
+  request.origin.interface = ran_functions::control_interface::e2;
+  request.nr_cgi           = config.cells[cell].nr_cgi;
+  request.groups           = config.cells[cell].rrm_policy_ratio_list;
+  return request;
+}
+
 static const char* resource_type_to_string(rrm_policy_ratio_group::resource_type_t type)
 {
   switch (type) {
@@ -180,20 +191,24 @@ static void log_du_config_request(const ocudulog::basic_logger& logger, const od
   log_buffer.clear();
 }
 
-static e2sm_ric_control_response convert_to_e2sm_response(const e2sm_ric_control_request&      e2sm_ccc_req,
-                                                          const odu::du_param_config_request&  du_config_req_,
-                                                          const odu::du_param_config_response& du_response_)
+/// Builds the control outcome from the outcomes of the slice policy core, one per cell of the request.
+static e2sm_ric_control_response
+convert_to_e2sm_response(const e2sm_ric_control_request&                         e2sm_ccc_req,
+                         const std::vector<ran_functions::slice_policy_outcome>& outcomes)
 {
   const auto& e2_ctrl_req       = std::get<ric_ctrl_msg_s>(e2sm_ccc_req.request_ctrl_msg);
   const auto& e2_cell_ctrl_list = e2_ctrl_req.ctrl_msg_format.ctrl_msg_format2().list_of_cells_ctrl;
 
   e2sm_ric_control_response e2sm_response   = {};
   e2sm_response.service_model               = e2sm_service_model_t::CCC;
-  e2sm_response.success                     = du_response_.success;
   e2sm_response.ric_call_process_id_present = false;
   e2sm_response.ric_ctrl_outcome_present    = true;
-
-  if (not du_response_.success) {
+  // The request is acknowledged when every cell applied it.
+  e2sm_response.success = outcomes.size() == e2_cell_ctrl_list.size();
+  for (const auto& outcome : outcomes) {
+    e2sm_response.success = e2sm_response.success and ran_functions::is_applied(outcome.status);
+  }
+  if (not e2sm_response.success) {
     e2sm_response.cause.set_misc().value = cause_misc_e::options::unspecified;
   }
 
@@ -204,15 +219,20 @@ static e2sm_ric_control_response convert_to_e2sm_response(const e2sm_ric_control
   auto& outcome_cell_ctrl_list = ctrl_outcome_f2.list_of_cells_for_ctrl_outcome;
   for (unsigned i = 0, e = e2_cell_ctrl_list.size(); i < e; i++) {
     outcome_cell_ctrl_list[i].cell_global_id = e2_cell_ctrl_list[i].cell_global_id;
-
-    if (du_response_.success) {
-      // If success then all to accepted.
+    const bool applied                       = i < outcomes.size() and ran_functions::is_applied(outcomes[i].status);
+    if (applied) {
       for (const auto& req_struct : e2_cell_ctrl_list[i].list_of_cfg_structures) {
         cfg_structure_accepted_s cfg_structure_accepted;
         cfg_structure_accepted.ran_cfg_structure_name       = req_struct.ran_cfg_structure_name;
         cfg_structure_accepted.old_values_of_attributes     = req_struct.old_values_of_attributes;
         cfg_structure_accepted.current_values_of_attributes = req_struct.new_values_of_attributes;
-        cfg_structure_accepted.applied_timestamp_present    = false;
+        // The applied timestamp is the wall-clock time at which the scheduler started to decide the slot of the
+        // application.
+        cfg_structure_accepted.applied_timestamp_present = outcomes[i].utc_ns != 0;
+        if (cfg_structure_accepted.applied_timestamp_present) {
+          const auto stamp = e2sm_ntp_timestamp(outcomes[i].utc_ns);
+          std::copy(stamp.begin(), stamp.end(), cfg_structure_accepted.applied_timestamp.begin());
+        }
         outcome_cell_ctrl_list[i].ran_cfg_structures_accepted_list.push_back(cfg_structure_accepted);
       }
     } else {
@@ -226,15 +246,19 @@ static e2sm_ric_control_response convert_to_e2sm_response(const e2sm_ric_control
       }
     }
   }
-  e2sm_response.ric_ctrl_outcome = ctrl_outcome;
 
+  e2sm_response.ric_ctrl_outcome = ctrl_outcome;
   return e2sm_response;
 }
 
 e2sm_ccc_control_o_rrm_policy_ratio_executor::e2sm_ccc_control_o_rrm_policy_ratio_executor(
-    odu::du_configurator& du_configurator_,
-    task_executor&        continuation_exec_) :
-  e2sm_ccc_control_action_du_executor_base(du_configurator_, continuation_exec_, 6)
+    odu::du_configurator&                                du_configurator_,
+    task_executor&                                       continuation_exec_,
+    std::shared_ptr<ran_functions::slice_policy_service> slice_policy_,
+    timer_factory                                        timers_) :
+  e2sm_ccc_control_action_du_executor_base(du_configurator_, continuation_exec_, 6),
+  slice_policy(std::move(slice_policy_)),
+  timers(timers_)
 {
   // RAN Configuration Structure description:
   ran_cfg_structure_name = "O-RRMPolicyRatio";
@@ -340,16 +364,29 @@ e2sm_ccc_control_o_rrm_policy_ratio_executor::execute_ric_control_action(const e
   // Log received control request.
   log_du_config_request(logger, du_ctrl_config_req);
 
-  return launch_async(
-      [this, req, ctrl_config = std::move(du_ctrl_config_req), ctrl_response = odu::du_param_config_response{}](
-          coro_context<async_task<e2sm_ric_control_response>>& ctx) mutable {
-        CORO_BEGIN(ctx);
-        // Use the non-blocking variant to avoid stalling the E2 agent's execution context (and therefore its ability
-        // to keep receiving/processing further RIC Control Requests) while the DU manager applies the configuration.
-        // The blocking "handle_sync_operator_config" must not be called from here.
-        // Note: "req" is captured by value, not by reference, because the coroutine genuinely suspends here, and the
-        // caller-owned request object is not guaranteed to outlive the suspension.
-        CORO_AWAIT_VALUE(ctrl_response, du_param_configurator.handle_operator_config(ctrl_config, continuation_exec));
-        CORO_RETURN(convert_to_e2sm_response(req, ctrl_config, ctrl_response));
-      });
+  for (const auto& cell_cfg : du_ctrl_config_req.cells) {
+    // A cell identity that cannot be read names no cell.
+    if (not cell_cfg.nr_cgi.has_value()) {
+      return return_ctrl_failure(req);
+    }
+  }
+
+  // The request is captured by value: the coroutine suspends while the scheduler applies the ratios, and the
+  // caller-owned request is not guaranteed to outlive the suspension.
+  return launch_async([this,
+                       req,
+                       ctrl_config = std::move(du_ctrl_config_req),
+                       outcomes    = std::vector<ran_functions::slice_policy_outcome>{},
+                       outcome     = ran_functions::slice_policy_outcome{},
+                       next_cell   = size_t{0}](coro_context<async_task<e2sm_ric_control_response>>& ctx) mutable {
+    CORO_BEGIN(ctx);
+    for (; next_cell != ctrl_config.cells.size(); ++next_cell) {
+      CORO_AWAIT_VALUE(outcome, e2sm_execute_slice_policy(slice_policy, make_request(next_cell, ctrl_config), timers));
+      if (not ran_functions::is_applied(outcome.status)) {
+        logger.info("E2SM-CCC: O-RRMPolicyRatio not applied: {}", outcome.detail);
+      }
+      outcomes.push_back(outcome);
+    }
+    CORO_RETURN(convert_to_e2sm_response(req, outcomes));
+  });
 }

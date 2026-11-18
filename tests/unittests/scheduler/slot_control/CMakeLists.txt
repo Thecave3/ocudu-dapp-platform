@@ -69,4 +69,30 @@ if (TARGET ocudu_dapp_e3_sctp)
           ocudu_gtest_main)
   target_include_directories(scheduler_llc_e2_e3_test PRIVATE ${CMAKE_SOURCE_DIR})
   gtest_discover_tests(scheduler_llc_e2_e3_test PROPERTIES LABELS "sched;dapp;e3;e2ap")
+
+  # The slice policy core on the scheduler of the test bench, behind its E2SM-RC, E2SM-CCC and E3SM-RC adapters.
+  add_executable(scheduler_slice_policy_test scheduler_slice_policy_test.cpp)
+  target_link_libraries(scheduler_slice_policy_test
+          ocudu_slice_policy
+          ocudu_e2
+          e2ap_asn1
+          e2_test_helpers
+          f1ap_test_doubles
+          ocudu_dapp_e3_sctp
+          ocudu_dapp_runtime
+          ocudu_sched
+          ocudu_slot_control
+          ocudu_seams
+          sched_config
+          scheduler_test_suite
+          scheduler_test_utils
+          sched_test_doubles
+          sched_rrm
+          ocudu_du_config_validators
+          ocudu_pcap
+          ocudu_gateway
+          gtest
+          ocudu_gtest_main)
+  target_include_directories(scheduler_slice_policy_test PRIVATE ${CMAKE_SOURCE_DIR})
+  gtest_discover_tests(scheduler_slice_policy_test PROPERTIES LABELS "sched;dapp;e3;e2ap")
 endif ()

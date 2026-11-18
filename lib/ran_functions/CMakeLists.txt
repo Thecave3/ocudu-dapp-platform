@@ -37,3 +37,9 @@ if (TARGET ocudu_dapp_e3_sctp)
   set_target_properties(ocudu_e3_core_function PROPERTIES POSITION_INDEPENDENT_CODE ON)
   target_link_libraries(ocudu_e3_core_function PUBLIC ocudu_ran_function_core ocudu_dapp_e3_sctp)
 endif ()
+
+# Core of the slice-level PRB quota: one path for E2SM-RC, E2SM-CCC, E3SM-RC and the operator command.
+add_library(ocudu_slice_policy STATIC slice_policy/slice_policy_service.cpp)
+set_target_properties(ocudu_slice_policy PROPERTIES POSITION_INDEPENDENT_CODE ON)
+target_link_libraries(ocudu_slice_policy PUBLIC ocudu_ran ocudu_support PRIVATE ocudu_slot_control)
+add_to_exported_libs(ocudu_slice_policy)

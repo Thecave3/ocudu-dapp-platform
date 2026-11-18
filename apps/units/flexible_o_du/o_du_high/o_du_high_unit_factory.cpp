@@ -20,12 +20,14 @@
 #include "o_du_high_unit_config.h"
 #include "ocudu/du/du_high/du_high.h"
 #include "ocudu/du/du_high/du_high_configuration.h"
+#include "ocudu/du/du_high/du_slice_policy.h"
 #include "ocudu/du/du_high/o_du_high_config.h"
 #include "ocudu/du/du_high/o_du_high_factory.h"
 #include "ocudu/du/du_update_config_helpers.h"
 #include "ocudu/e2/e2_du_metrics_connector.h"
 #include "ocudu/ocudulog/ocudulog.h"
 #include "ocudu/scheduler/config/pucch_resource_generator.h"
+#include "ocudu/scheduler/slot_control/slot_control.h"
 
 using namespace ocudu;
 
@@ -201,7 +203,8 @@ static odu::o_du_high_dependencies build_o_du_high_dependencies(const o_du_high_
       .e2_client          = is_e2_enabled ? &dependencies.e2_client_handler : nullptr,
       .e2_du_metric_iface = is_e2_enabled ? &dependencies.e2_metric_connectors.get_e2_metrics_interface(0) : nullptr,
       .e2sm_dapp_bridge   = dependencies.e2sm_dapp_bridge,
-      .llc_service        = dependencies.llc_service};
+      .llc_service        = dependencies.llc_service,
+      .slice_policy       = dependencies.slice_policy};
 }
 
 /// Creates the E2AP configuration if it is enabled.
@@ -221,7 +224,8 @@ static e2ap_config create_e2ap_config(const o_du_high_unit_config& o_du_high_uni
 
 /// Creates the application unit commands, taking ownership of the given STDOUT metrics subcommands.
 static application_unit_commands create_application_unit_commands(
-    odu::o_du_high& o_du_hi,
+    odu::o_du_high&                                      o_du_hi,
+    std::shared_ptr<ran_functions::slice_policy_service> slice_policy,
     std::vector<std::unique_ptr<app_services::toggle_stdout_metrics_app_command::metrics_subcommand>>
         metrics_subcommands)
 {
@@ -231,7 +235,7 @@ static application_unit_commands create_application_unit_commands(
 
   commands.cmdline.metrics_subcommands = std::move(metrics_subcommands);
   commands.remote.push_back(std::make_unique<ssb_modify_remote_command>(configurator));
-  commands.remote.push_back(std::make_unique<rrm_policy_ratio_remote_command>(configurator));
+  commands.remote.push_back(std::make_unique<rrm_policy_ratio_remote_command>(std::move(slice_policy)));
   commands.remote.push_back(std::make_unique<sib_update_remote_command>(configurator));
 
   return commands;
@@ -287,18 +291,33 @@ o_du_high_unit ocudu::make_o_du_high_unit(const o_du_high_unit_config&       o_d
   // Create the DU high metrics.
   o_du_high_metrics metrics = build_o_du_high_metrics(o_du_high_unit_cfg, dependencies);
 
+  // Build the O-DU high dependencies and ensure the shared slice policy core exists.
+  odu::o_du_high_dependencies odu_hi_deps = build_o_du_high_dependencies(
+      dependencies, metrics.du_notifier, metrics.rlc_notifier, o_du_high_unit_cfg.e2_cfg.base_cfg.enable_unit_e2);
+  if (odu_hi_deps.du_hi.slot_control == nullptr) {
+    odu_hi_deps.du_hi.slot_control = create_slot_control_plane();
+  }
+  if (odu_hi_deps.slice_policy == nullptr) {
+    ran_functions::slice_policy_config slice_policy_cfg;
+    slice_policy_cfg.slot_control = odu_hi_deps.du_hi.slot_control;
+    slice_policy_cfg.cells        = odu::make_slice_policy_cells(du_hi_cfg.ran.cells);
+    std::string detail;
+    odu_hi_deps.slice_policy = ran_functions::create_slice_policy_service(std::move(slice_policy_cfg), &detail);
+    report_error_if_not(odu_hi_deps.slice_policy, "Invalid slice policy core: {}", detail);
+  }
+  std::shared_ptr<ran_functions::slice_policy_service> slice_policy = odu_hi_deps.slice_policy;
+
   // Create the O-DU high.
   std::unique_ptr<odu::o_du_high> o_du_hi = odu::make_o_du_high(
       odu::o_du_high_config{.du_hi              = std::move(du_hi_cfg),
                             .e2ap_cfg           = create_e2ap_config(o_du_high_unit_cfg),
                             .is_rt_mode_enabled = o_du_high_unit_cfg.fapi_cfg.is_rt_mode_enabled},
-      build_o_du_high_dependencies(
-          dependencies, metrics.du_notifier, metrics.rlc_notifier, o_du_high_unit_cfg.e2_cfg.base_cfg.enable_unit_e2));
+      std::move(odu_hi_deps));
   report_error_if_not(o_du_hi, "Invalid O-DU high");
 
   // Build the application unit commands.
   application_unit_commands commands =
-      create_application_unit_commands(*o_du_hi, std::move(metrics.metrics_subcommands));
+      create_application_unit_commands(*o_du_hi, std::move(slice_policy), std::move(metrics.metrics_subcommands));
 
   // Create the O-DU high unit and return it.
   return o_du_high_unit{

@@ -5,6 +5,7 @@
 
 #include "lib/e2/e2sm/e2sm_ccc/e2sm_ccc_control_action_du_executor.h"
 #include "lib/e2/e2sm/e2sm_ccc/e2sm_ccc_control_service_impl.h"
+#include "tests/unittests/e2/common/e2_test_helpers.h"
 #include "ocudu/support/async/async_test_utils.h"
 #include "ocudu/support/executors/manual_task_worker.h"
 #include <gtest/gtest.h>
@@ -127,7 +128,12 @@ class e2sm_ccc_control_executor_test : public ::testing::Test
 protected:
   recording_du_configurator                    du_configurator;
   manual_task_worker                           worker{16};
-  e2sm_ccc_control_o_rrm_policy_ratio_executor executor{du_configurator, worker};
+  timer_manager                                timers;
+  std::shared_ptr<dummy_slice_policy_service>  slice_policy = std::make_shared<dummy_slice_policy_service>();
+  e2sm_ccc_control_o_rrm_policy_ratio_executor executor{du_configurator,
+                                                        worker,
+                                                        slice_policy,
+                                                        timer_factory{timers, worker}};
 };
 
 class e2sm_ccc_control_service_style_2_test : public ::testing::Test
@@ -301,9 +307,9 @@ TEST_F(e2sm_ccc_control_executor_test, a_dedicated_ratio_of_zero_is_applied_rath
   lazy_task_launcher<e2sm_ric_control_response> launcher(task);
   ASSERT_TRUE(task.ready());
   ASSERT_TRUE(task.get().success);
-  ASSERT_EQ(du_configurator.applied.size(), 1);
-  ASSERT_TRUE(du_configurator.applied[0].cells[0].rrm_policy_ratio_list[0].dedicated_ratio.has_value());
-  ASSERT_EQ(du_configurator.applied[0].cells[0].rrm_policy_ratio_list[0].dedicated_ratio.value(), 0);
+  ASSERT_EQ(slice_policy->requests.size(), 1);
+  ASSERT_TRUE(slice_policy->requests[0].groups[0].dedicated_ratio.has_value());
+  ASSERT_EQ(slice_policy->requests[0].groups[0].dedicated_ratio.value(), 0);
 }
 
 TEST_F(e2sm_ccc_control_executor_test, a_negative_ratio_is_not_applied_as_a_large_quota)
@@ -316,7 +322,7 @@ TEST_F(e2sm_ccc_control_executor_test, a_negative_ratio_is_not_applied_as_a_larg
   lazy_task_launcher<e2sm_ric_control_response> launcher(task);
   ASSERT_TRUE(task.ready());
   ASSERT_FALSE(task.get().success);
-  ASSERT_TRUE(du_configurator.applied.empty());
+  ASSERT_TRUE(slice_policy->requests.empty());
 }
 
 TEST_F(e2sm_ccc_control_executor_test, a_ratio_above_its_percentage_is_not_applied)
@@ -328,5 +334,5 @@ TEST_F(e2sm_ccc_control_executor_test, a_ratio_above_its_percentage_is_not_appli
   lazy_task_launcher<e2sm_ric_control_response> launcher(task);
   ASSERT_TRUE(task.ready());
   ASSERT_FALSE(task.get().success);
-  ASSERT_TRUE(du_configurator.applied.empty());
+  ASSERT_TRUE(slice_policy->requests.empty());
 }

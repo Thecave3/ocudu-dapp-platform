@@ -31,6 +31,7 @@ class llc_service;
 
 namespace ran_functions {
 class ran_function_core;
+class slice_policy_service;
 } // namespace ran_functions
 
 namespace odu {
@@ -86,6 +87,9 @@ struct e2ap_dependencies {
   std::shared_ptr<e2sm_dapp_e3_bridge> dapp_e3_bridge = {};
   /// Core of the Lower Layers Control RAN function, shared with the E3 agent of the node. Null if the node has none.
   std::shared_ptr<llc::llc_service> llc_service = {};
+  /// Core of the slice-level PRB quota, shared with the E3 agent and the operator commands of the node. The DU agent
+  /// needs it to serve E2SM-RC and E2SM-CCC.
+  std::shared_ptr<ran_functions::slice_policy_service> slice_policy = {};
   /// RAN function cores that the agent serves besides the service models that its configuration enables.
   std::vector<e2sm_function_core> function_cores = {};
 };

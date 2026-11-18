@@ -101,6 +101,13 @@ public:
   /// \return true if a change was detected and applied.
   expected<du_cell_reconfig_result> handle_cell_reconf_request(const du_cell_param_config_request& req) const;
 
+  /// Rewrites the stored RB limits of RRM policy members of a cell. Members that the cell does not have are ignored.
+  void commit_rrm_policies(du_cell_index_t                                               cell_index,
+                           span<const du_cell_slice_reconfig_request::rrm_policy_config> policies) const;
+
+  /// Returns the stored RB limits of the RRM policy members of a cell.
+  std::vector<du_cell_slice_reconfig_request::rrm_policy_config> get_rrm_policies(du_cell_index_t cell_index) const;
+
   /// Retrieve current cell system information configuration.
   const mac_cell_sys_info_config& get_sys_info(du_cell_index_t cell_index) const
   {

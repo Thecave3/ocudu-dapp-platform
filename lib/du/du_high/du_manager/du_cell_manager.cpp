@@ -239,6 +239,36 @@ du_cell_manager::handle_cell_reconf_request(const du_cell_param_config_request& 
   return result;
 }
 
+void du_cell_manager::commit_rrm_policies(du_cell_index_t                                               cell_index,
+                                          span<const du_cell_slice_reconfig_request::rrm_policy_config> policies) const
+{
+  if (cell_index >= cells.size() or cells[cell_index] == nullptr) {
+    logger.warning("Discarding RRM policy limits of cell {}. Cause: No such cell", fmt::underlying(cell_index));
+    return;
+  }
+  du_cell_config& cell_cfg = cells[cell_index]->cfg;
+  for (const auto& policy : policies) {
+    for (auto& policy_cfg : cell_cfg.rrm_policy_members) {
+      if (policy_cfg.rrc_member == policy.rrc_member) {
+        policy_cfg.rbs = policy.rbs;
+        break;
+      }
+    }
+  }
+}
+
+std::vector<du_cell_slice_reconfig_request::rrm_policy_config>
+du_cell_manager::get_rrm_policies(du_cell_index_t cell_index) const
+{
+  std::vector<du_cell_slice_reconfig_request::rrm_policy_config> policies;
+  if (cell_index < cells.size() and cells[cell_index] != nullptr) {
+    for (const auto& policy_cfg : cells[cell_index]->cfg.rrm_policy_members) {
+      policies.push_back({policy_cfg.rrc_member, policy_cfg.rbs});
+    }
+  }
+  return policies;
+}
+
 async_task<bool> du_cell_manager::start(du_cell_index_t cell_index) const
 {
   return launch_async([this, cell_index](coro_context<async_task<bool>>& ctx) {

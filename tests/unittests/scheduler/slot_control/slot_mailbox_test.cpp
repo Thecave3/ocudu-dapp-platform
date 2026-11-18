@@ -319,8 +319,10 @@ TEST_F(slot_mailbox_test, later_actuation_supersedes_a_timed_one)
       (std::vector<std::pair<uint64_t, r>>{{1, r::applied}, {1, r::superseded}, {2, r::applied}, {2, r::reverted}}));
   EXPECT_EQ(handler.nof_captures, 1U);
 
-  // Timed, then a persistent one: nothing is restored.
+  // Timed, then a persistent one: the timed one ends at that slot. The state that it replaced is restored first, for
+  // the slices that the persistent one does not name, and nothing is restored later.
   seen.clear();
+  handler.applied.clear();
   ASSERT_EQ(control.submit(client, make_actuation(3, 70, slot_target::after(1), 3)).status, slot_submit_status::queued);
   ASSERT_EQ(control.submit(client, make_actuation(4, 71, slot_target::after(2))).status, slot_submit_status::queued);
   for (unsigned i = 0; i != 8; ++i) {
@@ -331,6 +333,10 @@ TEST_F(slot_mailbox_test, later_actuation_supersedes_a_timed_one)
   }
   EXPECT_EQ(seen, (std::vector<std::pair<uint64_t, r>>{{3, r::applied}, {3, r::superseded}, {4, r::applied}}));
   EXPECT_EQ(handler.state, 71U);
+  ASSERT_EQ(handler.applied.size(), 3U);
+  EXPECT_EQ(handler.applied[0].request_id, 3U);
+  EXPECT_EQ(handler.applied[1].slice_allocation.slices[0].min_rbs, 7U) << "the baseline of the timed actuation";
+  EXPECT_EQ(handler.applied[2].request_id, 4U);
 }
 
 TEST_F(slot_mailbox_test, partial_application_is_reported)

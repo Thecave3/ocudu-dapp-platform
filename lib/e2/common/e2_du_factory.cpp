@@ -62,8 +62,12 @@ std::unique_ptr<e2_agent> ocudu::create_e2_du_agent(const e2ap_config& e2ap_cfg_
     auto e2sm_rc_iface              = std::make_unique<e2sm_rc_impl>(dependencies.logger, *e2sm_rc_packer);
     int  control_service_style_id   = 2;
     auto rc_control_service_style   = std::make_unique<e2sm_rc_control_service>(control_service_style_id);
-    auto rc_control_action_executor = std::make_unique<e2sm_rc_control_action_2_6_du_executor>(
-        *dependencies.du_configurator, *dependencies.f1ap_ue_id_translator);
+    ocudu_assert(dependencies.slice_policy, "Invalid slice policy core");
+    auto rc_control_action_executor =
+        std::make_unique<e2sm_rc_control_action_2_6_du_executor>(*dependencies.du_configurator,
+                                                                 *dependencies.f1ap_ue_id_translator,
+                                                                 dependencies.slice_policy,
+                                                                 dependencies.timers);
 
     rc_control_service_style->add_e2sm_rc_control_action_executor(std::move(rc_control_action_executor));
     e2sm_rc_packer->add_e2sm_control_service(rc_control_service_style.get());
@@ -77,13 +81,14 @@ std::unique_ptr<e2_agent> ocudu::create_e2_du_agent(const e2ap_config& e2ap_cfg_
 
   // E2SM-CCC
   if (e2ap_cfg_.e2sm_ccc_enabled) {
+    ocudu_assert(dependencies.slice_policy, "Invalid slice policy core");
     auto e2sm_ccc_packer = std::make_unique<e2sm_ccc_asn1_packer>();
     auto e2sm_ccc_iface  = std::make_unique<e2sm_ccc_impl>(dependencies.logger, *e2sm_ccc_packer);
     std::unique_ptr<e2sm_control_service> ccc_control_service_style =
         std::make_unique<e2sm_ccc_control_service_style_2>();
     std::unique_ptr<e2sm_control_action_executor> ccc_control_action_executor =
-        std::make_unique<e2sm_ccc_control_o_rrm_policy_ratio_executor>(*dependencies.du_configurator,
-                                                                       dependencies.e2_exec);
+        std::make_unique<e2sm_ccc_control_o_rrm_policy_ratio_executor>(
+            *dependencies.du_configurator, dependencies.e2_exec, dependencies.slice_policy, dependencies.timers);
     ccc_control_service_style->add_e2sm_rc_control_action_executor(std::move(ccc_control_action_executor));
     e2sm_ccc_packer->add_e2sm_control_service(ccc_control_service_style.get());
     e2sm_ccc_iface->add_e2sm_control_service(std::move(ccc_control_service_style));

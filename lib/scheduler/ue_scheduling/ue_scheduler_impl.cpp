@@ -457,14 +457,10 @@ ue_scheduler_impl::cell_context::~cell_context() = default;
 void ue_scheduler_impl::cell_context::capture_slice_allocation(slice_allocation_actuation& allocation) const
 {
   allocation.nof_slices = 0;
-  // The two default slices have no RRM policy member of their own, thus an actuation cannot name them.
-  for (unsigned i = DEFAULT_DRB_RAN_SLICE_ID.value() + 1, e = slice_sched.nof_slice_ids();
-       i != e and allocation.nof_slices != MAX_SLICE_ALLOCATION_ENTRIES;
-       ++i) {
-    const ran_slice_id_t slice_id{static_cast<uint8_t>(i)};
-    if (not slice_sched.has_slice(slice_id)) {
-      continue;
-    }
+  // Every slice that an actuation can change is captured, so that the end of a validity restores it. The slice of
+  // the signalling bearers is never changed. The configured slices come first and the default slice of the data
+  // bearers last: \c inter_slice_scheduler::apply_slice_allocation() leaves it alone when it does not fit here.
+  auto capture_one = [&](ran_slice_id_t slice_id) {
     const slice_rrm_policy_config& cfg = slice_sched.slice_config(slice_id);
     slice_allocation_entry&        out = allocation.slices[allocation.nof_slices++];
     out                                = {};
@@ -474,6 +470,17 @@ void ue_scheduler_impl::cell_context::capture_slice_allocation(slice_allocation_
     out.ded_rbs = static_cast<uint16_t>(cfg.rbs.dedicated());
     out.min_rbs = static_cast<uint16_t>(cfg.rbs.min());
     out.max_rbs = static_cast<uint16_t>(cfg.rbs.max());
+  };
+  for (unsigned i = DEFAULT_DRB_RAN_SLICE_ID.value() + 1, e = slice_sched.nof_slice_ids();
+       i != e and allocation.nof_slices != MAX_SLICE_ALLOCATION_ENTRIES;
+       ++i) {
+    const ran_slice_id_t slice_id{static_cast<uint8_t>(i)};
+    if (slice_sched.has_slice(slice_id)) {
+      capture_one(slice_id);
+    }
+  }
+  if (allocation.nof_slices != MAX_SLICE_ALLOCATION_ENTRIES and slice_sched.has_slice(DEFAULT_DRB_RAN_SLICE_ID)) {
+    capture_one(DEFAULT_DRB_RAN_SLICE_ID);
   }
 }
 

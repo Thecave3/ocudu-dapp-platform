@@ -5,55 +5,66 @@
 #include "radio_clock.h"
 #include "ocudu/dapp/e3/e3sm_rc.h"
 #include "ocudu/ran/plmn_identity.h"
-#include <chrono>
-#include <map>
+#include "ocudu/ran_functions/slice_policy/slice_policy_service.h"
+#include <mutex>
 #include <stdexcept>
 
 using namespace ocudu;
 using namespace ocudu::dapp;
 using namespace ocudu::dapp::e3;
+using namespace ocudu::ran_functions;
 
 namespace {
 
+/// \brief RAN function 15: the E3 adapter of the slice policy core.
+///
+/// It decodes the control of E3SM-RC into a request of the core and encodes the outcome of the core. The validation,
+/// the slot mailbox and the stored configuration of the DU are the business of the core.
 class rc_function final : public e3_ran_function
 {
 public:
   rc_function(std::shared_ptr<slot_control_plane> slot_control,
               const e3ap_rc_control_config&       config,
               uint16_t                            ran_function_id) :
-    clock(std::move(slot_control))
+    clock(slot_control), service(config.slice_policy), state(std::make_shared<shared_state>())
   {
     if (!clock.available()) {
       throw std::runtime_error("the E3SM-RC function needs the slot control plane");
     }
-    if (config.cells.empty()) {
-      throw std::runtime_error("the E3SM-RC function needs the cells that it controls");
+    if (service == nullptr) {
+      if (config.cells.empty()) {
+        throw std::runtime_error("the E3SM-RC function needs the cells that it controls");
+      }
+      slice_policy_config core_config;
+      core_config.slot_control       = slot_control;
+      core_config.minimum_lead_slots = config.minimum_lead_slots;
+      for (const auto& item : config.cells) {
+        if (clock.cell(item.cell) == nullptr) {
+          throw std::runtime_error("invalid cell of the E3SM-RC function");
+        }
+        slice_policy_cell cell;
+        cell.cell_index = to_du_cell_index(item.cell);
+        cell.nof_prbs   = item.nof_prbs;
+        core_config.cells.push_back(cell);
+      }
+      std::string detail;
+      service = create_slice_policy_service(std::move(core_config), &detail);
+      if (service == nullptr) {
+        throw std::runtime_error(
+            detail == "invalid cell of the slice policy core" ? "invalid cell of the E3SM-RC function" : detail);
+      }
     }
+
     e3rc_function_data data;
     data.actions.push_back({e3rc_control_slice_prb_quota,
                             e3rc_style_radio_resource_allocation,
                             e3rc_action_slice_level_prb_quota,
                             "Slice-level PRB quota",
                             true});
-    for (const auto& item : config.cells) {
-      auto* control = clock.cell(item.cell);
-      if (control == nullptr || item.nof_prbs == 0 || item.nof_prbs > 275) {
-        throw std::runtime_error("invalid cell of the E3SM-RC function");
-      }
-      cell_state state;
-      state.control  = control;
-      state.nof_prbs = item.nof_prbs;
-      state.client   = control->open_mailbox_client();
-      if (state.client == no_slot_mailbox_client) {
-        throw std::runtime_error("the slot mailbox of a cell has no client handle left");
-      }
-      // The lead covers the time between the arrival of a control and its submission. It is never lowered: other
-      // submitters of the cell may need more.
-      if (control->minimum_lead_slots() < config.minimum_lead_slots) {
-        control->set_minimum_lead_slots(config.minimum_lead_slots);
-      }
-      data.cells.push_back({item.cell, item.nof_prbs, static_cast<uint16_t>(control->minimum_lead_slots())});
-      cells.emplace(item.cell, state);
+    for (const slice_policy_cell& cell : service->cells()) {
+      data.cells.push_back({static_cast<uint16_t>(cell.cell_index),
+                            cell.nof_prbs,
+                            static_cast<uint16_t>(service->minimum_lead_slots(cell.cell_index))});
     }
     auto encoded = e3rc_codec::encode(data);
     if (!encoded) {
@@ -91,59 +102,61 @@ public:
       return refuse(e3ap_cause::unsupported_identifier,
                     "the function serves E2SM-RC control style 2, action 6 (slice-level PRB quota) only");
     }
+    const auto& cells = service->cells();
     if (!message.cell && cells.size() != 1) {
       return refuse(e3ap_cause::invalid_request, "the DU has several cells: the control header names one");
     }
-    const auto found = message.cell ? cells.find(*message.cell) : cells.begin();
-    if (found == cells.end()) {
-      std::string controlled;
-      for (const auto& item : cells) {
-        controlled += (controlled.empty() ? "" : ", ") + std::to_string(item.first);
-      }
-      return refuse(e3ap_cause::invalid_request,
-                    "the control header names cell " + std::to_string(*message.cell) +
-                        ", which the function does not control (cells: " + controlled + ")");
+    const uint16_t cell_index = message.cell ? *message.cell : static_cast<uint16_t>(cells.front().cell_index);
+    bool           controlled = false;
+    std::string    list;
+    for (const slice_policy_cell& cell : cells) {
+      controlled = controlled || cell.cell_index == cell_index;
+      list += (list.empty() ? "" : ", ") + std::to_string(cell.cell_index);
     }
-    const uint16_t cell_index = found->first;
-    cell_state&    cell       = found->second;
+    if (!controlled) {
+      return refuse(e3ap_cause::invalid_request,
+                    "the control header names cell " + std::to_string(cell_index) +
+                        ", which the function does not control (cells: " + list + ")");
+    }
 
-    // The ratios become RB limits of the cell, as the DU does for O-RRMPolicyRatio.
-    slot_actuation actuation;
-    actuation.request_id = request.token;
-    actuation.kind       = slot_actuation_kind::slice_allocation;
+    slice_policy_request core_request;
+    core_request.origin.interface = control_interface::e3;
+    core_request.origin.peer      = request.peer.dapp_id;
+    core_request.cell             = to_du_cell_index(cell_index);
+    core_request.validity_slots   = request.validity_slots.value_or(0);
     for (const auto& group : message.rrm_policy_ratio_list) {
-      if (group.dedicated_prb_policy_ratio > group.min_prb_policy_ratio ||
-          group.min_prb_policy_ratio > group.max_prb_policy_ratio) {
-        return refuse(e3ap_cause::invalid_request,
-                      "the ratios of a group satisfy dedicated <= minimum <= maximum: the minimum includes the "
-                      "dedicated share and the maximum includes both");
-      }
+      rrm_policy_ratio_group core_group;
+      core_group.dedicated_ratio = group.dedicated_prb_policy_ratio;
+      core_group.minimum_ratio   = group.min_prb_policy_ratio;
+      core_group.maximum_ratio   = group.max_prb_policy_ratio;
       for (const auto& member : group.members) {
-        if (actuation.slice_allocation.nof_slices == MAX_SLICE_ALLOCATION_ENTRIES) {
-          return refuse(e3ap_cause::invalid_request, "a control names at most 16 RRM policy members");
-        }
         const auto plmn = plmn_identity::from_bytes(member.plmn_identity);
         if (!plmn.has_value()) {
           return refuse(e3ap_cause::invalid_request, "a PLMN identity of the control is not valid");
         }
-        auto& entry    = actuation.slice_allocation.slices[actuation.slice_allocation.nof_slices++];
-        entry.plmn_bcd = plmn.value().to_bcd();
-        entry.sst      = member.sst;
-        entry.sd       = member.sd.value_or(slice_allocation_entry::no_sd);
-        entry.ded_rbs  = to_rbs(group.dedicated_prb_policy_ratio, cell.nof_prbs);
-        entry.min_rbs  = to_rbs(group.min_prb_policy_ratio, cell.nof_prbs);
-        entry.max_rbs  = to_rbs(group.max_prb_policy_ratio, cell.nof_prbs);
+        rrm_policy_member core_member;
+        core_member.plmn_id     = plmn.value();
+        core_member.s_nssai.sst = slice_service_type{member.sst};
+        if (member.sd) {
+          const auto sd = slice_differentiator::create(*member.sd);
+          if (!sd.has_value()) {
+            return refuse(e3ap_cause::invalid_request, "a slice differentiator of the control exceeds 24 bits");
+          }
+          core_member.s_nssai.sd = sd.value();
+        }
+        core_group.policy_members_list.push_back(core_member);
       }
+      core_request.groups.push_back(std::move(core_group));
     }
-    actuation.validity_slots = request.validity_slots.value_or(0);
 
     // The target of the dApp becomes the target of the mailbox, on the slot grid of the cell.
     if (request.target_time) {
       if (const auto* relative = std::get_if<e3ap_relative_slots>(&*request.target_time)) {
-        actuation.target = slot_target::after(relative->slots);
+        core_request.target = slot_target::after(relative->slots);
       } else if (const auto* absolute = std::get_if<e3ap_radio_time>(&*request.target_time)) {
         slot_clock_reading now;
-        if (!cell.control->read_clock(now) || !now.slot.valid()) {
+        auto*              control = clock.cell(cell_index);
+        if (control == nullptr || !control->read_clock(now) || !now.slot.valid()) {
           return refuse(e3ap_cause::unspecified, "the scheduler of the cell has not run a slot yet");
         }
         if (absolute->slots_per_frame != radio_clock::slots_per_frame(now.slot.numerology) ||
@@ -153,150 +166,115 @@ public:
         if (absolute->cell && *absolute->cell != cell_index) {
           return refuse(e3ap_cause::invalid_request, "the target and the control header name different cells");
         }
-        actuation.target = absolute->hyper_frame
-                               ? slot_target::at(*absolute->hyper_frame, absolute->frame, absolute->slot)
-                               : slot_target::at(absolute->frame, absolute->slot);
+        core_request.target = absolute->hyper_frame
+                                  ? slot_target::at(*absolute->hyper_frame, absolute->frame, absolute->slot)
+                                  : slot_target::at(absolute->frame, absolute->slot);
       }
     }
 
-    const slot_submit_result result = cell.control->submit(cell.client, actuation);
-    switch (result.status) {
-      case slot_submit_status::queued:
-        break;
-      case slot_submit_status::invalid:
-        return refuse(e3ap_cause::invalid_request, "the slot mailbox refused the allocation as malformed");
-      case slot_submit_status::target_slot_missed: {
-        auto missed = refuse(e3ap_cause::target_time_missed,
-                             "the target is closer than the minimum lead of the cell (" +
-                                 std::to_string(cell.control->minimum_lead_slots()) + " slots) or has passed");
-        if (result.slot_seen.valid()) {
-          missed.applied_time = clock.at(cell_index, result.slot_seen);
-        }
-        return missed;
+    const uint64_t token = request.token;
+    {
+      std::lock_guard<std::mutex> lock(state->mutex);
+      ++state->nof_waiting;
+    }
+    // The core answers during the call when it refuses the request, and otherwise from the thread that collects the
+    // outcomes of the scheduler, which is this one in poll() or that of another interface.
+    service->execute(core_request, [shared = state, token, time = clock](const slice_policy_outcome& outcome) {
+      e3_control_outcome          result = to_e3_outcome(outcome, time);
+      std::lock_guard<std::mutex> lock(shared->mutex);
+      --shared->nof_waiting;
+      shared->done.emplace_back(token, std::move(result));
+    });
+    std::lock_guard<std::mutex> lock(state->mutex);
+    for (auto it = state->done.begin(); it != state->done.end(); ++it) {
+      if (it->first == token) {
+        e3_control_outcome result = std::move(it->second);
+        state->done.erase(it);
+        return result;
       }
-      case slot_submit_status::mailbox_full:
-        return refuse(e3ap_cause::resource_exhausted, "the slot mailbox of the cell is full");
-      case slot_submit_status::no_slot_clock:
-        return refuse(e3ap_cause::unspecified, "the scheduler of the cell has not run a slot yet");
-    }
-
-    // The scheduler answers at the target slot. The deadline covers a scheduler that never reaches it.
-    pending_control pending;
-    pending.cell       = cell_index;
-    uint64_t wait_ns   = outcome_grace_ns;
-    if (result.target_slot_count > result.slot_seen_count && result.slot_seen.valid()) {
-      wait_ns += (result.target_slot_count - result.slot_seen_count) * (1'000'000ULL >> result.slot_seen.numerology);
-    }
-    pending.deadline = std::chrono::steady_clock::now() + std::chrono::nanoseconds(wait_ns);
-    try {
-      waiting.emplace(request.token, pending);
-    } catch (...) {
-      // The actuation is queued and its outcome will find no control to answer.
-      return refuse(e3ap_cause::resource_exhausted, "out of memory");
     }
     return std::nullopt;
   }
 
   void poll(e3_control_completer& completer) noexcept override
   {
-    slot_actuation_outcome outcomes[16];
-    for (auto& [cell_index, cell] : cells) {
-      while (true) {
-        const size_t count = cell.control->poll_outcomes(cell.client, outcomes);
-        for (size_t i = 0; i != count; ++i) {
-          complete(completer, cell_index, outcomes[i]);
-        }
-        if (count < std::size(outcomes)) {
-          break;
-        }
-      }
+    service->poll();
+    std::vector<std::pair<uint64_t, e3_control_outcome>> ready;
+    {
+      std::lock_guard<std::mutex> lock(state->mutex);
+      ready.swap(state->done);
     }
-    if (waiting.empty()) {
-      return;
-    }
-    const auto now = std::chrono::steady_clock::now();
-    for (auto it = waiting.begin(); it != waiting.end();) {
-      if (now >= it->second.deadline) {
-        completer.complete(it->first,
-                           e3_control_outcome::refuse(e3ap_cause::unspecified, "the scheduler reported no outcome"));
-        it = waiting.erase(it);
-      } else {
-        ++it;
-      }
+    for (auto& item : ready) {
+      completer.complete(item.first, std::move(item.second));
     }
   }
 
-  bool has_deferred_controls() const noexcept override { return !waiting.empty(); }
+  bool has_deferred_controls() const noexcept override
+  {
+    std::lock_guard<std::mutex> lock(state->mutex);
+    return state->nof_waiting != 0 || !state->done.empty();
+  }
 
 private:
-  /// [Implementation-defined] Time that the scheduler has to report an outcome after the target slot.
-  static constexpr uint64_t outcome_grace_ns = 2'000'000'000ULL;
-
-  struct cell_state {
-    slot_cell_control*     control{nullptr};
-    uint16_t               nof_prbs{0};
-    slot_mailbox_client_id client{no_slot_mailbox_client};
+  /// Controls in flight. The completions of the core hold it, thus it outlives the function.
+  struct shared_state {
+    std::mutex mutex;
+    unsigned   nof_waiting{0};
+    /// Outcomes that wait for the next poll.
+    std::vector<std::pair<uint64_t, e3_control_outcome>> done;
   };
 
-  struct pending_control {
-    uint16_t                              cell{0};
-    std::chrono::steady_clock::time_point deadline;
-  };
-
-  static uint16_t to_rbs(uint8_t ratio, uint16_t nof_prbs) noexcept
+  static e3_control_outcome to_e3_outcome(const slice_policy_outcome& outcome, const radio_clock& time)
   {
-    return static_cast<uint16_t>(static_cast<int>((1.0 * ratio / 100) * nof_prbs));
-  }
-
-  void complete(e3_control_completer& completer, uint16_t cell_index, const slot_actuation_outcome& outcome) noexcept
-  {
-    // The expiry of a validity and a supersession report on a control that was answered when it was applied.
-    const auto found = waiting.find(outcome.request_id);
-    if (found == waiting.end()) {
-      return;
-    }
     e3_control_outcome result;
     try {
-      switch (outcome.result) {
-        case slot_actuation_result::applied:
-        case slot_actuation_result::applied_partially: {
+      switch (outcome.status) {
+        case control_status::applied:
+        case control_status::applied_partially: {
           e3rc_control_outcome body;
-          body.applied_partially = outcome.result == slot_actuation_result::applied_partially;
+          body.applied_partially = outcome.status == control_status::applied_partially;
           body.slot_count        = outcome.slot_count;
           auto encoded           = e3rc_codec::encode(body);
           result.positive        = true;
           if (encoded) {
             result.outcome = std::move(*encoded.value);
           }
-          result.applied_time = clock.at(cell_index, outcome.slot, outcome.monotonic_ns);
           break;
         }
-        case slot_actuation_result::target_slot_missed:
-          result = e3_control_outcome::refuse(e3ap_cause::target_time_missed,
-                                              "the target slot had passed when the scheduler saw the control");
-          result.applied_time = clock.at(cell_index, outcome.slot, outcome.monotonic_ns);
+        case control_status::invalid_request:
+          result = e3_control_outcome::refuse(e3ap_cause::invalid_request, outcome.detail);
           break;
-        case slot_actuation_result::discarded:
-          result = e3_control_outcome::refuse(e3ap_cause::resource_exhausted,
-                                              "the scheduler discarded the control: too many wait, or the cell stopped");
+        case control_status::not_authorised:
+          result = e3_control_outcome::refuse(e3ap_cause::authorization_rejected, outcome.detail);
           break;
-        case slot_actuation_result::reverted:
-        case slot_actuation_result::superseded:
-          return;
+        case control_status::target_slot_missed:
+          result = e3_control_outcome::refuse(e3ap_cause::target_time_missed, outcome.detail);
+          break;
+        case control_status::resources_unavailable:
+          result = e3_control_outcome::refuse(e3ap_cause::resource_exhausted, outcome.detail);
+          break;
+        default:
+          result = e3_control_outcome::refuse(e3ap_cause::unspecified, outcome.detail);
+          break;
+      }
+      if (outcome.slot.valid()) {
+        e3ap_radio_time applied = time.at(static_cast<unsigned>(outcome.cell), outcome.slot);
+        if (outcome.utc_ns != 0) {
+          applied.utc_ns = outcome.utc_ns;
+        }
+        result.applied_time = applied;
       }
     } catch (...) {
       result          = {};
       result.positive = false;
     }
-    const uint64_t token = found->first;
-    waiting.erase(found);
-    completer.complete(token, std::move(result));
+    return result;
   }
 
-  radio_clock                         clock;
-  e3ap_ran_function_definition        function;
-  std::map<uint16_t, cell_state>      cells;
-  std::map<uint64_t, pending_control> waiting;
+  radio_clock                           clock;
+  std::shared_ptr<slice_policy_service> service;
+  e3ap_ran_function_definition          function;
+  std::shared_ptr<shared_state>         state;
 };
 
 } // namespace

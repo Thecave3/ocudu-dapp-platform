@@ -25,6 +25,10 @@ class seam_drain_worker;
 } // namespace seams
 } // namespace ocudu
 
+namespace ocudu::ran_functions {
+class slice_policy_service;
+} // namespace ocudu::ran_functions
+
 namespace ocudu::dapp::e3 {
 
 class management_service;
@@ -47,6 +51,9 @@ struct e3ap_rc_control_config {
   std::vector<cell_config> cells;
   /// Smallest distance in slots between the slot in which a control arrives and its target.
   unsigned minimum_lead_slots{2};
+  /// Core of the slice-level PRB quota of the DU, which the E2 agent and the operator commands also use. When null,
+  /// the function creates a core of its own for \c cells: the case of an agent without a DU manager behind it.
+  std::shared_ptr<ran_functions::slice_policy_service> slice_policy;
 };
 
 /// Parameters of RAN function 12, E3SM-ISAC.

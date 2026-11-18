@@ -62,6 +62,9 @@ struct o_du_high_dependencies {
   /// Core of the Lower Layers Control RAN function, which the E2 agent of the DU and the E3 agent of the node serve.
   /// Null if the node serves neither E2SM-LLC nor E3SM-LLC.
   std::shared_ptr<llc::llc_service> llc_service;
+  /// Core of the slice-level PRB quota, which the E2 agent of the DU, the E3 agent of the node and the operator
+  /// commands use. The O-DU high binds it to the stored configuration of its DU manager.
+  std::shared_ptr<ran_functions::slice_policy_service> slice_policy;
 };
 
 } // namespace odu

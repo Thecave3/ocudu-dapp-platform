@@ -8,7 +8,9 @@
 #include "ocudu/du/du_high/du_manager/du_configurator.h"
 #include "ocudu/e2/e2.h"
 #include "ocudu/e2/e2sm/e2sm.h"
+#include "ocudu/ran_functions/slice_policy/slice_policy_service.h"
 #include "ocudu/support/executors/task_executor.h"
+#include "ocudu/support/timers.h"
 
 namespace ocudu {
 
@@ -42,16 +44,26 @@ protected:
   task_executor&           continuation_exec;
 };
 
+/// \brief Executor of the \c O-RRMPolicyRatio configuration structure of E2SM-CCC.
+///
+/// The ratios of each cell of the request go to the slice policy core that E2SM-RC and the E3 agent also use, one
+/// cell after the other. E2SM-CCC states no slot: the scheduler applies the ratios at the next slot that it decides.
 class e2sm_ccc_control_o_rrm_policy_ratio_executor : public e2sm_ccc_control_action_du_executor_base
 {
 public:
-  e2sm_ccc_control_o_rrm_policy_ratio_executor(odu::du_configurator& du_configurator_,
-                                               task_executor&        continuation_exec_);
+  e2sm_ccc_control_o_rrm_policy_ratio_executor(odu::du_configurator&                                du_configurator_,
+                                               task_executor&                                       continuation_exec_,
+                                               std::shared_ptr<ran_functions::slice_policy_service> slice_policy_,
+                                               timer_factory                                        timers_);
   ~e2sm_ccc_control_o_rrm_policy_ratio_executor() override = default;
 
   /// e2sm_control_request_executor functions.
   bool                                  ric_control_action_supported(const e2sm_ric_control_request& req) override;
   async_task<e2sm_ric_control_response> execute_ric_control_action(const e2sm_ric_control_request& req) override;
+
+private:
+  std::shared_ptr<ran_functions::slice_policy_service> slice_policy;
+  timer_factory                                        timers;
 };
 
 } // namespace ocudu

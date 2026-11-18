@@ -642,6 +642,14 @@ unsigned inter_slice_scheduler::apply_slice_allocation(const slice_allocation_ac
     const slice_allocation_entry& entry = allocation.slices[i];
     bool                          found = false;
     for (auto& slice : slices) {
+      // The slice of the signalling bearers keeps the whole cell: an actuation that names the default RRM policy
+      // member, which that slice shares with the default slice of the data bearers, does not reach it. The default
+      // slice of the data bearers is changed only when the baseline of a timed actuation can hold it with the
+      // configured slices, so that whatever an actuation changes the end of its validity restores.
+      if (slice->inst.id == SRB_RAN_SLICE_ID or
+          (slice->inst.id == DEFAULT_DRB_RAN_SLICE_ID and slices.size() - 1 > MAX_SLICE_ALLOCATION_ENTRIES)) {
+        continue;
+      }
       const rrm_policy_member& member = slice->inst.cfg.rrc_member;
       const uint32_t sd = member.s_nssai.sd.is_set() ? member.s_nssai.sd.value() : slice_allocation_entry::no_sd;
       if (member.plmn_id.to_bcd() == entry.plmn_bcd and member.s_nssai.sst.value() == entry.sst and sd == entry.sd) {
@@ -679,7 +687,7 @@ void inter_slice_scheduler::fill_slice_state(ran_slice_id_t id, slot_point slot,
   out.min_rbs   = static_cast<uint16_t>(cfg.rbs.min());
   out.max_rbs   = static_cast<uint16_t>(cfg.rbs.max());
   out.pdsch_rbs = static_cast<uint16_t>(inst.nof_pdsch_rbs_allocated(slot));
-  out.pusch_rbs = static_cast<uint16_t>(inst.nof_pusch_rbs_allocated(slot));
+  out.pusch_rbs = static_cast<uint16_t>(inst.nof_pusch_rbs_in_slot(slot));
 }
 
 void inter_slice_scheduler::emit_slice_allocation_seam(slot_point slot) const noexcept

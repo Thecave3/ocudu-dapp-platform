@@ -34,6 +34,7 @@ target_link_libraries(du_high_test
         du_high_worker_manager
         ocudu_du_high_unit_helpers
         du_high_test_doubles
+        ocudu_slice_policy
         ocudu_gateway
         gtest
         ocudu_gtest_main)
