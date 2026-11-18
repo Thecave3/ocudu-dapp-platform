@@ -1,0 +1,397 @@
+{
+ "source": "libe3 0.6.0 (wineslab/libe3 2d337a4): APER vectors of its own encoder as pinned in tests/unittests/dapp/e3ap_libe3_vectors.inc, Protobuf vectors as pinned in tests/unittests/dapp/e3ap_libe3_protobuf_vectors.inc; fields decoded with asn1tools on the vendored libe3 grammar (scripts/regen_libe3_vectors.py --from-pinned)",
+ "message_id": 42,
+ "timestamp": 1756800000123456789,
+ "vectors": [
+  {
+   "name": "SetupRequest",
+   "hex": "4029081861684accc3cd150080312e302e3028766563746f722d6461707020302e312e331c77696e65736c6162",
+   "shared_hex": "4029081861684accc3cd150080312e302e3028766563746f722d6461707020302e312e331c77696e65736c6162",
+   "fields": {
+    "name": "SetupRequest",
+    "id": 42,
+    "timestamp": 1756800000123456789,
+    "e3apProtocolVersion": "1.0.0",
+    "dAppName": "vector-dapp",
+    "dAppVersion": "0.1.3",
+    "vendor": "wineslab"
+   }
+  },
+  {
+   "name": "SetupResponse",
+   "hex": "4029081861684accc3cd150b802912766563746f722d72616e20312e302e3000060200000002000000010001000002dead",
+   "shared_hex": "4029081861684accc3cd150b802912766563746f722d72616e20312e302e3000060200000002000000010001000002dead",
+   "fields": {
+    "name": "SetupResponse",
+    "id": 42,
+    "timestamp": 1756800000123456789,
+    "requestId": 42,
+    "responseCode": "positive",
+    "ranIdentifier": "vector-ran",
+    "e3apProtocolVersion": "1.0.0",
+    "dAppIdentifier": 7,
+    "ranFunctionList": [
+     {
+      "ranFunctionIdentifier": 1,
+      "telemetryIdentifierList": [
+       1,
+       2
+      ],
+      "controlIdentifierList": [
+       1
+      ],
+      "ranFunctionData": "dead"
+     }
+    ]
+   }
+  },
+  {
+   "name": "SubscriptionRequest",
+   "hex": "4029081861684accc3cd1513000600000002000000010000003c0064",
+   "shared_hex": "4029081861684accc3cd1513000600000002000000010000003c0064",
+   "fields": {
+    "name": "SubscriptionRequest",
+    "id": 42,
+    "timestamp": 1756800000123456789,
+    "dAppIdentifier": 7,
+    "ranFunctionIdentifier": 1,
+    "telemetryIdentifierList": [
+     1,
+     2
+    ],
+    "controlIdentifierList": [],
+    "subscriptionTime": 60,
+    "periodicity": 100
+   }
+  },
+  {
+   "name": "SubscriptionDelete",
+   "hex": "4029081861684accc3cd151800060000",
+   "shared_hex": "4029081861684accc3cd151800060000",
+   "fields": {
+    "name": "SubscriptionDelete",
+    "id": 42,
+    "timestamp": 1756800000123456789,
+    "dAppIdentifier": 7,
+    "subscriptionId": 1
+   }
+  },
+  {
+   "name": "SubscriptionResponse",
+   "hex": "4029081861684accc3cd152200290006000000",
+   "shared_hex": "4029081861684accc3cd152200290006000000",
+   "fields": {
+    "name": "SubscriptionResponse",
+    "id": 42,
+    "timestamp": 1756800000123456789,
+    "requestId": 42,
+    "dAppIdentifier": 7,
+    "responseCode": "positive",
+    "subscriptionId": 1
+   }
+  },
+  {
+   "name": "IndicationMessage",
+   "hex": "4029081861684accc3cd152800060000000f0102030405060708090a0b0c0d0e0f10",
+   "shared_hex": "4029081861684accc3cd152800060000000f0102030405060708090a0b0c0d0e0f10",
+   "fields": {
+    "name": "IndicationMessage",
+    "id": 42,
+    "timestamp": 1756800000123456789,
+    "dAppIdentifier": 7,
+    "ranFunctionIdentifier": 1,
+    "protocolData": "0102030405060708090a0b0c0d0e0f10"
+   }
+  },
+  {
+   "name": "DAppControlAction",
+   "hex": "4029081861684accc3cd15300006000000000001aabb",
+   "shared_hex": "4029081861684accc3cd15300006000000000001aabb",
+   "fields": {
+    "name": "DAppControlAction",
+    "id": 42,
+    "timestamp": 1756800000123456789,
+    "dAppIdentifier": 7,
+    "ranFunctionIdentifier": 1,
+    "controlIdentifier": 1,
+    "actionData": "aabb"
+   }
+  },
+  {
+   "name": "DAppReport",
+   "hex": "4029081861684accc3cd15380006000000080000cc",
+   "shared_hex": "4029081861684accc3cd15380006000000080000cc",
+   "fields": {
+    "name": "DAppReport",
+    "id": 42,
+    "timestamp": 1756800000123456789,
+    "dAppIdentifier": 7,
+    "ranFunctionIdentifier": 1,
+    "sequenceId": 9,
+    "reportData": "cc"
+   }
+  },
+  {
+   "name": "XAppControlAction",
+   "hex": "4029081861684accc3cd15400006000000080001eeff",
+   "shared_hex": "4029081861684accc3cd15400006000000080001eeff",
+   "fields": {
+    "name": "XAppControlAction",
+    "id": 42,
+    "timestamp": 1756800000123456789,
+    "dAppIdentifier": 7,
+    "ranFunctionIdentifier": 1,
+    "sequenceId": 9,
+    "xAppControlData": "eeff"
+   }
+  },
+  {
+   "name": "ReleaseMessage",
+   "hex": "4029081861684accc3cd15480006",
+   "shared_hex": "4029081861684accc3cd15480006",
+   "fields": {
+    "name": "ReleaseMessage",
+    "id": 42,
+    "timestamp": 1756800000123456789,
+    "dAppIdentifier": 7
+   }
+  },
+  {
+   "name": "MessageAck",
+   "hex": "4029081861684accc3cd15502980",
+   "shared_hex": "4029081861684accc3cd15502980",
+   "fields": {
+    "name": "MessageAck",
+    "id": 42,
+    "timestamp": 1756800000123456789,
+    "requestId": 42,
+    "responseCode": "negative"
+   }
+  },
+  {
+   "name": "ControlResponse",
+   "hex": "4029081861684accc3cd1558002900060000000000",
+   "shared_hex": "4029081861684accc3cd1558002900060000000000",
+   "fields": {
+    "name": "ControlResponse",
+    "id": 42,
+    "timestamp": 1756800000123456789,
+    "requestId": 42,
+    "dAppIdentifier": 7,
+    "ranFunctionIdentifier": 1,
+    "controlIdentifier": 1,
+    "responseCode": "positive"
+   }
+  },
+  {
+   "name": "ControlResponseWithOutcome",
+   "hex": "4029081861684accc3cd15588029000600000000000001cafe",
+   "shared_hex": "4029081861684accc3cd15588029000600000000000001cafe",
+   "fields": {
+    "name": "ControlResponse",
+    "id": 42,
+    "timestamp": 1756800000123456789,
+    "requestId": 42,
+    "dAppIdentifier": 7,
+    "ranFunctionIdentifier": 1,
+    "controlIdentifier": 1,
+    "responseCode": "positive",
+    "controlOutcome": "cafe"
+   }
+  },
+  {
+   "name": "DAppControlActionRequestAck",
+   "hex": "4029081861684accc3cd15340006000000000001aabb010180",
+   "shared_hex": "4029081861684accc3cd15340006000000000001aabb0b000180",
+   "fields": {
+    "name": "DAppControlAction",
+    "id": 42,
+    "timestamp": 1756800000123456789,
+    "dAppIdentifier": 7,
+    "ranFunctionIdentifier": 1,
+    "controlIdentifier": 1,
+    "actionData": "aabb",
+    "requestAck": true
+   }
+  },
+  {
+   "name": "XAppControlActionRequestAck",
+   "hex": "4029081861684accc3cd15440006000000080001eeff010180",
+   "shared_hex": "4029081861684accc3cd15440006000000080001eeff010180",
+   "fields": {
+    "name": "XAppControlAction",
+    "id": 42,
+    "timestamp": 1756800000123456789,
+    "dAppIdentifier": 7,
+    "ranFunctionIdentifier": 1,
+    "sequenceId": 9,
+    "xAppControlData": "eeff",
+    "requestAck": true
+   }
+  },
+  {
+   "name": "SetupResponseRefused",
+   "hex": "4029081861684accc3cd150c002992766563746f722d72616e03800120150013756e737570706f727465642076657273696f6e",
+   "shared_hex": "4029081861684accc3cd150c002992766563746f722d72616e0d800120150013756e737570706f727465642076657273696f6e",
+   "fields": {
+    "name": "SetupResponse",
+    "id": 42,
+    "timestamp": 1756800000123456789,
+    "requestId": 42,
+    "responseCode": "negative",
+    "ranIdentifier": "vector-ran",
+    "cause": "unsupportedProtocolVersion",
+    "detail": "unsupported version"
+   }
+  },
+  {
+   "name": "SubscriptionResponseRefused",
+   "hex": "4029081861684accc3cd15240029000683c0013020001e756e6b6e6f776e2074656c656d65747279206964656e7469666965722037",
+   "shared_hex": "4029081861684accc3cd15240029000684c0013020001e756e6b6e6f776e2074656c656d65747279206964656e7469666965722037",
+   "fields": {
+    "name": "SubscriptionResponse",
+    "id": 42,
+    "timestamp": 1756800000123456789,
+    "requestId": 42,
+    "dAppIdentifier": 7,
+    "responseCode": "negative",
+    "cause": "unsupportedIdentifier",
+    "detail": "unknown telemetry identifier 7"
+   }
+  },
+  {
+   "name": "SubscriptionResponseGranted",
+   "hex": "4029081861684accc3cd15278029000600000000020000000100000660020000020064",
+   "shared_hex": "4029081861684accc3cd15278029000600000000020000000100000860020000020064",
+   "fields": {
+    "name": "SubscriptionResponse",
+    "id": 42,
+    "timestamp": 1756800000123456789,
+    "requestId": 42,
+    "dAppIdentifier": 7,
+    "responseCode": "positive",
+    "subscriptionId": 1,
+    "telemetryIdentifierList": [
+     1,
+     2
+    ],
+    "controlIdentifierList": [],
+    "ranFunctionIdentifier": 1,
+    "periodicity": 100
+   }
+  },
+  {
+   "name": "MessageAckRefused",
+   "hex": "4029081861684accc3cd15542981c001402600246e6f20737562736372697074696f6e20746f20746869732052414e2066756e6374696f6e",
+   "shared_hex": "4029081861684accc3cd15542981c001402600246e6f20737562736372697074696f6e20746f20746869732052414e2066756e6374696f6e",
+   "fields": {
+    "name": "MessageAck",
+    "id": 42,
+    "timestamp": 1756800000123456789,
+    "requestId": 42,
+    "responseCode": "negative",
+    "cause": "notFound",
+    "detail": "no subscription to this RAN function"
+   }
+  },
+  {
+   "name": "ControlResponseRefused",
+   "hex": "4029081861684accc3cd155b0029000600000000a000246e6f20737562736372697074696f6e20746f20746869732052414e2066756e6374696f6e",
+   "shared_hex": "4029081861684accc3cd155b0029000600000000a000246e6f20737562736372697074696f6e20746f20746869732052414e2066756e6374696f6e",
+   "fields": {
+    "name": "ControlResponse",
+    "id": 42,
+    "timestamp": 1756800000123456789,
+    "requestId": 42,
+    "dAppIdentifier": 7,
+    "ranFunctionIdentifier": 1,
+    "controlIdentifier": 1,
+    "responseCode": "negative",
+    "cause": "notFound",
+    "detail": "no subscription to this RAN function"
+   }
+  }
+ ],
+ "protobuf_vectors": [
+  {
+   "name": "SetupRequest",
+   "hex": "082a10959a8fe6ac89dab0181a250a05312e302e30120b766563746f722d646170701a05302e322e31220877696e65736c6162"
+  },
+  {
+   "name": "SetupResponse",
+   "hex": "082a10959a8fe6ac89dab0182226082a1a05312e302e3020072a0a766563746f722d72616e320d0801120201021a01012202dead"
+  },
+  {
+   "name": "SubscriptionRequest",
+   "hex": "082a10959a8fe6ac89dab0182a0c080710011a020102283c3064"
+  },
+  {
+   "name": "SubscriptionDelete",
+   "hex": "082a10959a8fe6ac89dab018320408071001"
+  },
+  {
+   "name": "SubscriptionResponse",
+   "hex": "082a10959a8fe6ac89dab0183a06082a10072001"
+  },
+  {
+   "name": "IndicationMessage",
+   "hex": "082a10959a8fe6ac89dab0184216080710011a100102030405060708090a0b0c0d0e0f10"
+  },
+  {
+   "name": "DAppControlAction",
+   "hex": "082a10959a8fe6ac89dab0184a100807100118012202aabb2880bcc1960b"
+  },
+  {
+   "name": "DAppReport",
+   "hex": "082a10959a8fe6ac89dab018520c08ac0210e8071a01cc209221"
+  },
+  {
+   "name": "XAppControlAction",
+   "hex": "082a10959a8fe6ac89dab0185a0e08c0b80210011a02eeff20f0a204"
+  },
+  {
+   "name": "ReleaseMessage",
+   "hex": "082a10959a8fe6ac89dab01862020807"
+  },
+  {
+   "name": "MessageAck",
+   "hex": "082a10959a8fe6ac89dab0186a04082a1001"
+  },
+  {
+   "name": "SetupResponse.refused",
+   "hex": "082a10959a8fe6ac89dab018222c082a10012a0a766563746f722d72616e380442184533415020392e392e39206973206e6f7420736572766564"
+  },
+  {
+   "name": "SubscriptionRequest.bounds",
+   "hex": "082a10959a8fe6ac89dab0182a10080710012201032880a30530808ece1c"
+  },
+  {
+   "name": "SubscriptionResponse.granted",
+   "hex": "082a10959a8fe6ac89dab0183a17082a100720ffff032a060a040102ac023200380140c413"
+  },
+  {
+   "name": "SubscriptionResponse.refused",
+   "hex": "082a10959a8fe6ac89dab0183a27082a100718014806521d74656c656d657472792039206973206e6f742061647665727469736564"
+  },
+  {
+   "name": "DAppControlAction.requestAck",
+   "hex": "082a10959a8fe6ac89dab0184a0b0807100118022201013001"
+  },
+  {
+   "name": "XAppControlAction.requestAck",
+   "hex": "082a10959a8fe6ac89dab0185a10080710011a02102020ffffffff0f2801"
+  },
+  {
+   "name": "MessageAck.refused",
+   "hex": "082a10959a8fe6ac89dab0186a10082a1001180e220873746f7070696e67"
+  },
+  {
+   "name": "ControlResponse",
+   "hex": "082a10959a8fe6ac89dab018720c082a1007180120024202cafe"
+  },
+  {
+   "name": "ControlResponse.refused",
+   "hex": "082a10959a8fe6ac89dab018721b082a10ffff0318ffff0320ffff03280130003a077265667573c3a9"
+  }
+ ]
+}
