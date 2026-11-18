@@ -43,7 +43,7 @@ public:
 
   bool is_ue_supported(const asn1::e2sm::ue_id_c& ueid) override;
 
-  bool is_test_cond_supported(const asn1::e2sm::test_cond_type_c& test_cond_type) override;
+  bool is_test_cond_supported(const asn1::e2sm::test_cond_info_s& test_cond_info) override;
 
   bool is_metric_supported(const asn1::e2sm::meas_type_c&   meas_type,
                            const asn1::e2sm::meas_label_s&  label,
@@ -79,6 +79,15 @@ private:
 
   bool check_e2sm_kpm_metrics_definitions(span<const e2sm_kpm_metric_t> metrics_defs);
 
+  /// Returns whether a UE satisfies a test condition.
+  bool ue_satisfies_test_cond(du_ue_index_t ue_index, const asn1::e2sm::test_cond_info_s& test_cond_info) const;
+
+  /// Collects the UEs that satisfy a list of conditions.
+  template <typename CondList, typename CondEvaluator>
+  void collect_matching_ues(const CondList&                   cond_list,
+                            const CondEvaluator&              satisfies,
+                            std::vector<asn1::e2sm::ue_id_c>& ues) const;
+
   // Helper functions.
   double bytes_to_kbits(double value);
   bool   handle_no_meas_data_available(const std::vector<asn1::e2sm::ue_id_c>&        ues,
@@ -87,8 +96,6 @@ private:
 
   // Measurement getter functions.
   metric_meas_getter_func_t get_cqi;
-  metric_meas_getter_func_t get_rsrp;
-  metric_meas_getter_func_t get_rsrq;
   metric_meas_getter_func_t get_prb_avail_dl;
   metric_meas_getter_func_t get_prb_avail_ul;
   metric_meas_getter_func_t get_prb_used_dl;
@@ -103,14 +110,12 @@ private:
   metric_meas_getter_func_t get_drb_ul_mean_throughput;
   metric_meas_getter_func_t get_drb_dl_rlc_sdu_latency;
   metric_meas_getter_func_t get_drb_ul_rlc_sdu_latency;
-  metric_meas_getter_func_t get_prach_cell_count;
 
   ocudulog::basic_logger&                            logger;
   odu::f1ap_ue_id_translator&                        f1ap_ue_id_provider;
   unsigned                                           nof_cell_prbs          = 0;
   unsigned                                           nof_dl_slots           = 0;
   unsigned                                           nof_ul_slots           = 0;
-  unsigned                                           nof_ded_cell_preambles = 0;
   std::vector<scheduler_ue_metrics>                  last_ue_metrics;
   std::map<uint16_t, std::deque<rlc_metrics>>        ue_aggr_rlc_metrics;
   std::chrono::system_clock::time_point              last_rlc_metrics_clear_time = std::chrono::system_clock::now();

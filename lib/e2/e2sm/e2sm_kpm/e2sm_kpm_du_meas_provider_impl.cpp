@@ -15,10 +15,6 @@ e2sm_kpm_du_meas_provider_impl::e2sm_kpm_du_meas_provider_impl(odu::f1ap_ue_id_t
   // Array of supported metrics.
   supported_metrics.emplace(
       "CQI", e2sm_kpm_supported_metric_t{NO_LABEL, UNKNOWN_LEVEL, false, &e2sm_kpm_du_meas_provider_impl::get_cqi});
-  supported_metrics.emplace(
-      "RSRP", e2sm_kpm_supported_metric_t{NO_LABEL, UNKNOWN_LEVEL, false, &e2sm_kpm_du_meas_provider_impl::get_rsrp});
-  supported_metrics.emplace(
-      "RSRQ", e2sm_kpm_supported_metric_t{NO_LABEL, UNKNOWN_LEVEL, false, &e2sm_kpm_du_meas_provider_impl::get_rsrq});
 
   supported_metrics.emplace(
       "RRU.PrbAvailDl",
@@ -85,10 +81,6 @@ e2sm_kpm_du_meas_provider_impl::e2sm_kpm_du_meas_provider_impl(odu::f1ap_ue_id_t
       e2sm_kpm_supported_metric_t{
           NO_LABEL, ALL_LEVELS, true, &e2sm_kpm_du_meas_provider_impl::get_drb_ul_rlc_sdu_latency});
 
-  supported_metrics.emplace("RACH.PreambleDedCell",
-                            e2sm_kpm_supported_metric_t{
-                                NO_LABEL, E2_NODE_LEVEL, true, &e2sm_kpm_du_meas_provider_impl::get_prach_cell_count});
-
   // Check if the supported metrics are matching e2sm_kpm metrics definitions.
   check_e2sm_kpm_metrics_definitions(get_e2sm_kpm_28_552_metrics());
   check_e2sm_kpm_metrics_definitions(get_e2sm_kpm_oran_metrics());
@@ -137,7 +129,6 @@ void e2sm_kpm_du_meas_provider_impl::report_metrics(const scheduler_cell_metrics
   nof_cell_prbs          = cell_metrics.nof_prbs;
   nof_dl_slots           = cell_metrics.nof_dl_slots;
   nof_ul_slots           = cell_metrics.nof_ul_slots;
-  nof_ded_cell_preambles = cell_metrics.total_prach_preambles;
   for (auto& ue_metric : cell_metrics.ue_metrics) {
     last_ue_metrics.push_back(ue_metric);
   }
@@ -203,10 +194,22 @@ bool e2sm_kpm_du_meas_provider_impl::is_ue_supported(const asn1::e2sm::ue_id_c& 
   return true;
 }
 
-bool e2sm_kpm_du_meas_provider_impl::is_test_cond_supported(const asn1::e2sm::test_cond_type_c& test_cond_type)
+bool e2sm_kpm_du_meas_provider_impl::is_test_cond_supported(const asn1::e2sm::test_cond_info_s& test_cond_info)
 {
-  // TODO: check if test condition is supported
-  return true;
+  // CQI is the only test condition type for which the DU holds a UE-level value in the unit of the condition.
+  if (test_cond_info.test_type.type() != test_cond_type_c::types_opts::cqi) {
+    return false;
+  }
+  if (not test_cond_info.test_expr_present or not test_cond_info.test_value_present) {
+    return false;
+  }
+  if (test_cond_info.test_expr != test_cond_expression_opts::equal and
+      test_cond_info.test_expr != test_cond_expression_opts::greaterthan and
+      test_cond_info.test_expr != test_cond_expression_opts::lessthan) {
+    return false;
+  }
+  return test_cond_info.test_value.type() == test_cond_value_c::types_opts::value_int or
+         test_cond_info.test_value.type() == test_cond_value_c::types_opts::value_real;
 }
 
 bool e2sm_kpm_du_meas_provider_impl::is_metric_supported(const asn1::e2sm::meas_type_c&   meas_type,
@@ -233,13 +236,71 @@ bool e2sm_kpm_du_meas_provider_impl::is_metric_supported(const asn1::e2sm::meas_
   return false;
 }
 
-bool e2sm_kpm_du_meas_provider_impl::get_ues_matching_test_conditions(
-    const asn1::e2sm::matching_cond_list_l& matching_cond_list,
-    std::vector<asn1::e2sm::ue_id_c>&       ues)
+bool e2sm_kpm_du_meas_provider_impl::ue_satisfies_test_cond(du_ue_index_t                       ue_index,
+                                                            const asn1::e2sm::test_cond_info_s& test_cond_info) const
 {
-  // TODO: add test condition checking, now return all UEs
+  // A condition that is not evaluated matches no UE. The subscription procedure does not admit it.
+  if (test_cond_info.test_type.type() != test_cond_type_c::types_opts::cqi or not test_cond_info.test_expr_present or
+      not test_cond_info.test_value_present) {
+    return false;
+  }
+  auto ue_it = std::find_if(last_ue_metrics.begin(), last_ue_metrics.end(), [ue_index](const scheduler_ue_metrics& m) {
+    return m.ue_index == ue_index;
+  });
+  if (ue_it == last_ue_metrics.end() or ue_it->cqi_stats.get_nof_observations() == 0) {
+    return false;
+  }
+  const double cqi = std::round(ue_it->cqi_stats.get_mean());
+
+  double threshold = 0;
+  switch (test_cond_info.test_value.type()) {
+    case test_cond_value_c::types_opts::value_int:
+      threshold = static_cast<double>(test_cond_info.test_value.value_int());
+      break;
+    case test_cond_value_c::types_opts::value_real:
+      threshold = test_cond_info.test_value.value_real().value;
+      break;
+    default:
+      return false;
+  }
+
+  switch (test_cond_info.test_expr) {
+    case test_cond_expression_opts::equal:
+      return cqi == threshold;
+    case test_cond_expression_opts::greaterthan:
+      return cqi > threshold;
+    case test_cond_expression_opts::lessthan:
+      return cqi < threshold;
+    default:
+      return false;
+  }
+}
+
+template <typename CondList, typename CondEvaluator>
+void e2sm_kpm_du_meas_provider_impl::collect_matching_ues(const CondList&                   cond_list,
+                                                          const CondEvaluator&              satisfies,
+                                                          std::vector<asn1::e2sm::ue_id_c>& ues) const
+{
   for (const auto& ue : ue_aggr_rlc_metrics) {
-    du_ue_index_t                      ue_index          = to_du_ue_index(ue.first);
+    du_ue_index_t ue_index = to_du_ue_index(ue.first);
+
+    // The conditions are combined in list order. A condition that carries the logical OR flag is combined by OR with
+    // the next one, and by AND otherwise.
+    bool matches      = true;
+    bool or_with_next = false;
+    for (unsigned i = 0, e = cond_list.size(); i != e; ++i) {
+      const bool satisfied = satisfies(ue_index, cond_list[i]);
+      if (i == 0) {
+        matches = satisfied;
+      } else {
+        matches = or_with_next ? (matches or satisfied) : (matches and satisfied);
+      }
+      or_with_next = cond_list[i].lc_or_present;
+    }
+    if (not matches) {
+      continue;
+    }
+
     std::optional<gnb_cu_ue_f1ap_id_t> gnb_cu_ue_f1ap_id = f1ap_ue_id_provider.get_gnb_cu_ue_f1ap_id(ue_index);
     if (not gnb_cu_ue_f1ap_id.has_value()) {
       continue;
@@ -251,7 +312,22 @@ bool e2sm_kpm_du_meas_provider_impl::get_ues_matching_test_conditions(
     ueid.set_gnb_du_ue_id()       = ueid_gnb_du;
     ues.push_back(ueid);
   }
+}
 
+bool e2sm_kpm_du_meas_provider_impl::get_ues_matching_test_conditions(
+    const asn1::e2sm::matching_cond_list_l& matching_cond_list,
+    std::vector<asn1::e2sm::ue_id_c>&       ues)
+{
+  collect_matching_ues(
+      matching_cond_list,
+      [this](du_ue_index_t ue_index, const matching_cond_item_s& cond) {
+        // A label condition selects a sub-counter and not a UE. Only the label "no label" is admitted.
+        if (cond.matching_cond_choice.type() != matching_cond_item_choice_c::types_opts::test_cond_info) {
+          return true;
+        }
+        return ue_satisfies_test_cond(ue_index, cond.matching_cond_choice.test_cond_info());
+      },
+      ues);
   return true;
 }
 
@@ -259,21 +335,12 @@ bool e2sm_kpm_du_meas_provider_impl::get_ues_matching_test_conditions(
     const asn1::e2sm::matching_ue_cond_per_sub_list_l& matching_ue_cond_list,
     std::vector<asn1::e2sm::ue_id_c>&                  ues)
 {
-  // TODO: add test condition checking, now return all UEs
-  for (const auto& ue : ue_aggr_rlc_metrics) {
-    du_ue_index_t                      ue_index          = to_du_ue_index(ue.first);
-    std::optional<gnb_cu_ue_f1ap_id_t> gnb_cu_ue_f1ap_id = f1ap_ue_id_provider.get_gnb_cu_ue_f1ap_id(ue_index);
-    if (not gnb_cu_ue_f1ap_id.has_value()) {
-      continue;
-    }
-    ue_id_c        ueid;
-    ue_id_gnb_du_s ueid_gnb_du{};
-    ueid_gnb_du.gnb_cu_ue_f1ap_id = to_underlying(gnb_cu_ue_f1ap_id.value());
-    ueid_gnb_du.ran_ue_id_present = false;
-    ueid.set_gnb_du_ue_id()       = ueid_gnb_du;
-    ues.push_back(ueid);
-  }
-
+  collect_matching_ues(
+      matching_ue_cond_list,
+      [this](du_ue_index_t ue_index, const matching_ue_cond_per_sub_item_s& cond) {
+        return ue_satisfies_test_cond(ue_index, cond.test_cond_info);
+      },
+      ues);
   return true;
 }
 
@@ -333,44 +400,6 @@ bool e2sm_kpm_du_meas_provider_impl::get_cqi(const asn1::e2sm::label_info_list_l
   meas_record_item.set_integer() = ue_metrics.cqi_stats.get_nof_observations() > 0
                                        ? static_cast<uint64_t>(std::round(ue_metrics.cqi_stats.get_mean()))
                                        : 0;
-  items.push_back(meas_record_item);
-  meas_collected = true;
-
-  return meas_collected;
-}
-
-bool e2sm_kpm_du_meas_provider_impl::get_rsrp(const asn1::e2sm::label_info_list_l          label_info_list,
-                                              const std::vector<asn1::e2sm::ue_id_c>&      ues,
-                                              const std::optional<asn1::e2sm::cgi_c>       cell_global_id,
-                                              std::vector<asn1::e2sm::meas_record_item_c>& items)
-{
-  bool meas_collected = false;
-  if (last_ue_metrics.empty()) {
-    return handle_no_meas_data_available(ues, items, asn1::e2sm::meas_record_item_c::types::options::integer);
-  }
-  scheduler_ue_metrics ue_metrics = last_ue_metrics[0];
-
-  meas_record_item_c meas_record_item;
-  meas_record_item.set_integer() = (int)ue_metrics.pusch_snr_db;
-  items.push_back(meas_record_item);
-  meas_collected = true;
-
-  return meas_collected;
-}
-
-bool e2sm_kpm_du_meas_provider_impl::get_rsrq(const asn1::e2sm::label_info_list_l          label_info_list,
-                                              const std::vector<asn1::e2sm::ue_id_c>&      ues,
-                                              const std::optional<asn1::e2sm::cgi_c>       cell_global_id,
-                                              std::vector<asn1::e2sm::meas_record_item_c>& items)
-{
-  bool meas_collected = false;
-  if (last_ue_metrics.empty()) {
-    return handle_no_meas_data_available(ues, items, asn1::e2sm::meas_record_item_c::types::options::integer);
-  }
-  scheduler_ue_metrics ue_metrics = last_ue_metrics[0];
-
-  meas_record_item_c meas_record_item;
-  meas_record_item.set_integer() = (int)ue_metrics.pusch_snr_db;
   items.push_back(meas_record_item);
   meas_collected = true;
 
@@ -661,29 +690,6 @@ bool e2sm_kpm_du_meas_provider_impl::get_delay_ul(const asn1::e2sm::label_info_l
     items.push_back(meas_record_item);
     meas_collected = true;
   }
-
-  return meas_collected;
-}
-
-bool e2sm_kpm_du_meas_provider_impl::get_prach_cell_count(const asn1::e2sm::label_info_list_l          label_info_list,
-                                                          const std::vector<asn1::e2sm::ue_id_c>&      ues,
-                                                          const std::optional<asn1::e2sm::cgi_c>       cell_global_id,
-                                                          std::vector<asn1::e2sm::meas_record_item_c>& items)
-{
-  bool meas_collected = false;
-  if (last_ue_metrics.empty()) {
-    return handle_no_meas_data_available(ues, items, asn1::e2sm::meas_record_item_c::types::options::integer);
-  }
-
-  if ((label_info_list.size() > 1 or
-       (label_info_list.size() == 1 and not label_info_list[0].meas_label.no_label_present))) {
-    logger.debug("Metric: RACH.PreambleDedCell supports only NO_LABEL label.");
-    return meas_collected;
-  }
-  meas_record_item_c meas_record_item;
-  meas_record_item.set_integer() = nof_ded_cell_preambles;
-  items.push_back(meas_record_item);
-  meas_collected = true;
 
   return meas_collected;
 }

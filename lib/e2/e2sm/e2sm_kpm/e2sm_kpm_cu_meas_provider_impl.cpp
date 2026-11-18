@@ -108,10 +108,10 @@ bool e2sm_kpm_cu_meas_provider_impl::is_ue_supported(const asn1::e2sm::ue_id_c& 
   return true;
 }
 
-bool e2sm_kpm_cu_meas_provider_impl::is_test_cond_supported(const asn1::e2sm::test_cond_type_c& test_cond_type)
+bool e2sm_kpm_cu_meas_provider_impl::is_test_cond_supported(const asn1::e2sm::test_cond_info_s& test_cond_info)
 {
-  // TODO: check if test condition is supported
-  return true;
+  // The CU providers hold no UE-level value to test a condition against.
+  return false;
 }
 
 bool e2sm_kpm_cu_meas_provider_impl::is_metric_supported(const asn1::e2sm::meas_type_c&   meas_type,

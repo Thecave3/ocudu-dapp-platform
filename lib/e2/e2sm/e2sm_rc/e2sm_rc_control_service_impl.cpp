@@ -28,10 +28,9 @@ ran_function_definition_ctrl_item_s e2sm_rc_control_service_base::get_control_st
 
   ctrl_item.ric_ctrl_hdr_format_type = control_service_def.ctrl_hdr_format;
   ctrl_item.ric_ctrl_msg_format_type = control_service_def.ctrl_msg_format;
-  if (control_service_def.call_process_id_format) {
-    ctrl_item.ric_call_process_id_format_type_present = true;
-    ctrl_item.ric_call_process_id_format_type         = control_service_def.call_process_id_format;
-  }
+  // A call process ID is issued by an INSERT indication. No INSERT service is served, so no call process ID format
+  // is advertised.
+  // The outcome format type is mandatory. No executor fills a control outcome, so no outcome parameter is advertised.
   ctrl_item.ric_ctrl_outcome_format_type = control_service_def.ctrl_outcome_format;
 
   for (auto const& x : config_req_executors) {
@@ -39,12 +38,6 @@ ran_function_definition_ctrl_item_s e2sm_rc_control_service_base::get_control_st
     ran_function_definition_ctrl_action_item_s ran_function_definition_ctrl_action_item =
         action_executor->get_control_action_definition();
     ctrl_item.ric_ctrl_action_list.push_back(ran_function_definition_ctrl_action_item);
-
-    // TODO: fill outcome properly
-    ctrl_outcome_ran_param_item_s ctrl_outcome_ran_param_item;
-    ctrl_outcome_ran_param_item.ran_param_id = 1;
-    ctrl_outcome_ran_param_item.ran_param_name.from_string("test-outcome-ran-param");
-    ctrl_item.ran_ctrl_outcome_params_list.push_back(ctrl_outcome_ran_param_item);
   }
 
   return ctrl_item;
