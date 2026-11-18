@@ -10,8 +10,6 @@
 #include "e2sm/e2sm_kpm/e2sm_kpm_cu_meas_provider_impl.h"
 #include "e2sm/e2sm_kpm/e2sm_kpm_du_meas_provider_impl.h"
 #include "e2sm/e2sm_kpm/e2sm_kpm_impl.h"
-#include "e2sm/e2sm_rc/e2sm_rc_asn1_packer.h"
-#include "e2sm/e2sm_rc/e2sm_rc_impl.h"
 #include "ocudu/adt/format.h"
 #include "ocudu/e2/e2_agent_dependencies.h"
 
@@ -49,12 +47,8 @@ ocudu::create_e2_cu_up_agent(const e2ap_config&                                 
 
   // E2SM-RC
   if (e2ap_cfg_.e2sm_rc_enabled) {
-    auto e2sm_rc_packer = std::make_unique<e2sm_rc_asn1_packer>();
-    auto e2sm_rc_iface  = std::make_unique<e2sm_rc_impl>(logger, *e2sm_rc_packer);
-    dependencies.e2sm_modules.emplace_back(e2sm_module{e2sm_rc_asn1_packer::ran_func_id,
-                                                       e2sm_rc_asn1_packer::oid,
-                                                       std::move(e2sm_rc_packer),
-                                                       std::move(e2sm_rc_iface)});
+    // The CU-UP serves no E2SM-RC service, so it does not advertise the RAN function.
+    logger.warning("E2SM-RC is enabled but the CU-UP serves no E2SM-RC service. The RAN function is not advertised");
   }
 
   return std::make_unique<e2_entity>(e2ap_cfg_, std::move(dependencies));

@@ -65,9 +65,8 @@ e2sm_rc_control_action_3_1_cu_executor::e2sm_rc_control_action_3_1_cu_executor(c
   action_params.insert({2, ">CHOICE Target Cell"});
   action_params.insert({3, ">>NR Cell"});
   action_params.insert({4, ">>>NR CGI"});
-  action_params.insert({5, ">>E-UTRA Cell"});
-  action_params.insert({6, ">>>E-UTRA CGI"});
-  // TODO: add parameters 7-21 (related to PDU session, DRBs, Secondary cell) when supported.
+  // Only the parameters that the handover reads are advertised. A target E-UTRA cell (parameters 5 and 6) and the
+  // PDU session, DRB and secondary cell parameters (7 to 21) are not supported.
 }
 
 bool e2sm_rc_control_action_3_1_cu_executor::ric_control_action_supported(const e2sm_ric_control_request& req)
