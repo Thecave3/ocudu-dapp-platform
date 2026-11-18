@@ -205,6 +205,11 @@ bool e2_subscription_manager_impl::action_supported(const ric_action_to_be_setup
     return false;
   }
 
+  // REPORT is the only RIC service that the indication procedure serves.
+  if (action.ric_action_type != asn1::e2ap::ric_action_type_e::report) {
+    logger.error("Action {} not supported: its type is not REPORT", action.ric_action_id);
+    return false;
+  }
   auto action_def_buf = action.ric_action_definition.deep_copy();
   if (not action_def_buf.has_value()) {
     logger.warning("Failed to deep copy a byte_buffer");

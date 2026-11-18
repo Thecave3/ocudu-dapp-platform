@@ -169,6 +169,33 @@ TEST_F(e2_test_subscriber, when_e2_subscription_request_correct_sent_subscriptio
   e2_subscription_mngr->stop();
   e2->handle_e2_disconnection_request();
 }
+TEST_F(e2_test_subscriber, action_that_is_not_a_report_is_not_admitted)
+{
+  using namespace asn1::e2ap;
+  ric_sub_request_s request;
+  request->ran_function_id                 = 1;
+  request->ric_request_id.ric_requestor_id = 7;
+  request->ric_request_id.ric_instance_id  = 0;
+  request->ric_sub_details.ric_action_to_be_setup_list.resize(1);
+  auto& action         = request->ric_sub_details.ric_action_to_be_setup_list[0]->ric_action_to_be_setup_item();
+  action.ric_action_id = 1;
+
+  // The service model admits the action definition, so only the action type decides.
+  for (auto type : {ric_action_type_opts::insert, ric_action_type_opts::policy}) {
+    action.ric_action_type               = type;
+    e2_subscribe_reponse_message outcome = e2_subscription_mngr->handle_subscription_setup(request);
+    ASSERT_FALSE(outcome.success);
+    ASSERT_EQ(outcome.admitted_list.size(), 0U);
+    ASSERT_EQ(outcome.not_admitted_list.size(), 1U);
+  }
+
+  action.ric_action_type               = ric_action_type_opts::report;
+  e2_subscribe_reponse_message outcome = e2_subscription_mngr->handle_subscription_setup(request);
+  ASSERT_TRUE(outcome.success);
+  ASSERT_EQ(outcome.admitted_list.size(), 1U);
+  e2_subscription_mngr->stop();
+}
+
 TEST_F(e2_test_subscriber, when_e2_subscription_request_received_start_indication_procedure)
 {
   using namespace asn1::e2ap;
