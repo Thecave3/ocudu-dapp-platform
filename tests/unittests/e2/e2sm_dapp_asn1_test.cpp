@@ -218,16 +218,33 @@ TEST_F(e2sm_dapp_asn1_test, ran_function_instance_round_trips)
   ASSERT_TRUE(unpacked != e2sm_dapp_fixtures::fd_full());
 }
 
-TEST_F(e2sm_dapp_asn1_test, control_outcome_payload_of_16k_octets_or_more_round_trips)
+TEST_F(e2sm_dapp_asn1_test, control_outcome_payload_of_16k_octets_or_more_matches_a_second_encoder)
 {
-  for (size_t nof_octets : {size_t{127}, size_t{128}, size_t{16383}, size_t{16384}, size_t{65536}, size_t{100000}}) {
-    std::vector<uint8_t>     payload = e2sm_dapp_fixtures::pattern(nof_octets, 5, 1);
+  // The reference vectors stop at an outcome payload of 10 octets. These are the encodings that asn1c (the pinned
+  // third_party/asn1c, aligned PER) gives for co1_with(true, pattern(n, 5, 1)): their length and FNV-1a hash. From
+  // 16384 octets on the payload is fragmented, as per X.691 - Section 11.9.3.8.
+  struct second_encoder_vector {
+    size_t   nof_octets;
+    size_t   length;
+    uint64_t fnv1a64;
+  };
+  static const second_encoder_vector vectors[] = {{127, 140, 0x59059ca479a76d45ULL},
+                                                  {128, 142, 0xe2ac5ea5d87f46b6ULL},
+                                                  {16383, 16397, 0xcdba158d540a6718ULL},
+                                                  {16384, 16398, 0x9b7b7fd7e5980a9fULL},
+                                                  {65536, 65550, 0xadaf11e65cf59ad2ULL},
+                                                  {100000, 100016, 0xacccb0c3792aa9faULL}};
+  for (const second_encoder_vector& v : vectors) {
+    SCOPED_TRACE(v.nof_octets);
+    std::vector<uint8_t>     payload = e2sm_dapp_fixtures::pattern(v.nof_octets, 5, 1);
     e2sm_dapp_ctrl_outcome_s out     = e2sm_dapp_fixtures::co1_with(true, payload);
     std::vector<uint8_t>     bytes;
     ASSERT_TRUE(pack_to(bytes, out));
+    ASSERT_EQ(v.length, bytes.size());
+    ASSERT_EQ(v.fnv1a64, fnv1a64(bytes));
     e2sm_dapp_ctrl_outcome_s unpacked;
     ASSERT_EQ(OCUDUASN_SUCCESS, unpack_from(unpacked, bytes));
-    ASSERT_TRUE(unpacked == out) << nof_octets;
+    ASSERT_TRUE(unpacked == out);
   }
 }
 

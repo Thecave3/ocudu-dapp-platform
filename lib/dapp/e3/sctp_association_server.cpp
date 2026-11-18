@@ -302,7 +302,8 @@ private:
       if ((descriptors[1].revents & POLLIN) != 0) {
         break;
       }
-      if ((descriptors[2].revents & POLLIN) != 0) {
+      const bool woken = (descriptors[2].revents & POLLIN) != 0;
+      if (woken) {
         uint64_t drained = 0;
         static_cast<void>(!::read(wake_event.value(), &drained, sizeof(drained)));
       }
@@ -322,7 +323,9 @@ private:
       if ((descriptors[0].revents & POLLIN) != 0) {
         accept_pending();
       }
-      if (!associations.empty()) {
+      // A wake runs the carrier's timer even with no association: work queued for a peer that is
+      // not there must still be ended and reported.
+      if (!associations.empty() || woken) {
         try {
           std::vector<sctp_association*> live_list;
           live_list.reserve(associations.size());

@@ -6,6 +6,7 @@
 #include "e2_impl.h"
 #include "procedures/e2ap_connection_update_procedure.h"
 #include "procedures/e2ap_removal_procedure.h"
+#include "procedures/e2ap_ric_service_update_procedure.h"
 #include "procedures/e2ap_setup_procedure.h"
 #include "ocudu/asn1/e2ap/e2ap.h"
 #include "ocudu/asn1/e2ap/e2ap_pdu_contents.h"
@@ -64,6 +65,18 @@ async_task<e2_setup_response_message> e2_impl::handle_e2_setup_request(const e2_
     });
   }
   return launch_async<e2ap_setup_procedure>(request, *tx_pdu_notifier, *events, logger, cancel_event);
+}
+
+async_task<bool> e2_impl::handle_ric_service_update_request(const e2_ric_service_update_message& request)
+{
+  if (tx_pdu_notifier == nullptr or request.modified.empty()) {
+    return launch_async([](coro_context<async_task<bool>>& ctx) {
+      CORO_BEGIN(ctx);
+      CORO_RETURN(false);
+    });
+  }
+  return launch_async<e2ap_ric_service_update_procedure>(
+      request, next_service_update_transaction_id++, *tx_pdu_notifier, *events, logger);
 }
 
 void e2_impl::handle_ric_control_request(const asn1::e2ap::ric_ctrl_request_s msg)
@@ -156,6 +169,9 @@ void e2_impl::handle_successful_outcome(const asn1::e2ap::successful_outcome_s& 
     case asn1::e2ap::e2ap_elem_procs_o::successful_outcome_c::types_opts::options::e2_removal_resp:
       events->e2_removal_outcome.set(outcome.value.e2_removal_resp());
       break;
+    case asn1::e2ap::e2ap_elem_procs_o::successful_outcome_c::types_opts::options::ric_service_upd_ack:
+      events->ric_service_update_outcome.set(outcome.value.ric_service_upd_ack());
+      break;
     default:
       logger.error("Invalid E2AP successful outcome message type");
       break;
@@ -170,6 +186,9 @@ void e2_impl::handle_unsuccessful_outcome(const asn1::e2ap::unsuccessful_outcome
       break;
     case asn1::e2ap::e2ap_elem_procs_o::unsuccessful_outcome_c::types_opts::options::e2_removal_fail:
       events->e2_removal_outcome.set(outcome.value.e2_removal_fail());
+      break;
+    case asn1::e2ap::e2ap_elem_procs_o::unsuccessful_outcome_c::types_opts::options::ric_service_upd_fail:
+      events->ric_service_update_outcome.set(outcome.value.ric_service_upd_fail());
       break;
     default:
       logger.error("Invalid E2AP unsuccessful outcome message type");

@@ -5,6 +5,7 @@
 
 #pragma once
 
+#include "ocudu/e2/e2sm/e2sm_dapp.h"
 #include "ocudu/ocudulog/logger.h"
 #include "ocudu/ran/gnb_cu_up_id.h"
 #include "ocudu/ran/gnb_du_id.h"
@@ -41,6 +42,9 @@ struct e2ap_config {
   bool                          e2sm_kpm_enabled            = false;
   bool                          e2sm_rc_enabled             = false;
   bool                          e2sm_ccc_enabled            = false;
+  /// Enables E2SM-DAPP. It takes effect on an E2 agent that is given the E3 side of the service model.
+  bool             e2sm_dapp_enabled = false;
+  e2sm_dapp_config e2sm_dapp;
 };
 
 /// E2AP dependencies.
@@ -53,6 +57,8 @@ struct e2ap_dependencies {
   task_executor&                                     e2_exec;
   std::unique_ptr<e2_node_component_config_provider> node_component_config_provider;
   ocudulog::basic_logger&                            logger;
+  /// E3 side of E2SM-DAPP. Null if the node hosts no E3 agent.
+  std::shared_ptr<e2sm_dapp_e3_bridge> dapp_e3_bridge = {};
 };
 
 } // namespace ocudu

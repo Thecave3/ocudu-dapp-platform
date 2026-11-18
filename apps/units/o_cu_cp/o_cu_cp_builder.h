@@ -29,6 +29,7 @@ struct o_cu_cp_unit_config;
 template <typename ConnectorType, typename NotifierType, typename InterfaceType>
 class e2_metric_connector_manager;
 class e2_connection_client;
+class e2sm_dapp_e3_bridge;
 
 /// O-RAN CU-CP build dependencies.
 struct o_cu_cp_unit_dependencies {
@@ -39,6 +40,8 @@ struct o_cu_cp_unit_dependencies {
   e2_connection_client*                        e2_gw                  = nullptr;
   app_services::remote_server_metrics_gateway* remote_metrics_gateway = nullptr;
   std::vector<ocucp::xnc_connection_gateway*>  xnc_gws;
+  /// E3 side of the E2SM-DAPP service model, in an application that hosts an E3 agent next to the CU-CP.
+  std::shared_ptr<e2sm_dapp_e3_bridge> e2sm_dapp_bridge = nullptr;
 };
 
 /// O-RAN CU-CP unit.

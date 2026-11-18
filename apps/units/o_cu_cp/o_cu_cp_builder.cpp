@@ -184,6 +184,7 @@ o_cu_cp_unit ocudu::build_o_cu_cp(const o_cu_cp_unit_config& unit_cfg, const o_c
 
   ocucp::o_cu_cp_dependencies ocu_dependencies{.e2_client          = e2_client,
                                                .e2_cu_metric_iface = e2_cu_metric_iface,
+                                               .e2sm_dapp_bridge   = dependencies.e2sm_dapp_bridge,
                                                .cu_cfg             = nullptr,
                                                .cu_cp_deps         = std::move(cu_cp_deps)};
 

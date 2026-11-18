@@ -29,6 +29,7 @@
 #include "ocudu/du/du_high/du_high_clock_controller.h"
 #include "ocudu/du/o_du_factory.h"
 #include "ocudu/e2/e2_du_metrics_connector.h"
+#include "ocudu/e2/e2sm/e2sm_dapp_bridge_relay.h"
 #include "ocudu/fapi_adaptor/mac/mac_fapi_fastpath_adaptor.h"
 #include "ocudu/fapi_adaptor/mac/mac_fapi_sector_fastpath_adaptor.h"
 #include "ocudu/fapi_adaptor/mac/p5/mac_fapi_p5_sector_fastpath_adaptor.h"
@@ -341,6 +342,11 @@ o_du_unit flexible_o_du_factory::create_flexible_o_du(const o_du_unit_dependenci
                                                           .ntn_doppler_handler    = nullptr};
 #ifdef OCUDU_FLEXIBLE_DU_DAPP
   if (dapp_service) {
+    // The E2 agents of the node relay between xApps and dApps through the E3AP endpoint of the dApp service.
+    odu_hi_unit_dependencies.e2sm_dapp_bridge = dapp_service->e2sm_dapp_bridge();
+    if (dependencies.e2sm_dapp_relay != nullptr and dapp_service->e2sm_dapp_bridge() != nullptr) {
+      dependencies.e2sm_dapp_relay->attach(dapp_service->e2sm_dapp_bridge());
+    }
     odu_hi_unit_dependencies.dapp_hooks   = dapp_service->scheduler_hooks();
     odu_hi_unit_dependencies.slot_control = slot_control;
   }

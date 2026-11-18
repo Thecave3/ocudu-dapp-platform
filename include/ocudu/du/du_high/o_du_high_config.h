@@ -12,6 +12,7 @@ namespace ocudu {
 
 class e2_du_metrics_interface;
 class e2_connection_client;
+class e2sm_dapp_e3_bridge;
 
 namespace fapi {
 class p5_requests_gateway;
@@ -52,6 +53,8 @@ struct o_du_high_dependencies {
   du_high_dependencies                       du_hi;
   e2_connection_client*                      e2_client          = nullptr;
   e2_du_metrics_interface*                   e2_du_metric_iface = nullptr;
+  /// E3 side of the E2SM-DAPP service model. Null if the DU hosts no E3 agent.
+  std::shared_ptr<e2sm_dapp_e3_bridge> e2sm_dapp_bridge;
 };
 
 } // namespace odu

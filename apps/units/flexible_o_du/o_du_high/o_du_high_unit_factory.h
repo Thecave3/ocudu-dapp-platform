@@ -28,6 +28,7 @@ class e2_du_metrics_connector;
 class e2_du_metrics_notifier;
 class e2_du_metrics_interface;
 class e2_connection_client;
+class e2sm_dapp_e3_bridge;
 class mac_pcap;
 class rlc_pcap;
 class scheduler_dapp_hook_provider;
@@ -64,6 +65,7 @@ struct o_du_high_unit_dependencies {
   ocudu_ntn::ntn_doppler_compensation_handler*    ntn_doppler_handler = nullptr;
   std::shared_ptr<scheduler_dapp_hook_provider>   dapp_hooks;
   std::shared_ptr<slot_control_plane>             slot_control;
+  std::shared_ptr<e2sm_dapp_e3_bridge>            e2sm_dapp_bridge;
 };
 
 /// Creates the O-RAN DU high unit with the given configuration.

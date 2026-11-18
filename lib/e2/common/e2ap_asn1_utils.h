@@ -22,6 +22,8 @@ inline expected<uint8_t> get_transaction_id(const asn1::e2ap::init_msg_s& out)
       return out.value.e2setup_request()->transaction_id;
     case e2ap_elem_procs_o::init_msg_c::types_opts::e2_removal_request:
       return out.value.e2_removal_request()->transaction_id;
+    case e2ap_elem_procs_o::init_msg_c::types_opts::ric_service_upd:
+      return out.value.ric_service_upd()->transaction_id;
     default:
       break;
   }
@@ -37,6 +39,8 @@ inline expected<uint8_t> get_transaction_id(const asn1::e2ap::successful_outcome
       return out.value.e2setup_resp()->transaction_id;
     case e2ap_elem_procs_o::successful_outcome_c::types_opts::e2_removal_resp:
       return out.value.e2_removal_resp()->transaction_id;
+    case e2ap_elem_procs_o::successful_outcome_c::types_opts::ric_service_upd_ack:
+      return out.value.ric_service_upd_ack()->transaction_id;
     default:
       break;
   }
@@ -52,6 +56,8 @@ inline expected<uint8_t> get_transaction_id(const asn1::e2ap::unsuccessful_outco
       return out.value.e2setup_fail()->transaction_id;
     case e2ap_elem_procs_o::unsuccessful_outcome_c::types_opts::e2_removal_fail:
       return out.value.e2_removal_fail()->transaction_id;
+    case e2ap_elem_procs_o::unsuccessful_outcome_c::types_opts::ric_service_upd_fail:
+      return out.value.ric_service_upd_fail()->transaction_id;
     default:
       break;
   }

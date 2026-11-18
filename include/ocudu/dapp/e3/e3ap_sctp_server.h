@@ -256,6 +256,12 @@ struct e3ap_sctp_server_metrics {
   uint64_t control_fragments_discarded{};
   /// E3-ControlResponse received from dApps for xApp controls that asked for one.
   uint64_t xapp_control_responses_received{};
+  /// Of those, the ones that answer no xApp control in flight (a repeated or late answer, a wrong
+  /// \c requestId, a further fragment). They reach no handler.
+  uint64_t xapp_control_responses_unmatched{};
+  /// xApp controls that asked for an answer and got none: the dApp disconnected first, or it owed more
+  /// answers than the agent keeps per dApp.
+  uint64_t xapp_controls_unanswered{};
   /// Finite-duration subscriptions removed at their monotonic deadline.
   /// Also included in subscriptions_removed.
   uint64_t subscriptions_expired{};
@@ -283,13 +289,65 @@ struct e3ap_dapp_report_event {
   uint64_t association_id{};
 };
 
-/// A dApp's answer to an E3-XAppControlAction that carried requestAck, handed to the handler on the
-/// server thread (the handler must not block).
+/// What became of an E3-XAppControlAction the agent took.
+enum class e3ap_xapp_control_status : uint8_t {
+  /// The dApp answered: \c response is its E3-ControlResponse.
+  answered,
+  /// The control did not leave: its dApp was gone when the agent came to send it, the message could not be
+  /// encoded or queued for it, or the agent stopped.
+  not_delivered,
+  /// The control left with \c requestAck and the dApp's association closed before the answer.
+  dapp_disconnected,
+  /// The control left with \c requestAck and the dApp let more than
+  /// \ref e3ap_maximum_awaited_xapp_answers later ones go unanswered.
+  unanswered
+};
+
+/// xApp controls with \c requestAck that one dApp may leave unanswered before the agent gives up on the oldest.
+inline constexpr std::size_t e3ap_maximum_awaited_xapp_answers = 64;
+
+/// The end of an E3-XAppControlAction, handed to the handler on the server thread (the handler must not
+/// block). A control that carried \c requestAck ends in exactly one event. One that did not ends in an event
+/// only when it is not delivered.
 struct e3ap_xapp_control_response_event {
-  uint16_t              dapp_identifier{};
-  uint64_t              association_id{};
-  uint64_t              received_ns{};
-  e3ap_control_response response;
+  uint16_t dapp_identifier{};
+  uint64_t association_id{};
+  uint64_t received_ns{};
+  /// The dApp's answer when \c status is \c answered, empty otherwise. Of an answer in fragments, the first.
+  e3ap_control_response    response;
+  e3ap_xapp_control_status status{e3ap_xapp_control_status::answered};
+  /// Token the caller gave with the control.
+  uint64_t token{};
+  /// E3-SequenceID the control travelled with: the caller's, or the one the agent assigned.
+  uint32_t sequence_identifier{};
+};
+
+/// One E3-XAppControlAction to send.
+struct e3ap_xapp_control_request {
+  uint16_t             dapp_identifier{};
+  uint16_t             ran_function_identifier{};
+  std::vector<uint8_t> data;
+  /// Association the caller learnt the dApp on (from a report or the registry); zero takes the current one.
+  uint64_t expected_association_id{};
+  /// E3-SequenceID of the procedure. The wire requires one, so the agent assigns one when it is absent.
+  std::optional<uint32_t> sequence_identifier;
+  /// Asks the dApp for an E3-ControlResponse.
+  bool request_ack{};
+  /// Returned in the event that ends the control. The agent does not read it.
+  uint64_t token{};
+};
+
+/// Answer of the agent to a submitted E3-XAppControlAction.
+enum class e3ap_xapp_control_admission : uint8_t {
+  /// The control is queued and the agent is woken to send it. Events follow as
+  /// \ref e3ap_xapp_control_response_event describes.
+  queued,
+  /// Empty or oversized payload.
+  invalid,
+  /// The queue is full.
+  overloaded,
+  /// No set-up dApp holds the identifier on the expected association, or the agent stopped.
+  dapp_not_connected
 };
 
 class e3ap_sctp_server;
@@ -330,10 +388,10 @@ public:
   /// The most recent reports (newest last), bounded to sixteen.
   std::vector<e3ap_dapp_report_event> recent_reports() const noexcept;
 
-  /// Queues an E3-XAppControlAction for the dApp with the given identifier;
-  /// it is sent on the procedure stream at the next timer tick. Returns false
-  /// when the queue is full. A dApp that is not (or no longer) connected is
-  /// counted in \c xapp_controls_dropped.
+  /// Queues an E3-XAppControlAction for the dApp with the given identifier and wakes the agent, which
+  /// sends it on the procedure stream. Returns false when the queue is full. Unlike
+  /// \ref submit_xapp_control it queues a control for an identifier that no dApp holds; the control is then
+  /// counted in \c xapp_controls_dropped and ends in a \c not_delivered event.
   /// Pass a nonzero expected association from discovery/report context to
   /// reject a stale caller before enqueue. Zero resolves the current session.
   bool send_xapp_control_action(uint16_t             dapp_identifier,
@@ -348,8 +406,13 @@ public:
                                 uint64_t                expected_association_id,
                                 std::optional<uint32_t> sequence_identifier = std::nullopt,
                                 bool                    request_ack         = false) noexcept;
-  /// Consumer of the dApps' answers to xApp controls (for example an E2SM-DAPP bridge building the
-  /// RIC control outcome). Invoked on the server thread; replaces any previous handler.
+  /// Takes an E3-XAppControlAction and wakes the agent, which sends it at once. Nothing is queued and no
+  /// event follows unless the answer is \c queued. Callable from any thread; it takes one short mutex.
+  e3ap_xapp_control_admission submit_xapp_control(e3ap_xapp_control_request request) noexcept;
+  /// Consumer of the ends of xApp controls: the dApps' answers, and the controls that could not be delivered
+  /// or answered (for example an E2SM-DAPP bridge building the RIC control outcome). Invoked on the server
+  /// thread; replaces any previous handler. A call that began before the replacement may still be running
+  /// when this returns.
   void set_xapp_control_response_handler(
       std::function<void(const e3ap_xapp_control_response_event&)> handler) noexcept;
 

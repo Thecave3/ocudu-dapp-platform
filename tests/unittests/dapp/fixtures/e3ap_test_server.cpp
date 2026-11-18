@@ -248,6 +248,10 @@ int main(int argc, char** argv)
     std::fflush(stdout);
   });
   e3ap.server->set_xapp_control_response_handler([](const e3ap_xapp_control_response_event& event) {
+    // Only a dApp's answer is printed: a control that ended without one carries no response.
+    if (event.status != e3ap_xapp_control_status::answered) {
+      return;
+    }
     std::printf("xapp_response %u %u %s %zu\n",
                 static_cast<unsigned>(event.dapp_identifier),
                 static_cast<unsigned>(event.response.request_id),

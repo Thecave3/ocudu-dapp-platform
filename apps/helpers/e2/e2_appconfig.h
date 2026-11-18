@@ -30,6 +30,8 @@ struct e2_config {
   bool e2sm_rc_enabled = false;
   /// Whether to enable CCC service module.
   bool e2sm_ccc_enabled = false;
+  /// Whether to enable the E2SM-DAPP service module, which relays between xApps and the dApps of the E3 agent.
+  bool e2sm_dapp_enabled = false;
 };
 
 } // namespace ocudu

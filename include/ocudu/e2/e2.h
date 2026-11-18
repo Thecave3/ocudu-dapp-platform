@@ -65,6 +65,10 @@ public:
   virtual ~e2_interface() = default;
   virtual void start()    = 0;
   virtual void stop()     = 0;
+
+  /// \brief Sends a RIC SERVICE UPDATE with the modified RAN functions and awaits the answer of the RIC.
+  /// \return Returns true if the RIC acknowledged the update.
+  virtual async_task<bool> handle_ric_service_update_request(const e2_ric_service_update_message& request) = 0;
 };
 
 /// E2AP notifier to the E2 Agent.

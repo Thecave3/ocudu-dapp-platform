@@ -21,6 +21,7 @@
 
 namespace ocudu {
 
+class e2sm_dapp_e3_bridge;
 class phy_diagnostic_sink;
 class scheduler_dapp_hook_provider;
 class scheduler_dapp_interference_cache;
@@ -330,6 +331,9 @@ public:
 
   /// Sink for the same stream that may be retained beyond the service lifetime.
   std::shared_ptr<dapp_metrics_json_sink> metrics_json_sink() const noexcept;
+
+  /// E3 side of the E2SM-DAPP service model on the E3AP endpoint; null when the endpoint is not configured.
+  std::shared_ptr<e2sm_dapp_e3_bridge> e2sm_dapp_bridge() const noexcept;
 
   /// Stops management ingress and its job executor. Call only after DU producers have stopped.
   void stop() noexcept;

@@ -107,6 +107,17 @@ if (ENABLE_E3)
     target_link_libraries(dapp_e3ap_protobuf_codec_test ocudu_dapp_e3ap_codec GTest::gtest ocudu_gtest_main)
     gtest_discover_tests(dapp_e3ap_protobuf_codec_test PROPERTIES LABELS "dapp;e3;protobuf")
 
+    # E3 side of E2SM-DAPP: the bridge on the E3AP endpoint, alone and between a dApp on SCTP and a DU E2 agent.
+    add_executable(e2sm_dapp_e3_bridge_test e2sm_dapp_e3_bridge_test.cpp)
+    target_include_directories(e2sm_dapp_e3_bridge_test PRIVATE ${PROJECT_SOURCE_DIR} ${PROJECT_SOURCE_DIR}/include)
+    target_compile_definitions(e2sm_dapp_e3_bridge_test PRIVATE DAPP_TEST_CATALOG="${DAPP_TEST_CATALOG}")
+    target_link_libraries(e2sm_dapp_e3_bridge_test
+      ocudu_dapp_e2sm_bridge ocudu_dapp_e3_sctp ocudu_dapp_e3ap_codec ocudu_dapp_e3_codec ocudu_dapp_runtime
+      ocudu_e2 e2ap_asn1 e2_test_helpers f1ap_test_doubles ocudu_pcap ocudu_gateway ocudu_support ocudulog
+      GTest::gtest GTest::gtest_main)
+    add_dependencies(e2sm_dapp_e3_bridge_test dapp_valid_fixture)
+    gtest_discover_tests(e2sm_dapp_e3_bridge_test PROPERTIES "LABELS;dapp;e3;e2ap;sctp")
+
     # Loopback E3 agent used by the Python client tests and manual interop runs.
     add_executable(e3ap_test_server fixtures/e3ap_test_server.cpp)
     target_include_directories(e3ap_test_server PRIVATE ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}
@@ -216,6 +227,17 @@ if (ENABLE_E3)
 
     # End-to-end tests against the real upstream libe3 (opt-in, see the README there).
     add_subdirectory(${PROJECT_SOURCE_DIR}/tests/interop/libe3 ${CMAKE_CURRENT_BINARY_DIR}/interop/libe3)
+    # The E2SM-DAPP loop with a dApp built on libe3, in both of its grammars.
+    if (TARGET libe3_interop_dapp)
+      target_compile_definitions(e2sm_dapp_e3_bridge_test PRIVATE
+        DAPP_TEST_LIBE3_DAPP="$<TARGET_FILE:libe3_interop_dapp>")
+      add_dependencies(e2sm_dapp_e3_bridge_test libe3_interop_dapp)
+    endif ()
+    if (TARGET libe3_interop_dapp_shared)
+      target_compile_definitions(e2sm_dapp_e3_bridge_test PRIVATE
+        DAPP_TEST_LIBE3_DAPP_SHARED="$<TARGET_FILE:libe3_interop_dapp_shared>")
+      add_dependencies(e2sm_dapp_e3_bridge_test libe3_interop_dapp_shared)
+    endif ()
   endif ()
 endif ()
 if (OCUDU_DAPP_CLASS_C_METADATA)
