@@ -80,24 +80,44 @@ option(ENABLE_PLUGINS         "Compile plugins in the plugin folder"         ON)
 option(ENABLE_SCHEDTRACE      "Enable the scheduler event tracer"            OFF)
 # ON by default on this branch: it exists to carry the E3/dApp work, and a build
 # without it silently produces a gNB the dApp launcher refuses to start.
-option(ENABLE_DAPP            "Enable the stable OCUDU dApp SDK and runtime"  ON)
-option(ENABLE_E3              "Enable the embedded E3 dApp management agent" ON)
-option(ENABLE_E3_ASN1_CODEC   "Generate the E3 dApp management APER codec"    ON)
-option(DISABLE_MBEDTLS        "Disable MBEDTLS library and related apps"     OFF)
-option(DISABLE_SCTP           "Disable SCTP library and related apps"        OFF)
-option(BUILD_TESTING          "Compile tests"                                ON)
-option(ENABLE_FUZZTESTS       "Build AFL++/libFuzzer fuzz test harnesses"    OFF)
-option(ENABLE_GPROF           "Enable gprof"                                 OFF)
-option(FORCE_DEBUG_INFO       "Add debug information to Release build"       OFF)
-option(ENABLE_OCUDU_TRACY     "Enable using the tracy profiler if available" OFF)
-option(ENABLE_SPLIT_DWARF     "Emit split DWARF (.dwo) objects to cut linker memory use" OFF)
-option(ENABLE_RELATIVE_PATHS  "Remap source dir to . in debug info and __FILE__" OFF)
+option(ENABLE_DAPP           "Enable the stable OCUDU dApp SDK and runtime"  ON)
+option(ENABLE_E3             "Enable the embedded E3 dApp management agent" ON)
+option(ENABLE_E3_ASN1_CODEC  "Generate the E3 dApp management APER codec"    ON)
+option(OCUDU_DAPP_LIBE3_INTEROP "Build upstream libe3 and the OCUDU <-> libe3 end-to-end interoperability tests" OFF)
+option(DISABLE_MBEDTLS       "Disable MBEDTLS library and related apps"     OFF)
+option(DISABLE_SCTP          "Disable SCTP library and related apps"        OFF)
+option(BUILD_TESTING         "Compile tests"                                ON)
+option(ENABLE_FUZZTESTS      "Build AFL++/libFuzzer fuzz test harnesses"    OFF)
+option(ENABLE_GPROF          "Enable gprof"                                 OFF)
+option(FORCE_DEBUG_INFO      "Add debug information to Release build"       OFF)
+option(ENABLE_OCUDU_TRACY   "Enable using the tracy profiler if available" OFF)
+option(ENABLE_SPLIT_DWARF    "Emit split DWARF (.dwo) objects to cut linker memory use" OFF)
+option(ENABLE_RELATIVE_PATHS "Remap source dir to . in debug info and __FILE__" OFF)
 if (BUILD_TESTING)
     if (${CMAKE_BUILD_TYPE} STREQUAL "Debug")
         option(TEST_GDB_PRINTERS  "Enable tests for GDB pretty printers"  OFF)
     endif(${CMAKE_BUILD_TYPE} STREQUAL "Debug")
 endif(BUILD_TESTING)
 
+if(ENABLE_E3 AND NOT ENABLE_DAPP)
+    message(FATAL_ERROR "ENABLE_E3 requires ENABLE_DAPP")
+endif()
+if(ENABLE_E3_ASN1_CODEC AND NOT ENABLE_E3)
+    set(ENABLE_E3_ASN1_CODEC OFF)
+endif()
+
+# dApp feature availability shared by apps/, lib/, and tests/. Evaluated here
+# because apps/ is configured before lib/ and must not depend on cache state
+# left behind by an earlier configure run.
+if(ENABLE_DAPP)
+  find_program(FLATC_EXECUTABLE flatc)
+  find_path(FLATBUFFERS_INCLUDE_DIR flatbuffers/verifier.h)
+  if(FLATC_EXECUTABLE AND FLATBUFFERS_INCLUDE_DIR)
+    set(OCUDU_DAPP_CLASS_C_METADATA ON)
+  else()
+    set(OCUDU_DAPP_CLASS_C_METADATA OFF)
+  endif()
+endif()
 # Set linker options and default value.
 set(LINKER "default" CACHE STRING "Which linker to use")
 set_property(CACHE LINKER PROPERTY STRINGS default bfd lld mold)
@@ -872,6 +892,7 @@ if(ENABLE_DAPP)
     install(TARGETS
       ocudu_dapp_management
       ocudu_dapp_e3sm_asn1
+      ocudu_dapp_libe3_asn1
       ocudu_dapp_e3_codec
       ocudu_dapp_e3_client
       ocudu_dapp_e3ap_codec
@@ -890,6 +911,8 @@ if(ENABLE_DAPP)
     install(FILES
       ${PROJECT_SOURCE_DIR}/include/ocudu/dapp/e3/aper_codec.h
       ${PROJECT_SOURCE_DIR}/include/ocudu/dapp/e3/e3ap_codec.h
+      ${PROJECT_SOURCE_DIR}/include/ocudu/dapp/e3/e3ap_asn1_codec.h
+      ${PROJECT_SOURCE_DIR}/include/ocudu/dapp/e3/e3ap_protobuf_codec.h
       ${PROJECT_SOURCE_DIR}/include/ocudu/dapp/e3/e3ap_protocol.h
       ${PROJECT_SOURCE_DIR}/include/ocudu/dapp/e3/local_client.h
       ${PROJECT_SOURCE_DIR}/include/ocudu/dapp/e3/management_protocol.h
@@ -900,9 +923,16 @@ if(ENABLE_DAPP)
       COMPONENT dapp_sdk)
     install(FILES
       ${PROJECT_SOURCE_DIR}/schemas/e3/e3sm-ocudu-dapp-mgmt-v1.asn1
+      ${PROJECT_SOURCE_DIR}/schemas/e3/e3ap-shared-1.0.0.asn1
       ${PROJECT_SOURCE_DIR}/schemas/e3/e3sm-ocudu-telemetry-v1.asn1
       ${PROJECT_SOURCE_DIR}/schemas/e3/e3sm-ocudu-dapp-mgmt-carrier-v1.asn1
       DESTINATION ${OCUDU_DAPP_SCHEMA_DIR}
+      COMPONENT dapp_sdk)
+    install(FILES
+      DESTINATION ${OCUDU_DAPP_SCHEMA_DIR}/interop/libe3
+      COMPONENT dapp_sdk)
+    install(FILES ${PROJECT_SOURCE_DIR}/schemas/e3/protobuf/e3ap-shared-1.0.0.proto
+      DESTINATION ${OCUDU_DAPP_SCHEMA_DIR}/protobuf
       COMPONENT dapp_sdk)
     # Python E3 client: independent dApps import it from
     # <prefix>/share/ocudu/dapp/python and find the schemas one level up.
