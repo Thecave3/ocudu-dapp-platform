@@ -699,6 +699,250 @@ TEST(asn1_per_test, unconstrained_length_of_16k_or_more_fails_to_pack)
   test_spy->reset_counters();
 }
 
+/// Octets that differ from their neighbours, so that a misplaced fragment shows.
+static std::vector<uint8_t> make_test_octets(size_t nof_octets)
+{
+  std::vector<uint8_t> octets(nof_octets);
+  for (size_t i = 0; i != nof_octets; ++i) {
+    octets[i] = static_cast<uint8_t>((i * 31U) ^ (i >> 8U));
+  }
+  return octets;
+}
+
+/// Sizes around the fragmentation threshold of X.691 - Section 11.9.3.8, and across several fragments.
+static const size_t fragmented_test_sizes[] =
+    {0, 127, 128, 16383, 16384, 16385, 32768, 65535, 65536, 65537, 100000, 150000};
+
+TEST(asn1_per_test, length_fragments_match_x691)
+{
+  for (bool aligned : {false, true}) {
+    byte_buffer buf;
+    bit_ref     bref(buf);
+    uint32_t    nof_items = 0;
+    bool        last      = false;
+    // 16383 items take the two-octet form, and no fragment.
+    ASSERT_EQ(OCUDUASN_SUCCESS, pack_length_fragment(bref, 16383, nof_items, last, aligned));
+    ASSERT_EQ(16383U, nof_items);
+    ASSERT_TRUE(last);
+    // 100000 items go out as 4 blocks, 2 blocks and the 1696 items left.
+    ASSERT_EQ(OCUDUASN_SUCCESS, pack_length_fragment(bref, 100000, nof_items, last, aligned));
+    ASSERT_EQ(65536U, nof_items);
+    ASSERT_FALSE(last);
+    ASSERT_EQ(OCUDUASN_SUCCESS, pack_length_fragment(bref, 100000 - 65536, nof_items, last, aligned));
+    ASSERT_EQ(32768U, nof_items);
+    ASSERT_FALSE(last);
+    ASSERT_EQ(OCUDUASN_SUCCESS, pack_length_fragment(bref, 1696, nof_items, last, aligned));
+    ASSERT_EQ(1696U, nof_items);
+    ASSERT_TRUE(last);
+    // A multiple of 16K ends with a zero determinant.
+    ASSERT_EQ(OCUDUASN_SUCCESS, pack_length_fragment(bref, 16384, nof_items, last, aligned));
+    ASSERT_EQ(16384U, nof_items);
+    ASSERT_FALSE(last);
+    ASSERT_EQ(OCUDUASN_SUCCESS, pack_length_fragment(bref, 0, nof_items, last, aligned));
+    ASSERT_EQ(0U, nof_items);
+    ASSERT_TRUE(last);
+
+    const std::vector<uint8_t> expected = {0xbf, 0xff, 0xc4, 0xc2, 0x86, 0xa0, 0xc1, 0x00};
+    ASSERT_EQ(byte_buffer::create(expected).value(), buf);
+
+    cbit_ref cbref(buf);
+    for (auto [exp_items, exp_last] : std::initializer_list<std::pair<uint32_t, bool>>{
+             {16383, true}, {65536, false}, {32768, false}, {1696, true}, {16384, false}, {0, true}}) {
+      ASSERT_EQ(OCUDUASN_SUCCESS, unpack_length_fragment(nof_items, last, cbref, aligned));
+      ASSERT_EQ(exp_items, nof_items);
+      ASSERT_EQ(exp_last, last);
+    }
+  }
+}
+
+TEST(asn1_per_test, length_fragment_of_invalid_block_count_fails_to_unpack)
+{
+  for (uint8_t first_octet : {0xc0, 0xc5, 0xff}) {
+    byte_buffer buf = byte_buffer::create({first_octet, 0x00}).value();
+    cbit_ref    bref(buf);
+    uint32_t    nof_items = 0;
+    bool        last      = false;
+    ASSERT_EQ(OCUDUASN_ERROR_DECODE_FAIL, unpack_length_fragment(nof_items, last, bref, true));
+  }
+  // A field that does not support fragmentation refuses a fragment.
+  byte_buffer buf = byte_buffer::create({0xc1, 0x00}).value();
+  cbit_ref    bref(buf);
+  uint32_t    len = 0;
+  ASSERT_EQ(OCUDUASN_ERROR_DECODE_FAIL, unpack_length(len, bref, true));
+
+  // Make sure the log backend has already processed the generated log entries.
+  ocudulog::flush();
+  test_spy->reset_counters();
+}
+
+template <bool Aligned>
+static void test_long_octet_string_round_trip(size_t nof_octets, unsigned bit_offset)
+{
+  std::vector<uint8_t>         octets = make_test_octets(nof_octets);
+  unbounded_octstring<Aligned> str;
+  str.from_bytes(octets);
+  ASSERT_EQ(nof_octets, str.size());
+
+  byte_buffer buf;
+  bit_ref     bref(buf);
+  ASSERT_EQ(OCUDUASN_SUCCESS, bref.pack(0, bit_offset));
+  ASSERT_EQ(OCUDUASN_SUCCESS, str.pack(bref));
+  ASSERT_EQ(OCUDUASN_SUCCESS, bref.pack(0b101, 3));
+
+  // One determinant octet per fragment, and one or two for what is left.
+  size_t nof_fragments = 0;
+  for (size_t left = nof_octets; left >= 16384; left -= std::min<size_t>(left / 16384, 4) * 16384) {
+    ++nof_fragments;
+  }
+  size_t tail         = nof_octets - (nof_octets / 16384) * 16384;
+  size_t nof_len_bits = 8 * (nof_fragments + (tail < 128 ? 1 : 2));
+  size_t start_bit    = Aligned and bit_offset != 0 ? 8 : bit_offset;
+  ASSERT_EQ(static_cast<int>(start_bit + nof_len_bits + 8 * nof_octets + 3), bref.distance());
+
+  cbit_ref                     cbref(buf);
+  unbounded_octstring<Aligned> str2;
+  uint32_t                     pad = 1;
+  uint32_t                     end = 0;
+  ASSERT_EQ(OCUDUASN_SUCCESS, cbref.unpack(pad, bit_offset));
+  ASSERT_EQ(OCUDUASN_SUCCESS, str2.unpack(cbref));
+  ASSERT_EQ(OCUDUASN_SUCCESS, cbref.unpack(end, 3));
+  ASSERT_EQ(0U, pad);
+  ASSERT_EQ(0b101U, end);
+  ASSERT_EQ(str, str2);
+  ASSERT_EQ(bref.distance(), cbref.distance());
+}
+
+TEST(asn1_octet_string_test, strings_of_16k_octets_or_more_are_fragmented_and_unpack_back)
+{
+  for (size_t nof_octets : fragmented_test_sizes) {
+    for (unsigned bit_offset : {0U, 3U}) {
+      SCOPED_TRACE(fmt::format("nof_octets={} bit_offset={}", nof_octets, bit_offset));
+      test_long_octet_string_round_trip<true>(nof_octets, bit_offset);
+      test_long_octet_string_round_trip<false>(nof_octets, bit_offset);
+    }
+  }
+}
+
+TEST(asn1_octet_string_test, fragmented_string_matches_x691)
+{
+  // 16384 octets: one block, its octets, then a zero determinant.
+  std::vector<uint8_t>      octets = make_test_octets(16384);
+  unbounded_octstring<true> str;
+  str.from_bytes(octets);
+  byte_buffer buf;
+  bit_ref     bref(buf);
+  ASSERT_EQ(OCUDUASN_SUCCESS, str.pack(bref));
+  ASSERT_EQ(16386U, buf.length());
+  ASSERT_EQ(0xc1, buf[0]);
+  ASSERT_TRUE(std::equal(octets.begin(), octets.end(), buf.begin() + 1));
+  ASSERT_EQ(0x00, buf[16385]);
+}
+
+TEST(asn1_octet_string_test, truncated_fragmented_string_fails_to_unpack)
+{
+  std::vector<uint8_t>      octets = make_test_octets(70000);
+  unbounded_octstring<true> str;
+  str.from_bytes(octets);
+  byte_buffer buf;
+  bit_ref     bref(buf);
+  ASSERT_EQ(OCUDUASN_SUCCESS, str.pack(bref));
+  for (size_t keep : {size_t{1}, size_t{20000}, size_t{65537}, buf.length() - 1}) {
+    byte_buffer truncated = buf.deep_copy().value();
+    truncated.trim_tail(buf.length() - keep);
+    cbit_ref                  cbref(truncated);
+    unbounded_octstring<true> str2;
+    ASSERT_EQ(OCUDUASN_ERROR_DECODE_FAIL, str2.unpack(cbref));
+  }
+
+  // Make sure the log backend has already processed the generated log entries.
+  ocudulog::flush();
+  test_spy->reset_counters();
+}
+
+/// Packs an open type that holds an octet string after one bit, as the RIC indication message of E2AP does, and reads
+/// it back.
+template <bool Aligned>
+static void test_long_varlength_field_round_trip(size_t nof_octets)
+{
+  std::vector<uint8_t> octets = make_test_octets(nof_octets);
+  byte_buffer          buf;
+  bit_ref              bref(buf);
+  ASSERT_EQ(OCUDUASN_SUCCESS, bref.pack(1, 1));
+  ASSERT_EQ(OCUDUASN_SUCCESS, pack_varlength_field(bref, Aligned, [&](bit_ref& contents) {
+              unbounded_octstring<Aligned> str;
+              str.from_bytes(octets);
+              return str.pack(contents);
+            }));
+  ASSERT_EQ(OCUDUASN_SUCCESS, bref.pack(0xa5, 8));
+
+  cbit_ref                     cbref(buf);
+  unbounded_octstring<Aligned> str2;
+  uint32_t                     first = 0;
+  uint32_t                     end   = 0;
+  ASSERT_EQ(OCUDUASN_SUCCESS, cbref.unpack(first, 1));
+  ASSERT_EQ(OCUDUASN_SUCCESS,
+            unpack_varlength_field(cbref, Aligned, [&](cbit_ref& contents) { return str2.unpack(contents); }));
+  ASSERT_EQ(OCUDUASN_SUCCESS, cbref.unpack(end, 8));
+  ASSERT_EQ(1U, first);
+  ASSERT_EQ(0xa5U, end);
+  ASSERT_EQ(byte_buffer::create(octets).value(), str2);
+  ASSERT_EQ(bref.distance(), cbref.distance());
+}
+
+TEST(asn1_varlength_field_test, contents_of_16k_octets_or_more_are_fragmented_and_unpack_back)
+{
+  for (size_t nof_octets : fragmented_test_sizes) {
+    SCOPED_TRACE(fmt::format("nof_octets={}", nof_octets));
+    test_long_varlength_field_round_trip<true>(nof_octets);
+    test_long_varlength_field_round_trip<false>(nof_octets);
+  }
+}
+
+TEST(asn1_integer_test, eight_bit_integer_with_upper_bound_255_takes_one_octet)
+{
+  for (bool aligned : {false, true}) {
+    byte_buffer buf;
+    bit_ref     bref(buf);
+    ASSERT_EQ(OCUDUASN_SUCCESS, pack_integer<uint8_t>(bref, 255, 0, 255, false, aligned));
+    ASSERT_EQ(OCUDUASN_SUCCESS, pack_integer<uint8_t>(bref, 7, 0, 255, false, aligned));
+    ASSERT_EQ(byte_buffer::create({0xff, 0x07}).value(), buf);
+    cbit_ref cbref(buf);
+    uint8_t  n = 0;
+    ASSERT_EQ(OCUDUASN_SUCCESS, unpack_integer<uint8_t>(n, cbref, 0, 255, false, aligned));
+    ASSERT_EQ(255, n);
+    ASSERT_EQ(OCUDUASN_SUCCESS, unpack_integer<uint8_t>(n, cbref, 0, 255, false, aligned));
+    ASSERT_EQ(7, n);
+  }
+}
+
+TEST(asn1_integer_test, extensible_integer_out_of_root_with_long_length_fails_to_unpack)
+{
+  // Extension bit set, then a length of 300 octets for the value, which no destination type holds.
+  byte_buffer buf = byte_buffer::create({0x80, 0x81, 0x2c}).value();
+  ASSERT_TRUE(buf.append(std::vector<uint8_t>(300, 0x11)));
+  cbit_ref cbref(buf);
+  uint32_t n = 0;
+  ASSERT_EQ(OCUDUASN_ERROR_DECODE_FAIL, unpack_integer<uint32_t>(n, cbref, 0, 4294967295U, true, true));
+
+  // Make sure the log backend has already processed the generated log entries.
+  ocudulog::flush();
+  test_spy->reset_counters();
+}
+
+TEST(asn1_string_test, size_outside_the_constraint_fails_to_unpack)
+{
+  // PrintableString (SIZE(1..150)) with the length field of 151 characters.
+  byte_buffer buf = byte_buffer::create({150}).value();
+  ASSERT_TRUE(buf.append(std::vector<uint8_t>(151, 'a')));
+  cbit_ref                              cbref(buf);
+  printable_string<1, 150, false, true> str;
+  ASSERT_EQ(OCUDUASN_ERROR_DECODE_FAIL, str.unpack(cbref));
+
+  // Make sure the log backend has already processed the generated log entries.
+  ocudulog::flush();
+  test_spy->reset_counters();
+}
+
 TEST(asn1_bit_string_test, unpack_rejects_length_below_lower_bound)
 {
   // Unconstrained length determinant of zero for SIZE(1..131072).

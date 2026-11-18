@@ -10,6 +10,7 @@
 #include "asn1_internal.h"
 #include "ocudu/support/math/bit_ops.h"
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstring>
 
@@ -486,9 +487,10 @@ template OCUDUASN_CODE unpack_length<int64_t>(int64_t& n, cbit_ref& bref, int64_
  */
 OCUDUASN_CODE pack_length(bit_ref& bref, uint32_t val, bool aligned)
 {
-  // Lengths of 16K and above need fragmentation, which unpack_length does not decode either.
+  // Lengths of 16K and above are fragmented, which interleaves determinants with the contents. The fields that support
+  // it pack through pack_length_fragment().
   if (val >= ASN_16K) {
-    log_error("Not handling sizes longer than 16383 octets");
+    log_error("Not handling sizes longer than 16383 in a field that does not support fragmentation");
     return OCUDUASN_ERROR_ENCODE_FAIL;
   }
   if (aligned) {
@@ -503,45 +505,141 @@ OCUDUASN_CODE pack_length(bit_ref& bref, uint32_t val, bool aligned)
 
 OCUDUASN_CODE unpack_length(uint32_t& val, cbit_ref& bref, bool aligned)
 {
-  bool ext;
-  if (not aligned) {
-    OCUDUASN_CODE ret = bref.unpack(ext, 1);
-    HANDLE_CODE(ret);
-    if (not ext) {
-      ret = bref.unpack(val, 7);
-    } else {
-      ret = bref.unpack(ext, 1);
-      HANDLE_CODE(ret);
-      if (not ext) {
-        ret = bref.unpack(val, 14);
-      } else {
-        log_error("Not handling octet strings longer than 16383 octets");
-        val = 0;
-        return OCUDUASN_ERROR_DECODE_FAIL;
-      }
-    }
-    return ret;
-  } else {
+  // This is the length of most fields, so it does not go through unpack_length_fragment().
+  if (aligned) {
     HANDLE_CODE(bref.align_bytes());
-    HANDLE_CODE(bref.unpack(val, 8));
-    if (val < 128) {
-      // "n" < 128
-      // first bit was set to zero
-      return OCUDUASN_SUCCESS;
-    }
-    val -= 128;
-    if (val < 64) {
-      // 128 <= "n" < 16K
-      // second bit is set to zero as well
-      uint32_t val_octet_2;
-      HANDLE_CODE(bref.unpack(val_octet_2, 8));
-      val = (val << 8u) + val_octet_2;
-      return OCUDUASN_SUCCESS;
-    }
-    val = 0;
-    log_error("Not handling octet strings longer than 16383 octets");
+  }
+  HANDLE_CODE(bref.unpack(val, 8));
+  if (val < 128) {
+    // "n" < 128.
+    return OCUDUASN_SUCCESS;
+  }
+  if (val < 192) {
+    // 128 <= "n" < 16K.
+    uint32_t second_octet = 0;
+    HANDLE_CODE(bref.unpack(second_octet, 8));
+    val = ((val - 128U) << 8U) + second_octet;
+    return OCUDUASN_SUCCESS;
+  }
+  val = 0;
+  log_error("Not handling sizes longer than 16383 in a field that does not support fragmentation");
+  return OCUDUASN_ERROR_DECODE_FAIL;
+}
+
+OCUDUASN_CODE pack_length_fragment(bit_ref& bref, uint32_t remaining, uint32_t& nof_items, bool& last, bool aligned)
+{
+  if (remaining < ASN_16K) {
+    nof_items = remaining;
+    last      = true;
+    return pack_length(bref, remaining, aligned);
+  }
+  // X.691 - Section 11.9.3.8: a fragment of one to four blocks of 16K items.
+  uint32_t nof_blocks = std::min<uint32_t>(remaining / ASN_16K, 4U);
+  nof_items           = nof_blocks * ASN_16K;
+  last                = false;
+  if (aligned) {
+    HANDLE_CODE(bref.align_bytes_zero());
+  }
+  HANDLE_CODE(bref.pack(0b11, 2));
+  return bref.pack(nof_blocks, 6);
+}
+
+OCUDUASN_CODE unpack_length_fragment(uint32_t& nof_items, bool& last, cbit_ref& bref, bool aligned)
+{
+  last = true;
+  if (aligned) {
+    HANDLE_CODE(bref.align_bytes());
+  }
+  HANDLE_CODE(bref.unpack(nof_items, 8));
+  if (nof_items < 128) {
+    // "n" < 128.
+    return OCUDUASN_SUCCESS;
+  }
+  if (nof_items < 192) {
+    // 128 <= "n" < 16K.
+    uint32_t second_octet = 0;
+    HANDLE_CODE(bref.unpack(second_octet, 8));
+    nof_items = ((nof_items - 128U) << 8U) + second_octet;
+    return OCUDUASN_SUCCESS;
+  }
+  // X.691 - Section 11.9.3.8: a fragment of one to four blocks of 16K items, and more fragments follow.
+  uint32_t nof_blocks = nof_items - 192U;
+  nof_items           = 0;
+  if (nof_blocks == 0 or nof_blocks > 4) {
+    log_error("Invalid fragment of {} blocks in a length determinant", nof_blocks);
     return OCUDUASN_ERROR_DECODE_FAIL;
   }
+  nof_items = nof_blocks * ASN_16K;
+  last      = false;
+  return OCUDUASN_SUCCESS;
+}
+
+OCUDUASN_CODE pack_unconstrained_octets(bit_ref& bref, ocudu::byte_buffer_view bytes, bool aligned)
+{
+  uint32_t remaining = bytes.length();
+  if (remaining < ASN_16K) {
+    // One determinant and the octets as they are, which is what all but the longest fields take.
+    HANDLE_CODE(pack_length(bref, remaining, aligned));
+    return bref.pack_bytes(bytes);
+  }
+  auto it   = bytes.begin();
+  bool last = false;
+  while (not last) {
+    uint32_t nof_octets = 0;
+    HANDLE_CODE(pack_length_fragment(bref, remaining, nof_octets, last, aligned));
+    HANDLE_CODE(bref.pack_bytes(ocudu::byte_buffer_view{it, it + nof_octets}));
+    it += nof_octets;
+    remaining -= nof_octets;
+  }
+  return OCUDUASN_SUCCESS;
+}
+
+/// Appends the octets of a fragment that starts at the position of \c bref.
+static OCUDUASN_CODE unpack_octets_of_fragment(ocudu::byte_buffer& out, cbit_ref& bref, uint32_t nof_octets)
+{
+  // Chunks on the stack let the buffer grow by chunk rather than by byte.
+  std::array<uint8_t, 256> chunk;
+  while (nof_octets != 0) {
+    uint32_t n = std::min<uint32_t>(nof_octets, chunk.size());
+    HANDLE_CODE(bref.unpack_bytes({chunk.data(), n}));
+    if (not out.append(ocudu::span<const uint8_t>{chunk.data(), n})) {
+      log_error("Failed to allocate the octets of a field");
+      return OCUDUASN_ERROR_DECODE_FAIL;
+    }
+    nof_octets -= n;
+  }
+  return OCUDUASN_SUCCESS;
+}
+
+OCUDUASN_CODE
+detail::unpack_remaining_octets(ocudu::byte_buffer& out, cbit_ref& bref, uint32_t nof_octets, bool last, bool aligned)
+{
+  HANDLE_CODE(unpack_octets_of_fragment(out, bref, nof_octets));
+  while (not last) {
+    HANDLE_CODE(unpack_length_fragment(nof_octets, last, bref, aligned));
+    HANDLE_CODE(unpack_octets_of_fragment(out, bref, nof_octets));
+  }
+  return OCUDUASN_SUCCESS;
+}
+
+OCUDUASN_CODE unpack_unconstrained_octets(ocudu::byte_buffer& out, cbit_ref& bref, bool aligned)
+{
+  out.clear();
+  uint32_t nof_octets = 0;
+  bool     last       = true;
+  HANDLE_CODE(unpack_length_fragment(nof_octets, last, bref, aligned));
+  return detail::unpack_remaining_octets(out, bref, nof_octets, last, aligned);
+}
+
+OCUDUASN_CODE skip_unconstrained_octets(cbit_ref& bref, bool aligned)
+{
+  bool last = false;
+  while (not last) {
+    uint32_t nof_octets = 0;
+    HANDLE_CODE(unpack_length_fragment(nof_octets, last, bref, aligned));
+    HANDLE_CODE(bref.advance_bytes(nof_octets));
+  }
+  return OCUDUASN_SUCCESS;
 }
 
 /************************
@@ -769,7 +867,11 @@ detail::end_varlength_field(bit_ref& bref, bit_ref& contents, const ocudu::byte_
   }
   uint32_t leftover = 7U - ((contents.distance() - 1U) % 8U);
   HANDLE_CODE(contents.pack(0, leftover));
-  HANDLE_CODE(pack_length(bref, contents.distance() / 8U, aligned));
+  uint32_t nof_octets = contents.distance() / 8U;
+  if (nof_octets >= ASN_16K) {
+    return pack_unconstrained_octets(bref, ocudu::byte_buffer_view{buffer}, aligned);
+  }
+  HANDLE_CODE(pack_length(bref, nof_octets, aligned));
   return bref.pack_bytes(buffer);
 }
 

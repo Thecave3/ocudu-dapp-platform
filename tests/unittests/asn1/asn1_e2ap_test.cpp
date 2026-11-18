@@ -151,6 +151,67 @@ TEST_F(asn1_e2ap_test, ric_control_failure_message)
   ASSERT_EQ(test_pack_roundtrip(pdu), OCUDUASN_SUCCESS);
 }
 
+// The header, message and outcome of E2AP are unbounded OCTET STRINGs inside open types, so a payload of 16K octets or
+// more is fragmented twice, as per X.691 - Section 11.9.3.8.
+TEST_F(asn1_e2ap_test, ric_indication_with_message_of_16k_octets_or_more_round_trips)
+{
+  for (size_t nof_octets : {size_t{16383}, size_t{16384}, size_t{65536}, size_t{100000}}) {
+    SCOPED_TRACE(fmt::format("nof_octets={}", nof_octets));
+    std::vector<uint8_t> octets(nof_octets);
+    for (size_t i = 0; i != nof_octets; ++i) {
+      octets[i] = static_cast<uint8_t>((i * 7U) ^ (i >> 9U));
+    }
+
+    asn1::e2ap::e2ap_pdu_c pdu;
+    pdu.set_init_msg().load_info_obj(ASN1_E2AP_ID_RIC_IND);
+    asn1::e2ap::ric_ind_s& ind           = pdu.init_msg().value.ric_ind();
+    ind->ric_request_id.ric_requestor_id = 3;
+    ind->ric_request_id.ric_instance_id  = 4;
+    ind->ran_function_id                 = 255;
+    ind->ric_action_id                   = 1;
+    ind->ric_ind_type.value              = asn1::e2ap::ric_ind_type_opts::report;
+    ind->ric_ind_hdr.from_string("0011");
+    ind->ric_ind_msg.from_bytes(octets);
+
+    byte_buffer   buffer;
+    asn1::bit_ref bref(buffer);
+    ASSERT_EQ(OCUDUASN_SUCCESS, asn1::pack(bref, pdu));
+    ASSERT_GT(buffer.length(), nof_octets);
+
+    asn1::e2ap::e2ap_pdu_c pdu2;
+    asn1::cbit_ref         cbref(buffer);
+    ASSERT_EQ(OCUDUASN_SUCCESS, asn1::unpack(pdu2, cbref));
+    ASSERT_EQ(asn1::e2ap::e2ap_pdu_c::types_opts::init_msg, pdu2.type().value);
+    const asn1::e2ap::ric_ind_s& ind2 = pdu2.init_msg().value.ric_ind();
+    ASSERT_EQ(255, ind2->ran_function_id);
+    ASSERT_EQ(ind->ric_ind_hdr, ind2->ric_ind_hdr);
+    ASSERT_EQ(nof_octets, ind2->ric_ind_msg.size());
+    ASSERT_TRUE(ind->ric_ind_msg == ind2->ric_ind_msg);
+  }
+}
+
+TEST_F(asn1_e2ap_test, ric_control_ack_with_outcome_of_16k_octets_or_more_round_trips)
+{
+  std::vector<uint8_t>   octets(70000, 0x5a);
+  asn1::e2ap::e2ap_pdu_c pdu;
+  pdu.set_successful_outcome().load_info_obj(ASN1_E2AP_ID_RIC_CTRL);
+  asn1::e2ap::ric_ctrl_ack_s& ack = pdu.successful_outcome().value.ric_ctrl_ack();
+  ack->ran_function_id            = 255;
+  ack->ric_ctrl_outcome_present   = true;
+  ack->ric_ctrl_outcome.from_bytes(octets);
+
+  byte_buffer   buffer;
+  asn1::bit_ref bref(buffer);
+  ASSERT_EQ(OCUDUASN_SUCCESS, asn1::pack(bref, pdu));
+
+  asn1::e2ap::e2ap_pdu_c pdu2;
+  asn1::cbit_ref         cbref(buffer);
+  ASSERT_EQ(OCUDUASN_SUCCESS, asn1::unpack(pdu2, cbref));
+  const asn1::e2ap::ric_ctrl_ack_s& ack2 = pdu2.successful_outcome().value.ric_ctrl_ack();
+  ASSERT_TRUE(ack2->ric_ctrl_outcome_present);
+  ASSERT_TRUE(ack->ric_ctrl_outcome == ack2->ric_ctrl_outcome);
+}
+
 TEST_F(asn1_e2ap_test, single_ie_container_skips_unknown_ignored_ies)
 {
   // E2 Removal Request with an unknown IE of criticality ignore before the Transaction ID IE.
