@@ -7,6 +7,7 @@
 #include "ocudu/ran/du_cell_index.h"
 #include "ocudu/scheduler/slot_control/slot_actor.h"
 #include "ocudu/scheduler/slot_control/slot_actuation.h"
+#include "ocudu/scheduler/slot_control/slot_lower_layers_snapshot.h"
 #include "ocudu/scheduler/slot_control/slot_snapshot.h"
 #include "ocudu/scheduler/slot_control/slot_time.h"
 #include <memory>
@@ -58,6 +59,26 @@ public:
   /// \brief Copies the slot clock of the snapshot with the given number, without the rest of the snapshot.
   /// \return False if the cell has not published the snapshot yet or does not keep it any more.
   virtual bool read_snapshot_clock(uint64_t number, slot_clock_reading& clock) const noexcept = 0;
+
+  /// \brief Sets the period, in slots, at which the scheduler writes the lower layers snapshot of the cell.
+  ///
+  /// The scheduler writes the snapshot of every slot whose count within the hyper frame cycle,
+  /// <tt>(hyper frame * 1024 + frame) * slots per frame + slot</tt>, is a multiple of the period. Zero stops the
+  /// snapshots, which is the initial state. The cell has one owner of this period. The first call that sets a period
+  /// allocates the snapshots, thus the method is for non-real-time threads.
+  /// \return False if the snapshots cannot be allocated.
+  virtual bool set_lower_layers_snapshot_period(uint32_t nof_slots) noexcept = 0;
+
+  /// \brief Returns the number of lower layers snapshots that the scheduler published for the cell.
+  ///
+  /// The snapshots are numbered from one in the order of their publication. The number never wraps.
+  virtual uint64_t nof_lower_layers_snapshots() const noexcept = 0;
+
+  /// \brief Copies the lower layers snapshot with the given number.
+  ///
+  /// The cell keeps its last \c SLOT_LOWER_LAYERS_HISTORY snapshots.
+  /// \return False if the cell has not published the snapshot yet or does not keep it any more.
+  virtual bool read_lower_layers_snapshot(uint64_t number, slot_lower_layers_snapshot& snapshot) const noexcept = 0;
 
   /// \brief Returns the smallest distance in slots between the slot that the scheduler last started and the target of
   /// an actuation submitted from outside the scheduler thread.

@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstring>
+#include <new>
 
 using namespace ocudu;
 
@@ -75,6 +76,17 @@ __attribute__((no_sanitize("thread"))) void copy_snapshot_clock(slot_clock_readi
                                                                 const slot_snapshot& src) noexcept
 {
   racy_copy(&dst, &src.clock, sizeof(dst));
+}
+
+/// Copies the header of a lower layers snapshot and the used part of its lists, as \c copy_snapshot() does.
+__attribute__((no_sanitize("thread"))) void copy_lower_layers_snapshot(slot_lower_layers_snapshot&       dst,
+                                                                       const slot_lower_layers_snapshot& src) noexcept
+{
+  racy_copy(&dst, &src, offsetof(slot_lower_layers_snapshot, ues));
+  dst.nof_ues = std::min<uint16_t>(dst.nof_ues, MAX_SLOT_LOWER_LAYERS_UES);
+  dst.nof_lcs = std::min<uint16_t>(dst.nof_lcs, MAX_SLOT_LOWER_LAYERS_LCS);
+  racy_copy(dst.ues, src.ues, dst.nof_ues * sizeof(slot_lower_layers_ue));
+  racy_copy(dst.lcs, src.lcs, dst.nof_lcs * sizeof(slot_lower_layers_lc));
 }
 
 } // namespace
@@ -183,6 +195,46 @@ bool slot_cell_control_impl::read_snapshot_clock(uint64_t number, slot_clock_rea
   // The check below must not run ahead of the copy.
   std::atomic_thread_fence(std::memory_order_seq_cst);
   return snapshot_seq.load() - number < SLOT_SNAPSHOT_HISTORY;
+}
+
+bool slot_cell_control_impl::set_lower_layers_snapshot_period(uint32_t nof_slots) noexcept
+{
+  if (nof_slots != 0 and lower_layers_snapshots == nullptr) {
+    // The scheduler reads the ring only once it has seen a period, which is stored after the ring exists.
+    lower_layers_snapshots.reset(new (std::nothrow) slot_lower_layers_snapshot[lower_layers_ring_size]);
+    if (lower_layers_snapshots == nullptr) {
+      return false;
+    }
+  }
+  lower_layers_period.store(nof_slots);
+  return true;
+}
+
+bool slot_cell_control_impl::read_lower_layers_snapshot(uint64_t                    number,
+                                                        slot_lower_layers_snapshot& snapshot) const noexcept
+{
+  const uint64_t seq = lower_layers_seq.load();
+  if (number == 0 or number > seq or seq - number >= SLOT_LOWER_LAYERS_HISTORY) {
+    return false;
+  }
+  copy_lower_layers_snapshot(snapshot, lower_layers_snapshots[number & lower_layers_ring_mask]);
+  // The check below must not run ahead of the copy above.
+  std::atomic_thread_fence(std::memory_order_seq_cst);
+  // The scheduler writes the entry of this snapshot once it has published SLOT_LOWER_LAYERS_HISTORY newer ones.
+  return lower_layers_seq.load() - number < SLOT_LOWER_LAYERS_HISTORY;
+}
+
+slot_lower_layers_snapshot& slot_cell_control_impl::begin_lower_layers_snapshot() noexcept
+{
+  slot_lower_layers_snapshot& entry =
+      lower_layers_snapshots[(lower_layers_seq.load(std::memory_order_relaxed) + 1) & lower_layers_ring_mask];
+  std::memset(static_cast<void*>(&entry), 0, offsetof(slot_lower_layers_snapshot, ues));
+  return entry;
+}
+
+void slot_cell_control_impl::commit_lower_layers_snapshot() noexcept
+{
+  lower_layers_seq.store(lower_layers_seq.load(std::memory_order_relaxed) + 1);
 }
 
 slot_snapshot& slot_cell_control_impl::begin_snapshot() noexcept

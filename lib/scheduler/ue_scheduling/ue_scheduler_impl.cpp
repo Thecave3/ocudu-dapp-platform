@@ -277,6 +277,67 @@ void ue_scheduler_impl::cell_context::capture_slice_allocation(slice_allocation_
   }
 }
 
+void ue_scheduler_impl::cell_context::fill_lower_layers_snapshot(slot_point                  sl_tx,
+                                                                slot_lower_layers_snapshot& snapshot)
+{
+  // The other cells of the group may be updating the UEs read below.
+  std::unique_lock<std::mutex> lock(parent.cell_group_mutex, std::defer_lock);
+  if (parent.cells.size() > 1) {
+    lock.lock();
+  }
+  const du_cell_index_t cell_index = cell_res_alloc->cfg.cell_index;
+
+  snapshot.nof_ues = 0;
+  snapshot.nof_lcs = 0;
+  for (const ue& u : parent.ue_db) {
+    const ue_cell* ue_cc = u.find_cell(cell_index);
+    if (ue_cc == nullptr) {
+      continue;
+    }
+    if (snapshot.nof_ues == MAX_SLOT_LOWER_LAYERS_UES) {
+      snapshot.flags |= slot_lower_layers_snapshot::flag_ues_truncated;
+      break;
+    }
+    slot_lower_layers_ue& out = snapshot.ues[snapshot.nof_ues++];
+    out.ue_index              = static_cast<uint16_t>(u.ue_index);
+    out.rnti                  = static_cast<uint16_t>(u.crnti);
+    out.first_lc              = snapshot.nof_lcs;
+    out.nof_lcs               = 0;
+    const auto& feedback      = ue_cc->dl_harq_feedback();
+    out.dl_harq_acks          = feedback.nof_acks;
+    out.dl_harq_nacks         = feedback.nof_nacks;
+    out.dl_harq_dtxs          = feedback.nof_dtxs;
+
+    // The logical channels belong to the UE, not to one of its cells: they are listed with its primary cell.
+    if (not ue_cc->is_pcell() or u.ue_cfg_dedicated() == nullptr) {
+      continue;
+    }
+    const auto& channels = u.logical_channels();
+    for (logical_channel_config_ptr lc : *u.ue_cfg_dedicated()->logical_channels()) {
+      if (snapshot.nof_lcs == MAX_SLOT_LOWER_LAYERS_LCS) {
+        snapshot.flags |= slot_lower_layers_snapshot::flag_lcs_truncated;
+        break;
+      }
+      slot_lower_layers_lc& lc_out = snapshot.lcs[snapshot.nof_lcs++];
+      lc_out                       = {};
+      lc_out.lcid                  = static_cast<uint8_t>(lc->lcid);
+      lc_out.pending_bytes         = channels.pending_bytes(lc->lcid);
+      if (lc->qos.has_value()) {
+        lc_out.pdb_ms = static_cast<uint16_t>(std::min<unsigned>(lc->qos->qos.packet_delay_budget_ms, UINT16_MAX));
+        lc_out.flags |= slot_lower_layers_lc::flag_pdb_valid;
+      }
+      if (lc_out.pending_bytes != 0) {
+        const slot_point hol_toa = channels.hol_toa(lc->lcid);
+        if (hol_toa.valid() and sl_tx >= hol_toa) {
+          lc_out.hol_age_slots = static_cast<uint32_t>(sl_tx - hol_toa);
+          lc_out.flags |= slot_lower_layers_lc::flag_hol_age_valid;
+        }
+      }
+      ++out.nof_lcs;
+    }
+  }
+}
+
 void ue_scheduler_impl::cell_context::fill_slot_snapshot(slot_point sl_tx, slot_snapshot& snapshot)
 {
   // The other cells of the group may be updating the UEs and the slices read below.

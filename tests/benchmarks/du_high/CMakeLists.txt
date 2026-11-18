@@ -13,6 +13,7 @@ target_link_libraries(du_high_benchmark
   ocudu_du_high
   ocudu_slot_control
   ocudu_seams
+  ocudu_llc_service
   f1ap_du_test_helpers
   pdcp_test_doubles
   sched_test_doubles

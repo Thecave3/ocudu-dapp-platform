@@ -3,6 +3,7 @@
 
 #include "ocudu/asn1/asn1_per.h"
 #include "ocudu/asn1/e2sm_llc/e2sm_llc.h"
+#include "ocudu/asn1/e2sm_llc/e3sm_llc.h"
 #include <gtest/gtest.h>
 #include <limits>
 #include <map>
@@ -109,6 +110,12 @@ bool repack_as(std::vector<uint8_t>& out, const std::string& type, const std::ve
   }
   if (type == "E2SM-LLC-ControlOutcome") {
     return repack<e2sm_llc_ctrl_outcome_s>(out, bytes);
+  }
+  if (type == "E3LLC-SubscriptionData") {
+    return repack<asn1::e3sm_llc::e3_llc_subscription_data_s>(out, bytes);
+  }
+  if (type == "E3LLC-IndicationData") {
+    return repack<asn1::e3sm_llc::e3_llc_ind_data_s>(out, bytes);
   }
   ADD_FAILURE() << "unknown type " << type;
   return false;
@@ -1781,6 +1788,45 @@ TEST(e2sm_llc_asn1, values_outside_the_root_are_refused)
   ASSERT_EQ(unpack_from(outcome, bytes), OCUDUASN_SUCCESS);
   bytes[0] |= 0x10;
   EXPECT_NE(unpack_from(outcome, bytes), OCUDUASN_SUCCESS);
+}
+
+// The containers of E3SM-LLC hold the octets of the E2SM-LLC elements unchanged.
+TEST(e2sm_llc_asn1, e3sm_llc_containers)
+{
+  using namespace asn1::e3sm_llc;
+  const auto octets = [](const std::vector<uint8_t>& bytes) {
+    unbounded_octstring<true> out;
+    EXPECT_TRUE(out.append(ocudu::span<const uint8_t>(bytes)));
+    return out;
+  };
+  const auto bytes_of = [](const unbounded_octstring<true>& value) {
+    return std::vector<uint8_t>(value.begin(), value.end());
+  };
+
+  e3_llc_subscription_data_s subscription;
+  subscription.event_trigger     = octets(golden("event_trigger_periodic_10ms"));
+  subscription.action_definition = octets(golden("action_definition_rlc_harq_stamp"));
+  EXPECT_EQ(pack_of(subscription), golden("e3_subscription_periodic_all_measurements"));
+
+  e3_llc_ind_data_s indication;
+  indication.ind_hdr = octets(golden("indication_header_plain"));
+  indication.ind_msg = octets(golden("indication_rlc_harq_stamp"));
+  EXPECT_EQ(pack_of(indication), golden("e3_indication_measurements"));
+
+  e3_llc_ind_data_s decoded;
+  ASSERT_EQ(unpack_from(decoded, golden("e3_indication_csi")), OCUDUASN_SUCCESS);
+  EXPECT_EQ(bytes_of(decoded.ind_hdr), golden("indication_header_condition"));
+  EXPECT_EQ(bytes_of(decoded.ind_msg), golden("indication_csi_pusch_two_parts"));
+
+  // A message above 16383 octets.
+  std::vector<uint8_t> large(20000);
+  for (size_t i = 0; i != large.size(); ++i) {
+    large[i] = static_cast<uint8_t>(i % 251);
+  }
+  indication.ind_msg = octets(large);
+  EXPECT_EQ(pack_of(indication), golden("e3_indication_20000_octets"));
+  ASSERT_EQ(unpack_from(decoded, golden("e3_indication_20000_octets")), OCUDUASN_SUCCESS);
+  EXPECT_EQ(bytes_of(decoded.ind_msg), large);
 }
 
 namespace {

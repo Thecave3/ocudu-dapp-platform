@@ -116,6 +116,19 @@ std::optional<dl_harq_process_handle> ue_cell::handle_dl_ack_info(slot_point    
     return h_dl;
   }
 
+  // Count the report. The counters are read at the end of a slot, by the thread that runs this.
+  switch (ack_value) {
+    case mac_harq_ack_report_status::ack:
+      ++dl_harq_feedback_.nof_acks;
+      break;
+    case mac_harq_ack_report_status::nack:
+      ++dl_harq_feedback_.nof_nacks;
+      break;
+    default:
+      ++dl_harq_feedback_.nof_dtxs;
+      break;
+  }
+
   // Only an ACK confirms the UE decoded a Differential Koffset MAC CE. Only an NTN cell signals one, and only the
   // transport block it went out on settles it, so the scan runs for the few reports in between.
   if (cell_cfg.ntn_cs_koffset != 0 and shared_ctx.koffset_tracker.has_pending_ce() and
