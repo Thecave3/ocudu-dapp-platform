@@ -455,10 +455,12 @@ ue_scheduler_impl::cell_context::~cell_context() = default;
 void ue_scheduler_impl::cell_context::capture_slice_allocation(slice_allocation_actuation& allocation) const
 {
   allocation.nof_slices = 0;
-  // The two default slices have no RRM policy member of their own, thus an actuation cannot name them.
-  for (unsigned i = DEFAULT_DRB_RAN_SLICE_ID.value() + 1, e = slice_sched.nof_slices();
-       i != e and allocation.nof_slices != MAX_SLICE_ALLOCATION_ENTRIES;
-       ++i) {
+  // Every slice that an actuation can change is captured, so that the end of a validity restores it. The slice of
+  // the signalling bearers is never changed. The configured slices come first and the default slice of the data
+  // bearers last: \c inter_slice_scheduler::apply_slice_allocation() leaves it alone when it does not fit here.
+  const unsigned nof_slices = slice_sched.nof_slices();
+  for (unsigned n = 0; n + 1 < nof_slices and allocation.nof_slices != MAX_SLICE_ALLOCATION_ENTRIES; ++n) {
+    const unsigned i = n + 2 < nof_slices ? DEFAULT_DRB_RAN_SLICE_ID.value() + 1 + n : DEFAULT_DRB_RAN_SLICE_ID.value();
     const slice_rrm_policy_config& cfg = slice_sched.slice_config(ran_slice_id_t{static_cast<uint8_t>(i)});
     slice_allocation_entry&        out = allocation.slices[allocation.nof_slices++];
     out                                = {};

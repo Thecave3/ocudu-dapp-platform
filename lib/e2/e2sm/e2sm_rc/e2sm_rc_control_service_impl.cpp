@@ -30,11 +30,22 @@ ran_function_definition_ctrl_item_s e2sm_rc_control_service_base::get_control_st
   ctrl_item.ric_ctrl_msg_format_type = control_service_def.ctrl_msg_format;
   // A call process ID is issued by an INSERT indication. No INSERT service is served, so no call process ID format
   // is advertised.
-  // The outcome format type is mandatory. No executor fills a control outcome, so no outcome parameter is advertised.
+  // The outcome format type is mandatory. The outcome parameters are those that the executors of the style fill.
   ctrl_item.ric_ctrl_outcome_format_type = control_service_def.ctrl_outcome_format;
 
   for (auto const& x : config_req_executors) {
-    e2sm_control_action_executor*              action_executor = x.second.get();
+    e2sm_control_action_executor* action_executor = x.second.get();
+    for (const auto& [param_id, param_name] : action_executor->get_outcome_params()) {
+      const bool listed = std::any_of(ctrl_item.ran_ctrl_outcome_params_list.begin(),
+                                      ctrl_item.ran_ctrl_outcome_params_list.end(),
+                                      [id = param_id](const auto& item) { return item.ran_param_id == id; });
+      if (not listed) {
+        ctrl_outcome_ran_param_item_s item;
+        item.ran_param_id = param_id;
+        item.ran_param_name.from_string(param_name);
+        ctrl_item.ran_ctrl_outcome_params_list.push_back(item);
+      }
+    }
     ran_function_definition_ctrl_action_item_s ran_function_definition_ctrl_action_item =
         action_executor->get_control_action_definition();
     ctrl_item.ric_ctrl_action_list.push_back(ran_function_definition_ctrl_action_item);

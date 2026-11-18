@@ -5,6 +5,7 @@
 
 #include "o_du_high_impl.h"
 #include "ocudu/adt/format.h"
+#include "ocudu/du/du_high/du_slice_policy.h"
 #include "ocudu/fapi_adaptor/mac/mac_fapi_sector_fastpath_adaptor.h"
 #include "ocudu/fapi_adaptor/mac/p7/mac_fapi_p7_sector_fastpath_adaptor.h"
 #include "ocudu/mac/mac_cell_result.h"
@@ -109,6 +110,20 @@ o_du_high_impl::~o_du_high_impl()
   // The resolver reads the F1AP entity of the DU high, which goes with this object.
   if (llc_service != nullptr) {
     llc_service->set_ue_id_resolver(nullptr);
+  }
+  // The store writes the configuration of the DU manager of the DU high, which goes with this object.
+  if (slice_policy != nullptr) {
+    slice_policy->set_store(nullptr);
+  }
+}
+
+void o_du_high_impl::set_slice_policy(std::shared_ptr<ran_functions::slice_policy_service> service)
+{
+  ocudu_assert(du_hi, "Invalid DU high");
+  slice_policy = std::move(service);
+  if (slice_policy != nullptr) {
+    slice_policy_store = std::make_unique<du_slice_policy_store>(du_hi->get_du_configurator());
+    slice_policy->set_store(slice_policy_store.get());
   }
 }
 

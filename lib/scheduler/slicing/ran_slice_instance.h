@@ -56,6 +56,16 @@ public:
     return pusch_rb_count_per_slot[pusch_slot.count() % pusch_rb_count_per_slot.size()];
   }
 
+  /// \brief Number of PUSCH RBs that this slice holds in the given slot, for a slot at or before the one being decided.
+  ///
+  /// The count of \c nof_pusch_rbs_allocated() is cleared once no grant can add to the slot, which is before the
+  /// slot is decided. This one keeps the final count of each slot for as long as the ring is.
+  unsigned nof_pusch_rbs_in_slot(slot_point pusch_slot) const
+  {
+    const auto& ring = min_k2 != 0 ? final_pusch_rb_count_per_slot : pusch_rb_count_per_slot;
+    return ring[pusch_slot.count() % ring.size()];
+  }
+
   /// \brief Number of PDSCH RBs already allocated to this slice in the given slot.
   /// \remark Unlike PUSCH, most PDSCH grants target the current slot (k0=0); however, PDSCH repetition occasions can
   /// land in future slots, so this is tracked per-slot rather than as a single running counter.
@@ -90,6 +100,8 @@ public:
   std::vector<unsigned> pdsch_rb_count_per_slot;
   /// Ring of counters of how many RBs have been scheduled for PUSCH in a particular slot for this slice.
   std::vector<unsigned> pusch_rb_count_per_slot;
+  /// Ring of the final PUSCH RB count of the slots that no grant can add to any more.
+  std::vector<unsigned> final_pusch_rb_count_per_slot;
 
   /// Nof. of previous slots in which RB count needs to be cleared in \c pusch_rb_count_per_slot upon receiving slot
   /// indication.

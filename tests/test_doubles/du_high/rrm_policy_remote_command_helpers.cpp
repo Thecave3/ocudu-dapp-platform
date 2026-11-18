@@ -9,11 +9,12 @@
 
 using namespace ocudu;
 
-error_type<std::string> test_helpers::apply_rrm_policy_reconfiguration(odu::du_configurator& configurator,
-                                                                       plmn_identity         plmn_id,
-                                                                       s_nssai_t             s_nssai,
-                                                                       unsigned              min_rbs,
-                                                                       unsigned              max_rbs)
+error_type<std::string>
+test_helpers::apply_rrm_policy_reconfiguration(std::shared_ptr<ran_functions::slice_policy_service> service,
+                                               plmn_identity                                        plmn_id,
+                                               s_nssai_t                                            s_nssai,
+                                               unsigned                                             min_rbs,
+                                               unsigned                                             max_rbs)
 {
   nlohmann::json req;
 
@@ -49,7 +50,7 @@ error_type<std::string> test_helpers::apply_rrm_policy_reconfiguration(odu::du_c
   req["policies"]["dedicated_ratio"]      = 0;
 
   std::unique_ptr<app_services::remote_command> remote =
-      std::make_unique<rrm_policy_ratio_remote_command>(configurator);
+      std::make_unique<rrm_policy_ratio_remote_command>(std::move(service));
 
   auto result = remote->execute(req);
   if (not result.has_value()) {

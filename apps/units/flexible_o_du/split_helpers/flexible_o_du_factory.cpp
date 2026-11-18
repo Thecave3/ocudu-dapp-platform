@@ -27,6 +27,7 @@
 #include "ocudu/adt/format.h"
 #include "ocudu/du/du_high/du_high.h"
 #include "ocudu/du/du_high/du_high_clock_controller.h"
+#include "ocudu/du/du_high/du_slice_policy.h"
 #include "ocudu/du/o_du_factory.h"
 #include "ocudu/e2/e2_du_metrics_connector.h"
 #include "ocudu/e2/e2sm/e2sm_dapp_bridge_relay.h"
@@ -292,6 +293,7 @@ o_du_unit flexible_o_du_factory::create_flexible_o_du(const o_du_unit_dependenci
   std::shared_ptr<slot_control_plane>       slot_control;
   std::shared_ptr<seams::seam_drain_worker> seam_worker;
   std::shared_ptr<llc::llc_service>         llc_service;
+  std::shared_ptr<ran_functions::slice_policy_service> slice_policy;
   bool llc_wanted =
       config.odu_high_cfg.e2_cfg.base_cfg.enable_unit_e2 and config.odu_high_cfg.e2_cfg.base_cfg.e2sm_llc_enabled;
   std::chrono::microseconds seam_poll_period{1000};
@@ -364,6 +366,18 @@ o_du_unit flexible_o_du_factory::create_flexible_o_du(const o_du_unit_dependenci
       dapp_config.slot_control = slot_control;
       dapp_config.llc_service  = llc_service;
       dapp_config.seam_worker  = seam_worker;
+      // The slice policy core is shared by RAN function 15 of the endpoint, the E2 agent of the DU and its operator
+      // command. The endpoint is the one submitter that needs a lead for its transport.
+      ran_functions::slice_policy_config slice_policy_cfg;
+      slice_policy_cfg.slot_control  = slot_control;
+      slice_policy_cfg.cells         = odu::make_slice_policy_cells(du_cells);
+      slice_policy_cfg.e3_authorised = dapp_config.e3ap_sctp->rc_control;
+      slice_policy_cfg.minimum_lead_slots =
+          dapp_config.e3ap_sctp->rc_control ? dapp_config.e3ap_sctp->rc_minimum_lead_slots : 1;
+      std::string detail;
+      slice_policy = ran_functions::create_slice_policy_service(std::move(slice_policy_cfg), &detail);
+      report_fatal_error_if_not(slice_policy, "Unable to create the slice policy core: {}", detail);
+      dapp_config.slice_policy = slice_policy;
     }
     auto created            = app_services::dapp_service::create(std::move(dapp_config));
     report_fatal_error_if_not(created, "Unable to create dApp service: {}", created.detail);
@@ -425,6 +439,7 @@ o_du_unit flexible_o_du_factory::create_flexible_o_du(const o_du_unit_dependenci
   // The scheduler of the DU shares the slot control plane with its readers. It keeps a private one when there is none.
   odu_hi_unit_dependencies.o_du_hi_dependencies.du_hi.slot_control = slot_control;
   odu_hi_unit_dependencies.o_du_hi_dependencies.llc_service        = llc_service;
+  odu_hi_unit_dependencies.o_du_hi_dependencies.slice_policy       = slice_policy;
 
   // Bridge the NTN configuration manager of the DU-high to the RU, which is created further below. The adapter is
   // owned by the flexible O-DU, so it outlives both.

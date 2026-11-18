@@ -7,6 +7,7 @@
 
 #include "apps/services/remote_control/remote_command.h"
 #include "ocudu/du/du_high/du_manager/du_configurator.h"
+#include "ocudu/ran_functions/slice_policy/slice_policy_service.h"
 
 namespace ocudu {
 
@@ -31,10 +32,13 @@ public:
 /// Remote command that modifies the RRM policy ratio.
 class rrm_policy_ratio_remote_command : public app_services::remote_command
 {
-  odu::du_configurator& configurator;
+  std::shared_ptr<ran_functions::slice_policy_service> slice_policy;
 
 public:
-  explicit rrm_policy_ratio_remote_command(odu::du_configurator& configurator_) : configurator(configurator_) {}
+  explicit rrm_policy_ratio_remote_command(std::shared_ptr<ran_functions::slice_policy_service> slice_policy_) :
+    slice_policy(std::move(slice_policy_))
+  {
+  }
 
   // See interface for documentation.
   std::string_view get_name() const override { return "rrm_policy_ratio_set"; }

@@ -911,9 +911,42 @@ nlohmann::json make_rrm_request(nlohmann::json member)
 
 } // namespace
 
+namespace {
+
+/// Slice policy core that keeps the last request and answers at once.
+class capturing_slice_policy final : public ran_functions::slice_policy_service
+{
+public:
+  std::optional<ran_functions::slice_policy_request> last_req;
+  bool                                               next_response_success = true;
+
+  const std::vector<ran_functions::slice_policy_cell>& cells() const noexcept override { return cell_list; }
+  unsigned minimum_lead_slots(du_cell_index_t) const noexcept override { return 1; }
+  bool     authorises(const ran_functions::control_origin&) const noexcept override { return true; }
+  void     execute(const ran_functions::slice_policy_request& request,
+                   ran_functions::slice_policy_completion     on_outcome) override
+  {
+    last_req = request;
+    ran_functions::slice_policy_outcome outcome;
+    outcome.status =
+        next_response_success ? ran_functions::control_status::applied : ran_functions::control_status::failed;
+    on_outcome(outcome);
+  }
+  void                              poll() noexcept override {}
+  bool                              has_pending() const noexcept override { return false; }
+  void                              set_store(ran_functions::slice_policy_store*) noexcept override {}
+  bool                              read(du_cell_index_t, ran_functions::slice_policy_state&) override { return false; }
+  ran_functions::slice_policy_stats stats() const noexcept override { return {}; }
+
+private:
+  std::vector<ran_functions::slice_policy_cell> cell_list;
+};
+
+} // namespace
+
 TEST(rrm_policy_ratio_set_remote_command, valid_request_is_accepted)
 {
-  capturing_du_configurator       mock;
+  auto                            mock = std::make_shared<capturing_slice_policy>();
   rrm_policy_ratio_remote_command cmd{mock};
 
   auto req                                = make_rrm_request({{"plmn", "001001"}, {"sst", 1}, {"sd", 1}});
@@ -923,24 +956,24 @@ TEST(rrm_policy_ratio_set_remote_command, valid_request_is_accepted)
 
   auto res = cmd.execute(req);
   ASSERT_TRUE(res.has_value()) << res.error();
-  EXPECT_TRUE(mock.last_req.has_value());
+  EXPECT_TRUE(mock->last_req.has_value());
 }
 
 TEST(rrm_policy_ratio_set_remote_command, rejects_out_of_range_sst)
 {
-  capturing_du_configurator       mock;
+  auto                            mock = std::make_shared<capturing_slice_policy>();
   rrm_policy_ratio_remote_command cmd{mock};
 
   // 256 does not fit in the 8-bit SST; get<uint8_t>() would truncate it to 0 and select a different slice.
   auto res = cmd.execute(make_rrm_request({{"plmn", "001001"}, {"sst", 256}}));
   ASSERT_FALSE(res.has_value());
   EXPECT_NE(res.error().find("sst"), std::string::npos) << "actual: " << res.error();
-  EXPECT_FALSE(mock.last_req.has_value());
+  EXPECT_FALSE(mock->last_req.has_value());
 }
 
 TEST(rrm_policy_ratio_set_remote_command, rejects_out_of_range_sd)
 {
-  capturing_du_configurator       mock;
+  auto                            mock = std::make_shared<capturing_slice_policy>();
   rrm_policy_ratio_remote_command cmd{mock};
 
   // 2^32 + 5 does not fit in uint32; get<uint32_t>() would truncate it to 5, which create() would then accept as valid.
@@ -951,7 +984,7 @@ TEST(rrm_policy_ratio_set_remote_command, rejects_out_of_range_sd)
 
 TEST(rrm_policy_ratio_set_remote_command, rejects_prb_ratio_that_would_truncate_into_range)
 {
-  capturing_du_configurator       mock;
+  auto                            mock = std::make_shared<capturing_slice_policy>();
   rrm_policy_ratio_remote_command cmd{mock};
 
   // 2^32 + 50 truncates to 50 via get<int>(), which would slip past the 0..100 check on the narrowed value.
@@ -1014,7 +1047,7 @@ TEST(rrm_policy_ratio_set_remote_command, prb_ratio_range_is_enforced_for_every_
   for (const char* field : {"min_prb_policy_ratio", "max_prb_policy_ratio", "dedicated_ratio"}) {
     for (const nlohmann::json& bad :
          {nlohmann::json(-1), nlohmann::json(101), nlohmann::json(std::numeric_limits<uint64_t>::max())}) {
-      capturing_du_configurator       mock;
+      auto                            mock = std::make_shared<capturing_slice_policy>();
       rrm_policy_ratio_remote_command cmd{mock};
       auto                            req = make_rrm_request({{"plmn", "001001"}, {"sst", 1}});
       req["policies"][field]              = bad;
@@ -1023,7 +1056,7 @@ TEST(rrm_policy_ratio_set_remote_command, prb_ratio_range_is_enforced_for_every_
       EXPECT_NE(res.error().find(field), std::string::npos) << "actual: " << res.error();
     }
     for (int good : {0, 100}) {
-      capturing_du_configurator       mock;
+      auto                            mock = std::make_shared<capturing_slice_policy>();
       rrm_policy_ratio_remote_command cmd{mock};
       auto                            req = make_rrm_request({{"plmn", "001001"}, {"sst", 1}});
       req["policies"][field]              = good;
@@ -1036,14 +1069,14 @@ TEST(rrm_policy_ratio_set_remote_command, prb_ratio_range_is_enforced_for_every_
 TEST(rrm_policy_ratio_set_remote_command, rejects_uint64_max_sst_and_sd)
 {
   {
-    capturing_du_configurator       mock;
+    auto                            mock = std::make_shared<capturing_slice_policy>();
     rrm_policy_ratio_remote_command cmd{mock};
     auto res = cmd.execute(make_rrm_request({{"plmn", "001001"}, {"sst", std::numeric_limits<uint64_t>::max()}}));
     ASSERT_FALSE(res.has_value());
     EXPECT_NE(res.error().find("sst"), std::string::npos) << "actual: " << res.error();
   }
   {
-    capturing_du_configurator       mock;
+    auto                            mock = std::make_shared<capturing_slice_policy>();
     rrm_policy_ratio_remote_command cmd{mock};
     auto                            res =
         cmd.execute(make_rrm_request({{"plmn", "001001"}, {"sst", 1}, {"sd", std::numeric_limits<uint64_t>::max()}}));

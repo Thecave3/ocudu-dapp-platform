@@ -19,6 +19,7 @@
 #include "ocudu/mac/mac_cell_timing_context.h"
 #include "ocudu/ran/prach/ra_helper.h"
 #include "ocudu/scheduler/config/scheduler_expert_config_factory.h"
+#include "ocudu/scheduler/slot_control/slot_control.h"
 #include "ocudu/support/error_handling.h"
 #include "ocudu/support/io/io_broker_factory.h"
 
@@ -117,6 +118,8 @@ du_high_env_simulator::du_high_env_simulator(const du_high_configuration& du_hi_
     dependencies.timer_ctrl         = timer_ctrl.get();
     dependencies.mac_p              = &mac_pcap;
     dependencies.rlc_p              = &rlc_pcap;
+    // The plane is shared, so that a test can reach the slot mailbox of the scheduler.
+    dependencies.slot_control = create_slot_control_plane();
     for (auto& ctrl : phy_cell_op_ctrls) {
       dependencies.phy_cell_op_controllers.push_back(&ctrl);
     }

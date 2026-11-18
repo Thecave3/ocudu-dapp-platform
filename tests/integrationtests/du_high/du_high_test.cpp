@@ -19,7 +19,9 @@
 #include "ocudu/asn1/f1ap/common.h"
 #include "ocudu/asn1/f1ap/f1ap_pdu_contents_ue.h"
 #include "ocudu/asn1/rrc_nr/cell_group_config.h"
+#include "ocudu/du/du_high/du_slice_policy.h"
 #include "ocudu/support/executors/task_worker.h"
+#include <future>
 
 using namespace ocudu;
 using namespace odu;
@@ -577,16 +579,50 @@ public:
       return du_cfg;
     }()),
     plmn_id(plmn_id_),
-    s_nssai(s_nssai_)
+    s_nssai(s_nssai_),
+    slice_policy_store(du_hi->get_du_configurator())
   {
     OCUDU_TEST_REQUIREMENTS("MVP-FUNC-SVCS-17-3-e");
+    // The slice policy core over the slot mailbox of the scheduler and the stored configuration of the DU manager,
+    // as the O-DU high creates it.
+    ran_functions::slice_policy_config config;
+    config.slot_control = du_hi_dependencies.slot_control;
+    config.cells        = odu::make_slice_policy_cells(du_high_cfg.ran.cells);
+    slice_policy        = ran_functions::create_slice_policy_service(std::move(config));
+    slice_policy->set_store(&slice_policy_store);
   }
+
+  ~du_high_rrm_policy_tester() override { slice_policy->set_store(nullptr); }
 
   void apply_rrm_reconfiguration(unsigned max_rbs, unsigned min_rbs)
   {
-    error_type<std::string> cmd_exec_res = test_helpers::apply_rrm_policy_reconfiguration(
-        this->du_hi->get_du_configurator(), plmn_id, s_nssai, min_rbs, max_rbs);
+    // The command returns when the scheduler applied the ratios: it runs beside the slots.
+    auto pending = std::async(std::launch::async, [this, max_rbs, min_rbs]() {
+      return test_helpers::apply_rrm_policy_reconfiguration(slice_policy, plmn_id, s_nssai, min_rbs, max_rbs);
+    });
+    while (pending.wait_for(std::chrono::milliseconds(1)) != std::future_status::ready) {
+      run_slot();
+    }
+    error_type<std::string> cmd_exec_res = pending.get();
     ASSERT_TRUE(cmd_exec_res.has_value()) << cmd_exec_res.error();
+  }
+
+  /// Returns the RB limits of the slice in the stored configuration of the DU manager.
+  rrm_policy_ratio_rb_limits stored_limits()
+  {
+    auto pending = std::async(std::launch::async,
+                              [this]() { return du_hi->get_du_configurator().get_rrm_policies(to_du_cell_index(0)); });
+    while (pending.wait_for(std::chrono::milliseconds(1)) != std::future_status::ready) {
+      run_slot();
+    }
+    const auto policies = pending.get();
+    for (const auto& policy : policies) {
+      if (policy.rrc_member.plmn_id == plmn_id and policy.rrc_member.s_nssai == s_nssai) {
+        return policy.rbs;
+      }
+    }
+    ADD_FAILURE() << "the cell has no such RRM policy member";
+    return {};
   }
 
   void push_dl_pdus()
@@ -603,6 +639,8 @@ protected:
   plmn_identity plmn_id;
   /// Single Network Slice Selection Assistance Information (S-NSSAI).
   s_nssai_t s_nssai;
+  odu::du_slice_policy_store                           slice_policy_store;
+  std::shared_ptr<ran_functions::slice_policy_service> slice_policy;
 };
 
 TEST_F(du_high_rrm_policy_tester, when_rrm_policy_remote_command_is_received_then_it_is_handled)
@@ -639,6 +677,18 @@ TEST_F(du_high_rrm_policy_tester, when_rrm_policy_remote_command_is_received_the
 
   // 1. Apply RRM config first.
   apply_rrm_reconfiguration(max_rbs, min_rbs);
+
+  // The stored configuration of the DU manager follows what the scheduler applied.
+  const unsigned nof_cell_rbs = slice_policy->cells()[0].nof_prbs;
+  const auto     to_rbs       = [nof_cell_rbs](unsigned ratio) {
+    return static_cast<unsigned>(static_cast<int>((1.0 * ratio / 100) * nof_cell_rbs));
+  };
+  rrm_policy_ratio_rb_limits stored = stored_limits();
+  for (unsigned i = 0; i != 100 and stored.max() != to_rbs(max_rbs); ++i) {
+    stored = stored_limits();
+  }
+  EXPECT_EQ(stored.max(), to_rbs(max_rbs));
+  EXPECT_EQ(stored.min(), to_rbs(min_rbs));
 
   // 1-A. Run the scheduler for a few slots, to clear previous allocations.
   run_until([]() { return false; }, 10);

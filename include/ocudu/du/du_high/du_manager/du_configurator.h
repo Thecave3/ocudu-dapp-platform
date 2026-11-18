@@ -142,6 +142,23 @@ public:
   virtual async_task<du_param_config_response> handle_operator_config(const du_param_config_request& req,
                                                                       task_executor& continuation_exec) = 0;
 
+  /// \brief Rewrites the stored RB limits of RRM policy members of a cell, without reaching the scheduler.
+  ///
+  /// It is for the component that already had the scheduler apply the limits. A member that the cell is not configured
+  /// with is ignored. The call does not wait for the DU manager.
+  virtual void handle_rrm_policy_commit(du_cell_index_t                                                cell_index,
+                                        std::vector<du_cell_slice_reconfig_request::rrm_policy_config> policies)
+  {
+  }
+
+  /// \brief Returns the stored RB limits of the RRM policy members that a cell is configured with.
+  ///
+  /// The caller blocks until the DU manager answers.
+  virtual std::vector<du_cell_slice_reconfig_request::rrm_policy_config> get_rrm_policies(du_cell_index_t cell_index)
+  {
+    return {};
+  }
+
   /// Update NTN parameters from outside the DU.
   /// \note The request is taken by value so the DU manager can move it into the deferred update task; the request owns
   /// the SI message buffers, which would otherwise dangle once the caller's stack unwinds.

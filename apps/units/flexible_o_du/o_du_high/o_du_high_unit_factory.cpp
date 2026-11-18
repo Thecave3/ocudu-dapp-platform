@@ -20,6 +20,7 @@
 #include "ocudu/adt/format.h"
 #include "ocudu/du/du_high/du_high.h"
 #include "ocudu/du/du_high/du_high_configuration.h"
+#include "ocudu/du/du_high/du_slice_policy.h"
 #include "ocudu/du/du_high/o_du_high_config.h"
 #include "ocudu/du/du_high/o_du_high_factory.h"
 #include "ocudu/du/du_update_config_helpers.h"
@@ -27,6 +28,7 @@
 #include "ocudu/ran/prach/prach_configuration.h"
 #include "ocudu/ran/prach/prach_frequency_mapping.h"
 #include "ocudu/scheduler/config/pucch_resource_generator.h"
+#include "ocudu/scheduler/slot_control/slot_control.h"
 
 using namespace ocudu;
 
@@ -261,6 +263,22 @@ o_du_high_unit ocudu::make_o_du_high_unit(const o_du_high_unit_config&  o_du_hig
                                                       o_du_high_unit_cfg,
                                                       dependencies.e2_metric_connectors.get_e2_metric_notifier(0));
 
+  // The slice policy core is the one path of the slice-level PRB quota: E2SM-RC, E2SM-CCC, the E3 agent and the
+  // operator command below all use it. The unit creates it unless the application did, to share it with its E3 agent.
+  if (du_hi_deps.slot_control == nullptr) {
+    du_hi_deps.slot_control = create_slot_control_plane();
+  }
+  if (dependencies.o_du_hi_dependencies.slice_policy == nullptr) {
+    ran_functions::slice_policy_config slice_policy_cfg;
+    slice_policy_cfg.slot_control = du_hi_deps.slot_control;
+    slice_policy_cfg.cells        = odu::make_slice_policy_cells(du_hi_cfg.ran.cells);
+    std::string detail;
+    dependencies.o_du_hi_dependencies.slice_policy =
+        ran_functions::create_slice_policy_service(std::move(slice_policy_cfg), &detail);
+    report_error_if_not(dependencies.o_du_hi_dependencies.slice_policy, "Invalid slice policy core: {}", detail);
+  }
+  std::shared_ptr<ran_functions::slice_policy_service> slice_policy = dependencies.o_du_hi_dependencies.slice_policy;
+
   // Create O-DU high.
   odu_unit.o_du_hi = odu::make_o_du_high(o_du_high_cfg, std::move(dependencies.o_du_hi_dependencies));
   report_error_if_not(odu_unit.o_du_hi, "Invalid O-DU high");
@@ -268,8 +286,7 @@ o_du_high_unit ocudu::make_o_du_high_unit(const o_du_high_unit_config&  o_du_hig
   // Create remote commands.
   odu_unit.commands.remote.push_back(
       std::make_unique<ssb_modify_remote_command>(odu_unit.o_du_hi->get_du_high().get_du_configurator()));
-  odu_unit.commands.remote.push_back(
-      std::make_unique<rrm_policy_ratio_remote_command>(odu_unit.o_du_hi->get_du_high().get_du_configurator()));
+  odu_unit.commands.remote.push_back(std::make_unique<rrm_policy_ratio_remote_command>(slice_policy));
   odu_unit.commands.remote.push_back(
       std::make_unique<sib_update_remote_command>(odu_unit.o_du_hi->get_du_high().get_du_configurator()));
 

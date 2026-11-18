@@ -7,22 +7,25 @@
 
 #include "ocudu/adt/expected.h"
 #include "ocudu/ran/plmn_identity.h"
+#include <memory>
 
 namespace ocudu {
 struct s_nssai_t;
 
-namespace odu {
-class du_configurator;
-} // namespace odu
+namespace ran_functions {
+class slice_policy_service;
+} // namespace ran_functions
 
 namespace test_helpers {
 
-/// Builds an RRM policy ratio remote-command request and executes it against the given DU configurator.
-error_type<std::string> apply_rrm_policy_reconfiguration(odu::du_configurator& configurator,
-                                                         plmn_identity         plmn_id,
-                                                         s_nssai_t             s_nssai,
-                                                         unsigned              min_rbs,
-                                                         unsigned              max_rbs);
+/// \brief Builds an RRM policy ratio remote-command request and executes it against the given slice policy core.
+///
+/// The call returns once the scheduler applied the ratios, thus the scheduler has to run meanwhile.
+error_type<std::string> apply_rrm_policy_reconfiguration(std::shared_ptr<ran_functions::slice_policy_service> service,
+                                                         plmn_identity                                        plmn_id,
+                                                         s_nssai_t                                            s_nssai,
+                                                         unsigned                                             min_rbs,
+                                                         unsigned                                             max_rbs);
 
 } // namespace test_helpers
 } // namespace ocudu

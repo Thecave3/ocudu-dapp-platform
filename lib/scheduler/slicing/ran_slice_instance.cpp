@@ -30,6 +30,7 @@ ran_slice_instance::ran_slice_instance(ran_slice_id_t                 id_,
 {
   std::fill(pdsch_rb_count_per_slot.begin(), pdsch_rb_count_per_slot.end(), 0);
   std::fill(pusch_rb_count_per_slot.begin(), pusch_rb_count_per_slot.end(), 0);
+  final_pusch_rb_count_per_slot.assign(pusch_rb_count_per_slot.size(), 0);
 }
 
 void ran_slice_instance::slot_indication(slot_point slot_tx)
@@ -46,6 +47,9 @@ void ran_slice_instance::slot_indication(slot_point slot_tx)
   // Recompute rate of UL allocation for slice and clear PUSCH RB count in previous slot.
   auto& pusch_slot_to_clear = pusch_rb_count_per_slot[(slot_tx + min_k2 - 1).count() % pusch_rb_count_per_slot.size()];
   avg_pusch_rbs_per_slot += exp_avg_coeff * (pusch_slot_to_clear - avg_pusch_rbs_per_slot);
+  // The count of the slot is final: it stays readable for the snapshot and the seam of that slot.
+  final_pusch_rb_count_per_slot[(slot_tx + min_k2 - 1).count() % final_pusch_rb_count_per_slot.size()] =
+      pusch_slot_to_clear;
   pusch_slot_to_clear = 0;
 
   // Reset last alloc slot if the difference becomes too large, to avoid ambiguity.

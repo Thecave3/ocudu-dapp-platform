@@ -8,6 +8,8 @@
 #include "ocudu/du/du_high/du_manager/du_configurator.h"
 #include "ocudu/e2/e2.h"
 #include "ocudu/e2/e2sm/e2sm.h"
+#include "ocudu/ran_functions/slice_policy/slice_policy_service.h"
+#include "ocudu/support/timers.h"
 
 namespace ocudu {
 
@@ -47,11 +49,51 @@ protected:
   odu::f1ap_ue_id_translator& f1ap_ue_id_provider;
 };
 
+/// \brief [Implementation-defined] RAN parameters that extend the slice-level PRB quota control with a target slot.
+///
+/// O-RAN.WG3.E2SM-RC defines no RAN parameter for the slot at which a control takes effect. The identifiers lie above
+/// the ranges that the specification uses. The node advertises them with the action, and a RIC that does not send
+/// them gets the control applied at the next slot.
+enum class e2sm_rc_slot_param : uint32_t {
+  /// Hyper SFN of the target slot. With the two below it states an absolute target; it may be absent.
+  target_hyper_sfn = 4000000001,
+  /// SFN of the target slot.
+  target_sfn = 4000000002,
+  /// Slot index of the target slot in its frame.
+  target_slot = 4000000003,
+  /// Target as a number of slots after the slot in which the control reaches the scheduler mailbox.
+  target_relative_slots = 4000000004,
+  /// Number of slots after which the scheduler returns to the limits that preceded the control.
+  validity_slots = 4000000005,
+  /// Control outcome: hyper SFN, SFN and slot index of the slot at which the scheduler applied the control, or of the
+  /// slot seen when the target was missed.
+  applied_hyper_sfn = 4000000011,
+  applied_sfn       = 4000000012,
+  applied_slot      = 4000000013,
+  /// Control outcome: wall-clock time of the start of the decision of that slot, in nanoseconds since the Unix epoch.
+  applied_slot_utc_ns = 4000000014
+};
+
+/// Slice-level PRB quota that a RIC Control Request states.
+struct e2sm_rc_slice_quota_control : odu::du_mac_sched_control_config {
+  std::optional<uint32_t> target_hyper_sfn;
+  std::optional<uint32_t> target_sfn;
+  std::optional<uint32_t> target_slot;
+  std::optional<uint32_t> target_relative_slots;
+  std::optional<uint32_t> validity_slots;
+};
+
+/// \brief Executor of E2SM-RC CONTROL style 2 action 6, slice-level PRB quota.
+///
+/// The UE of the control header has to be a UE of the DU. The quota applies to the slices that the RRM policy
+/// members name, in every cell of the DU, through the slice policy core that E2SM-CCC and the E3 agent also use.
 class e2sm_rc_control_action_2_6_du_executor : public e2sm_rc_control_action_du_executor_base
 {
 public:
-  e2sm_rc_control_action_2_6_du_executor(odu::du_configurator&       du_configurator_,
-                                         odu::f1ap_ue_id_translator& f1ap_ue_id_translator_);
+  e2sm_rc_control_action_2_6_du_executor(odu::du_configurator&                                du_configurator_,
+                                         odu::f1ap_ue_id_translator&                          f1ap_ue_id_translator_,
+                                         std::shared_ptr<ran_functions::slice_policy_service> slice_policy_,
+                                         timer_factory                                        timers_);
   virtual ~e2sm_rc_control_action_2_6_du_executor() = default;
 
   /// e2sm_control_request_executor functions.
@@ -61,16 +103,18 @@ public:
   bool parse_action_ran_parameter_value(const asn1::e2sm::ran_param_value_type_c& ran_p,
                                         uint64_t                                  ran_param_id,
                                         uint64_t                                  ue_id,
-                                        odu::du_mac_sched_control_config&         ctrl_cfg);
-  using T = odu::du_mac_sched_control_config;
+                                        e2sm_rc_slice_quota_control&              ctrl_cfg);
+  using T = e2sm_rc_slice_quota_control;
 
 private:
-  /// Converts a RIC Control Request into a DU scheduler configuration. Sets \c malformed if a RAN parameter does
-  /// not respect its definition.
-  odu::du_mac_sched_control_config convert_to_du_config_request(const e2sm_ric_control_request& e2sm_req_,
-                                                                bool&                           malformed);
-  e2sm_ric_control_response        convert_to_e2sm_response(const odu::du_mac_sched_control_config&          du_config_req_,
-                                                            const odu::du_mac_sched_control_config_response& du_reponse_);
+  /// Converts a RIC Control Request into a slice quota. Sets \c malformed if a RAN parameter does not respect its
+  /// definition.
+  e2sm_rc_slice_quota_control convert_to_du_config_request(const e2sm_ric_control_request& e2sm_req_, bool& malformed);
+  /// Converts the outcome of the slice policy core into a RIC Control response with the slot of the application.
+  e2sm_ric_control_response convert_to_e2sm_response(const ran_functions::slice_policy_outcome& outcome);
+
+  std::shared_ptr<ran_functions::slice_policy_service> slice_policy;
+  timer_factory                                        timers;
 };
 
 } // namespace ocudu

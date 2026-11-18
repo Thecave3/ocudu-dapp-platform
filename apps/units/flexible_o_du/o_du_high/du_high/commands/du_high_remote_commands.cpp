@@ -9,6 +9,7 @@
 #include "ocudu/ran/pci.h"
 #include "ocudu/ran/sib/cell_reselection.h"
 #include "ocudu/ran/ssb/ssb_configuration.h"
+#include <future>
 #include <limits>
 #include <type_traits>
 
@@ -139,8 +140,6 @@ expected<nlohmann::json, std::string> rrm_policy_ratio_remote_command::execute(c
     return make_unexpected("'policies' object is missing and it is mandatory");
   }
 
-  odu::du_param_config_request req;
-
   // RRM Policy ratio group.
   rrm_policy_ratio_group rrm_policy_group;
 
@@ -259,13 +258,29 @@ expected<nlohmann::json, std::string> rrm_policy_ratio_remote_command::execute(c
   rrm_policy_group.maximum_ratio   = max_prb_policy_ratio_value;
   rrm_policy_group.dedicated_ratio = dedicated_ratio_value;
 
-  req.cells.emplace_back(std::nullopt, std::nullopt, std::vector<rrm_policy_ratio_group>{rrm_policy_group});
+  // The command goes through the slice policy core, as the controls of E2 and E3 do: every cell of the DU, at the
+  // next slot that the scheduler decides. An absent ratio keeps the bound of the range.
+  rrm_policy_group.minimum_ratio = min_prb_policy_ratio_value.value_or(prb_policy_ratio_min_percent);
+  rrm_policy_group.maximum_ratio = max_prb_policy_ratio_value.value_or(prb_policy_ratio_max_percent);
+  ran_functions::slice_policy_request request;
+  request.origin.interface = ran_functions::control_interface::local;
+  request.groups           = {rrm_policy_group};
 
-  if (configurator.handle_sync_operator_config(req).success) {
+  auto outcome = std::make_shared<std::promise<ran_functions::slice_policy_outcome>>();
+  auto result  = outcome->get_future();
+  slice_policy->execute(request,
+                        [outcome](const ran_functions::slice_policy_outcome& value) { outcome->set_value(value); });
+  // The command thread may block: it collects the outcome of the scheduler itself.
+  while (result.wait_for(std::chrono::milliseconds(1)) != std::future_status::ready) {
+    slice_policy->poll();
+  }
+  const ran_functions::slice_policy_outcome applied = result.get();
+  if (ran_functions::is_applied(applied.status)) {
     return {};
   }
 
-  return make_unexpected("RRM policy ratio remote command procedure failed to be applied by the DU");
+  return make_unexpected(
+      fmt::format("RRM policy ratio remote command procedure failed to be applied by the DU: {}", applied.detail));
 }
 
 /// Parses a NR cell global identifier (PLMN + NCI) from a JSON cell entry.

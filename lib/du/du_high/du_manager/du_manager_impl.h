@@ -77,6 +77,9 @@ public:
   configure_ue_mac_scheduler(const du_mac_sched_control_config& reconf) override;
 
   du_param_config_response             handle_sync_operator_config(const du_param_config_request& req) override;
+  void                                 handle_rrm_policy_commit(du_cell_index_t                                                cell_index,
+                                                                std::vector<du_cell_slice_reconfig_request::rrm_policy_config> policies) override;
+  std::vector<du_cell_slice_reconfig_request::rrm_policy_config> get_rrm_policies(du_cell_index_t cell_index) override;
   async_task<du_param_config_response> handle_operator_config(const du_param_config_request& req,
                                                               task_executor& continuation_exec) override;
 

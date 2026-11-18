@@ -1814,6 +1814,7 @@ dapp_service_create_result dapp_service::create(dapp_service_config config) noex
         }
         e3ap.rc_control.enabled            = true;
         e3ap.rc_control.minimum_lead_slots = config.e3ap_sctp->rc_minimum_lead_slots;
+        e3ap.rc_control.slice_policy       = config.slice_policy;
         for (const auto& cell : config.cells) {
           e3ap.rc_control.cells.push_back({static_cast<uint16_t>(cell.cell_id), cell.nof_dl_prbs});
         }

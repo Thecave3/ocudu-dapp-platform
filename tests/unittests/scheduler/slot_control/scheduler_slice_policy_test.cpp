@@ -1,0 +1,770 @@
+// SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
+// SPDX-License-Identifier: BSD-3-Clause-Open-MPI
+
+/// \file
+/// \brief Tests of the slice policy core on the scheduler test bench: the same quota through E2SM-RC, E2SM-CCC and
+/// the E3 function E3SM-RC, and the consistency of the stored configuration with the scheduler.
+
+#include "lib/dapp/e3/ran_functions/rc_function.h"
+#include "lib/e2/e2sm/e2sm_ccc/e2sm_ccc_asn1_packer.h"
+#include "lib/e2/e2sm/e2sm_ccc/e2sm_ccc_control_action_du_executor.h"
+#include "lib/e2/e2sm/e2sm_rc/e2sm_rc_asn1_packer.h"
+#include "lib/e2/e2sm/e2sm_rc/e2sm_rc_control_action_du_executor.h"
+#include "lib/e2/e2sm/e2sm_slice_policy.h"
+#include "scheduler_slot_control_test_bench.h"
+#include "tests/unittests/e2/common/e2_test_helpers.h"
+#include "ocudu/dapp/e3/e3sm_rc.h"
+#include "ocudu/ran_functions/slice_policy/slice_policy_service.h"
+#include "ocudu/support/async/async_test_utils.h"
+
+using namespace ocudu;
+using namespace ocudu::ran_functions;
+
+namespace {
+
+/// Stored slice configuration that a test reads, as the DU manager keeps it.
+class recording_store final : public slice_policy_store
+{
+public:
+  void commit(du_cell_index_t cell_index, const std::vector<slice_policy_limits>& limits) override
+  {
+    commits.push_back(limits);
+    for (const auto& item : limits) {
+      for (auto& kept : stored) {
+        if (kept.rrc_member == item.rrc_member) {
+          kept.rbs = item.rbs;
+        }
+      }
+    }
+  }
+
+  std::vector<slice_policy_limits> read(du_cell_index_t cell_index) override { return stored; }
+
+  std::vector<slice_policy_limits>              stored;
+  std::vector<std::vector<slice_policy_limits>> commits;
+};
+
+class collecting_completer final : public dapp::e3::e3_control_completer
+{
+public:
+  void complete(uint64_t token, dapp::e3::e3_control_outcome outcome) noexcept override
+  {
+    done.emplace_back(token, std::move(outcome));
+  }
+
+  std::vector<std::pair<uint64_t, dapp::e3::e3_control_outcome>> done;
+};
+
+/// Limits of the slices of one slot, as the snapshot of the slot states them.
+struct slot_view {
+  uint64_t            slot_count = 0;
+  slot_time           slot;
+  slot_snapshot_slice srb{};
+  slot_snapshot_slice default_drb{};
+  slot_snapshot_slice slice1{};
+  slot_snapshot_slice slice2{};
+};
+
+/// What a control over one interface gave: the slot that the interface reports, and the slot of the first snapshot
+/// that shows the limits.
+struct control_result {
+  bool      positive = false;
+  slot_time applied_slot;
+  uint64_t  applied_utc_ns = 0;
+};
+
+/// \brief Scheduler of the test bench with the slice policy core, its three adapters and a stored configuration.
+///
+/// The cell has the slices {1, 1}, configured with 10 to 20 RBs, and {1, 2}, without a limit.
+class slice_bench : public scheduler_slot_control_test_bench
+{
+public:
+  // Every bench starts at the same slot, so that the slots of two benches can be compared.
+  slice_bench() : scheduler_slot_control_test_bench(slot_point{1, 500, 0})
+  {
+    nof_prbs = static_cast<uint16_t>(cell_cfg().nof_dl_prbs);
+    nr_cgi   = {plmn_identity::test_value(), nr_cell_identity::create(6733824).value()};
+
+    store.stored = {{get_rrm_policy(1, 1), {slice1_min_rbs, slice1_max_rbs}}, {get_rrm_policy(1, 2), {0, nof_prbs}}};
+
+    slice_policy_config config;
+    config.slot_control = plane;
+    config.cells        = {{to_du_cell_index(0), nr_cgi, nof_prbs}};
+    service             = create_slice_policy_service(config);
+    service->set_store(&store);
+
+    dapp::e3::e3ap_rc_control_config rc_config;
+    rc_config.enabled      = true;
+    rc_config.slice_policy = service;
+    e3_function            = dapp::e3::create_rc_function(plane, rc_config);
+
+    rc_executor = std::make_unique<e2sm_rc_control_action_2_6_du_executor>(
+        du_configurator, ue_ids, service, timer_factory{timers, worker});
+    ccc_executor = std::make_unique<e2sm_ccc_control_o_rrm_policy_ratio_executor>(
+        du_configurator, worker, service, timer_factory{timers, worker});
+
+    control->subscribe_snapshot();
+    rnti = add_slice_ue(get_nssai(1, 1));
+    step();
+  }
+
+  ~slice_bench()
+  {
+    control->unsubscribe_snapshot();
+    service->set_store(nullptr);
+  }
+
+  /// Runs one slot of the scheduler, then the timers and the executor of the E2 agent, and returns the slot.
+  slot_view step()
+  {
+    push_dl_buffer_state(dl_buffer_state_indication_message{to_du_ue_index(0), LCID_MIN_DRB, 100000});
+    run_slot();
+    timers.tick();
+    worker.run_pending_tasks();
+    e3_function->poll(e3_completer);
+
+    auto snapshot = std::make_unique<slot_snapshot>();
+    EXPECT_TRUE(control->read_snapshot(*snapshot));
+    slot_view view;
+    view.slot_count  = snapshot->clock.slot_count;
+    view.slot        = snapshot->clock.slot;
+    view.srb         = snapshot->slices[0];
+    view.default_drb = snapshot->slices[1];
+    view.slice1      = snapshot->slices[2];
+    view.slice2      = snapshot->slices[3];
+    last             = view;
+    return view;
+  }
+
+  unsigned rbs_of(unsigned ratio) const { return static_cast<int>((1.0 * ratio / 100) * nof_prbs); }
+
+  /// Slot that lies the given number of slots after the last one that the scheduler decided.
+  slot_time slot_after(unsigned nof_slots) const
+  {
+    slot_point_extended slot = to_slot_point_extended(last.slot);
+    slot += nof_slots;
+    return to_slot_time(slot);
+  }
+
+  static rrm_policy_ratio_group group(unsigned sd, unsigned minimum, unsigned maximum, unsigned dedicated = 0)
+  {
+    rrm_policy_ratio_group result;
+    result.policy_members_list = {get_rrm_policy(1, sd)};
+    result.dedicated_ratio     = dedicated;
+    result.minimum_ratio       = minimum;
+    result.maximum_ratio       = maximum;
+    return result;
+  }
+
+  /// Sends the quota of slice {1, sd} through the core itself and returns the outcome once the scheduler acted.
+  slice_policy_outcome
+  apply(rrm_policy_ratio_group quota, std::optional<slot_target> target = std::nullopt, uint32_t validity = 0)
+  {
+    std::optional<slice_policy_outcome> outcome;
+    slice_policy_request                request;
+    request.origin.interface = control_interface::local;
+    request.groups           = {std::move(quota)};
+    request.target           = target;
+    request.validity_slots   = validity;
+    service->execute(request, [&outcome](const slice_policy_outcome& result) { outcome = result; });
+    for (unsigned i = 0; i != 64 and not outcome.has_value(); ++i) {
+      step();
+      service->poll();
+    }
+    EXPECT_TRUE(outcome.has_value());
+    return outcome.value_or(slice_policy_outcome{});
+  }
+
+  /// Sends the quota of slice {1, 1} as E2SM-RC CONTROL style 2 action 6 and returns the answer.
+  control_result control_over_e2_rc(unsigned minimum, unsigned maximum, std::optional<slot_time> target)
+  {
+    e2_message message = generate_ric_control_request_style2_action6(logger, {group(1, minimum, maximum)});
+    e2sm_ric_control_request request =
+        rc_packer.handle_packed_ric_control_request(message.pdu.init_msg().value.ric_ctrl_request());
+    if (target.has_value()) {
+      auto& list = std::get<asn1::e2sm::e2sm_rc_ctrl_msg_s>(request.request_ctrl_msg)
+                       .ric_ctrl_msg_formats.ctrl_msg_format1()
+                       .ran_p_list;
+      const auto append = [&list](e2sm_rc_slot_param id, int64_t value) {
+        asn1::e2sm::e2sm_rc_ctrl_msg_format1_item_s item;
+        item.ran_param_id                                                                   = static_cast<uint64_t>(id);
+        item.ran_param_value_type.set_ran_p_choice_elem_false().ran_param_value_present     = true;
+        item.ran_param_value_type.ran_p_choice_elem_false().ran_param_value.set_value_int() = value;
+        list.push_back(item);
+      };
+      append(e2sm_rc_slot_param::target_hyper_sfn, target->hyper_sfn);
+      append(e2sm_rc_slot_param::target_sfn, target->sfn);
+      append(e2sm_rc_slot_param::target_slot, target->slot);
+    }
+    EXPECT_TRUE(rc_executor->ric_control_action_supported(request));
+    auto                                          task = rc_executor->execute_ric_control_action(request);
+    lazy_task_launcher<e2sm_ric_control_response> launcher(task);
+    for (unsigned i = 0; i != 64 and not task.ready(); ++i) {
+      step();
+    }
+    control_result result;
+    if (not task.ready()) {
+      ADD_FAILURE() << "the RIC Control procedure did not complete";
+      return result;
+    }
+    const e2sm_ric_control_response response = task.get();
+    result.positive                          = response.success;
+    // The outcome is read from the octets that the RIC receives.
+    const e2_ric_control_response packed = rc_packer.pack_ric_control_response(response);
+    const auto& octets = response.success ? packed.ack->ric_ctrl_outcome : packed.failure->ric_ctrl_outcome;
+    EXPECT_TRUE(response.success ? packed.ack->ric_ctrl_outcome_present : packed.failure->ric_ctrl_outcome_present);
+    asn1::e2sm::e2sm_rc_ctrl_outcome_s outcome;
+    asn1::cbit_ref                     bref(octets);
+    EXPECT_EQ(asn1::unpack(outcome, bref), asn1::OCUDUASN_SUCCESS);
+    result.applied_slot.numerology = last.slot.numerology;
+    for (const auto& item : outcome.ric_ctrl_outcome_formats.ctrl_outcome_format1().ran_p_list) {
+      const int64_t value = item.ran_param_value.value_int();
+      switch (static_cast<e2sm_rc_slot_param>(item.ran_param_id)) {
+        case e2sm_rc_slot_param::applied_hyper_sfn:
+          result.applied_slot.hyper_sfn = static_cast<uint16_t>(value);
+          break;
+        case e2sm_rc_slot_param::applied_sfn:
+          result.applied_slot.sfn = static_cast<uint16_t>(value);
+          break;
+        case e2sm_rc_slot_param::applied_slot:
+          result.applied_slot.slot = static_cast<uint16_t>(value);
+          break;
+        case e2sm_rc_slot_param::applied_slot_utc_ns:
+          result.applied_utc_ns = static_cast<uint64_t>(value);
+          break;
+        default:
+          ADD_FAILURE() << "unexpected outcome parameter " << item.ran_param_id;
+          break;
+      }
+    }
+    return result;
+  }
+
+  /// Sends the quota of slice {1, 1} as the O-RRMPolicyRatio structure of E2SM-CCC and returns the answer.
+  control_result control_over_e2_ccc(unsigned minimum, unsigned maximum)
+  {
+    using namespace asn1::e2sm_ccc;
+    ric_ctrl_hdr_s hdr;
+    hdr.ctrl_hdr_format.ctrl_hdr_format1().ric_style_type = 2;
+    ric_ctrl_msg_s msg;
+    auto&          format2 = msg.ctrl_msg_format.set_ctrl_msg_format2();
+    format2.list_of_cells_ctrl.resize(1);
+    auto& cell = format2.list_of_cells_ctrl.back();
+    auto& cgi  = cell.cell_global_id.set_nr_cgi();
+    cgi.nr_cell_id.from_number(nr_cgi.nci.value());
+    cgi.plmn_id.mcc_present = true;
+    cgi.plmn_id.mcc.from_string("001");
+    cgi.plmn_id.mnc_present = true;
+    cgi.plmn_id.mnc.from_string("01");
+    cell.list_of_cfg_structures.resize(1);
+    auto& structure = cell.list_of_cfg_structures[0];
+    structure.ran_cfg_structure_name.from_string("O-RRMPolicyRatio");
+    auto& policy                        = structure.new_values_of_attributes.ran_cfg_structure.set_o_rrm_policy_ratio();
+    policy.res_type_present             = true;
+    policy.res_type                     = res_type_opts::prb_dl;
+    policy.rrm_policy_min_ratio_present = true;
+    policy.rrm_policy_min_ratio         = minimum;
+    policy.rrm_policy_max_ratio_present = true;
+    policy.rrm_policy_max_ratio         = maximum;
+    policy.rrm_policy_ded_ratio_present = true;
+    policy.rrm_policy_ded_ratio         = 0;
+    policy.rrm_policy_member_list.resize(1);
+    auto& member               = policy.rrm_policy_member_list.back();
+    member.plmn_id_present     = true;
+    member.plmn_id.mcc_present = true;
+    member.plmn_id.mcc.from_string("001");
+    member.plmn_id.mnc_present = true;
+    member.plmn_id.mnc.from_string("01");
+    member.snssai_present     = true;
+    member.snssai.sst_present = true;
+    member.snssai.sst         = 1;
+    member.snssai.sd_present  = true;
+    member.snssai.sd.from_number(1);
+
+    e2sm_ric_control_request request = {};
+    request.service_model            = e2sm_service_model_t::CCC;
+    request.request_ctrl_hdr         = hdr;
+    request.request_ctrl_msg         = msg;
+    EXPECT_TRUE(ccc_executor->ric_control_action_supported(request));
+    auto                                          task = ccc_executor->execute_ric_control_action(request);
+    lazy_task_launcher<e2sm_ric_control_response> launcher(task);
+    for (unsigned i = 0; i != 64 and not task.ready(); ++i) {
+      step();
+    }
+    control_result result;
+    if (not task.ready()) {
+      ADD_FAILURE() << "the RIC Control procedure did not complete";
+      return result;
+    }
+    const e2sm_ric_control_response response = task.get();
+    result.positive                          = response.success;
+    const auto& outcome = std::get<ctrl_outcome_format_c>(response.ric_ctrl_outcome).ctrl_outcome_format2();
+    if (response.success) {
+      const auto& accepted = outcome.list_of_cells_for_ctrl_outcome[0].ran_cfg_structures_accepted_list;
+      EXPECT_EQ(accepted.size(), 1U);
+      // E2SM-CCC states the application as a time stamp: it is turned back into nanoseconds of the same instant.
+      if (accepted.size() != 0 and accepted[0].applied_timestamp_present) {
+        const auto&    stamp = accepted[0].applied_timestamp;
+        const uint64_t seconds =
+            (uint64_t{stamp[0]} << 24U) | (uint64_t{stamp[1]} << 16U) | (uint64_t{stamp[2]} << 8U) | stamp[3];
+        const uint64_t fraction =
+            (uint64_t{stamp[4]} << 24U) | (uint64_t{stamp[5]} << 16U) | (uint64_t{stamp[6]} << 8U) | stamp[7];
+        result.applied_utc_ns = (seconds - 2208988800ULL) * 1'000'000'000ULL + ((fraction * 1'000'000'000ULL) >> 32U);
+      }
+    }
+    return result;
+  }
+
+  /// Sends the quota of slice {1, 1} as control 1 of the E3 function E3SM-RC and returns the answer.
+  control_result control_over_e3(unsigned                                  minimum,
+                                 unsigned                                  maximum,
+                                 std::optional<dapp::e3::e3ap_time_target> target,
+                                 std::optional<uint32_t>                   validity = std::nullopt,
+                                 uint32_t                                  sd       = 1)
+  {
+    using namespace dapp::e3;
+    e3rc_policy_member member;
+    member.plmn_identity = plmn_identity::test_value().to_bytes();
+    member.sst           = 1;
+    member.sd            = sd;
+    e3rc_control_message message;
+    message.rrm_policy_ratio_list.push_back(
+        {{member}, static_cast<uint8_t>(minimum), static_cast<uint8_t>(maximum), 0});
+    auto encoded = e3rc_codec::encode(message);
+    EXPECT_TRUE(encoded) << encoded.detail;
+    e3_control_request request;
+    request.peer.dapp_id                      = 1;
+    request.token                             = ++e3_token;
+    request.control_id                        = e3rc_control_slice_prb_quota;
+    request.data                              = *encoded.value;
+    request.target_time                       = target;
+    request.validity_slots                    = validity;
+    std::optional<e3_control_outcome> outcome = e3_function->execute(request);
+    for (unsigned i = 0; i != 64 and not outcome.has_value(); ++i) {
+      step();
+      for (auto& item : e3_completer.done) {
+        if (item.first == e3_token) {
+          outcome = item.second;
+        }
+      }
+    }
+    control_result result;
+    if (not outcome.has_value()) {
+      ADD_FAILURE() << "the E3 control was not answered";
+      return result;
+    }
+    result.positive = outcome->positive;
+    if (outcome->applied_time.has_value()) {
+      result.applied_slot.hyper_sfn  = outcome->applied_time->hyper_frame.value_or(0);
+      result.applied_slot.sfn        = outcome->applied_time->frame;
+      result.applied_slot.slot       = outcome->applied_time->slot;
+      result.applied_slot.numerology = last.slot.numerology;
+      result.applied_utc_ns          = outcome->applied_time->utc_ns.value_or(0);
+    }
+    return result;
+  }
+
+  /// Checks that the scheduler has the limits of the stored configuration for the two configured slices.
+  void expect_scheduler_equals_stored(const slot_view& view) const
+  {
+    EXPECT_EQ(view.slice1.ded_rbs, store.stored[0].rbs.dedicated());
+    EXPECT_EQ(view.slice1.min_rbs, store.stored[0].rbs.min());
+    EXPECT_EQ(view.slice1.max_rbs, store.stored[0].rbs.max());
+    EXPECT_EQ(view.slice2.ded_rbs, store.stored[1].rbs.dedicated());
+    EXPECT_EQ(view.slice2.min_rbs, store.stored[1].rbs.min());
+    EXPECT_EQ(view.slice2.max_rbs, store.stored[1].rbs.max());
+  }
+
+  ocudulog::basic_logger& logger   = ocudulog::fetch_basic_logger("TEST");
+  uint16_t                nof_prbs = 0;
+  nr_cell_global_id_t     nr_cgi;
+  rnti_t                  rnti = rnti_t::INVALID_RNTI;
+  recording_store         store;
+  slot_view               last;
+
+  std::shared_ptr<slice_policy_service>      service;
+  std::shared_ptr<dapp::e3::e3_ran_function> e3_function;
+  collecting_completer                       e3_completer;
+  uint64_t                                   e3_token = 100;
+
+  timer_manager                                                 timers;
+  manual_task_worker                                            worker{64};
+  dummy_du_configurator                                         du_configurator;
+  dummy_f1ap_ue_id_translator                                   ue_ids;
+  e2sm_rc_asn1_packer                                           rc_packer;
+  std::unique_ptr<e2sm_rc_control_action_2_6_du_executor>       rc_executor;
+  std::unique_ptr<e2sm_ccc_control_o_rrm_policy_ratio_executor> ccc_executor;
+};
+
+/// What one interface left behind after a control at the next slot.
+struct parity_record {
+  control_result                                answer;
+  uint64_t                                      first_slot_with_limits = 0;
+  slot_time                                     first_slot;
+  slot_view                                     before;
+  slot_view                                     after;
+  std::vector<std::vector<slice_policy_limits>> commits;
+  slice_policy_state                            state;
+};
+
+enum class interface { e2_rc, e2_ccc, e3 };
+
+/// Runs a fresh bench to a fixed slot, sends the quota over the given interface and records the slots around it.
+parity_record run_parity(interface via, unsigned minimum, unsigned maximum, std::optional<unsigned> target_after)
+{
+  slice_bench bench;
+  for (unsigned i = 0; i != 5; ++i) {
+    bench.step();
+  }
+  parity_record record;
+  record.before = bench.last;
+  // The first snapshot with the limits is found among the slots that the control ran.
+  const uint64_t                 start = bench.last.slot_count;
+  const std::optional<slot_time> target =
+      target_after.has_value() ? std::optional<slot_time>(bench.slot_after(*target_after)) : std::nullopt;
+
+  switch (via) {
+    case interface::e2_rc:
+      record.answer = bench.control_over_e2_rc(minimum, maximum, target);
+      break;
+    case interface::e2_ccc:
+      record.answer = bench.control_over_e2_ccc(minimum, maximum);
+      break;
+    case interface::e3: {
+      std::optional<dapp::e3::e3ap_time_target> e3_target;
+      if (target.has_value()) {
+        dapp::e3::e3ap_radio_time time;
+        time.frame           = target->sfn;
+        time.slot            = target->slot;
+        time.slots_per_frame = static_cast<uint16_t>(10U << target->numerology);
+        time.hyper_frame     = target->hyper_sfn;
+        e3_target            = time;
+      }
+      record.answer = bench.control_over_e3(minimum, maximum, e3_target);
+      break;
+    }
+  }
+  record.after = bench.last;
+  // The slot of the application is the one that the core recorded.
+  EXPECT_TRUE(bench.service->read(to_du_cell_index(0), record.state));
+  record.first_slot_with_limits = record.state.last_applied_slot_count - start;
+  record.first_slot             = record.state.last_applied_slot;
+  record.commits                = bench.store.commits;
+  // Whatever the interface, the scheduler and the stored configuration agree afterwards.
+  bench.expect_scheduler_equals_stored(bench.step());
+  return record;
+}
+
+void expect_same(const parity_record& left, const parity_record& right, bool with_slot_in_answer)
+{
+  EXPECT_EQ(left.answer.positive, right.answer.positive);
+  EXPECT_EQ(left.first_slot_with_limits, right.first_slot_with_limits);
+  EXPECT_EQ(left.first_slot, right.first_slot);
+  if (with_slot_in_answer) {
+    EXPECT_EQ(left.answer.applied_slot, right.answer.applied_slot);
+  }
+  EXPECT_EQ(left.after.slice1.ded_rbs, right.after.slice1.ded_rbs);
+  EXPECT_EQ(left.after.slice1.min_rbs, right.after.slice1.min_rbs);
+  EXPECT_EQ(left.after.slice1.max_rbs, right.after.slice1.max_rbs);
+  EXPECT_EQ(left.after.slice2.max_rbs, right.after.slice2.max_rbs);
+  ASSERT_EQ(left.commits.size(), right.commits.size());
+  ASSERT_EQ(left.state.stored.size(), right.state.stored.size());
+  for (size_t i = 0; i != left.state.stored.size(); ++i) {
+    EXPECT_TRUE(left.state.stored[i].rrc_member == right.state.stored[i].rrc_member);
+    EXPECT_EQ(left.state.stored[i].rbs.dedicated(), right.state.stored[i].rbs.dedicated());
+    EXPECT_EQ(left.state.stored[i].rbs.min(), right.state.stored[i].rbs.min());
+    EXPECT_EQ(left.state.stored[i].rbs.max(), right.state.stored[i].rbs.max());
+  }
+  ASSERT_EQ(left.state.applied.size(), right.state.applied.size());
+  for (size_t i = 0; i != left.state.applied.size(); ++i) {
+    EXPECT_EQ(left.state.applied[i].rbs.min(), right.state.applied[i].rbs.min());
+    EXPECT_EQ(left.state.applied[i].rbs.max(), right.state.applied[i].rbs.max());
+  }
+}
+
+} // namespace
+
+/// The parity of the three interfaces: the same quota, sent at the same slot without a target, is applied by the
+/// scheduler at the same slot, leaves the same limits, the same stored configuration and the same read-back.
+TEST(slice_policy_parity_test, the_same_quota_over_e2_rc_e2_ccc_and_e3_gives_the_same_state_at_the_same_slot)
+{
+  const parity_record rc  = run_parity(interface::e2_rc, 8, 30, std::nullopt);
+  const parity_record ccc = run_parity(interface::e2_ccc, 8, 30, std::nullopt);
+  const parity_record e3  = run_parity(interface::e3, 8, 30, std::nullopt);
+
+  slice_bench reference;
+  ASSERT_TRUE(rc.answer.positive);
+  // The control was sent after the last observed slot and is applied at the very next one.
+  EXPECT_EQ(rc.first_slot_with_limits, 1U);
+  EXPECT_EQ(rc.before.slice1.max_rbs, slice_bench::slice1_max_rbs);
+  EXPECT_EQ(rc.after.slice1.min_rbs, reference.rbs_of(8));
+  EXPECT_EQ(rc.after.slice1.max_rbs, reference.rbs_of(30));
+  ASSERT_EQ(rc.commits.size(), 1U);
+  ASSERT_EQ(rc.commits[0].size(), 1U);
+  EXPECT_EQ(rc.commits[0][0].rbs.max(), reference.rbs_of(30));
+
+  expect_same(rc, ccc, false);
+  expect_same(rc, e3, true);
+
+  // Each interface reports the slot of the application in its own form, and all three name the slot that the
+  // scheduler applied the quota at.
+  EXPECT_EQ(rc.answer.applied_slot, rc.first_slot);
+  EXPECT_EQ(e3.answer.applied_slot, e3.first_slot);
+  EXPECT_NE(rc.answer.applied_utc_ns, 0U);
+  EXPECT_NE(ccc.answer.applied_utc_ns, 0U);
+  EXPECT_NE(e3.answer.applied_utc_ns, 0U);
+}
+
+/// E2SM-RC and the E3 function state a target slot. E2SM-CCC has no element for one.
+TEST(slice_policy_parity_test, a_target_slot_over_e2_rc_and_over_e3_is_the_slot_of_the_application)
+{
+  const parity_record rc = run_parity(interface::e2_rc, 6, 24, 7);
+  const parity_record e3 = run_parity(interface::e3, 6, 24, 7);
+  ASSERT_TRUE(rc.answer.positive);
+  EXPECT_EQ(rc.first_slot_with_limits, 7U);
+  expect_same(rc, e3, true);
+  EXPECT_EQ(rc.answer.applied_slot, rc.first_slot);
+}
+
+class slice_policy_test : public slice_bench, public ::testing::Test
+{};
+
+TEST_F(slice_policy_test, the_stored_configuration_follows_the_scheduler_and_not_the_request)
+{
+  // A control whose target lies behind is refused: neither the scheduler nor the stored configuration changes.
+  slot_point_extended behind = to_slot_point_extended(last.slot);
+  behind -= 3;
+  const slice_policy_outcome missed =
+      apply(group(1, 5, 50), slot_target::at(behind.hyper_sfn(), behind.sfn(), behind.slot_index()));
+  EXPECT_EQ(missed.status, control_status::target_slot_missed);
+  EXPECT_TRUE(missed.slot.valid());
+  EXPECT_TRUE(store.commits.empty());
+  expect_scheduler_equals_stored(step());
+  EXPECT_EQ(last.slice1.max_rbs, slice1_max_rbs);
+
+  // A control with a target some slots ahead: the stored configuration is rewritten when the scheduler applied it,
+  // not when the request arrived.
+  const uint64_t                      start  = last.slot_count;
+  const slot_time                     target = slot_after(6);
+  std::optional<slice_policy_outcome> outcome;
+  slice_policy_request                request;
+  request.groups = {group(1, 5, 50)};
+  request.target = slot_target::at(target.hyper_sfn, target.sfn, target.slot);
+  service->execute(request, [&outcome](const slice_policy_outcome& result) { outcome = result; });
+  for (unsigned i = 1; i != 6; ++i) {
+    const slot_view view = step();
+    service->poll();
+    EXPECT_EQ(view.slice1.max_rbs, slice1_max_rbs) << "slot " << i;
+    EXPECT_TRUE(store.commits.empty()) << "slot " << i;
+    EXPECT_FALSE(outcome.has_value());
+  }
+  const slot_view applied = step();
+  service->poll();
+  ASSERT_TRUE(outcome.has_value());
+  EXPECT_EQ(outcome->status, control_status::applied);
+  EXPECT_EQ(outcome->slot, target);
+  EXPECT_EQ(outcome->slot_count, start + 6);
+  EXPECT_NE(outcome->utc_ns, 0U);
+  EXPECT_EQ(applied.slice1.max_rbs, rbs_of(50));
+  ASSERT_EQ(store.commits.size(), 1U);
+  expect_scheduler_equals_stored(applied);
+
+  // A member that the cell has no slice for is reported, and the rest is applied and stored.
+  rrm_policy_ratio_group mixed = group(1, 5, 40);
+  mixed.policy_members_list.push_back(get_rrm_policy(1, 99));
+  const slice_policy_outcome partial = apply(mixed);
+  EXPECT_EQ(partial.status, control_status::applied_partially);
+  EXPECT_EQ(last.slice1.max_rbs, rbs_of(40));
+  expect_scheduler_equals_stored(step());
+
+  const slice_policy_stats stats = service->stats();
+  EXPECT_EQ(stats.nof_executed, 2U);
+  EXPECT_EQ(stats.nof_missed, 1U);
+  EXPECT_EQ(stats.nof_commits, 2U);
+}
+
+TEST_F(slice_policy_test, a_timed_override_changes_the_scheduler_only_and_ends_at_the_stored_configuration)
+{
+  const uint64_t             start    = last.slot_count;
+  const slice_policy_outcome override = apply(group(1, 2, 12), std::nullopt, 10);
+  ASSERT_EQ(override.status, control_status::applied);
+  EXPECT_EQ(override.slot_count, start + 1);
+  EXPECT_EQ(last.slice1.max_rbs, rbs_of(12));
+  // The stored configuration is not rewritten, and the read-back states the override.
+  EXPECT_TRUE(store.commits.empty());
+  EXPECT_EQ(store.stored[0].rbs.max(), slice1_max_rbs);
+  slice_policy_state state;
+  ASSERT_TRUE(service->read(to_du_cell_index(0), state));
+  ASSERT_EQ(state.override_limits.size(), 1U);
+  EXPECT_EQ(state.override_limits[0].rbs.max(), rbs_of(12));
+  EXPECT_EQ(state.stored[0].rbs.max(), slice1_max_rbs);
+
+  // The override holds for its validity, then the scheduler is back at the stored configuration.
+  while (last.slot_count < start + 10) {
+    EXPECT_EQ(step().slice1.max_rbs, rbs_of(12));
+  }
+  const slot_view after = step();
+  service->poll();
+  EXPECT_EQ(after.slot_count, start + 11);
+  expect_scheduler_equals_stored(after);
+  ASSERT_TRUE(service->read(to_du_cell_index(0), state));
+  EXPECT_TRUE(state.override_limits.empty());
+  EXPECT_TRUE(store.commits.empty());
+}
+
+TEST_F(slice_policy_test, a_control_without_validity_ends_an_override_and_leaves_scheduler_and_store_in_agreement)
+{
+  // An E3 dApp overrides slice {1, 1} for a long time.
+  ASSERT_TRUE(control_over_e3(2, 12, std::nullopt, 1000).positive);
+  EXPECT_EQ(last.slice1.max_rbs, rbs_of(12));
+
+  // A RIC sets the quota of the other slice. The override of the first slice ends at that slot: the limits that it
+  // replaced return, and the new quota is stored.
+  const slice_policy_outcome other = apply(group(2, 10, 60));
+  ASSERT_EQ(other.status, control_status::applied);
+  EXPECT_EQ(last.slice1.max_rbs, slice1_max_rbs);
+  EXPECT_EQ(last.slice1.min_rbs, slice1_min_rbs);
+  EXPECT_EQ(last.slice2.max_rbs, rbs_of(60));
+  expect_scheduler_equals_stored(last);
+  slice_policy_state state;
+  ASSERT_TRUE(service->read(to_du_cell_index(0), state));
+  EXPECT_TRUE(state.override_limits.empty());
+
+  // An override again, and an E2 control that repeats the stored values of the overridden slice: the later control
+  // wins, although it changes nothing in the stored configuration.
+  ASSERT_TRUE(control_over_e3(2, 12, std::nullopt, 1000).positive);
+  EXPECT_EQ(last.slice1.max_rbs, rbs_of(12));
+  const unsigned stored_min_ratio = 100 * slice1_min_rbs / nof_prbs + 1;
+  const unsigned stored_max_ratio = 100 * slice1_max_rbs / nof_prbs + 1;
+  ASSERT_EQ(rbs_of(stored_min_ratio), slice1_min_rbs);
+  ASSERT_EQ(rbs_of(stored_max_ratio), slice1_max_rbs);
+  ASSERT_TRUE(control_over_e2_rc(stored_min_ratio, stored_max_ratio, std::nullopt).positive);
+  EXPECT_EQ(last.slice1.max_rbs, slice1_max_rbs);
+  expect_scheduler_equals_stored(last);
+  // Long after the validity of the override would have ended, nothing returns.
+  for (unsigned i = 0; i != 30; ++i) {
+    expect_scheduler_equals_stored(step());
+  }
+}
+
+TEST_F(slice_policy_test, requests_that_the_core_refuses_change_nothing)
+{
+  const auto status_of = [this](slice_policy_request request) {
+    std::optional<slice_policy_outcome> outcome;
+    service->execute(request, [&outcome](const slice_policy_outcome& result) { outcome = result; });
+    EXPECT_TRUE(outcome.has_value()) << "a refusal is answered during the call";
+    return outcome.value_or(slice_policy_outcome{}).status;
+  };
+  slice_policy_request request;
+  EXPECT_EQ(status_of(request), control_status::invalid_request);
+  request.groups = {group(1, 30, 20)};
+  EXPECT_EQ(status_of(request), control_status::invalid_request);
+  request.groups = {group(1, 10, 20, 15)};
+  EXPECT_EQ(status_of(request), control_status::invalid_request);
+  request.groups = {group(1, 10, 101)};
+  EXPECT_EQ(status_of(request), control_status::invalid_request);
+  request.groups = {group(1, 10, 20)};
+  request.groups[0].maximum_ratio.reset();
+  EXPECT_EQ(status_of(request), control_status::invalid_request);
+  request.groups = {group(1, 10, 20)};
+  request.groups[0].policy_members_list.clear();
+  EXPECT_EQ(status_of(request), control_status::invalid_request);
+  request.groups = {group(1, 10, 20)};
+  request.cell   = to_du_cell_index(3);
+  EXPECT_EQ(status_of(request), control_status::invalid_request);
+  request.cell.reset();
+  request.nr_cgi = nr_cell_global_id_t{plmn_identity::test_value(), nr_cell_identity::create(1).value()};
+  EXPECT_EQ(status_of(request), control_status::invalid_request);
+
+  for (unsigned i = 0; i != 3; ++i) {
+    expect_scheduler_equals_stored(step());
+  }
+  EXPECT_EQ(last.slice1.max_rbs, slice1_max_rbs);
+  EXPECT_TRUE(store.commits.empty());
+  EXPECT_FALSE(service->has_pending());
+}
+
+TEST(slice_policy_authority_test, an_interface_that_is_not_authorised_is_refused)
+{
+  slice_bench         bench;
+  slice_policy_config config;
+  config.slot_control  = bench.plane;
+  config.cells         = {{to_du_cell_index(0), bench.nr_cgi, bench.nof_prbs}};
+  config.e3_authorised = false;
+  auto service         = create_slice_policy_service(config);
+  ASSERT_NE(service, nullptr);
+  slice_policy_request request;
+  request.groups           = {slice_bench::group(1, 10, 20)};
+  request.origin.interface = control_interface::e3;
+  std::optional<slice_policy_outcome> outcome;
+  service->execute(request, [&outcome](const slice_policy_outcome& result) { outcome = result; });
+  ASSERT_TRUE(outcome.has_value());
+  EXPECT_EQ(outcome->status, control_status::not_authorised);
+  EXPECT_FALSE(service->authorises(request.origin));
+  request.origin.interface = control_interface::e2;
+  EXPECT_TRUE(service->authorises(request.origin));
+}
+
+/// A quota on the default RRM policy member, which is what a dApp names on a cell without configured slices, is
+/// reverted at the end of its validity, and never reaches the slice of the signalling bearers.
+TEST_F(slice_policy_test, a_timed_quota_on_the_default_slice_is_reverted_and_spares_the_signalling_slice)
+{
+  const slot_view before = last;
+  ASSERT_EQ(before.default_drb.sst, 0U);
+  ASSERT_EQ(before.default_drb.max_rbs, nof_prbs);
+  ASSERT_EQ(before.srb.min_rbs, nof_prbs);
+
+  rrm_policy_ratio_group quota;
+  quota.policy_members_list          = {rrm_policy_member{plmn_identity::test_value(), s_nssai_t{}}};
+  quota.minimum_ratio                = 0;
+  quota.maximum_ratio                = 25;
+  const uint64_t             start   = last.slot_count;
+  const slice_policy_outcome outcome = apply(quota, std::nullopt, 8);
+  ASSERT_EQ(outcome.status, control_status::applied);
+  EXPECT_EQ(last.default_drb.max_rbs, rbs_of(25));
+  EXPECT_EQ(last.srb.min_rbs, nof_prbs) << "the slice of the signalling bearers keeps the cell";
+  EXPECT_EQ(last.srb.max_rbs, nof_prbs);
+  while (last.slot_count < start + 8) {
+    EXPECT_EQ(step().default_drb.max_rbs, rbs_of(25));
+  }
+  const slot_view after = step();
+  EXPECT_EQ(after.default_drb.max_rbs, nof_prbs) << "the default slice returns to its limits";
+  EXPECT_EQ(after.default_drb.min_rbs, before.default_drb.min_rbs);
+  EXPECT_EQ(after.srb.min_rbs, nof_prbs);
+  expect_scheduler_equals_stored(after);
+}
+
+/// The PUSCH RBs of a slice in a slot are those of the PUSCHs of the slot, which were granted some slots before.
+TEST_F(slice_policy_test, the_snapshot_states_the_pusch_rbs_that_a_slice_holds_in_the_slot)
+{
+  unsigned nof_slots_with_pusch = 0;
+  unsigned reported_rbs         = 0;
+  unsigned granted_rbs          = 0;
+  // RBs of the PUSCHs of the UE by the slot that they are granted for.
+  std::map<uint64_t, unsigned> pusch_rbs_by_slot;
+  for (unsigned i = 0; i != 200; ++i) {
+    push_bsr(ul_bsr_indication_message{to_du_cell_index(0),
+                                       to_du_ue_index(0),
+                                       rnti,
+                                       bsr_format::SHORT_BSR,
+                                       {ul_bsr_lcg_report{uint_to_lcg_id(2), 50000}}});
+    const slot_view view   = step();
+    const auto*     result = last_sched_result();
+    ASSERT_NE(result, nullptr);
+    for (const auto& pusch : result->ul.puschs) {
+      if (pusch.pusch_cfg.rnti == rnti) {
+        pusch_rbs_by_slot[view.slot_count] += pusch.pusch_cfg.rbs.type1().length();
+      }
+    }
+    if (view.slice1.pusch_rbs != 0) {
+      ++nof_slots_with_pusch;
+      reported_rbs += view.slice1.pusch_rbs;
+    }
+    const auto     found   = pusch_rbs_by_slot.find(view.slot_count);
+    const unsigned in_slot = found != pusch_rbs_by_slot.end() ? found->second : 0;
+    granted_rbs += in_slot;
+    EXPECT_EQ(view.slice1.pusch_rbs, in_slot) << "slot " << view.slot_count;
+  }
+  EXPECT_GT(nof_slots_with_pusch, 10U);
+  EXPECT_EQ(reported_rbs, granted_rbs);
+}

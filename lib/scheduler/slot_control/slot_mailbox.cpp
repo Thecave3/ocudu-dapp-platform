@@ -460,6 +460,11 @@ void slot_cell_control_impl::apply(const queued_actuation& entry,
     revert.target_count = entry.target_count;
     revert.client       = entry.client;
   } else {
+    if (revert.active and actuation.kind == slot_actuation_kind::slice_allocation) {
+      // A slice allocation without a validity ends the timed one in force: the limits that the timed one replaced
+      // return first, so that the slices that this actuation does not name are back at their configured limits.
+      handler.apply(revert.baseline);
+    }
     revert.active = false;
   }
 

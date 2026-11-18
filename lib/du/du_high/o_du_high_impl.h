@@ -14,6 +14,7 @@
 #include "ocudu/e2/e2.h"
 #include "ocudu/fapi_adaptor/mac/mac_fapi_fastpath_adaptor.h"
 #include "ocudu/ran_functions/llc/llc_service.h"
+#include "ocudu/ran_functions/slice_policy/slice_policy_service.h"
 
 namespace ocudu {
 
@@ -64,6 +65,11 @@ public:
   /// The core is disconnected from the resolver before the DU high goes.
   void set_llc_service(std::shared_ptr<llc::llc_service> service, std::unique_ptr<llc::ue_id_resolver> resolver);
 
+  /// \brief Binds the slice policy core to the stored configuration of the DU manager of this DU.
+  ///
+  /// The DU high is set before. The core is unbound before the DU high goes.
+  void set_slice_policy(std::shared_ptr<ran_functions::slice_policy_service> service);
+
   /// Returns the MAC result notifier of this O-RAN DU high.
   mac_result_notifier& get_mac_result_notifier() { return *du_high_result_notifier; }
 
@@ -81,6 +87,8 @@ private:
   std::unique_ptr<du_f1_setup_complete_notifier>           f1_setup_e2_adapter;
   std::shared_ptr<llc::llc_service>                        llc_service;
   std::unique_ptr<llc::ue_id_resolver>                     llc_ue_id_resolver;
+  std::shared_ptr<ran_functions::slice_policy_service>     slice_policy;
+  std::unique_ptr<ran_functions::slice_policy_store>       slice_policy_store;
 };
 
 } // namespace odu

@@ -213,6 +213,7 @@ std::unique_ptr<o_du_high> ocudu::odu::make_o_du_high(const o_du_high_config&  c
                            std::make_unique<f1ap_llc_ue_id_resolver>(du_high_no_e2->get_f1ap_ue_id_translator()));
     }
     odu->set_du_high(std::move(du_high_no_e2));
+    odu->set_slice_policy(odu_dependencies.slice_policy);
     logger->info("DU created successfully");
 
     return odu;
@@ -237,7 +238,8 @@ std::unique_ptr<o_du_high> ocudu::odu::make_o_du_high(const o_du_high_config&  c
                         .node_component_config_provider = std::move(collector),
                         .logger                         = ocudulog::fetch_basic_logger("E2-DU"),
                         .dapp_e3_bridge                 = odu_dependencies.e2sm_dapp_bridge,
-                        .llc_service                    = odu_dependencies.llc_service});
+                        .llc_service                    = odu_dependencies.llc_service,
+                        .slice_policy                   = odu_dependencies.slice_policy});
   if (odu_dependencies.llc_service != nullptr) {
     odu->set_llc_service(odu_dependencies.llc_service,
                          std::make_unique<f1ap_llc_ue_id_resolver>(du_hi->get_f1ap_ue_id_translator()));
@@ -245,6 +247,7 @@ std::unique_ptr<o_du_high> ocudu::odu::make_o_du_high(const o_du_high_config&  c
 
   odu->set_e2_components(std::move(e2agent), std::move(adapter));
   odu->set_du_high(std::move(du_hi));
+  odu->set_slice_policy(odu_dependencies.slice_policy);
   logger->info("DU created successfully");
 
   return odu;

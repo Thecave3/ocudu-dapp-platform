@@ -27,6 +27,10 @@ class scheduler_dapp_hook_provider;
 class scheduler_dapp_interference_cache;
 class quiet_reservation_manager;
 class slot_control_plane;
+namespace ran_functions {
+class slice_policy_service;
+} // namespace ran_functions
+
 namespace llc {
 class llc_service;
 } // namespace llc
@@ -301,6 +305,9 @@ struct dapp_service_config {
   /// Core of the Lower Layers Control RAN function, shared with the E2 agent of the DU. Set by the application when
   /// \c e3ap_sctp is configured with \c llc, or when the E2 agent serves E2SM-LLC.
   std::shared_ptr<llc::llc_service>              llc_service;
+  /// Core of the slice-level PRB quota of the DU, shared with its E2 agent and its operator commands. RAN function 15
+  /// of the E3AP endpoint is its E3 adapter.
+  std::shared_ptr<ran_functions::slice_policy_service> slice_policy;
   /// Worker that drains the seams, when the application created it for the Lower Layers Control core. The service
   /// creates its own otherwise.
   std::shared_ptr<seams::seam_drain_worker>      seam_worker;

@@ -6,6 +6,7 @@
 #include "common/e2ap_asn1_packer.h"
 #include "lib/e2/common/e2ap_asn1_utils.h"
 #include "lib/e2/e2sm/e2sm_ccc/e2sm_ccc_asn1_packer.h"
+#include "lib/e2/e2sm/e2sm_rc/e2sm_rc_control_action_du_executor.h"
 #include "lib/e2/procedures/e2ap_ric_control_procedure.h"
 #include "tests/unittests/e2/common/e2_test_helpers.h"
 #include "ocudu/support/async/async_test_utils.h"
@@ -55,7 +56,7 @@ TEST_F(e2_test_setup, ric_control_procedure_setup)
   ASSERT_EQ(ack->ran_function_id, 3);
   e2->handle_e2_disconnection_request();
 
-  odu::du_mac_sched_control_config& ctrl_config = du_rc_param_configurator->config;
+  const auto& ctrl_config = slice_policy->config;
   ASSERT_EQ(ctrl_config.rrm_policy_ratio_list.size(), rrm_policy_ratio_list_def.size());
   for (unsigned g = 0, k = ctrl_config.rrm_policy_ratio_list.size(); g < k; ++g) {
     const auto& rrm_policy_ratio_def = rrm_policy_ratio_list_def[g];
@@ -105,7 +106,7 @@ TEST_F(e2_test_setup, ric_control_procedure_rejects_invalid_plmn)
   const auto& fail = msg.pdu.unsuccessful_outcome().value.ric_ctrl_fail();
   ASSERT_EQ(fail->cause.type().value, asn1::e2ap::cause_c::types_opts::ric_request);
   ASSERT_EQ(fail->cause.ric_request().value, asn1::e2ap::cause_ric_request_e::options::ctrl_msg_invalid);
-  ASSERT_TRUE(du_rc_param_configurator->config.rrm_policy_ratio_list.empty());
+  ASSERT_TRUE(slice_policy->config.rrm_policy_ratio_list.empty());
   e2->handle_e2_disconnection_request();
 }
 
@@ -128,7 +129,7 @@ TEST_F(e2_test_setup, ric_control_procedure_rejects_oversized_sd)
   const auto& fail = msg.pdu.unsuccessful_outcome().value.ric_ctrl_fail();
   ASSERT_EQ(fail->cause.type().value, asn1::e2ap::cause_c::types_opts::ric_request);
   ASSERT_EQ(fail->cause.ric_request().value, asn1::e2ap::cause_ric_request_e::options::ctrl_msg_invalid);
-  ASSERT_TRUE(du_rc_param_configurator->config.rrm_policy_ratio_list.empty());
+  ASSERT_TRUE(slice_policy->config.rrm_policy_ratio_list.empty());
   e2->handle_e2_disconnection_request();
 }
 
@@ -151,7 +152,7 @@ TEST_F(e2_test_setup, ric_control_procedure_rejects_out_of_range_prb_ratio)
   const auto& fail = msg.pdu.unsuccessful_outcome().value.ric_ctrl_fail();
   ASSERT_EQ(fail->cause.type().value, asn1::e2ap::cause_c::types_opts::ric_request);
   ASSERT_EQ(fail->cause.ric_request().value, asn1::e2ap::cause_ric_request_e::options::ctrl_msg_invalid);
-  ASSERT_TRUE(du_rc_param_configurator->config.rrm_policy_ratio_list.empty());
+  ASSERT_TRUE(slice_policy->config.rrm_policy_ratio_list.empty());
   e2->handle_e2_disconnection_request();
 }
 
@@ -174,7 +175,7 @@ TEST_F(e2_test_setup, ric_control_procedure_rejects_oversized_sst)
   const auto& fail = msg.pdu.unsuccessful_outcome().value.ric_ctrl_fail();
   ASSERT_EQ(fail->cause.type().value, asn1::e2ap::cause_c::types_opts::ric_request);
   ASSERT_EQ(fail->cause.ric_request().value, asn1::e2ap::cause_ric_request_e::options::ctrl_msg_invalid);
-  ASSERT_TRUE(du_rc_param_configurator->config.rrm_policy_ratio_list.empty());
+  ASSERT_TRUE(slice_policy->config.rrm_policy_ratio_list.empty());
   e2->handle_e2_disconnection_request();
 }
 
@@ -197,7 +198,7 @@ TEST_F(e2_test_setup, ric_control_procedure_rejects_ran_parameter_structure)
   const auto& fail = msg.pdu.unsuccessful_outcome().value.ric_ctrl_fail();
   ASSERT_EQ(fail->cause.type().value, asn1::e2ap::cause_c::types_opts::ric_request);
   ASSERT_EQ(fail->cause.ric_request().value, asn1::e2ap::cause_ric_request_e::options::ctrl_msg_invalid);
-  ASSERT_TRUE(du_rc_param_configurator->config.rrm_policy_ratio_list.empty());
+  ASSERT_TRUE(slice_policy->config.rrm_policy_ratio_list.empty());
   e2->handle_e2_disconnection_request();
 }
 
@@ -220,7 +221,7 @@ TEST_F(e2_test_setup, ric_control_procedure_rejects_wrong_ran_parameter_value_ty
   const auto& fail = msg.pdu.unsuccessful_outcome().value.ric_ctrl_fail();
   ASSERT_EQ(fail->cause.type().value, asn1::e2ap::cause_c::types_opts::ric_request);
   ASSERT_EQ(fail->cause.ric_request().value, asn1::e2ap::cause_ric_request_e::options::ctrl_msg_invalid);
-  ASSERT_TRUE(du_rc_param_configurator->config.rrm_policy_ratio_list.empty());
+  ASSERT_TRUE(slice_policy->config.rrm_policy_ratio_list.empty());
   e2->handle_e2_disconnection_request();
 }
 
@@ -242,7 +243,7 @@ TEST_F(e2_test_setup, ric_control_procedure_rejects_absent_ran_parameter_value)
   const auto& fail = msg.pdu.unsuccessful_outcome().value.ric_ctrl_fail();
   ASSERT_EQ(fail->cause.type().value, asn1::e2ap::cause_c::types_opts::ric_request);
   ASSERT_EQ(fail->cause.ric_request().value, asn1::e2ap::cause_ric_request_e::options::ctrl_msg_invalid);
-  ASSERT_TRUE(du_rc_param_configurator->config.rrm_policy_ratio_list.empty());
+  ASSERT_TRUE(slice_policy->config.rrm_policy_ratio_list.empty());
   e2->handle_e2_disconnection_request();
 }
 
@@ -261,7 +262,7 @@ TEST_F(e2_test_setup, ric_control_procedure_rejects_policy_member_without_group)
   const auto& fail = msg.pdu.unsuccessful_outcome().value.ric_ctrl_fail();
   ASSERT_EQ(fail->cause.type().value, asn1::e2ap::cause_c::types_opts::ric_request);
   ASSERT_EQ(fail->cause.ric_request().value, asn1::e2ap::cause_ric_request_e::options::ctrl_msg_invalid);
-  ASSERT_TRUE(du_rc_param_configurator->config.rrm_policy_ratio_list.empty());
+  ASSERT_TRUE(slice_policy->config.rrm_policy_ratio_list.empty());
   e2->handle_e2_disconnection_request();
 }
 
@@ -280,7 +281,7 @@ TEST_F(e2_test_setup, ric_control_procedure_rejects_plmn_without_policy_member)
   const auto& fail = msg.pdu.unsuccessful_outcome().value.ric_ctrl_fail();
   ASSERT_EQ(fail->cause.type().value, asn1::e2ap::cause_c::types_opts::ric_request);
   ASSERT_EQ(fail->cause.ric_request().value, asn1::e2ap::cause_ric_request_e::options::ctrl_msg_invalid);
-  ASSERT_TRUE(du_rc_param_configurator->config.rrm_policy_ratio_list.empty());
+  ASSERT_TRUE(slice_policy->config.rrm_policy_ratio_list.empty());
   e2->handle_e2_disconnection_request();
 }
 
@@ -317,7 +318,7 @@ TEST_F(e2_test_setup, ric_control_procedure_packed)
   ASSERT_EQ(msg.pdu.type().value, asn1::e2ap::e2ap_pdu_c::types_opts::successful_outcome);
   e2->handle_e2_disconnection_request();
 
-  odu::du_mac_sched_control_config& ctrl_config = du_rc_param_configurator->config;
+  const auto& ctrl_config = slice_policy->config;
 
   ASSERT_EQ(ctrl_config.rrm_policy_ratio_list.size(), 1);
   const auto& rrm_policy_ratio = ctrl_config.rrm_policy_ratio_list[0];
@@ -444,7 +445,7 @@ TEST_F(e2_test_setup, ric_control_procedure_without_ack_request_is_acknowledged)
   ASSERT_EQ(msg.pdu.type().value, asn1::e2ap::e2ap_pdu_c::types_opts::successful_outcome);
   ASSERT_EQ(msg.pdu.successful_outcome().value.type(),
             asn1::e2ap::e2ap_elem_procs_o::successful_outcome_c::types_opts::ric_ctrl_ack);
-  ASSERT_EQ(du_rc_param_configurator->config.rrm_policy_ratio_list.size(), 1);
+  ASSERT_EQ(slice_policy->config.rrm_policy_ratio_list.size(), 1);
   e2->handle_e2_disconnection_request();
 }
 
@@ -461,7 +462,7 @@ TEST_F(e2_test_setup, ric_control_procedure_with_no_ack_request_is_not_acknowled
   ASSERT_NE(msg.pdu.type().value, asn1::e2ap::e2ap_pdu_c::types_opts::unsuccessful_outcome);
 
   // The control is executed all the same.
-  ASSERT_EQ(du_rc_param_configurator->config.rrm_policy_ratio_list.size(), 1);
+  ASSERT_EQ(slice_policy->config.rrm_policy_ratio_list.size(), 1);
   e2->handle_e2_disconnection_request();
 }
 
@@ -520,7 +521,7 @@ TEST_F(e2_test_setup, ric_control_procedure_with_unknown_ran_function_is_failed)
 
   ASSERT_TRUE(is_ric_control_failure(e2_client->last_tx_e2_pdu));
   ASSERT_EQ(get_ric_request_cause(e2_client->last_tx_e2_pdu), asn1::e2ap::cause_ric_request_e::ran_function_id_invalid);
-  ASSERT_TRUE(du_rc_param_configurator->config.rrm_policy_ratio_list.empty());
+  ASSERT_TRUE(slice_policy->config.rrm_policy_ratio_list.empty());
   e2->handle_e2_disconnection_request();
 }
 
@@ -553,7 +554,7 @@ TEST_F(e2_test_setup, ric_control_procedure_with_unsupported_request_is_failed)
 
   ASSERT_TRUE(is_ric_control_failure(e2_client->last_tx_e2_pdu));
   ASSERT_EQ(get_ric_request_cause(e2_client->last_tx_e2_pdu), asn1::e2ap::cause_ric_request_e::ctrl_msg_invalid);
-  ASSERT_TRUE(du_rc_param_configurator->config.rrm_policy_ratio_list.empty());
+  ASSERT_TRUE(slice_policy->config.rrm_policy_ratio_list.empty());
   e2->handle_e2_disconnection_request();
 }
 
@@ -615,4 +616,176 @@ TEST(e2sm_ccc_ric_control_response_test, failure_outcome_is_packed_in_the_failur
   ASSERT_GT(e2_response.failure->ric_ctrl_outcome.size(), 0);
   ASSERT_FALSE(e2_response.ack->ric_ctrl_outcome_present);
   ASSERT_EQ(e2_response.ack->ric_ctrl_outcome.size(), 0);
+}
+
+namespace {
+
+/// Appends RAN parameters of integer value to the top level of the control message of a RIC Control Request.
+void add_slot_params(e2_message& msg, const std::vector<std::pair<e2sm_rc_slot_param, int64_t>>& params)
+{
+  auto&                          request = msg.pdu.init_msg().value.ric_ctrl_request();
+  asn1::e2sm::e2sm_rc_ctrl_msg_s ctrl_msg;
+  asn1::cbit_ref                 reader(request->ric_ctrl_msg);
+  ASSERT_EQ(asn1::unpack(ctrl_msg, reader), asn1::OCUDUASN_SUCCESS);
+  for (const auto& [id, value] : params) {
+    asn1::e2sm::e2sm_rc_ctrl_msg_format1_item_s item;
+    item.ran_param_id                                                                   = static_cast<uint64_t>(id);
+    item.ran_param_value_type.set_ran_p_choice_elem_false().ran_param_value_present     = true;
+    item.ran_param_value_type.ran_p_choice_elem_false().ran_param_value.set_value_int() = value;
+    ctrl_msg.ric_ctrl_msg_formats.ctrl_msg_format1().ran_p_list.push_back(item);
+  }
+  ocudu::byte_buffer buffer;
+  asn1::bit_ref      writer(buffer);
+  ASSERT_EQ(asn1::pack(writer, ctrl_msg), asn1::OCUDUASN_SUCCESS);
+  ASSERT_TRUE(request->ric_ctrl_msg.resize(buffer.length()));
+  std::copy(buffer.begin(), buffer.end(), request->ric_ctrl_msg.begin());
+}
+
+/// Reads the RAN parameters of the control outcome of an E2SM-RC answer.
+std::map<e2sm_rc_slot_param, int64_t> outcome_params(const asn1::unbounded_octstring<true>& octets)
+{
+  std::map<e2sm_rc_slot_param, int64_t> params;
+  asn1::e2sm::e2sm_rc_ctrl_outcome_s    outcome;
+  asn1::cbit_ref                        reader(octets);
+  EXPECT_EQ(asn1::unpack(outcome, reader), asn1::OCUDUASN_SUCCESS);
+  for (const auto& item : outcome.ric_ctrl_outcome_formats.ctrl_outcome_format1().ran_p_list) {
+    params[static_cast<e2sm_rc_slot_param>(item.ran_param_id)] = item.ran_param_value.value_int();
+  }
+  return params;
+}
+
+} // namespace
+
+TEST_F(e2_test_setup, slice_quota_reaches_the_slice_policy_core_as_a_request_of_the_e2_interface)
+{
+  e2->handle_e2_tnl_connection_request();
+  e2->handle_message(generate_ric_control_request_style2_action6(test_logger, make_rrm_policy_ratio_list()));
+
+  ASSERT_EQ(slice_policy->requests.size(), 1U);
+  const auto& request = slice_policy->requests[0];
+  EXPECT_EQ(request.origin.interface, ran_functions::control_interface::e2);
+  // The quota is slice level: the request names no cell and no UE, and no target.
+  EXPECT_FALSE(request.cell.has_value());
+  EXPECT_FALSE(request.nr_cgi.has_value());
+  EXPECT_FALSE(request.target.has_value());
+  EXPECT_EQ(request.validity_slots, 0U);
+  // The per-UE scheduler configuration of the DU is not touched.
+  EXPECT_TRUE(du_rc_param_configurator->config.rrm_policy_ratio_list.empty());
+  e2->handle_e2_disconnection_request();
+}
+
+TEST_F(e2_test_setup, slice_quota_with_a_target_slot_is_acknowledged_with_the_slot_of_the_application)
+{
+  e2->handle_e2_tnl_connection_request();
+  e2_message request_msg = generate_ric_control_request_style2_action6(test_logger, make_rrm_policy_ratio_list());
+  add_slot_params(request_msg,
+                  {{e2sm_rc_slot_param::target_hyper_sfn, 1},
+                   {e2sm_rc_slot_param::target_sfn, 512},
+                   {e2sm_rc_slot_param::target_slot, 7},
+                   {e2sm_rc_slot_param::validity_slots, 40}});
+  e2->handle_message(request_msg);
+
+  ASSERT_EQ(slice_policy->requests.size(), 1U);
+  const auto& request = slice_policy->requests[0];
+  ASSERT_TRUE(request.target.has_value());
+  EXPECT_EQ(request.target->kind, slot_target::kind_t::absolute);
+  EXPECT_TRUE(request.target->has_hyper_sfn);
+  EXPECT_EQ(request.target->hyper_sfn, 1U);
+  EXPECT_EQ(request.target->sfn, 512U);
+  EXPECT_EQ(request.target->slot, 7U);
+  EXPECT_EQ(request.validity_slots, 40U);
+
+  const e2_message& msg = e2_client->last_tx_e2_pdu;
+  ASSERT_EQ(msg.pdu.type().value, asn1::e2ap::e2ap_pdu_c::types_opts::successful_outcome);
+  const auto& ack = msg.pdu.successful_outcome().value.ric_ctrl_ack();
+  ASSERT_TRUE(ack->ric_ctrl_outcome_present);
+  const auto params = outcome_params(ack->ric_ctrl_outcome);
+  ASSERT_EQ(params.size(), 4U);
+  EXPECT_EQ(params.at(e2sm_rc_slot_param::applied_hyper_sfn), 1);
+  EXPECT_EQ(params.at(e2sm_rc_slot_param::applied_sfn), 512);
+  EXPECT_EQ(params.at(e2sm_rc_slot_param::applied_slot), 7);
+  EXPECT_EQ(params.at(e2sm_rc_slot_param::applied_slot_utc_ns), 1'700'000'000'123'456'789LL);
+  e2->handle_e2_disconnection_request();
+}
+
+TEST_F(e2_test_setup, slice_quota_with_a_relative_target_and_without_hyper_sfn)
+{
+  e2->handle_e2_tnl_connection_request();
+  e2_message relative = generate_ric_control_request_style2_action6(test_logger, make_rrm_policy_ratio_list());
+  add_slot_params(relative, {{e2sm_rc_slot_param::target_relative_slots, 12}});
+  e2->handle_message(relative);
+  ASSERT_EQ(slice_policy->requests.size(), 1U);
+  ASSERT_TRUE(slice_policy->requests[0].target.has_value());
+  EXPECT_EQ(slice_policy->requests[0].target->kind, slot_target::kind_t::relative);
+  EXPECT_EQ(slice_policy->requests[0].target->relative_slots, 12U);
+
+  e2_message absolute = generate_ric_control_request_style2_action6(test_logger, make_rrm_policy_ratio_list());
+  add_slot_params(absolute, {{e2sm_rc_slot_param::target_sfn, 3}, {e2sm_rc_slot_param::target_slot, 19}});
+  e2->handle_message(absolute);
+  ASSERT_EQ(slice_policy->requests.size(), 2U);
+  ASSERT_TRUE(slice_policy->requests[1].target.has_value());
+  EXPECT_EQ(slice_policy->requests[1].target->kind, slot_target::kind_t::absolute);
+  EXPECT_FALSE(slice_policy->requests[1].target->has_hyper_sfn);
+  e2->handle_e2_disconnection_request();
+}
+
+TEST_F(e2_test_setup, slice_quota_with_an_inconsistent_target_is_failed_and_does_not_reach_the_core)
+{
+  e2->handle_e2_tnl_connection_request();
+  const std::vector<std::vector<std::pair<e2sm_rc_slot_param, int64_t>>> cases = {
+      // A relative and an absolute target.
+      {{e2sm_rc_slot_param::target_relative_slots, 4}, {e2sm_rc_slot_param::target_sfn, 1}},
+      // An absolute target without its slot, and one with the hyper SFN alone.
+      {{e2sm_rc_slot_param::target_sfn, 1}},
+      {{e2sm_rc_slot_param::target_hyper_sfn, 1}},
+      // Values outside the slot grid and outside the range of the slot mailbox.
+      {{e2sm_rc_slot_param::target_relative_slots, 0}},
+      {{e2sm_rc_slot_param::target_relative_slots, 20481}},
+      {{e2sm_rc_slot_param::target_sfn, 1024}, {e2sm_rc_slot_param::target_slot, 0}},
+      {{e2sm_rc_slot_param::target_sfn, 1}, {e2sm_rc_slot_param::target_slot, 160}},
+      {{e2sm_rc_slot_param::validity_slots, -1}}};
+  for (const auto& params : cases) {
+    e2_message request_msg = generate_ric_control_request_style2_action6(test_logger, make_rrm_policy_ratio_list());
+    add_slot_params(request_msg, params);
+    e2->handle_message(request_msg);
+    ASSERT_TRUE(is_ric_control_failure(e2_client->last_tx_e2_pdu));
+    EXPECT_EQ(get_ric_request_cause(e2_client->last_tx_e2_pdu), asn1::e2ap::cause_ric_request_e::ctrl_msg_invalid);
+    EXPECT_TRUE(slice_policy->requests.empty());
+  }
+  e2->handle_e2_disconnection_request();
+}
+
+TEST_F(e2_test_setup, slice_quota_that_misses_its_target_is_failed_with_the_slot_seen)
+{
+  e2->handle_e2_tnl_connection_request();
+  slice_policy->next_outcome.status = ran_functions::control_status::target_slot_missed;
+  e2_message request_msg = generate_ric_control_request_style2_action6(test_logger, make_rrm_policy_ratio_list());
+  add_slot_params(request_msg, {{e2sm_rc_slot_param::target_sfn, 3}, {e2sm_rc_slot_param::target_slot, 19}});
+  e2->handle_message(request_msg);
+
+  ASSERT_TRUE(is_ric_control_failure(e2_client->last_tx_e2_pdu));
+  EXPECT_EQ(get_ric_request_cause(e2_client->last_tx_e2_pdu), asn1::e2ap::cause_ric_request_e::ctrl_failed_to_execute);
+  const auto& failure = e2_client->last_tx_e2_pdu.pdu.unsuccessful_outcome().value.ric_ctrl_fail();
+  ASSERT_TRUE(failure->ric_ctrl_outcome_present);
+  EXPECT_EQ(outcome_params(failure->ric_ctrl_outcome).at(e2sm_rc_slot_param::applied_sfn), 512);
+  e2->handle_e2_disconnection_request();
+}
+
+TEST_F(e2_test_setup, slice_quota_is_answered_when_the_scheduler_acted_and_the_agent_collects_the_outcome)
+{
+  e2->handle_e2_tnl_connection_request();
+  // The core answers at its fourth poll, as when the scheduler reaches the target slot three ticks later.
+  slice_policy->polls_before_answer = 4;
+  e2_client->last_tx_e2_pdu         = {};
+  e2->handle_message(generate_ric_control_request_style2_action6(test_logger, make_rrm_policy_ratio_list()));
+  ASSERT_EQ(slice_policy->requests.size(), 1U);
+  for (unsigned i = 0; i != 3; ++i) {
+    EXPECT_NE(e2_client->last_tx_e2_pdu.pdu.type().value, asn1::e2ap::e2ap_pdu_c::types_opts::successful_outcome)
+        << "tick " << i;
+    timers.tick();
+    task_worker.run_pending_tasks();
+  }
+  ASSERT_EQ(e2_client->last_tx_e2_pdu.pdu.type().value, asn1::e2ap::e2ap_pdu_c::types_opts::successful_outcome);
+  EXPECT_EQ(slice_policy->nof_polls, 4U);
+  e2->handle_e2_disconnection_request();
 }

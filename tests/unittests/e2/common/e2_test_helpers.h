@@ -31,6 +31,7 @@
 #include "ocudu/e2/gateways/e2_connection_client.h"
 #include "ocudu/f1ap/du/f1ap_du.h"
 #include "ocudu/pcap/dlt_pcap.h"
+#include "ocudu/ran_functions/slice_policy/slice_policy_service.h"
 #include "ocudu/support/executors/manual_task_worker.h"
 #include "ocudu/support/timers.h"
 #include <gtest/gtest.h>
@@ -1113,6 +1114,70 @@ public:
   odu::du_mac_sched_control_config config;
 };
 
+/// \brief Slice policy core of the tests: it keeps what the executors ask for and answers at once.
+///
+/// It validates nothing. The validation of the core has its own tests.
+class dummy_slice_policy_service : public ran_functions::slice_policy_service
+{
+public:
+  /// Groups of the last request, under the name that the DU request used to give them.
+  struct last_request {
+    std::vector<rrm_policy_ratio_group> rrm_policy_ratio_list;
+  };
+
+  dummy_slice_policy_service()
+  {
+    next_outcome.status          = ran_functions::control_status::applied;
+    next_outcome.slot.hyper_sfn  = 1;
+    next_outcome.slot.sfn        = 512;
+    next_outcome.slot.slot       = 7;
+    next_outcome.slot.numerology = 1;
+    next_outcome.utc_ns          = 1'700'000'000'123'456'789ULL;
+  }
+
+  const std::vector<ran_functions::slice_policy_cell>& cells() const noexcept override { return cell_list; }
+  unsigned minimum_lead_slots(du_cell_index_t cell_index) const noexcept override { return 1; }
+  bool     authorises(const ran_functions::control_origin& origin) const noexcept override { return true; }
+  void     execute(const ran_functions::slice_policy_request& request,
+                   ran_functions::slice_policy_completion     on_outcome) override
+  {
+    requests.push_back(request);
+    config.rrm_policy_ratio_list = request.groups;
+    if (polls_before_answer != 0) {
+      waiting.push_back(std::move(on_outcome));
+      return;
+    }
+    on_outcome(next_outcome);
+  }
+  void poll() noexcept override
+  {
+    ++nof_polls;
+    if (nof_polls < polls_before_answer) {
+      return;
+    }
+    auto ready = std::move(waiting);
+    waiting.clear();
+    for (auto& completion : ready) {
+      completion(next_outcome);
+    }
+  }
+  bool has_pending() const noexcept override { return not waiting.empty(); }
+  void set_store(ran_functions::slice_policy_store* store) noexcept override {}
+  bool read(du_cell_index_t cell_index, ran_functions::slice_policy_state& state) override { return false; }
+  ran_functions::slice_policy_stats stats() const noexcept override { return {}; }
+
+  std::vector<ran_functions::slice_policy_request> requests;
+  last_request                                     config;
+  ran_functions::slice_policy_outcome              next_outcome;
+  /// Number of polls after which the core answers, as it does when the scheduler acts. Zero: during the request.
+  unsigned polls_before_answer = 0;
+  unsigned nof_polls           = 0;
+
+private:
+  std::vector<ran_functions::slice_policy_cell>       cell_list;
+  std::vector<ran_functions::slice_policy_completion> waiting;
+};
+
 /// Dummy implementation of the CU configurator interface.
 class dummy_cu_configurator : public cu_configurator
 {
@@ -1211,6 +1276,7 @@ protected:
   std::unique_ptr<e2sm_handler>                           e2sm_kpm_packer;
   std::unique_ptr<e2sm_rc_asn1_packer>                    e2sm_rc_packer;
   std::unique_ptr<dummy_du_configurator>                  du_rc_param_configurator;
+  std::shared_ptr<dummy_slice_policy_service>             slice_policy = std::make_shared<dummy_slice_policy_service>();
   std::unique_ptr<dummy_cu_configurator>                  cu_rc_param_configurator;
   std::unique_ptr<e2_subscription_manager>                e2_subscription_mngr;
   std::unique_ptr<e2_du_metrics_interface>                du_metrics;
@@ -1372,8 +1438,8 @@ class e2_test_setup : public e2_test_base
     e2sm_rc_control_service_style2 = std::make_unique<e2sm_rc_control_service>(2);
     e2sm_rc_control_service_style3 = std::make_unique<e2sm_rc_control_service>(3);
     f1ap_ue_id_mapper              = std::make_unique<dummy_f1ap_ue_id_translator>();
-    rc_control_action_2_6_executor =
-        std::make_unique<e2sm_rc_control_action_2_6_du_executor>(*du_rc_param_configurator, *f1ap_ue_id_mapper);
+    rc_control_action_2_6_executor = std::make_unique<e2sm_rc_control_action_2_6_du_executor>(
+        *du_rc_param_configurator, *f1ap_ue_id_mapper, slice_policy, factory);
     rc_control_action_3_1_executor =
         std::make_unique<e2sm_rc_control_action_3_1_cu_executor>(*cu_rc_param_configurator);
     e2sm_rc_control_service_style2->add_e2sm_rc_control_action_executor(std::move(rc_control_action_2_6_executor));
