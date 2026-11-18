@@ -1,0 +1,188 @@
+# SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
+# SPDX-License-Identifier: BSD-3-Clause-Clear
+"""Command-line front end: ``python3 -m ocudu_e3 <command>``."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+import time
+from typing import Optional
+
+from .e3ap import E3Client, E3Error, SubscriptionConfig
+from .schema import E3AP_DEFAULT_CAPABILITIES, E3AP_DEFAULT_PORT, TELEMETRY_IDS
+from .telemetry import ClassCPortableRecord, GnbMetricsJsonRecord, PuschCrcRecord, PuschSymbolsRecord
+
+
+def _client(args, reconnect: bool = False) -> E3Client:
+    return E3Client(
+        args.host,
+        args.port,
+        dapp_name=args.dapp_name,
+        schema_dir=args.schema_dir,
+        timeout=args.timeout,
+        capabilities=None if args.root_grammar else E3AP_DEFAULT_CAPABILITIES,
+        reconnect=reconnect,
+    )
+
+
+def cmd_catalog(args) -> int:
+    with _client(args) as client:
+        setup = client.setup()
+        print(f"RAN {setup.ran_identifier} (E3AP {setup.protocol_version}) assigned dApp id {setup.dapp_id}")
+        if setup.capabilities is None:
+            print("capabilities: none (root grammar only)")
+        else:
+            print(f"capabilities granted: {', '.join(sorted(setup.capabilities)) or 'none'}")
+        if setup.ran_instance is not None:
+            print(f"RAN instance {setup.ran_instance.hex()}")
+        for function in setup.ran_functions.values():
+            oid = f" (OID {function.oid})" if function.oid else ""
+            print(f"- RAN function {function.ran_function_id}: {function.name} {function.version}{oid}")
+            if function.control_ids:
+                print(f"    control identifiers: {function.control_ids}")
+            for stream in function.streams:
+                interval = f", default floor {stream.minimum_interval_us / 1000:.0f} ms" if stream.minimum_interval_us else ""
+                interval += f", hard floor {stream.hard_floor_interval_us / 1000:.0f} ms" if stream.hard_floor_interval_us else ""
+                kind = "class-C snapshot" if stream.class_c_portable else "telemetry record"
+                print(f"    telemetry {stream.telemetry_id:>2} {stream.name:<20} {kind} (interface 0x{stream.interface_id:08x}{interval})")
+                print(f"       {stream.description}")
+    return 0
+
+
+def _summarize(indication) -> str:
+    record = indication.record
+    prefix = f"[{indication.stream}] cell {indication.cell_id} seq {indication.sequence} dropped {indication.dropped_objects}"
+    if isinstance(record, PuschSymbolsRecord):
+        sinr = f"{record.sinr_db:.1f} dB" if record.sinr_db is not None else "n/a"
+        return f"{prefix} rnti 0x{record.rnti:04x} sfn {record.radio_slot.sfn}.{record.radio_slot.slot} prb {record.nof_prb} mod {record.modulation_bits} sinr {sinr} samples {len(record.equalized_symbols) // 8}"
+    if isinstance(record, PuschCrcRecord):
+        return f"{prefix} rnti 0x{record.rnti:04x} sfn {record.radio_slot.sfn}.{record.radio_slot.slot} crc {'ok' if record.crc_ok else 'KO'}"
+    if isinstance(record, GnbMetricsJsonRecord):
+        return f"{prefix} json {len(record.json_bytes)} bytes"
+    if isinstance(record, ClassCPortableRecord):
+        return f"{prefix} interface 0x{record.interface_id:08x} metadata {len(record.metadata)} B tensor {len(record.tensor)} B"
+    return f"{prefix} {type(record).__name__} rnti 0x{getattr(record, 'rnti', 0):04x}"
+
+
+def cmd_subscribe(args) -> int:
+    configs = []
+    if args.rnti:
+        rntis = [int(value, 0) for value in args.rnti]
+        configs = [SubscriptionConfig(stream, rnti_filter=rntis, cell_id=args.cell) for stream in args.stream]
+    elif args.cell is not None:
+        configs = [SubscriptionConfig(stream, cell_id=args.cell) for stream in args.stream]
+    # A subscriber runs until it is stopped, so it rides out a RAN restart unless told not to.
+    with _client(args, reconnect=not args.no_reconnect) as client:
+        client.on_disconnect = lambda reason: print(f"disconnected: {reason}", file=sys.stderr)
+        client.on_reconnect = lambda event: print(
+            f"reconnected after {event.attempts} attempt(s): dApp id {event.previous_dapp_id} -> {event.dapp_id}, "
+            f"subscriptions {event.subscriptions}" + (", RAN restarted" if event.ran_restarted else ""),
+            file=sys.stderr,
+        )
+        client.setup()
+        subscription = client.subscribe(args.stream, configs=configs, periodicity_us=args.periodicity_us)
+        granted = subscription.granted_periodicity_us
+        print(
+            f"subscription {subscription.subscription_id} -> telemetry {subscription.telemetry_ids}"
+            + (f", granted interval {granted} us" if granted is not None else ""),
+            file=sys.stderr,
+        )
+        deadline = None if args.duration is None else time.monotonic() + args.duration
+        count = 0
+        for indication in client.indications(timeout=1.0, stop=lambda: deadline is not None and time.monotonic() >= deadline):
+            count += 1
+            if args.json:
+                record = indication.record
+                payload = {
+                    "stream": indication.stream,
+                    "cell_id": indication.cell_id,
+                    "sequence": indication.sequence,
+                    "dropped_objects": indication.dropped_objects,
+                    "record": {k: v for k, v in vars(record).items() if not isinstance(v, (bytes, bytearray))},
+                }
+                print(json.dumps(payload, default=str))
+            else:
+                print(_summarize(indication))
+            if args.maximum and count >= args.maximum:
+                break
+        if not args.no_release:
+            try:
+                client.release()
+            except E3Error:
+                pass
+    return 0
+
+
+def _print_json(value) -> None:
+    print(json.dumps(value, indent=2, sort_keys=True, default=str))
+
+
+def cmd_inventory(args) -> int:
+    with _client(args) as client:
+        client.setup()
+        _print_json(client.inventory())
+    return 0
+
+
+def cmd_health(args) -> int:
+    with _client(args) as client:
+        client.setup()
+        _print_json(client.health())
+    return 0
+
+
+def cmd_metrics(args) -> int:
+    with _client(args) as client:
+        client.setup()
+        _print_json(client.metrics(args.instance, schema=args.schema))
+    return 0
+
+
+def make_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="ocudu_e3", description="OCUDU E3AP client over SCTP")
+    parser.add_argument("--host", default="127.0.0.1")
+    parser.add_argument("--port", type=int, default=E3AP_DEFAULT_PORT)
+    parser.add_argument("--schema-dir", default=None, help="directory holding the E3 ASN.1 modules")
+    parser.add_argument("--dapp-name", default="ocudu-e3-cli")
+    parser.add_argument("--timeout", type=float, default=3.0)
+    parser.add_argument("--root-grammar", action="store_true",
+                        help="request no capabilities: act as a peer of the root grammar (an unpatched libe3 dApp)")
+    commands = parser.add_subparsers(dest="command", required=True)
+
+    commands.add_parser("catalog", help="run E3 setup and list RAN functions and streams").set_defaults(func=cmd_catalog)
+
+    subscribe = commands.add_parser("subscribe", help="subscribe to telemetry and print indications")
+    subscribe.add_argument("stream", nargs="+", choices=sorted(TELEMETRY_IDS), help="telemetry stream names")
+    subscribe.add_argument("--rnti", action="append", help="restrict per-UE streams to this RNTI (repeatable)")
+    subscribe.add_argument("--cell", type=int, default=None)
+    subscribe.add_argument("--periodicity-us", type=int, default=None,
+                           help="requested interval between indications in microseconds; 0 = every event "
+                                "(the RAN raises it to the stream's hard floor and reports what it applies)")
+    subscribe.add_argument("--no-reconnect", action="store_true",
+                           help="exit when the association is lost instead of reconnecting with backoff")
+    subscribe.add_argument("--duration", type=float, default=None, help="stop after this many seconds")
+    subscribe.add_argument("--maximum", type=int, default=0, help="stop after this many indications")
+    subscribe.add_argument("--json", action="store_true", help="print one JSON object per indication")
+    subscribe.add_argument("--no-release", action="store_true")
+    subscribe.set_defaults(func=cmd_subscribe)
+
+    commands.add_parser("inventory", help="dApp inventory over the management RAN function").set_defaults(func=cmd_inventory)
+    commands.add_parser("health", help="aggregate dApp health").set_defaults(func=cmd_health)
+    metrics = commands.add_parser("metrics", help="metrics of one dApp instance")
+    metrics.add_argument("instance", help="instance identifier (32 hex digits)")
+    metrics.add_argument("--schema", action="store_true")
+    metrics.set_defaults(func=cmd_metrics)
+    return parser
+
+
+def main(argv: Optional[list] = None) -> int:
+    args = make_parser().parse_args(argv)
+    try:
+        return args.func(args)
+    except E3Error as error:
+        print(f"ocudu_e3: {error}", file=sys.stderr)
+        return 2
+    except KeyboardInterrupt:
+        return 130
