@@ -18,7 +18,7 @@
 
 namespace ocudu {
 
-enum e2sm_service_model_t { KPM, RC, CCC, DAPP, UNKNOWN_SM };
+enum e2sm_service_model_t { KPM, RC, CCC, DAPP, LLC, UNKNOWN_SM };
 
 struct e2sm_event_trigger_definition {
   enum e2sm_ric_service_type_t { REPORT, INSERT, POLICY, UNKNOWN };
@@ -222,6 +222,31 @@ public:
   /// \param[in] action is a RIC action to be setup (in binary form).
   /// \return Returns a unique_ptr to the e2sm report service.
   virtual std::unique_ptr<e2sm_report_service> get_e2sm_report_service(const ocudu::byte_buffer& action_definition) = 0;
+
+  /// \brief Check if the requested RIC action is supported with the event trigger definition of its subscription.
+  ///
+  /// The default serves the service models whose actions do not depend on the event trigger.
+  /// \param[in] ric_action is a RIC action to be setup.
+  /// \param[in] event_trigger_definition is the RIC Event Trigger Definition of the subscription (in binary form).
+  /// \return Returns true if action supported by E2SM.
+  virtual bool action_supported(const asn1::e2ap::ric_action_to_be_setup_item_s& ric_action,
+                                const ocudu::byte_buffer&                        event_trigger_definition)
+  {
+    return action_supported(ric_action);
+  }
+
+  /// \brief gets a unique_ptr to the e2sm report service for an action and the event trigger of its subscription.
+  ///
+  /// The default serves the service models whose reports do not depend on the event trigger.
+  /// \param[in] action_definition is the RIC Action Definition (in binary form).
+  /// \param[in] event_trigger_definition is the RIC Event Trigger Definition of the subscription (in binary form).
+  /// \return Returns a unique_ptr to the e2sm report service.
+  virtual std::unique_ptr<e2sm_report_service>
+  get_e2sm_report_service(const ocudu::byte_buffer& action_definition,
+                          const ocudu::byte_buffer& event_trigger_definition)
+  {
+    return get_e2sm_report_service(action_definition);
+  }
   /// \brief add an RIC control service associated with a specific style id.
   /// \param[in] control_service is a RIC control service.
   /// \return Returns true if the control service successfully added.

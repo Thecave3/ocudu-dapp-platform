@@ -568,19 +568,10 @@ refusal llc_service_impl::parse(parsed_request&             parsed,
     }
   }
 
-  // Requests with the same key share their reports.
+  // Requests with the same key, on the same slot grid of a cell, share their reports.
   parsed.key = std::to_string(static_cast<unsigned>(parsed.style)) + ":";
-  if (parsed.style == report_style::measurements) {
-    if (parsed.alignment.has_value()) {
-      parsed.key +=
-          "s" + std::to_string(parsed.alignment->every_n_slots) + "+" + std::to_string(parsed.alignment->phase);
-    } else {
-      parsed.key += "m" + std::to_string(parsed.period_ms);
-    }
-    parsed.key += ":";
-    for (const auto type : parsed.measurements) {
-      parsed.key += static_cast<char>('0' + static_cast<unsigned>(type));
-    }
+  for (const auto type : parsed.measurements) {
+    parsed.key += static_cast<char>('0' + static_cast<unsigned>(type));
   }
   parsed.key += ":";
   parsed.key.append(filter_octets.begin(), filter_octets.end());
@@ -638,7 +629,15 @@ admission llc_service_impl::subscribe(const subscription_request& request, repor
         if (request.cell.has_value() and *request.cell != cell.cfg.cell_index) {
           continue;
         }
-        const std::string key   = std::to_string(static_cast<unsigned>(cell.cfg.cell_index)) + "/" + parsed.key;
+        // A millisecond holds two to the power of the numerology slots.
+        const uint32_t every = parsed.style != report_style::measurements
+                                   ? 0
+                                   : parsed.alignment.has_value()
+                                         ? parsed.alignment->every_n_slots
+                                         : parsed.period_ms << to_numerology_value(cell.cfg.scs);
+        const uint32_t    phase = parsed.alignment.has_value() ? parsed.alignment->phase : 0;
+        const std::string key   = std::to_string(static_cast<unsigned>(cell.cfg.cell_index)) + "/" +
+                                  std::to_string(every) + "+" + std::to_string(phase) + "/" + parsed.key;
         stream*           found = nullptr;
         for (auto& candidate : streams) {
           if (candidate->key == key) {
@@ -652,14 +651,8 @@ admission llc_service_impl::subscribe(const subscription_request& request, repor
           made->cell  = cell.cfg.cell_index;
           made->style = parsed.style;
           if (parsed.style == report_style::measurements) {
-            if (parsed.alignment.has_value()) {
-              made->every = parsed.alignment->every_n_slots;
-              made->phase = parsed.alignment->phase;
-            } else {
-              // A millisecond holds two to the power of the numerology slots.
-              made->every = parsed.period_ms << to_numerology_value(cell.cfg.scs);
-              made->phase = 0;
-            }
+            made->every        = every;
+            made->phase        = phase;
             made->measurements = parsed.measurements;
             made->filter       = parsed.filter;
           } else {

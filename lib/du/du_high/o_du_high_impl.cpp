@@ -104,6 +104,24 @@ void o_du_high_impl::set_du_high(std::unique_ptr<du_high> updated_du_high)
   ocudu_assert(du_hi, "Invalid DU high");
 }
 
+o_du_high_impl::~o_du_high_impl()
+{
+  // The resolver reads the F1AP entity of the DU high, which goes with this object.
+  if (llc_service != nullptr) {
+    llc_service->set_ue_id_resolver(nullptr);
+  }
+}
+
+void o_du_high_impl::set_llc_service(std::shared_ptr<llc::llc_service>    service,
+                                     std::unique_ptr<llc::ue_id_resolver> resolver)
+{
+  llc_service        = std::move(service);
+  llc_ue_id_resolver = std::move(resolver);
+  if (llc_service != nullptr) {
+    llc_service->set_ue_id_resolver(llc_ue_id_resolver.get());
+  }
+}
+
 void o_du_high_impl::set_e2_components(std::unique_ptr<e2_agent>                      agent,
                                        std::unique_ptr<du_f1_setup_complete_notifier> adapter)
 {

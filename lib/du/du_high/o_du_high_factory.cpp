@@ -18,10 +18,31 @@
 #include "ocudu/fapi_adaptor/uci_part2_correspondence_generator.h"
 #include "ocudu/ran/band_helper.h"
 #include "ocudu/ran/ssb/ssb_mapping.h"
+#include "ocudu/f1ap/du/f1ap_du.h"
 #include "ocudu/support/ocudu_assert.h"
 
 using namespace ocudu;
 using namespace odu;
+
+namespace {
+
+/// UE identifiers of the Lower Layers Control reports, from the F1AP entity of the DU.
+class f1ap_llc_ue_id_resolver final : public llc::ue_id_resolver
+{
+public:
+  explicit f1ap_llc_ue_id_resolver(f1ap_ue_id_translator& translator_) : translator(translator_) {}
+
+  std::optional<uint64_t> gnb_cu_ue_f1ap_id(du_ue_index_t ue_index) override
+  {
+    const auto id = translator.get_gnb_cu_ue_f1ap_id(ue_index);
+    return id.has_value() ? std::optional<uint64_t>(static_cast<uint64_t>(*id)) : std::nullopt;
+  }
+
+private:
+  f1ap_ue_id_translator& translator;
+};
+
+} // namespace
 
 static fapi_adaptor::mac_fapi_p5_sector_fastpath_adaptor_dependencies
 generate_mac_fapi_p5_sector_adaptor_dependencies(const o_du_high_sector_dependencies& sector_dependencies)
@@ -177,7 +198,12 @@ std::unique_ptr<o_du_high> ocudu::odu::make_o_du_high(const o_du_high_config&  c
   }
 
   if (!odu_dependencies.e2_client) {
-    odu->set_du_high(make_du_high(du_hi_cfg, odu_dependencies.du_hi));
+    auto du_high_no_e2 = make_du_high(du_hi_cfg, odu_dependencies.du_hi);
+    if (odu_dependencies.llc_service != nullptr) {
+      odu->set_llc_service(odu_dependencies.llc_service,
+                           std::make_unique<f1ap_llc_ue_id_resolver>(du_high_no_e2->get_f1ap_ue_id_translator()));
+    }
+    odu->set_du_high(std::move(du_high_no_e2));
     logger->info("DU created successfully");
 
     return odu;
@@ -201,7 +227,12 @@ std::unique_ptr<o_du_high> ocudu::odu::make_o_du_high(const o_du_high_config&  c
                         .e2_exec               = odu_dependencies.du_hi.exec_mapper->du_e2_executor(),
                         .node_component_config_provider = std::move(collector),
                         .logger                         = ocudulog::fetch_basic_logger("E2-DU"),
-                        .dapp_e3_bridge                 = odu_dependencies.e2sm_dapp_bridge});
+                        .dapp_e3_bridge                 = odu_dependencies.e2sm_dapp_bridge,
+                        .llc_service                    = odu_dependencies.llc_service});
+  if (odu_dependencies.llc_service != nullptr) {
+    odu->set_llc_service(odu_dependencies.llc_service,
+                         std::make_unique<f1ap_llc_ue_id_resolver>(du_hi->get_f1ap_ue_id_translator()));
+  }
 
   odu->set_e2_components(std::move(e2agent), std::move(adapter));
   odu->set_du_high(std::move(du_hi));

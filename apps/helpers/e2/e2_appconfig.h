@@ -32,6 +32,8 @@ struct e2_config {
   bool e2sm_ccc_enabled = false;
   /// Whether to enable the E2SM-DAPP service module, which relays between xApps and the dApps of the E3 agent.
   bool e2sm_dapp_enabled = false;
+  /// Whether to enable the E2SM-LLC service module (Lower Layers Control) on the DU.
+  bool e2sm_llc_enabled = false;
 };
 
 } // namespace ocudu
