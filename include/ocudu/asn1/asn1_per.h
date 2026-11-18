@@ -82,6 +82,25 @@ OCUDUASN_CODE unpack_length(IntType& n, cbit_ref& bref, IntType lb, IntType ub, 
 OCUDUASN_CODE pack_length(bit_ref& ref, uint32_t val, bool aligned = false);
 OCUDUASN_CODE unpack_length(uint32_t& val, cbit_ref& ref, bool aligned = false);
 
+/// \brief Packs the length determinant of the next fragment of a field of unconstrained length.
+///
+/// A field of 16K items or more is fragmented, as per X.691 - Section 11.9.3.8: each determinant is followed by the
+/// items it counts, and the field ends with a determinant below 16K, which may be zero. The caller packs \c nof_items
+/// items after each call and repeats it with the count left until \c last is set.
+/// \param[in]  remaining Number of items of the field that are not packed yet.
+/// \param[out] nof_items Number of items that follow this determinant.
+/// \param[out] last      Set if no determinant follows the items of this one.
+OCUDUASN_CODE pack_length_fragment(bit_ref& bref, uint32_t remaining, uint32_t& nof_items, bool& last, bool aligned);
+/// Unpacks the length determinant of the next fragment of a field of unconstrained length. See pack_length_fragment().
+OCUDUASN_CODE unpack_length_fragment(uint32_t& nof_items, bool& last, cbit_ref& bref, bool aligned);
+
+/// Packs octets after their unconstrained length determinant, fragmented if they are 16K or more.
+OCUDUASN_CODE pack_unconstrained_octets(bit_ref& bref, ocudu::byte_buffer_view bytes, bool aligned);
+/// Unpacks octets and their unconstrained length determinant into \c out, which is cleared first.
+OCUDUASN_CODE unpack_unconstrained_octets(ocudu::byte_buffer& out, cbit_ref& bref, bool aligned);
+/// Skips octets and their unconstrained length determinant.
+OCUDUASN_CODE skip_unconstrained_octets(cbit_ref& bref, bool aligned);
+
 /************************
         Integer
 ************************/
@@ -348,6 +367,10 @@ namespace detail {
 /// Pads the contents of a variable length field to whole octets and packs them after their length determinant.
 OCUDUASN_CODE end_varlength_field(bit_ref& bref, bit_ref& contents, const ocudu::byte_buffer& buffer, bool aligned);
 
+/// Appends to \c out the \c nof_octets octets of a fragment whose determinant was read, and the fragments after it.
+OCUDUASN_CODE
+unpack_remaining_octets(ocudu::byte_buffer& out, cbit_ref& bref, uint32_t nof_octets, bool last, bool aligned);
+
 } // namespace detail
 
 /// Packs a variable length field, such as an open type, whose contents pack_contents(bit_ref&) writes.
@@ -366,8 +389,16 @@ OCUDUASN_CODE pack_varlength_field(bit_ref& bref, bool aligned, PackContents&& p
 template <class UnpackContents>
 OCUDUASN_CODE unpack_varlength_field(cbit_ref& bref, bool aligned, UnpackContents&& unpack_contents)
 {
-  uint32_t len = 0;
-  HANDLE_CODE(unpack_length(len, bref, aligned));
+  uint32_t len  = 0;
+  bool     last = true;
+  HANDLE_CODE(unpack_length_fragment(len, last, bref, aligned));
+  if (OCUDU_UNLIKELY(not last)) {
+    // Contents of 16K octets or more are fragmented, so they are put together before they are read.
+    ocudu::byte_buffer buffer;
+    HANDLE_CODE(detail::unpack_remaining_octets(buffer, bref, len, last, aligned));
+    cbit_ref contents{ocudu::byte_buffer_view{buffer}};
+    return unpack_contents(contents);
+  }
   cbit_ref contents = bref.subview(0, len);
   if (OCUDUASN_CODE ret = unpack_contents(contents); ret != OCUDUASN_SUCCESS) {
     return ret;

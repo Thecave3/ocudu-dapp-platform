@@ -10,6 +10,7 @@ remove_definitions(-DASSERTS_ENABLED)
 remove_definitions(-DPARANOID_ASSERTS_ENABLED)
 
 add_subdirectory(adt)
+add_subdirectory(asn1)
 add_subdirectory(gateways)
 add_subdirectory(phy)
 add_subdirectory(scheduler)
