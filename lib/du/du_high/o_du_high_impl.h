@@ -13,6 +13,7 @@
 #include "ocudu/du/du_operation_controller.h"
 #include "ocudu/e2/e2.h"
 #include "ocudu/fapi_adaptor/mac/mac_fapi_fastpath_adaptor.h"
+#include "ocudu/ran_functions/llc/llc_service.h"
 
 namespace ocudu {
 
@@ -32,6 +33,7 @@ class o_du_high_impl : public o_du_high, public du_operation_controller
 {
 public:
   o_du_high_impl(unsigned nof_cells_, o_du_high_impl_dependencies&& du_dependencies);
+  ~o_du_high_impl() override;
 
   // See interface for documentation.
   du_operation_controller& get_operation_controller() override { return *this; }
@@ -57,6 +59,11 @@ public:
   /// Sets E2 components and takes ownership of both; keeps the E2 agent alive longer because the adapter depends on it.
   void set_e2_components(std::unique_ptr<e2_agent> agent, std::unique_ptr<du_f1_setup_complete_notifier> adapter);
 
+  /// \brief Connects the Lower Layers Control core to the UE identifiers of this DU.
+  ///
+  /// The core is disconnected from the resolver before the DU high goes.
+  void set_llc_service(std::shared_ptr<llc::llc_service> service, std::unique_ptr<llc::ue_id_resolver> resolver);
+
   /// Returns the MAC result notifier of this O-RAN DU high.
   mac_result_notifier& get_mac_result_notifier() { return *du_high_result_notifier; }
 
@@ -72,6 +79,8 @@ private:
   std::unique_ptr<du_high>                                 du_hi;
   std::unique_ptr<e2_agent>                                e2agent;
   std::unique_ptr<du_f1_setup_complete_notifier>           f1_setup_e2_adapter;
+  std::shared_ptr<llc::llc_service>                        llc_service;
+  std::unique_ptr<llc::ue_id_resolver>                     llc_ue_id_resolver;
 };
 
 } // namespace odu

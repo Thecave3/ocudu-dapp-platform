@@ -635,6 +635,13 @@ TEST_F(llc_service_test, identical_subscriptions_share_one_collection)
   EXPECT_EQ(service->stats().nof_streams, 1U);
   EXPECT_EQ(cell().current_period(), 20U);
 
+  // A grid of 20 slots stated in slots is the same grid: the subscription joins the stream.
+  collecting_sink aligned;
+  auto            same = subscribe(periodic_trigger(3), action, aligned, slot_alignment{20, 0});
+  ASSERT_NE(same.admitted, nullptr);
+  EXPECT_EQ(service->stats().nof_streams, 1U);
+  same.admitted.reset();
+
   // A subscription on a grid of 8 slots, phase 4: the scheduler now writes every 4 slots.
   auto third = subscribe(periodic_trigger(10), action, other, slot_alignment{8, 4});
   ASSERT_NE(third.admitted, nullptr);

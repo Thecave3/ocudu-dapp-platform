@@ -40,6 +40,11 @@ static void configure_cli11_e2_args(CLI::App&          app,
              e2_params.e2sm_dapp_enabled,
              "Enable DAPP service module (xApp-dApp relay; needs the E3AP endpoint of the dApp service)")
       ->capture_default_str();
+  add_option(app,
+             "--e2sm_llc_enabled",
+             e2_params.e2sm_llc_enabled,
+             "Enable LLC service module (Lower Layers Control REPORT services, DU only)")
+      ->capture_default_str();
 }
 
 void ocudu::configure_cli11_with_e2_config_schema(CLI::App&          app,

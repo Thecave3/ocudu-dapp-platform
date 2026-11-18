@@ -1,0 +1,42 @@
+// SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
+// SPDX-License-Identifier: BSD-3-Clause-Open-MPI
+
+#pragma once
+
+#include "e2sm_llc_asn1_packer.h"
+#include "ocudu/e2/e2sm/e2sm.h"
+#include "ocudu/support/executors/task_executor.h"
+
+namespace ocudu {
+
+/// \brief E2SM-LLC service model: the E2 adapter of the Lower Layers Control core.
+///
+/// It serves the REPORT services that the core offers and no other service.
+class e2sm_llc_impl final : public e2sm_interface
+{
+public:
+  e2sm_llc_impl(ocudulog::basic_logger&           logger_,
+                e2sm_llc_asn1_packer&             packer_,
+                std::shared_ptr<llc::llc_service> service_,
+                task_executor&                    e2_exec_);
+
+  // See interface for documentation.
+  e2sm_handler& get_e2sm_packer() override;
+  bool          action_supported(const asn1::e2ap::ric_action_to_be_setup_item_s& ric_action) override;
+  bool          action_supported(const asn1::e2ap::ric_action_to_be_setup_item_s& ric_action,
+                                 const byte_buffer&                               event_trigger_definition) override;
+  std::unique_ptr<e2sm_report_service> get_e2sm_report_service(const byte_buffer& action_definition) override;
+  std::unique_ptr<e2sm_report_service>
+                        get_e2sm_report_service(const byte_buffer& action_definition,
+                                                const byte_buffer& event_trigger_definition) override;
+  bool                  add_e2sm_control_service(std::unique_ptr<e2sm_control_service> control_service) override;
+  e2sm_control_service* get_e2sm_control_service(const e2sm_ric_control_request& req) override;
+
+private:
+  ocudulog::basic_logger&           logger;
+  e2sm_llc_asn1_packer&             packer;
+  std::shared_ptr<llc::llc_service> service;
+  task_executor&                    e2_exec;
+};
+
+} // namespace ocudu
