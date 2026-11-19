@@ -24,6 +24,7 @@
 #include "ocudu/support/ocudu_assert.h"
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
@@ -74,6 +75,19 @@ bool use_windowed_correlation()
 bool force_srs_gpu()
 {
   return is_env_enabled("OCUDU_SRS_ACCELERATION_FORCE");
+}
+
+/// Number of first GPU estimates of each estimator to trace (OCUDU_SRS_ACCELERATION_TRACE); 0 traces none. When it is
+/// set, estimates without a delay or a sounding power are traced too.
+unsigned get_srs_gpu_trace_count()
+{
+  const char* value = std::getenv("OCUDU_SRS_ACCELERATION_TRACE");
+  if (value == nullptr) {
+    return 0;
+  }
+  char*         end   = nullptr;
+  unsigned long count = std::strtoul(value, &end, 10);
+  return (end == value) ? 0 : static_cast<unsigned>(std::min(count, 1000000UL));
 }
 
 unsigned get_srs_gpu_min_pilot_re()
@@ -163,6 +177,10 @@ srs_estimator_cuda_impl::srs_estimator_cuda_impl(std::unique_ptr<low_papr_sequen
   gpu_wait_quarantine(gpu_wait_quarantine_ ? std::move(gpu_wait_quarantine_)
                                            : std::make_shared<cuda_gpu_wait_quarantine>())
 {
+  static std::atomic<unsigned> nof_estimators{0};
+  trace_id             = nof_estimators.fetch_add(1, std::memory_order_relaxed);
+  nof_traced_estimates = get_srs_gpu_trace_count();
+
   ocudu_assert(sequence_generator, "Invalid sequence generator.");
   ocudu_assert(fallback, "Invalid fallback SRS estimator.");
   ocudu_assert(max_nof_prb != 0, "Maximum number of PRB cannot be zero.");
@@ -462,6 +480,11 @@ srs_estimator_result srs_estimator_cuda_impl::estimate(const resource_grid_reade
     }
   }
 
+  ++nof_gpu_estimates;
+  if (nof_traced_estimates != 0) {
+    trace_gpu_estimate(d_grid_cbf16, result);
+  }
+
   if (direction_estimator) {
     // The GPU layout, by receive port and then by sample, is the one of the estimator input.
     doa_data.resize({sequence_length * nof_symbols, nof_rx_ports});
@@ -483,6 +506,70 @@ bool srs_estimator_cuda_impl::is_gpu_usable()
         "Accelerated SRS estimation: the GPU work of the timed-out waits has finished; using the GPU again");
   }
   return state != cuda_gpu_wait_quarantine::state::off_gpu;
+}
+
+void srs_estimator_cuda_impl::trace_gpu_estimate(const void* d_grid_cbf16, const srs_estimator_result& result)
+{
+  const float rsrp       = result.rsrp_dB.value_or(std::numeric_limits<float>::quiet_NaN());
+  const bool  suspicious = !std::isfinite(rsrp) || std::abs(result.time_alignment.time_alignment) < 1.0e-9;
+  if (nof_gpu_estimates > nof_traced_estimates && !suspicious) {
+    return;
+  }
+  srs_estimator_trace_t trace;
+  if (!is_success(srs_estimator_read_trace(handle, d_grid_cbf16, &trace, stream))) {
+    static_cast<void>(cudaGetLastError());
+    ocudulog::fetch_basic_logger("PHY").warning(
+        "SRS GPU trace: estimator {} estimate {}: the trace could not be read", trace_id, nof_gpu_estimates);
+    return;
+  }
+  const auto cf = [](const srs_estimator_cf_t* values) {
+    return fmt::format("({:+.3e},{:+.3e}) ({:+.3e},{:+.3e}) ({:+.3e},{:+.3e}) ({:+.3e},{:+.3e})",
+                       values[0].real,
+                       values[0].imag,
+                       values[1].real,
+                       values[1].imag,
+                       values[2].real,
+                       values[2].imag,
+                       values[3].real,
+                       values[3].imag);
+  };
+  const srs_estimator_config_t& cfg = trace.config;
+  ocudulog::fetch_basic_logger("PHY").warning(
+      "SRS GPU trace: estimator {} estimate {}{}: ta={:.1f}ns rsrp={:.4f}dB noise={:.4e} | ta_tx0={:.1f}ns | "
+      "cfg rx={} tx={} sym={}@{} len={} comb={} k0={} grid={}x{}x{} dft={} win={} ta_max={} | twiddles_valid={} "
+      "graph_grid={} grid_ptr={} | corr sum={:.4e} delay_max={:.4e}@{} advance_max={:.4e}@{} | grid {} | lse {} | "
+      "twiddles {}",
+      trace_id,
+      nof_gpu_estimates,
+      suspicious ? " SUSPICIOUS" : "",
+      result.time_alignment.time_alignment * 1e9,
+      rsrp,
+      result.noise_variance.value_or(std::numeric_limits<float>::quiet_NaN()),
+      trace.time_alignment_tx0.time_alignment_s * 1e9,
+      cfg.nof_rx_ports,
+      cfg.nof_tx_ports,
+      cfg.nof_symbols,
+      cfg.start_symbol,
+      cfg.sequence_length,
+      cfg.comb_size,
+      cfg.mapping_initial_subcarrier[0],
+      cfg.grid_nof_ports,
+      cfg.grid_nof_symbols,
+      cfg.grid_nof_subcarriers,
+      cfg.dft_size,
+      cfg.correlation_window_size,
+      cfg.ta_max_samples,
+      trace.twiddles_valid,
+      trace.graph_grid_cbf16,
+      d_grid_cbf16,
+      trace.correlation_sum,
+      trace.delay_max,
+      trace.delay_argmax,
+      trace.advance_max,
+      trace.advance_argmax,
+      cf(trace.grid),
+      cf(trace.lse),
+      cf(trace.twiddles));
 }
 
 srs_estimator_result srs_estimator_cuda_impl::estimate_without_gpu(const resource_grid_reader&        grid,

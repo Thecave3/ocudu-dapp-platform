@@ -99,6 +99,14 @@ private:
   unsigned nof_host_fallbacks    = 0;
   unsigned nof_dropped_estimates = 0;
 
+  /// Trace of the estimator (OCUDU_SRS_ACCELERATION_TRACE): number of the estimator, number of its GPU estimates, and
+  /// number of first estimates to trace. Estimates without a delay or a sounding power are always traced.
+  unsigned trace_id             = 0;
+  unsigned nof_gpu_estimates    = 0;
+  unsigned nof_traced_estimates = 0;
+  /// Logs what the device held for the last GPU estimate.
+  void trace_gpu_estimate(const void* d_grid_cbf16, const srs_estimator_result& result);
+
   /// Keeps the estimator off the GPU after a GPU wait timed out, until the work that timed out has finished.
   std::shared_ptr<cuda_gpu_wait_quarantine> gpu_wait_quarantine;
 

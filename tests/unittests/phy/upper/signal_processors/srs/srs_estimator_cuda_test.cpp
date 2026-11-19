@@ -5,6 +5,7 @@
 
 #include "phy_acceleration_resource_grid_factory.h"
 #include "signal_processors/srs/srs_estimator_cuda_impl.h"
+#include "ocudu/ocudulog/ocudulog.h"
 #include "ocudu/phy/generic_functions/generic_functions_factories.h"
 #include "ocudu/phy/support/resource_grid.h"
 #include "ocudu/phy/support/resource_grid_reader.h"
@@ -212,7 +213,8 @@ void populate_srs_grid(resource_grid&                     grid,
                        const srs_estimator_configuration& config,
                        float                              snr_db,
                        unsigned                           seed,
-                       float                              gain = 1.0F)
+                       float                              gain    = 1.0F,
+                       double                             delay_s = 0.0)
 {
   grid.set_all_zero();
 
@@ -255,7 +257,9 @@ void populate_srs_grid(resource_grid&                     grid,
         cf_t                   channel = gain * make_channel_coefficient(i_rx_port, i_tx_port);
         for (unsigned i_re = 0; i_re != sequence_length; ++i_re) {
           unsigned k = info.mapping_initial_subcarrier + i_re * info.comb_size;
-          symbol[k] += channel * sequences[i_tx_port][i_re];
+          // A delay of the whole channel is a phase that falls linearly across the subcarriers.
+          const double delay_phase = -2.0 * M_PI * delay_s * scs_to_khz(config.slot.scs()) * 1000.0 * k;
+          symbol[k] += channel * sequences[i_tx_port][i_re] * std::polar(1.0F, static_cast<float>(delay_phase));
           mask[k] = 1;
         }
       }
@@ -649,6 +653,186 @@ TEST(srs_estimator_cuda_test, forced_gpu_alternating_host_grids_match_cpu)
   profile.sequence_id         = 0;
 
   run_srs_gpu_alternating_grids_case(profile);
+}
+
+// The live loopback sounds 1 port with comb 4 over 1 symbol and sees a delay of 16 samples of the time alignment DFT.
+// The GPU must report the delay of every call, as the CPU does, whichever grid and however often it is called.
+TEST(srs_estimator_cuda_test, forced_gpu_reports_the_delay_of_every_call)
+{
+  if (!is_srs_estimator_acceleration_available()) {
+    GTEST_SKIP() << "CUDA SRS estimator is not available.";
+  }
+
+  srs_test_profile profile;
+  profile.nof_rx_ports = 1;
+  profile.nof_tx_ports = 1;
+  profile.comb_size    = tx_comb_size::n4;
+  profile.nof_symbols  = 1;
+  profile.start_symbol = 13;
+  profile.sequence_id  = 1;
+  // The bandwidth configuration of the live cell: 288 sounded subcarriers.
+  for (unsigned c_srs = 0; c_srs != 64; ++c_srs) {
+    profile.configuration_index = c_srs;
+    if (get_srs_information(make_srs_config(profile).resource, 0).sequence_length == 288) {
+      break;
+    }
+  }
+
+  const srs_estimator_configuration config = make_srs_config(profile);
+  ASSERT_EQ(get_srs_information(config.resource, 0).sequence_length, 288);
+  std::unique_ptr<srs_estimator>           cpu = create_test_srs_factory("disabled")->create();
+  std::unique_ptr<srs_estimator_cuda_impl> gpu = create_cuda_estimator(/*force_gpu_path=*/true);
+  ASSERT_NE(cpu, nullptr);
+  ASSERT_TRUE(gpu->is_gpu_available());
+
+  for (grid_mode mode : {grid_mode::host, grid_mode::cuda_visible}) {
+    std::unique_ptr<resource_grid> grids[2] = {create_test_grid(config, mode), create_test_grid(config, mode)};
+    for (double delay_s : {0.0, 260.4167e-9, -130.2e-9, 97.0e-9, 400.0e-9}) {
+      populate_srs_grid(*grids[0], config, 45.0F, 7U, 1.0F, delay_s);
+      populate_srs_grid(*grids[1], config, 45.0F, 8U, 0.5F, delay_s);
+      for (unsigned i_call = 0; i_call != 16; ++i_call) {
+        const resource_grid_reader& reader     = grids[i_call % 2]->get_reader();
+        srs_estimator_result        cpu_result = cpu->estimate(reader, config);
+        srs_estimator_result        gpu_result = gpu->estimate(reader, config);
+        SCOPED_TRACE(fmt::format(
+            "grid {}, delay {} ns, call {}", mode == grid_mode::host ? "host" : "CUDA-visible", delay_s * 1e9, i_call));
+        EXPECT_NEAR(cpu_result.time_alignment.time_alignment, delay_s, 10.0e-9);
+        EXPECT_NEAR(gpu_result.time_alignment.time_alignment, delay_s, 10.0e-9);
+        EXPECT_NEAR(gpu_result.time_alignment.time_alignment, cpu_result.time_alignment.time_alignment, 5.0e-9);
+        EXPECT_NEAR(gpu_result.rsrp_dB.value_or(0), cpu_result.rsrp_dB.value_or(1), 2.0e-2F);
+      }
+    }
+  }
+  EXPECT_EQ(gpu->get_nof_host_fallbacks(), 0);
+}
+
+// A UE that attaches again gets another comb offset. The GPU must measure the sounding at every offset of the comb.
+TEST(srs_estimator_cuda_test, forced_gpu_measures_every_comb_offset)
+{
+  if (!is_srs_estimator_acceleration_available()) {
+    GTEST_SKIP() << "CUDA SRS estimator is not available.";
+  }
+
+  std::unique_ptr<srs_estimator>           cpu = create_test_srs_factory("disabled")->create();
+  std::unique_ptr<srs_estimator_cuda_impl> gpu = create_cuda_estimator(/*force_gpu_path=*/true);
+  ASSERT_TRUE(gpu->is_gpu_available());
+  for (grid_mode mode : {grid_mode::host, grid_mode::cuda_visible}) {
+    for (unsigned comb_offset = 0; comb_offset != 4; ++comb_offset) {
+      srs_test_profile profile;
+      profile.comb_size   = tx_comb_size::n4;
+      profile.comb_offset = comb_offset;
+      profile.sequence_id = 1;
+      for (unsigned c_srs = 0; c_srs != 64; ++c_srs) {
+        profile.configuration_index = c_srs;
+        if (get_srs_information(make_srs_config(profile).resource, 0).sequence_length == 288) {
+          break;
+        }
+      }
+      const srs_estimator_configuration config = make_srs_config(profile);
+      std::unique_ptr<resource_grid>    grid   = create_test_grid(config, mode);
+      populate_srs_grid(*grid, config, 45.0F, 9U + comb_offset, 1.0F, 260.4167e-9);
+      SCOPED_TRACE(
+          fmt::format("grid {}, comb offset {}", mode == grid_mode::host ? "host" : "CUDA-visible", comb_offset));
+      srs_estimator_result cpu_result = cpu->estimate(grid->get_reader(), config);
+      srs_estimator_result gpu_result = gpu->estimate(grid->get_reader(), config);
+      ASSERT_TRUE(cpu_result.rsrp_dB.has_value());
+      ASSERT_TRUE(gpu_result.rsrp_dB.has_value());
+      EXPECT_TRUE(std::isfinite(*gpu_result.rsrp_dB));
+      EXPECT_NEAR(*gpu_result.rsrp_dB, *cpu_result.rsrp_dB, 2.0e-2F);
+      EXPECT_NEAR(gpu_result.time_alignment.time_alignment, 260.4167e-9, 10.0e-9);
+    }
+  }
+  EXPECT_EQ(gpu->get_nof_host_fallbacks(), 0);
+}
+
+// The uplink processors share a pool of estimators, which start together on the first sounding of a cell. Every
+// estimator of the pool must report the delay, however their first calls interleave.
+TEST(srs_estimator_cuda_test, forced_gpu_estimators_that_start_together_all_report_the_delay)
+{
+  if (!is_srs_estimator_acceleration_available()) {
+    GTEST_SKIP() << "CUDA SRS estimator is not available.";
+  }
+
+  srs_test_profile profile;
+  profile.comb_size   = tx_comb_size::n4;
+  profile.sequence_id = 1;
+  for (unsigned c_srs = 0; c_srs != 64; ++c_srs) {
+    profile.configuration_index = c_srs;
+    if (get_srs_information(make_srs_config(profile).resource, 0).sequence_length == 288) {
+      break;
+    }
+  }
+  const srs_estimator_configuration config         = make_srs_config(profile);
+  constexpr unsigned                nof_estimators = 4;
+  constexpr unsigned                nof_pools      = 25;
+  constexpr unsigned                nof_calls      = 8;
+
+  std::vector<std::unique_ptr<resource_grid>> grids;
+  for (unsigned i = 0; i != nof_estimators; ++i) {
+    grids.push_back(create_test_grid(config, grid_mode::cuda_visible));
+    populate_srs_grid(*grids.back(), config, 45.0F, 20U + i, 1.0F, 260.4167e-9);
+  }
+
+  unsigned nof_wrong = 0;
+  for (unsigned i_pool = 0; i_pool != nof_pools; ++i_pool) {
+    std::vector<std::unique_ptr<srs_estimator_cuda_impl>> pool;
+    for (unsigned i = 0; i != nof_estimators; ++i) {
+      pool.push_back(create_cuda_estimator(/*force_gpu_path=*/true));
+    }
+    std::array<std::array<double, nof_calls>, nof_estimators> delays{};
+    std::vector<std::thread>                                  threads;
+    for (unsigned i = 0; i != nof_estimators; ++i) {
+      threads.emplace_back([&, i]() {
+        for (unsigned i_call = 0; i_call != nof_calls; ++i_call) {
+          delays[i][i_call] = pool[i]->estimate(grids[i]->get_reader(), config).time_alignment.time_alignment;
+        }
+      });
+    }
+    for (std::thread& thread : threads) {
+      thread.join();
+    }
+    for (unsigned i = 0; i != nof_estimators; ++i) {
+      for (unsigned i_call = 0; i_call != nof_calls; ++i_call) {
+        if (std::abs(delays[i][i_call] - 260.4167e-9) > 10.0e-9) {
+          ++nof_wrong;
+          ADD_FAILURE() << fmt::format(
+              "pool {} estimator {} call {}: delay {} ns", i_pool, i, i_call, delays[i][i_call] * 1e9);
+        }
+      }
+    }
+  }
+  EXPECT_EQ(nof_wrong, 0);
+}
+
+// The trace of the estimator (OCUDU_SRS_ACCELERATION_TRACE) reads the device after an estimate. It must not change
+// the estimate.
+TEST(srs_estimator_cuda_test, forced_gpu_trace_leaves_the_estimate_unchanged)
+{
+  if (!is_srs_estimator_acceleration_available()) {
+    GTEST_SKIP() << "CUDA SRS estimator is not available.";
+  }
+  ocudulog::init();
+  ocudulog::fetch_basic_logger("PHY").set_level(ocudulog::basic_levels::warning);
+
+  srs_test_profile profile;
+  profile.comb_size                        = tx_comb_size::n4;
+  profile.comb_offset                      = 1;
+  const srs_estimator_configuration config = make_srs_config(profile);
+  std::unique_ptr<resource_grid>    grid   = create_test_grid(config, grid_mode::cuda_visible);
+  populate_srs_grid(*grid, config, 45.0F, 31U, 1.0F, 260.4167e-9);
+
+  std::unique_ptr<srs_estimator_cuda_impl> plain = create_cuda_estimator(/*force_gpu_path=*/true);
+  scoped_env_var                           trace_var("OCUDU_SRS_ACCELERATION_TRACE");
+  ASSERT_TRUE(trace_var.set("2"));
+  std::unique_ptr<srs_estimator_cuda_impl> traced = create_cuda_estimator(/*force_gpu_path=*/true);
+  for (unsigned i_call = 0; i_call != 3; ++i_call) {
+    srs_estimator_result expected = plain->estimate(grid->get_reader(), config);
+    srs_estimator_result actual   = traced->estimate(grid->get_reader(), config);
+    EXPECT_EQ(actual.time_alignment.time_alignment, expected.time_alignment.time_alignment);
+    EXPECT_EQ(actual.rsrp_dB, expected.rsrp_dB);
+    EXPECT_EQ(actual.noise_variance, expected.noise_variance);
+  }
+  ocudulog::flush();
 }
 
 // Above 40 dB the channel matrix is normalized by the SNR floor, which is derived from the RSRP summed over all port
