@@ -25,6 +25,22 @@ constexpr seam_descriptor seam_table[] = {
      1,
      sizeof(seam_stats_record),
      256},
+    {seam_id::slot_clock,
+     "slot.clock",
+     seam_layer::scheduler,
+     seam_trigger::slot,
+     seam_cost::medium,
+     1,
+     sizeof(slot_clock_record),
+     1024},
+    {seam_id::slot_control_applied,
+     "slot.control_applied",
+     seam_layer::scheduler,
+     seam_trigger::event,
+     seam_cost::low,
+     1,
+     sizeof(slot_control_applied_record),
+     256},
 };
 static_assert(sizeof(seam_table) / sizeof(seam_table[0]) == nof_seams, "The seam table misses a seam");
 

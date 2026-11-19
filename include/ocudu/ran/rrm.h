@@ -9,6 +9,7 @@
 #include "ocudu/ran/plmn_identity.h"
 #include "ocudu/ran/resource_block.h"
 #include "ocudu/ran/s_nssai.h"
+#include "ocudu/ran/slot_target.h"
 #include <optional>
 
 namespace ocudu {
@@ -77,6 +78,16 @@ private:
 
 constexpr unsigned MAX_SLICE_RECONF_POLICIES = 16;
 
+/// Slot-targeted application of a slice reconfiguration through the slot mailbox of the cell.
+struct slice_reconfig_slot_control {
+  /// Slot at which the scheduler applies the reconfiguration.
+  slot_target target;
+  /// Identifier carried back by the outcome of the reconfiguration.
+  uint64_t request_id = 0;
+  /// Mailbox client of the cell that receives the outcome, or 0xff for none.
+  uint8_t mailbox_client = 0xff;
+};
+
 /// Request to reconfigure slicing policies for a given DU cell.
 struct du_cell_slice_reconfig_request {
   du_cell_index_t cell_index;
@@ -91,6 +102,9 @@ struct du_cell_slice_reconfig_request {
   static_vector<rrm_policy_config, MAX_SLICE_RECONF_POLICIES> policies_to_create;
   /// Slices to remove. Only a slice created through \c policies_to_create can be removed.
   static_vector<rrm_policy_member, MAX_SLICE_RECONF_POLICIES> policies_to_remove;
+  /// Slot at which the scheduler applies the reconfiguration, and where it reports the outcome. When absent, the
+  /// scheduler applies the reconfiguration at the next slot that it decides and reports nothing.
+  std::optional<slice_reconfig_slot_control> slot_control;
 };
 
 } // namespace ocudu

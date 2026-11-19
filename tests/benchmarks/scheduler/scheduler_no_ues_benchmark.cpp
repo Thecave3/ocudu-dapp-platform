@@ -134,8 +134,14 @@ int main(int argc, char** argv)
   bm = std::make_unique<benchmarker>("scheduler", params.nof_repetitions);
 
   benchmark_sib_scheduling();
+  const uint64_t sib_ns = bm->get_total_meas_time_ns();
   benchmark_rach_scheduling();
+  const uint64_t rach_ns = bm->get_total_meas_time_ns() - sib_ns;
 
   // Output results.
   bm->print_percentiles_time();
+  // A measurement starts anywhere within a tick of the clock, so the mean resolves differences below one tick.
+  fmt::print("mean ssb_sib {:.1f} ns\nmean ssb_sib_rach {:.1f} ns\n",
+             static_cast<double>(sib_ns) / static_cast<double>(params.nof_repetitions),
+             static_cast<double>(rach_ns) / static_cast<double>(params.nof_repetitions));
 }

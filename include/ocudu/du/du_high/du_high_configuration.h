@@ -33,6 +33,7 @@ namespace ocudu {
 class phy_cell_operation_controller;
 class timer_manager;
 class scheduler_dapp_hook_provider;
+class slot_control_plane;
 
 namespace ocudu_ntn {
 class ntn_doppler_compensation_handler;
@@ -130,6 +131,8 @@ struct du_high_dependencies {
   std::vector<phy_cell_operation_controller*> phy_cell_op_controllers;
   /// Optional construction-time scheduler policy decorator.
   std::shared_ptr<scheduler_dapp_hook_provider> dapp_hooks;
+  /// Optional slot control plane of the scheduler, shared with the consumers of slot-synchronous reads and writes.
+  std::shared_ptr<slot_control_plane> slot_control;
 };
 
 } // namespace odu

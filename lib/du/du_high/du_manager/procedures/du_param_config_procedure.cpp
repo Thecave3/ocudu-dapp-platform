@@ -134,8 +134,10 @@ bool du_param_config_procedure::handle_cell_config_updates()
     for (unsigned cell_idx = MIN_DU_CELL_INDEX; cell_idx != du_cells.nof_cells(); ++cell_idx) {
       if (const auto cell_index = to_du_cell_index(cell_idx); du_cells.is_cell_active(cell_index)) {
         const nr_cell_global_id_t nr_cgi = du_cells.get_cell_cfg(cell_index).nr_cgi;
-        auto                      result = du_cells.handle_cell_reconf_request(
-            du_cell_param_config_request(nr_cgi, std::nullopt, request.cells.front().rrm_policy_ratio_list));
+        du_cell_param_config_request cell_request(nr_cgi, std::nullopt, request.cells.front().rrm_policy_ratio_list);
+        // Every cell applies the policy at the same target slot and reports to the same mailbox client handle.
+        cell_request.rrm_policy_slot_control = request.cells.front().rrm_policy_slot_control;
+        auto result                          = du_cells.handle_cell_reconf_request(cell_request);
         if (not result.has_value()) {
           continue;
         }

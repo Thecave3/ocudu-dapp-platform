@@ -1,0 +1,310 @@
+// SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
+// SPDX-License-Identifier: BSD-3-Clause-Open-MPI
+
+#pragma once
+
+#include "ocudu/adt/mpmc_queue.h"
+#include "ocudu/instrumentation/seams/seam.h"
+#include "ocudu/scheduler/slot_control/slot_control.h"
+#include <array>
+#include <atomic>
+#include <chrono>
+#include <mutex>
+
+namespace ocudu {
+
+/// Scheduler-side executor of the actuations of a cell. Called by the scheduler thread only.
+class slot_actuation_handler
+{
+public:
+  virtual ~slot_actuation_handler() = default;
+
+  /// Applies an actuation to the cell.
+  /// \return \c applied or \c applied_partially.
+  virtual slot_actuation_result apply(const slot_actuation& actuation) noexcept = 0;
+
+  /// Writes into \c baseline the actuation that restores the state that actuations of the given kind change.
+  virtual void capture(slot_actuation_kind kind, slot_actuation& baseline) noexcept = 0;
+};
+
+namespace detail {
+
+/// Bounded single-producer single-consumer ring of plain-data elements. It never allocates.
+template <typename T, size_t N>
+class slot_spsc_ring
+{
+  static_assert((N & (N - 1)) == 0, "The capacity is a power of two");
+
+public:
+  bool try_push(const T& value) noexcept
+  {
+    const uint32_t tail = tail_pos.load(std::memory_order_relaxed);
+    if (tail - head_pos.load(std::memory_order_acquire) == N) {
+      return false;
+    }
+    data[tail & (N - 1)] = value;
+    tail_pos.store(tail + 1, std::memory_order_release);
+    return true;
+  }
+
+  bool try_pop(T& value) noexcept
+  {
+    const uint32_t head = head_pos.load(std::memory_order_relaxed);
+    if (head == tail_pos.load(std::memory_order_acquire)) {
+      return false;
+    }
+    value = data[head & (N - 1)];
+    head_pos.store(head + 1, std::memory_order_release);
+    return true;
+  }
+
+private:
+  alignas(64) std::atomic<uint32_t> head_pos{0};
+  alignas(64) std::atomic<uint32_t> tail_pos{0};
+  std::array<T, N> data{};
+};
+
+} // namespace detail
+
+/// \brief Slot-synchronous state of one cell.
+///
+/// The methods of \c slot_cell_control serve the consumers. The remaining public methods belong to the scheduler
+/// thread of the cell and never block.
+class slot_cell_control_impl final : public slot_cell_control
+{
+public:
+  explicit slot_cell_control_impl(du_cell_index_t cell_index_);
+
+  // See interface for documentation.
+  bool read_clock(slot_clock_reading& reading) const noexcept override;
+  void subscribe_snapshot() noexcept override;
+  void unsubscribe_snapshot() noexcept override;
+  bool read_snapshot(slot_snapshot& snapshot) const noexcept override;
+  unsigned               minimum_lead_slots() const noexcept override;
+  void                   set_minimum_lead_slots(unsigned nof_slots) noexcept override;
+  slot_mailbox_client_id open_mailbox_client() noexcept override;
+  slot_submit_result     submit(slot_mailbox_client_id client, const slot_actuation& actuation) noexcept override;
+  size_t   poll_outcomes(slot_mailbox_client_id client, span<slot_actuation_outcome> outcomes) noexcept override;
+  uint64_t nof_lost_outcomes(slot_mailbox_client_id client) const noexcept override;
+  bool     set_actor(slot_actor& actor, const slot_actor_config& config) noexcept override;
+  void     clear_actor() noexcept override;
+  slot_actor_stats actor_stats() const noexcept override;
+
+  /// \brief Publishes the slot that the scheduler starts to decide and applies the actuations that target it.
+  ///
+  /// With an empty mailbox and no slot actor, the mailbox costs one relaxed load and one branch.
+  void on_slot_start(slot_point_extended                   sl_tx,
+                     std::chrono::steady_clock::time_point start_tp,
+                     slot_actuation_handler&               handler) noexcept
+  {
+    const uint64_t monotonic_ns = publish_clock(sl_tx, start_tp);
+    if (OCUDU_UNLIKELY(attention.load(std::memory_order_relaxed) != 0)) {
+      run_mailbox(monotonic_ns, handler);
+    }
+  }
+
+  /// Drops the actuations that wait for a slot. The scheduler thread calls it when the cell stops.
+  void on_cell_stop() noexcept;
+
+  /// \brief Reports to a client the outcome of an actuation that \c submit() refused.
+  ///
+  /// For submitters that run on the scheduler thread and have no other way to answer their client. The outcome is
+  /// \c target_slot_missed for a missed target and \c discarded otherwise.
+  void report_refused(slot_mailbox_client_id    client,
+                      const slot_actuation&     actuation,
+                      const slot_submit_result& result) noexcept;
+
+  /// Returns true if the snapshot of the slot has a reader.
+  bool snapshot_armed() const noexcept { return snapshot_readers.load(std::memory_order_relaxed) != 0; }
+
+  /// \brief Opens the snapshot of the slot for writing and returns it.
+  ///
+  /// The header is zeroed. The lists keep stale entries beyond their counts.
+  slot_snapshot& begin_snapshot() noexcept;
+
+  /// Publishes the snapshot opened by \c begin_snapshot().
+  void commit_snapshot() noexcept;
+
+  /// Returns the last published snapshot, or nullptr if there is none. For the scheduler thread only.
+  const slot_snapshot* last_snapshot() const noexcept
+  {
+    const uint32_t seq = snapshot_seq.load(std::memory_order_relaxed);
+    return seq != 0 ? &snapshots[seq & 1U] : nullptr;
+  }
+
+  /// Returns the slot that the scheduler last started. For the scheduler thread, after the first slot.
+  slot_point_extended current_slot() const noexcept
+  {
+    return unpack_slot(clock[clock_seq.load(std::memory_order_relaxed) & 1U].slot.load(std::memory_order_relaxed));
+  }
+
+  /// Returns the count of the slot that the scheduler last started. For the scheduler thread, after the first slot.
+  uint64_t current_slot_count() const noexcept
+  {
+    return clock[clock_seq.load(std::memory_order_relaxed) & 1U].slot_count.load(std::memory_order_relaxed);
+  }
+
+  du_cell_index_t cell_index() const noexcept { return cell_idx; }
+
+private:
+  /// [Implementation-defined] Capacity of the queue between the submitters and the scheduler.
+  static constexpr size_t submit_ring_size = 64;
+  /// [Implementation-defined] Largest number of actuations that wait for their target slot.
+  static constexpr unsigned max_pending = 64;
+  /// [Implementation-defined] Largest number of mailbox clients of a cell.
+  static constexpr unsigned max_clients = 8;
+  /// [Implementation-defined] Capacity of the outcome ring of a client.
+  static constexpr size_t outcome_ring_size = 128;
+  /// Number of kinds of actuations, plus one because the kinds start at one.
+  static constexpr unsigned nof_kinds = 2;
+
+  /// Bits of \c attention.
+  static constexpr uint32_t attention_submitted = 1U << 0U;
+  static constexpr uint32_t attention_waiting   = 1U << 1U;
+  static constexpr uint32_t attention_actor     = 1U << 2U;
+
+  /// Actuation with its resolved target.
+  struct queued_actuation {
+    slot_actuation actuation;
+    /// Count of the target slot. Ignored for a next-slot target.
+    uint64_t               target_count = 0;
+    slot_mailbox_client_id client       = no_slot_mailbox_client;
+  };
+
+  /// Pending restoration of the state that a timed actuation replaced.
+  struct revert_state {
+    bool                   active       = false;
+    uint64_t               due_count    = 0;
+    uint64_t               request_id   = 0;
+    uint64_t               target_count = 0;
+    slot_mailbox_client_id client       = no_slot_mailbox_client;
+    slot_actuation         baseline;
+  };
+
+  struct client_state {
+    detail::slot_spsc_ring<slot_actuation_outcome, outcome_ring_size> outcomes;
+    std::atomic<uint64_t>                                             nof_lost{0};
+  };
+
+  class actor_sink;
+
+  /// Publishes the slot clock and returns the monotonic time of the start of the slot in nanoseconds.
+  uint64_t publish_clock(slot_point_extended sl_tx, std::chrono::steady_clock::time_point start_tp) noexcept
+  {
+    const uint64_t monotonic_ns = static_cast<uint64_t>(
+        std::chrono::duration_cast<std::chrono::nanoseconds>(start_tp.time_since_epoch()).count());
+    const uint32_t seq        = clock_seq.load(std::memory_order_relaxed);
+    uint64_t       slot_count = 0;
+    if (OCUDU_LIKELY(seq != 0)) {
+      // A slot that does not advance still gets its own count, so that the count identifies one decision.
+      const clock_entry& previous = clock[seq & 1U];
+      const int          advance  = sl_tx - unpack_slot(previous.slot.load(std::memory_order_relaxed));
+      slot_count                  = previous.slot_count.load(std::memory_order_relaxed) + (advance > 0 ? advance : 1);
+    }
+
+    // Write the entry that the readers do not use, then publish it.
+    clock_entry& entry = clock[(seq + 1) & 1U];
+    entry.slot.store(pack_slot(sl_tx), std::memory_order_relaxed);
+    entry.slot_count.store(slot_count, std::memory_order_relaxed);
+    entry.monotonic_ns.store(monotonic_ns, std::memory_order_relaxed);
+    clock_seq.store(seq + 1);
+
+    OCUDU_SEAM(slot_clock, emit_clock_record(slot_count, monotonic_ns));
+    return monotonic_ns;
+  }
+
+  /// Slow path of \c on_slot_start().
+  void run_mailbox(uint64_t monotonic_ns, slot_actuation_handler& handler) noexcept;
+  void run_actor(uint64_t monotonic_ns) noexcept;
+  /// Inserts an actuation in the pending list, or reports why it cannot wait.
+  bool insert_pending(const queued_actuation& entry, uint64_t now_count, uint64_t monotonic_ns) noexcept;
+  void apply(const queued_actuation& entry,
+             uint64_t                now_count,
+             uint64_t                monotonic_ns,
+             slot_actuation_handler& handler) noexcept;
+  void report(slot_mailbox_client_id client,
+              uint64_t               request_id,
+              slot_actuation_kind    kind,
+              slot_actuation_result  result,
+              uint64_t               target_count,
+              uint64_t               now_count,
+              uint64_t               monotonic_ns) noexcept;
+  void emit_outcome_record(const slot_actuation_outcome& outcome, slot_mailbox_client_id client) const noexcept;
+  /// Resolves the target of an actuation against a slot and its count.
+  static bool
+  resolve_target(const slot_target& target, slot_point_extended now, uint64_t now_count, int64_t& lead) noexcept;
+  struct clock_entry {
+    /// Numerology and extended slot count.
+    std::atomic<uint64_t> slot{0};
+    std::atomic<uint64_t> slot_count{0};
+    std::atomic<uint64_t> monotonic_ns{0};
+  };
+
+  void emit_clock_record(uint64_t slot_count, uint64_t monotonic_ns) const noexcept;
+  /// Reads the slot clock without the wall-clock time, which costs two clock reads.
+  bool read_clock_without_realtime(slot_clock_reading& reading) const noexcept;
+
+  static uint64_t pack_slot(slot_point_extended slot) noexcept
+  {
+    return (static_cast<uint64_t>(slot.numerology()) << 32U) | slot.count();
+  }
+
+  static slot_point_extended unpack_slot(uint64_t packed) noexcept
+  {
+    return slot_point_extended{to_subcarrier_spacing(static_cast<unsigned>(packed >> 32U)),
+                               static_cast<uint32_t>(packed)};
+  }
+
+  const du_cell_index_t cell_idx;
+
+  /// \brief Slot clock: number of published readings and the two entries that hold the last two of them.
+  ///
+  /// Reading \c n lives in entry \c n modulo two. The scheduler overwrites an entry one slot after it published the
+  /// other one, thus a reader that finds the same count before and after its copy holds a consistent reading.
+  ///
+  /// The clock and the flags that the scheduler reads every slot share one cache line. The consumers write that line
+  /// only when they subscribe.
+  alignas(64) std::atomic<uint32_t> clock_seq{0};
+  /// Number of readers of the snapshots. Written by the consumers only.
+  std::atomic<uint32_t> snapshot_readers{0};
+  clock_entry           clock[2];
+  /// Reasons for the scheduler to run the mailbox at the start of a slot.
+  std::atomic<uint32_t> attention{0};
+
+  /// Number of published snapshots and the double buffer that holds the last two, with the protocol of the clock.
+  alignas(64) std::atomic<uint32_t> snapshot_seq{0};
+  alignas(64) slot_snapshot snapshots[2]{};
+
+  /// Mailbox state shared with the submitters.
+  std::atomic<uint32_t> min_lead_slots{1};
+  std::atomic<uint32_t> nof_clients{0};
+  /// Actuations on their way to the scheduler thread. Lock-free, so that a submitter may be a real-time thread.
+  concurrent_queue<queued_actuation, concurrent_queue_policy::lockfree_mpmc, concurrent_queue_wait_policy::non_blocking>
+                                                             submitted{submit_ring_size};
+  std::array<client_state, max_clients>                      clients;
+
+  /// Mailbox state owned by the scheduler thread: the actuations that wait, ordered by target slot.
+  std::array<queued_actuation, max_pending> pending;
+  /// Indices into \c pending in the order of application.
+  std::array<uint8_t, max_pending> pending_order{};
+  unsigned                         nof_pending = 0;
+  /// Bit \c i is set when entry \c i of \c pending is free.
+  uint64_t                            pending_free = ~uint64_t{0};
+  std::array<revert_state, nof_kinds> reverts;
+
+  /// Slot actor of the cell and its limits.
+  std::mutex               actor_mutex;
+  std::atomic<slot_actor*> actor{nullptr};
+  std::atomic<bool>        actor_running{false};
+  std::atomic<int64_t>     actor_budget_ns{0};
+  std::atomic<uint32_t>    actor_max_overruns{0};
+  std::atomic<bool>        actor_needs_snapshot{false};
+  std::atomic<uint8_t>     actor_client{no_slot_mailbox_client};
+  std::atomic<uint64_t>    actor_calls{0};
+  std::atomic<uint64_t>    actor_overruns{0};
+  std::atomic<uint64_t>    actor_max_call_ns{0};
+  std::atomic<bool>        actor_tripped{false};
+  unsigned                 actor_consecutive_overruns = 0;
+};
+
+} // namespace ocudu

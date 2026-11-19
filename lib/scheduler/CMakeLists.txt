@@ -43,13 +43,23 @@ set(SOURCES
         configured_grant/configured_grant_type2_sched_impl.cpp
         configured_grant/cg_type2_resource_manager.cpp)
 
+# Slot clock, slot snapshots and slot mailbox. A library of its own so that the consumers of the slot control plane
+# do not link the scheduler.
+add_library(ocudu_slot_control STATIC
+        slot_control/slot_cell_control_impl.cpp
+        slot_control/slot_mailbox.cpp
+        slot_control/slot_control_plane_impl.cpp)
+target_link_libraries(ocudu_slot_control ocudu_ran ocudu_seams)
+add_to_exported_libs(ocudu_slot_control)
+
 add_library(ocudu_sched STATIC ${SOURCES}
         $<TARGET_OBJECTS:sched_config_manager>
         $<TARGET_OBJECTS:sched_cell>
         $<TARGET_OBJECTS:common_sched>
         $<TARGET_OBJECTS:sched_ue_context>
         $<TARGET_OBJECTS:ue_sched>)
-target_link_libraries(ocudu_sched ocudu_ran sched_config sched_rrm sched_ue_context sched_support scheduler_logger)
+target_link_libraries(ocudu_sched ocudu_ran sched_config sched_rrm sched_ue_context sched_support scheduler_logger
+        ocudu_slot_control)
 if (ENABLE_DAPP)
   target_sources(ocudu_sched PRIVATE
           dapp/quiet_reservation.cpp

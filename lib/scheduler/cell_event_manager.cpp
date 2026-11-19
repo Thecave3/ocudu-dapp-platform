@@ -50,8 +50,6 @@ class ocudu::cell_event_dispatcher
   // follow a slower path to reach the scheduler: a thread hop to a per-UE MAC UL PDU executor, plus the MAC PDU
   // decoding, so more of them accumulate in flight.
   static constexpr size_t MAC_REPORT_POOL_SIZE = MAX_PUSCH_PDUS_PER_SLOT * 8;
-  // [Implementation defined] Slice reconfigurations are rare, so only a few can be in flight at any moment.
-  static constexpr size_t SLICE_RECONF_POOL_SIZE = 4;
   // [Implementation defined] CG Confirmation MAC CEs are reported like the BSR, PHR and TA reports: at most one per
   // PUSCH PDU, over the same path, so the pool is sized like theirs.
   // NOTE: the cap on the CG Type 2 activations per slot does not bound this, as it limits the rate at which the
@@ -72,7 +70,6 @@ class ocudu::cell_event_dispatcher
                                              SRS_POOL_SIZE +             // SRS PDUs
                                              UE_CONFIG_EVENT_SIZE +      // UE creation/reconfiguration/deletion
                                              3 * MAC_REPORT_POOL_SIZE +  // BSR, PHR and TA reports
-                                             SLICE_RECONF_POOL_SIZE +    // slice reconfigurations
                                              CG_CONFIRMATIONS_POOL_SIZE; // CG confirmations
 
   using paging_pool          = bounded_object_pool<sched_paging_information>;
@@ -86,7 +83,6 @@ class ocudu::cell_event_dispatcher
   using bsr_pool             = bounded_object_pool<ul_bsr_indication_message>;
   using phr_pool             = bounded_object_pool<ul_phr_indication_message>;
   using ta_report_pool       = bounded_object_pool<ul_ta_report_indication_message>;
-  using slice_reconf_pool    = bounded_object_pool<du_cell_slice_reconfig_request>;
   using cg_confirmation_pool = bounded_object_pool<cg_confirmation_indication_message>;
 
   /// Event enqueued and dispatched by this class.
@@ -121,7 +117,6 @@ public:
     pending_bsrs(MAC_REPORT_POOL_SIZE),
     pending_phrs(MAC_REPORT_POOL_SIZE),
     pending_ta_reports(MAC_REPORT_POOL_SIZE),
-    pending_slice_reconfs(SLICE_RECONF_POOL_SIZE),
     pending_cg_confirmations(CG_CONFIRMATIONS_POOL_SIZE),
     pending_events(EVENT_QUEUE_SIZE)
   {
@@ -207,8 +202,6 @@ private:
       return "PHR";
     } else if constexpr (std::is_same_v<PDUType, ul_ta_report_indication_message>) {
       return "TA report";
-    } else if constexpr (std::is_same_v<PDUType, du_cell_slice_reconfig_request>) {
-      return "slice reconfiguration";
     } else if constexpr (std::is_same_v<PDUType, cg_confirmation_indication_message>) {
       return "CG confirmation";
     } else {
@@ -230,7 +223,6 @@ private:
   bsr_pool             pending_bsrs;
   phr_pool             pending_phrs;
   ta_report_pool       pending_ta_reports;
-  slice_reconf_pool    pending_slice_reconfs;
   cg_confirmation_pool pending_cg_confirmations;
 
   std::tuple<paging_pool*,
@@ -244,7 +236,6 @@ private:
              bsr_pool*,
              phr_pool*,
              ta_report_pool*,
-             slice_reconf_pool*,
              cg_confirmation_pool*>
       pools{&pending_pagings,
             &pending_si_reqs,
@@ -257,7 +248,6 @@ private:
             &pending_bsrs,
             &pending_phrs,
             &pending_ta_reports,
-            &pending_slice_reconfs,
             &pending_cg_confirmations};
 
   event_queue pending_events;
@@ -695,18 +685,6 @@ void cell_event_manager::handle_dl_mac_ce_indication(const dl_mac_ce_indication&
 void cell_event_manager::handle_crnti_ce_received(du_ue_index_t ue_index)
 {
   dispatcher->push("C-RNTI CE received", [this, ue_index]() { ue_ev_handler.handle_crnti_ce_received(ue_index); });
-}
-
-void cell_event_manager::handle_slice_reconfiguration_request(const du_cell_slice_reconfig_request& req)
-{
-  auto req_ptr = dispatcher->create_pdu(req);
-  if (req_ptr == nullptr) {
-    return;
-  }
-  dispatcher->push("slice reconfiguration", [this, req_ptr = std::move(req_ptr)]() {
-    ue_ev_handler.handle_slice_reconfiguration(*req_ptr);
-    ev_logger.enqueue(scheduler_event_logger::slice_reconfiguration_event{req_ptr->cell_index});
-  });
 }
 
 void cell_event_manager::handle_positioning_measurement_stop(rnti_t pos_rnti)

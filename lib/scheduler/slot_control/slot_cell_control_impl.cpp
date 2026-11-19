@@ -1,0 +1,171 @@
+// SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
+// SPDX-License-Identifier: BSD-3-Clause-Open-MPI
+
+#include "slot_cell_control_impl.h"
+#include "ocudu/instrumentation/seams/seam_records.h"
+#include <algorithm>
+#include <cstddef>
+#include <cstring>
+
+using namespace ocudu;
+
+namespace {
+
+/// Attempts of a reader to copy a consistent value before it gives up.
+constexpr unsigned max_read_attempts = 8;
+
+uint64_t monotonic_now_ns()
+{
+  return static_cast<uint64_t>(
+      std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch())
+          .count());
+}
+
+uint64_t realtime_now_ns()
+{
+  return static_cast<uint64_t>(
+      std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::system_clock::now().time_since_epoch())
+          .count());
+}
+
+/// Maps a monotonic time stamp of the recent past onto the wall clock.
+uint64_t to_realtime_ns(uint64_t monotonic_ns)
+{
+  return realtime_now_ns() - (monotonic_now_ns() - monotonic_ns);
+}
+
+#if defined(__SANITIZE_THREAD__)
+/// Copy that the thread sanitizer does not see: the interceptor of memcpy ignores the attribute of its caller.
+__attribute__((no_sanitize("thread"), noinline, optimize("no-tree-loop-distribute-patterns"))) void
+racy_copy(void* dst, const void* src, size_t nof_bytes) noexcept
+{
+  auto*       out = static_cast<unsigned char*>(dst);
+  const auto* in  = static_cast<const unsigned char*>(src);
+  for (size_t i = 0; i != nof_bytes; ++i) {
+    out[i] = in[i];
+  }
+}
+#else
+void racy_copy(void* dst, const void* src, size_t nof_bytes) noexcept
+{
+  std::memcpy(dst, src, nof_bytes);
+}
+#endif
+
+/// \brief Copies the header of a snapshot and the used part of its lists.
+///
+/// The source may change during the copy. The caller validates the copy with the publication count, thus the list
+/// counts are clamped here and the race is hidden from the thread sanitizer.
+__attribute__((no_sanitize("thread"))) void copy_snapshot(slot_snapshot& dst, const slot_snapshot& src) noexcept
+{
+  racy_copy(&dst, &src, offsetof(slot_snapshot, slices));
+  dst.nof_slices    = std::min<uint16_t>(dst.nof_slices, MAX_SLOT_SNAPSHOT_SLICES);
+  dst.nof_dl_grants = std::min<uint16_t>(dst.nof_dl_grants, MAX_SLOT_SNAPSHOT_GRANTS);
+  dst.nof_ul_grants = std::min<uint16_t>(dst.nof_ul_grants, MAX_SLOT_SNAPSHOT_GRANTS);
+  dst.nof_ues       = std::min<uint16_t>(dst.nof_ues, MAX_SLOT_SNAPSHOT_UES);
+  racy_copy(dst.slices, src.slices, dst.nof_slices * sizeof(slot_snapshot_slice));
+  racy_copy(dst.dl_grants, src.dl_grants, dst.nof_dl_grants * sizeof(slot_snapshot_grant));
+  racy_copy(dst.ul_grants, src.ul_grants, dst.nof_ul_grants * sizeof(slot_snapshot_grant));
+  racy_copy(dst.ues, src.ues, dst.nof_ues * sizeof(slot_snapshot_ue));
+}
+
+} // namespace
+
+slot_cell_control_impl::slot_cell_control_impl(du_cell_index_t cell_index_) : cell_idx(cell_index_) {}
+
+bool slot_cell_control_impl::read_clock_without_realtime(slot_clock_reading& reading) const noexcept
+{
+  for (unsigned attempt = 0; attempt != max_read_attempts; ++attempt) {
+    const uint32_t seq = clock_seq.load();
+    if (seq == 0) {
+      return false;
+    }
+    const clock_entry& entry        = clock[seq & 1U];
+    const uint64_t     packed_slot  = entry.slot.load(std::memory_order_relaxed);
+    const uint64_t     count        = entry.slot_count.load(std::memory_order_relaxed);
+    const uint64_t     monotonic_ns = entry.monotonic_ns.load(std::memory_order_relaxed);
+    // The check below must not run ahead of the loads above.
+    std::atomic_thread_fence(std::memory_order_seq_cst);
+    if (clock_seq.load() != seq) {
+      continue;
+    }
+    reading.slot         = to_slot_time(unpack_slot(packed_slot));
+    reading.slot_count   = count;
+    reading.monotonic_ns = monotonic_ns;
+    reading.realtime_ns  = 0;
+    return true;
+  }
+  return false;
+}
+
+bool slot_cell_control_impl::read_clock(slot_clock_reading& reading) const noexcept
+{
+  if (not read_clock_without_realtime(reading)) {
+    return false;
+  }
+  reading.realtime_ns = to_realtime_ns(reading.monotonic_ns);
+  return true;
+}
+
+void slot_cell_control_impl::subscribe_snapshot() noexcept
+{
+  snapshot_readers.fetch_add(1, std::memory_order_relaxed);
+}
+
+void slot_cell_control_impl::unsubscribe_snapshot() noexcept
+{
+  uint32_t count = snapshot_readers.load(std::memory_order_relaxed);
+  while (count != 0 && not snapshot_readers.compare_exchange_weak(count, count - 1, std::memory_order_relaxed)) {
+  }
+}
+
+bool slot_cell_control_impl::read_snapshot(slot_snapshot& snapshot) const noexcept
+{
+  for (unsigned attempt = 0; attempt != max_read_attempts; ++attempt) {
+    const uint32_t seq = snapshot_seq.load();
+    if (seq == 0) {
+      return false;
+    }
+    copy_snapshot(snapshot, snapshots[seq & 1U]);
+    // The check below must not run ahead of the copy.
+    std::atomic_thread_fence(std::memory_order_seq_cst);
+    if (snapshot_seq.load() == seq) {
+      return true;
+    }
+  }
+  return false;
+}
+
+slot_snapshot& slot_cell_control_impl::begin_snapshot() noexcept
+{
+  slot_snapshot& entry = snapshots[(snapshot_seq.load(std::memory_order_relaxed) + 1) & 1U];
+  std::memset(static_cast<void*>(&entry), 0, offsetof(slot_snapshot, slices));
+  return entry;
+}
+
+void slot_cell_control_impl::commit_snapshot() noexcept
+{
+  snapshot_seq.store(snapshot_seq.load(std::memory_order_relaxed) + 1);
+  // The next write to the other entry must not become visible before this publication.
+  std::atomic_thread_fence(std::memory_order_seq_cst);
+}
+
+void slot_cell_control_impl::emit_clock_record(uint64_t slot_count, uint64_t monotonic_ns) const noexcept
+{
+  const slot_time          slot = to_slot_time(current_slot());
+  seams::slot_clock_record record{};
+  record.slot_count   = slot_count;
+  record.monotonic_ns = monotonic_ns;
+  record.realtime_ns  = to_realtime_ns(monotonic_ns);
+  record.hyper_sfn    = slot.hyper_sfn;
+  record.sfn          = slot.sfn;
+  record.slot         = slot.slot;
+  record.numerology   = slot.numerology;
+
+  seams::seam_point where;
+  where.cell       = static_cast<uint16_t>(cell_idx);
+  where.sfn        = slot.sfn;
+  where.slot       = slot.slot;
+  where.numerology = slot.numerology;
+  seams::emit(record, where);
+}

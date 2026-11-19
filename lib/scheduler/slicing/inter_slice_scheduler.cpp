@@ -11,6 +11,8 @@
 #include "ocudu/ocudulog/ocudulog.h"
 #include "ocudu/scheduler/config/pusch_td_resource_indices.h"
 #include "ocudu/scheduler/dapp/scheduler_dapp_policy.h"
+#include "ocudu/scheduler/slot_control/slot_actuation.h"
+#include "ocudu/scheduler/slot_control/slot_snapshot.h"
 #include <algorithm>
 
 using namespace ocudu;
@@ -515,7 +517,7 @@ void inter_slice_scheduler::handle_slice_reconfiguration_request(const du_cell_s
     }
 
     if (not found) {
-      logger.warning("No slice RRM policy found for {} in cell {}.", rrm.rrc_member, cell_cfg.cell_index);
+      logger.warning("No slice found for the RRM policy member {}.", rrm.rrc_member);
     }
   }
 
@@ -628,6 +630,54 @@ void inter_slice_scheduler::remove_slice(const rrm_policy_member& member)
     }
   });
   logger.info("Slice {} removed from cell {}", member, cell_cfg.cell_index);
+}
+
+unsigned inter_slice_scheduler::apply_slice_allocation(const slice_allocation_actuation& allocation)
+{
+  const unsigned cell_max_rbs = std::max(cell_cfg.nof_dl_prbs, cell_cfg.nof_ul_prbs);
+  unsigned       nof_found    = 0;
+  for (unsigned i = 0; i != allocation.nof_slices; ++i) {
+    const slice_allocation_entry& entry = allocation.slices[i];
+    bool                          found = false;
+    for (auto& slice : slices) {
+      const rrm_policy_member& member = slice->inst.cfg.rrc_member;
+      const uint32_t sd = member.s_nssai.sd.is_set() ? member.s_nssai.sd.value() : slice_allocation_entry::no_sd;
+      if (member.plmn_id.to_bcd() == entry.plmn_bcd and member.s_nssai.sst.value() == entry.sst and sd == entry.sd) {
+        found               = true;
+        slice->inst.cfg.rbs = {std::min<unsigned>(entry.ded_rbs, cell_max_rbs),
+                               std::min<unsigned>(entry.min_rbs, cell_max_rbs),
+                               std::min<unsigned>(entry.max_rbs, cell_max_rbs)};
+      }
+    }
+
+    if (not found) {
+      logger.warning("cell={}: No slice found for the RRM policy member plmn={:#x} sst={} sd={:#x}.",
+                     cell_cfg.cell_index,
+                     entry.plmn_bcd,
+                     entry.sst,
+                     entry.sd);
+    } else {
+      ++nof_found;
+    }
+  }
+  return nof_found;
+}
+
+void inter_slice_scheduler::fill_slice_state(ran_slice_id_t id, slot_point slot, slot_snapshot_slice& out) const
+{
+  const ran_slice_instance&      inst = slices[id]->inst;
+  const slice_rrm_policy_config& cfg  = inst.cfg;
+  out                                 = {};
+  out.plmn_bcd                        = cfg.rrc_member.plmn_id.to_bcd();
+  out.sd        = cfg.rrc_member.s_nssai.sd.is_set() ? cfg.rrc_member.s_nssai.sd.value() : slot_snapshot_slice::no_sd;
+  out.sst       = cfg.rrc_member.s_nssai.sst.value();
+  out.slice_id  = static_cast<uint8_t>(id.value());
+  out.priority  = static_cast<uint8_t>(cfg.priority);
+  out.ded_rbs   = static_cast<uint16_t>(cfg.rbs.dedicated());
+  out.min_rbs   = static_cast<uint16_t>(cfg.rbs.min());
+  out.max_rbs   = static_cast<uint16_t>(cfg.rbs.max());
+  out.pdsch_rbs = static_cast<uint16_t>(inst.nof_pdsch_rbs_allocated(slot));
+  out.pusch_rbs = static_cast<uint16_t>(inst.nof_pusch_rbs_allocated(slot));
 }
 
 template <bool IsDownlink>

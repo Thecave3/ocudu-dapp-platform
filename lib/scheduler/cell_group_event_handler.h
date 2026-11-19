@@ -13,6 +13,7 @@
 #include "ocudu/scheduler/scheduler_dl_buffer_state_indication_handler.h"
 #include "ocudu/scheduler/scheduler_feedback_handler.h"
 #include "ocudu/scheduler/scheduler_slot_handler.h"
+#include "ocudu/scheduler/slot_control/slot_actuation.h"
 
 namespace ocudu {
 
@@ -39,8 +40,9 @@ public:
   /// Deactivate a UE of the cell group.
   virtual bool handle_ue_deactivation_request(du_ue_index_t ue_index) = 0;
 
-  /// Apply a slice reconfiguration to the cell group.
-  virtual void handle_slice_reconfiguration(const du_cell_slice_reconfig_request& req) = 0;
+  /// Applies the RB limits of a slice allocation to the slices of the cell.
+  /// \return The number of entries of the allocation that match a slice of the cell.
+  virtual unsigned apply_slice_allocation(const slice_allocation_actuation& allocation) = 0;
 };
 
 /// \brief Interface used to apply to a cell group the UE indications that a cell dispatched, and the outcomes that a

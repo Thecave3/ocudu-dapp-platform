@@ -32,6 +32,7 @@ struct ocudu_mac_sched_config {
   // Parameters passed to MAC scheduler.
   const scheduler_expert_config&                sched_cfg;
   std::shared_ptr<scheduler_dapp_hook_provider> dapp_hooks;
+  std::shared_ptr<slot_control_plane>           slot_control;
 };
 
 /// \brief This class adapts OCUDU scheduler interface to operate with OCUDU MAC.

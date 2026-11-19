@@ -19,6 +19,10 @@ namespace seams {
 enum class seam_id : uint16_t {
   /// Per-seam hit, filter, drop and copy-time counters.
   seam_stats = 0,
+  /// Start of the decision of a slot by the scheduler of a cell.
+  slot_clock = 1,
+  /// Outcome of a slot-targeted control of a cell.
+  slot_control_applied = 2,
   /// Number of seams.
   count
 };

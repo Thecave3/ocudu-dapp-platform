@@ -320,32 +320,39 @@ TEST_F(seam_registry_test, drain_worker_fans_out_and_reports_seam_stats)
   EXPECT_FALSE(worker.add_tap(second, ids)) << "A tap subscribes once";
   EXPECT_EQ(registry.nof_subscribers(probe), 2U);
 
-  // Statistics are due at once and name the seam with subscribers.
+  // Statistics are due at once: one record per seam that has subscribers or has fired.
   worker.set_stats_period(std::chrono::milliseconds(1));
-  EXPECT_EQ(worker.run_once(), 1U);
-  ASSERT_EQ(first.records.size(), 1U);
-  ASSERT_EQ(second.records.size(), 1U);
-  const auto stats = first.as<seam_stats_record>(0);
-  EXPECT_EQ(stats.seam, static_cast<uint16_t>(probe));
-  EXPECT_EQ(stats.nof_subscribers, 2U);
-  EXPECT_EQ(stats.emitted, before.emitted);
+  const size_t nof_stats = worker.run_once();
+  ASSERT_GE(nof_stats, 1U);
+  ASSERT_EQ(first.records.size(), nof_stats);
+  ASSERT_EQ(second.records.size(), nof_stats);
+  unsigned nof_probe_stats = 0;
+  for (size_t i = 0; i != nof_stats; ++i) {
+    const auto stats = first.as<seam_stats_record>(i);
+    if (stats.seam == static_cast<uint16_t>(probe)) {
+      ++nof_probe_stats;
+      EXPECT_EQ(stats.nof_subscribers, 2U);
+      EXPECT_EQ(stats.emitted, before.emitted);
+    }
+  }
+  EXPECT_EQ(nof_probe_stats, 1U);
 
   worker.set_stats_period(std::chrono::milliseconds(0));
   worker.remove_tap(second);
   emit(make_record(9));
   EXPECT_EQ(worker.run_once(), 1U);
-  EXPECT_EQ(first.records.size(), 2U);
-  EXPECT_EQ(second.records.size(), 1U);
+  EXPECT_EQ(first.records.size(), nof_stats + 1);
+  EXPECT_EQ(second.records.size(), nof_stats);
 
   // The thread of the worker drains without an explicit call.
   worker.start(std::chrono::microseconds(200));
   emit(make_record(10));
-  for (unsigned i = 0; i != 2000 && registry.stats(probe).emitted - before.emitted != 3; ++i) {
+  for (unsigned i = 0; i != 2000 && registry.stats(probe).emitted - before.emitted != nof_stats + 2; ++i) {
     std::this_thread::sleep_for(std::chrono::milliseconds(1));
   }
   worker.stop();
   worker.run_once();
-  EXPECT_EQ(first.records.size(), 3U);
+  EXPECT_EQ(first.records.size(), nof_stats + 2);
 
   worker.remove_tap(first);
   EXPECT_FALSE(armed(probe));

@@ -233,6 +233,8 @@ du_cell_manager::handle_cell_reconf_request(const du_cell_param_config_request& 
   if (result.slice_reconf_req->policies_to_modify.empty()) {
     // No RRM policy changes.
     result.slice_reconf_req.reset();
+  } else {
+    result.slice_reconf_req->slot_control = req.rrm_policy_slot_control;
   }
   return result;
 }
