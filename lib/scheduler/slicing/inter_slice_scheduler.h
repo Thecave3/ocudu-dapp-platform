@@ -18,6 +18,8 @@ namespace ocudu {
 constexpr unsigned MAX_NOF_NTN_KOFFSETS_PER_SLICE = 4;
 
 struct cell_resource_allocator;
+struct slice_allocation_actuation;
+struct slot_snapshot_slice;
 class scheduler_dapp_hook_provider;
 
 /// Inter-slice Scheduler.
@@ -51,7 +53,12 @@ public:
   const slice_rrm_policy_config& slice_config(ran_slice_id_t id) const { return slices[id.value()].inst.cfg; }
   scheduler_policy&              get_policy(ran_slice_id_t id) const { return *slices[id.value()].policy; }
 
-  void handle_slice_reconfiguration_request(const du_cell_slice_reconfig_request& slice_reconf_req);
+  /// Applies the RB limits of a slice allocation to the slices that its entries name.
+  /// \return The number of entries that match a slice of the cell.
+  unsigned apply_slice_allocation(const slice_allocation_actuation& allocation);
+
+  /// Writes the RRM policy of a slice and the RBs that it holds in the given slot.
+  void fill_slice_state(ran_slice_id_t id, slot_point slot, slot_snapshot_slice& out) const;
 
 private:
   /// Returns the total number of RBs that are reserved for dedicated RBs + those that have been already allocated to

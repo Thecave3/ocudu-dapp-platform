@@ -58,6 +58,8 @@ struct du_cell_param_config_request {
   std::vector<rrm_policy_ratio_group> rrm_policy_ratio_list;
   /// SIB update. When present, triggers SIB1 systemInfoValueTag increment.
   std::optional<sib_info> new_sys_info;
+  /// Slot at which the scheduler applies \c rrm_policy_ratio_list. When absent, it applies it at the next slot.
+  std::optional<slice_reconfig_slot_control> rrm_policy_slot_control;
 };
 
 /// Parameters of the DU that need to be configured during operation.

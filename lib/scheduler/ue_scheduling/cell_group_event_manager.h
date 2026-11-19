@@ -50,7 +50,7 @@ public:
   bool handle_ue_deletion(ue_config_delete_event ev) override;
   bool handle_ue_config_applied(du_ue_index_t ue_idx) override;
   bool handle_ue_deactivation_request(du_ue_index_t ue_idx) override;
-  void handle_slice_reconfiguration(const du_cell_slice_reconfig_request& req) override;
+  unsigned apply_slice_allocation(const slice_allocation_actuation& allocation) override;
 
   // cell_group_ue_indication_handler methods.
   bool handle_ul_bsr_indication(const ul_bsr_indication_message& bsr) override;

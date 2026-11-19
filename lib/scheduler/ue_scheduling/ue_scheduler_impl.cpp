@@ -254,3 +254,96 @@ ue_scheduler_impl::cell_context::cell_context(ue_scheduler_impl&                
 }
 
 ue_scheduler_impl::cell_context::~cell_context() = default;
+
+void ue_scheduler_impl::cell_context::capture_slice_allocation(slice_allocation_actuation& allocation) const
+{
+  allocation.nof_slices = 0;
+  // The two default slices have no RRM policy member of their own, thus an actuation cannot name them.
+  for (unsigned i = DEFAULT_DRB_RAN_SLICE_ID.value() + 1, e = slice_sched.nof_slices();
+       i != e and allocation.nof_slices != MAX_SLICE_ALLOCATION_ENTRIES;
+       ++i) {
+    const slice_rrm_policy_config& cfg = slice_sched.slice_config(ran_slice_id_t{static_cast<uint8_t>(i)});
+    slice_allocation_entry&        out = allocation.slices[allocation.nof_slices++];
+    out                                = {};
+    out.plmn_bcd                       = cfg.rrc_member.plmn_id.to_bcd();
+    out.sd  = cfg.rrc_member.s_nssai.sd.is_set() ? cfg.rrc_member.s_nssai.sd.value() : slice_allocation_entry::no_sd;
+    out.sst = cfg.rrc_member.s_nssai.sst.value();
+    out.ded_rbs = static_cast<uint16_t>(cfg.rbs.dedicated());
+    out.min_rbs = static_cast<uint16_t>(cfg.rbs.min());
+    out.max_rbs = static_cast<uint16_t>(cfg.rbs.max());
+  }
+}
+
+void ue_scheduler_impl::cell_context::fill_slot_snapshot(slot_point sl_tx, slot_snapshot& snapshot)
+{
+  // The other cells of the group may be updating the UEs and the slices read below.
+  std::unique_lock<std::mutex> lock(parent.cell_group_mutex, std::defer_lock);
+  if (parent.cells.size() > 1) {
+    lock.lock();
+  }
+  const du_cell_index_t cell_index = cell_res_alloc->cfg.cell_index;
+
+  snapshot.nof_slices = 0;
+  for (unsigned i = 0, e = slice_sched.nof_slices(); i != e and snapshot.nof_slices != MAX_SLOT_SNAPSHOT_SLICES; ++i) {
+    slice_sched.fill_slice_state(
+        ran_slice_id_t{static_cast<uint8_t>(i)}, sl_tx, snapshot.slices[snapshot.nof_slices++]);
+  }
+
+  snapshot.nof_ues = 0;
+  for (const ue& u : parent.ue_db) {
+    const ue_cell* ue_cc = u.find_cell(cell_index);
+    if (ue_cc == nullptr) {
+      continue;
+    }
+    if (snapshot.nof_ues == MAX_SLOT_SNAPSHOT_UES) {
+      snapshot.flags |= slot_snapshot::flag_ues_truncated;
+      break;
+    }
+    slot_snapshot_ue& out = snapshot.ues[snapshot.nof_ues++];
+    out                   = {};
+    out.ue_index          = static_cast<uint16_t>(u.ue_index);
+    out.rnti              = static_cast<uint16_t>(u.crnti);
+    out.dl_pending_bytes  = u.logical_channels().dl_pending_bytes();
+    out.ul_pending_bytes  = static_cast<uint32_t>(u.pending_ul_newtx_bytes().value());
+    if (u.logical_channels().has_pending_sr()) {
+      out.flags |= slot_snapshot_ue::flag_pending_sr;
+    }
+    if (ue_cc->is_in_fallback_mode()) {
+      out.flags |= slot_snapshot_ue::flag_fallback;
+    }
+    if (ue_cc->harqs.find_pending_dl_retx().has_value()) {
+      out.flags |= slot_snapshot_ue::flag_dl_retx_pending;
+    }
+    if (ue_cc->harqs.find_pending_ul_retx().has_value()) {
+      out.flags |= slot_snapshot_ue::flag_ul_retx_pending;
+    }
+
+    const auto& channel  = ue_cc->channel_state_manager();
+    const auto& link     = ue_cc->link_adaptation_controller();
+    out.wideband_cqi     = static_cast<uint8_t>(channel.get_wideband_cqi().value());
+    out.dl_nof_layers    = static_cast<uint8_t>(channel.get_nof_dl_layers());
+    out.ul_nof_layers    = static_cast<uint8_t>(channel.get_nof_ul_layers());
+    out.pusch_snr_db     = channel.get_pusch_snr();
+    out.dl_olla_db       = link.dl_cqi_offset();
+    out.ul_olla_db       = link.ul_snr_offset_db();
+    const auto& init_bwp = ue_cc->cfg().init_bwp();
+    if (not ue_cc->is_in_fallback_mode()) {
+      // The MCS tables follow the dedicated configuration, which a UE in fallback mode does not use.
+      const pdsch_mcs_table dl_table =
+          init_bwp.dl.pdsch().ded() != nullptr ? init_bwp.dl.pdsch().ded()->mcs_table : pdsch_mcs_table::qam64;
+      if (const auto mcs = link.calculate_dl_mcs(dl_table); mcs.has_value()) {
+        out.dl_mcs = static_cast<uint8_t>(mcs->value());
+        out.flags |= slot_snapshot_ue::flag_dl_mcs_valid;
+      }
+      const pusch_mcs_table ul_table =
+          init_bwp.ul.pusch_ded() != nullptr ? init_bwp.ul.pusch_ded()->mcs_table : pusch_mcs_table::qam64;
+      out.ul_mcs = static_cast<uint8_t>(
+          link.calculate_ul_mcs(ul_table, ue_cc->cfg().use_pusch_transform_precoding_dci_0_1()).value());
+      out.flags |= slot_snapshot_ue::flag_ul_mcs_valid;
+    }
+    if (const auto ph = ue_cc->get_pusch_power_controller().latest_ph_db(); ph.has_value()) {
+      out.ph_db = *ph;
+      out.flags |= slot_snapshot_ue::flag_ph_valid;
+    }
+  }
+}

@@ -18,6 +18,7 @@ class timer_manager;
 class mac_metrics_notifier;
 class mac_clock_controller;
 class scheduler_dapp_hook_provider;
+class slot_control_plane;
 
 /// \brief Implementation-specific parameters used to tune MAC operation.
 struct mac_expert_config {
@@ -58,6 +59,8 @@ struct mac_config {
   // Parameters passed to MAC scheduler.
   scheduler_expert_config                       sched_cfg;
   std::shared_ptr<scheduler_dapp_hook_provider> dapp_hooks;
+  /// Optional slot control plane of the scheduler.
+  std::shared_ptr<slot_control_plane> slot_control;
 };
 
 } // namespace ocudu

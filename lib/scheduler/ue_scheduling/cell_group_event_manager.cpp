@@ -441,9 +441,9 @@ bool cell_group_event_handler_impl::handle_dl_buffer_state_indication(const dl_b
   return true;
 }
 
-void cell_group_event_handler_impl::handle_slice_reconfiguration(const du_cell_slice_reconfig_request& req)
+unsigned cell_group_event_handler_impl::apply_slice_allocation(const slice_allocation_actuation& allocation)
 {
-  slice_sched.handle_slice_reconfiguration_request(req);
+  return slice_sched.apply_slice_allocation(allocation);
 }
 
 void cell_group_event_handler_impl::handle_cg_activation_complete_indication(du_ue_index_t ue_index)

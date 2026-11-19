@@ -4,6 +4,7 @@
 // Portions of this file may implement 3GPP specifications, which may be subject to additional licensing requirements.
 
 #include "scheduler_impl.h"
+#include "slot_control/slot_control_plane_impl.h"
 #include "ue_scheduling/ue_scheduler_impl.h"
 #include "ocudu/support/rtsan.h"
 
@@ -12,6 +13,7 @@ using namespace ocudu;
 scheduler_impl::scheduler_impl(const scheduler_config& sched_cfg_) :
   expert_params(sched_cfg_.expert_params),
   dapp_hooks(sched_cfg_.dapp_hooks),
+  slot_control(sched_cfg_.slot_control != nullptr ? sched_cfg_.slot_control : create_slot_control_plane()),
   logger(ocudulog::fetch_basic_logger("SCHED")),
   cfg_mng(sched_cfg_)
 {
@@ -30,9 +32,17 @@ bool scheduler_impl::handle_cell_configuration_request(const sched_cell_configur
     groups.emplace(msg.cell_group_index, std::make_unique<ue_scheduler_impl>(expert_params.ue, dapp_hooks));
   }
 
+  slot_cell_control_impl* cell_slot_control = slot_control_plane_impl::from(*slot_control).cell_impl(msg.cell_index);
+  if (cell_slot_control == nullptr) {
+    logger.error("cell={}: Failed to create the slot control of the cell.", msg.cell_index);
+    cfg_mng.rem_cell(msg.cell_index);
+    return false;
+  }
+
   // Create a new cell scheduler instance.
   cells.emplace(msg.cell_index,
-                std::make_unique<cell_scheduler>(expert_params, msg, *cell_cfg, *groups[msg.cell_group_index]));
+                std::make_unique<cell_scheduler>(
+                    expert_params, msg, *cell_cfg, *groups[msg.cell_group_index], *cell_slot_control));
 
   return true;
 }

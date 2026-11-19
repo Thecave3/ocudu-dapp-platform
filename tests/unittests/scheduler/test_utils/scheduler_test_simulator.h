@@ -22,6 +22,7 @@
 namespace ocudu {
 
 class scheduler_dapp_hook_provider;
+class slot_control_plane;
 
 scheduler_expert_config make_custom_scheduler_expert_config(bool enable_csi_rs_pdsch_multiplexing);
 
@@ -40,6 +41,8 @@ struct scheduler_test_sim_config {
   /// alignment between the slot indices and the periodic resources. Set it when a test needs that alignment fixed.
   std::optional<slot_point>                     start_slot;
   std::shared_ptr<scheduler_dapp_hook_provider> dapp_hooks;
+  /// Slot control plane handed to the scheduler. The scheduler creates a private one when unset.
+  std::shared_ptr<slot_control_plane> slot_control;
 };
 
 /// Helper class to help setup a scheduler unit test.
@@ -52,7 +55,8 @@ public:
   explicit scheduler_test_simulator(const scheduler_expert_config&                sched_cfg_,
                                     unsigned                                      tx_rx_delay_ = 4,
                                     subcarrier_spacing                            max_scs = subcarrier_spacing::kHz15,
-                                    std::shared_ptr<scheduler_dapp_hook_provider> dapp_hooks = {});
+                                    std::shared_ptr<scheduler_dapp_hook_provider> dapp_hooks   = {},
+                                    std::shared_ptr<slot_control_plane>           slot_control = {});
   explicit scheduler_test_simulator(const scheduler_test_sim_config& cfg);
   ~scheduler_test_simulator();
 

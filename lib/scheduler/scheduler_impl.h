@@ -70,6 +70,8 @@ public:
 private:
   const scheduler_expert_config                 expert_params;
   std::shared_ptr<scheduler_dapp_hook_provider> dapp_hooks;
+  /// Slot control plane of the cells. Never null.
+  std::shared_ptr<slot_control_plane> slot_control;
 
   ocudulog::basic_logger& logger;
 

@@ -121,9 +121,6 @@ public:
   void handle_crnti_ce_received(du_ue_index_t ue_index) override;
   void handle_cg_confirmation_message(const cg_confirmation_indication_message& cg_conf_ind) override;
 
-  /// Enqueue a request to reconfigure the slices of the cell.
-  void handle_slice_reconfiguration_request(const du_cell_slice_reconfig_request& req);
-
   // scheduler_dl_buffer_state_indication_handler methods.
   void handle_dl_buffer_state_indication(const dl_buffer_state_indication_message& dl_bo) override;
 
