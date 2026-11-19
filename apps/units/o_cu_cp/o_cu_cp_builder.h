@@ -48,6 +48,8 @@ struct o_cu_cp_unit_dependencies {
   std::shared_ptr<e2sm_dapp_e3_bridge> e2sm_dapp_bridge = nullptr;
   /// Core of the REPORT services of E2SM-RC, shared with the E3 agent of the application.
   std::shared_ptr<ran_functions::ran_function_core> rc_report_core = nullptr;
+  /// Timers of the E2 agent when they are not those of the CU-CP (\c timers), or nullptr.
+  timer_manager* e2_timers = nullptr;
 };
 
 /// O-RAN CU-CP unit.

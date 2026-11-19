@@ -37,6 +37,8 @@ struct o_cu_up_unit_dependencies {
   dlt_pcap&                                    xnu_gtpu_pcap;
   timer_manager&                               timers;
   io_broker&                                   io_brk;
+  /// Timers of the E2 agent when they are not those of the CU-UP (\c timers), or nullptr.
+  timer_manager* e2_timers = nullptr;
 };
 
 } // namespace ocudu

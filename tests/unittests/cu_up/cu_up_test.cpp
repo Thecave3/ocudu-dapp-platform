@@ -7,7 +7,15 @@
 #include "lib/cu_up/cu_up_impl.h"
 #include "lib/e1ap/cu_up/e1ap_cu_up_asn1_helpers.h"
 #include "lib/gtpu/gtpu_teid_pool_impl.h"
+#include "ocudu/asn1/asn1_dispatch.h"
 #include "ocudu/asn1/e1ap/e1ap.h"
+#include "ocudu/asn1/e2ap/e2ap.h"
+#include "ocudu/asn1/e2sm/e2sm_kpm_ies.h"
+#include "ocudu/cu_up/cu_up_operation_controller.h"
+#include "ocudu/cu_up/o_cu_up.h"
+#include "ocudu/cu_up/o_cu_up_factory.h"
+#include "ocudu/e2/e2_cu_metrics_connector.h"
+#include "ocudu/e2/e2ap_configuration_helpers.h"
 #include "ocudu/ran/pdcp/pdcp_sn_util.h"
 #include "ocudu/support/async/async_test_utils.h"
 #include "ocudu/support/executors/task_worker.h"
@@ -16,6 +24,7 @@
 #include <chrono>
 #include <future>
 #include <gtest/gtest.h>
+#include <mutex>
 #include <sys/socket.h>
 #include <unistd.h>
 
@@ -769,6 +778,173 @@ TEST_F(cu_up_test, dl_data_forwarding)
 #endif
 
   ::close(upf_info.sock_fd);
+}
+
+namespace {
+
+/// Near-RT RIC side of the E2 association of an E2 agent: it keeps what the agent sends.
+class recording_e2_client final : public e2_connection_client
+{
+public:
+  std::unique_ptr<e2_message_notifier> handle_e2_connection_request(std::unique_ptr<e2_message_notifier> rx) override
+  {
+    rx_notifier = std::move(rx);
+    return std::make_unique<tx_notifier>(*this);
+  }
+
+  /// Number of messages sent by the agent that are of a type.
+  unsigned count(asn1::e2ap::e2ap_pdu_c::types::options type, unsigned proc_code)
+  {
+    std::lock_guard<std::mutex> lock(mutex);
+    unsigned                    n = 0;
+    for (const auto& msg : sent) {
+      if (msg.pdu.type().value != type) {
+        continue;
+      }
+      const unsigned code =
+          type == asn1::e2ap::e2ap_pdu_c::types::init_msg
+              ? msg.pdu.init_msg().proc_code
+              : (type == asn1::e2ap::e2ap_pdu_c::types::successful_outcome ? msg.pdu.successful_outcome().proc_code
+                                                                           : msg.pdu.unsuccessful_outcome().proc_code);
+      n += code == proc_code ? 1 : 0;
+    }
+    return n;
+  }
+
+  std::optional<unsigned> e2_setup_transaction_id()
+  {
+    std::lock_guard<std::mutex> lock(mutex);
+    for (const auto& msg : sent) {
+      if (msg.pdu.type().value == asn1::e2ap::e2ap_pdu_c::types::init_msg and
+          msg.pdu.init_msg().proc_code == ASN1_E2AP_ID_E2SETUP) {
+        return msg.pdu.init_msg().value.e2setup_request()->transaction_id;
+      }
+    }
+    return std::nullopt;
+  }
+
+  std::unique_ptr<e2_message_notifier> rx_notifier;
+
+private:
+  class tx_notifier final : public e2_message_notifier
+  {
+  public:
+    explicit tx_notifier(recording_e2_client& parent_) : parent(parent_) {}
+    // The association ends when the agent drops its side: the RIC drops the other.
+    ~tx_notifier() override { parent.rx_notifier.reset(); }
+    void on_new_message(const e2_message& msg) override
+    {
+      std::lock_guard<std::mutex> lock(parent.mutex);
+      parent.sent.push_back(msg);
+    }
+
+  private:
+    recording_e2_client& parent;
+  };
+
+  std::mutex              mutex;
+  std::vector<e2_message> sent;
+};
+
+/// RIC Subscription Request of E2SM-KPM REPORT style 1 for one measurement of the CU-UP, every 100 ms.
+e2_message make_kpm_style1_subscription(uint16_t ran_function_id)
+{
+  asn1::e2sm::e2sm_kpm_event_trigger_definition_s trigger;
+  trigger.event_definition_formats.set_event_definition_format1().report_period = 100;
+  asn1::e2sm::e2sm_kpm_action_definition_s action;
+  action.ric_style_type = 1;
+  auto& format1         = action.action_definition_formats.set_action_definition_format1();
+  format1.granul_period = 100;
+  asn1::e2sm::meas_info_item_s item;
+  item.meas_type.set_meas_name().from_string("DRB.PdcpReordDelayUl");
+  asn1::e2sm::label_info_item_s label{};
+  label.meas_label.no_label_present = true;
+  label.meas_label.no_label         = asn1::e2sm::meas_label_s::no_label_opts::true_value;
+  item.label_info_list.push_back(label);
+  format1.meas_info_list.push_back(item);
+
+  e2_message msg;
+  msg.pdu.set_init_msg().load_info_obj(ASN1_E2AP_ID_RIC_SUB);
+  auto& req                            = msg.pdu.init_msg().value.ric_sub_request();
+  req->ran_function_id                 = ran_function_id;
+  req->ric_request_id.ric_requestor_id = 1;
+  req->ric_request_id.ric_instance_id  = 0;
+  byte_buffer   trigger_buf;
+  asn1::bit_ref trigger_bref(trigger_buf);
+  report_fatal_error_if_not(asn1::pack(trigger_bref, trigger) == asn1::OCUDUASN_SUCCESS, "event trigger");
+  report_fatal_error_if_not(req->ric_sub_details.ric_event_trigger_definition.resize(trigger_buf.length()), "resize");
+  std::copy(trigger_buf.begin(), trigger_buf.end(), req->ric_sub_details.ric_event_trigger_definition.begin());
+  req->ric_sub_details.ric_action_to_be_setup_list.resize(1);
+  auto& setup_item           = req->ric_sub_details.ric_action_to_be_setup_list[0]->ric_action_to_be_setup_item();
+  setup_item.ric_action_id   = 1;
+  setup_item.ric_action_type = asn1::e2ap::ric_action_type_e::report;
+  byte_buffer   action_buf;
+  asn1::bit_ref action_bref(action_buf);
+  report_fatal_error_if_not(asn1::pack(action_bref, action) == asn1::OCUDUASN_SUCCESS, "action definition");
+  report_fatal_error_if_not(setup_item.ric_action_definition.resize(action_buf.length()), "resize");
+  std::copy(action_buf.begin(), action_buf.end(), setup_item.ric_action_definition.begin());
+  return msg;
+}
+
+} // namespace
+
+// The E2 agent of an O-CU-UP whose CU-UP runs on timers that nobody ticks (the test mode of a gNB) reports on the
+// timers that the application gives the agent.
+TEST_F(cu_up_test, e2_agent_reports_on_its_own_timers_when_the_cu_up_timers_are_not_ticked)
+{
+  timer_manager           e2_timers{64};
+  recording_e2_client     ric;
+  e2_cu_metrics_connector e2_metrics;
+  o_cu_up_config          config;
+  config.cu_up_cfg                 = get_default_cu_up_config();
+  config.e2ap_cfg                  = config_helpers::make_default_e2ap_config();
+  config.e2ap_cfg.e2sm_kpm_enabled = true;
+  config.e2ap_cfg.gnb_cu_up_id     = gnb_cu_up_id_t{1};
+  o_cu_up_dependencies     dependencies{.cu_dependencies    = get_default_cu_up_dependencies(),
+                                        .e2_cu_metric_iface = &e2_metrics,
+                                        .e2_client          = &ric,
+                                        .e2_timers          = &e2_timers};
+  std::unique_ptr<o_cu_up> o_cu_up = create_o_cu_up(config, std::move(dependencies));
+  o_cu_up->get_operation_controller().start();
+
+  // Ticks the timers of the agent alone, never those of the CU-UP.
+  const auto wait_for = [&e2_timers](const std::function<bool()>& predicate) {
+    for (unsigned i = 0; i != 50000 and not predicate(); ++i) {
+      std::this_thread::sleep_for(std::chrono::microseconds{200});
+      e2_timers.tick();
+    }
+    return predicate();
+  };
+  const auto deliver = [this, &ric](const e2_message& msg) {
+    report_fatal_error_if_not(executor->execute([&ric, msg]() { ric.rx_notifier->on_new_message(msg); }), "deliver");
+  };
+
+  ASSERT_TRUE(wait_for([&ric]() { return ric.e2_setup_transaction_id().has_value(); }));
+  e2_message setup_response;
+  setup_response.pdu.set_successful_outcome().load_info_obj(ASN1_E2AP_ID_E2SETUP);
+  auto& response                           = setup_response.pdu.successful_outcome().value.e2setup_resp();
+  response->transaction_id                 = ric.e2_setup_transaction_id().value();
+  response->ran_functions_accepted_present = true;
+  asn1::protocol_ie_single_container_s<asn1::e2ap::ran_function_id_item_ies_o> accepted;
+  accepted.value().ran_function_id_item().ran_function_id = 2;
+  response->ran_functions_accepted.push_back(accepted);
+  response->global_ric_id.plmn_id.from_number(131014);
+  response->global_ric_id.ric_id.from_number(699598);
+  deliver(setup_response);
+
+  deliver(make_kpm_style1_subscription(2));
+  ASSERT_TRUE(wait_for(
+      [&ric]() { return ric.count(asn1::e2ap::e2ap_pdu_c::types::successful_outcome, ASN1_E2AP_ID_RIC_SUB) == 1; }));
+  // A report every 100 ms of the timers of the agent.
+  EXPECT_TRUE(
+      wait_for([&ric]() { return ric.count(asn1::e2ap::e2ap_pdu_c::types::init_msg, ASN1_E2AP_ID_RIC_IND) >= 2; }));
+
+  // The agent asks the RIC for an E2 Removal when it stops, and gives up on the answer at a timer of its own.
+  std::future<void> stopped =
+      std::async(std::launch::async, [&o_cu_up]() { o_cu_up->get_operation_controller().stop(); });
+  EXPECT_TRUE(
+      wait_for([&stopped]() { return stopped.wait_for(std::chrono::seconds{0}) == std::future_status::ready; }));
+  stopped.wait();
 }
 
 int main(int argc, char** argv)

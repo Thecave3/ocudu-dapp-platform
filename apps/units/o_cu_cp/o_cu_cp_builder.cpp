@@ -187,6 +187,7 @@ o_cu_cp_unit ocudu::build_o_cu_cp(const o_cu_cp_unit_config& unit_cfg, const o_c
                                                .e2sm_dapp_bridge   = dependencies.e2sm_dapp_bridge,
                                                .rc_report_core     = dependencies.rc_report_core,
                                                .cu_cfg             = nullptr,
+                                               .e2_timers          = dependencies.e2_timers,
                                                .cu_cp_deps         = std::move(cu_cp_deps)};
 
   ocucp.unit = std::make_unique<o_cu_cp_unit_impl>(

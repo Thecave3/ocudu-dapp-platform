@@ -30,7 +30,8 @@ std::unique_ptr<o_cu_up> ocuup::create_o_cu_up(const o_cu_up_config& config, o_c
       config.e2ap_cfg,
       *dependencies.e2_client,
       dependencies.e2_cu_metric_iface,
-      timer_factory{dependencies.cu_dependencies.timers, dependencies.cu_dependencies.exec_mapper.ctrl_executor()},
+      timer_factory{dependencies.e2_timers != nullptr ? *dependencies.e2_timers : dependencies.cu_dependencies.timers,
+                    dependencies.cu_dependencies.exec_mapper.ctrl_executor()},
       dependencies.cu_dependencies.exec_mapper.e2_executor(),
       std::move(collector));
 
