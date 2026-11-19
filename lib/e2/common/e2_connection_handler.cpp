@@ -94,13 +94,20 @@ e2_connection_handler::~e2_connection_handler()
 
   // Tear down Tx PDU notifier, which will trigger the shutdown of the Rx path as well.
   handle_connection_loss_impl();
+  // The shutdown of the Rx path dispatches a last call of handle_connection_loss_impl(), which finds no handler.
+  alive->store(false);
 }
 
 std::unique_ptr<e2_message_notifier> e2_connection_handler::connect_to_ric()
 {
   // Create E2AP Rx PDU notifier.
   rx_path_disconnected.reset();
-  auto rx_notifier = std::make_unique<e2_rx_channel>(rx_pdu_handler, [this]() { handle_connection_loss(); });
+  // The E2 GW may destroy the Rx path after the handler: the notice of the loss then finds no handler.
+  auto rx_notifier = std::make_unique<e2_rx_channel>(rx_pdu_handler, [this, handler_alive = alive]() {
+    if (handler_alive->load()) {
+      handle_connection_loss();
+    }
+  });
 
   // Start E2 TNL association and get E2AP Tx PDU notifier.
   tx_pdu_notifier = client_handler.handle_e2_connection_request(std::move(rx_notifier));
@@ -121,7 +128,11 @@ void e2_connection_handler::handle_connection_loss()
   // executor.
   // Note: We use defer, because we want to handle all the already enqueued E2AP events before the association
   // shutdown. This way no pending task is left pointing to an inexistent E2AP context.
-  while (not ctrl_exec.defer([this]() { handle_connection_loss_impl(); })) {
+  while (not ctrl_exec.defer([this, handler_alive = alive]() {
+    if (handler_alive->load()) {
+      handle_connection_loss_impl();
+    }
+  })) {
     // Note: This defer cannot fail. Keep trying.
     logger.warning("Failed to dispatch handling of E2 Rx path disconnection. Cause: Task queue is full. Retrying...");
     std::this_thread::sleep_for(std::chrono::microseconds{10});
