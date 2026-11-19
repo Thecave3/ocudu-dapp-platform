@@ -85,6 +85,11 @@ target_link_libraries(e2ap_network_adapter_test ocudulog ocudu_e2 e2ap_asn1 ocud
 target_include_directories(e2ap_network_adapter_test PRIVATE ${CMAKE_SOURCE_DIR})
 gtest_discover_tests(e2ap_network_adapter_test PROPERTIES "LABELS;sctp")
 
+add_executable(e2_tx_queue_test e2_tx_queue_test.cpp)
+target_link_libraries(e2_tx_queue_test ocudulog ocudu_e2 e2ap_asn1 ocudu_gateway ocudu_support GTest::gtest GTest::gtest_main)
+target_include_directories(e2_tx_queue_test PRIVATE ${CMAKE_SOURCE_DIR})
+gtest_discover_tests(e2_tx_queue_test PROPERTIES "LABELS;e2ap;sctp")
+
 add_executable(e2sm_kpm_meas_provider_test e2sm_kpm_meas_provider_test.cpp)
 target_link_libraries(e2sm_kpm_meas_provider_test ocudulog ocudu_e2 e2ap_asn1 ocudu_pcap ocudu_gateway ocudu_support e2_test_helpers GTest::gtest GTest::gtest_main
 )

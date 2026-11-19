@@ -4,6 +4,7 @@
 // Portions of this file may implement 3GPP specifications, which may be subject to additional licensing requirements.
 
 #include "ocudu/e2/gateways/e2_network_client_factory.h"
+#include "e2_tx_queue.h"
 #include "ocudu/asn1/e2ap/e2ap.h"
 #include "ocudu/asn1/e2ap/e2ap_pdu_contents.h"
 #include "ocudu/e2/e2_messages.h"
@@ -57,14 +58,15 @@ private:
 };
 
 /// Notifier for converting unpacked E2AP PDUs coming from the E2 Agent into packed E2AP PDUs and forward them to the
-/// E2AP-GW.
+/// E2AP-GW, through a queue that does not let a Near-RT RIC that does not read block the E2 Agent.
 class e2_to_sctp_pdu_notifier final : public e2_message_notifier
 {
 public:
   e2_to_sctp_pdu_notifier(std::unique_ptr<sctp_association_sdu_notifier> sctp_rx_pdu_notifier_,
+                          const e2_tx_backpressure_config&               backpressure,
                           dlt_pcap&                                      pcap_writer_,
                           ocudulog::basic_logger&                        logger_) :
-    sctp_rx_pdu_notifier(std::move(sctp_rx_pdu_notifier_)), pcap_writer(pcap_writer_), logger(logger_)
+    tx_queue(std::move(sctp_rx_pdu_notifier_), backpressure, pcap_writer_, logger_), logger(logger_)
   {
   }
 
@@ -78,26 +80,24 @@ public:
       return;
     }
 
-    // Push Tx PDU to pcap.
-    if (pcap_writer.is_write_enabled()) {
-      pcap_writer.push_pdu(tx_sdu.copy());
-    }
-
-    // Forward packed Tx PDU to SCTP gateway.
-    sctp_rx_pdu_notifier->on_new_sdu(std::move(tx_sdu));
+    // Forward packed Tx PDU to SCTP gateway. The PDU goes to the pcap once it is sent.
+    tx_queue.push(msg, std::move(tx_sdu));
   }
 
 private:
-  std::unique_ptr<sctp_association_sdu_notifier> sctp_rx_pdu_notifier;
-  dlt_pcap&                                      pcap_writer;
-  ocudulog::basic_logger&                        logger;
+  e2_tx_queue             tx_queue;
+  ocudulog::basic_logger& logger;
 };
 
 class e2_sctp_gateway_client final : public e2_connection_client
 {
 public:
   e2_sctp_gateway_client(const e2_sctp_gateway_config& params) :
-    pcap_writer(params.pcap), broker(params.broker), sctp_params(params.sctp), logger(params.logger)
+    pcap_writer(params.pcap),
+    broker(params.broker),
+    sctp_params(params.sctp),
+    backpressure(params.backpressure),
+    logger(params.logger)
   {
     // Create SCTP network adapter.
     sctp_gateway = create_sctp_network_client(sctp_network_client_config{params.sctp, broker, params.io_rx_executor});
@@ -132,13 +132,14 @@ public:
                sctp_params.connect_port);
 
     // Return the Tx PDU notifier to the DU.
-    return std::make_unique<e2_to_sctp_pdu_notifier>(std::move(sctp_sender), pcap_writer, logger);
+    return std::make_unique<e2_to_sctp_pdu_notifier>(std::move(sctp_sender), backpressure, pcap_writer, logger);
   }
 
 private:
   dlt_pcap&                            pcap_writer;
   io_broker&                           broker;
   ocudu::sctp_network_connector_config sctp_params;
+  const e2_tx_backpressure_config      backpressure;
   ocudulog::basic_logger&              logger;
 
   // SCTP network gateway

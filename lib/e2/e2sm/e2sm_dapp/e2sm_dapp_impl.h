@@ -59,7 +59,8 @@ private:
   /// State that the tasks dispatched to the E2 executor share with the service model, and that outlives it.
   struct shared_state;
 
-  void handle_report(const byte_buffer& ind_hdr, const byte_buffer& ind_msg);
+  void
+  handle_report(const byte_buffer& ind_hdr, const byte_buffer& ind_msg, std::chrono::steady_clock::time_point produced);
   void handle_dapp_set_change();
 
   ocudulog::basic_logger&               logger;

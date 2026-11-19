@@ -31,6 +31,7 @@
 #include "ocudu/e2/gateways/e2_connection_client.h"
 #include "ocudu/f1ap/du/f1ap_du.h"
 #include "ocudu/pcap/dlt_pcap.h"
+#include "ocudu/ran_functions/function_counters.h"
 #include "ocudu/ran_functions/slice_policy/slice_policy_service.h"
 #include "ocudu/support/executors/manual_task_worker.h"
 #include "ocudu/support/timers.h"
@@ -51,7 +52,14 @@ public:
   }
   ~dummy_e2_tx_pdu_notifier() override { on_disconnect(); }
 
-  void on_new_message(const e2_message& msg) override { last_tx_pdu = msg; }
+  void on_new_message(const e2_message& msg) override
+  {
+    last_tx_pdu = msg;
+    // As the E2 transport does, an indication is counted once it is sent.
+    if (msg.delivery.has_value() and msg.delivery->counter != nullptr) {
+      msg.delivery->counter->count_sent();
+    }
+  }
 
   e2_message& last_tx_pdu;
   unique_task on_disconnect;

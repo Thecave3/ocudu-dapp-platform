@@ -46,6 +46,22 @@ void e2ap_indication_sender::count_dropped() noexcept
 
 void e2ap_indication_sender::send_report(const byte_buffer& ind_hdr, const byte_buffer& ind_msg)
 {
+  send_report_made_at(ind_hdr, ind_msg, std::chrono::steady_clock::now());
+}
+
+void e2ap_indication_sender::send_report_made_at(const byte_buffer&                    ind_hdr,
+                                                 const byte_buffer&                    ind_msg,
+                                                 std::chrono::steady_clock::time_point produced)
+{
+  // The interval between reports, smoothed over about eight of them, sets how long the transport may keep one.
+  if (last_produced.has_value() and produced > *last_produced) {
+    auto interval = std::chrono::duration_cast<std::chrono::microseconds>(produced - *last_produced);
+    period        = period.count() == 0 ? interval : (period * 7 + interval) / 8;
+  }
+  if (not last_produced.has_value() or produced > *last_produced) {
+    last_produced = produced;
+  }
+
   e2_message e2_msg;
   e2_msg.pdu.set_init_msg();
   e2_msg.pdu.init_msg().load_info_obj(ASN1_E2AP_ID_RIC_IND);
@@ -58,11 +74,10 @@ void e2ap_indication_sender::send_report(const byte_buffer& ind_hdr, const byte_
   // The octets are shared with the other subscribers of the report, not copied.
   ind->ric_ind_hdr = ind_hdr.copy();
   ind->ric_ind_msg = ind_msg.copy();
+  // The transport counts the indication as sent once it is sent, or as dropped.
+  e2_msg.delivery = e2_indication_delivery{produced, period, counter};
   logger.debug("Sending E2 indication of an event-driven report");
   notifier.on_new_message(e2_msg);
-  if (counter) {
-    counter->count_sent();
-  }
 }
 
 e2ap_indication_procedure::e2ap_indication_procedure(e2_message_notifier&    notif_,
@@ -163,8 +178,10 @@ void e2ap_indication_procedure::send_e2_indication(e2_indication_message& e2_ind
   e2_msg.pdu.init_msg().load_info_obj(ASN1_E2AP_ID_RIC_IND);
   e2_msg.pdu.init_msg().value.ric_ind() = e2_ind.indication;
   e2_msg.pdu.init_msg().crit            = asn1::crit_opts::ignore;
+  // The transport counts the indication as sent once it is sent, or as dropped.
+  e2_msg.delivery =
+      e2_indication_delivery{std::chrono::steady_clock::now(),
+                             std::chrono::duration_cast<std::chrono::microseconds>(subscription.report_period),
+                             subscription.counter};
   notifier.on_new_message(e2_msg);
-  if (subscription.counter) {
-    subscription.counter->count_sent();
-  }
 }

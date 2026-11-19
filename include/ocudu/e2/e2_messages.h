@@ -8,14 +8,35 @@
 #include "ocudu/asn1/e2ap/e2ap.h"
 #include "ocudu/asn1/e2ap/e2ap_pdu_contents.h"
 #include "ocudu/e2/e2_node_component_config.h"
+#include <chrono>
+#include <memory>
 #include <optional>
 #include <string>
 #include <vector>
 
 namespace ocudu {
 
+namespace ran_functions {
+class subscription_counter;
+} // namespace ran_functions
+
+/// \brief What the E2 transport needs to know to drop a RIC Indication rather than send it late.
+///
+/// A RIC Indication that carries it may be dropped by the transport, which then counts it, or counts it as sent once
+/// it is sent. Any other E2AP PDU is never dropped by the transport.
+struct e2_indication_delivery {
+  /// When the service model made the report.
+  std::chrono::steady_clock::time_point produced;
+  /// Interval between two reports of the action, as measured or as configured. Zero if not known yet.
+  std::chrono::microseconds period{0};
+  /// Counters of the subscription of the indication.
+  std::shared_ptr<ran_functions::subscription_counter> counter;
+};
+
 struct e2_message {
   asn1::e2ap::e2ap_pdu_c pdu;
+  /// Present on a RIC Indication of a report, which the transport may drop when it cannot send it in time.
+  std::optional<e2_indication_delivery> delivery;
 };
 
 /// \brief CU initiated E2 setup request.

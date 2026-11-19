@@ -31,7 +31,14 @@ inline e2_sctp_gateway_config generate_e2_client_gateway_config(const e2_config&
                                 : (ppid == E2_UP_PPID) ? "E2-CU-UP"
                                 : (ppid == E2_CP_PPID) ? "E2-CU-CP"
                                                        : "E2";
-  return {e2ap_sctp, broker, io_rx_executor, f1ap_pcap, ocudulog::fetch_basic_logger(logger_id)};
+  e2_tx_backpressure_config backpressure;
+  backpressure.non_blocking_send                  = e2_cfg.tx_non_blocking;
+  backpressure.max_pending_indications_per_action = e2_cfg.tx_max_pending_indications;
+  backpressure.stale_report_periods               = e2_cfg.tx_stale_report_periods;
+  backpressure.stale_report_min_age               = std::chrono::milliseconds{e2_cfg.tx_stale_report_min_age_ms};
+  backpressure.stale_report_max_age               = std::chrono::milliseconds{e2_cfg.tx_stale_report_max_age_ms};
+
+  return {e2ap_sctp, broker, io_rx_executor, f1ap_pcap, ocudulog::fetch_basic_logger(logger_id), backpressure};
 }
 
 } // namespace ocudu

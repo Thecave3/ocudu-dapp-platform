@@ -60,6 +60,7 @@ set(SOURCES
         e2sm/e2sm_kpm/e2sm_kpm_l2_aggregator.cpp
         e2sm/e2sm_kpm/e2sm_kpm_cu_meas_provider_impl.cpp
         gateways/e2_network_client_factory.cpp
+        gateways/e2_tx_queue.cpp
 )
 
 add_library(ocudu_e2 STATIC ${SOURCES})

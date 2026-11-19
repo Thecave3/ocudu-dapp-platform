@@ -187,16 +187,18 @@ public:
   // See interface for documentation.
   void on_report(const report& indication) noexcept override
   {
-    auto header  = byte_buffer::create(indication.indication_header);
-    auto message = byte_buffer::create(indication.indication_message);
+    // The age of the report, which decides whether it is still worth sending, starts here.
+    auto produced = std::chrono::steady_clock::now();
+    auto header   = byte_buffer::create(indication.indication_header);
+    auto message  = byte_buffer::create(indication.indication_message);
     if (not header.has_value() or not message.has_value()) {
       count_drop();
       return;
     }
     if (not e2_exec.defer(
-            [state = shared, hdr = std::move(header.value()), msg = std::move(message.value())]() mutable {
+            [state = shared, hdr = std::move(header.value()), msg = std::move(message.value()), produced]() mutable {
               if (state->sender != nullptr) {
-                state->sender->send_report(hdr, msg);
+                state->sender->send_report_made_at(hdr, msg, produced);
                 state->nof_sent.fetch_add(1, std::memory_order_relaxed);
               }
             })) {

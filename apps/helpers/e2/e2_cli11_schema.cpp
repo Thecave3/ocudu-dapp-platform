@@ -69,6 +69,38 @@ static void configure_cli11_e2_args(CLI::App&          app,
              "Smallest distance in slots between the arrival of an LLC control and the first slot that it names")
       ->capture_default_str()
       ->check(CLI::Range(1U, 20480U));
+  add_option(app,
+             "--tx_non_blocking",
+             e2_params.tx_non_blocking,
+             "Send without blocking on a Near-RT RIC that does not read: E2AP PDUs that cannot be sent wait in the "
+             "node, RIC Indications with the bounds below, other PDUs without a bound")
+      ->capture_default_str();
+  add_option(app,
+             "--tx_max_pending_indications",
+             e2_params.tx_max_pending_indications,
+             "Largest number of RIC Indications of one action that wait to be sent. A new one beyond it drops the "
+             "oldest")
+      ->capture_default_str()
+      ->check(CLI::Range(1U, 4096U));
+  add_option(app,
+             "--tx_stale_report_periods",
+             e2_params.tx_stale_report_periods,
+             "Report periods after which a RIC Indication that was not sent yet is dropped (0: never)")
+      ->capture_default_str()
+      ->check(CLI::Range(0U, 1000U));
+  add_option(app,
+             "--tx_stale_report_min_age_ms",
+             e2_params.tx_stale_report_min_age_ms,
+             "Smallest age in milliseconds at which a RIC Indication is dropped as stale")
+      ->capture_default_str()
+      ->check(CLI::Range(1U, 3600000U));
+  add_option(app,
+             "--tx_stale_report_max_age_ms",
+             e2_params.tx_stale_report_max_age_ms,
+             "Largest age in milliseconds at which a RIC Indication is dropped as stale. It also applies while the "
+             "report period is not known")
+      ->capture_default_str()
+      ->check(CLI::Range(1U, 3600000U));
 }
 
 void ocudu::configure_cli11_with_e2_config_schema(CLI::App&          app,
