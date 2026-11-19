@@ -115,7 +115,10 @@ e2_subscription_manager_impl::handle_subscription_delete(const asn1::e2ap::ric_s
   if (subscriptions.count({outcome.request_id.ric_requestor_id, outcome.request_id.ric_instance_id})) {
     outcome.success = true;
   } else {
-    outcome.failure->cause.set_misc();
+    // The failure names the subscription of the request (both IEs are mandatory) and why it was not deleted.
+    outcome.failure->ran_function_id               = msg->ran_function_id;
+    outcome.failure->ric_request_id                = msg->ric_request_id;
+    outcome.failure->cause.set_ric_request().value = asn1::e2ap::cause_ric_request_opts::request_id_unknown;
     logger.error("RIC instance ID not found");
   }
   return outcome;
