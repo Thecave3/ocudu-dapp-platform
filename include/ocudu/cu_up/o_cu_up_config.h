@@ -29,6 +29,11 @@ struct o_cu_up_dependencies {
   e2_cu_metrics_interface* e2_cu_metric_iface = nullptr;
   /// E2 connection client.
   e2_connection_client* e2_client = nullptr;
+  /// \brief Timers of the E2 agent, or nullptr for the timers of the CU-UP.
+  ///
+  /// An application whose CU-UP runs on timers that are not ticked (the test mode of a gNB) gives the E2 agent timers
+  /// that are: the report periods and the procedure timers of the agent need them.
+  timer_manager* e2_timers = nullptr;
 };
 
 } // namespace ocuup

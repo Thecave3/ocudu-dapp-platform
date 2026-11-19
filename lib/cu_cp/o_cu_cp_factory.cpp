@@ -30,16 +30,17 @@ std::unique_ptr<o_cu_cp> ocucp::create_o_cu_cp(const o_cu_cp_config& config, con
 
   auto cu = create_cu_cp(config.cu_cp_config, cu_cp_deps);
 
-  auto e2agent =
-      create_e2_cu_cp_agent(config.e2ap_cfg,
-                            *dependencies.e2_client,
-                            dependencies.e2_cu_metric_iface,
-                            cu->get_cu_configurator(),
-                            timer_factory{dependencies.cu_cp_deps.timers, dependencies.cu_cp_deps.cu_cp_executor},
-                            dependencies.cu_cp_deps.cu_cp_executor,
-                            std::move(collector),
-                            dependencies.e2sm_dapp_bridge,
-                            dependencies.rc_report_core);
+  auto e2agent = create_e2_cu_cp_agent(
+      config.e2ap_cfg,
+      *dependencies.e2_client,
+      dependencies.e2_cu_metric_iface,
+      cu->get_cu_configurator(),
+      timer_factory{dependencies.e2_timers != nullptr ? *dependencies.e2_timers : dependencies.cu_cp_deps.timers,
+                    dependencies.cu_cp_deps.cu_cp_executor},
+      dependencies.cu_cp_deps.cu_cp_executor,
+      std::move(collector),
+      dependencies.e2sm_dapp_bridge,
+      dependencies.rc_report_core);
 
   return std::make_unique<o_cu_cp_with_e2_impl>(std::move(e2agent), std::move(cu), std::move(adapter));
 }

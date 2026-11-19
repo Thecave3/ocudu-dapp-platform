@@ -224,7 +224,8 @@ o_cu_up_unit ocudu::build_o_cu_up(const o_cu_up_unit_config& unit_cfg, const o_c
 
       },
       .e2_cu_metric_iface = e2_cu_metric_iface,
-      .e2_client          = e2_client};
+      .e2_client          = e2_client,
+      .e2_timers          = dependencies.e2_timers};
 
   ocu_unit.unit = std::make_unique<o_cu_up_unit_impl>(std::move(e2_metric_connectors),
                                                       ocuup::create_o_cu_up(config, std::move(ocu_up_dependencies)));

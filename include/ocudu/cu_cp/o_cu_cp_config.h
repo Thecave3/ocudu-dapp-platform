@@ -33,6 +33,11 @@ struct o_cu_cp_dependencies {
   std::shared_ptr<ran_functions::ran_function_core> rc_report_core = nullptr;
   // E2 CU configurator.
   cu_configurator* cu_cfg = nullptr;
+  /// \brief Timers of the E2 agent, or nullptr for the timers of the CU-CP.
+  ///
+  /// An application whose CU-CP runs on timers that are not ticked (the test mode of a gNB) gives the E2 agent timers
+  /// that are: the report periods and the procedure timers of the agent need them.
+  timer_manager* e2_timers = nullptr;
   /// CU-CP dependencies.
   cu_cp_dependencies cu_cp_deps;
 };

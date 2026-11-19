@@ -592,7 +592,8 @@ int main(int argc, char** argv)
   timer_manager*                 cu_timers = &app_timers;
   std::unique_ptr<timer_manager> dummy_timers;
   if (o_du_app_unit->get_o_du_high_unit_config().du_high_cfg.config.is_testmode_enabled()) {
-    // In case test mode is enabled, we pass dummy timers to the upper layers.
+    // In case test mode is enabled, we pass dummy timers to the upper layers. Their E2 agents keep the application
+    // timers: the report periods and the procedure timers of an E2 agent do not depend on the UE of the test mode.
     dummy_timers = std::make_unique<timer_manager>(256);
     cu_timers    = dummy_timers.get();
   }
@@ -686,7 +687,8 @@ int main(int argc, char** argv)
                                         .remote_metrics_gateway = remote_server_gateway,
                                         .xnc_gws                = std::move(o_cucp_xnc_gws),
                                         .e2sm_dapp_bridge       = e2sm_dapp_relay,
-                                        .rc_report_core         = rc_report_core};
+                                        .rc_report_core         = rc_report_core,
+                                        .e2_timers              = &app_timers};
 
   // Create O-CU-CP.
   auto            o_cucp_unit = o_cu_cp_app_unit->create_o_cu_cp(o_cucp_deps);
@@ -706,7 +708,8 @@ int main(int argc, char** argv)
                                                              .f1u_gateway = f1u_conn->get_f1u_cu_up_gateway(),
                                                              .gtpu_pcap   = *cu_up_dlt_pcaps.ngu,
                                                              .timers      = *cu_timers,
-                                                             .io_brk      = *epoll_broker};
+                                                             .io_brk      = *epoll_broker,
+                                                             .e2_timers   = &app_timers};
 
   // Create O-CU-UP.
   auto            o_cuup_unit = o_cu_up_app_unit->create_o_cu_up_unit(o_cuup_unit_deps);
