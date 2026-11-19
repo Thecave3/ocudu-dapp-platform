@@ -9,6 +9,8 @@
 #include "ocudu/ocudulog/ocudulog.h"
 #include "ocudu/support/async/async_task.h"
 #include "ocudu/support/async/manual_event.h"
+#include <atomic>
+#include <memory>
 
 namespace ocudu {
 
@@ -52,6 +54,10 @@ private:
   std::unique_ptr<e2_message_notifier> tx_pdu_notifier;
 
   manual_event_flag rx_path_disconnected;
+
+  /// Set while the handler exists. The tasks that the handler dispatches to the E2AP executor hold it, so that a
+  /// task that runs after the destruction of the handler does nothing.
+  std::shared_ptr<std::atomic<bool>> alive = std::make_shared<std::atomic<bool>>(true);
 };
 
 } // namespace ocudu

@@ -98,13 +98,17 @@ void e2_impl::report_lost_association(const tnl_info_s& ric_endpoint)
 e2_impl::~e2_impl()
 {
   subscription_proc.set_end_notifier(nullptr);
+  alive->store(false);
 }
 
 void e2_impl::on_action_ended(const ric_request_id_s& ric_request_id, uint16_t ric_action_id, const cause_c& cause)
 {
   // The report service that ends the action may run inside the subscription manager: the manager handles the end
   // once the current task of the E2 executor returns.
-  if (not ctrl_exec.defer([this, ric_request_id, ric_action_id, cause]() {
+  if (not ctrl_exec.defer([this, agent_alive = alive, ric_request_id, ric_action_id, cause]() {
+        if (not agent_alive->load()) {
+          return;
+        }
         send_subscription_required(subscription_proc.handle_action_ended(ric_request_id, ric_action_id, cause));
       })) {
     logger.error("Failed to dispatch the end of action {} of subscription (Requestor: {}, Instance: {})",

@@ -211,6 +211,9 @@ private:
   /// against.
   const uint32_t max_pdu_length;
 
+  /// Set while the agent exists. The ends of actions that are dispatched to the E2 executor hold it.
+  std::shared_ptr<std::atomic<bool>> alive = std::make_shared<std::atomic<bool>>(true);
+
   /// Transaction identifier of the next procedure that the E2 node initiates.
   uint8_t next_transaction_id = 0;
 };
