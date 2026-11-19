@@ -11,6 +11,9 @@
 #include "ocudu/asn1/e2ap/e2ap_pdu_contents.h"
 #include "ocudu/e2/e2sm/e2sm.h"
 #include "ocudu/ocudulog/ocudulog.h"
+#include "ocudu/ran_functions/slice_policy/slice_policy_service.h"
+#include <optional>
+#include <vector>
 
 namespace ocudu {
 
@@ -37,9 +40,19 @@ public:
 
   bool add_e2sm_control_service(e2sm_control_service* control_service);
 
+  /// \brief Sets the cells of the DU, and whether REPORT style 2 is served for them.
+  ///
+  /// With at least one cell the definition names these cells instead of a placeholder. With \c reported, the event
+  /// triggers of a cell-level configuration change are admitted and advertised.
+  void set_report_cells(std::vector<ran_functions::slice_policy_cell> cells, bool reported = true);
+
 private:
   ocudulog::basic_logger&                   logger;
   std::map<uint32_t, e2sm_control_service*> control_services;
+  /// Cells of the DU, or none when they are not known.
+  std::optional<std::vector<ran_functions::slice_policy_cell>> report_cells;
+  /// Whether REPORT style 2 is served for the cells.
+  bool reported = false;
 };
 
 } // namespace ocudu

@@ -34,6 +34,59 @@ std::unique_ptr<e2sm_report_service> e2sm_ccc_impl::get_e2sm_report_service(cons
   return nullptr;
 }
 
+void e2sm_ccc_impl::set_report_source(e2sm_ccc_report_source source)
+{
+  if (source.slice_policy != nullptr and source.e2_exec != nullptr and source.slice_policy->reports_changes() and
+      not source.slice_policy->cells().empty()) {
+    report_source = std::move(source);
+  }
+}
+
+bool e2sm_ccc_impl::action_supported(const ric_action_to_be_setup_item_s& ric_action,
+                                     const ocudu::byte_buffer&            event_trigger_definition)
+{
+  if (not report_source.has_value() or ric_action.ric_action_type != ric_action_type_e::report or
+      ric_action.ric_action_definition.size() == 0) {
+    logger.info("E2SM-CCC: action {} not admitted: the function serves REPORT actions with an action definition only",
+                ric_action.ric_action_id);
+    return false;
+  }
+  const auto& cells = report_source->slice_policy->cells();
+  std::string detail;
+  auto        action_definition =
+      byte_buffer::create(ric_action.ric_action_definition.begin(), ric_action.ric_action_definition.end());
+  if (not action_definition.has_value()) {
+    return false;
+  }
+  if (not e2sm_ccc_read_event_trigger(event_trigger_definition, cells, detail).has_value() or
+      not e2sm_ccc_read_action_definition(action_definition.value(), cells, detail).has_value()) {
+    logger.info("E2SM-CCC: action {} not admitted: {}", ric_action.ric_action_id, detail);
+    return false;
+  }
+  return true;
+}
+
+std::unique_ptr<e2sm_report_service>
+e2sm_ccc_impl::get_e2sm_report_service(const ocudu::byte_buffer& action_definition,
+                                       const ocudu::byte_buffer& event_trigger_definition)
+{
+  if (not report_source.has_value()) {
+    return nullptr;
+  }
+  const auto& cells = report_source->slice_policy->cells();
+  std::string detail;
+  auto        triggers = e2sm_ccc_read_event_trigger(event_trigger_definition, cells, detail);
+  auto        actions  = e2sm_ccc_read_action_definition(action_definition, cells, detail);
+  if (not triggers.has_value() or not actions.has_value()) {
+    logger.info("E2SM-CCC: REPORT action refused: {}", detail);
+    return nullptr;
+  }
+  e2sm_ccc_report_request request;
+  request.triggers = std::move(*triggers);
+  request.actions  = std::move(*actions);
+  return create_e2sm_ccc_report_service(*report_source, std::move(request), logger);
+}
+
 bool e2sm_ccc_impl::add_e2sm_control_service(std::unique_ptr<e2sm_control_service> control_service)
 {
   if (control_service == nullptr) {

@@ -92,6 +92,11 @@ std::unique_ptr<e2_agent> ocudu::create_e2_du_agent(const e2ap_config& e2ap_cfg_
     ccc_control_service_style->add_e2sm_rc_control_action_executor(std::move(ccc_control_action_executor));
     e2sm_ccc_packer->add_e2sm_control_service(ccc_control_service_style.get());
     e2sm_ccc_iface->add_e2sm_control_service(std::move(ccc_control_service_style));
+    // REPORT style 2: the changes of O-RRMPolicyRatio that the slice policy core reports, whichever interface made
+    // them.
+    e2sm_ccc_packer->set_report_cells(dependencies.slice_policy->cells(), dependencies.slice_policy->reports_changes());
+    e2sm_ccc_iface->set_report_source(
+        e2sm_ccc_report_source{dependencies.slice_policy, &dependencies.e2_exec, dependencies.timers});
 
     agent_dependencies.e2sm_modules.emplace_back(e2sm_module{e2sm_ccc_asn1_packer::ran_func_id,
                                                              e2sm_ccc_asn1_packer::oid,

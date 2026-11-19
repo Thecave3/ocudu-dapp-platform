@@ -6,7 +6,10 @@
 #include "common/e2ap_asn1_packer.h"
 #include "lib/e2/common/e2ap_asn1_utils.h"
 #include "lib/e2/e2sm/e2sm_ccc/e2sm_ccc_asn1_packer.h"
+#include "lib/e2/e2sm/e2sm_ccc/e2sm_ccc_control_service_impl.h"
+#include "lib/e2/e2sm/e2sm_ccc/e2sm_ccc_impl.h"
 #include "lib/e2/e2sm/e2sm_rc/e2sm_rc_control_action_du_executor.h"
+#include "lib/e2/e2sm/e2sm_rc/e2sm_rc_control_service_impl.h"
 #include "lib/e2/procedures/e2ap_ric_control_procedure.h"
 #include "tests/unittests/e2/common/e2_test_helpers.h"
 #include "ocudu/support/async/async_test_utils.h"
@@ -591,6 +594,28 @@ TEST_F(e2_test_setup, ric_control_procedure_with_unsupported_request_is_failed)
   e2->handle_e2_disconnection_request();
 }
 
+TEST_F(e2_test_setup, control_with_a_call_process_id_on_a_style_that_advertises_no_format_of_it_is_failed)
+{
+  // CONTROL style 2 lists no RIC Call Process ID format in the definition of the DU: the node serves no INSERT, so a
+  // RIC Call Process ID refers to no call process of the node, although the specification allows a format for the
+  // style.
+  ASSERT_FALSE(e2sm_rc_control_service(2).get_control_style_definition().ric_call_process_id_format_type_present);
+  e2->handle_e2_tnl_connection_request();
+  e2_message request_msg = generate_ric_control_request_style2_action6(test_logger, make_rrm_policy_ratio_list());
+  auto&      request     = request_msg.pdu.init_msg().value.ric_ctrl_request();
+  request->ric_call_process_id_present = true;
+  request->ric_call_process_id.from_number(1);
+  e2->handle_message(request_msg);
+
+  ASSERT_TRUE(is_ric_control_failure(e2_client->last_tx_e2_pdu));
+  EXPECT_EQ(get_ric_request_cause(e2_client->last_tx_e2_pdu), asn1::e2ap::cause_ric_request_e::ctrl_msg_invalid);
+  // The failure names the call process ID of the request (O-RAN.WG3.TS.E2AP, Section 9.1.1.8).
+  const auto& failure = e2_client->last_tx_e2_pdu.pdu.unsuccessful_outcome().value.ric_ctrl_fail();
+  EXPECT_TRUE(failure->ric_call_process_id_present);
+  EXPECT_TRUE(slice_policy->requests.empty());
+  e2->handle_e2_disconnection_request();
+}
+
 TEST_F(e2_test_setup, ric_control_failure_carries_the_control_outcome)
 {
   e2_message                 sent_msg;
@@ -649,6 +674,65 @@ TEST(e2sm_ccc_ric_control_response_test, failure_outcome_is_packed_in_the_failur
   ASSERT_GT(e2_response.failure->ric_ctrl_outcome.size(), 0);
   ASSERT_FALSE(e2_response.ack->ric_ctrl_outcome_present);
   ASSERT_EQ(e2_response.ack->ric_ctrl_outcome.size(), 0);
+}
+
+TEST(e2sm_ccc_ric_control_response_test, outcome_is_a_ric_control_outcome_with_its_format)
+{
+  // The O-RAN schema of E2SM-CCC: RIC-Control-Outcome ::= {controlOutcomeFormat: ControlOutcomeFormat}.
+  e2sm_ric_control_response e2sm_response;
+  e2sm_response.service_model            = e2sm_service_model_t::CCC;
+  e2sm_response.success                  = true;
+  e2sm_response.ric_ctrl_outcome_present = true;
+  asn1::e2sm_ccc::ctrl_outcome_format_c outcome;
+  outcome.set_ctrl_outcome_format2();
+  e2sm_response.ric_ctrl_outcome = outcome;
+
+  e2sm_ccc_asn1_packer    packer;
+  e2_ric_control_response e2_response = packer.pack_ric_control_response(e2sm_response);
+  ASSERT_TRUE(e2_response.success);
+  ASSERT_TRUE(e2_response.ack->ric_ctrl_outcome_present);
+  const std::string json(e2_response.ack->ric_ctrl_outcome.begin(), e2_response.ack->ric_ctrl_outcome.end());
+  EXPECT_EQ(json.rfind(R"({"controlOutcomeFormat":{"listOfCellsForControlOutcome":[)", 0), 0U) << json;
+}
+
+TEST(e2sm_ccc_ric_control_request_test, a_message_that_is_not_json_under_a_valid_header_is_an_invalid_message)
+{
+  ocudulog::basic_logger& logger = ocudulog::fetch_basic_logger("TEST");
+  e2sm_ccc_asn1_packer    packer;
+  auto                    ccc    = std::make_unique<e2sm_ccc_impl>(logger, packer);
+  auto                    style2 = std::make_unique<e2sm_ccc_control_service_style_2>();
+  packer.add_e2sm_control_service(style2.get());
+  ccc->add_e2sm_control_service(std::move(style2));
+  e2sm_manager manager(logger);
+  manager.add_e2sm_service(e2sm_ccc_asn1_packer::oid, std::move(ccc));
+  manager.add_supported_ran_function(e2sm_ccc_asn1_packer::ran_func_id, e2sm_ccc_asn1_packer::oid);
+
+  e2_message msg;
+  msg.pdu.set_init_msg().load_info_obj(ASN1_E2AP_ID_RIC_CTRL);
+  auto& req                            = msg.pdu.init_msg().value.ric_ctrl_request();
+  req->ran_function_id                 = e2sm_ccc_asn1_packer::ran_func_id;
+  req->ric_request_id.ric_requestor_id = 1;
+  const std::string header             = R"({"controlHeaderFormat":{"ricStyleType":2}})";
+  const std::string message            = "{not json";
+  ASSERT_TRUE(req->ric_ctrl_hdr.resize(header.size()));
+  std::copy(header.begin(), header.end(), req->ric_ctrl_hdr.begin());
+  ASSERT_TRUE(req->ric_ctrl_msg.resize(message.size()));
+  std::copy(message.begin(), message.end(), req->ric_ctrl_msg.begin());
+
+  // The header reads: the request names its style, and carries no message of the service model.
+  e2sm_ric_control_request unpacked = packer.handle_packed_ric_control_request(req);
+  EXPECT_NE(std::get_if<asn1::e2sm_ccc::ric_ctrl_hdr_s>(&unpacked.request_ctrl_hdr), nullptr);
+  EXPECT_EQ(std::get_if<asn1::e2sm_ccc::ric_ctrl_msg_s>(&unpacked.request_ctrl_msg), nullptr);
+
+  e2_message               sent;
+  dummy_e2_tx_pdu_notifier notifier(sent, []() {});
+  e2_ric_control_request   request;
+  request.request            = req;
+  async_task<void>         t = launch_async<e2ap_ric_control_procedure>(request, notifier, manager, logger);
+  lazy_task_launcher<void> launcher(t);
+  ASSERT_TRUE(t.ready());
+  ASSERT_TRUE(is_ric_control_failure(sent));
+  EXPECT_EQ(get_ric_request_cause(sent), asn1::e2ap::cause_ric_request_e::ctrl_msg_invalid);
 }
 
 namespace {

@@ -33,6 +33,7 @@ set(SOURCES
         common/e2_cu_metrics_connector.cpp
         e2sm/e2sm_ccc/e2sm_ccc_asn1_packer.cpp
         e2sm/e2sm_ccc/e2sm_ccc_impl.cpp
+        e2sm/e2sm_ccc/e2sm_ccc_report_service.cpp
         e2sm/e2sm_ccc/e2sm_ccc_control_service_impl.cpp
         e2sm/e2sm_ccc/e2sm_ccc_control_action_du_executor.cpp
         e2sm/e2sm_dapp/e2sm_dapp_asn1_packer.cpp

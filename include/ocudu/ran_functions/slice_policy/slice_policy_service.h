@@ -58,6 +58,11 @@ struct slice_policy_cell {
   nr_cell_global_id_t nr_cgi;
   /// RBs of the downlink bandwidth, to which the ratios apply.
   uint16_t nof_prbs = 0;
+  /// \brief Limits of the RRM policy members that the cell is configured with, before any request.
+  ///
+  /// The change events state the limits in force against them. Empty: the core knows the limits of a member from the
+  /// first request that names it, and reports the members of every request.
+  std::vector<slice_policy_limits> configured;
 };
 
 /// Parameters of the core.
@@ -123,6 +128,53 @@ struct slice_policy_state {
   uint64_t  last_applied_slot_count = 0;
 };
 
+/// Ratios of a request, in percent of the RBs of the cell.
+struct slice_policy_ratios {
+  uint8_t dedicated = 0;
+  uint8_t minimum   = 0;
+  uint8_t maximum   = 100;
+};
+
+/// Limits of one RRM policy member before and after a change.
+struct slice_policy_member_change {
+  rrm_policy_member member;
+  /// Limits in force before the change. Absent when the core did not know them: the member is not configured and
+  /// no earlier request named it.
+  std::optional<rrm_policy_ratio_rb_limits> before;
+  rrm_policy_ratio_rb_limits                after;
+  /// Ratios of the request that set the limits before and after. Absent for configured limits.
+  std::optional<slice_policy_ratios> before_ratios;
+  std::optional<slice_policy_ratios> after_ratios;
+};
+
+/// \brief Change of the limits that the scheduler of a cell has in force.
+///
+/// The limits in force are those of the request with a validity while one is in force, otherwise those of the last
+/// request without validity, otherwise the configured ones. A change is reported once the scheduler applied it: a
+/// request, the start of a request with a validity, its expiry. A request that leaves every limit as it was makes no
+/// change.
+struct slice_policy_change {
+  du_cell_index_t     cell_index = to_du_cell_index(0);
+  nr_cell_global_id_t nr_cgi;
+  /// RBs of the downlink bandwidth, to which the ratios apply.
+  uint16_t nof_prbs = 0;
+  /// Members whose limits changed, and only those.
+  std::vector<slice_policy_member_change> members;
+  /// True while a request with a validity is in force after the change.
+  bool override_in_force = false;
+  /// Slot of the last outcome of the scheduler that the change includes.
+  slot_time slot;
+  uint64_t  slot_count = 0;
+  /// UTC of the start of the decision of \c slot in nanoseconds since the Unix epoch, or zero.
+  uint64_t utc_ns = 0;
+};
+
+/// \brief Receiver of the changes of the core.
+///
+/// The core calls it from the thread that calls \c slice_policy_service::poll(), without holding a lock of its own.
+/// It does not call the core back.
+using slice_policy_change_listener = std::function<void(const slice_policy_change&)>;
+
 /// Counters of the core.
 struct slice_policy_stats {
   uint64_t nof_executed = 0;
@@ -171,6 +223,22 @@ public:
   virtual bool read(du_cell_index_t cell_index, slice_policy_state& state) = 0;
 
   virtual slice_policy_stats stats() const noexcept = 0;
+
+  /// Returns true if the core reports the changes of the limits in force to listeners.
+  virtual bool reports_changes() const noexcept { return false; }
+
+  /// \brief Adds a receiver of the changes of the limits in force.
+  ///
+  /// The core finds the changes when it collects the outcomes of the scheduler, in \c poll(). A listener that needs
+  /// the expiry of a validity when no request waits calls \c poll() itself while it listens.
+  /// \return Identifier of the listener, or zero when the core reports no change.
+  virtual uint64_t add_change_listener(slice_policy_change_listener listener)
+  {
+    static_cast<void>(listener);
+    return 0;
+  }
+  /// \brief Removes a receiver of changes. It is not called once the method returns.
+  virtual void remove_change_listener(uint64_t listener_id) { static_cast<void>(listener_id); }
 };
 
 /// \brief Creates the core of the slice-level PRB quota.

@@ -4,6 +4,7 @@
 // Portions of this file may implement 3GPP specifications, which may be subject to additional licensing requirements.
 
 #include "e2sm_ccc_asn1_packer.h"
+#include "e2sm_ccc_report_service.h"
 #include "ocudu/asn1/asn1_openapi_codec.h"
 #include "ocudu/asn1/e2sm_ccc/e2sm_ccc.h"
 
@@ -18,6 +19,14 @@ const std::string e2sm_ccc_asn1_packer::oid              = "1.3.6.1.4.1.53148.1.
 const std::string e2sm_ccc_asn1_packer::func_description = "Cell Configuration and Control";
 const uint32_t    e2sm_ccc_asn1_packer::ran_func_id      = 4;
 const uint32_t    e2sm_ccc_asn1_packer::revision         = 0;
+
+/// Appends a default element to an ASN.1 list and returns it.
+template <typename List>
+auto& append_item(List& list)
+{
+  list.resize(list.size() + 1);
+  return list.back();
+}
 
 static asn1::unbounded_octstring<true> json_to_octstring(const nlohmann::ordered_json& j)
 {
@@ -53,12 +62,34 @@ bool e2sm_ccc_asn1_packer::add_e2sm_control_service(e2sm_control_service* contro
   return true;
 }
 
+void e2sm_ccc_asn1_packer::set_report_cells(std::vector<ran_functions::slice_policy_cell> cells, bool reported_)
+{
+  // A core that controls no cell gives the definition no cell to name, and nothing to report.
+  if (cells.empty()) {
+    return;
+  }
+  report_cells = std::move(cells);
+  reported     = reported_;
+}
+
 e2sm_event_trigger_definition
 e2sm_ccc_asn1_packer::handle_packed_event_trigger_definition(const ocudu::byte_buffer& event_trigger_definition)
 {
-  // TODO: add support for RIC subscriptions.
-  logger.error("Trigger definition handling not supported in E2SM-CCC.");
-  return {};
+  e2sm_event_trigger_definition definition = {};
+  definition.ric_service_type              = e2sm_event_trigger_definition::UNKNOWN;
+  if (not report_cells.has_value() or not reported) {
+    logger.info("E2SM-CCC: event trigger refused: the function serves no REPORT");
+    return definition;
+  }
+  std::string detail;
+  if (not e2sm_ccc_read_event_trigger(event_trigger_definition, *report_cells, detail).has_value()) {
+    logger.info("E2SM-CCC: event trigger refused: {}", detail);
+    return definition;
+  }
+  // A cell-level configuration change is reported when it happens: no report period applies.
+  definition.ric_service_type = e2sm_event_trigger_definition::REPORT;
+  definition.event_driven     = true;
+  return definition;
 }
 
 e2sm_action_definition
@@ -80,8 +111,13 @@ e2sm_ccc_asn1_packer::handle_packed_ric_control_request(const asn1::e2ap::ric_ct
   if (ric_control_request.ric_call_process_id_present) {
     ric_control_request.ric_call_process_id = req->ric_call_process_id.to_number();
   }
-  // A request whose header or message does not read carries no value of the service model, so it is given back
-  // without one and the procedure rejects it rather than reading a value that is not there.
+  if (ric_control_request.ric_ctrl_ack_request_present) {
+    ric_control_request.ric_ctrl_ack_request =
+        req->ric_ctrl_ack_request.value == asn1::e2ap::ric_ctrl_ack_request_e::ack;
+  }
+  // A request whose header does not read names no style, and is given back without a header of the service model:
+  // no control service serves it. A request whose header reads and whose message does not is given back with the
+  // header alone: the service of its style refuses the message (control-message-invalid), as E2SM-RC does.
   auto ctrl_hdr_json_exp = octstring_to_json(req->ric_ctrl_hdr);
   if (not ctrl_hdr_json_exp) {
     logger.error("Failed to unpack E2SM-CCC Control Request Header: {}", ctrl_hdr_json_exp.error());
@@ -102,23 +138,18 @@ e2sm_ccc_asn1_packer::handle_packed_ric_control_request(const asn1::e2ap::ric_ct
 
   auto ctrl_msg_json_exp = octstring_to_json(req->ric_ctrl_msg);
   if (not ctrl_msg_json_exp) {
-    logger.error("Failed to unpack E2SM-CCC Control Request Message: {}", ctrl_msg_json_exp.error());
-    return {};
+    logger.info("Failed to unpack E2SM-CCC Control Request Message: {}", ctrl_msg_json_exp.error());
+    return ric_control_request;
   }
   {
     ric_ctrl_msg_s              ric_ctrl_msg;
     asn1::openapi::read_context ctx;
     ctx.reject_unknown_keys = true;
     if (not asn1::openapi::from_json(ctrl_msg_json_exp.value(), ric_ctrl_msg, ctx)) {
-      logger.error("Failed to unpack E2SM-CCC Control Request Message at '{}'", ctx.path);
-      return {};
+      logger.info("Failed to unpack E2SM-CCC Control Request Message at '{}'", ctx.path);
+      return ric_control_request;
     }
     ric_control_request.request_ctrl_msg = ric_ctrl_msg;
-  }
-
-  if (ric_control_request.ric_ctrl_ack_request_present) {
-    ric_control_request.ric_ctrl_ack_request =
-        req->ric_ctrl_ack_request.value == asn1::e2ap::ric_ctrl_ack_request_e::ack;
   }
   return ric_control_request;
 }
@@ -136,10 +167,16 @@ e2_ric_control_response e2sm_ccc_asn1_packer::pack_ric_control_response(const e2
     const auto* ctrl_outcome = std::get_if<ctrl_outcome_format_c>(&e2sm_response.ric_ctrl_outcome);
     if (ctrl_outcome == nullptr) {
       logger.error("The E2SM-CCC control response holds no outcome of its own service model.");
-    } else if (not asn1::openapi::to_json(outcome_json, *ctrl_outcome)) {
-      logger.error("Failed to pack the E2SM-CCC RIC Control Outcome.");
     } else {
-      outcome_written = true;
+      // The outcome is a RIC-Control-Outcome: the format is carried in its controlOutcomeFormat member, as the header
+      // and the message carry theirs.
+      ric_ctrl_outcome_s ric_ctrl_outcome;
+      ric_ctrl_outcome.ctrl_outcome_format = *ctrl_outcome;
+      if (not asn1::openapi::to_json(outcome_json, ric_ctrl_outcome)) {
+        logger.error("Failed to pack the E2SM-CCC RIC Control Outcome.");
+      } else {
+        outcome_written = true;
+      }
     }
   }
 
@@ -176,88 +213,74 @@ asn1::unbounded_octstring<true> e2sm_ccc_asn1_packer::pack_ran_function_descript
   // E2 Node level config not supported.
   ran_function_desc.list_of_supported_node_level_cfg_structures.clear();
 
-  // Cell-level configs.
-  ran_function_desc.list_of_cells_for_ran_function_definition.resize(1); /// NUmber of cells
-  auto& cell_desc = ran_function_desc.list_of_cells_for_ran_function_definition.back();
-  auto& nr_cgi    = cell_desc.cell_global_id.set_nr_cgi();
-  // TODO: we need to have cell_ids here. Now will with dummy values.
-  nr_cgi.nr_cell_id.from_number(6733824);
-  nr_cgi.plmn_id.mcc_present = true;
-  nr_cgi.plmn_id.mcc.from_string("001");
-  nr_cgi.plmn_id.mnc_present = true;
-  nr_cgi.plmn_id.mnc.from_string("01");
+  // One entry per cell of the DU. Without the cells, one placeholder cell.
+  std::vector<cell_global_id_c> cell_ids;
+  if (report_cells.has_value()) {
+    for (const auto& cell : *report_cells) {
+      cell_global_id_c& id     = cell_ids.emplace_back();
+      auto&             nr_cgi = id.set_nr_cgi();
+      nr_cgi.nr_cell_id.from_number(cell.nr_cgi.nci.value());
+      nr_cgi.plmn_id.mcc_present = true;
+      nr_cgi.plmn_id.mcc.from_string(cell.nr_cgi.plmn_id.mcc().to_string());
+      nr_cgi.plmn_id.mnc_present = true;
+      nr_cgi.plmn_id.mnc.from_string(cell.nr_cgi.plmn_id.mnc().to_string());
+    }
+  } else {
+    cell_global_id_c& id     = cell_ids.emplace_back();
+    auto&             nr_cgi = id.set_nr_cgi();
+    nr_cgi.nr_cell_id.from_number(6733824);
+    nr_cgi.plmn_id.mcc_present = true;
+    nr_cgi.plmn_id.mcc.from_string("001");
+    nr_cgi.plmn_id.mnc_present = true;
+    nr_cgi.plmn_id.mnc.from_string("01");
+  }
 
-  // TODO: currently filled statically, it has to be taken from the loaded services.
-  // Now only O-RRMPolicyRatio supported in Control service style 2 (cell-level).
-  cell_desc.list_of_supported_cell_level_ran_cfg_structures.resize(1);
-  auto& rrm_policy_ran_cfg_struct = cell_desc.list_of_supported_cell_level_ran_cfg_structures.back();
-  rrm_policy_ran_cfg_struct.ran_cfg_structure_name.from_string("O-RRMPolicyRatio");
-  rrm_policy_ran_cfg_struct.list_of_supported_attributes.resize(5);
-  // O-RRMPolicyRatio::resourceType. Is-writable = False.
-  attribute_s& resource_type_attribute = rrm_policy_ran_cfg_struct.list_of_supported_attributes[0];
-  resource_type_attribute.attribute_name.from_string("resourceType");
-  resource_type_attribute.supported_services.ctrl_service_present = true;
-  resource_type_attribute.supported_services.ctrl_service.list_of_supported_ctrl_styles.resize(1);
-  auto& resource_type_ctrl_style =
-      resource_type_attribute.supported_services.ctrl_service.list_of_supported_ctrl_styles.back();
-  resource_type_ctrl_style.ctrl_service_style_type = 2;
-  resource_type_ctrl_style.ctrl_service_style_name.from_string("Cell Configuration and Control");
-  resource_type_ctrl_style.ctrl_service_hdr_format_type            = 1;
-  resource_type_ctrl_style.ctrl_service_msg_format_type            = 2;
-  resource_type_ctrl_style.ric_call_process_id_format_type_present = false;
-  resource_type_ctrl_style.ctrl_service_ctrl_outcome_format_type   = 2;
-  // O-RRMPolicyRatio::rRMPolicyMemberList. Is-writable = True.
-  attribute_s& member_list_attribute = rrm_policy_ran_cfg_struct.list_of_supported_attributes[1];
-  member_list_attribute.attribute_name.from_string("rRMPolicyMemberList");
-  member_list_attribute.supported_services.ctrl_service_present = true;
-  member_list_attribute.supported_services.ctrl_service.list_of_supported_ctrl_styles.resize(1);
-  auto& member_list_ctrl_style =
-      member_list_attribute.supported_services.ctrl_service.list_of_supported_ctrl_styles.back();
-  member_list_ctrl_style.ctrl_service_style_type = 2;
-  member_list_ctrl_style.ctrl_service_style_name.from_string("Cell Configuration and Control");
-  member_list_ctrl_style.ctrl_service_hdr_format_type            = 1;
-  member_list_ctrl_style.ctrl_service_msg_format_type            = 2;
-  member_list_ctrl_style.ric_call_process_id_format_type_present = false;
-  member_list_ctrl_style.ctrl_service_ctrl_outcome_format_type   = 2;
-  // O-RRMPolicyRatio::rRMPolicyMaxRatio. Is-writable = True.
-  attribute_s& policy_max_attribute = rrm_policy_ran_cfg_struct.list_of_supported_attributes[2];
-  policy_max_attribute.attribute_name.from_string("rRMPolicyMaxRatio");
-  policy_max_attribute.supported_services.ctrl_service_present = true;
-  policy_max_attribute.supported_services.ctrl_service.list_of_supported_ctrl_styles.resize(1);
-  auto& policy_max_ctrl_style =
-      policy_max_attribute.supported_services.ctrl_service.list_of_supported_ctrl_styles.back();
-  policy_max_ctrl_style.ctrl_service_style_type = 2;
-  policy_max_ctrl_style.ctrl_service_style_name.from_string("Cell Configuration and Control");
-  policy_max_ctrl_style.ctrl_service_hdr_format_type            = 1;
-  policy_max_ctrl_style.ctrl_service_msg_format_type            = 2;
-  policy_max_ctrl_style.ric_call_process_id_format_type_present = false;
-  policy_max_ctrl_style.ctrl_service_ctrl_outcome_format_type   = 2;
-  // O-RRMPolicyRatio::rRMPolicyMinRatio. Is-writable = True.
-  attribute_s& policy_min_attribute = rrm_policy_ran_cfg_struct.list_of_supported_attributes[3];
-  policy_min_attribute.attribute_name.from_string("rRMPolicyMinRatio");
-  policy_min_attribute.supported_services.ctrl_service_present = true;
-  policy_min_attribute.supported_services.ctrl_service.list_of_supported_ctrl_styles.resize(1);
-  auto& policy_min_ctrl_style =
-      policy_min_attribute.supported_services.ctrl_service.list_of_supported_ctrl_styles.back();
-  policy_min_ctrl_style.ctrl_service_style_type = 2;
-  policy_min_ctrl_style.ctrl_service_style_name.from_string("Cell Configuration and Control");
-  policy_min_ctrl_style.ctrl_service_hdr_format_type            = 1;
-  policy_min_ctrl_style.ctrl_service_msg_format_type            = 2;
-  policy_min_ctrl_style.ric_call_process_id_format_type_present = false;
-  policy_min_ctrl_style.ctrl_service_ctrl_outcome_format_type   = 2;
-  // O-RRMPolicyRatio::rRMPolicyDedicatedRatio. Is-writable = True.
-  attribute_s& policy_ded_attribute = rrm_policy_ran_cfg_struct.list_of_supported_attributes[4];
-  policy_ded_attribute.attribute_name.from_string("rRMPolicyDedicatedRatio");
-  policy_ded_attribute.supported_services.ctrl_service_present = true;
-  policy_ded_attribute.supported_services.ctrl_service.list_of_supported_ctrl_styles.resize(1);
-  auto& policy_ded_ctrl_style =
-      policy_ded_attribute.supported_services.ctrl_service.list_of_supported_ctrl_styles.back();
-  policy_ded_ctrl_style.ctrl_service_style_type = 2;
-  policy_ded_ctrl_style.ctrl_service_style_name.from_string("Cell Configuration and Control");
-  policy_ded_ctrl_style.ctrl_service_hdr_format_type            = 1;
-  policy_ded_ctrl_style.ctrl_service_msg_format_type            = 2;
-  policy_ded_ctrl_style.ric_call_process_id_format_type_present = false;
-  policy_ded_ctrl_style.ctrl_service_ctrl_outcome_format_type   = 2;
+  // O-RRMPolicyRatio, written by CONTROL style 2. The ratios, which change at run time, are reported by REPORT style
+  // 2 when the cells of the DU are known.
+  const auto make_attribute = [this](const char* name, bool changes_at_run_time) {
+    attribute_s attribute;
+    attribute.attribute_name.from_string(name);
+    attribute.supported_services.ctrl_service_present = true;
+    auto& ctrl_style = append_item(attribute.supported_services.ctrl_service.list_of_supported_ctrl_styles);
+    ctrl_style.ctrl_service_style_type = 2;
+    ctrl_style.ctrl_service_style_name.from_string("Cell Configuration and Control");
+    ctrl_style.ctrl_service_hdr_format_type            = 1;
+    ctrl_style.ctrl_service_msg_format_type            = 2;
+    ctrl_style.ric_call_process_id_format_type_present = false;
+    ctrl_style.ctrl_service_ctrl_outcome_format_type   = 2;
+    if (changes_at_run_time and reported) {
+      attribute.supported_services.event_trigger_present = true;
+      auto& trigger_style =
+          append_item(attribute.supported_services.event_trigger.list_of_supported_event_trigger_styles);
+      trigger_style.event_trigger_style_type = e2sm_ccc_event_trigger_style_cell_level;
+      trigger_style.event_trigger_style_name.from_string("Cell-level Configuration Change");
+      trigger_style.event_trigger_format_type             = 2;
+      attribute.supported_services.report_service_present = true;
+      auto& report_style = append_item(attribute.supported_services.report_service.list_of_supported_report_styles);
+      report_style.report_service_style_type = e2sm_ccc_report_style_cell_level;
+      report_style.report_service_style_name.from_string("Cell Configuration");
+      append_item(report_style.list_of_supported_event_trigger_styles_for_report_style).event_trigger_style_type =
+          e2sm_ccc_event_trigger_style_cell_level;
+      report_style.report_service_action_definition_format_type = 2;
+      report_style.report_service_ind_hdr_format_type           = 1;
+      report_style.report_service_ind_msg_format_type           = 2;
+    }
+    return attribute;
+  };
+  for (const cell_global_id_c& id : cell_ids) {
+    auto& cell_desc                 = append_item(ran_function_desc.list_of_cells_for_ran_function_definition);
+    cell_desc.cell_global_id        = id;
+    auto& rrm_policy_ran_cfg_struct = append_item(cell_desc.list_of_supported_cell_level_ran_cfg_structures);
+    rrm_policy_ran_cfg_struct.ran_cfg_structure_name.from_string(e2sm_ccc_o_rrm_policy_ratio);
+    // resourceType and rRMPolicyMemberList are not writable at run time, and identify the policy.
+    rrm_policy_ran_cfg_struct.list_of_supported_attributes.push_back(make_attribute("resourceType", false));
+    rrm_policy_ran_cfg_struct.list_of_supported_attributes.push_back(make_attribute("rRMPolicyMemberList", false));
+    for (e2sm_ccc_ratio_attribute attribute : {e2sm_ccc_ratio_attribute::max_ratio,
+                                               e2sm_ccc_ratio_attribute::min_ratio,
+                                               e2sm_ccc_ratio_attribute::dedicated_ratio}) {
+      rrm_policy_ran_cfg_struct.list_of_supported_attributes.push_back(make_attribute(to_string(attribute), true));
+    }
+  }
 
   nlohmann::ordered_json json;
   if (not asn1::openapi::to_json(json, ran_function_desc)) {
