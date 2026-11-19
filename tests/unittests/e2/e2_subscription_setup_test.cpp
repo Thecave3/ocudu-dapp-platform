@@ -291,6 +291,30 @@ TEST_F(e2_test_subscriber, start_subscription_then_delete_subscription)
   e2->handle_e2_disconnection_request();
 }
 
+TEST_F(e2_test_subscriber, delete_of_an_unknown_subscription_fails_naming_the_request)
+{
+  using namespace asn1::e2ap;
+  // RIC Subscription Delete Request for requestor 123, instance 21, RAN function 147: no such subscription.
+  e2_message message;
+  message.pdu.set_init_msg().load_info_obj(ASN1_E2AP_ID_RIC_SUB_DELETE);
+  ric_sub_delete_request_s& request        = message.pdu.init_msg().value.ric_sub_delete_request();
+  request->ric_request_id.ric_requestor_id = 123;
+  request->ric_request_id.ric_instance_id  = 21;
+  request->ran_function_id                 = 147;
+  e2->handle_message(message);
+
+  const e2_message& sent = e2_client->last_tx_e2_pdu;
+  ASSERT_EQ(sent.pdu.type().value, e2ap_pdu_c::types_opts::unsuccessful_outcome);
+  ASSERT_EQ(sent.pdu.unsuccessful_outcome().value.type(),
+            e2ap_elem_procs_o::unsuccessful_outcome_c::types_opts::ric_sub_delete_fail);
+  const ric_sub_delete_fail_s& failure = sent.pdu.unsuccessful_outcome().value.ric_sub_delete_fail();
+  EXPECT_EQ(failure->ric_request_id.ric_requestor_id, 123);
+  EXPECT_EQ(failure->ric_request_id.ric_instance_id, 21);
+  EXPECT_EQ(failure->ran_function_id, 147);
+  ASSERT_EQ(failure->cause.type().value, cause_c::types_opts::ric_request);
+  EXPECT_EQ(failure->cause.ric_request(), cause_ric_request_e::request_id_unknown);
+}
+
 TEST_F(e2_test_subscriber, when_start_subscription_called_twice_on_active_ric_request_id_then_second_call_is_ignored)
 {
   using namespace asn1::e2ap;
