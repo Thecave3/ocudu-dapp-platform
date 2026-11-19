@@ -21,6 +21,7 @@
 #include <mutex>
 #include <new>
 #include <cstring>
+#include <vector>
 #include "vkFFT.h"
 
 #ifndef OCUDU_PHY_CUDA_ENABLE_VKFFT
@@ -1228,4 +1229,94 @@ nr_ldpc_status_t srs_estimator_estimate_auto_ta_with_received_port0(srs_estimato
         return NR_LDPC_ERROR_INVALID_CONFIG;
     }
     return estimate_auto_ta(handle, d_grid_cbf16, time_alignment, metrics, received_port0, stream);
+}
+
+namespace {
+
+srs_estimator_cf_t bf16_pair_to_cf(unsigned int packed)
+{
+    unsigned int real_bits = (packed & 0xFFFFU) << 16U;
+    unsigned int imag_bits = ((packed >> 16U) & 0xFFFFU) << 16U;
+    srs_estimator_cf_t value;
+    std::memcpy(&value.real, &real_bits, sizeof(float));
+    std::memcpy(&value.imag, &imag_bits, sizeof(float));
+    return value;
+}
+
+} // namespace
+
+nr_ldpc_status_t srs_estimator_read_trace(srs_estimator_handle_t handle,
+                                          const void*            d_grid_cbf16,
+                                          srs_estimator_trace_t* trace,
+                                          void*                  external_stream)
+{
+    if (handle == nullptr || trace == nullptr) {
+        return NR_LDPC_ERROR_INVALID_CONFIG;
+    }
+    cudaStream_t                  stream = static_cast<cudaStream_t>(external_stream);
+    const srs_estimator_config_t& cfg    = handle->config;
+    *trace                               = srs_estimator_trace_t{};
+    trace->config                        = cfg;
+    trace->twiddles_valid                = handle->twiddles_valid ? 1 : 0;
+    trace->graph_grid_cbf16              = handle->graph_exec != nullptr ? handle->graph_grid_cbf16 : nullptr;
+
+    const int nof_samples = std::min(SRS_ESTIMATOR_TRACE_NOF_SAMPLES, cfg.sequence_length);
+    unsigned int grid_words[SRS_ESTIMATOR_TRACE_NOF_SAMPLES] = {};
+    if (d_grid_cbf16 != nullptr) {
+        const auto* grid = static_cast<const unsigned int*>(d_grid_cbf16);
+        for (int n = 0; n != nof_samples; ++n) {
+            size_t idx = (static_cast<size_t>(cfg.rx_ports[0]) * cfg.grid_nof_symbols + cfg.start_symbol) *
+                             cfg.grid_nof_subcarriers +
+                         cfg.mapping_initial_subcarrier[0] + static_cast<size_t>(n) * cfg.comb_size;
+            if (cudaMemcpyAsync(&grid_words[n], grid + idx, sizeof(unsigned int), cudaMemcpyDeviceToHost, stream) !=
+                cudaSuccess) {
+                return NR_LDPC_ERROR_CUDA_FAILED;
+            }
+        }
+    }
+    if (handle->d_lse != nullptr &&
+        cudaMemcpyAsync(trace->lse, handle->d_lse, nof_samples * sizeof(cuFloatComplex), cudaMemcpyDeviceToHost,
+                        stream) != cudaSuccess) {
+        return NR_LDPC_ERROR_CUDA_FAILED;
+    }
+    if (handle->twiddles_valid && handle->d_twiddles != nullptr &&
+        cudaMemcpyAsync(trace->twiddles, handle->d_twiddles + cfg.sequence_length,
+                        nof_samples * sizeof(cuFloatComplex), cudaMemcpyDeviceToHost, stream) != cudaSuccess) {
+        return NR_LDPC_ERROR_CUDA_FAILED;
+    }
+    std::vector<float> correlation(static_cast<size_t>(cfg.dft_size));
+    if (handle->d_correlation != nullptr && cfg.dft_size > 0 &&
+        cudaMemcpyAsync(correlation.data(), handle->d_correlation, correlation.size() * sizeof(float),
+                        cudaMemcpyDeviceToHost, stream) != cudaSuccess) {
+        return NR_LDPC_ERROR_CUDA_FAILED;
+    }
+    if (handle->d_time_alignment_per_tx != nullptr &&
+        cudaMemcpyAsync(&trace->time_alignment_tx0, handle->d_time_alignment_per_tx,
+                        sizeof(srs_estimator_time_alignment_t), cudaMemcpyDeviceToHost, stream) != cudaSuccess) {
+        return NR_LDPC_ERROR_CUDA_FAILED;
+    }
+    if (cudaStreamSynchronize(stream) != cudaSuccess) {
+        return NR_LDPC_ERROR_CUDA_FAILED;
+    }
+
+    for (int n = 0; n != nof_samples; ++n) {
+        trace->grid[n] = bf16_pair_to_cf(grid_words[n]);
+    }
+    const int window      = std::min(cfg.ta_max_samples, cfg.dft_size / 2);
+    trace->delay_max      = -1.0f;
+    trace->advance_max    = -1.0f;
+    for (int k = 0; k < window; ++k) {
+        float delay   = correlation[k];
+        float advance = correlation[cfg.dft_size - window + k];
+        trace->correlation_sum += delay + advance;
+        if (delay > trace->delay_max) {
+            trace->delay_max    = delay;
+            trace->delay_argmax = k;
+        }
+        if (advance > trace->advance_max) {
+            trace->advance_max    = advance;
+            trace->advance_argmax = k - window;
+        }
+    }
+    return NR_LDPC_SUCCESS;
 }

@@ -94,6 +94,42 @@ nr_ldpc_status_t srs_estimator_estimate_auto_ta_with_received_port0(srs_estimato
                                                                     srs_estimator_cf_t*             received_port0,
                                                                     void*                           stream);
 
+/// Number of samples of each kind that a trace of the estimator holds.
+#define SRS_ESTIMATOR_TRACE_NOF_SAMPLES 4
+
+/// What the device held at the end of the last estimate, for a trace of the estimator. Diagnostics only.
+typedef struct {
+  /// Configuration that the device holds.
+  srs_estimator_config_t config;
+  /// Whether the twiddles of the windowed correlation are valid, and the grid of the captured graph (or NULL).
+  int         twiddles_valid;
+  const void* graph_grid_cbf16;
+  /// First resource elements of the sounding of transmit port 0 on receive port 0 in the first SRS symbol, read from
+  /// the grid that the estimate read.
+  srs_estimator_cf_t grid[SRS_ESTIMATOR_TRACE_NOF_SAMPLES];
+  /// First least-squares estimates of transmit port 0 and receive port 0.
+  srs_estimator_cf_t lse[SRS_ESTIMATOR_TRACE_NOF_SAMPLES];
+  /// First twiddles of the delay bin 1 of the windowed correlation.
+  srs_estimator_cf_t twiddles[SRS_ESTIMATOR_TRACE_NOF_SAMPLES];
+  /// Correlation of transmit port 0: its sum and largest value over the delay window, the index of that value, and
+  /// the same over the advance window.
+  float correlation_sum;
+  float delay_max;
+  int   delay_argmax;
+  float advance_max;
+  int   advance_argmax;
+  /// Time alignment of transmit port 0 before the ports are combined.
+  srs_estimator_time_alignment_t time_alignment_tx0;
+} srs_estimator_trace_t;
+
+/// \brief Reads what the device holds after an estimate on \c stream, for a trace. Synchronizes the stream.
+///
+/// Diagnostics only: it waits for the device and must not run on a real-time path unless asked for.
+nr_ldpc_status_t srs_estimator_read_trace(srs_estimator_handle_t handle,
+                                          const void*            d_grid_cbf16,
+                                          srs_estimator_trace_t* trace,
+                                          void*                  stream);
+
 #ifdef __cplusplus
 }
 #endif
