@@ -24,4 +24,9 @@ void ocudu::fill_e2_config_in_yaml_schema(YAML::Node node, const e2_config& conf
   node["e2sm_llc_control_enabled"]          = config.e2sm_llc_control_enabled;
   node["e2sm_llc_delegation_timeout_slots"] = config.e2sm_llc_delegation_timeout_slots;
   node["e2sm_llc_minimum_lead_slots"]       = config.e2sm_llc_minimum_lead_slots;
+  node["tx_non_blocking"]                   = config.tx_non_blocking;
+  node["tx_max_pending_indications"]        = config.tx_max_pending_indications;
+  node["tx_stale_report_periods"]           = config.tx_stale_report_periods;
+  node["tx_stale_report_min_age_ms"]        = config.tx_stale_report_min_age_ms;
+  node["tx_stale_report_max_age_ms"]        = config.tx_stale_report_max_age_ms;
 }

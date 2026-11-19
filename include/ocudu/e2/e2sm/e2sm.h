@@ -140,8 +140,18 @@ class e2sm_indication_sender
 public:
   virtual ~e2sm_indication_sender() = default;
 
-  /// Sends a RIC Indication of type report. It is called from the E2 executor.
+  /// Sends a RIC Indication of type report, made now. It is called from the E2 executor.
   virtual void send_report(const byte_buffer& ind_hdr, const byte_buffer& ind_msg) = 0;
+  /// \brief Sends a RIC Indication of type report that the service model made at \c produced.
+  ///
+  /// It is called from the E2 executor. A report that waited too long since \c produced is dropped and counted
+  /// instead of sent late.
+  virtual void send_report_made_at(const byte_buffer&                    ind_hdr,
+                                   const byte_buffer&                    ind_msg,
+                                   std::chrono::steady_clock::time_point produced)
+  {
+    send_report(ind_hdr, ind_msg);
+  }
   /// Counts a report that the service model made and could not hand to the E2 executor. Safe from any thread.
   virtual void count_dropped() noexcept {}
   /// \brief Tells that the service model can no longer serve the action. Safe from any thread.

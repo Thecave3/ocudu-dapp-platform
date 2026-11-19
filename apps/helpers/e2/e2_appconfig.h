@@ -44,6 +44,17 @@ struct e2_config {
   unsigned e2sm_llc_delegation_timeout_slots = 200;
   /// Smallest distance in slots between the arrival of an E2SM-LLC control and the first slot that it names.
   unsigned e2sm_llc_minimum_lead_slots = 2;
+  /// Whether the E2 node sends without blocking on a Near-RT RIC that does not read: what it cannot send waits in
+  /// the node, with the bounds that follow for RIC Indications.
+  bool tx_non_blocking = true;
+  /// Largest number of RIC Indications of one action that wait to be sent; a new one beyond it drops the oldest.
+  unsigned tx_max_pending_indications = 8;
+  /// Report periods after which a RIC Indication is stale and dropped instead of sent. Zero never drops.
+  unsigned tx_stale_report_periods = 4;
+  /// Smallest age in milliseconds at which a RIC Indication is stale.
+  unsigned tx_stale_report_min_age_ms = 20;
+  /// Largest age in milliseconds at which a RIC Indication is stale.
+  unsigned tx_stale_report_max_age_ms = 1000;
 };
 
 } // namespace ocudu

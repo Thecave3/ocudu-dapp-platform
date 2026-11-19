@@ -28,6 +28,9 @@ public:
 
   // See interface for documentation.
   void send_report(const byte_buffer& ind_hdr, const byte_buffer& ind_msg) override;
+  void send_report_made_at(const byte_buffer&                    ind_hdr,
+                           const byte_buffer&                    ind_msg,
+                           std::chrono::steady_clock::time_point produced) override;
   void count_dropped() noexcept override;
   void end_reports(const asn1::e2ap::cause_c& cause) noexcept override;
 
@@ -41,6 +44,10 @@ private:
   std::shared_ptr<ran_functions::subscription_counter> counter;
   /// Receiver of the end of the action, if any.
   e2_subscription_end_notifier* end_notifier;
+  /// When the last report of the action was made, to measure the interval between reports.
+  std::optional<std::chrono::steady_clock::time_point> last_produced;
+  /// Smoothed interval between two reports of the action. Zero until two reports were made.
+  std::chrono::microseconds period{0};
 };
 
 /// E2 INDICATION procedure will be used to send the measurement data to the RIC in response to the E2 SUBSCRIPTION

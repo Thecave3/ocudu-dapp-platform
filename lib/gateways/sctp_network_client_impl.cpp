@@ -7,8 +7,11 @@
 #include "ocudu/ocudulog/ocudulog.h"
 #include "ocudu/support/io/sockets.h"
 #include <algorithm>
+#include <cstring>
 #include <netinet/sctp.h>
+#include <poll.h>
 #include <signal.h>
+#include <sys/socket.h>
 
 using namespace ocudu;
 
@@ -31,16 +34,35 @@ public:
   }
   ~sctp_send_notifier() override { close(); }
 
-  bool on_new_sdu(byte_buffer sdu) override
+  bool on_new_sdu(byte_buffer sdu) override { return send(sdu, false) == sctp_send_result::sent; }
+
+  sctp_send_result try_send(const byte_buffer& sdu) override { return send(sdu, true); }
+
+  bool wait_writable(std::chrono::milliseconds timeout) override
+  {
+    if (closed_flag->load(std::memory_order_relaxed)) {
+      return false;
+    }
+    ::pollfd pfd = {fd, POLLOUT, 0};
+    int      n   = ::poll(&pfd, 1, static_cast<int>(timeout.count()));
+    return n > 0 and (pfd.revents & POLLOUT) != 0;
+  }
+
+private:
+  /// \brief Sends one SDU, as one SCTP message.
+  ///
+  /// Without \c dont_wait the call blocks while the send buffer of the association is full. With it, a full buffer
+  /// returns \c would_block at once. With DTLS the write blocks either way.
+  sctp_send_result send(const byte_buffer& sdu, bool dont_wait)
   {
     if (closed_flag->load(std::memory_order_relaxed)) {
       // Already closed.
-      return false;
+      return sctp_send_result::failed;
     }
 
     if (sdu.length() > network_gateway_sctp_max_len) {
       logger.error("PDU of {} bytes exceeds maximum length of {} bytes", sdu.length(), network_gateway_sctp_max_len);
-      return false;
+      return sctp_send_result::failed;
     }
     logger.debug("{}: Sending PDU of {} bytes", client_name, sdu.length());
 
@@ -49,16 +71,41 @@ public:
     int                 bytes_sent = -1;
     if (not ssl_enabled) {
       auto dest_addr = server_addr.native();
-      bytes_sent     = ::sctp_sendmsg(fd,
-                                  pdu_span.data(),
-                                  pdu_span.size(),
-                                  const_cast<struct sockaddr*>(dest_addr.addr),
-                                  dest_addr.addrlen,
-                                  htonl(ppid),
-                                  0,
-                                  stream_no,
-                                  0,
-                                  0);
+      if (not dont_wait) {
+        bytes_sent = ::sctp_sendmsg(fd,
+                                    pdu_span.data(),
+                                    pdu_span.size(),
+                                    const_cast<struct sockaddr*>(dest_addr.addr),
+                                    dest_addr.addrlen,
+                                    htonl(ppid),
+                                    0,
+                                    stream_no,
+                                    0,
+                                    0);
+      } else {
+        // sctp_sendmsg() takes no flags of sendmsg(), so the message is built as it builds it, with MSG_DONTWAIT.
+        ::iovec iov = {const_cast<uint8_t*>(pdu_span.data()), pdu_span.size()};
+        alignas(::cmsghdr) std::array<uint8_t, CMSG_SPACE(sizeof(::sctp_sndrcvinfo))> control = {};
+        ::msghdr                                                                      msg     = {};
+        msg.msg_name            = const_cast<struct sockaddr*>(dest_addr.addr);
+        msg.msg_namelen         = dest_addr.addrlen;
+        msg.msg_iov             = &iov;
+        msg.msg_iovlen          = 1;
+        msg.msg_control         = control.data();
+        msg.msg_controllen      = control.size();
+        ::cmsghdr* cmsg         = CMSG_FIRSTHDR(&msg);
+        cmsg->cmsg_level        = IPPROTO_SCTP;
+        cmsg->cmsg_type         = SCTP_SNDRCV;
+        cmsg->cmsg_len          = CMSG_LEN(sizeof(::sctp_sndrcvinfo));
+        ::sctp_sndrcvinfo sinfo = {};
+        sinfo.sinfo_stream      = stream_no;
+        sinfo.sinfo_ppid        = htonl(ppid);
+        std::memcpy(CMSG_DATA(cmsg), &sinfo, sizeof(sinfo));
+        bytes_sent = ::sendmsg(fd, &msg, MSG_DONTWAIT | MSG_NOSIGNAL);
+        if (bytes_sent < 0 and (errno == EAGAIN or errno == EWOULDBLOCK)) {
+          return sctp_send_result::would_block;
+        }
+      }
     } else {
       ocudu_assert(ssl, "Trying to send a PDU with SSL enabled, but no SSL association is present");
       bytes_sent = ssl->write(pdu_span);
@@ -69,12 +116,11 @@ public:
                    pdu_span.size_bytes(),
                    ::strerror(errno));
       close();
-      return false;
+      return sctp_send_result::failed;
     }
-    return true;
+    return sctp_send_result::sent;
   }
 
-private:
   // Closes the SCTP association, sending an EOF, when required.
   void close()
   {

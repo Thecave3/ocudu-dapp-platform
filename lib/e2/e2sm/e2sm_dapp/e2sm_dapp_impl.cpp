@@ -146,22 +146,27 @@ void e2sm_dapp_impl::on_dapp_report(const e2sm_dapp_e3_report& report)
     logger.warning("Failed to pack the E2SM-DAPP indication of a report of dApp {}, dropped", report.dapp_id);
     return;
   }
-  if (not e2_exec.execute([state = shared, hdr = std::move(ind_hdr), msg = std::move(ind_msg)]() {
+  if (not e2_exec.execute([state    = shared,
+                           hdr      = std::move(ind_hdr),
+                           msg      = std::move(ind_msg),
+                           produced = std::chrono::steady_clock::now()]() {
         if (e2sm_dapp_impl* parent = state->parent.load()) {
-          parent->handle_report(hdr, msg);
+          parent->handle_report(hdr, msg, produced);
         }
       })) {
     nof_early_drops.fetch_add(1, std::memory_order_relaxed);
   }
 }
 
-void e2sm_dapp_impl::handle_report(const byte_buffer& ind_hdr, const byte_buffer& ind_msg)
+void e2sm_dapp_impl::handle_report(const byte_buffer&                    ind_hdr,
+                                   const byte_buffer&                    ind_msg,
+                                   std::chrono::steady_clock::time_point produced)
 {
   if (data_report_subscribers.empty()) {
     return;
   }
   for (e2sm_indication_sender* sender : data_report_subscribers) {
-    sender->send_report(ind_hdr, ind_msg);
+    sender->send_report_made_at(ind_hdr, ind_msg, produced);
   }
   ++metrics.reports_relayed;
 }

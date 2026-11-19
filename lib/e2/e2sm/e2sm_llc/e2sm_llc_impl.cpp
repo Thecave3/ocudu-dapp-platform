@@ -72,23 +72,34 @@ public:
   // See interface for documentation.
   void on_report(const llc::report& indication) noexcept override
   {
-    auto header  = byte_buffer::create(indication.indication_header);
-    auto message = byte_buffer::create(indication.indication_message);
+    // The age of the report, which decides whether it is still worth sending, starts here.
+    auto produced = std::chrono::steady_clock::now();
+    auto header   = byte_buffer::create(indication.indication_header);
+    auto message  = byte_buffer::create(indication.indication_message);
     if (not header.has_value() or not message.has_value()) {
-      nof_dropped.fetch_add(1, std::memory_order_relaxed);
+      count_drop();
       return;
     }
     if (not e2_exec.defer(
-            [state = shared, hdr = std::move(header.value()), msg = std::move(message.value())]() mutable {
+            [state = shared, hdr = std::move(header.value()), msg = std::move(message.value()), produced]() mutable {
               if (state->sender != nullptr) {
-                state->sender->send_report(hdr, msg);
+                state->sender->send_report_made_at(hdr, msg, produced);
               }
             })) {
-      nof_dropped.fetch_add(1, std::memory_order_relaxed);
+      count_drop();
     }
   }
 
 private:
+  /// Counts a report that did not reach the E2 executor. The sender exists while the core may call the sink.
+  void count_drop() noexcept
+  {
+    nof_dropped.fetch_add(1, std::memory_order_relaxed);
+    if (sender != nullptr) {
+      sender->count_dropped();
+    }
+  }
+
   /// State that the tasks dispatched to the E2 executor share with the service, and that outlives it.
   struct shared_state {
     /// Sender of the action, or null once the service is destroyed. Read and written by the E2 executor.

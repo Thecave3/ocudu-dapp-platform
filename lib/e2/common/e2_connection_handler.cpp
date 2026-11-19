@@ -5,6 +5,7 @@
 
 #include "e2_connection_handler.h"
 #include "ocudu/e2/gateways/e2_connection_client.h"
+#include "ocudu/ran_functions/function_counters.h"
 #include "ocudu/support/executors/task_executor.h"
 #include <thread>
 
@@ -57,6 +58,9 @@ public:
   {
     if (e2_notifier == nullptr) {
       logger.warning("Dropping E2AP Tx PDU. Cause: The E2 TNL association is down");
+      if (msg.delivery.has_value() and msg.delivery->counter != nullptr) {
+        msg.delivery->counter->count_dropped();
+      }
       return;
     }
     e2_notifier->on_new_message(msg);
