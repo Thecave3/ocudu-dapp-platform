@@ -8,11 +8,14 @@
 #include "lib/dapp/e3/ran_functions/rc_function.h"
 #include "lib/e2/e2sm/e2sm_ccc/e2sm_ccc_asn1_packer.h"
 #include "lib/e2/e2sm/e2sm_ccc/e2sm_ccc_control_action_du_executor.h"
+#include "lib/e2/e2sm/e2sm_ccc/e2sm_ccc_impl.h"
+#include "lib/e2/e2sm/e2sm_ccc/e2sm_ccc_report_service.h"
 #include "lib/e2/e2sm/e2sm_rc/e2sm_rc_asn1_packer.h"
 #include "lib/e2/e2sm/e2sm_rc/e2sm_rc_control_action_du_executor.h"
 #include "lib/e2/e2sm/e2sm_slice_policy.h"
 #include "scheduler_slot_control_test_bench.h"
 #include "tests/unittests/e2/common/e2_test_helpers.h"
+#include "ocudu/asn1/asn1_openapi_codec.h"
 #include "ocudu/dapp/e3/e3sm_rc.h"
 #include "ocudu/ran_functions/slice_policy/slice_policy_service.h"
 #include "ocudu/support/async/async_test_utils.h"
@@ -89,7 +92,7 @@ public:
 
     slice_policy_config config;
     config.slot_control = plane;
-    config.cells        = {{to_du_cell_index(0), nr_cgi, nof_prbs}};
+    config.cells        = {{to_du_cell_index(0), nr_cgi, nof_prbs, store.stored}};
     service             = create_slice_policy_service(config);
     service->set_store(&store);
 
@@ -767,4 +770,249 @@ TEST_F(slice_policy_test, the_snapshot_states_the_pusch_rbs_that_a_slice_holds_i
   }
   EXPECT_GT(nof_slots_with_pusch, 10U);
   EXPECT_EQ(reported_rbs, granted_rbs);
+}
+
+// ---------------------------------------------------------------------------
+// Changes of the limits in force, and the E2SM-CCC REPORT built on them
+// ---------------------------------------------------------------------------
+
+TEST_F(slice_policy_test, a_change_is_reported_once_the_scheduler_applied_it_and_only_when_a_limit_changes)
+{
+  std::vector<slice_policy_change> changes;
+  const uint64_t                   id =
+      service->add_change_listener([&changes](const slice_policy_change& item) { changes.push_back(item); });
+  ASSERT_NE(id, 0U);
+
+  const slice_policy_outcome first = apply(group(1, 10, 40, 5));
+  ASSERT_EQ(first.status, control_status::applied);
+  ASSERT_EQ(changes.size(), 1U);
+  EXPECT_EQ(changes[0].cell_index, to_du_cell_index(0));
+  EXPECT_EQ(changes[0].nr_cgi, nr_cgi);
+  EXPECT_EQ(changes[0].nof_prbs, nof_prbs);
+  EXPECT_EQ(changes[0].slot, first.slot);
+  EXPECT_EQ(changes[0].slot_count, first.slot_count);
+  EXPECT_FALSE(changes[0].override_in_force);
+  ASSERT_EQ(changes[0].members.size(), 1U) << "the member that the request did not name did not change";
+  EXPECT_EQ(changes[0].members[0].member, get_rrm_policy(1, 1));
+  ASSERT_TRUE(changes[0].members[0].before.has_value()) << "the configured limits are known";
+  EXPECT_EQ(changes[0].members[0].before->min(), slice1_min_rbs);
+  EXPECT_EQ(changes[0].members[0].before->max(), slice1_max_rbs);
+  EXPECT_EQ(changes[0].members[0].after.min(), rbs_of(10));
+  EXPECT_EQ(changes[0].members[0].after.max(), rbs_of(40));
+  EXPECT_EQ(changes[0].members[0].after.dedicated(), rbs_of(5));
+
+  // The same limits again change nothing.
+  ASSERT_EQ(apply(group(1, 10, 40, 5)).status, control_status::applied);
+  EXPECT_EQ(changes.size(), 1U);
+
+  // An override is a change, and so is its expiry, when only the listener collects the outcomes.
+  const uint64_t start = last.slot_count;
+  ASSERT_EQ(apply(group(1, 2, 12), std::nullopt, 10).status, control_status::applied);
+  ASSERT_EQ(changes.size(), 2U);
+  EXPECT_TRUE(changes[1].override_in_force);
+  EXPECT_EQ(changes[1].members[0].before->max(), rbs_of(40));
+  EXPECT_EQ(changes[1].members[0].after.max(), rbs_of(12));
+  while (last.slot_count < start + 12) {
+    step();
+  }
+  service->poll();
+  ASSERT_EQ(changes.size(), 3U);
+  EXPECT_FALSE(changes[2].override_in_force);
+  EXPECT_EQ(changes[2].members[0].before->max(), rbs_of(12));
+  EXPECT_EQ(changes[2].members[0].after.max(), rbs_of(40));
+  EXPECT_EQ(changes[2].members[0].after.min(), rbs_of(10));
+
+  service->remove_change_listener(id);
+  ASSERT_EQ(apply(group(1, 20, 50)).status, control_status::applied);
+  EXPECT_EQ(changes.size(), 3U) << "a removed listener is not called";
+}
+
+namespace {
+
+/// Sender that keeps the indications of one action.
+class capturing_sender final : public e2sm_indication_sender
+{
+public:
+  explicit capturing_sender(std::vector<std::pair<std::string, std::string>>& sent_) : sent(sent_) {}
+  void send_report(const byte_buffer& hdr, const byte_buffer& msg) override
+  {
+    sent.emplace_back(std::string(hdr.begin(), hdr.end()), std::string(msg.begin(), msg.end()));
+  }
+
+private:
+  std::vector<std::pair<std::string, std::string>>& sent;
+};
+
+byte_buffer octets_of(const nlohmann::ordered_json& json)
+{
+  const std::string    text = json.dump();
+  std::vector<uint8_t> bytes(text.begin(), text.end());
+  return byte_buffer::create(bytes.begin(), bytes.end()).value();
+}
+
+/// Event trigger format 2 for O-RRMPolicyRatio of every cell, naming the given attributes.
+byte_buffer ccc_trigger(std::vector<std::string> attributes)
+{
+  nlohmann::ordered_json structure = {{"ranConfigurationStructureName", "O-RRMPolicyRatio"},
+                                      {"listOfAttributes", attributes}};
+  // The format is the alternative whose keys the object holds, as per the JSON schema of the specification.
+  nlohmann::ordered_json json = {{"eventTriggerDefinitionFormat",
+                                  {{"listOfCellLevelConfigurationStructuresForEventTrigger",
+                                    {{{"listOfRANConfigurationStructuresForEventTrigger", {structure}}}}}}}};
+  return octets_of(json);
+}
+
+/// Action definition format 2 of REPORT style 2 for O-RRMPolicyRatio of every cell.
+byte_buffer ccc_action(const std::string& report_type)
+{
+  nlohmann::ordered_json structure = {{"reportType", report_type},
+                                      {"ranConfigurationStructureName", "O-RRMPolicyRatio"},
+                                      {"listOfAttributes",
+                                       {{{"attributeName", "rRMPolicyMemberList"}},
+                                        {{"attributeName", "rRMPolicyMaxRatio"}},
+                                        {{"attributeName", "rRMPolicyMinRatio"}},
+                                        {{"attributeName", "rRMPolicyDedicatedRatio"}}}}};
+  nlohmann::ordered_json json      = {{"ricStyleType", 2},
+                                      {"actionDefinitionFormat",
+                                       {{"listOfCellConfigurationsToBeReportedForADF",
+                                         {{{"listOfCellLevelRANConfigurationStructuresForADF", {structure}}}}}}}};
+  return octets_of(json);
+}
+
+} // namespace
+
+TEST_F(slice_policy_test, e2sm_ccc_reports_a_change_of_o_rrm_policy_ratio_made_over_any_interface)
+{
+  e2sm_ccc_asn1_packer packer;
+  packer.set_report_cells(service->cells());
+  e2sm_ccc_impl module(logger, packer);
+  module.set_report_source(e2sm_ccc_report_source{service, &worker, timer_factory{timers, worker}});
+
+  // The definition advertises the report on the ratios, for the cell of the DU.
+  {
+    auto                                      description = packer.pack_ran_function_description();
+    asn1::e2sm_ccc::ran_function_definition_s definition;
+    ASSERT_TRUE(asn1::openapi::from_json(
+        nlohmann::ordered_json::parse(std::string(description.begin(), description.end())), definition));
+    ASSERT_EQ(definition.list_of_cells_for_ran_function_definition.size(), 1U);
+    const auto& cell = definition.list_of_cells_for_ran_function_definition[0];
+    EXPECT_EQ(cell.cell_global_id.nr_cgi().nr_cell_id.to_number(), nr_cgi.nci.value());
+    unsigned reported = 0;
+    for (const auto& attribute : cell.list_of_supported_cell_level_ran_cfg_structures[0].list_of_supported_attributes) {
+      if (attribute.supported_services.report_service_present) {
+        ++reported;
+        const auto& style = attribute.supported_services.report_service.list_of_supported_report_styles[0];
+        EXPECT_EQ(style.report_service_style_type, 2);
+        EXPECT_EQ(style.report_service_action_definition_format_type, 2);
+        EXPECT_EQ(style.report_service_ind_hdr_format_type, 1);
+        EXPECT_EQ(style.report_service_ind_msg_format_type, 2);
+        EXPECT_TRUE(attribute.supported_services.event_trigger_present);
+      }
+    }
+    EXPECT_EQ(reported, 3U) << "the three ratios, not the member list or the resource type";
+  }
+
+  // The trigger and the action read, and what the DU does not serve is refused.
+  {
+    std::string detail;
+    EXPECT_TRUE(e2sm_ccc_read_event_trigger(ccc_trigger({"rRMPolicyMaxRatio"}), service->cells(), detail)) << detail;
+    EXPECT_TRUE(e2sm_ccc_read_action_definition(ccc_action("change"), service->cells(), detail)) << detail;
+    EXPECT_FALSE(e2sm_ccc_read_event_trigger(ccc_trigger({"rRMPolicyMemberList"}), service->cells(), detail));
+  }
+  EXPECT_EQ(packer.handle_packed_event_trigger_definition(ccc_trigger({"rRMPolicyMemberList"})).ric_service_type,
+            e2sm_event_trigger_definition::UNKNOWN);
+  EXPECT_EQ(packer.handle_packed_event_trigger_definition(ccc_trigger({"rRMPolicyMaxRatio"})).ric_service_type,
+            e2sm_event_trigger_definition::REPORT);
+  EXPECT_TRUE(packer.handle_packed_event_trigger_definition(ccc_trigger({"rRMPolicyMaxRatio"})).event_driven);
+
+  // A change of the maximum makes an indication for a trigger on the maximum, none for one on the dedicated ratio.
+  {
+    std::string             detail;
+    e2sm_ccc_report_request request;
+    request.triggers = *e2sm_ccc_read_event_trigger(ccc_trigger({"rRMPolicyMaxRatio"}), service->cells(), detail);
+    request.actions  = *e2sm_ccc_read_action_definition(ccc_action("change"), service->cells(), detail);
+    slice_policy_change change;
+    change.nr_cgi   = nr_cgi;
+    change.nof_prbs = nof_prbs;
+    change.members.push_back(
+        {get_rrm_policy(1, 1), rrm_policy_ratio_rb_limits{10, 20}, rrm_policy_ratio_rb_limits{10, 30}});
+    EXPECT_TRUE(e2sm_ccc_make_change_indication(request, change).has_value());
+    request.triggers = *e2sm_ccc_read_event_trigger(ccc_trigger({"rRMPolicyDedicatedRatio"}), service->cells(), detail);
+    EXPECT_FALSE(e2sm_ccc_make_change_indication(request, change).has_value());
+  }
+
+  // Subscriptions: the maximum ratio, reporting the changed attributes; the dedicated ratio only.
+  std::vector<std::pair<std::string, std::string>> on_max;
+  std::vector<std::pair<std::string, std::string>> on_ded;
+  auto max_service = module.get_e2sm_report_service(ccc_action("change"), ccc_trigger({"rRMPolicyMaxRatio"}));
+  auto ded_service = module.get_e2sm_report_service(ccc_action("change"), ccc_trigger({"rRMPolicyDedicatedRatio"}));
+  ASSERT_NE(max_service, nullptr);
+  ASSERT_NE(ded_service, nullptr);
+  ASSERT_TRUE(max_service->start_event_driven_reports(std::make_unique<capturing_sender>(on_max)));
+  ASSERT_TRUE(ded_service->start_event_driven_reports(std::make_unique<capturing_sender>(on_ded)));
+
+  // Over E2SM-CCC itself.
+  ASSERT_TRUE(control_over_e2_ccc(10, 60).positive);
+  step();
+  ASSERT_EQ(on_max.size(), 1U);
+  EXPECT_TRUE(on_ded.empty()) << "the dedicated ratio did not change";
+  {
+    const auto                    header  = nlohmann::ordered_json::parse(on_max[0].first);
+    const auto                    message = nlohmann::ordered_json::parse(on_max[0].second);
+    asn1::e2sm_ccc::ric_ind_hdr_s hdr;
+    asn1::e2sm_ccc::ric_ind_msg_s msg;
+    ASSERT_TRUE(asn1::openapi::from_json(header, hdr)) << header.dump();
+    ASSERT_TRUE(asn1::openapi::from_json(message, msg)) << message.dump();
+    EXPECT_EQ(hdr.ind_hdr_format.ind_hdr_format1().ind_reason.value,
+              asn1::e2sm_ccc::e2sm_ccc_ind_hdr_format1_s::ind_reason_opts::upon_change);
+    ASSERT_EQ(msg.ind_msg_format.type().value, asn1::e2sm_ccc::ind_msg_format_c::types::ind_msg_format2);
+    const auto& cells = msg.ind_msg_format.ind_msg_format2().list_of_cells_reported;
+    ASSERT_EQ(cells.size(), 1U);
+    EXPECT_EQ(cells[0].cell_global_id.nr_cgi().nr_cell_id.to_number(), nr_cgi.nci.value());
+    ASSERT_EQ(cells[0].list_of_cfg_structures_reported.size(), 1U);
+    const auto& structure = cells[0].list_of_cfg_structures_reported[0];
+    EXPECT_EQ(structure.change_type.value, asn1::e2sm_ccc::cfg_structure_s::change_type_opts::mod);
+    const auto& now = structure.values_of_attributes.ran_cfg_structure.o_rrm_policy_ratio();
+    ASSERT_EQ(now.rrm_policy_member_list.size(), 1U);
+    EXPECT_EQ(now.rrm_policy_member_list[0].snssai.sst, 1U);
+    EXPECT_EQ(now.rrm_policy_member_list[0].snssai.sd.to_number(), 1U);
+    // The minimum and the maximum changed; the dedicated ratio did not and is not reported.
+    EXPECT_TRUE(now.rrm_policy_max_ratio_present);
+    EXPECT_EQ(now.rrm_policy_max_ratio, 60);
+    EXPECT_TRUE(now.rrm_policy_min_ratio_present);
+    EXPECT_EQ(now.rrm_policy_min_ratio, 10);
+    EXPECT_FALSE(now.rrm_policy_ded_ratio_present);
+    ASSERT_TRUE(structure.old_values_of_attributes_present);
+    const auto& old = structure.old_values_of_attributes.ran_cfg_structure.o_rrm_policy_ratio();
+    EXPECT_EQ(old.rrm_policy_max_ratio, static_cast<int64_t>(e2sm_ccc_ratio_of(slice1_max_rbs, nof_prbs)));
+  }
+
+  // Over the E3 function E3SM-RC: the E2 subscription sees it too. The dedicated ratio still did not change.
+  ASSERT_TRUE(control_over_e3(10, 50, std::nullopt).positive);
+  step();
+  EXPECT_EQ(on_max.size(), 2U);
+  EXPECT_TRUE(on_ded.empty());
+
+  // The expiry of an override is reported without anyone else collecting the outcomes: the service polls the core.
+  ASSERT_TRUE(control_over_e3(10, 20, std::nullopt, 5).positive);
+  for (unsigned i = 0; i != 40; ++i) {
+    step();
+  }
+  ASSERT_EQ(on_max.size(), 4U) << "the override and its expiry";
+  const auto                    expired = nlohmann::ordered_json::parse(on_max[3].second);
+  asn1::e2sm_ccc::ric_ind_msg_s msg;
+  ASSERT_TRUE(asn1::openapi::from_json(expired, msg));
+  EXPECT_EQ(msg.ind_msg_format.ind_msg_format2()
+                .list_of_cells_reported[0]
+                .list_of_cfg_structures_reported[0]
+                .values_of_attributes.ran_cfg_structure.o_rrm_policy_ratio()
+                .rrm_policy_max_ratio,
+            50);
+
+  // The services go before the module, and the core calls no listener of theirs after.
+  max_service.reset();
+  ded_service.reset();
+  ASSERT_TRUE(control_over_e3(10, 60, std::nullopt).positive);
+  step();
+  EXPECT_EQ(on_max.size(), 4U);
 }

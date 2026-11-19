@@ -48,6 +48,7 @@ public:
         state.control->set_minimum_lead_slots(config.minimum_lead_slots);
       }
       has_clients = has_clients and state.client != no_slot_mailbox_client;
+      state.reported = item.configured;
       infos.push_back(item);
       cell_states.push_back(std::move(state));
     }
@@ -110,6 +111,14 @@ public:
     pending_request pending;
     pending.completion   = std::move(on_outcome);
     pending.validity     = request.validity_slots;
+    for (const rrm_policy_ratio_group& group : request.groups) {
+      const slice_policy_ratios ratios{static_cast<uint8_t>(group.dedicated_ratio.value_or(0)),
+                                       static_cast<uint8_t>(*group.minimum_ratio),
+                                       static_cast<uint8_t>(*group.maximum_ratio)};
+      for (const rrm_policy_member& member : group.policy_members_list) {
+        pending.ratios.push_back({member, ratios});
+      }
+    }
     pending.outcome.cell = targets.front()->info.cell_index;
     // One millisecond bounds the duration of a slot of any numerology.
     std::chrono::milliseconds wait = config.outcome_grace;
@@ -190,18 +199,28 @@ public:
   void poll() noexcept override
   {
     std::vector<std::pair<slice_policy_completion, slice_policy_outcome>> done;
+    std::vector<slice_policy_change>                                      changes;
     try {
       std::lock_guard<std::mutex> lock(mutex);
       slot_actuation_outcome      outcomes[16];
       for (cell_state& cell : cell_states) {
+        bool                   polled = false;
+        slot_actuation_outcome last;
         while (true) {
           const size_t count = cell.control->poll_outcomes(cell.client, outcomes);
           for (size_t i = 0; i != count; ++i) {
             handle(cell, outcomes[i], done);
+            polled = true;
+            last   = outcomes[i];
           }
           if (count < std::size(outcomes)) {
             break;
           }
+        }
+        // The outcomes of one poll form one change, so that a request that replaces another in the same slot is not
+        // reported as a return to the limits that preceded both.
+        if (polled and has_listeners.load(std::memory_order_relaxed)) {
+          find_change(cell, last, changes);
         }
       }
       if (not waiting.empty()) {
@@ -224,6 +243,47 @@ public:
       count(item.second.status);
       item.first(item.second);
     }
+    if (not changes.empty()) {
+      std::lock_guard<std::mutex> lock(listener_mutex);
+      for (const slice_policy_change& change : changes) {
+        for (const auto& listener : listeners) {
+          listener.second(change);
+        }
+      }
+    }
+  }
+
+  bool reports_changes() const noexcept override { return true; }
+
+  uint64_t add_change_listener(slice_policy_change_listener listener) override
+  {
+    if (not listener) {
+      return 0;
+    }
+    std::lock_guard<std::mutex> lock(listener_mutex);
+    const uint64_t              id = next_listener_id++;
+    listeners.emplace_back(id, std::move(listener));
+    has_listeners.store(true, std::memory_order_relaxed);
+    if (listeners.size() == 1) {
+      // The limits in force as the scheduler has them now are the reference of the first change reported.
+      std::lock_guard<std::mutex> state_lock(mutex);
+      for (cell_state& cell : cell_states) {
+        cell.reported        = in_force(cell);
+        cell.reported_ratios = cell.applied_ratios;
+        merge_ratios(cell.reported_ratios, cell.override_ratios);
+      }
+    }
+    return id;
+  }
+
+  void remove_change_listener(uint64_t listener_id) override
+  {
+    std::lock_guard<std::mutex> lock(listener_mutex);
+    listeners.erase(std::remove_if(listeners.begin(),
+                                   listeners.end(),
+                                   [listener_id](const auto& item) { return item.first == listener_id; }),
+                    listeners.end());
+    has_listeners.store(not listeners.empty(), std::memory_order_relaxed);
   }
 
   bool has_pending() const noexcept override
@@ -272,6 +332,12 @@ public:
   }
 
 private:
+  /// Ratios of one member.
+  struct member_ratios {
+    rrm_policy_member   member;
+    slice_policy_ratios ratios;
+  };
+
   struct cell_state {
     slice_policy_cell      info;
     slot_cell_control*     control = nullptr;
@@ -283,7 +349,93 @@ private:
     uint64_t                         override_request = 0;
     slot_time                        last_slot;
     uint64_t                         last_slot_count = 0;
+    /// Limits in force as the last change reported them, or as configured.
+    std::vector<slice_policy_limits> reported;
+    /// Ratios of the requests whose limits are applied, in force, and reported.
+    std::vector<member_ratios> applied_ratios;
+    std::vector<member_ratios> override_ratios;
+    std::vector<member_ratios> reported_ratios;
   };
+
+  static void merge_ratios(std::vector<member_ratios>& into, const std::vector<member_ratios>& from)
+  {
+    for (const member_ratios& item : from) {
+      auto found =
+          std::find_if(into.begin(), into.end(), [&item](const auto& other) { return other.member == item.member; });
+      if (found != into.end()) {
+        found->ratios = item.ratios;
+      } else {
+        into.push_back(item);
+      }
+    }
+  }
+
+  static std::optional<slice_policy_ratios> ratios_of(const std::vector<member_ratios>& list,
+                                                      const rrm_policy_member&          member)
+  {
+    auto found = std::find_if(list.begin(), list.end(), [&member](const auto& item) { return item.member == member; });
+    return found != list.end() ? std::optional<slice_policy_ratios>(found->ratios) : std::nullopt;
+  }
+
+  /// Returns the limits that the scheduler of a cell has in force. Called with the mutex held.
+  static std::vector<slice_policy_limits> in_force(const cell_state& cell)
+  {
+    std::vector<slice_policy_limits> result = cell.info.configured;
+    merge(result, cell.applied);
+    merge(result, cell.override_limits);
+    return result;
+  }
+
+  static bool same_limits(const rrm_policy_ratio_rb_limits& lhs, const rrm_policy_ratio_rb_limits& rhs)
+  {
+    return lhs.min() == rhs.min() and lhs.max() == rhs.max() and lhs.dedicated() == rhs.dedicated();
+  }
+
+  /// Adds the change of the limits in force of a cell since the last one reported, if any. Called with the mutex held.
+  void find_change(cell_state& cell, const slot_actuation_outcome& last, std::vector<slice_policy_change>& changes)
+  {
+    std::vector<slice_policy_limits> now        = in_force(cell);
+    std::vector<member_ratios>       now_ratios = cell.applied_ratios;
+    merge_ratios(now_ratios, cell.override_ratios);
+    slice_policy_change change;
+    for (const slice_policy_limits& item : now) {
+      // A cell without the slice of a member ignores its limits: the configured members are those that it has.
+      const bool configured = std::any_of(cell.info.configured.begin(),
+                                          cell.info.configured.end(),
+                                          [&item](const auto& other) { return other.rrc_member == item.rrc_member; });
+      if (not cell.info.configured.empty() and not configured) {
+        continue;
+      }
+      const auto previous = std::find_if(cell.reported.begin(), cell.reported.end(), [&item](const auto& other) {
+        return other.rrc_member == item.rrc_member;
+      });
+      if (previous != cell.reported.end() and same_limits(previous->rbs, item.rbs)) {
+        continue;
+      }
+      slice_policy_member_change member;
+      member.member = item.rrc_member;
+      if (previous != cell.reported.end()) {
+        member.before        = previous->rbs;
+        member.before_ratios = ratios_of(cell.reported_ratios, item.rrc_member);
+      }
+      member.after        = item.rbs;
+      member.after_ratios = ratios_of(now_ratios, item.rrc_member);
+      change.members.push_back(std::move(member));
+    }
+    cell.reported        = std::move(now);
+    cell.reported_ratios = std::move(now_ratios);
+    if (change.members.empty()) {
+      return;
+    }
+    change.cell_index        = cell.info.cell_index;
+    change.nr_cgi            = cell.info.nr_cgi;
+    change.nof_prbs          = cell.info.nof_prbs;
+    change.override_in_force = not cell.override_limits.empty();
+    change.slot              = last.slot;
+    change.slot_count        = last.slot_count;
+    change.utc_ns            = utc_of(cell, last.monotonic_ns);
+    changes.push_back(std::move(change));
+  }
 
   struct pending_request {
     slice_policy_completion completion;
@@ -296,6 +448,8 @@ private:
     bool applied = false;
     /// Limits submitted to each cell.
     std::map<du_cell_index_t, std::vector<slice_policy_limits>> limits;
+    /// Ratios of the request, by member.
+    std::vector<member_ratios>                                  ratios;
     slice_policy_outcome                                        outcome;
     std::chrono::steady_clock::time_point                       deadline;
   };
@@ -391,6 +545,7 @@ private:
       // applied.
       if (outcome.request_id == cell.override_request) {
         cell.override_limits.clear();
+        cell.override_ratios.clear();
         cell.override_request = 0;
       }
       return;
@@ -407,7 +562,9 @@ private:
         if (limits != pending.limits.end()) {
           if (pending.validity == 0) {
             merge(cell.applied, limits->second);
+            merge_ratios(cell.applied_ratios, pending.ratios);
             cell.override_limits.clear();
+            cell.override_ratios.clear();
             cell.override_request = 0;
             // The scheduler has the limits: the stored configuration follows.
             std::lock_guard<std::mutex> store_lock(store_mutex);
@@ -417,6 +574,7 @@ private:
             }
           } else {
             cell.override_limits  = limits->second;
+            cell.override_ratios  = pending.ratios;
             cell.override_request = outcome.request_id;
           }
         }
@@ -487,6 +645,12 @@ private:
   /// Guards the store during its calls, so that it is not reset under one.
   std::mutex          store_mutex;
   slice_policy_store* store = nullptr;
+
+  /// Receivers of the changes. The mutex is held while they are called, so that one removed is not called after.
+  std::mutex                                                     listener_mutex;
+  std::vector<std::pair<uint64_t, slice_policy_change_listener>> listeners;
+  uint64_t                                                       next_listener_id = 1;
+  std::atomic<bool>                                              has_listeners{false};
 
   std::atomic<uint64_t> nof_executed{0};
   std::atomic<uint64_t> nof_refused{0};

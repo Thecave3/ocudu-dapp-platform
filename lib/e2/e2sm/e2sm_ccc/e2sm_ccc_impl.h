@@ -5,6 +5,7 @@
 
 #pragma once
 
+#include "e2sm_ccc_report_service.h"
 #include "ocudu/e2/e2.h"
 #include "ocudu/e2/e2sm/e2sm.h"
 #include <map>
@@ -20,6 +21,15 @@ public:
   bool action_supported(const asn1::e2ap::ric_action_to_be_setup_item_s& ric_action) override;
 
   std::unique_ptr<e2sm_report_service> get_e2sm_report_service(const ocudu::byte_buffer& action_definition) override;
+
+  bool action_supported(const asn1::e2ap::ric_action_to_be_setup_item_s& ric_action,
+                        const ocudu::byte_buffer&                        event_trigger_definition) override;
+  std::unique_ptr<e2sm_report_service>
+  get_e2sm_report_service(const ocudu::byte_buffer& action_definition,
+                          const ocudu::byte_buffer& event_trigger_definition) override;
+
+  /// Sets the source of the REPORT service. Without one the module serves no REPORT.
+  void                                 set_report_source(e2sm_ccc_report_source source);
   e2sm_control_service*                get_e2sm_control_service(const e2sm_ric_control_request& request) override;
 
   bool add_e2sm_control_service(std::unique_ptr<e2sm_control_service> control_service) override;
@@ -28,6 +38,7 @@ private:
   ocudulog::basic_logger&                                   logger;
   e2sm_handler&                                             e2sm_packer;
   std::map<uint32_t, std::unique_ptr<e2sm_control_service>> control_services;
+  std::optional<e2sm_ccc_report_source>                     report_source;
 };
 
 } // namespace ocudu

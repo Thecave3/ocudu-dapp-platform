@@ -25,6 +25,7 @@ class e2_du_metrics_interface;
 class du_kpm_function_core;
 class task_executor;
 class e2_node_component_config_provider;
+class e2sm_rc_node_info_source;
 
 namespace llc {
 class llc_service;
@@ -98,6 +99,8 @@ struct e2ap_dependencies {
   std::shared_ptr<du_kpm_function_core> kpm_core = {};
   /// RAN function cores that the agent serves besides the service models that its configuration enables.
   std::vector<e2sm_function_core> function_cores = {};
+  /// Served cells of the DU that E2SM-RC REPORT style 3 reports. Null if the node has none.
+  std::shared_ptr<e2sm_rc_node_info_source> rc_node_info = {};
 };
 
 } // namespace ocudu

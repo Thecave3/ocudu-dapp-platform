@@ -1173,8 +1173,17 @@ public:
   void set_store(ran_functions::slice_policy_store* store) noexcept override {}
   bool read(du_cell_index_t cell_index, ran_functions::slice_policy_state& state) override { return false; }
   ran_functions::slice_policy_stats stats() const noexcept override { return {}; }
+  bool                              reports_changes() const noexcept override { return changes_reported; }
+  uint64_t                          add_change_listener(ran_functions::slice_policy_change_listener listener) override
+  {
+    return changes_reported and listener ? 1 : 0;
+  }
 
   std::vector<ran_functions::slice_policy_request> requests;
+  /// Cells that the core controls.
+  std::vector<ran_functions::slice_policy_cell> cell_list;
+  /// Whether the core states that it reports changes. It reports none.
+  bool                                             changes_reported = false;
   last_request                                     config;
   ran_functions::slice_policy_outcome              next_outcome;
   /// Number of polls after which the core answers, as it does when the scheduler acts. Zero: during the request.
@@ -1182,7 +1191,6 @@ public:
   unsigned nof_polls           = 0;
 
 private:
-  std::vector<ran_functions::slice_policy_cell>       cell_list;
   std::vector<ran_functions::slice_policy_completion> waiting;
 };
 

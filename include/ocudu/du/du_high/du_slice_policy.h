@@ -24,6 +24,9 @@ inline std::vector<ran_functions::slice_policy_cell> make_slice_policy_cells(spa
         band_helper::get_n_rbs_from_bw(cells[i].ran.dl_carrier.carrier_bw,
                                        cells[i].ran.dl_cfg_common.init_dl_bwp.generic_params.scs,
                                        band_helper::get_freq_range(cells[i].ran.dl_carrier.band)));
+    for (const slice_rrm_policy_config& member : cells[i].rrm_policy_members) {
+      cell.configured.push_back({member.rrc_member, member.rbs});
+    }
     result.push_back(cell);
   }
   return result;
