@@ -179,6 +179,9 @@ private:
 
   e2_connection_handler                connection_handler;
   std::unique_ptr<e2_message_notifier> tx_pdu_notifier;
+  /// Largest PDU that the connection to the RIC sends, which E2 SETUP REQUEST and RIC SERVICE UPDATE are checked
+  /// against.
+  const uint32_t max_pdu_length;
 
   /// Transaction identifier of the next procedure that the E2 node initiates.
   uint8_t next_transaction_id = 0;

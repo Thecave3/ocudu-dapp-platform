@@ -16,6 +16,8 @@ class association_factory : public sctp_network_association_factory
 {
 public:
   byte_buffer last_sdu;
+  /// Number of SDUs that the associations received.
+  unsigned nof_sdus = 0;
 
   class dummy_sctp_recv_notifier : public sctp_association_sdu_notifier
   {
@@ -39,6 +41,7 @@ public:
     bool on_new_sdu(byte_buffer sdu) override
     {
       parent.last_sdu = std::move(sdu);
+      ++parent.nof_sdus;
       return true;
     }
 

@@ -25,6 +25,13 @@ constexpr uint16_t XNAP_PORT = 38422; ///< XNAP port, see TS 38.422, section 7.
 constexpr uint16_t E1AP_PORT = 38462; ///< E1AP port, see TS 38.462, section 7.
 constexpr uint16_t F1AP_PORT = 38472; ///< F1AP port, see TS 38.472, section 7.
 
+/// Largest PDU that the SCTP gateways send and receive as one message. SCTP fragments a longer message than the path
+/// MTU and reassembles it, as per RFC 9260, Section 6.9, so the limit only sizes the buffers.
+constexpr uint32_t SCTP_MAX_PDU_LENGTH = 65535;
+/// Largest PDU that the SCTP gateways send and receive as one message over DTLS, which the buffers of the DTLS session
+/// bound.
+constexpr uint32_t SCTP_DTLS_MAX_PDU_LENGTH = 9100;
+
 /// \brief Configuration for SCTP network gateway that is common to the server and client.
 struct sctp_network_gateway_config : public common_network_gateway_config {
   /// Name provided to the interface node.

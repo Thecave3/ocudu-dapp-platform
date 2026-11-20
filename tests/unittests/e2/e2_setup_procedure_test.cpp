@@ -410,3 +410,98 @@ TEST_F(e2_test, fill_e2ap_setup_request_uses_real_bytes_when_node_cfg_vector_pro
   ASSERT_EQ(gnb.gnb_du_id, to_underlying(cfg.gnb_du_id.value()));
   ASSERT_FALSE(gnb.gnb_cu_up_id_present);
 }
+
+namespace {
+
+/// Returns the length of a packed E2AP PDU.
+size_t packed_length(const asn1::e2ap::e2ap_pdu_c& pdu)
+{
+  byte_buffer   packed;
+  asn1::bit_ref bref(packed);
+  report_fatal_error_if_not(asn1::pack(bref, pdu) == asn1::OCUDUASN_SUCCESS, "Failed to pack the E2AP PDU");
+  return packed.length();
+}
+
+} // namespace
+
+/// An E2 SETUP REQUEST longer than the connection to the RIC takes is not sent: the procedure fails at once, with an
+/// error that names the length, the limit and the remedy, instead of waiting for the answer to a request that the
+/// SCTP gateway refuses. One that fits exactly is sent.
+TEST_F(e2_test, e2_setup_request_longer_than_the_connection_takes_is_not_sent)
+{
+  const e2_message         setup = generate_e2_setup_request("1.3.6.1.4.1.53148.1.2.2.2");
+  e2_setup_request_message request;
+  request.request = setup.pdu.init_msg().value.e2setup_request();
+  // The procedure sends the request with its own transaction ID, which packs to the same length.
+  const size_t length = packed_length(setup.pdu);
+
+  for (size_t max_length : {length - 1, length}) {
+    e2_client->last_tx_e2_pdu = {};
+    e2_client->max_length     = max_length;
+    e2_impl limited(e2_impl_dependencies{.logger            = test_logger,
+                                         .agent_notifier    = *agent_notifier,
+                                         .timers            = factory,
+                                         .e2_client         = *e2_client,
+                                         .subscription_mngr = *e2_subscription_mngr,
+                                         .e2sm_mngr         = *e2sm_mngr,
+                                         .task_exec         = task_worker});
+    ASSERT_TRUE(limited.handle_e2_tnl_connection_request());
+    async_task<e2_setup_response_message>         t = limited.handle_e2_setup_request(request);
+    lazy_task_launcher<e2_setup_response_message> t_launcher(t);
+
+    if (max_length < length) {
+      ASSERT_EQ(e2_client->last_tx_e2_pdu.pdu.type().value, asn1::e2ap::e2ap_pdu_c::types_opts::nulltype);
+      ASSERT_TRUE(t.ready());
+      ASSERT_FALSE(t.get().success);
+    } else {
+      ASSERT_EQ(e2_client->last_tx_e2_pdu.pdu.type().value, asn1::e2ap::e2ap_pdu_c::types_opts::init_msg);
+      ASSERT_EQ(e2_client->last_tx_e2_pdu.pdu.init_msg().value.type().value,
+                asn1::e2ap::e2ap_elem_procs_o::init_msg_c::types_opts::e2setup_request);
+      ASSERT_FALSE(t.ready());
+    }
+  }
+}
+
+/// A RIC SERVICE UPDATE longer than the connection to the RIC takes is not sent either: the procedure fails at once.
+TEST_F(e2_test, ric_service_update_longer_than_the_connection_takes_is_not_sent)
+{
+  e2_ric_service_update_message update;
+  e2_ran_function_update&       added = update.added.emplace_back();
+  added.ran_function_id               = 4;
+  added.oid                           = "1.3.6.1.4.1.53148.1.6.2.4";
+  for (unsigned i = 0; i != 2000; ++i) {
+    ASSERT_TRUE(added.definition.append(static_cast<uint8_t>('x')));
+  }
+
+  e2_client->max_length = 1000;
+  e2_impl limited(e2_impl_dependencies{.logger            = test_logger,
+                                       .agent_notifier    = *agent_notifier,
+                                       .timers            = factory,
+                                       .e2_client         = *e2_client,
+                                       .subscription_mngr = *e2_subscription_mngr,
+                                       .e2sm_mngr         = *e2sm_mngr,
+                                       .task_exec         = task_worker});
+  ASSERT_TRUE(limited.handle_e2_tnl_connection_request());
+  async_task<bool>         t = limited.handle_ric_service_update_request(update);
+  lazy_task_launcher<bool> t_launcher(t);
+
+  ASSERT_EQ(e2_client->last_tx_e2_pdu.pdu.type().value, asn1::e2ap::e2ap_pdu_c::types_opts::nulltype);
+  ASSERT_TRUE(t.ready());
+  ASSERT_FALSE(t.get());
+
+  // Within the limit, the update is sent and waits for the RIC.
+  e2_client->max_length = SCTP_MAX_PDU_LENGTH;
+  e2_impl unlimited(e2_impl_dependencies{.logger            = test_logger,
+                                         .agent_notifier    = *agent_notifier,
+                                         .timers            = factory,
+                                         .e2_client         = *e2_client,
+                                         .subscription_mngr = *e2_subscription_mngr,
+                                         .e2sm_mngr         = *e2sm_mngr,
+                                         .task_exec         = task_worker});
+  ASSERT_TRUE(unlimited.handle_e2_tnl_connection_request());
+  async_task<bool>         t2 = unlimited.handle_ric_service_update_request(update);
+  lazy_task_launcher<bool> t2_launcher(t2);
+  ASSERT_EQ(e2_client->last_tx_e2_pdu.pdu.init_msg().value.type().value,
+            asn1::e2ap::e2ap_elem_procs_o::init_msg_c::types_opts::ric_service_upd);
+  ASSERT_FALSE(t2.ready());
+}

@@ -7,6 +7,7 @@
 
 #include "ocudu/e2/e2.h"
 #include "ocudu/e2/e2_event_manager.h"
+#include "ocudu/gateways/sctp_network_gateway.h"
 #include "ocudu/support/async/async_event_source.h"
 #include "ocudu/support/async/async_task.h"
 
@@ -19,13 +20,17 @@ public:
                        e2_message_notifier&            notif_,
                        e2_event_manager&               ev_mng_,
                        ocudulog::basic_logger&         logger,
-                       async_event_source<bool>&       cancel_event_);
+                       async_event_source<bool>&       cancel_event_,
+                       uint32_t                        max_pdu_length_ = SCTP_MAX_PDU_LENGTH);
 
   void operator()(coro_context<async_task<e2_setup_response_message>>& ctx);
 
   static const char* name() { return "E2AP Setup Procedure"; }
 
 private:
+  /// Returns the E2 SETUP REQUEST of the current transaction.
+  e2_message make_e2_setup_request() const;
+
   /// Send E2 SETUP REQUEST.
   void send_e2_setup_request();
 
@@ -40,6 +45,8 @@ private:
   e2_event_manager&              ev_mng;
   ocudulog::basic_logger&        logger;
   async_event_source<bool>&      cancel_event;
+  /// Largest PDU that the connection to the RIC sends.
+  const uint32_t max_pdu_length;
 
   async_single_event_observer<bool>                                                             wait_observer;
   protocol_transaction_outcome_observer<asn1::e2ap::e2setup_resp_s, asn1::e2ap::e2setup_fail_s> transaction_sink;

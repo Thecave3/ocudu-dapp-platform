@@ -466,7 +466,7 @@ inline e2_message generate_ric_control_request_style3_action1(ocudulog::basic_lo
 
 /// A RAN parameter of a control message: an ELEMENT with a value.
 struct test_ran_param {
-  uint64_t                     id;
+  uint64_t                      id;
   asn1::e2sm::ran_param_value_c value;
 };
 
@@ -513,8 +513,8 @@ inline e2_message generate_ric_control_request_rc(ocudulog::basic_logger&       
   auto&                          msg = ctrl_msg.ric_ctrl_msg_formats.set_ctrl_msg_format1();
   for (const test_ran_param& p : params) {
     asn1::e2sm::e2sm_rc_ctrl_msg_format1_item_s item;
-    item.ran_param_id = p.id;
-    auto& elem        = item.ran_param_value_type.set_ran_p_choice_elem_false();
+    item.ran_param_id            = p.id;
+    auto& elem                   = item.ran_param_value_type.set_ran_p_choice_elem_false();
     elem.ran_param_value_present = true;
     elem.ran_param_value         = p.value;
     msg.ran_p_list.push_back(item);
@@ -1127,6 +1127,8 @@ class dummy_e2_connection_client final : public e2_connection_client
 {
 public:
   e2_message last_tx_e2_pdu;
+  /// Largest PDU that the connection sends, as an SCTP association without DTLS by default.
+  uint32_t max_length = SCTP_MAX_PDU_LENGTH;
 
   std::unique_ptr<e2_message_notifier>
   handle_e2_connection_request(std::unique_ptr<e2_message_notifier> e2_rx_pdu_notifier_) override
@@ -1134,6 +1136,8 @@ public:
     e2_rx_pdu_notifier = std::move(e2_rx_pdu_notifier_);
     return std::make_unique<dummy_e2_tx_pdu_notifier>(last_tx_e2_pdu, [this]() { e2_rx_pdu_notifier.reset(); });
   }
+
+  uint32_t max_pdu_length() const override { return max_length; }
 
 private:
   std::unique_ptr<e2_message_notifier> e2_rx_pdu_notifier;
@@ -1202,7 +1206,8 @@ public:
   std::vector<odu::du_ue_rrc_config_change_request> rrc_changes;
   /// Outcome of the next change of the RRC configuration of a UE.
   odu::du_ue_rrc_config_change_response next_rrc_change_response{
-      odu::du_ue_rrc_config_change_response::result_type::applied, {}};
+      odu::du_ue_rrc_config_change_response::result_type::applied,
+      {}};
 };
 
 /// \brief Slice policy core of the tests: it keeps what the executors ask for and answers at once.
@@ -1319,7 +1324,8 @@ public:
     return inter_cu_handover_accepted;
   }
 
-  bool trigger_ue_release(cu_cp_ue_index_t ue_index, std::optional<ocucp::cu_cp_release_redirect_nr_info> redirect) override
+  bool trigger_ue_release(cu_cp_ue_index_t                                     ue_index,
+                          std::optional<ocucp::cu_cp_release_redirect_nr_info> redirect) override
   {
     released_ue      = ue_index;
     release_redirect = redirect;

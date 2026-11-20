@@ -8,6 +8,7 @@
 #include "ocudu/support/executors/inline_task_executor.h"
 #include <arpa/inet.h>
 #include <gtest/gtest.h>
+#include <numeric>
 
 using namespace ocudu;
 
@@ -258,6 +259,48 @@ TEST_F(sctp_network_server_test, when_client_sends_sctp_message_then_message_is_
   trigger_broker(assoc_fd); // Should handle packet receive
 
   // Ensure SCTP server forwarded the message to the association handler.
+  ASSERT_EQ(assoc_factory.last_sdu, bytes);
+}
+
+// The SCTP messages that a peer sends are delivered whole, up to the limit of 65535 bytes, and a longer one is dropped
+// whole: ocudu#1068.
+TEST_F(sctp_network_server_test, when_client_sends_messages_up_to_the_maximum_length_then_server_receives_them_whole)
+{
+  server = create_sctp_network_server(server_cfg);
+  ASSERT_TRUE(server->listen());
+  ASSERT_TRUE(connect_client());
+  int assoc_fd = broker.get_last_registered_fd();
+
+  unsigned nof_sent = 0;
+  for (size_t length : {size_t{20000}, size_t{65535}}) {
+    std::vector<uint8_t> bytes(length);
+    std::iota(bytes.begin(), bytes.end(), static_cast<uint8_t>(length));
+    ASSERT_TRUE(send_data(bytes, false));
+    trigger_broker(assoc_fd);
+    ASSERT_EQ(assoc_factory.nof_sdus, ++nof_sent) << length;
+    ASSERT_EQ(assoc_factory.last_sdu, bytes) << length;
+  }
+}
+
+TEST_F(sctp_network_server_test, when_client_sends_a_message_longer_than_the_maximum_then_server_drops_it_whole)
+{
+  server = create_sctp_network_server(server_cfg);
+  ASSERT_TRUE(server->listen());
+  ASSERT_TRUE(connect_client());
+  int assoc_fd = broker.get_last_registered_fd();
+
+  // The server reads the message in two parts: the first fills its buffer without ending the message.
+  std::vector<uint8_t> too_long(70000, 0x5a);
+  ASSERT_TRUE(send_data(too_long, false));
+  trigger_broker(assoc_fd);
+  trigger_broker(assoc_fd);
+  ASSERT_EQ(assoc_factory.nof_sdus, 0U) << "a message longer than the maximum is not delivered in parts";
+
+  // The association goes on: the next message is delivered whole.
+  std::vector<uint8_t> bytes = {0x01, 0x02, 0x03, 0x04};
+  ASSERT_TRUE(send_data(bytes, false));
+  trigger_broker(assoc_fd);
+  ASSERT_EQ(assoc_factory.nof_sdus, 1U);
   ASSERT_EQ(assoc_factory.last_sdu, bytes);
 }
 

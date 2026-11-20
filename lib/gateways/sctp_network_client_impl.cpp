@@ -456,17 +456,17 @@ void sctp_network_client_impl::receive()
 
 void sctp_network_client_impl::receive_plain()
 {
-  struct sctp_sndrcvinfo                            sri       = {};
-  int                                               msg_flags = 0;
-  std::array<uint8_t, network_gateway_sctp_max_len> temp_recv_buffer;
+  struct sctp_sndrcvinfo sri       = {};
+  int                    msg_flags = 0;
+  span<uint8_t>          rx_space  = rx_reassembler.free_space();
 
   // fromlen is an in/out variable in sctp_recvmsg.
   sockaddr_storage msg_src_addr;
   socklen_t        msg_src_addrlen = sizeof(msg_src_addr);
 
   int rx_bytes = ::sctp_recvmsg(socket.fd().value(),
-                                temp_recv_buffer.data(),
-                                temp_recv_buffer.size(),
+                                rx_space.data(),
+                                rx_space.size(),
                                 reinterpret_cast<sockaddr*>(&msg_src_addr),
                                 &msg_src_addrlen,
                                 &sri,
@@ -491,7 +491,22 @@ void sctp_network_client_impl::receive_plain()
     return;
   }
 
-  span<const uint8_t> payload(temp_recv_buffer.data(), rx_bytes);
+  // A message longer than the buffer, or one that the kernel delivers in parts, is handed over once whole.
+  switch (rx_reassembler.on_part(rx_bytes, (msg_flags & MSG_EOR) != 0, sri.sinfo_assoc_id)) {
+    case sctp_message_reassembler::result::incomplete:
+      return;
+    case sctp_message_reassembler::result::dropped:
+      logger.error("{}: Dropped an SCTP message of {} bytes or more. Cause: it exceeds the maximum length of {} bytes "
+                   "(dropped so far: {})",
+                   node_cfg.if_name,
+                   rx_reassembler.get_last_dropped_len(),
+                   rx_reassembler.get_max_len(),
+                   rx_reassembler.get_nof_dropped());
+      return;
+    case sctp_message_reassembler::result::complete:
+      break;
+  }
+  span<const uint8_t> payload = rx_reassembler.message();
   if (msg_flags & MSG_NOTIFICATION) {
     handle_notification(payload);
   } else {

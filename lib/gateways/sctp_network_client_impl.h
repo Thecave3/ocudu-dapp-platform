@@ -6,6 +6,7 @@
 
 #include "sctp_dtls.h"
 #include "sctp_dtls_ssl.h"
+#include "sctp_message_reassembler.h"
 #include "sctp_network_gateway_common_impl.h"
 #include "sctp_network_gateway_dtls_interface.h"
 #include "ocudu/gateways/sctp_network_client.h"
@@ -94,6 +95,8 @@ private:
   bool                          ssl_enabled = false;
   std::unique_ptr<dtls_context> dtls_ctxt;
   std::unique_ptr<dtls_ssl>     ssl;
+  /// Messages of the association, which the receive path of the io_broker thread reassembles from their parts.
+  sctp_message_reassembler rx_reassembler{network_gateway_sctp_max_len};
 };
 
 } // namespace ocudu

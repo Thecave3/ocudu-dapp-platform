@@ -163,17 +163,17 @@ void sctp_network_server_impl::sctp_associaton_context::receive()
 
 void sctp_network_server_impl::sctp_associaton_context::receive_plain()
 {
-  struct sctp_sndrcvinfo                            sri       = {};
-  int                                               msg_flags = 0;
-  std::array<uint8_t, network_gateway_sctp_max_len> temp_recv_buffer;
+  struct sctp_sndrcvinfo sri       = {};
+  int                    msg_flags = 0;
+  span<uint8_t>          rx_space  = rx_reassembler.free_space();
 
   // fromlen is an in/out variable in sctp_recvmsg.
   sockaddr_storage msg_src_addr;
   socklen_t        msg_src_addrlen = sizeof(msg_src_addr);
 
   int rx_bytes = ::sctp_recvmsg(fd,
-                                temp_recv_buffer.data(),
-                                temp_recv_buffer.size(),
+                                rx_space.data(),
+                                rx_space.size(),
                                 (struct sockaddr*)&msg_src_addr,
                                 &msg_src_addrlen,
                                 &sri,
@@ -197,9 +197,19 @@ void sctp_network_server_impl::sctp_associaton_context::receive_plain()
     return;
   }
 
+  // A read of no byte is handed over as before, outside of the reassembly of a message.
+  if (rx_bytes == 0) {
+    parent.receive_impl({}, sri, msg_flags, msg_src_addr, msg_src_addrlen);
+    return;
+  }
+  // A message longer than the buffer, or one that the kernel delivers in parts, is handed over once whole.
+  if (not parent.reassemble(rx_reassembler, rx_bytes, sri, msg_flags)) {
+    return;
+  }
   /// We pass the actual data and association handling back to the parent, to avoid code duplication.
-  auto payload = std::vector<uint8_t>(temp_recv_buffer.begin(), temp_recv_buffer.begin() + rx_bytes);
-  parent.receive_impl(std::move(payload), sri, msg_flags, msg_src_addr, msg_src_addrlen);
+  span<const uint8_t> message = rx_reassembler.message();
+  parent.receive_impl(
+      std::vector<uint8_t>(message.begin(), message.end()), sri, msg_flags, msg_src_addr, msg_src_addrlen);
 }
 
 void sctp_network_server_impl::sctp_associaton_context::receive_dtls()
@@ -294,17 +304,17 @@ bool sctp_network_server_impl::create_and_bind()
 
 void sctp_network_server_impl::receive()
 {
-  struct sctp_sndrcvinfo                            sri       = {};
-  int                                               msg_flags = 0;
-  std::array<uint8_t, network_gateway_sctp_max_len> temp_recv_buffer;
+  struct sctp_sndrcvinfo sri       = {};
+  int                    msg_flags = 0;
+  span<uint8_t>          rx_space  = rx_reassembler.free_space();
 
   // fromlen is an in/out variable in sctp_recvmsg.
   sockaddr_storage msg_src_addr;
   socklen_t        msg_src_addrlen = sizeof(msg_src_addr);
 
   int rx_bytes = ::sctp_recvmsg(socket.fd().value(),
-                                temp_recv_buffer.data(),
-                                temp_recv_buffer.size(),
+                                rx_space.data(),
+                                rx_space.size(),
                                 (struct sockaddr*)&msg_src_addr,
                                 &msg_src_addrlen,
                                 &sri,
@@ -323,9 +333,41 @@ void sctp_network_server_impl::receive()
     return;
   }
 
+  // A read of no byte is handed over as before, outside of the reassembly of a message.
+  if (rx_bytes == 0) {
+    receive_impl({}, sri, msg_flags, msg_src_addr, msg_src_addrlen);
+    return;
+  }
+  // A message longer than the buffer, or one that the kernel delivers in parts, is handed over once whole.
+  if (not reassemble(rx_reassembler, rx_bytes, sri, msg_flags)) {
+    return;
+  }
   // Defer all processing after sctp_recvmsg to app_exec.
-  auto payload = std::vector<uint8_t>(temp_recv_buffer.begin(), temp_recv_buffer.begin() + rx_bytes);
-  receive_impl(std::move(payload), sri, msg_flags, msg_src_addr, msg_src_addrlen);
+  span<const uint8_t> message = rx_reassembler.message();
+  receive_impl(std::vector<uint8_t>(message.begin(), message.end()), sri, msg_flags, msg_src_addr, msg_src_addrlen);
+}
+
+bool sctp_network_server_impl::reassemble(sctp_message_reassembler&     reassembler,
+                                          int                           rx_bytes,
+                                          const struct sctp_sndrcvinfo& sri,
+                                          int                           msg_flags)
+{
+  switch (reassembler.on_part(rx_bytes, (msg_flags & MSG_EOR) != 0, sri.sinfo_assoc_id)) {
+    case sctp_message_reassembler::result::incomplete:
+      return false;
+    case sctp_message_reassembler::result::dropped:
+      logger.error("{} assoc={}: Dropped an SCTP message of {} bytes or more. Cause: it exceeds the maximum length of {} "
+                   "bytes (dropped so far: {})",
+                   node_cfg.if_name,
+                   sri.sinfo_assoc_id,
+                   reassembler.get_last_dropped_len(),
+                   reassembler.get_max_len(),
+                   reassembler.get_nof_dropped());
+      return false;
+    case sctp_message_reassembler::result::complete:
+      break;
+  }
+  return true;
 }
 
 void sctp_network_server_impl::receive_impl(std::vector<uint8_t>   payload,
