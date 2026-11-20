@@ -7,3 +7,15 @@ path = [
 ]
 SPDX-FileCopyrightText = "Copyright (C) 2021-2026 Software Radio Systems Limited"
 SPDX-License-Identifier = "BSD-3-Clause-Open-MPI"
+
+# ASN.1 modules of the O-RAN ALLIANCE, unchanged copies of its public artifact repository
+# (https://gitlab.o-ran.org/wg3). The licence travels with them (schemas/e2/*/LICENSE).
+[[annotations]]
+path = [
+    "schemas/e2/e2sm-llc/**",
+    "schemas/e2/e2sm/**",
+    "python/ocudu_e3/schema/o-ran/**",
+]
+precedence = "override"
+SPDX-FileCopyrightText = "Copyright (c) O-RAN ALLIANCE e.V."
+SPDX-License-Identifier = "LicenseRef-O-RAN-SCCL-1.0"

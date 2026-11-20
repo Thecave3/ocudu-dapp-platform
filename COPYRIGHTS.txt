@@ -133,6 +133,16 @@ Copyright: 2023-2024 Jochem Rutgers
 License:   MIT
 
 
+Files:     schemas/e2/e2sm-llc/o-ran-wg3-e2sm-llc.asn
+Copyright: 2026 O-RAN ALLIANCE e.V.
+License:   LicenseRef-O-RAN-SCCL-1.0
+
+
+Files:     schemas/e2/e2sm/o-ran-wg3-e2sm.asn
+Copyright: 2026 O-RAN ALLIANCE e.V.
+License:   LicenseRef-O-RAN-SCCL-1.0
+
+
 License: MIT
   Permission is hereby granted, free of charge, to any person obtaining
   a copy of this software and associated documentation files (the "Software"),
@@ -558,3 +568,10 @@ License: Apache Version 2.0, January 2004
    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
    See the License for the specific language governing permissions and
    limitations under the License.
+
+
+License: LicenseRef-O-RAN-SCCL-1.0 (Standards Collaboration Copyright License, Version 1.0)
+  The ASN.1 modules of the O-RAN ALLIANCE under schemas/e2/e2sm-llc and schemas/e2/e2sm, and their copies in
+  python/ocudu_e3/schema/o-ran, are distributed under the terms of LICENSES/LicenseRef-O-RAN-SCCL-1.0.txt
+  (https://www.o-ran.org/sccl), which is reproduced next to them as schemas/e2/e2sm-llc/LICENSE and
+  schemas/e2/e2sm/LICENSE. Copyright (c) O-RAN ALLIANCE e.V. All rights reserved.
