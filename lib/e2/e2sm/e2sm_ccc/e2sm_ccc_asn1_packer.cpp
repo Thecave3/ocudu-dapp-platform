@@ -69,6 +69,12 @@ bool e2sm_ccc_asn1_packer::add_e2sm_control_service(e2sm_control_service* contro
   return true;
 }
 
+void e2sm_ccc_asn1_packer::add_controllable_attribute(const std::string& cfg_structure_name,
+                                                      const std::string& attribute_name)
+{
+  controllable_attributes[cfg_structure_name].push_back(attribute_name);
+}
+
 void e2sm_ccc_asn1_packer::set_report_cells(std::vector<ran_functions::slice_policy_cell> cells, bool reported_)
 {
   // A core that controls no cell gives the definition no cell to name, and nothing to report.
@@ -79,9 +85,13 @@ void e2sm_ccc_asn1_packer::set_report_cells(std::vector<ran_functions::slice_pol
   reported     = reported_;
 }
 
-/// Bounds of the period of a periodic event trigger, as per O-RAN.WG3.TS.E2SM-CCC-R005-v08.00, Section 9.2.1.1.3.
+/// Lower bound of the period of a periodic event trigger, as per O-RAN.WG3.TS.E2SM-CCC-R005-v08.00, Section 9.2.1.1.3.
 static constexpr std::chrono::milliseconds min_event_trigger_period{10};
-static constexpr std::chrono::milliseconds max_event_trigger_period{4294967295};
+/// \brief [Implementation-defined] Upper bound of the period of a periodic event trigger.
+///
+/// The specification allows up to 2^32-1 ms. The E2 agent reports at most once an hour, so a longer period is refused
+/// rather than served at another period than the one that the RIC asked for.
+static constexpr std::chrono::milliseconds max_event_trigger_period{std::chrono::hours(1)};
 
 e2sm_event_trigger_definition
 e2sm_ccc_asn1_packer::handle_packed_event_trigger_definition(const ocudu::byte_buffer& event_trigger_definition)
@@ -109,10 +119,18 @@ e2sm_ccc_asn1_packer::handle_packed_event_trigger_definition(const ocudu::byte_b
       event_trigger_definition_format_c::types::event_trigger_definition_format3) {
     return handle_change_event_trigger_definition(event_trigger_definition);
   }
+  // Format 3 belongs to Event Trigger Style 2, periodic, which reports the structures of the provider.
+  if (cfg_provider == nullptr) {
+    logger.info("E2SM-CCC: periodic event trigger refused: no provider of the configuration structures");
+    return trigger_def;
+  }
   const std::chrono::milliseconds period{
       definition.event_trigger_definition_format.event_trigger_definition_format3().period};
   if (period < min_event_trigger_period or period > max_event_trigger_period) {
-    logger.info("Invalid E2SM-CCC event trigger period of {} ms", period.count());
+    logger.info("E2SM-CCC: periodic event trigger refused: the period of {} ms is not within {} ms and {} ms",
+                period.count(),
+                min_event_trigger_period.count(),
+                max_event_trigger_period.count());
     return trigger_def;
   }
 
@@ -126,12 +144,17 @@ e2sm_ccc_asn1_packer::handle_change_event_trigger_definition(const ocudu::byte_b
 {
   e2sm_event_trigger_definition definition = {};
   definition.ric_service_type              = e2sm_event_trigger_definition::UNKNOWN;
-  if (not report_cells.has_value() or not reported) {
+  const bool core_reports = report_cells.has_value() and reported;
+  if (not core_reports and cfg_provider == nullptr) {
     logger.info("E2SM-CCC: event trigger refused: the function serves no REPORT");
     return definition;
   }
   std::string detail;
-  if (not e2sm_ccc_read_event_trigger(event_trigger_definition, *report_cells, detail).has_value()) {
+  if (not e2sm_ccc_read_event_trigger(event_trigger_definition,
+                                      core_reports ? *report_cells : std::vector<ran_functions::slice_policy_cell>{},
+                                      detail,
+                                      cfg_provider)
+              .has_value()) {
     logger.info("E2SM-CCC: event trigger refused: {}", detail);
     return definition;
   }
@@ -325,15 +348,58 @@ static event_trigger_style_s make_periodic_event_trigger_style()
   return style;
 }
 
-/// Returns REPORT Service Style 2, Cell-Level Configuration, as per O-RAN.WG3.TS.E2SM-CCC-R005-v08.00, Section 7.4.3.
-static report_style_s make_cell_level_report_style()
+/// Returns Event Trigger Style 1, upon change, for a cell-level structure, which Event Trigger Definition Format 2
+/// states.
+static event_trigger_style_s make_upon_change_event_trigger_style()
+{
+  event_trigger_style_s style;
+  style.event_trigger_style_type = e2sm_ccc_event_trigger_style_upon_change;
+  style.event_trigger_style_name.from_string("Cell-Level Configuration Change");
+  style.event_trigger_format_type = 2;
+  return style;
+}
+
+/// Returns Event Trigger Style 1, upon change, for a node-level structure, which Event Trigger Definition Format 1
+/// states.
+static event_trigger_style_s make_node_upon_change_event_trigger_style()
+{
+  event_trigger_style_s style;
+  style.event_trigger_style_type = e2sm_ccc_event_trigger_style_upon_change;
+  style.event_trigger_style_name.from_string("Node-Level Configuration Change");
+  style.event_trigger_format_type = 1;
+  return style;
+}
+
+/// \brief Returns REPORT Service Style 1, Node-Level Configuration, as per O-RAN.WG3.TS.E2SM-CCC-R005-v08.00, Section
+/// 7.4.2, upon the given event trigger styles.
+static report_style_s make_node_level_report_style(const list_of_supported_event_trigger_styles_l& triggers)
+{
+  report_style_s style;
+  style.report_service_style_type = E2SM_CCC_NODE_LEVEL_REPORT_STYLE;
+  style.report_service_style_name.from_string("Node-Level Configuration");
+  for (const event_trigger_style_s& trigger : triggers) {
+    event_trigger_style_type_s event_trigger_style;
+    event_trigger_style.event_trigger_style_type = trigger.event_trigger_style_type;
+    style.list_of_supported_event_trigger_styles_for_report_style.push_back(event_trigger_style);
+  }
+  style.report_service_action_definition_format_type = 1;
+  style.report_service_ind_hdr_format_type           = 1;
+  style.report_service_ind_msg_format_type           = 1;
+  return style;
+}
+
+/// \brief Returns REPORT Service Style 2, Cell-Level Configuration, as per O-RAN.WG3.TS.E2SM-CCC-R005-v08.00, Section
+/// 7.4.3, upon the given event trigger styles.
+static report_style_s make_cell_level_report_style(const list_of_supported_event_trigger_styles_l& triggers)
 {
   report_style_s style;
   style.report_service_style_type = E2SM_CCC_CELL_LEVEL_REPORT_STYLE;
   style.report_service_style_name.from_string("Cell-Level Configuration");
-  event_trigger_style_type_s event_trigger_style;
-  event_trigger_style.event_trigger_style_type = E2SM_CCC_PERIODIC_EVENT_TRIGGER_STYLE;
-  style.list_of_supported_event_trigger_styles_for_report_style.push_back(event_trigger_style);
+  for (const event_trigger_style_s& trigger : triggers) {
+    event_trigger_style_type_s event_trigger_style;
+    event_trigger_style.event_trigger_style_type = trigger.event_trigger_style_type;
+    style.list_of_supported_event_trigger_styles_for_report_style.push_back(event_trigger_style);
+  }
   style.report_service_action_definition_format_type = 2;
   style.report_service_ind_hdr_format_type           = 1;
   style.report_service_ind_msg_format_type           = 2;
@@ -353,27 +419,80 @@ static ctrl_style_s make_cell_cfg_ctrl_style()
   return style;
 }
 
-/// Returns a cell-level RAN Configuration Structure with the services that each of its attributes supports.
-static ran_cfg_structure_s make_cell_level_cfg_structure(const std::string&              name,
-                                                         const std::vector<std::string>& attribute_names)
+/// Checks if an attribute of O-RRMPolicyRatio is one of the ratios, which change at run time.
+static bool is_ratio_attribute(const std::string& name)
 {
-  // CONTROL Service Style 2 writes the attributes of O-RRMPolicyRatio.
-  const bool writable = name == E2SM_CCC_RRM_POLICY_RATIO_NAME;
+  for (e2sm_ccc_ratio_attribute attribute : {e2sm_ccc_ratio_attribute::max_ratio,
+                                             e2sm_ccc_ratio_attribute::min_ratio,
+                                             e2sm_ccc_ratio_attribute::dedicated_ratio}) {
+    if (name == to_string(attribute)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+ran_cfg_structure_s e2sm_ccc_asn1_packer::make_cell_level_cfg_structure(const std::string&              name,
+                                                                        const std::vector<std::string>& attributes) const
+{
+  // CONTROL Service Style 2 writes O-RRMPolicyRatio, through the slice policy core.
+  const bool is_rrm_policy_ratio = name == E2SM_CCC_RRM_POLICY_RATIO_NAME;
 
   ran_cfg_structure_s out;
   out.ran_cfg_structure_name.from_string(name);
-  for (const std::string& attribute_name : attribute_names) {
+  for (const std::string& attribute_name : attributes) {
     attribute_s attribute;
     attribute.attribute_name.from_string(attribute_name);
-    ric_services_s& services       = attribute.supported_services;
-    services.event_trigger_present = true;
-    services.event_trigger.list_of_supported_event_trigger_styles.push_back(make_periodic_event_trigger_style());
-    services.report_service_present = true;
-    services.report_service.list_of_supported_report_styles.push_back(make_cell_level_report_style());
-    if (writable) {
+    ric_services_s& services = attribute.supported_services;
+
+    // Event Trigger Style 2, periodic: every attribute that the provider fills. Event Trigger Style 1, upon change: the
+    // ratios, whose changes the slice policy core reports.
+    list_of_supported_event_trigger_styles_l triggers;
+    if (cfg_provider != nullptr) {
+      triggers.push_back(make_periodic_event_trigger_style());
+    }
+    if (is_rrm_policy_ratio and is_ratio_attribute(attribute_name) and report_cells.has_value() and reported) {
+      triggers.push_back(make_upon_change_event_trigger_style());
+    }
+    // The configuration provider reports the changes of the attributes of the other structures that change at run time.
+    if (not is_rrm_policy_ratio and cfg_provider != nullptr and
+        is_e2sm_ccc_attribute_reported_upon_change(name, attribute_name)) {
+      triggers.push_back(make_upon_change_event_trigger_style());
+    }
+    if (triggers.size() != 0) {
+      services.event_trigger_present = true;
+      services.event_trigger.list_of_supported_event_trigger_styles = triggers;
+      services.report_service_present                               = true;
+      services.report_service.list_of_supported_report_styles.push_back(make_cell_level_report_style(triggers));
+    }
+    const auto controllable = controllable_attributes.find(name);
+    if (is_rrm_policy_ratio or (controllable != controllable_attributes.end() and
+                                std::find(controllable->second.begin(), controllable->second.end(), attribute_name) !=
+                                    controllable->second.end())) {
       services.ctrl_service_present = true;
       services.ctrl_service.list_of_supported_ctrl_styles.push_back(make_cell_cfg_ctrl_style());
     }
+    out.list_of_supported_attributes.push_back(attribute);
+  }
+  return out;
+}
+
+ran_cfg_structure_s e2sm_ccc_asn1_packer::make_node_level_cfg_structure(const std::string&              name,
+                                                                        const std::vector<std::string>& attributes) const
+{
+  ran_cfg_structure_s out;
+  out.ran_cfg_structure_name.from_string(name);
+  for (const std::string& attribute_name : attributes) {
+    attribute_s attribute;
+    attribute.attribute_name.from_string(attribute_name);
+    ric_services_s&                          services = attribute.supported_services;
+    list_of_supported_event_trigger_styles_l triggers;
+    triggers.push_back(make_node_upon_change_event_trigger_style());
+    triggers.push_back(make_periodic_event_trigger_style());
+    services.event_trigger_present                                = true;
+    services.event_trigger.list_of_supported_event_trigger_styles = triggers;
+    services.report_service_present                               = true;
+    services.report_service.list_of_supported_report_styles.push_back(make_node_level_report_style(triggers));
     out.list_of_supported_attributes.push_back(attribute);
   }
   return out;
@@ -393,15 +512,18 @@ asn1::unbounded_octstring<true> e2sm_ccc_asn1_packer::pack_ran_function_descript
   ran_function_desc.ran_function_name.ran_function_instance_present = true;
   ran_function_desc.ran_function_name.ran_function_instance         = revision;
 
-  // E2 Node level config not supported.
+  // The node-level structures that the provider fills: REPORT style 1 upon change and periodically.
   ran_function_desc.list_of_supported_node_level_cfg_structures.clear();
-
-  // One entry per cell of the DU: the cells of the slice policy core, else those of the configuration provider. Without
-  // either, one placeholder cell.
-  std::vector<cell_global_id_c> cell_ids;
-  if (not report_cells.has_value() and cfg_provider != nullptr) {
-    cell_ids = cfg_provider->get_cells();
+  if (cfg_provider != nullptr) {
+    for (const std::string& name : cfg_provider->get_supported_cfg_structure_names(e2sm_ccc_cfg_level::node)) {
+      ran_function_desc.list_of_supported_node_level_cfg_structures.push_back(
+          make_node_level_cfg_structure(name, cfg_provider->get_supported_attribute_names(name)));
+    }
   }
+
+  // One entry per cell of the DU: the cells of the slice policy core, which the configuration names before the DU
+  // starts, else those that the provider learnt from the DU. Without either, one placeholder cell.
+  std::vector<cell_global_id_c> cell_ids;
   if (report_cells.has_value()) {
     for (const auto& cell : *report_cells) {
       cell_global_id_c& id     = cell_ids.emplace_back();
@@ -412,7 +534,10 @@ asn1::unbounded_octstring<true> e2sm_ccc_asn1_packer::pack_ran_function_descript
       nr_cgi.plmn_id.mnc_present = true;
       nr_cgi.plmn_id.mnc.from_string(cell.nr_cgi.plmn_id.mnc().to_string());
     }
-  } else if (cell_ids.empty()) {
+  } else if (cfg_provider != nullptr) {
+    cell_ids = cfg_provider->get_cells();
+  }
+  if (cell_ids.empty()) {
     cell_global_id_c& id     = cell_ids.emplace_back();
     auto&             nr_cgi = id.set_nr_cgi();
     nr_cgi.nr_cell_id.from_number(6733824);
@@ -422,59 +547,26 @@ asn1::unbounded_octstring<true> e2sm_ccc_asn1_packer::pack_ran_function_descript
     nr_cgi.plmn_id.mnc.from_string("01");
   }
 
-  // O-RRMPolicyRatio, written by CONTROL style 2. The ratios, which change at run time, are reported by REPORT style
-  // 2 when the cells of the DU are known.
-  const auto make_attribute = [this](const char* name, bool changes_at_run_time) {
-    attribute_s attribute;
-    attribute.attribute_name.from_string(name);
-    attribute.supported_services.ctrl_service_present = true;
-    auto& ctrl_style = append_item(attribute.supported_services.ctrl_service.list_of_supported_ctrl_styles);
-    ctrl_style.ctrl_service_style_type = 2;
-    ctrl_style.ctrl_service_style_name.from_string("Cell Configuration and Control");
-    ctrl_style.ctrl_service_hdr_format_type            = 1;
-    ctrl_style.ctrl_service_msg_format_type            = 2;
-    ctrl_style.ric_call_process_id_format_type_present = false;
-    ctrl_style.ctrl_service_ctrl_outcome_format_type   = 2;
-    if (changes_at_run_time and reported) {
-      attribute.supported_services.event_trigger_present = true;
-      auto& trigger_style =
-          append_item(attribute.supported_services.event_trigger.list_of_supported_event_trigger_styles);
-      trigger_style.event_trigger_style_type = e2sm_ccc_event_trigger_style_cell_level;
-      trigger_style.event_trigger_style_name.from_string("Cell-level Configuration Change");
-      trigger_style.event_trigger_format_type             = 2;
-      attribute.supported_services.report_service_present = true;
-      auto& report_style = append_item(attribute.supported_services.report_service.list_of_supported_report_styles);
-      report_style.report_service_style_type = e2sm_ccc_report_style_cell_level;
-      report_style.report_service_style_name.from_string("Cell Configuration");
-      append_item(report_style.list_of_supported_event_trigger_styles_for_report_style).event_trigger_style_type =
-          e2sm_ccc_event_trigger_style_cell_level;
-      report_style.report_service_action_definition_format_type = 2;
-      report_style.report_service_ind_hdr_format_type           = 1;
-      report_style.report_service_ind_msg_format_type           = 2;
+  // The cell-level structures: those that the provider fills, which O-RRMPolicyRatio is one of, or O-RRMPolicyRatio
+  // alone without a provider. Every cell holds the same.
+  std::vector<ran_cfg_structure_s> cfg_structures;
+  if (cfg_provider != nullptr) {
+    for (const std::string& name : cfg_provider->get_supported_cfg_structure_names(e2sm_ccc_cfg_level::cell)) {
+      cfg_structures.push_back(make_cell_level_cfg_structure(name, cfg_provider->get_supported_attribute_names(name)));
     }
-    return attribute;
-  };
+  } else {
+    cfg_structures.push_back(make_cell_level_cfg_structure(std::string(E2SM_CCC_RRM_POLICY_RATIO_NAME),
+                                                           {"resourceType",
+                                                            "rRMPolicyMemberList",
+                                                            to_string(e2sm_ccc_ratio_attribute::max_ratio),
+                                                            to_string(e2sm_ccc_ratio_attribute::min_ratio),
+                                                            to_string(e2sm_ccc_ratio_attribute::dedicated_ratio)}));
+  }
   for (const cell_global_id_c& id : cell_ids) {
-    auto& cell_desc                 = append_item(ran_function_desc.list_of_cells_for_ran_function_definition);
-    cell_desc.cell_global_id        = id;
-    auto& rrm_policy_ran_cfg_struct = append_item(cell_desc.list_of_supported_cell_level_ran_cfg_structures);
-    rrm_policy_ran_cfg_struct.ran_cfg_structure_name.from_string(e2sm_ccc_o_rrm_policy_ratio);
-    // resourceType and rRMPolicyMemberList are not writable at run time, and identify the policy.
-    rrm_policy_ran_cfg_struct.list_of_supported_attributes.push_back(make_attribute("resourceType", false));
-    rrm_policy_ran_cfg_struct.list_of_supported_attributes.push_back(make_attribute("rRMPolicyMemberList", false));
-    for (e2sm_ccc_ratio_attribute attribute : {e2sm_ccc_ratio_attribute::max_ratio,
-                                               e2sm_ccc_ratio_attribute::min_ratio,
-                                               e2sm_ccc_ratio_attribute::dedicated_ratio}) {
-      rrm_policy_ran_cfg_struct.list_of_supported_attributes.push_back(make_attribute(to_string(attribute), true));
-    }
-    // The other cell-level structures of the provider, which REPORT Style 2 reports periodically.
-    if (cfg_provider != nullptr) {
-      for (const std::string& name : cfg_provider->get_supported_cfg_structure_names(e2sm_ccc_cfg_level::cell)) {
-        if (name != E2SM_CCC_RRM_POLICY_RATIO_NAME) {
-          cell_desc.list_of_supported_cell_level_ran_cfg_structures.push_back(
-              make_cell_level_cfg_structure(name, cfg_provider->get_supported_attribute_names(name)));
-        }
-      }
+    auto& cell_desc          = append_item(ran_function_desc.list_of_cells_for_ran_function_definition);
+    cell_desc.cell_global_id = id;
+    for (const ran_cfg_structure_s& cfg_structure : cfg_structures) {
+      cell_desc.list_of_supported_cell_level_ran_cfg_structures.push_back(cfg_structure);
     }
   }
 
@@ -483,5 +575,11 @@ asn1::unbounded_octstring<true> e2sm_ccc_asn1_packer::pack_ran_function_descript
     logger.error("Failed to pack the E2SM-CCC RAN function description.");
     return {};
   }
+  // A definition that differs from the one packed before is a new revision of the RAN function.
+  std::string dumped = json.dump();
+  if (not last_definition.empty() and dumped != last_definition) {
+    ++definition_revision;
+  }
+  last_definition = dumped;
   return json_to_octstring(json);
 }

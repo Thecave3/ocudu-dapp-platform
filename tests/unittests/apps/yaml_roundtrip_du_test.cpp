@@ -8,6 +8,9 @@
 #include "apps/helpers/hal/hal_appconfig.h"
 #include "apps/helpers/hal/hal_cli11_schema.h"
 #include "apps/units/flexible_o_du/flexible_o_du_application_unit.h"
+#include "apps/units/flexible_o_du/o_du_high/e2/o_du_high_e2_config.h"
+#include "apps/units/flexible_o_du/o_du_high/e2/o_du_high_e2_config_cli11_schema.h"
+#include "apps/units/flexible_o_du/o_du_high/e2/o_du_high_e2_config_translators.h"
 #include "yaml_roundtrip_test_helpers.h"
 #include "ocudu/support/config_parsers.h"
 #include "CLI/CLI11.hpp"
@@ -178,5 +181,31 @@ TEST(du_dapp_config_test, roundtrip)
   assert_roundtrip(config, &load_and_emit, "du dApp configuration");
 }
 #endif
+
+// e2.e2sm_ccc_cell_structures: true by default, false from the YAML file and from the command line, and handed to
+// the E2 agent of the DU.
+TEST(du_e2_config_test, e2sm_ccc_cell_structures_defaults_to_true_and_parses_false)
+{
+  ASSERT_TRUE(emit_defaults()["e2"]["e2sm_ccc_cell_structures"].as<bool>());
+  ASSERT_TRUE(o_du_high_e2_config{}.base_cfg.e2sm_ccc_cell_structures);
+
+  std::string config = read_file(CONFIGS + "/du_rf_b200_tdd_n78_20mhz.yml");
+  config += "\ne2:\n  enable_du_e2: true\n  e2sm_ccc_enabled: true\n  e2sm_ccc_cell_structures: false\n";
+  const YAML::Node node = load_and_emit(config);
+  ASSERT_FALSE(node["e2"]["e2sm_ccc_cell_structures"].as<bool>());
+  assert_roundtrip(config, &load_and_emit, "du E2SM-CCC without the cell-level structures");
+
+  for (const char* value : {"false", "true"}) {
+    CLI::App            app("du e2 cli test");
+    o_du_high_e2_config e2_cfg;
+    configure_cli11_with_o_du_high_e2_config_schema(app, e2_cfg);
+    std::vector<const char*> argv = {"du", "e2", "--e2sm_ccc_cell_structures", value};
+    app.parse(static_cast<int>(argv.size()), argv.data());
+    const bool expected = std::string(value) == "true";
+    ASSERT_EQ(e2_cfg.base_cfg.e2sm_ccc_cell_structures, expected) << value;
+    ASSERT_EQ(generate_e2_config(e2_cfg, gnb_id_t{411, 22}, "00101", std::nullopt).e2sm_ccc_cell_structures, expected)
+        << value;
+  }
+}
 
 } // namespace

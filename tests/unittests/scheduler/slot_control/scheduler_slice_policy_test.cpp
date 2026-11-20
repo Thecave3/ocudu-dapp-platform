@@ -8,6 +8,7 @@
 #include "lib/dapp/e3/ran_functions/rc_function.h"
 #include "lib/e2/e2sm/e2sm_ccc/e2sm_ccc_asn1_packer.h"
 #include "lib/e2/e2sm/e2sm_ccc/e2sm_ccc_control_action_du_executor.h"
+#include "lib/e2/e2sm/e2sm_ccc/e2sm_ccc_du_cfg_provider_impl.h"
 #include "lib/e2/e2sm/e2sm_ccc/e2sm_ccc_impl.h"
 #include "lib/e2/e2sm/e2sm_ccc/e2sm_ccc_report_service.h"
 #include "lib/e2/e2sm/e2sm_rc/e2sm_rc_asn1_packer.h"
@@ -17,6 +18,7 @@
 #include "tests/unittests/e2/common/e2_test_helpers.h"
 #include "ocudu/asn1/asn1_openapi_codec.h"
 #include "ocudu/dapp/e3/e3sm_rc.h"
+#include "ocudu/e2/e2ap_configuration_helpers.h"
 #include "ocudu/ran_functions/slice_policy/slice_policy_service.h"
 #include "ocudu/support/async/async_test_utils.h"
 
@@ -1016,3 +1018,144 @@ TEST_F(slice_policy_test, e2sm_ccc_reports_a_change_of_o_rrm_policy_ratio_made_o
   step();
   EXPECT_EQ(on_max.size(), 4U);
 }
+
+namespace {
+
+/// Action definition format 2 of REPORT style 2 for every attribute of O-RRMPolicyRatio of every cell.
+byte_buffer ccc_periodic_action()
+{
+  nlohmann::ordered_json structure = {{"reportType", "all"}, {"ranConfigurationStructureName", "O-RRMPolicyRatio"}};
+  nlohmann::ordered_json json      = {{"ricStyleType", 2},
+                                      {"actionDefinitionFormat",
+                                       {{"listOfCellConfigurationsToBeReportedForADF",
+                                         {{{"listOfCellLevelRANConfigurationStructuresForADF", {structure}}}}}}}};
+  return octets_of(json);
+}
+
+/// Event trigger format 3, periodic, of Event Trigger Style 2.
+byte_buffer ccc_periodic_trigger()
+{
+  return octets_of(nlohmann::ordered_json{{"eventTriggerDefinitionFormat", {{"period", 100}}}});
+}
+
+/// Returns the O-RRMPolicyRatio of slice {1, 1} that a periodic report states.
+std::optional<asn1::e2sm_ccc::o_rrm_policy_ratio_s> periodic_ratio_of_slice1(e2sm_report_service& report)
+{
+  if (not report.collect_measurements() or not report.is_ind_msg_ready()) {
+    ADD_FAILURE() << "the periodic report has nothing to report";
+    return std::nullopt;
+  }
+  const byte_buffer             octets = report.get_indication_message();
+  asn1::e2sm_ccc::ric_ind_msg_s msg;
+  EXPECT_TRUE(asn1::openapi::from_json(nlohmann::ordered_json::parse(std::string(octets.begin(), octets.end())), msg));
+  for (const auto& cell : msg.ind_msg_format.ind_msg_format2().list_of_cells_reported) {
+    for (const auto& structure : cell.list_of_cfg_structures_reported) {
+      const auto& value = structure.values_of_attributes.ran_cfg_structure;
+      if (value.type() != asn1::e2sm_ccc::e2sm_ccc_ran_cfg_structure_c::types::o_rrm_policy_ratio) {
+        continue;
+      }
+      const auto& policy = value.o_rrm_policy_ratio();
+      if (policy.rrm_policy_member_list.size() == 1 and policy.rrm_policy_member_list[0].snssai.sst == 1 and
+          policy.rrm_policy_member_list[0].snssai.sd_present and
+          policy.rrm_policy_member_list[0].snssai.sd.to_number() == 1) {
+        return policy;
+      }
+    }
+  }
+  ADD_FAILURE() << "the periodic report states no O-RRMPolicyRatio of slice {1, 1}";
+  return std::nullopt;
+}
+
+} // namespace
+
+// One source of truth for O-RRMPolicyRatio: the periodic E2SM-CCC REPORT states the limits that the scheduler has in
+// force, whichever interface set them, and a RIC that writes the reported structure back over E2SM-CCC CONTROL sets the
+// same limits. Related upstream merge request: ocudu!2153.
+TEST_F(slice_policy_test, e2sm_ccc_periodic_report_states_the_limits_in_force_and_writes_back_unchanged)
+{
+  std::unique_ptr<e2sm_ccc_du_cfg_provider> provider =
+      create_e2sm_ccc_du_cfg_provider(config_helpers::make_default_e2ap_config(), worker, service);
+  // The DU notifies its stored configuration, which an override with a validity does not change.
+  odu::du_param_report       report;
+  odu::du_cell_param_report& cell = report.cells.emplace_back();
+  cell.nr_cgi                     = nr_cgi;
+  cell.state                      = odu::du_cell_param_report::state_t::active;
+  cell.nof_rrm_policy_prbs        = nof_prbs;
+  for (const auto& stored : store.stored) {
+    cell.rrm_policies.push_back(stored);
+  }
+  provider->on_new_param_report(report);
+  worker.run_pending_tasks();
+
+  e2sm_ccc_asn1_packer packer(provider.get());
+  packer.set_report_cells(service->cells());
+  e2sm_ccc_impl module(logger, packer, provider.get());
+  module.set_report_source(e2sm_ccc_report_source{service, &worker, timer_factory{timers, worker}});
+
+  asn1::e2ap::ric_action_to_be_setup_item_s action;
+  action.ric_action_id   = 1;
+  action.ric_action_type = asn1::e2ap::ric_action_type_e::report;
+  const byte_buffer definition = ccc_periodic_action();
+  ASSERT_TRUE(action.ric_action_definition.resize(definition.length()));
+  std::copy(definition.begin(), definition.end(), action.ric_action_definition.begin());
+  ASSERT_EQ(packer.handle_packed_event_trigger_definition(ccc_periodic_trigger()).report_period, 100U);
+  ASSERT_TRUE(module.action_supported(action, ccc_periodic_trigger()));
+  std::unique_ptr<e2sm_report_service> periodic = module.get_e2sm_report_service(definition, ccc_periodic_trigger());
+  ASSERT_NE(periodic, nullptr);
+
+  // The configured limits.
+  auto ratio = periodic_ratio_of_slice1(*periodic);
+  ASSERT_TRUE(ratio.has_value());
+  EXPECT_EQ(ratio->res_type.value, asn1::e2sm_ccc::res_type_opts::prb_dl);
+  EXPECT_EQ(ratio->rrm_policy_max_ratio, static_cast<int64_t>(e2sm_ccc_ratio_of(slice1_max_rbs, nof_prbs)));
+  EXPECT_EQ(ratio->rrm_policy_min_ratio, static_cast<int64_t>(e2sm_ccc_ratio_of(slice1_min_rbs, nof_prbs)));
+
+  // An override over E3 with a validity: the scheduler has it in force, the stored configuration of the DU does not.
+  ASSERT_TRUE(control_over_e3(10, 50, std::nullopt, 20).positive);
+  step();
+  ratio = periodic_ratio_of_slice1(*periodic);
+  ASSERT_TRUE(ratio.has_value());
+  EXPECT_EQ(ratio->rrm_policy_max_ratio, 50);
+  EXPECT_EQ(ratio->rrm_policy_min_ratio, 10);
+
+  // Its expiry, which the report finds without anyone else collecting the outcomes of the scheduler.
+  for (unsigned i = 0; i != 40; ++i) {
+    step();
+  }
+  ratio = periodic_ratio_of_slice1(*periodic);
+  ASSERT_TRUE(ratio.has_value());
+  EXPECT_EQ(ratio->rrm_policy_max_ratio, static_cast<int64_t>(e2sm_ccc_ratio_of(slice1_max_rbs, nof_prbs)));
+
+  // Ratios that are not a whole number of RBs over E2SM-CCC: the report states them as the RIC wrote them.
+  ASSERT_TRUE(control_over_e2_ccc(33, 67).positive);
+  step();
+  ratio = periodic_ratio_of_slice1(*periodic);
+  ASSERT_TRUE(ratio.has_value());
+  EXPECT_EQ(ratio->rrm_policy_min_ratio, 33);
+  EXPECT_EQ(ratio->rrm_policy_max_ratio, 67);
+  const slot_view before_write_back = last;
+
+  // The RIC writes the reported structure back: the limits do not change.
+  ASSERT_TRUE(control_over_e2_ccc(static_cast<unsigned>(ratio->rrm_policy_min_ratio),
+                                  static_cast<unsigned>(ratio->rrm_policy_max_ratio))
+                  .positive);
+  step();
+  EXPECT_EQ(last.slice1.min_rbs, before_write_back.slice1.min_rbs);
+  EXPECT_EQ(last.slice1.max_rbs, before_write_back.slice1.max_rbs);
+  auto again = periodic_ratio_of_slice1(*periodic);
+  ASSERT_TRUE(again.has_value());
+  EXPECT_EQ(again->rrm_policy_min_ratio, ratio->rrm_policy_min_ratio);
+  EXPECT_EQ(again->rrm_policy_max_ratio, ratio->rrm_policy_max_ratio);
+  EXPECT_EQ(again->rrm_policy_ded_ratio, ratio->rrm_policy_ded_ratio);
+
+  // Limits of RBs that a ratio gives, stated as the ratio nearest to their RBs, give the same RBs when written back.
+  // Over 100 RBs not every number of RBs is the limit of a ratio, and such a limit has no ratio that gives it back.
+  for (unsigned r = 0; r <= 100; ++r) {
+    const auto     rbs          = static_cast<unsigned>((1.0 * r / 100) * nof_prbs);
+    const unsigned ratio_of_rbs = e2sm_ccc_ratio_of(rbs, nof_prbs);
+    EXPECT_EQ(static_cast<unsigned>((1.0 * ratio_of_rbs / 100) * nof_prbs), rbs)
+        << rbs << " RBs of " << nof_prbs << " read back as " << ratio_of_rbs << "%";
+  }
+  periodic.reset();
+}
+

@@ -47,6 +47,12 @@ static void configure_cli11_e2_args(CLI::App&          app,
       ->capture_default_str();
   add_option(app, "--e2sm_ccc_enabled", e2_params.e2sm_ccc_enabled, "Enable CCC service module")->capture_default_str();
   add_option(app,
+             "--e2sm_ccc_cell_structures",
+             e2_params.e2sm_ccc_cell_structures,
+             "Announce and report O-NRCellDU and O-BWP of every cell in E2SM-CCC besides O-RRMPolicyRatio (DU only). "
+             "They add about 15.7 kB per cell to the E2 Setup Request; false offers O-RRMPolicyRatio alone")
+      ->capture_default_str();
+  add_option(app,
              "--e2sm_dapp_enabled",
              e2_params.e2sm_dapp_enabled,
              "Enable DAPP service module (xApp-dApp relay; needs the E3AP endpoint of the dApp service)")

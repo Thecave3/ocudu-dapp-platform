@@ -191,3 +191,27 @@ add_executable(e2sm_ccc_cfg_provider_test e2sm_ccc_cfg_provider_test.cpp)
 target_link_libraries(e2sm_ccc_cfg_provider_test ocudulog ocudu_e2 ocudu_support GTest::gtest GTest::gtest_main)
 target_include_directories(e2sm_ccc_cfg_provider_test PRIVATE ${CMAKE_SOURCE_DIR})
 gtest_discover_tests(e2sm_ccc_cfg_provider_test)
+
+add_executable(e2sm_ccc_decoder_robustness_test e2sm_ccc_decoder_robustness_test.cpp)
+target_link_libraries(e2sm_ccc_decoder_robustness_test ocudulog ocudu_e2 e2ap_asn1 ocudu_pcap ocudu_support e2_test_helpers GTest::gtest GTest::gtest_main)
+target_include_directories(e2sm_ccc_decoder_robustness_test PRIVATE ${CMAKE_SOURCE_DIR})
+gtest_discover_tests(e2sm_ccc_decoder_robustness_test PROPERTIES LABELS "e2ap")
+
+add_executable(e2sm_ccc_change_report_test e2sm_ccc_change_report_test.cpp)
+target_link_libraries(e2sm_ccc_change_report_test ocudulog ocudu_e2 ocudu_support GTest::gtest GTest::gtest_main)
+target_include_directories(e2sm_ccc_change_report_test PRIVATE ${CMAKE_SOURCE_DIR})
+gtest_discover_tests(e2sm_ccc_change_report_test PROPERTIES LABELS "e2ap")
+
+add_executable(e2sm_ccc_cell_admin_control_test e2sm_ccc_cell_admin_control_test.cpp)
+target_link_libraries(e2sm_ccc_cell_admin_control_test ocudulog ocudu_e2 e2ap_asn1 ocudu_pcap ocudu_support e2_test_helpers
+                      GTest::gtest GTest::gtest_main)
+target_include_directories(e2sm_ccc_cell_admin_control_test PRIVATE ${CMAKE_SOURCE_DIR})
+gtest_discover_tests(e2sm_ccc_cell_admin_control_test PROPERTIES LABELS "e2ap")
+
+add_executable(e2sm_ccc_schema_validation_test e2sm_ccc_schema_validation_test.cpp)
+target_link_libraries(e2sm_ccc_schema_validation_test ocudulog ocudu_e2 e2ap_asn1 ocudu_pcap ocudu_support e2_test_helpers
+                      GTest::gtest GTest::gtest_main)
+target_include_directories(e2sm_ccc_schema_validation_test PRIVATE ${CMAKE_SOURCE_DIR})
+target_compile_definitions(e2sm_ccc_schema_validation_test
+                           PRIVATE E2SM_CCC_SCHEMA_PATH="${CMAKE_SOURCE_DIR}/schemas/e2/e2sm-ccc/o-ran-wg3-e2sm-ccc.json")
+gtest_discover_tests(e2sm_ccc_schema_validation_test PROPERTIES LABELS "e2ap;conformance")

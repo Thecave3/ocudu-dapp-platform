@@ -4,6 +4,7 @@
 
 #include "e2sm_ccc_du_cfg_provider_impl.h"
 #include "e2sm_ccc_cfg_defs.h"
+#include "e2sm_ccc_report_service.h"
 #include "e2sm_ccc_utils.h"
 #include "ocudu/ran/bs_channel_bandwidth.h"
 #include "ocudu/ran/subcarrier_spacing.h"
@@ -67,10 +68,25 @@ static operational_state_e to_operational_state(cell_state_t state)
   return out;
 }
 
-/// Returns the administrativeState of a DU cell.
-static administrative_state_e to_administrative_state(cell_state_t state)
+/// Returns the administrativeState of a DU cell: the state that a request gave it, else the one of its operating state.
+static administrative_state_e to_administrative_state(cell_state_t                              state,
+                                                      std::optional<odu::du_cell_admin_state> admin_state)
 {
   administrative_state_e out;
+  if (admin_state.has_value()) {
+    switch (*admin_state) {
+      case odu::du_cell_admin_state::locked:
+        out.value = administrative_state_opts::locked;
+        break;
+      case odu::du_cell_admin_state::shutting_down:
+        out.value = administrative_state_opts::shuttingdown;
+        break;
+      case odu::du_cell_admin_state::unlocked:
+        out.value = administrative_state_opts::unlocked;
+        break;
+    }
+    return out;
+  }
   switch (state) {
     case cell_state_t::active:
       out.value = administrative_state_opts::unlocked;
@@ -128,7 +144,7 @@ static o_nr_cell_du_s make_nr_cell_du(const odu::du_cell_param_report& cell, uns
   out.operational_state_present    = true;
   out.operational_state            = to_operational_state(cell.state);
   out.administrative_state_present = true;
-  out.administrative_state         = to_administrative_state(cell.state);
+  out.administrative_state         = to_administrative_state(cell.state, cell.admin_state);
   out.cell_state_present           = true;
   out.cell_state                   = to_cell_state(cell.state);
   out.plmn_info_list               = make_plmn_info_list(cell);
@@ -171,16 +187,17 @@ static o_bwp_s make_bwp(const bwp_configuration& bwp, bwp_context_opts::options 
   return out;
 }
 
-/// Returns the smallest ratio of the PRBs of a cell, in percent, that gives a number of PRBs.
+/// \brief Returns the ratio of the PRBs of a cell, in percent, that gives a number of PRBs.
+///
+/// The ratio is that of e2sm_ccc_ratio_of(), which every report of O-RRMPolicyRatio states: the smallest whose PRBs are
+/// those of the limit, so that a RIC that writes it back sets the same limit. With more than 100 PRBs a limit that no
+/// ratio gives reads as the ratio of the nearest number of PRBs.
 static int64_t to_rrm_policy_ratio(unsigned nof_rbs, unsigned nof_cell_prbs)
 {
   if (nof_cell_prbs == 0) {
     return 0;
   }
-  // The DU rounds down when it turns a ratio into PRBs, so a ratio rounded up gives back the same PRB limit when the
-  // RIC writes it back.
-  uint64_t ratio = (100 * uint64_t{nof_rbs} + nof_cell_prbs - 1) / nof_cell_prbs;
-  return std::min<uint64_t>(ratio, 100);
+  return e2sm_ccc_ratio_of(nof_rbs, static_cast<uint16_t>(std::min(nof_cell_prbs, 65535U)));
 }
 
 /// Returns the O-RRMPolicyRatio of an RRM policy member.
@@ -206,21 +223,83 @@ static o_rrm_policy_ratio_s make_rrm_policy_ratio(const du_cell_slice_reconfig_r
   return out;
 }
 
-e2sm_ccc_du_cfg_provider_impl::e2sm_ccc_du_cfg_provider_impl(const e2ap_config& e2ap_cfg, task_executor& e2_exec_) :
-  gnb_id_bit_length(e2ap_cfg.gnb_id.bit_length), e2_exec(e2_exec_), logger(ocudulog::fetch_basic_logger("E2SM-CCC"))
+/// Returns the O-RRMPolicyRatio of the limits in force of an RRM policy member, with the ratios that give them.
+static o_rrm_policy_ratio_s make_rrm_policy_ratio(const rrm_policy_member&                  member,
+                                                  const ran_functions::slice_policy_ratios& ratios)
 {
+  o_rrm_policy_ratio_s out;
+  // The core counts the RBs of a policy on the DL carrier, and the DU applies the same RB limits to the UL. CONTROL
+  // Service Style 2 takes PRB_DL back.
+  out.res_type_present = true;
+  out.res_type.value   = res_type_opts::prb_dl;
+  rrm_policy_member_s item;
+  item.plmn_id_present = true;
+  item.plmn_id         = make_plmn_id(member.plmn_id);
+  item.snssai_present  = true;
+  item.snssai          = make_snssai(member.s_nssai);
+  out.rrm_policy_member_list.push_back(item);
+  out.rrm_policy_max_ratio_present = true;
+  out.rrm_policy_max_ratio         = ratios.maximum;
+  out.rrm_policy_min_ratio_present = true;
+  out.rrm_policy_min_ratio         = ratios.minimum;
+  out.rrm_policy_ded_ratio_present = true;
+  out.rrm_policy_ded_ratio         = ratios.dedicated;
+  return out;
+}
+
+e2sm_ccc_du_cfg_provider_impl::e2sm_ccc_du_cfg_provider_impl(
+    const e2ap_config&                                   e2ap_cfg,
+    task_executor&                                       e2_exec_,
+    std::shared_ptr<ran_functions::slice_policy_service> slice_policy_) :
+  gnb_id_bit_length(e2ap_cfg.gnb_id.bit_length),
+  gnb_id(e2ap_cfg.gnb_id.id),
+  cell_structures(e2ap_cfg.e2sm_ccc_cell_structures),
+  e2_exec(e2_exec_),
+  logger(ocudulog::fetch_basic_logger("E2SM-CCC")),
+  link(std::make_shared<link_state>()),
+  slice_policy(std::move(slice_policy_))
+{
+  link->provider = this;
+  if (slice_policy == nullptr) {
+    return;
+  }
+  // The limits before any request are those that the cells are configured with. A core that reports no change gives
+  // nothing to follow them by, and the provider takes the RRM policy members that the DU notifies instead.
+  if (not slice_policy->reports_changes()) {
+    slice_policy.reset();
+    return;
+  }
+  for (const ran_functions::slice_policy_cell& cell : slice_policy->cells()) {
+    policy_cell_state& state = policy_cells.emplace_back();
+    state.cell_global_id     = make_cell_global_id(cell.nr_cgi);
+    state.nof_prbs           = cell.nof_prbs;
+    for (const ran_functions::slice_policy_limits& limits : cell.configured) {
+      state.members.push_back(policy_member_state{limits.rrc_member, limits.rbs, std::nullopt});
+    }
+  }
+  listener_id = slice_policy->add_change_listener(
+      [this](const ran_functions::slice_policy_change& change) { handle_slice_policy_change(change); });
 }
 
 e2sm_ccc_du_cfg_provider_impl::~e2sm_ccc_du_cfg_provider_impl()
 {
-  // The notifications that wait for the E2 execution context refer to this provider.
-  stop_ctrl.stop();
+  // The core calls the listener no more once it is removed.
+  if (slice_policy != nullptr and listener_id != 0) {
+    slice_policy->remove_change_listener(listener_id);
+  }
+  // A notification that waits for the E2 execution context finds no provider from now on. One that runs holds the
+  // mutex, so the provider outlives it.
+  std::lock_guard<std::mutex> lock(link->mutex);
+  link->provider = nullptr;
 }
 
 std::vector<std::string> e2sm_ccc_du_cfg_provider_impl::get_supported_cfg_structure_names(e2sm_ccc_cfg_level level)
 {
   std::vector<std::string> names;
   for (const e2sm_ccc_cfg_structure_t& cfg_structure : get_e2sm_ccc_cfg_structures()) {
+    if (not cell_structures and cfg_structure.name != E2SM_CCC_RRM_POLICY_RATIO_NAME) {
+      continue;
+    }
     if (cfg_structure.level == level) {
       names.emplace_back(cfg_structure.name);
     }
@@ -233,7 +312,7 @@ e2sm_ccc_du_cfg_provider_impl::get_supported_attribute_names(const std::string& 
 {
   std::vector<std::string>        names;
   const e2sm_ccc_cfg_structure_t* cfg_structure = find_cfg_structure(cfg_structure_name);
-  if (cfg_structure == nullptr) {
+  if (cfg_structure == nullptr or (not cell_structures and cfg_structure->name != E2SM_CCC_RRM_POLICY_RATIO_NAME)) {
     return names;
   }
   // Every cell fills every attribute of its structures.
@@ -246,6 +325,14 @@ e2sm_ccc_du_cfg_provider_impl::get_supported_attribute_names(const std::string& 
 std::vector<cell_global_id_c> e2sm_ccc_du_cfg_provider_impl::get_cells()
 {
   std::vector<cell_global_id_c> cell_global_ids;
+  if (not cell_structures) {
+    // The cells of the slice policy core, which states O-RRMPolicyRatio.
+    std::lock_guard<std::mutex> lock(policy_mutex);
+    for (const policy_cell_state& cell : policy_cells) {
+      cell_global_ids.push_back(cell.cell_global_id);
+    }
+    return cell_global_ids;
+  }
   for (const cell_cfg_structures& cell : cells) {
     cell_global_ids.push_back(cell.cell_global_id);
   }
@@ -257,6 +344,10 @@ bool e2sm_ccc_du_cfg_provider_impl::get_cell_cfg_structures(const cell_global_id
                                                             std::vector<e2sm_ccc_ran_cfg_structure_c>& values)
 {
   values.clear();
+  if (not cell_structures) {
+    return cfg_structure_name == E2SM_CCC_RRM_POLICY_RATIO_NAME and get_core_rrm_policy_ratios(cell, values) and
+           not values.empty();
+  }
   const auto it = std::find_if(cells.begin(), cells.end(), [&cell](const cell_cfg_structures& held) {
     return is_same_nr_cell(held.cell_global_id, cell);
   });
@@ -270,6 +361,11 @@ bool e2sm_ccc_du_cfg_provider_impl::get_cell_cfg_structures(const cell_global_id
       values.emplace_back().set_o_bwp() = bwp;
     }
   } else if (cfg_structure_name == E2SM_CCC_RRM_POLICY_RATIO_NAME) {
+    // One source for the ratios that every interface reads and writes: the slice policy core, when it controls the
+    // cell. The parameters of the DU state the stored configuration, not a limit with a validity that is in force.
+    if (get_core_rrm_policy_ratios(cell, values)) {
+      return not values.empty();
+    }
     for (const o_rrm_policy_ratio_s& rrm_policy_ratio : it->rrm_policy_ratios) {
       values.emplace_back().set_o_rrm_policy_ratio() = rrm_policy_ratio;
     }
@@ -279,21 +375,25 @@ bool e2sm_ccc_du_cfg_provider_impl::get_cell_cfg_structures(const cell_global_id
 
 void e2sm_ccc_du_cfg_provider_impl::on_new_param_report(const odu::du_param_report& report)
 {
-  stop_event_token token = stop_ctrl.get_token();
-  if (token.is_stop_requested()) {
+  // Without the cell-level structures, the parameters of the DU give nothing that the provider holds.
+  if (not cell_structures) {
     return;
   }
-  // The token makes the destructor wait until the E2 execution context has handled the notification.
-  if (not e2_exec.defer([this, report, token = std::move(token)]() { handle_param_report(report); })) {
+  if (not e2_exec.defer([state = link, report]() {
+        std::lock_guard<std::mutex> lock(state->mutex);
+        if (state->provider != nullptr) {
+          state->provider->handle_param_report(report);
+        }
+      })) {
     logger.warning("Discarded the parameters of the DU cells. Cause: the E2 executor did not accept them");
   }
 }
 
 void e2sm_ccc_du_cfg_provider_impl::handle_param_report(const odu::du_param_report& report)
 {
-  cells.clear();
+  std::vector<cell_cfg_structures> next_cells;
   for (const odu::du_cell_param_report& cell : report.cells) {
-    cell_cfg_structures& out = cells.emplace_back();
+    cell_cfg_structures& out = next_cells.emplace_back();
     out.cell_global_id       = make_cell_global_id(cell.nr_cgi);
     out.bwps.push_back(make_bwp(cell.init_dl_bwp, bwp_context_opts::dl));
     out.bwps.push_back(make_bwp(cell.init_ul_bwp, bwp_context_opts::ul));
@@ -305,5 +405,246 @@ void e2sm_ccc_du_cfg_provider_impl::handle_param_report(const odu::du_param_repo
       out.rrm_policy_ratios.push_back(make_rrm_policy_ratio(policy, cell.nof_rrm_policy_prbs));
     }
   }
-  logger.debug("Updated the cell-level configuration structures of {} cells", cells.size());
+  o_gnb_du_function_s next_node;
+  next_node.gnb_du_id_present = true;
+  next_node.gnb_du_id         = static_cast<uint64_t>(report.gnb_du_id);
+  if (not report.gnb_du_name.empty()) {
+    next_node.gnb_du_name_present = true;
+    next_node.gnb_du_name.from_string(report.gnb_du_name.substr(0, 150));
+  }
+  next_node.gnb_id_present     = true;
+  next_node.gnb_id             = gnb_id;
+  next_node.gnb_id_len_present = true;
+  next_node.gnb_id_len         = gnb_id_bit_length;
+
+  // The changes are found only for a receiver: without a subscription the notification costs the copy alone.
+  std::vector<e2sm_ccc_cfg_change> changes;
+  if (not change_listeners.empty()) {
+    find_changes(next_cells, next_node, changes);
+  }
+  const bool cells_changed =
+      next_cells.size() != cells.size() or
+      not std::equal(next_cells.begin(), next_cells.end(), cells.begin(), [](const auto& lhs, const auto& rhs) {
+        return is_same_nr_cell(lhs.cell_global_id, rhs.cell_global_id);
+      });
+  cells           = std::move(next_cells);
+  gnb_du_function = next_node;
+  logger.debug("Updated the configuration structures of {} cells", cells.size());
+
+  if (not changes.empty()) {
+    // A listener may remove itself while it is called.
+    const auto listeners = change_listeners;
+    for (const auto& listener : listeners) {
+      listener.second(changes);
+    }
+  }
+  if (cells_changed and definition_listener) {
+    definition_listener();
+  }
+}
+
+/// Appends the change of one instance of a structure, if any.
+static void add_change(std::vector<e2sm_ccc_cfg_change>&                 changes,
+                       const std::optional<cell_global_id_c>&            cell,
+                       std::string_view                                  name,
+                       const std::optional<e2sm_ccc_ran_cfg_structure_c>& before,
+                       const std::optional<e2sm_ccc_ran_cfg_structure_c>& after)
+{
+  e2sm_ccc_cfg_change change;
+  change.cell               = cell;
+  change.cfg_structure_name = std::string(name);
+  change.old_values         = before;
+  change.new_values         = after;
+  if (not before.has_value()) {
+    change.type = e2sm_ccc_cfg_change::type_t::addition;
+  } else if (not after.has_value()) {
+    change.type = e2sm_ccc_cfg_change::type_t::deletion;
+  } else {
+    const std::optional<nlohmann::ordered_json> old_json = e2sm_ccc_values_to_json(name, *before);
+    const std::optional<nlohmann::ordered_json> new_json = e2sm_ccc_values_to_json(name, *after);
+    if (not old_json.has_value() or not new_json.has_value()) {
+      return;
+    }
+    change.changed_attributes = e2sm_ccc_changed_attributes(*old_json, *new_json);
+    if (change.changed_attributes.empty()) {
+      return;
+    }
+  }
+  if (change.type != e2sm_ccc_cfg_change::type_t::modification) {
+    // Every attribute of an instance that appears or disappears changes.
+    const std::optional<nlohmann::ordered_json> json = e2sm_ccc_values_to_json(name, after.has_value() ? *after : *before);
+    if (json.has_value()) {
+      for (auto it = json->begin(); it != json->end(); ++it) {
+        change.changed_attributes.push_back(it.key());
+      }
+    }
+  }
+  changes.push_back(std::move(change));
+}
+
+/// Returns a structure that holds an O-NRCellDU.
+static e2sm_ccc_ran_cfg_structure_c wrap(const o_nr_cell_du_s& value)
+{
+  e2sm_ccc_ran_cfg_structure_c out;
+  out.set_o_nr_cell_du() = value;
+  return out;
+}
+
+/// Returns a structure that holds an O-BWP.
+static e2sm_ccc_ran_cfg_structure_c wrap(const o_bwp_s& value)
+{
+  e2sm_ccc_ran_cfg_structure_c out;
+  out.set_o_bwp() = value;
+  return out;
+}
+
+void e2sm_ccc_du_cfg_provider_impl::find_changes(const std::vector<cell_cfg_structures>& next_cells,
+                                                 const std::optional<o_gnb_du_function_s>& next_node,
+                                                 std::vector<e2sm_ccc_cfg_change>&        changes) const
+{
+  std::optional<e2sm_ccc_ran_cfg_structure_c> node_before;
+  std::optional<e2sm_ccc_ran_cfg_structure_c> node_after;
+  if (gnb_du_function.has_value()) {
+    node_before.emplace().set_o_gnb_du_function() = *gnb_du_function;
+  }
+  if (next_node.has_value()) {
+    node_after.emplace().set_o_gnb_du_function() = *next_node;
+  }
+  if (node_before.has_value() or node_after.has_value()) {
+    add_change(changes, std::nullopt, E2SM_CCC_GNB_DU_FUNCTION_NAME, node_before, node_after);
+  }
+
+  auto find_cell = [](const std::vector<cell_cfg_structures>& list, const cell_global_id_c& id) {
+    return std::find_if(list.begin(), list.end(), [&id](const cell_cfg_structures& held) {
+      return is_same_nr_cell(held.cell_global_id, id);
+    });
+  };
+  // An O-BWP is told apart from the other instances of its cell by its context and by whether it is initial.
+  auto same_bwp = [](const o_bwp_s& lhs, const o_bwp_s& rhs) {
+    return lhs.bwp_context.value == rhs.bwp_context.value and lhs.is_init_bwp.value == rhs.is_init_bwp.value;
+  };
+
+  for (const cell_cfg_structures& next : next_cells) {
+    const auto prev = find_cell(cells, next.cell_global_id);
+    if (prev == cells.end()) {
+      add_change(changes, next.cell_global_id, E2SM_CCC_NR_CELL_DU_NAME, std::nullopt, wrap(next.nr_cell_du));
+      for (const o_bwp_s& bwp : next.bwps) {
+        add_change(changes, next.cell_global_id, E2SM_CCC_BWP_NAME, std::nullopt, wrap(bwp));
+      }
+      continue;
+    }
+    add_change(changes, next.cell_global_id, E2SM_CCC_NR_CELL_DU_NAME, wrap(prev->nr_cell_du), wrap(next.nr_cell_du));
+    for (const o_bwp_s& bwp : next.bwps) {
+      const auto old_bwp = std::find_if(
+          prev->bwps.begin(), prev->bwps.end(), [&](const o_bwp_s& held) { return same_bwp(held, bwp); });
+      add_change(changes,
+                 next.cell_global_id,
+                 E2SM_CCC_BWP_NAME,
+                 old_bwp != prev->bwps.end() ? std::optional<e2sm_ccc_ran_cfg_structure_c>(wrap(*old_bwp))
+                                             : std::nullopt,
+                 wrap(bwp));
+    }
+    for (const o_bwp_s& bwp : prev->bwps) {
+      if (std::none_of(next.bwps.begin(), next.bwps.end(), [&](const o_bwp_s& held) { return same_bwp(held, bwp); })) {
+        add_change(changes, next.cell_global_id, E2SM_CCC_BWP_NAME, wrap(bwp), std::nullopt);
+      }
+    }
+  }
+  for (const cell_cfg_structures& prev : cells) {
+    if (find_cell(next_cells, prev.cell_global_id) == next_cells.end()) {
+      add_change(changes, prev.cell_global_id, E2SM_CCC_NR_CELL_DU_NAME, wrap(prev.nr_cell_du), std::nullopt);
+      for (const o_bwp_s& bwp : prev.bwps) {
+        add_change(changes, prev.cell_global_id, E2SM_CCC_BWP_NAME, wrap(bwp), std::nullopt);
+      }
+    }
+  }
+}
+
+bool e2sm_ccc_du_cfg_provider_impl::get_node_cfg_structures(const std::string&                         cfg_structure_name,
+                                                            std::vector<e2sm_ccc_ran_cfg_structure_c>& values)
+{
+  values.clear();
+  if (not cell_structures or not gnb_du_function.has_value() or
+      not is_same_e2sm_ccc_name(cfg_structure_name, E2SM_CCC_GNB_DU_FUNCTION_NAME)) {
+    return false;
+  }
+  values.emplace_back().set_o_gnb_du_function() = *gnb_du_function;
+  return true;
+}
+
+uint64_t e2sm_ccc_du_cfg_provider_impl::add_change_listener(e2sm_ccc_cfg_change_listener listener)
+{
+  // Without the cell-level structures the provider builds nothing from the parameters of the DU.
+  if (not cell_structures or not listener) {
+    return 0;
+  }
+  const uint64_t id = next_listener_id++;
+  change_listeners.emplace_back(id, std::move(listener));
+  return id;
+}
+
+void e2sm_ccc_du_cfg_provider_impl::remove_change_listener(uint64_t id)
+{
+  change_listeners.erase(std::remove_if(change_listeners.begin(),
+                                        change_listeners.end(),
+                                        [id](const auto& listener) { return listener.first == id; }),
+                         change_listeners.end());
+}
+
+void e2sm_ccc_du_cfg_provider_impl::set_definition_change_listener(std::function<void()> listener)
+{
+  // The listener is set and cleared by the E2 agent, from any thread, and called by a notification that holds the
+  // mutex of the link.
+  std::lock_guard<std::mutex> lock(link->mutex);
+  definition_listener = std::move(listener);
+}
+
+void e2sm_ccc_du_cfg_provider_impl::handle_slice_policy_change(const ran_functions::slice_policy_change& change)
+{
+  const cell_global_id_c      cell_global_id = make_cell_global_id(change.nr_cgi);
+  std::lock_guard<std::mutex> lock(policy_mutex);
+  auto                        cell =
+      std::find_if(policy_cells.begin(), policy_cells.end(), [&cell_global_id](const policy_cell_state& state) {
+        return is_same_nr_cell(state.cell_global_id, cell_global_id);
+      });
+  if (cell == policy_cells.end()) {
+    return;
+  }
+  cell->nof_prbs = change.nof_prbs;
+  for (const ran_functions::slice_policy_member_change& changed : change.members) {
+    auto member = std::find_if(cell->members.begin(), cell->members.end(), [&changed](const policy_member_state& s) {
+      return s.member == changed.member;
+    });
+    if (member == cell->members.end()) {
+      cell->members.push_back(policy_member_state{changed.member, changed.after, changed.after_ratios});
+    } else {
+      member->limits = changed.after;
+      member->ratios = changed.after_ratios;
+    }
+  }
+}
+
+bool e2sm_ccc_du_cfg_provider_impl::get_core_rrm_policy_ratios(const cell_global_id_c&                    cell,
+                                                               std::vector<e2sm_ccc_ran_cfg_structure_c>& values)
+{
+  if (slice_policy == nullptr) {
+    return false;
+  }
+  // The core finds the changes, the expiry of a validity among them, when someone collects the outcomes of the
+  // scheduler. It never blocks on the scheduler, and calls the listener of this provider from this thread.
+  slice_policy->poll();
+
+  std::lock_guard<std::mutex> lock(policy_mutex);
+  const auto                  it = std::find_if(
+      policy_cells.begin(), policy_cells.end(), [&cell](const policy_cell_state& state) {
+        return is_same_nr_cell(state.cell_global_id, cell);
+      });
+  if (it == policy_cells.end()) {
+    return false;
+  }
+  for (const policy_member_state& member : it->members) {
+    values.emplace_back().set_o_rrm_policy_ratio() =
+        make_rrm_policy_ratio(member.member, e2sm_ccc_ratios_of(member.limits, member.ratios, it->nof_prbs));
+  }
+  return true;
 }

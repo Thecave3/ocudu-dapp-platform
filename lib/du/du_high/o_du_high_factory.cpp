@@ -231,9 +231,13 @@ std::unique_ptr<o_du_high> ocudu::odu::make_o_du_high(const o_du_high_config&  c
   // before it.
   std::unique_ptr<e2sm_ccc_du_cfg_provider> ccc_cfg_provider;
   if (config.e2ap_cfg.e2sm_ccc_enabled) {
-    ccc_cfg_provider =
-        create_e2sm_ccc_du_cfg_provider(config.e2ap_cfg, odu_dependencies.du_hi.exec_mapper->du_e2_executor());
-    odu_dependencies.du_hi.param_report_notifier = ccc_cfg_provider.get();
+    // O-RRMPolicyRatio comes from the slice policy core, which every interface that writes the slices goes through.
+    ccc_cfg_provider = create_e2sm_ccc_du_cfg_provider(
+        config.e2ap_cfg, odu_dependencies.du_hi.exec_mapper->du_e2_executor(), odu_dependencies.slice_policy);
+    // O-NRCellDU and O-BWP come from the parameters of the DU cells. Without them, the DU notifies nothing.
+    if (config.e2ap_cfg.e2sm_ccc_cell_structures) {
+      odu_dependencies.du_hi.param_report_notifier = ccc_cfg_provider.get();
+    }
   }
 
   auto du_hi = make_du_high(du_hi_cfg, odu_dependencies.du_hi);

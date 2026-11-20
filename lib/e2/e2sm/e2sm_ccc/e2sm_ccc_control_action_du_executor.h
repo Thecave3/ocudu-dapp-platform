@@ -8,6 +8,7 @@
 #include "ocudu/du/du_high/du_manager/du_configurator.h"
 #include "ocudu/e2/e2.h"
 #include "ocudu/e2/e2sm/e2sm.h"
+#include "ocudu/e2/e2sm/e2sm_ccc.h"
 #include "ocudu/ran_functions/slice_policy/slice_policy_service.h"
 #include "ocudu/support/executors/task_executor.h"
 #include "ocudu/support/timers.h"
@@ -64,6 +65,30 @@ public:
 private:
   std::shared_ptr<ran_functions::slice_policy_service> slice_policy;
   timer_factory                                        timers;
+};
+
+/// \brief Executor of the \c O-NRCellDU configuration structure of E2SM-CCC: its attribute administrativeState.
+///
+/// LOCKED stops the cell, SHUTTING DOWN bars it and admits no new UE until its last UE is gone, UNLOCKED starts it. The
+/// DU manager applies the state in order with its other procedures of the cells, and the MAC stops or starts the cell
+/// at a slot boundary. Another attribute is written only with its current value, which the configuration provider
+/// states: the DU writes no other attribute of O-NRCellDU while the cell runs.
+class e2sm_ccc_control_o_nr_cell_du_executor : public e2sm_ccc_control_action_du_executor_base
+{
+public:
+  e2sm_ccc_control_o_nr_cell_du_executor(odu::du_configurator& du_configurator_,
+                                         task_executor&        continuation_exec_,
+                                         e2sm_ccc_cfg_provider* cfg_provider_);
+
+  /// e2sm_control_request_executor functions.
+  bool                                  ric_control_action_supported(const e2sm_ric_control_request& req) override;
+  async_task<e2sm_ric_control_response> execute_ric_control_action(const e2sm_ric_control_request& req) override;
+
+  /// Names of the attributes that the executor writes.
+  static const std::vector<std::string>& written_attributes();
+
+private:
+  e2sm_ccc_cfg_provider* cfg_provider;
 };
 
 } // namespace ocudu

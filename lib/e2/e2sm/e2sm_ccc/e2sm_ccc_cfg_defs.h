@@ -22,6 +22,13 @@ constexpr int64_t E2SM_CCC_CELL_LEVEL_REPORT_STYLE = 2;
 constexpr std::string_view E2SM_CCC_NR_CELL_DU_NAME = "O-NRCellDU";
 /// Name of the O-BWP RAN Configuration Structure, as per O-RAN.WG3.TS.E2SM-CCC-R005-v08.00, Section 8.2.2.
 constexpr std::string_view E2SM_CCC_BWP_NAME = "O-BWP";
+/// Name of the O-GNBDUFunction RAN Configuration Structure, as per O-RAN.WG3.TS.E2SM-CCC-R005-v08.00, Section 8.8.1.
+constexpr std::string_view E2SM_CCC_GNB_DU_FUNCTION_NAME = "O-GNBDUFunction";
+/// RIC Style Type of REPORT Service Style 1, Node-Level Configuration, as per O-RAN.WG3.TS.E2SM-CCC-R005-v08.00,
+/// Section 7.4.1.
+constexpr int64_t E2SM_CCC_NODE_LEVEL_REPORT_STYLE = 1;
+/// Name of the attribute administrativeState of O-NRCellDU, the one attribute of the structure that CONTROL writes.
+constexpr std::string_view E2SM_CCC_ADMINISTRATIVE_STATE_NAME = "administrativeState";
 /// Name of the O-RRMPolicyRatio RAN Configuration Structure, as per O-RAN.WG3.TS.E2SM-CCC-R005-v08.00, Section 8.2.2.
 constexpr std::string_view E2SM_CCC_RRM_POLICY_RATIO_NAME = "O-RRMPolicyRatio";
 
@@ -63,12 +70,34 @@ inline span<const e2sm_ccc_cfg_structure_t> get_e2sm_ccc_cfg_structures()
   static constexpr std::array<std::string_view, 5> rrm_policy_ratio_attributes = {
       "resourceType", "rRMPolicyMemberList", "rRMPolicyMaxRatio", "rRMPolicyMinRatio", "rRMPolicyDedicatedRatio"};
 
-  static const std::array<e2sm_ccc_cfg_structure_t, 3> cfg_structures = {{
+  // Attributes of O-GNBDUFunction, as per O-RAN.WG3.TS.E2SM-CCC-R005-v08.00, Section 8.8.1.
+  static constexpr std::array<std::string_view, 4> gnb_du_function_attributes = {
+      "gNBDUId", "gNBDUName", "gNBId", "gNBIdLength"};
+
+  static const std::array<e2sm_ccc_cfg_structure_t, 4> cfg_structures = {{
+      {E2SM_CCC_GNB_DU_FUNCTION_NAME, e2sm_ccc_cfg_level::node, gnb_du_function_attributes},
       {E2SM_CCC_NR_CELL_DU_NAME, e2sm_ccc_cfg_level::cell, nr_cell_du_attributes},
       {E2SM_CCC_BWP_NAME, e2sm_ccc_cfg_level::cell, bwp_attributes},
       {E2SM_CCC_RRM_POLICY_RATIO_NAME, e2sm_ccc_cfg_level::cell, rrm_policy_ratio_attributes},
   }};
   return cfg_structures;
+}
+
+/// \brief Checks if the DU reports the changes of an attribute of a structure of the configuration provider upon change.
+///
+/// The attributes are those that change while the DU runs: the state of a cell, which the gNB-CU, the operator and
+/// CONTROL change, and the node-level structure. The other attributes of O-NRCellDU and O-BWP hold the configuration of
+/// a cell, which changes only with a restart of the DU: announcing Event Trigger Style 1 for them would grow the RAN
+/// Function Definition by about 5 kB per cell for changes that do not happen.
+inline bool is_e2sm_ccc_attribute_reported_upon_change(std::string_view cfg_structure_name, std::string_view attribute)
+{
+  if (cfg_structure_name == E2SM_CCC_GNB_DU_FUNCTION_NAME) {
+    return true;
+  }
+  if (cfg_structure_name == E2SM_CCC_NR_CELL_DU_NAME) {
+    return attribute == "operationalState" or attribute == "administrativeState" or attribute == "cellState";
+  }
+  return false;
 }
 
 } // namespace ocudu

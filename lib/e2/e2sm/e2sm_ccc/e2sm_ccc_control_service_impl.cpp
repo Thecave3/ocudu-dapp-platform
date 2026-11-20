@@ -5,6 +5,7 @@
 
 #include "e2sm_ccc_control_service_impl.h"
 #include "e2sm_ccc_control_action_du_executor.h"
+#include <algorithm>
 
 using namespace asn1::e2ap;
 using namespace asn1::e2sm;
@@ -80,8 +81,9 @@ bool e2sm_ccc_control_service_style_2::control_request_supported(const e2sm_ric_
     for (auto const& cfg_struct : cell_ctrl.list_of_cfg_structures) {
       std::string ran_cfg_struct_name = cfg_struct.ran_cfg_structure_name.to_string();
       auto        it                  = config_req_executors.find(ran_cfg_struct_name);
+      // A structure that no executor writes is refused in the outcome, with the cause NotSupported.
       if (it == config_req_executors.end()) {
-        return false;
+        continue;
       }
       e2sm_control_action_executor* executor = it->second.get();
       if (not executor->ric_control_action_supported(req)) {
@@ -92,6 +94,71 @@ bool e2sm_ccc_control_service_style_2::control_request_supported(const e2sm_ric_
 
   return true;
 }
+
+namespace {
+
+/// Structures of a request that one executor applies.
+struct executor_part {
+  e2sm_control_action_executor* executor = nullptr;
+  /// Request that holds the structures of the executor alone.
+  e2sm_ric_control_request request;
+  /// Index in the request of each cell of the part.
+  std::vector<unsigned> cells;
+};
+
+/// Builds the part of the request that each executor applies, in the order in which the request names them first.
+std::vector<executor_part>
+split_request(const e2sm_ric_control_request&                                             req,
+              const std::map<std::string, std::unique_ptr<e2sm_control_action_executor>>& executors)
+{
+  std::vector<executor_part> parts;
+  const auto&                cells = std::get<ric_ctrl_msg_s>(req.request_ctrl_msg).ctrl_msg_format.ctrl_msg_format2();
+  for (unsigned i = 0, e = cells.list_of_cells_ctrl.size(); i != e; ++i) {
+    for (const cfg_structure_write_s& structure : cells.list_of_cells_ctrl[i].list_of_cfg_structures) {
+      const auto it = executors.find(structure.ran_cfg_structure_name.to_string());
+      if (it == executors.end()) {
+        continue;
+      }
+      auto part = std::find_if(
+          parts.begin(), parts.end(), [&it](const executor_part& p) { return p.executor == it->second.get(); });
+      if (part == parts.end()) {
+        part           = parts.emplace(parts.end());
+        part->executor = it->second.get();
+        part->request  = req;
+        std::get<ric_ctrl_msg_s>(part->request.request_ctrl_msg)
+            .ctrl_msg_format.ctrl_msg_format2()
+            .list_of_cells_ctrl.clear();
+      }
+      auto& part_cells =
+          std::get<ric_ctrl_msg_s>(part->request.request_ctrl_msg).ctrl_msg_format.ctrl_msg_format2().list_of_cells_ctrl;
+      if (part->cells.empty() or part->cells.back() != i) {
+        part->cells.push_back(i);
+        cell_ctrl_s cell;
+        cell.cell_global_id = cells.list_of_cells_ctrl[i].cell_global_id;
+        part_cells.push_back(cell);
+      }
+      part_cells.back().list_of_cfg_structures.push_back(structure);
+    }
+  }
+  return parts;
+}
+
+/// Returns whether every structure of a request has an executor.
+bool all_structures_served(const e2sm_ric_control_request&                                             req,
+                           const std::map<std::string, std::unique_ptr<e2sm_control_action_executor>>& executors)
+{
+  const auto& cells = std::get<ric_ctrl_msg_s>(req.request_ctrl_msg).ctrl_msg_format.ctrl_msg_format2();
+  for (const cell_ctrl_s& cell : cells.list_of_cells_ctrl) {
+    for (const cfg_structure_write_s& structure : cell.list_of_cfg_structures) {
+      if (executors.count(structure.ran_cfg_structure_name.to_string()) == 0) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+} // namespace
 
 async_task<e2sm_ric_control_response>
 e2sm_ccc_control_service_style_2::execute_control_request(const e2sm_ric_control_request& req)
@@ -108,12 +175,101 @@ e2sm_ccc_control_service_style_2::execute_control_request(const e2sm_ric_control
     });
   }
 
-  // Currently, only O-RRMPolicyRatio is accepted, so all fields are the same here.
-  const auto& ctrl_msg = std::get<ric_ctrl_msg_s>(req.request_ctrl_msg);
-  const auto& ran_cfg_struct =
-      ctrl_msg.ctrl_msg_format.ctrl_msg_format2().list_of_cells_ctrl[0].list_of_cfg_structures[0];
-  std::string ran_cfg_struct_name = ran_cfg_struct.ran_cfg_structure_name.to_string();
-  // control_request_supported() found an executor of this name, and at() says so rather than inserting an empty
-  // one to call through.
-  return config_req_executors.at(ran_cfg_struct_name)->execute_ric_control_action(req);
+  std::vector<executor_part> parts = split_request(req, config_req_executors);
+  // A request whose structures one executor applies alone gets the outcome of that executor as it is.
+  if (parts.size() == 1 and all_structures_served(req, config_req_executors)) {
+    return parts.front().executor->execute_ric_control_action(parts.front().request);
+  }
+
+  // The executors apply their structures one after the other, in the order in which the request names them first, and
+  // the structures that no executor writes are refused: E2SM-CCC writes them with CONTROL in no cell of the DU.
+  return launch_async([req,
+                       parts    = std::move(parts),
+                       next     = size_t{0},
+                       response = e2sm_ric_control_response{},
+                       merged   = e2sm_ric_control_response{}](
+                          coro_context<async_task<e2sm_ric_control_response>>& ctx) mutable {
+    CORO_BEGIN(ctx);
+    {
+      const auto& cells = std::get<ric_ctrl_msg_s>(req.request_ctrl_msg).ctrl_msg_format.ctrl_msg_format2();
+      merged.service_model            = e2sm_service_model_t::CCC;
+      merged.success                  = true;
+      merged.ric_ctrl_outcome_present = true;
+      auto& outcome = merged.ric_ctrl_outcome.emplace<ctrl_outcome_format_c>().set_ctrl_outcome_format2();
+      outcome.list_of_cells_for_ctrl_outcome.resize(cells.list_of_cells_ctrl.size());
+      for (unsigned i = 0, e = cells.list_of_cells_ctrl.size(); i != e; ++i) {
+        outcome.list_of_cells_for_ctrl_outcome[i].cell_global_id = cells.list_of_cells_ctrl[i].cell_global_id;
+      }
+    }
+    for (; next != parts.size(); ++next) {
+      CORO_AWAIT_VALUE(response, parts[next].executor->execute_ric_control_action(parts[next].request));
+      {
+        auto& outcome =
+            std::get<ctrl_outcome_format_c>(merged.ric_ctrl_outcome).ctrl_outcome_format2().list_of_cells_for_ctrl_outcome;
+        const auto* part_outcome = std::get_if<ctrl_outcome_format_c>(&response.ric_ctrl_outcome);
+        const bool  has_outcome  = response.ric_ctrl_outcome_present and part_outcome != nullptr and
+                                 part_outcome->type() == ctrl_outcome_format_c::types::ctrl_outcome_format2;
+        const auto& part_cells = std::get<ric_ctrl_msg_s>(parts[next].request.request_ctrl_msg)
+                                     .ctrl_msg_format.ctrl_msg_format2()
+                                     .list_of_cells_ctrl;
+        for (unsigned j = 0, e = parts[next].cells.size(); j != e; ++j) {
+          cell_ctrl_outcome_s& cell = outcome[parts[next].cells[j]];
+          if (has_outcome and j < part_outcome->ctrl_outcome_format2().list_of_cells_for_ctrl_outcome.size()) {
+            const cell_ctrl_outcome_s& from = part_outcome->ctrl_outcome_format2().list_of_cells_for_ctrl_outcome[j];
+            for (const auto& item : from.ran_cfg_structures_accepted_list) {
+              cell.ran_cfg_structures_accepted_list.push_back(item);
+            }
+            for (const auto& item : from.ran_cfg_structures_failed_list) {
+              cell.ran_cfg_structures_failed_list.push_back(item);
+            }
+            continue;
+          }
+          // An executor that gives no outcome failed every structure of the cell.
+          for (const auto& structure : part_cells[j].list_of_cfg_structures) {
+            cfg_structure_failed_s failed;
+            failed.ran_cfg_structure_name         = structure.ran_cfg_structure_name;
+            failed.old_values_of_attributes       = structure.old_values_of_attributes;
+            failed.requested_values_of_attributes = structure.new_values_of_attributes;
+            failed.cause.value                    = cause_opts::unspecified;
+            cell.ran_cfg_structures_failed_list.push_back(failed);
+          }
+        }
+        if (not response.success and merged.success) {
+          merged.success = false;
+          merged.cause   = response.cause;
+        }
+        if (response.success and response.applied_slot.has_value() and not merged.applied_slot.has_value()) {
+          merged.applied_slot = response.applied_slot;
+        }
+      }
+    }
+    {
+      // The structures that no executor writes.
+      const auto& cells = std::get<ric_ctrl_msg_s>(req.request_ctrl_msg).ctrl_msg_format.ctrl_msg_format2();
+      auto&       outcome =
+          std::get<ctrl_outcome_format_c>(merged.ric_ctrl_outcome).ctrl_outcome_format2().list_of_cells_for_ctrl_outcome;
+      bool refused = false;
+      for (unsigned i = 0, e = cells.list_of_cells_ctrl.size(); i != e; ++i) {
+        for (const auto& structure : cells.list_of_cells_ctrl[i].list_of_cfg_structures) {
+          if (std::none_of(parts.begin(), parts.end(), [&structure](const executor_part& part) {
+                return part.executor->get_action_name() == structure.ran_cfg_structure_name.to_string();
+              })) {
+            cfg_structure_failed_s failed;
+            failed.ran_cfg_structure_name         = structure.ran_cfg_structure_name;
+            failed.old_values_of_attributes       = structure.old_values_of_attributes;
+            failed.requested_values_of_attributes = structure.new_values_of_attributes;
+            failed.cause.value                    = cause_opts::not_supported;
+            outcome[i].ran_cfg_structures_failed_list.push_back(failed);
+            refused = true;
+          }
+        }
+      }
+      if (refused and merged.success) {
+        merged.success                       = false;
+        merged.cause.set_ric_request().value = parts.empty() ? cause_ric_request_e::action_not_supported
+                                                             : cause_ric_request_e::ctrl_failed_to_execute;
+      }
+    }
+    CORO_RETURN(merged);
+  });
 }

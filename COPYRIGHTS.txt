@@ -143,6 +143,11 @@ Copyright: 2026 O-RAN ALLIANCE e.V.
 License:   LicenseRef-O-RAN-SCCL-1.0
 
 
+Files:     schemas/e2/e2sm-ccc/o-ran-wg3-e2sm-ccc.json
+Copyright: 2026 O-RAN ALLIANCE e.V.
+License:   LicenseRef-O-RAN-SCCL-1.0
+
+
 License: MIT
   Permission is hereby granted, free of charge, to any person obtaining
   a copy of this software and associated documentation files (the "Software"),
@@ -571,7 +576,8 @@ License: Apache Version 2.0, January 2004
 
 
 License: LicenseRef-O-RAN-SCCL-1.0 (Standards Collaboration Copyright License, Version 1.0)
-  The ASN.1 modules of the O-RAN ALLIANCE under schemas/e2/e2sm-llc and schemas/e2/e2sm, and their copies in
+  The ASN.1 modules of the O-RAN ALLIANCE under schemas/e2/e2sm-llc and schemas/e2/e2sm, the OpenAPI schema of
+  E2SM-CCC under schemas/e2/e2sm-ccc, and the copies of the modules in
   python/ocudu_e3/schema/o-ran, are distributed under the terms of LICENSES/LicenseRef-O-RAN-SCCL-1.0.txt
-  (https://www.o-ran.org/sccl), which is reproduced next to them as schemas/e2/e2sm-llc/LICENSE and
-  schemas/e2/e2sm/LICENSE. Copyright (c) O-RAN ALLIANCE e.V. All rights reserved.
+  (https://www.o-ran.org/sccl), which is reproduced next to them as schemas/e2/e2sm-llc/LICENSE,
+  schemas/e2/e2sm-ccc/LICENSE and schemas/e2/e2sm/LICENSE. Copyright (c) O-RAN ALLIANCE e.V. All rights reserved.
