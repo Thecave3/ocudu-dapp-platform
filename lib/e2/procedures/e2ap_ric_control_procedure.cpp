@@ -40,6 +40,19 @@ void e2ap_ric_control_procedure::operator()(coro_context<async_task<void>>& ctx)
     CORO_EARLY_RETURN();
   }
 
+  // A RIC Call Process ID names a call process that an INSERT of the function started. A function that serves controls
+  // and no call process refuses it here, before its service model decodes or dispatches anything; the failure echoes
+  // the identifier. A function that serves no control answers as for any control below.
+  if (e2_request.request->ric_call_process_id_present and e2sm_iface->serves_controls() and
+      not e2sm_iface->serves_call_processes()) {
+    logger.info("RIC Control Request carries a RIC Call Process ID and RAN function {} serves no call process",
+                e2_request.request->ran_function_id);
+    send_e2_ric_control_failure(e2_request,
+                                make_ric_request_failure(cause_ric_request_e::options::ric_call_process_id_invalid));
+    count_control(false, std::nullopt);
+    CORO_EARLY_RETURN();
+  }
+
   ric_ctrl_req    = e2sm_iface->get_e2sm_packer().handle_packed_ric_control_request(e2_request.request);
   control_service = e2sm_iface->get_e2sm_control_service(ric_ctrl_req);
 

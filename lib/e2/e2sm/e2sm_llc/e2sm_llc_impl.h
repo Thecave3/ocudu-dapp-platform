@@ -37,6 +37,8 @@ public:
                                                 const byte_buffer& event_trigger_definition) override;
   bool                  add_e2sm_control_service(std::unique_ptr<e2sm_control_service> control_service) override;
   e2sm_control_service* get_e2sm_control_service(const e2sm_ric_control_request& req) override;
+  /// Without the authority over the scheduler the function serves no control.
+  bool                  serves_controls() const override { return control_service != nullptr; }
   bool                  has_concurrent_controls() const override { return control_service != nullptr; }
 
 private:

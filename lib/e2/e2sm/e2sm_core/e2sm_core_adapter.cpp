@@ -81,9 +81,9 @@ public:
   {
     e2sm_ric_control_request request     = {};
     request.service_model                = e2sm_service_model_t::UNKNOWN_SM;
-    // A core serves no INSERT and its definition lists no RIC Call Process ID format: the control service refuses a
-    // control that carries one.
-    request.ric_call_process_id_present  = req->ric_call_process_id_present;
+    // A core serves no INSERT: the RIC Control procedure refuses a control that carries a RIC Call Process ID before it
+    // gets here.
+    request.ric_call_process_id_present  = false;
     request.ric_ctrl_ack_request_present = req->ric_ctrl_ack_request_present;
     request.ric_ctrl_ack_request =
         req->ric_ctrl_ack_request_present and req->ric_ctrl_ack_request.value == ric_ctrl_ack_request_e::ack;
@@ -257,7 +257,7 @@ public:
 
   bool control_request_supported(const e2sm_ric_control_request& req) override
   {
-    return not req.ric_call_process_id_present and not req.ctrl_hdr_octets.empty() and core->authorises(origin(), 0);
+    return not req.ctrl_hdr_octets.empty() and core->authorises(origin(), 0);
   }
 
   async_task<e2sm_ric_control_response> execute_control_request(const e2sm_ric_control_request& req) override
@@ -404,6 +404,8 @@ public:
   }
 
   bool add_e2sm_control_service(std::unique_ptr<e2sm_control_service> service) override { return false; }
+
+  bool serves_controls() const override { return not core->definition().control_styles.empty(); }
 
   e2sm_control_service* get_e2sm_control_service(const e2sm_ric_control_request& req) override
   {

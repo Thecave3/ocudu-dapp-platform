@@ -76,6 +76,13 @@ public:
       std::chrono::milliseconds                            timeout,
       std::optional<std::chrono::system_clock::time_point> t1_thres_override = std::nullopt) override;
 
+  /// \brief Starts the handover of a UE to a neighbour cell of another gNB, through Xn or NG.
+  ///
+  /// The cell is one of the neighbour cells of the measurement configuration of the CU-CP, which states its TAC and the
+  /// length of the gNB ID of its NR cell identity. A cell that a DU of this CU-CP serves is not handed over to here.
+  /// \return True if the handover started.
+  bool trigger_inter_cu_handover(cu_cp_ue_index_t ue_index, const nr_cell_global_id_t& target_cgi);
+
   /// \brief Trigger CHO automatically for an already known UE.
   /// This path is only active when enabled in gNB config.
   void trigger_auto_conditional_handover(cu_cp_ue_index_t ue_index);

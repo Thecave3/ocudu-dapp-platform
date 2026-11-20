@@ -158,6 +158,9 @@ public:
   std::vector<seen_subscription> subscriptions;
   std::vector<seen_control>      controls;
 
+  /// Leaves the core without CONTROL style, as the core of a function that defines no control.
+  void clear_control_styles() { function.control_styles.clear(); }
+
 private:
   class handle final : public subscription
   {

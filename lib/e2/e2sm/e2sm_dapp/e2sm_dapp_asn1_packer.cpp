@@ -112,13 +112,11 @@ e2sm_dapp_asn1_packer::handle_packed_ric_control_request(const asn1::e2ap::ric_c
 {
   e2sm_ric_control_request request     = {};
   request.service_model                = e2sm_service_model_t::DAPP;
-  request.ric_call_process_id_present  = req->ric_call_process_id_present;
+  // E2SM-DAPP serves no call process: the RIC Control procedure refuses a control that carries a RIC Call Process ID
+  // before it gets here.
+  request.ric_call_process_id_present  = false;
   request.ric_ctrl_ack_request_present = req->ric_ctrl_ack_request_present;
   request.ric_ctrl_ack_request         = true;
-  if (request.ric_call_process_id_present) {
-    // E2SM-DAPP uses no call process, and the procedure echoes the identifier from the request itself.
-    request.ric_call_process_id = 0;
-  }
   if (request.ric_ctrl_ack_request_present) {
     request.ric_ctrl_ack_request = req->ric_ctrl_ack_request.value == ric_ctrl_ack_request_e::ack;
   }

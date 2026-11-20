@@ -318,6 +318,20 @@ public:
   /// executed in the order in which the RIC sent them.
   virtual bool has_ordered_controls() const { return false; }
 
+  /// \brief Returns false if the RAN function serves no RIC Control at all.
+  ///
+  /// The RIC Control procedure answers a control of such a function as any control that it does not serve.
+  virtual bool serves_controls() const { return true; }
+
+  /// \brief Returns true if the RAN function serves call processes: an INSERT service, whose indications start a call
+  /// process that a RIC Control Request then names by its RIC Call Process ID.
+  ///
+  /// A RIC Control Request that carries a RIC Call Process ID to a function that serves controls and no call process
+  /// names no call process of the node: the RIC Control procedure refuses it before any decoding of the service
+  /// model, with cause ric-call-process-id-invalid (O-RAN.WG3.TS.E2AP, Section 8.2.4). No service model
+  /// of the node serves INSERT today.
+  virtual bool serves_call_processes() const { return false; }
+
   /// Sets the receiver of the changes to the description of the RAN function, for a service model that makes any.
   virtual void set_ran_function_update_notifier(e2sm_ran_function_update_notifier* notifier) {}
 };

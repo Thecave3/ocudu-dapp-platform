@@ -26,6 +26,8 @@ public:
 
   std::unique_ptr<e2sm_report_service> get_e2sm_report_service(const ocudu::byte_buffer& action_definition) override;
   e2sm_control_service*                get_e2sm_control_service(const e2sm_ric_control_request& request) override;
+  /// E2SM-KPM defines no CONTROL service.
+  bool serves_controls() const override { return false; }
 
   bool add_e2sm_control_service(std::unique_ptr<e2sm_control_service> control_service) override;
 
