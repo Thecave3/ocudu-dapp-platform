@@ -13,6 +13,7 @@ SPDX-License-Identifier = "BSD-3-Clause-Open-MPI"
 [[annotations]]
 path = [
     "schemas/e2/e2sm-llc/**",
+    "schemas/e2/e2sm-ccc/**",
     "schemas/e2/e2sm/**",
     "python/ocudu_e3/schema/o-ran/**",
 ]

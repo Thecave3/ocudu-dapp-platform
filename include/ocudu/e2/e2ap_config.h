@@ -58,6 +58,12 @@ struct e2ap_config {
   bool                          e2sm_kpm_enabled            = false;
   bool                          e2sm_rc_enabled             = false;
   bool                          e2sm_ccc_enabled            = false;
+  /// \brief Whether the E2SM-CCC RAN Function Definition of a DU lists O-NRCellDU and O-BWP for every cell besides
+  /// O-RRMPolicyRatio, and the function reports them.
+  ///
+  /// The two structures add about 15.7 kB to the E2 SETUP REQUEST per cell. Without them the function offers
+  /// O-RRMPolicyRatio alone, upon change and periodically, and CONTROL of it.
+  bool e2sm_ccc_cell_structures = true;
   /// Enables E2SM-DAPP. It takes effect on an E2 agent that is given the E3 side of the service model.
   bool             e2sm_dapp_enabled = false;
   e2sm_dapp_config e2sm_dapp;

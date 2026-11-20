@@ -26,3 +26,4 @@ set(SBOM_SBOM_VERSION "1.3.0" CACHE STRING "SBOM version for SBOM")
 # ASN.1 modules of the O-RAN ALLIANCE in schemas/e2, by the tag of their repository.
 set(SBOM_O-RAN-WG3-E2SM-LLC_VERSION "r005-v01.01" CACHE STRING "SBOM version for the E2SM-LLC ASN.1 module")
 set(SBOM_O-RAN-WG3-E2SM_VERSION "r005-v08.00" CACHE STRING "SBOM version for the E2SM common ASN.1 module")
+set(SBOM_O-RAN-WG3-E2SM-CCC_VERSION "r005-v08.00" CACHE STRING "SBOM version for the E2SM-CCC OpenAPI schema")

@@ -42,6 +42,14 @@ public:
 
   bool add_e2sm_control_service(e2sm_control_service* control_service);
 
+  /// Announces CONTROL Service Style 2 for an attribute of a cell-level structure other than O-RRMPolicyRatio.
+  void add_controllable_attribute(const std::string& cfg_structure_name, const std::string& attribute_name);
+
+  /// \brief Returns the revision of the RAN Function Definition.
+  ///
+  /// The revision counts the changes of the definition that the packer packed since its creation.
+  uint16_t get_ran_function_revision() override { return definition_revision; }
+
   /// \brief Sets the cells of the DU, and whether REPORT style 2 is served for them.
   ///
   /// With at least one cell the definition names these cells instead of a placeholder. With \c reported, the event
@@ -52,6 +60,14 @@ private:
   /// Handles an event trigger definition of Event Trigger Style 1, upon a configuration change.
   e2sm_event_trigger_definition handle_change_event_trigger_definition(const byte_buffer& event_trigger_definition);
 
+  /// Returns a cell-level RAN Configuration Structure with the services that each of its attributes supports.
+  asn1::e2sm_ccc::ran_cfg_structure_s make_cell_level_cfg_structure(const std::string&              name,
+                                                                    const std::vector<std::string>& attributes) const;
+
+  /// Returns a node-level RAN Configuration Structure with the services that each of its attributes supports.
+  asn1::e2sm_ccc::ran_cfg_structure_s make_node_level_cfg_structure(const std::string&              name,
+                                                                    const std::vector<std::string>& attributes) const;
+
   ocudulog::basic_logger&                   logger;
   std::map<uint32_t, e2sm_control_service*> control_services;
   /// Cells of the DU, or none when they are not known.
@@ -59,6 +75,11 @@ private:
   /// Whether REPORT style 2 is served for the cells.
   bool reported = false;
   e2sm_ccc_cfg_provider*                    cfg_provider;
+  /// Attributes of cell-level structures that CONTROL writes, besides those of O-RRMPolicyRatio, by structure.
+  std::map<std::string, std::vector<std::string>> controllable_attributes;
+  /// Last packed definition, and its revision.
+  std::string last_definition;
+  uint16_t    definition_revision = 0;
 };
 
 } // namespace ocudu

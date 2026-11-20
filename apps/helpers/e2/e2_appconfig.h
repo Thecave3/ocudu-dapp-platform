@@ -35,6 +35,12 @@ struct e2_config {
   bool e2sm_rc_message_copy = false;
   /// Whether to enable CCC service module.
   bool e2sm_ccc_enabled = false;
+  /// \brief Whether the E2SM-CCC RAN Function Definition of the DU lists O-NRCellDU and O-BWP for every cell besides
+  /// O-RRMPolicyRatio.
+  ///
+  /// They add about 15.7 kB to the E2 Setup Request per cell. Without them E2SM-CCC offers O-RRMPolicyRatio alone,
+  /// which keeps the request of a DU with a few cells within reach of Near-RT RICs that read 8 KiB per message.
+  bool e2sm_ccc_cell_structures = true;
   /// Whether to enable the E2SM-DAPP service module, which relays between xApps and the dApps of the E3 agent.
   bool e2sm_dapp_enabled = false;
   /// Whether to enable the E2SM-LLC service module (Lower Layers Control) on the DU.

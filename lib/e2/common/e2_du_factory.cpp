@@ -7,6 +7,7 @@
 #include "e2_entity.h"
 #include "e2_impl.h"
 #include "e2sm/e2sm_ccc/e2sm_ccc_asn1_packer.h"
+#include "e2sm/e2sm_ccc/e2sm_ccc_cfg_defs.h"
 #include "e2sm/e2sm_ccc/e2sm_ccc_control_action_du_executor.h"
 #include "e2sm/e2sm_ccc/e2sm_ccc_control_service_impl.h"
 #include "e2sm/e2sm_ccc/e2sm_ccc_du_cfg_provider_impl.h"
@@ -111,6 +112,15 @@ std::unique_ptr<e2_agent> ocudu::create_e2_du_agent(const e2ap_config& e2ap_cfg_
         std::make_unique<e2sm_ccc_control_o_rrm_policy_ratio_executor>(
             *dependencies.du_configurator, dependencies.e2_exec, dependencies.slice_policy, dependencies.timers);
     ccc_control_service_style->add_e2sm_rc_control_action_executor(std::move(ccc_control_action_executor));
+    // O-NRCellDU administrativeState: the DU manager locks, shuts down and unlocks the cells that the provider states.
+    if (dependencies.ccc_cfg_provider != nullptr and e2ap_cfg_.e2sm_ccc_cell_structures) {
+      ccc_control_service_style->add_e2sm_rc_control_action_executor(
+          std::make_unique<e2sm_ccc_control_o_nr_cell_du_executor>(
+              *dependencies.du_configurator, dependencies.e2_exec, dependencies.ccc_cfg_provider));
+      for (const std::string& attribute : e2sm_ccc_control_o_nr_cell_du_executor::written_attributes()) {
+        e2sm_ccc_packer->add_controllable_attribute(std::string(E2SM_CCC_NR_CELL_DU_NAME), attribute);
+      }
+    }
     e2sm_ccc_packer->add_e2sm_control_service(ccc_control_service_style.get());
     e2sm_ccc_iface->add_e2sm_control_service(std::move(ccc_control_service_style));
     // REPORT style 2: the changes of O-RRMPolicyRatio that the slice policy core reports, whichever interface made
@@ -118,6 +128,9 @@ std::unique_ptr<e2_agent> ocudu::create_e2_du_agent(const e2ap_config& e2ap_cfg_
     e2sm_ccc_packer->set_report_cells(dependencies.slice_policy->cells(), dependencies.slice_policy->reports_changes());
     e2sm_ccc_iface->set_report_source(
         e2sm_ccc_report_source{dependencies.slice_policy, &dependencies.e2_exec, dependencies.timers});
+    // The controls of the function run in order, beside the procedures of the agent: a control that locks a cell waits
+    // for the drain of its UEs without holding up the other procedures.
+    e2sm_ccc_iface->set_ordered_controls(true);
 
     agent_dependencies.e2sm_modules.emplace_back(e2sm_module{e2sm_ccc_asn1_packer::ran_func_id,
                                                              e2sm_ccc_asn1_packer::oid,
@@ -166,8 +179,15 @@ std::unique_ptr<e2_agent> ocudu::create_e2_du_agent(const e2ap_config& e2ap_cfg_
   return std::make_unique<e2_entity>(e2ap_cfg, std::move(agent_dependencies));
 }
 
-std::unique_ptr<e2sm_ccc_du_cfg_provider> ocudu::create_e2sm_ccc_du_cfg_provider(const e2ap_config& e2ap_cfg,
-                                                                                 task_executor&     e2_exec)
+std::unique_ptr<e2sm_ccc_du_cfg_provider>
+ocudu::create_e2sm_ccc_du_cfg_provider(const e2ap_config&                                   e2ap_cfg,
+                                       task_executor&                                       e2_exec,
+                                       std::shared_ptr<ran_functions::slice_policy_service> slice_policy)
 {
-  return std::make_unique<e2sm_ccc_du_cfg_provider_impl>(e2ap_cfg, e2_exec);
+  // Without the cell-level structures the provider holds O-RRMPolicyRatio of the slice policy core alone, which needs
+  // a core that reports its changes.
+  if (not e2ap_cfg.e2sm_ccc_cell_structures and (slice_policy == nullptr or not slice_policy->reports_changes())) {
+    return nullptr;
+  }
+  return std::make_unique<e2sm_ccc_du_cfg_provider_impl>(e2ap_cfg, e2_exec, std::move(slice_policy));
 }

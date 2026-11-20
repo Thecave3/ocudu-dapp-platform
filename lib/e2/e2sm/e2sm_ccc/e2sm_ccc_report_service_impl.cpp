@@ -197,3 +197,80 @@ byte_buffer e2sm_ccc_report_service_style2::get_indication_header()
   }
   return json_to_byte_buffer(json);
 }
+
+e2sm_ccc_report_service_style1::e2sm_ccc_report_service_style1(e2sm_ccc_action_definition_format1_s action_def_,
+                                                               e2sm_ccc_cfg_provider&               cfg_provider_) :
+  logger(ocudulog::fetch_basic_logger("E2SM-CCC")), action_def(std::move(action_def_)), cfg_provider(cfg_provider_)
+{
+}
+
+bool e2sm_ccc_report_service_style1::collect_measurements()
+{
+  ind_msg_bytes.clear();
+  event_time = get_ntp_timestamp();
+
+  ric_ind_msg_s                                  msg;
+  list_of_cfgs_reported_l&                       reported = msg.ind_msg_format.set_ind_msg_format1().list_of_cfg_structures_reported;
+  std::vector<const ran_cfg_structure_for_adf_s*> requested;
+  const std::vector<std::string> names = cfg_provider.get_supported_cfg_structure_names(e2sm_ccc_cfg_level::node);
+  for (const ran_cfg_structure_for_adf_s& entry : action_def.list_of_node_level_ran_cfg_structures_for_adf) {
+    const std::string*                        name = find_e2sm_ccc_name(names, entry.ran_cfg_structure_name.to_string());
+    std::vector<e2sm_ccc_ran_cfg_structure_c> values;
+    if (name == nullptr or not cfg_provider.get_node_cfg_structures(*name, values)) {
+      continue;
+    }
+    for (const e2sm_ccc_ran_cfg_structure_c& value : values) {
+      if (reported.size() == max_nof_list_items) {
+        break;
+      }
+      cfg_structure_s cfg_structure;
+      // A periodic report carries no change, as per O-RAN.WG3.TS.E2SM-CCC-R005-v08.00, Section 9.2.1.4.1.
+      cfg_structure.change_type.value = cfg_structure_s::change_type_opts::none;
+      cfg_structure.ran_cfg_structure_name.from_string(*name);
+      cfg_structure.values_of_attributes.ran_cfg_structure = value;
+      reported.push_back(cfg_structure);
+      requested.push_back(&entry);
+    }
+  }
+  // The message holds at least one structure, as per O-RAN.WG3.TS.E2SM-CCC-R005-v08.00, Section 9.2.1.4.1.
+  if (reported.size() == 0) {
+    return true;
+  }
+  nlohmann::ordered_json json;
+  if (not asn1::openapi::to_json(json, msg)) {
+    logger.error("Failed to pack the E2SM-CCC RIC Indication Message");
+    return false;
+  }
+  nlohmann::ordered_json& structures_json = json["indicationMessageFormat"]["listOfConfigurationStructuresReported"];
+  for (size_t i = 0, e = std::min<size_t>(structures_json.size(), requested.size()); i != e; ++i) {
+    keep_requested_attributes(structures_json[i]["valuesOfAttributes"]["ranConfigurationStructure"], *requested[i]);
+  }
+  ind_msg_bytes = json_to_byte_buffer(json);
+  return not ind_msg_bytes.empty();
+}
+
+bool e2sm_ccc_report_service_style1::is_ind_msg_ready()
+{
+  return not ind_msg_bytes.empty();
+}
+
+byte_buffer e2sm_ccc_report_service_style1::get_indication_message()
+{
+  byte_buffer bytes = std::move(ind_msg_bytes);
+  ind_msg_bytes.clear();
+  return bytes;
+}
+
+byte_buffer e2sm_ccc_report_service_style1::get_indication_header()
+{
+  ric_ind_hdr_s               hdr;
+  e2sm_ccc_ind_hdr_format1_s& format1 = hdr.ind_hdr_format.ind_hdr_format1();
+  format1.ind_reason.value            = e2sm_ccc_ind_hdr_format1_s::ind_reason_opts::periodic;
+  format1.event_time.from_number(event_time);
+  nlohmann::ordered_json json;
+  if (not asn1::openapi::to_json(json, hdr)) {
+    logger.error("Failed to pack the E2SM-CCC RIC Indication Header");
+    return {};
+  }
+  return json_to_byte_buffer(json);
+}

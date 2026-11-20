@@ -3,9 +3,11 @@
 // Portions of this file may implement 3GPP specifications, which may be subject to additional licensing requirements.
 
 #include "lib/e2/e2sm/e2sm_ccc/e2sm_ccc_asn1_packer.h"
+#include "lib/e2/e2sm/e2sm_ccc/e2sm_ccc_cfg_defs.h"
 #include "lib/e2/e2sm/e2sm_ccc/e2sm_ccc_du_cfg_provider_impl.h"
 #include "lib/e2/e2sm/e2sm_ccc/e2sm_ccc_impl.h"
 #include "ocudu/asn1/asn1_openapi_codec.h"
+#include "ocudu/e2/e2_du_factory.h"
 #include "ocudu/e2/e2ap_configuration_helpers.h"
 #include "ocudu/support/executors/manual_task_worker.h"
 #include <gtest/gtest.h>
@@ -128,10 +130,13 @@ TEST_F(e2sm_ccc_cfg_provider_test, du_holds_cell_level_structures)
 {
   ASSERT_EQ(provider.get_supported_cfg_structure_names(e2sm_ccc_cfg_level::cell),
             (std::vector<std::string>{"O-NRCellDU", "O-BWP", "O-RRMPolicyRatio"}));
-  ASSERT_TRUE(provider.get_supported_cfg_structure_names(e2sm_ccc_cfg_level::node).empty());
+  ASSERT_EQ(provider.get_supported_cfg_structure_names(e2sm_ccc_cfg_level::node),
+            (std::vector<std::string>{"O-GNBDUFunction"}));
   ASSERT_EQ(provider.get_supported_attribute_names("O-BWP"),
             (std::vector<std::string>{"bwpContext", "isInitialBwp", "subCarrierSpacing", "startRB", "numberOfRBs"}));
-  ASSERT_TRUE(provider.get_supported_attribute_names("O-GNBDUFunction").empty());
+  ASSERT_EQ(provider.get_supported_attribute_names("O-GNBDUFunction"),
+            (std::vector<std::string>{"gNBDUId", "gNBDUName", "gNBId", "gNBIdLength"}));
+  ASSERT_TRUE(provider.get_supported_attribute_names("O-GNBCUCPFunction").empty());
 }
 
 TEST_F(e2sm_ccc_cfg_provider_test, cells_change_when_the_e2_execution_context_handles_the_notification)
@@ -360,17 +365,24 @@ TEST_F(e2sm_ccc_cfg_provider_test, ran_function_definition_announces_the_cells_o
           << name;
       for (const attribute_s& attribute : structure.list_of_supported_attributes) {
         const ric_services_s& services = attribute.supported_services;
-        // Event Trigger Style 2, Periodic, in Format 3.
+        // Event Trigger Style 2, Periodic, in Format 3, and for the attributes of the provider that change at run time
+        // Event Trigger Style 1, upon change, in Format 2.
+        const bool upon_change =
+            is_e2sm_ccc_attribute_reported_upon_change(name, attribute.attribute_name.to_string());
         ASSERT_TRUE(services.event_trigger_present);
-        ASSERT_EQ(services.event_trigger.list_of_supported_event_trigger_styles.size(), 1);
+        ASSERT_EQ(services.event_trigger.list_of_supported_event_trigger_styles.size(), upon_change ? 2 : 1);
         ASSERT_EQ(services.event_trigger.list_of_supported_event_trigger_styles[0].event_trigger_style_type, 2);
         ASSERT_EQ(services.event_trigger.list_of_supported_event_trigger_styles[0].event_trigger_format_type, 3);
-        // REPORT Service Style 2, Cell-Level Configuration, upon Event Trigger Style 2.
+        if (upon_change) {
+          ASSERT_EQ(services.event_trigger.list_of_supported_event_trigger_styles[1].event_trigger_style_type, 1);
+          ASSERT_EQ(services.event_trigger.list_of_supported_event_trigger_styles[1].event_trigger_format_type, 2);
+        }
+        // REPORT Service Style 2, Cell-Level Configuration, upon the same event trigger styles.
         ASSERT_TRUE(services.report_service_present);
         ASSERT_EQ(services.report_service.list_of_supported_report_styles.size(), 1);
         const report_style_s& report_style = services.report_service.list_of_supported_report_styles[0];
         ASSERT_EQ(report_style.report_service_style_type, 2);
-        ASSERT_EQ(report_style.list_of_supported_event_trigger_styles_for_report_style.size(), 1);
+        ASSERT_EQ(report_style.list_of_supported_event_trigger_styles_for_report_style.size(), upon_change ? 2 : 1);
         ASSERT_EQ(report_style.list_of_supported_event_trigger_styles_for_report_style[0].event_trigger_style_type, 2);
         ASSERT_EQ(report_style.report_service_action_definition_format_type, 2);
         ASSERT_EQ(report_style.report_service_ind_hdr_format_type, 1);
@@ -386,10 +398,22 @@ TEST_F(e2sm_ccc_cfg_provider_test, ran_function_definition_announces_the_cells_o
   }
 }
 
-TEST_F(e2sm_ccc_cfg_provider_test, ran_function_definition_without_provider_announces_no_cell)
+// Without a provider and without the cells of the slice policy core, the definition keeps a placeholder cell that
+// announces CONTROL Service Style 2 of O-RRMPolicyRatio, and no REPORT: the DU knows no cell to report.
+TEST_F(e2sm_ccc_cfg_provider_test, ran_function_definition_without_provider_announces_control_only)
 {
-  e2sm_ccc_asn1_packer packer;
-  ASSERT_EQ(pack_and_read_ran_function_definition(packer).list_of_cells_for_ran_function_definition.size(), 0);
+  e2sm_ccc_asn1_packer            packer;
+  const ran_function_definition_s definition = pack_and_read_ran_function_definition(packer);
+  ASSERT_EQ(definition.list_of_cells_for_ran_function_definition.size(), 1);
+  const cell_for_ran_function_definition_s& cell = definition.list_of_cells_for_ran_function_definition[0];
+  ASSERT_EQ(cell.list_of_supported_cell_level_ran_cfg_structures.size(), 1);
+  ASSERT_EQ(cell.list_of_supported_cell_level_ran_cfg_structures[0].ran_cfg_structure_name.to_string(),
+            "O-RRMPolicyRatio");
+  for (const attribute_s& attribute : cell.list_of_supported_cell_level_ran_cfg_structures[0].list_of_supported_attributes) {
+    ASSERT_TRUE(attribute.supported_services.ctrl_service_present);
+    ASSERT_FALSE(attribute.supported_services.report_service_present);
+    ASSERT_FALSE(attribute.supported_services.event_trigger_present);
+  }
 }
 
 namespace {
@@ -475,7 +499,8 @@ protected:
 
 TEST_F(e2sm_ccc_report_test, periodic_event_trigger_sets_the_report_period)
 {
-  for (unsigned period : {10U, 500U, 4294967295U}) {
+  // The E2 agent reports at most once an hour, so the packer takes periods of 10 ms to one hour.
+  for (unsigned period : {10U, 500U, 3600000U}) {
     const std::string trigger_json = R"({"eventTriggerDefinitionFormat":{"period":)" + std::to_string(period) + "}}";
     const e2sm_event_trigger_definition trigger =
         packer.handle_packed_event_trigger_definition(to_json_bytes(trigger_json));
@@ -492,7 +517,8 @@ TEST_F(e2sm_ccc_report_test, event_trigger_without_a_valid_period_is_not_support
                     .list_of_cell_level_cfg_structures_for_event_trigger;
   cells.resize(1);
   cells[0].list_of_ran_cfg_structures_for_event_trigger.resize(1);
-  cells[0].list_of_ran_cfg_structures_for_event_trigger[0].ran_cfg_structure_name.from_string("O-BWP");
+  // A structure that the DU does not hold, which it does not report upon change.
+  cells[0].list_of_ran_cfg_structures_for_event_trigger[0].ran_cfg_structure_name.from_string("O-CESManagementFunction");
   nlohmann::ordered_json on_change_json;
   ASSERT_TRUE(asn1::openapi::to_json(on_change_json, on_change));
 
@@ -502,6 +528,9 @@ TEST_F(e2sm_ccc_report_test, event_trigger_without_a_valid_period_is_not_support
         on_change_json.dump(),
         std::string{R"({"eventTriggerDefinitionFormat":{"period":9}})"},
         std::string{R"({"eventTriggerDefinitionFormat":{"period":4294967296}})"},
+        // Above the period of one hour that the E2 agent serves.
+        std::string{R"({"eventTriggerDefinitionFormat":{"period":3600001}})"},
+        std::string{R"({"eventTriggerDefinitionFormat":{"period":4294967295}})"},
         std::string{R"({"eventTriggerDefinitionFormat":{"period":500},"period":500})"}}) {
     ASSERT_EQ(packer.handle_packed_event_trigger_definition(to_json_bytes(trigger_json)).ric_service_type,
               e2sm_event_trigger_definition::e2sm_ric_service_type_t::UNKNOWN)
@@ -539,7 +568,7 @@ TEST_F(e2sm_ccc_report_test, report_action_for_what_the_du_does_not_hold_is_not_
       node_level.action_definition_format.set_action_definition_format1().list_of_node_level_ran_cfg_structures_for_adf;
   node_structures.resize(1);
   node_structures[0].report_type.value = ran_cfg_structure_for_adf_s::report_type_opts::all;
-  node_structures[0].ran_cfg_structure_name.from_string("O-GNBDUFunction");
+  node_structures[0].ran_cfg_structure_name.from_string("O-GNBCUCPFunction");
 
   ric_action_definition_s style_of_another_format = make_cell_level_definition(nci, "O-BWP");
   style_of_another_format.ric_style_type          = 1;
@@ -550,7 +579,7 @@ TEST_F(e2sm_ccc_report_test, report_action_for_what_the_du_does_not_hold_is_not_
       {"an attribute that the DU does not fill", make_cell_level_definition(nci, "O-NRCellDU", {"arfcnSUL"})},
       {"an attribute of another structure", make_cell_level_definition(nci, "O-BWP", {"nrPci"})},
       {"the report type change", change},
-      {"REPORT Service Style 1", node_level},
+      {"REPORT Service Style 1 of a node-level structure that the DU does not hold", node_level},
       {"a style of another format", style_of_another_format}};
   for (const auto& [description, definition] : definitions) {
     ASSERT_FALSE(e2sm_ccc.action_supported(make_report_action(definition))) << description;
@@ -654,4 +683,195 @@ TEST_F(e2sm_ccc_report_test, report_is_not_ready_when_the_du_has_no_cell_of_the_
   notify(odu::du_param_report{});
   ASSERT_TRUE(report->collect_measurements());
   ASSERT_FALSE(report->is_ind_msg_ready());
+}
+
+namespace {
+
+/// Slice policy core that controls the DU cell of the tests and reports its changes to one listener.
+class fake_slice_policy final : public ran_functions::slice_policy_service
+{
+public:
+  fake_slice_policy()
+  {
+    ran_functions::slice_policy_cell& cell = cell_list.emplace_back();
+    cell.nr_cgi                            = test_nr_cgi();
+    cell.nof_prbs                          = 106;
+    cell.configured.push_back(make_du_param_report().cells[0].rrm_policies[0]);
+  }
+
+  const std::vector<ran_functions::slice_policy_cell>& cells() const noexcept override { return cell_list; }
+  unsigned minimum_lead_slots(du_cell_index_t cell_index) const noexcept override { return 1; }
+  bool     authorises(const ran_functions::control_origin& origin) const noexcept override { return true; }
+  void     execute(const ran_functions::slice_policy_request& request,
+                   ran_functions::slice_policy_completion     on_outcome) override
+  {
+  }
+  void poll() noexcept override {}
+  bool has_pending() const noexcept override { return false; }
+  void set_store(ran_functions::slice_policy_store* store) noexcept override {}
+  bool read(du_cell_index_t cell_index, ran_functions::slice_policy_state& state) override { return false; }
+  ran_functions::slice_policy_stats stats() const noexcept override { return {}; }
+  bool                              reports_changes() const noexcept override { return true; }
+  uint64_t                          add_change_listener(ran_functions::slice_policy_change_listener listener_) override
+  {
+    listener = std::move(listener_);
+    return 1;
+  }
+  void remove_change_listener(uint64_t listener_id) override { listener = nullptr; }
+
+  std::vector<ran_functions::slice_policy_cell> cell_list;
+  ran_functions::slice_policy_change_listener   listener;
+};
+
+/// E2AP configuration of the DU of the tests, with or without the cell-level structures.
+e2ap_config make_du_e2ap_config(bool cell_structures)
+{
+  e2ap_config cfg              = make_du_e2ap_config();
+  cfg.e2sm_ccc_cell_structures = cell_structures;
+  return cfg;
+}
+
+/// Periodic event trigger of Event Trigger Style 2, in Format 3.
+byte_buffer periodic_trigger()
+{
+  return to_json_bytes(R"({"eventTriggerDefinitionFormat":{"period":500}})");
+}
+
+/// The services of the DU without the cell-level structures (e2.e2sm_ccc_cell_structures false), as the E2 agent
+/// creates them: the provider holds O-RRMPolicyRatio of the slice policy core alone.
+class e2sm_ccc_without_cell_structures_test : public ::testing::Test
+{
+protected:
+  e2sm_ccc_without_cell_structures_test()
+  {
+    packer.set_report_cells(slice_policy->cells(), slice_policy->reports_changes());
+    // The DU notifies nothing to such a provider; one that it would notify changes nothing.
+    provider.on_new_param_report(make_du_param_report());
+    e2_worker.run_pending_tasks();
+  }
+
+  manual_task_worker                 e2_worker{16};
+  std::shared_ptr<fake_slice_policy> slice_policy = std::make_shared<fake_slice_policy>();
+  e2sm_ccc_du_cfg_provider_impl      provider{make_du_e2ap_config(false), e2_worker, slice_policy};
+  e2sm_ccc_asn1_packer               packer{&provider};
+  e2sm_ccc_impl                      e2sm_ccc{ocudulog::fetch_basic_logger("TEST"), packer, &provider};
+};
+
+} // namespace
+
+TEST_F(e2sm_ccc_without_cell_structures_test, provider_holds_o_rrmpolicyratio_of_the_slice_policy_core_alone)
+{
+  ASSERT_EQ(provider.get_supported_cfg_structure_names(e2sm_ccc_cfg_level::cell),
+            (std::vector<std::string>{"O-RRMPolicyRatio"}));
+  ASSERT_TRUE(provider.get_supported_attribute_names("O-NRCellDU").empty());
+  ASSERT_TRUE(provider.get_supported_attribute_names("O-BWP").empty());
+  ASSERT_EQ(provider.get_supported_attribute_names("O-RRMPolicyRatio").size(), 5);
+
+  // The cells of the slice policy core.
+  const std::vector<cell_global_id_c> cells = provider.get_cells();
+  ASSERT_EQ(cells.size(), 1);
+  ASSERT_EQ(cells[0].nr_cgi().nr_cell_id.to_number(), test_nr_cgi().nci.value());
+
+  std::vector<e2sm_ccc_ran_cfg_structure_c> values;
+  ASSERT_FALSE(provider.get_cell_cfg_structures(cells[0], "O-NRCellDU", values));
+  ASSERT_FALSE(provider.get_cell_cfg_structures(cells[0], "O-BWP", values));
+  ASSERT_TRUE(provider.get_cell_cfg_structures(cells[0], "O-RRMPolicyRatio", values));
+  ASSERT_EQ(values.size(), 1);
+  ASSERT_EQ(values[0].o_rrm_policy_ratio().rrm_policy_max_ratio, 60);
+
+  // A change of the limits in force is what the provider states.
+  ran_functions::slice_policy_change change;
+  change.nr_cgi                                     = test_nr_cgi();
+  change.nof_prbs                                   = 106;
+  ran_functions::slice_policy_member_change& member = change.members.emplace_back();
+  member.member                                     = slice_policy->cell_list[0].configured[0].rrc_member;
+  member.after                                      = rrm_policy_ratio_rb_limits{0, 0, 26};
+  member.after_ratios                               = ran_functions::slice_policy_ratios{0, 0, 25};
+  slice_policy->listener(change);
+  ASSERT_TRUE(provider.get_cell_cfg_structures(cells[0], "O-RRMPolicyRatio", values));
+  ASSERT_EQ(values[0].o_rrm_policy_ratio().rrm_policy_max_ratio, 25);
+}
+
+// The definition lists O-RRMPolicyRatio alone in every cell, with both event trigger styles: style 1 upon change
+// for the ratios, style 2 periodic for every attribute, and CONTROL style 2. With the switch on, the same cell lists
+// O-NRCellDU, O-BWP and O-RRMPolicyRatio (ran_function_definition_announces_the_cells_of_the_du).
+TEST_F(e2sm_ccc_without_cell_structures_test, ran_function_definition_announces_o_rrmpolicyratio_alone)
+{
+  const ran_function_definition_s definition = pack_and_read_ran_function_definition(packer);
+  ASSERT_EQ(definition.list_of_cells_for_ran_function_definition.size(), 1);
+  const cell_for_ran_function_definition_s& cell = definition.list_of_cells_for_ran_function_definition[0];
+  ASSERT_EQ(cell.cell_global_id.nr_cgi().nr_cell_id.to_number(), test_nr_cgi().nci.value());
+  ASSERT_EQ(cell.list_of_supported_cell_level_ran_cfg_structures.size(), 1);
+  const ran_cfg_structure_s& structure = cell.list_of_supported_cell_level_ran_cfg_structures[0];
+  ASSERT_EQ(structure.ran_cfg_structure_name.to_string(), "O-RRMPolicyRatio");
+  ASSERT_EQ(structure.list_of_supported_attributes.size(), 5);
+  for (const attribute_s& attribute : structure.list_of_supported_attributes) {
+    const std::string     name     = attribute.attribute_name.to_string();
+    const bool            is_ratio = name.find("Ratio") != std::string::npos;
+    const ric_services_s& services = attribute.supported_services;
+    ASSERT_TRUE(services.event_trigger_present) << name;
+    std::vector<int64_t> styles;
+    for (const event_trigger_style_s& style : services.event_trigger.list_of_supported_event_trigger_styles) {
+      styles.push_back(style.event_trigger_style_type);
+      ASSERT_EQ(style.event_trigger_format_type, style.event_trigger_style_type == 1 ? 2 : 3) << name;
+    }
+    ASSERT_EQ(styles, is_ratio ? (std::vector<int64_t>{2, 1}) : (std::vector<int64_t>{2})) << name;
+    ASSERT_TRUE(services.report_service_present) << name;
+    ASSERT_EQ(services.report_service.list_of_supported_report_styles.size(), 1) << name;
+    ASSERT_EQ(services.report_service.list_of_supported_report_styles[0].report_service_style_type, 2) << name;
+    ASSERT_TRUE(services.ctrl_service_present) << name;
+  }
+}
+
+TEST_F(e2sm_ccc_without_cell_structures_test, admission_refuses_o_nrcelldu_and_o_bwp)
+{
+  const uint64_t nci = test_nr_cgi().nci.value();
+  for (const char* name : {"O-NRCellDU", "O-BWP", "o-nrcelldu"}) {
+    const ric_action_definition_s definition = make_cell_level_definition(nci, name);
+    ASSERT_FALSE(e2sm_ccc.action_supported(make_report_action(definition), periodic_trigger())) << name;
+    ASSERT_FALSE(e2sm_ccc.action_supported(make_report_action(make_cell_level_definition(std::nullopt, name)),
+                                           periodic_trigger()))
+        << name;
+  }
+  ASSERT_EQ(packer.handle_packed_event_trigger_definition(periodic_trigger()).ric_service_type,
+            e2sm_event_trigger_definition::e2sm_ric_service_type_t::REPORT);
+
+  // O-RRMPolicyRatio is admitted and reported periodically.
+  const ric_action_definition_s definition = make_cell_level_definition(nci, "O-RRMPolicyRatio", {"rRMPolicyMaxRatio"});
+  ASSERT_TRUE(e2sm_ccc.action_supported(make_report_action(definition), periodic_trigger()));
+  std::unique_ptr<e2sm_report_service> report =
+      e2sm_ccc.get_e2sm_report_service(pack_definition(definition), periodic_trigger());
+  ASSERT_NE(report, nullptr);
+  ASSERT_TRUE(report->collect_measurements());
+  ASSERT_TRUE(report->is_ind_msg_ready());
+  const nlohmann::ordered_json msg = parse_json(report->get_indication_message());
+  ASSERT_EQ(first_cell_structures(msg).at(0).at("ranConfigurationStructureName").get<std::string>(),
+            "O-RRMPolicyRatio");
+  ASSERT_EQ(first_cell_structures(msg).at(0).at("valuesOfAttributes").at("ranConfigurationStructure"),
+            (nlohmann::ordered_json{{"rRMPolicyMaxRatio", 60}}));
+}
+
+// With the switch on, the same actions are admitted: the switch alone takes O-NRCellDU and O-BWP away.
+TEST_F(e2sm_ccc_report_test, admission_with_cell_structures_accepts_o_nrcelldu_and_o_bwp_periodically)
+{
+  const uint64_t nci = test_nr_cgi().nci.value();
+  for (const char* name : {"O-NRCellDU", "O-BWP", "O-RRMPolicyRatio"}) {
+    ASSERT_TRUE(
+        e2sm_ccc.action_supported(make_report_action(make_cell_level_definition(nci, name)), periodic_trigger()))
+        << name;
+  }
+}
+
+// The factory creates no provider without the cell-level structures when no slice policy core states
+// O-RRMPolicyRatio: the function then offers what it offers without a provider.
+TEST(e2sm_ccc_cfg_provider_factory_test, provider_without_cell_structures_needs_a_slice_policy_core_that_reports)
+{
+  manual_task_worker e2_worker{16};
+  ASSERT_NE(create_e2sm_ccc_du_cfg_provider(make_du_e2ap_config(true), e2_worker), nullptr);
+  ASSERT_EQ(create_e2sm_ccc_du_cfg_provider(make_du_e2ap_config(false), e2_worker), nullptr);
+  ASSERT_NE(
+      create_e2sm_ccc_du_cfg_provider(make_du_e2ap_config(false), e2_worker, std::make_shared<fake_slice_policy>()),
+      nullptr);
+  // The default is the switch on.
+  ASSERT_TRUE(e2ap_config{}.e2sm_ccc_cell_structures);
 }
