@@ -125,8 +125,8 @@ void uci_scheduler_impl::add_ue_to_grid(const ue_cell_configuration& ue_cfg, boo
     return;
   }
 
-  // Save SR resource in the slot wheel.
-  const unsigned sr_period_slots = sr_periodicity_to_slot(cell_cfg.params.init_bwp.pucch.sr_period);
+  // Save SR resource in the slot wheel, at the SR period of the UE.
+  const unsigned sr_period_slots = ue_ul_cfg->pucch.get_sr_period_slots(cell_cfg.params.init_bwp.pucch.sr_period);
   add_resource(ue_cfg.crnti, ue_ul_cfg->pucch.sr_offset, sr_period_slots, true);
 
   if (ue_ul_cfg->csi.periodic_report.has_value()) {
@@ -166,7 +166,7 @@ void uci_scheduler_impl::rem_ue(const ue_cell_configuration& ue_cfg)
     return;
   }
 
-  const unsigned sr_period_slots = sr_periodicity_to_slot(cell_cfg.params.init_bwp.pucch.sr_period);
+  const unsigned sr_period_slots = ue_ul_cfg->pucch.get_sr_period_slots(cell_cfg.params.init_bwp.pucch.sr_period);
   rem_resource(ue_cfg.crnti, ue_ul_cfg->pucch.sr_offset, sr_period_slots, true);
 
   if (ue_ul_cfg->csi.periodic_report.has_value()) {

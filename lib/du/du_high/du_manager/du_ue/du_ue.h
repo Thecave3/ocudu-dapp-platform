@@ -32,7 +32,9 @@ struct du_ue_context {
 
   const du_ue_index_t ue_index;
   rnti_t              rnti = rnti_t::INVALID_RNTI;
+  /// gNB-DU UE F1AP ID of the UE. It is the one that the F1AP assigned once \c f1ap_ue_id_assigned is set.
   gnb_du_ue_f1ap_id_t f1ap_ue_id;
+  bool                f1ap_ue_id_assigned = false;
   du_cell_index_t     pcell_index;
   /// \brief The NR Cell Global Identity of the UE's serving cell.
   nr_cell_global_id_t nr_cgi;

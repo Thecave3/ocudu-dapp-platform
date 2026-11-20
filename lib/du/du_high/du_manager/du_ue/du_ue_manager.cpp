@@ -243,9 +243,13 @@ static void emit_ue_identity_seam(const du_ue& u, const du_manager_params& cfg, 
   record.pcell_index       = static_cast<uint16_t>(u.pcell_index);
   record.plmn_bcd          = u.nr_cgi.plmn_id.to_bcd();
   record.nci               = u.nr_cgi.nci.value();
-  record.gnb_du_ue_f1ap_id = static_cast<uint32_t>(u.f1ap_ue_id);
   record.valid             = record_type::valid_du_ue_index | record_type::valid_pcell_index | record_type::valid_plmn |
-                 record_type::valid_nci | record_type::valid_gnb_du_ue_f1ap_id;
+                 record_type::valid_nci;
+  // The F1AP assigns the gNB-DU UE F1AP ID when it creates its UE context, after the DU created the UE.
+  if (u.f1ap_ue_id_assigned) {
+    record.gnb_du_ue_f1ap_id = static_cast<uint32_t>(u.f1ap_ue_id);
+    record.valid |= record_type::valid_gnb_du_ue_f1ap_id;
+  }
   if (u.rnti != rnti_t::INVALID_RNTI) {
     record.crnti = static_cast<uint16_t>(u.rnti);
     record.valid |= record_type::valid_crnti;
@@ -309,6 +313,20 @@ void du_ue_manager::remove_ue(du_ue_index_t ue_index)
   // Drop anything else still queued against this now-removed UE.
   ue_ctrl_loop[ue_index].clear_pending_tasks();
   logger.debug("ue={}: Freed UE context", ue_index);
+}
+
+void du_ue_manager::update_f1ap_ue_id(du_ue_index_t ue_index, gnb_du_ue_f1ap_id_t f1ap_ue_id)
+{
+  ocudu_assert(ue_db.contains(ue_index), "Update of the gNB-DU UE F1AP ID called for inexistent ueId={}", ue_index);
+  du_ue& u = ue_db[ue_index];
+  if (u.f1ap_ue_id_assigned and u.f1ap_ue_id == f1ap_ue_id) {
+    // No change.
+    return;
+  }
+  u.f1ap_ue_id          = f1ap_ue_id;
+  u.f1ap_ue_id_assigned = true;
+
+  OCUDU_SEAM(ue_identity, emit_ue_identity_seam(u, cfg, seams::ue_identity_record::event_update));
 }
 
 void du_ue_manager::update_crnti(du_ue_index_t ue_index, rnti_t crnti)

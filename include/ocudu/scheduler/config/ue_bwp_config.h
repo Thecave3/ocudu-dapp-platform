@@ -8,6 +8,7 @@
 #include "ocudu/ran/pusch/tx_scheme_configuration.h"
 #include "ocudu/ran/resource_allocation/rb_interval.h"
 #include "ocudu/ran/rnti.h"
+#include "ocudu/ran/sr_configuration.h"
 #include "ocudu/ran/srs/srs_configuration.h"
 #include "ocudu/scheduler/config/pucch_resource_builder_params.h"
 #include "ocudu/scheduler/rrm/cell_pucch_resources.h"
@@ -20,7 +21,13 @@ struct ue_pucch_config {
   pucch_resource_set_config_id res_set_cfg_id;
   pucch_sr_resource_id         sr_res_id;
   unsigned                     sr_offset;
-  unsigned                     max_pucch_payload;
+  /// \brief SR period of the UE in slots; 0 is the SR period of the cell.
+  ///
+  /// The scheduler configuration resolves it when it builds the configuration of the UE, so that the slot path reads
+  /// one number. A period of the UE that differs from the one of the cell is a multiple of it at the same offset, so
+  /// that the SR occasions of the UE are a subset of those that the cell reserved for it.
+  unsigned sr_period_slots = 0;
+  unsigned max_pucch_payload;
   /// Whether the UE supports dynamic PUCCH repetition (slotBasedDynamicPUCCH-Rep-r17) for Format 1/3/4 resources.
   bool rep_f1_3_4_enabled = false;
   /// Whether the UE supports dynamic PUCCH repetition (slotBasedDynamicPUCCH-Rep-r17) for Format 0/2 resources.
@@ -29,7 +36,14 @@ struct ue_pucch_config {
   bool operator==(const ue_pucch_config& other) const
   {
     return res_set_cfg_id == other.res_set_cfg_id and sr_res_id == other.sr_res_id and sr_offset == other.sr_offset and
-           rep_f1_3_4_enabled == other.rep_f1_3_4_enabled and rep_f0_2_enabled == other.rep_f0_2_enabled;
+           sr_period_slots == other.sr_period_slots and rep_f1_3_4_enabled == other.rep_f1_3_4_enabled and
+           rep_f0_2_enabled == other.rep_f0_2_enabled;
+  }
+
+  /// SR period of the UE in slots, given the SR period of its cell.
+  unsigned get_sr_period_slots(sr_periodicity cell_sr_period) const
+  {
+    return sr_period_slots != 0 ? sr_period_slots : sr_periodicity_to_slot(cell_sr_period);
   }
 };
 

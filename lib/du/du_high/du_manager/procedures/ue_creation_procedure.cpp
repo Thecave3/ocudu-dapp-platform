@@ -65,6 +65,10 @@ void ue_creation_procedure::operator()(coro_context<async_task<void>>& ctx)
     CORO_AWAIT(clear_ue());
     CORO_EARLY_RETURN();
   }
+  if (f1ap_resp.f1ap_ue_id != gnb_du_ue_f1ap_id_t::invalid) {
+    // The UE context carries the gNB-DU UE F1AP ID that the F1AP assigned, which is not the UE index.
+    ue_mng.update_f1ap_ue_id(req.ue_index, f1ap_resp.f1ap_ue_id);
+  }
 
   // > Initiate creation of RLC SRB0.
   create_rlc_srbs();

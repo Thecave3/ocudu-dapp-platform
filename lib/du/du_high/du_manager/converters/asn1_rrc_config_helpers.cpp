@@ -1709,8 +1709,8 @@ static bool calculate_pucch_config_diff(asn1::rrc_nr::bwp_ul_ded_s&  out,
   };
   const bool set_0_changed = src == nullptr or src_layout.res_set_0 != dest_layout.res_set_0;
   const bool set_1_changed = src == nullptr or src_layout.res_set_1 != dest_layout.res_set_1;
-  const bool sr_changed =
-      src == nullptr or src->pucch.sr_offset != dest.pucch.sr_offset or src_layout.sr_res_id != dest_layout.sr_res_id;
+  const bool sr_changed    = src == nullptr or src->pucch.sr_offset != dest.pucch.sr_offset or
+                          src->pucch.sr_period != dest.pucch.sr_period or src_layout.sr_res_id != dest_layout.sr_res_id;
   bool any_res_changed = nof_src_res > nof_dest_res;
   for (unsigned ue_res_id = 0; not any_res_changed and ue_res_id != nof_dest_res; ++ue_res_id) {
     any_res_changed = res_changed(ue_res_id);
@@ -1815,8 +1815,12 @@ static bool calculate_pucch_config_diff(asn1::rrc_nr::bwp_ul_ded_s&  out,
   static constexpr unsigned ue_sr_res_id = 1;
   static constexpr unsigned ue_sr_id     = 0;
   if (sr_changed) {
-    out_pucch.sched_request_res_to_add_mod_list.push_back(make_asn1_rrc_sr_resource(
-        ue_sr_res_id, uint_to_sched_req_id(ue_sr_id), cell_res.sr_period, dest.pucch.sr_offset, dest_layout.sr_res_id));
+    out_pucch.sched_request_res_to_add_mod_list.push_back(
+        make_asn1_rrc_sr_resource(ue_sr_res_id,
+                                  uint_to_sched_req_id(ue_sr_id),
+                                  dest.pucch.sr_period.value_or(cell_res.sr_period),
+                                  dest.pucch.sr_offset,
+                                  dest_layout.sr_res_id));
   }
 
   // dl-DataToUL-ACK.

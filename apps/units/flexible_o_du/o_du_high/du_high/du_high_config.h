@@ -1511,6 +1511,8 @@ struct du_high_unit_test_mode_ue_config {
   unsigned attach_detach_guard_duration_ms = 1000;
   /// Whether PDSCH grants are automatically assigned to the test UE.
   bool pdsch_active = true;
+  /// Whether the DL traffic of the test UE is that of a data radio bearer (LCID 4) instead of SRB1.
+  bool pdsch_drb = false;
   /// Whether PUSCH grants are automatically assigned to the test UE.
   bool pusch_active = true;
   /// Channel Quality Indicator to use for the test UE.
