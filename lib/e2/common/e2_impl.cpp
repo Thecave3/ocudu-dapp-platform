@@ -13,6 +13,7 @@
 #include "ocudu/asn1/e2ap/e2ap.h"
 #include "ocudu/asn1/e2ap/e2ap_pdu_contents.h"
 #include "ocudu/e2/e2.h"
+#include "ocudu/e2/gateways/e2_connection_client.h"
 #include <memory>
 
 using namespace ocudu;
@@ -30,7 +31,8 @@ e2_impl::e2_impl(const e2_impl_dependencies& dependencies) :
   events(std::make_unique<e2_event_manager>(timers)),
   async_tasks(10),
   node_subscription_tasks(16),
-  connection_handler(dependencies.e2_client, *this, dependencies.agent_notifier, dependencies.task_exec)
+  connection_handler(dependencies.e2_client, *this, dependencies.agent_notifier, dependencies.task_exec),
+  max_pdu_length(dependencies.e2_client.max_pdu_length())
 {
   subscription_proc.set_end_notifier(this);
 }
@@ -116,7 +118,7 @@ async_task<e2_setup_response_message> e2_impl::handle_e2_setup_request(const e2_
       CORO_RETURN(e2_setup_response_message{});
     });
   }
-  return launch_async<e2ap_setup_procedure>(request, *tx_pdu_notifier, *events, logger, cancel_event);
+  return launch_async<e2ap_setup_procedure>(request, *tx_pdu_notifier, *events, logger, cancel_event, max_pdu_length);
 }
 
 async_task<bool> e2_impl::handle_ric_service_update_request(const e2_ric_service_update_message& request)
@@ -128,7 +130,7 @@ async_task<bool> e2_impl::handle_ric_service_update_request(const e2_ric_service
     });
   }
   return launch_async<e2ap_ric_service_update_procedure>(
-      request, next_transaction_id++, *tx_pdu_notifier, *events, e2sm_mngr, logger);
+      request, next_transaction_id++, *tx_pdu_notifier, *events, e2sm_mngr, logger, max_pdu_length);
 }
 
 async_task<bool> e2_impl::handle_e2_node_initiated_reset(const cause_c& cause)

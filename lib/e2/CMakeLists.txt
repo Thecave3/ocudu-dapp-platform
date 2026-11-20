@@ -27,6 +27,7 @@ set(SOURCES
         common/e2_cu_up_factory.cpp
         common/e2_du_factory.cpp
         common/e2_impl.cpp
+        common/e2ap_pdu_length_check.cpp
         common/e2_entity.cpp
         common/e2_subscription_manager_impl.cpp
         common/e2_du_metrics_connector.cpp

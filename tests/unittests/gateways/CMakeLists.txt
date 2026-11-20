@@ -10,6 +10,11 @@ target_link_libraries(sctp_socket_test ocudu_gateway ocudulog gtest gtest_main)
 target_include_directories(sctp_socket_test PRIVATE ${CMAKE_SOURCE_DIR})
 gtest_discover_tests(sctp_socket_test NO_PRETTY_VALUES PROPERTIES "LABELS;sctp")
 
+add_executable(sctp_message_reassembler_test sctp_message_reassembler_test.cpp)
+target_link_libraries(sctp_message_reassembler_test ocudu_support gtest gtest_main)
+target_include_directories(sctp_message_reassembler_test PRIVATE ${CMAKE_SOURCE_DIR})
+gtest_discover_tests(sctp_message_reassembler_test NO_PRETTY_VALUES PROPERTIES "LABELS;sctp")
+
 add_executable(sctp_network_gateway_test
         sctp_network_server_test.cpp
         sctp_network_server_peer_test.cpp

@@ -3,6 +3,7 @@
 
 #include "e2ap_ric_service_update_procedure.h"
 #include "../common/e2ap_asn1_utils.h"
+#include "../common/e2ap_pdu_length_check.h"
 
 using namespace ocudu;
 using namespace asn1::e2ap;
@@ -15,13 +16,15 @@ e2ap_ric_service_update_procedure::e2ap_ric_service_update_procedure(const e2_ri
                                                                      e2_message_notifier&    notif_,
                                                                      e2_event_manager&       ev_mng_,
                                                                      e2sm_manager&           e2sm_mngr_,
-                                                                     ocudulog::basic_logger& logger_) :
+                                                                     ocudulog::basic_logger& logger_,
+                                                                     uint32_t                max_pdu_length_) :
   request(request_),
   transaction_id(transaction_id_),
   notifier(notif_),
   ev_mng(ev_mng_),
   e2sm_mngr(e2sm_mngr_),
-  logger(logger_)
+  logger(logger_),
+  max_pdu_length(max_pdu_length_)
 {
 }
 
@@ -29,8 +32,21 @@ void e2ap_ric_service_update_procedure::operator()(coro_context<async_task<bool>
 {
   CORO_BEGIN(ctx);
 
-  transaction_sink.subscribe_to(ev_mng.ric_service_update_outcome, ric_service_update_timeout);
-  send_ric_service_update();
+  {
+    // A request that the connection refuses would only time out.
+    e2_message msg = make_ric_service_update();
+    if (not check_e2ap_request_length(msg.pdu, max_pdu_length, "RIC SERVICE UPDATE", logger)) {
+      logger.error("\"{}\" failed: the RIC SERVICE UPDATE is not sent", name());
+      CORO_EARLY_RETURN(false);
+    }
+    transaction_sink.subscribe_to(ev_mng.ric_service_update_outcome, ric_service_update_timeout);
+    logger.info("Sending RIC Service Update of {} added, {} modified and {} deleted RAN function(s), transaction id={}",
+                request.added.size(),
+                request.modified.size(),
+                request.deleted.size(),
+                transaction_id);
+    notifier.on_new_message(msg);
+  }
   CORO_AWAIT(transaction_sink);
 
   if (transaction_sink.timeout_expired()) {
@@ -80,7 +96,7 @@ void e2ap_ric_service_update_procedure::apply_accepted_functions()
   }
 }
 
-void e2ap_ric_service_update_procedure::send_ric_service_update()
+e2_message e2ap_ric_service_update_procedure::make_ric_service_update() const
 {
   e2_message msg = {};
   msg.pdu.set_init_msg();
@@ -116,10 +132,5 @@ void e2ap_ric_service_update_procedure::send_ric_service_update()
       item.ran_function_revision   = request.deleted[i].revision;
     }
   }
-  logger.info("Sending RIC Service Update of {} added, {} modified and {} deleted RAN function(s), transaction id={}",
-              request.added.size(),
-              request.modified.size(),
-              request.deleted.size(),
-              transaction_id);
-  notifier.on_new_message(msg);
+  return msg;
 }

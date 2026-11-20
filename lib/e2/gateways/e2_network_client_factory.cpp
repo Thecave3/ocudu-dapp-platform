@@ -135,6 +135,12 @@ public:
     return std::make_unique<e2_to_sctp_pdu_notifier>(std::move(sctp_sender), backpressure, pcap_writer, logger);
   }
 
+  uint32_t max_pdu_length() const override
+  {
+    // The SCTP client refuses a longer PDU: the buffers of a DTLS session bound it lower than SCTP does.
+    return sctp_params.dtls_cfg.has_value() ? SCTP_DTLS_MAX_PDU_LENGTH : SCTP_MAX_PDU_LENGTH;
+  }
+
 private:
   dlt_pcap&                            pcap_writer;
   io_broker&                           broker;

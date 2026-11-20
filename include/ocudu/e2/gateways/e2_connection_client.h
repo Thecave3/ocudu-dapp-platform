@@ -6,6 +6,8 @@
 #pragma once
 
 #include "ocudu/e2/e2.h"
+#include "ocudu/gateways/sctp_network_gateway.h"
+#include <cstdint>
 #include <memory>
 
 namespace ocudu {
@@ -22,6 +24,12 @@ public:
   /// \return Notifier that the E2 Agent can use to send E2AP Tx PDUs to the RIC it connected to.
   virtual std::unique_ptr<e2_message_notifier>
   handle_e2_connection_request(std::unique_ptr<e2_message_notifier> e2_rx_pdu_notifier) = 0;
+
+  /// \brief Largest packed E2AP PDU that the connection sends as one message.
+  ///
+  /// The E2 agent checks the requests it sends whole, such as E2 SETUP REQUEST and RIC SERVICE UPDATE, against it,
+  /// so that a request the connection refuses fails visibly. A client over SCTP without DTLS takes 65535 bytes.
+  virtual uint32_t max_pdu_length() const { return SCTP_MAX_PDU_LENGTH; }
 };
 
 } // namespace ocudu

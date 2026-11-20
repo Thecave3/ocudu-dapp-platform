@@ -5,6 +5,7 @@
 
 #include "e2ap_setup_procedure.h"
 #include "../common/e2ap_asn1_utils.h"
+#include "../common/e2ap_pdu_length_check.h"
 #include "ocudu/asn1/e2ap/e2ap.h"
 #include "ocudu/asn1/e2ap/e2ap_pdu_contents.h"
 #include "ocudu/support/async/async_event_source.h"
@@ -16,14 +17,27 @@ e2ap_setup_procedure::e2ap_setup_procedure(const e2_setup_request_message& reque
                                            e2_message_notifier&            notif_,
                                            e2_event_manager&               ev_mng_,
                                            ocudulog::basic_logger&         logger_,
-                                           async_event_source<bool>&       cancel_event_) :
-  request(request_), notifier(notif_), ev_mng(ev_mng_), logger(logger_), cancel_event(cancel_event_)
+                                           async_event_source<bool>&       cancel_event_,
+                                           uint32_t                        max_pdu_length_) :
+  request(request_),
+  notifier(notif_),
+  ev_mng(ev_mng_),
+  logger(logger_),
+  cancel_event(cancel_event_),
+  max_pdu_length(max_pdu_length_)
 {
 }
 
 void e2ap_setup_procedure::operator()(coro_context<async_task<e2_setup_response_message>>& ctx)
 {
   CORO_BEGIN(ctx);
+
+  // A request that the connection refuses would leave the procedure waiting for an answer that never comes. A retry
+  // changes only the transaction ID, so the request is checked once.
+  if (not check_e2ap_request_length(make_e2_setup_request().pdu, max_pdu_length, "E2 SETUP REQUEST", logger)) {
+    logger.error("E2 Setup procedure failed: the E2 SETUP REQUEST is not sent.");
+    CORO_EARLY_RETURN(e2_setup_response_message{});
+  }
 
   while (true) {
     transaction_sink.subscribe_to(ev_mng.e2_setup_outcome, std::chrono::seconds{5});
@@ -53,7 +67,7 @@ void e2ap_setup_procedure::operator()(coro_context<async_task<e2_setup_response_
   CORO_RETURN(create_e2_setup_result());
 }
 
-void e2ap_setup_procedure::send_e2_setup_request()
+e2_message e2ap_setup_procedure::make_e2_setup_request() const
 {
   e2_message msg = {};
   msg.pdu.set_init_msg();
@@ -61,7 +75,12 @@ void e2ap_setup_procedure::send_e2_setup_request()
   msg.pdu.init_msg().value.e2setup_request() = request.request;
   auto& setup_req                            = msg.pdu.init_msg().value.e2setup_request();
   setup_req->transaction_id                  = transaction_id;
-  notifier.on_new_message(msg);
+  return msg;
+}
+
+void e2ap_setup_procedure::send_e2_setup_request()
+{
+  notifier.on_new_message(make_e2_setup_request());
 }
 
 bool e2ap_setup_procedure::retry_required()

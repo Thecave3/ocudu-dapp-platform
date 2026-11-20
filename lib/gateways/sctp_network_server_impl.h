@@ -6,6 +6,7 @@
 
 #include "sctp_dtls.h"
 #include "sctp_dtls_ssl.h"
+#include "sctp_message_reassembler.h"
 #include "sctp_network_gateway_common_impl.h"
 #include "sctp_network_gateway_dtls_interface.h"
 #include "ocudu/gateways/sctp_network_server.h"
@@ -74,6 +75,8 @@ private:
 
     std::unique_ptr<sctp_association_sdu_notifier> sctp_data_recv_notifier;
     std::unique_ptr<dtls_ssl>                      ssl;
+    /// Messages of the association, which the receive path of the io_broker thread reassembles from their parts.
+    sctp_message_reassembler rx_reassembler{network_gateway_sctp_max_len};
 
     sctp_associaton_context(int assoc_id, int fd_, sctp_network_server_impl& parent_);
     void                      receive();
@@ -95,6 +98,14 @@ private:
 
   void handle_socket_shutdown(const char* cause);
   void defer_socket_shutdown(const char* cause, const std::optional<scoped_sync_token>& token = std::nullopt);
+
+  /// \brief Takes a part of a message that \c sctp_recvmsg() returned.
+  /// \return True if the part completes a message that the reassembler holds, false if the message is not complete
+  /// or was dropped for its length.
+  bool reassemble(sctp_message_reassembler&     reassembler,
+                  int                           rx_bytes,
+                  const struct sctp_sndrcvinfo& sri,
+                  int                           msg_flags);
 
   void handle_data(int assoc_id, span<const uint8_t> payload);
   void handle_notification(span<const uint8_t> payload,
@@ -135,6 +146,9 @@ private:
 
   association_map            associations;
   std::list<pending_connect> pending_connects;
+  /// Messages of the associations of the listening socket, which the receive path of the io_broker thread reassembles
+  /// from their parts.
+  sctp_message_reassembler rx_reassembler{network_gateway_sctp_max_len};
 
   /// DTLS Context
   std::unique_ptr<dtls_context> dtls_ctxt;

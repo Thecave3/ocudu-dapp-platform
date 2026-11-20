@@ -6,6 +6,7 @@
 
 #include "ocudu/adt/byte_buffer.h"
 #include "ocudu/gateways/sctp_dtls_mode.h"
+#include "ocudu/gateways/sctp_network_gateway.h"
 #include "ocudu/ocudulog/logger.h"
 #include <memory>
 #include <mutex>
@@ -42,7 +43,7 @@ class dtls_ssl
 {
 public:
   /// Maximum length of a PDU over DTLS, which the buffers of the DTLS session bound.
-  static constexpr uint32_t dtls_max_len = 9100;
+  static constexpr uint32_t dtls_max_len = SCTP_DTLS_MAX_PDU_LENGTH;
 
   virtual bool                                       init(int socket)                    = 0;
   virtual bool                                       shutdown()                          = 0;

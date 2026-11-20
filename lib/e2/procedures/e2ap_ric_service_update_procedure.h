@@ -6,6 +6,7 @@
 #include "ocudu/e2/e2.h"
 #include "ocudu/e2/e2_event_manager.h"
 #include "ocudu/e2/e2sm/e2sm_manager.h"
+#include "ocudu/gateways/sctp_network_gateway.h"
 #include "ocudu/support/async/async_task.h"
 
 namespace ocudu {
@@ -23,14 +24,16 @@ public:
                                     e2_message_notifier&                 notif_,
                                     e2_event_manager&                    ev_mng_,
                                     e2sm_manager&                        e2sm_mngr_,
-                                    ocudulog::basic_logger&              logger_);
+                                    ocudulog::basic_logger&              logger_,
+                                    uint32_t                             max_pdu_length_ = SCTP_MAX_PDU_LENGTH);
 
   void operator()(coro_context<async_task<bool>>& ctx);
 
   static const char* name() { return "E2AP RIC Service Update Procedure"; }
 
 private:
-  void send_ric_service_update();
+  /// Returns the RIC SERVICE UPDATE of the request.
+  e2_message make_ric_service_update() const;
   void apply_accepted_functions();
 
   const e2_ric_service_update_message request;
@@ -39,6 +42,8 @@ private:
   e2_event_manager&                   ev_mng;
   e2sm_manager&                       e2sm_mngr;
   ocudulog::basic_logger&             logger;
+  /// Largest PDU that the connection to the RIC sends.
+  const uint32_t max_pdu_length;
 
   protocol_transaction_outcome_observer<asn1::e2ap::ric_service_upd_ack_s, asn1::e2ap::ric_service_upd_fail_s>
       transaction_sink;

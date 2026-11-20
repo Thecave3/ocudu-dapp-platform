@@ -31,6 +31,8 @@ class sctp_recv_notifier_factory
 public:
   bool        destroyed = false;
   byte_buffer last_sdu;
+  /// Number of SDUs that the client received.
+  unsigned nof_sdus = 0;
 
   class dummy_sctp_recv_notifier : public sctp_association_sdu_notifier
   {
@@ -41,6 +43,7 @@ public:
     bool on_new_sdu(byte_buffer sdu) override
     {
       parent.last_sdu = std::move(sdu);
+      ++parent.nof_sdus;
       return true;
     }
 
@@ -430,6 +433,89 @@ TEST_F(sctp_network_client_test, when_server_sends_a_pdu_of_20000_bytes_then_cli
   // Client receives data.
   ASSERT_TRUE(recv_notifier_factory.last_sdu.empty());
   trigger_broker();
+  ASSERT_EQ(recv_notifier_factory.last_sdu, sent_data);
+}
+
+// The non-blocking send of the E2 transport (try_send()) takes a PDU up to 65535 bytes, as on_new_sdu() does, and
+// refuses a longer one without closing the association. Related upstream merge request: ocudu!2154.
+TEST_F(sctp_network_client_test, when_client_tries_to_send_pdus_around_the_maximum_length_then_the_limit_applies)
+{
+  client_cfg.sctp.connect_addresses = {server.address};
+  client_cfg.sctp.connect_port      = server.bind_port;
+  client_cfg.sctp.dest_name         = "server";
+  client                            = create_sctp_network_client(client_cfg);
+  ASSERT_TRUE(connect_to_server());
+  auto server_recv = server.receive();
+  ASSERT_EQ(server_recv.value().sctp_assoc_change().sac_state, SCTP_COMM_UP);
+
+  std::vector<uint8_t> too_long(65536, 0x5a);
+  ASSERT_EQ(client_sender->try_send(byte_buffer::create(too_long).value()), sctp_send_result::failed);
+
+  for (size_t length : {size_t{20000}, size_t{65535}}) {
+    std::vector<uint8_t> sent_data(length);
+    std::iota(sent_data.begin(), sent_data.end(), static_cast<uint8_t>(length));
+    ASSERT_EQ(client_sender->try_send(byte_buffer::create(sent_data).value()), sctp_send_result::sent) << length;
+    server_recv = server.receive();
+    ASSERT_TRUE(server_recv.has_value());
+    ASSERT_TRUE(server_recv.value().has_data());
+    ASSERT_EQ(server_recv.value().data, sent_data) << length;
+  }
+}
+
+// The SCTP messages that a peer sends are delivered whole, up to the limit of 65535 bytes, and a longer one is dropped
+// whole: ocudu#1068.
+TEST_F(sctp_network_client_test, when_server_sends_a_message_of_the_maximum_length_then_client_receives_it_whole)
+{
+  client_cfg.sctp.connect_addresses = {server.address};
+  client_cfg.sctp.connect_port      = server.bind_port;
+  client_cfg.sctp.dest_name         = "server";
+  client                            = create_sctp_network_client(client_cfg);
+  ASSERT_TRUE(connect_to_server());
+  auto server_recv = server.receive();
+  ASSERT_EQ(server_recv.value().sctp_assoc_change().sac_state, SCTP_COMM_UP);
+  trigger_broker();
+
+  std::vector<uint8_t> sent_data(65535);
+  std::iota(sent_data.begin(), sent_data.end(), uint8_t{3});
+  ASSERT_TRUE(server.send_data(sent_data,
+                               client_cfg.sctp.ppid,
+                               (const struct sockaddr&)server_recv->msg_src_addr,
+                               server_recv->msg_src_addrlen));
+  trigger_broker();
+  ASSERT_EQ(recv_notifier_factory.nof_sdus, 1U);
+  ASSERT_EQ(recv_notifier_factory.last_sdu, sent_data);
+}
+
+TEST_F(sctp_network_client_test, when_server_sends_a_message_longer_than_the_maximum_then_client_drops_it_whole)
+{
+  client_cfg.sctp.connect_addresses = {server.address};
+  client_cfg.sctp.connect_port      = server.bind_port;
+  client_cfg.sctp.dest_name         = "server";
+  client                            = create_sctp_network_client(client_cfg);
+  ASSERT_TRUE(connect_to_server());
+  auto server_recv = server.receive();
+  ASSERT_EQ(server_recv.value().sctp_assoc_change().sac_state, SCTP_COMM_UP);
+  trigger_broker();
+
+  // The client reads the message in two parts: the first fills its buffer without ending the message.
+  std::vector<uint8_t> too_long(70000, 0x5a);
+  ASSERT_TRUE(server.send_data(too_long,
+                               client_cfg.sctp.ppid,
+                               (const struct sockaddr&)server_recv->msg_src_addr,
+                               server_recv->msg_src_addrlen));
+  trigger_broker();
+  trigger_broker();
+  ASSERT_EQ(recv_notifier_factory.nof_sdus, 0U) << "a message longer than the maximum is not delivered in parts";
+
+  // The association goes on: the next message is delivered whole.
+  std::vector<uint8_t> sent_data(20000);
+  std::iota(sent_data.begin(), sent_data.end(), uint8_t{0});
+  ASSERT_TRUE(server.send_data(sent_data,
+                               client_cfg.sctp.ppid,
+                               (const struct sockaddr&)server_recv->msg_src_addr,
+                               server_recv->msg_src_addrlen));
+  trigger_broker();
+  ASSERT_EQ(recv_notifier_factory.nof_sdus, 1U);
   ASSERT_EQ(recv_notifier_factory.last_sdu, sent_data);
 }
 
