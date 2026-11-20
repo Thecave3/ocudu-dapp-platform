@@ -113,6 +113,9 @@ private:
     f1ap_message_notifier& decorated;
   };
 
+  /// Copies a message that the F1AP sends or receives into seam msg.copy.
+  void emit_msg_copy(bool is_rx, const f1ap_message& msg);
+
   /// \brief Handle the reception of an initiating message.
   /// \param[in] msg The received initiating message.
   void handle_initiating_message(const asn1::f1ap::init_msg_s& msg);

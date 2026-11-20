@@ -10,6 +10,7 @@
 #include "../procedures/ue_creation_procedure.h"
 #include "../procedures/ue_deletion_procedure.h"
 #include "ocudu/adt/format.h"
+#include "ocudu/instrumentation/seams/seam_records.h"
 #include "ocudu/mac/mac_pdu_handler.h"
 #include "ocudu/support/async/async_no_op_task.h"
 
@@ -231,6 +232,39 @@ du_ue* du_ue_manager::find_f1ap_ue_id(gnb_du_ue_f1ap_id_t f1ap_ue_id)
   return nullptr;
 }
 
+/// Emits the record of seam \c ue.identity of a UE of the DU. Call it behind \c OCUDU_SEAM only.
+static void emit_ue_identity_seam(const du_ue& u, const du_manager_params& cfg, uint8_t event) noexcept
+{
+  using record_type = seams::ue_identity_record;
+  record_type record{};
+  record.source            = record_type::source_du;
+  record.event             = event;
+  record.du_ue_index       = static_cast<uint32_t>(u.ue_index);
+  record.pcell_index       = static_cast<uint16_t>(u.pcell_index);
+  record.plmn_bcd          = u.nr_cgi.plmn_id.to_bcd();
+  record.nci               = u.nr_cgi.nci.value();
+  record.gnb_du_ue_f1ap_id = static_cast<uint32_t>(u.f1ap_ue_id);
+  record.valid             = record_type::valid_du_ue_index | record_type::valid_pcell_index | record_type::valid_plmn |
+                 record_type::valid_nci | record_type::valid_gnb_du_ue_f1ap_id;
+  if (u.rnti != rnti_t::INVALID_RNTI) {
+    record.crnti = static_cast<uint16_t>(u.rnti);
+    record.valid |= record_type::valid_crnti;
+  }
+  if (u.pcell_index < cfg.ran.cells.size()) {
+    const du_cell_config& cell = cfg.ran.cells[u.pcell_index];
+    record.pci                 = static_cast<uint16_t>(cell.ran.pci);
+    record.tac                 = cell.tac;
+    record.valid |= record_type::valid_pci | record_type::valid_tac;
+  }
+
+  seams::seam_point where;
+  where.cell = record.pcell_index;
+  if ((record.valid & record_type::valid_crnti) != 0) {
+    where.rnti = record.crnti;
+  }
+  seams::emit(record, where);
+}
+
 expected<du_ue*, std::string> du_ue_manager::add_ue(const du_ue_context&         ue_ctx,
                                                     ue_ran_resource_configurator ue_ran_res)
 {
@@ -255,6 +289,8 @@ expected<du_ue*, std::string> du_ue_manager::add_ue(const du_ue_context&        
     rnti_to_ue_index.insert(std::make_pair(u.rnti, ue_index));
   }
 
+  OCUDU_SEAM(ue_identity, emit_ue_identity_seam(u, cfg, seams::ue_identity_record::event_add));
+
   return &u;
 }
 
@@ -263,6 +299,8 @@ void du_ue_manager::remove_ue(du_ue_index_t ue_index)
   ocudu_assert(is_du_ue_index_valid(ue_index), "Invalid ue index={}", ue_index);
   ocudu_assert(ue_db.contains(ue_index), "ue={}: Remove UE called for inexistent UE", ue_index);
   logger.debug("ue={}: Removing UE context", ue_index);
+
+  OCUDU_SEAM(ue_identity, emit_ue_identity_seam(ue_db[ue_index], cfg, seams::ue_identity_record::event_remove));
 
   // Erase synchronously so ue_db/find_ue reflect the removal immediately.
   rnti_to_ue_index.erase(ue_db[ue_index].rnti);
@@ -291,4 +329,6 @@ void du_ue_manager::update_crnti(du_ue_index_t ue_index, rnti_t crnti)
 
   // Update UE context with new C-RNTI.
   u.rnti = crnti;
+
+  OCUDU_SEAM(ue_identity, emit_ue_identity_seam(u, cfg, seams::ue_identity_record::event_update));
 }

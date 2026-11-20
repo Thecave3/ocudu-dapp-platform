@@ -15,6 +15,7 @@
 #include "ocudu/adt/byte_buffer.h"
 #include "ocudu/adt/byte_buffer_chain.h"
 #include "ocudu/adt/ring_buffer.h"
+#include "ocudu/instrumentation/seams/seam_summary.h"
 #include "ocudu/pdcp/pdcp_config.h"
 #include "ocudu/pdcp/pdcp_rx.h"
 #include "ocudu/rohc/rohc_factory.h"
@@ -281,6 +282,29 @@ private:
   pdcp_rx_metrics          metrics;
   pdcp_metrics_aggregator& metrics_agg;
   unique_timer             metrics_timer;
+
+  // Seams pdcp.ul and pdcp.event. The methods run only while one of them is armed.
+
+  /// Summary of the current window of seam pdcp.ul.
+  seams::summary_window<seams::pdcp_ul_record> seam_window;
+  /// Closes the window of seam pdcp.ul.
+  unique_timer seam_timer;
+  /// COUNTs skipped by the current expiry of t-Reordering.
+  uint32_t seam_nof_lost = 0;
+
+  void                   seam_init(uint32_t ue_index);
+  seams::pdcp_ul_record* seam_add();
+  void                   seam_close(uint8_t extra_flags);
+  void                   seam_event(uint8_t event, uint32_t count, uint32_t bytes, uint32_t delay_us, uint32_t value);
+  void                   seam_data_pdu(uint32_t bytes);
+  void                   seam_control_pdu(uint32_t bytes);
+  void                   seam_pdu_dropped(uint32_t count, uint32_t bytes, uint32_t reason);
+  void                   seam_integrity_failed(uint32_t count);
+  void                   seam_sdu_delivered(uint32_t count, uint32_t bytes, uint64_t delay_ns);
+  void                   seam_lost();
+  void                   seam_reordering_timeout_begin();
+  void                   seam_reordering_timeout_end();
+  void                   seam_reestablished();
 
   void log_state(ocudulog::basic_levels level) { logger.log(level, "RX entity state. {}", st); }
 };

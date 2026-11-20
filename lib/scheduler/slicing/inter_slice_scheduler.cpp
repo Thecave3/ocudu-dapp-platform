@@ -8,6 +8,8 @@
 #include "../policy/scheduler_policy_factory.h"
 #include "../ue_scheduling/ue_cell_grid_allocator.h"
 #include "ocudu/adt/static_vector.h"
+#include "ocudu/instrumentation/seams/seam_point_helpers.h"
+#include "ocudu/instrumentation/seams/seam_records.h"
 #include "ocudu/ocudulog/ocudulog.h"
 #include "ocudu/scheduler/config/pusch_td_resource_indices.h"
 #include "ocudu/scheduler/dapp/scheduler_dapp_policy.h"
@@ -678,6 +680,30 @@ void inter_slice_scheduler::fill_slice_state(ran_slice_id_t id, slot_point slot,
   out.max_rbs   = static_cast<uint16_t>(cfg.rbs.max());
   out.pdsch_rbs = static_cast<uint16_t>(inst.nof_pdsch_rbs_allocated(slot));
   out.pusch_rbs = static_cast<uint16_t>(inst.nof_pusch_rbs_allocated(slot));
+}
+
+void inter_slice_scheduler::emit_slice_allocation_seam(slot_point slot) const noexcept
+{
+  const seams::seam_point where = seams::make_seam_point(cell_cfg.cell_index, slot);
+  // The number of slices of a cell bounds the loop.
+  for (unsigned i = 0, e = slices.size(); i != e; ++i) {
+    slot_snapshot_slice state;
+    fill_slice_state(ran_slice_id_t{static_cast<uint8_t>(i)}, slot, state);
+    seams::slice_allocation_record record{};
+    record.plmn_bcd     = state.plmn_bcd;
+    record.sd           = state.sd;
+    record.sst          = state.sst;
+    record.slice_id     = state.slice_id;
+    record.priority     = state.priority;
+    record.nof_slices   = static_cast<uint8_t>(e);
+    record.ded_rbs      = state.ded_rbs;
+    record.min_rbs      = state.min_rbs;
+    record.max_rbs      = state.max_rbs;
+    record.pdsch_rbs    = state.pdsch_rbs;
+    record.pusch_rbs    = state.pusch_rbs;
+    record.cell_nof_rbs = static_cast<uint16_t>(cell_cfg.nof_dl_prbs);
+    seams::emit(record, where);
+  }
 }
 
 template <bool IsDownlink>

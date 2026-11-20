@@ -8,8 +8,10 @@
 #include "tests/ocudu_test_requirements.h"
 #include "tests/test_doubles/f1ap/f1ap_test_messages.h"
 #include "tests/test_doubles/rrc/rrc_test_messages.h"
+#include "tests/unittests/instrumentation/seam_test_helpers.h"
 #include "ocudu/adt/format.h"
 #include "ocudu/asn1/rrc_nr/dl_dcch_msg.h"
+#include "ocudu/instrumentation/seams/seam_records.h"
 #include "ocudu/support/async/async_test_utils.h"
 #include <gtest/gtest.h>
 
@@ -243,4 +245,53 @@ TEST_F(rrc_ue_reconfig, when_meas_gap_cfg_in_request_without_meas_cfg_then_rrc_m
   ASSERT_EQ(recfg.meas_cfg.meas_gap_cfg.gap_fr2.setup().gap_offset, 5);
   ASSERT_EQ(recfg.meas_cfg.meas_obj_to_add_mod_list.size(), 0);
   ASSERT_EQ(recfg.meas_cfg.meas_id_to_add_mod_list.size(), 0);
+}
+
+// Seam rrc.procedure: an RRC reconfiguration reports its start and its outcome, and an RRC release the message.
+TEST_F(rrc_ue_reconfig, rrc_reconfiguration_and_release_reach_the_procedure_seam)
+{
+  using rec = seams::rrc_procedure_record;
+  seams::seam_collector<rec> collector;
+
+  rrc_reconfiguration_procedure_request args = generate_rrc_reconfiguration_procedure_request();
+  async_task<bool>         t = get_rrc_ue_control_message_handler()->handle_rrc_reconfiguration_request(args);
+  lazy_task_launcher<bool> t_launcher(t);
+  ASSERT_FALSE(t.ready());
+  ASSERT_EQ(collector.drain(), 1U);
+  EXPECT_EQ(collector.records[0].procedure, rec::procedure_reconfiguration);
+  EXPECT_EQ(collector.records[0].event, rec::event_started);
+
+  receive_reconfig_complete();
+  ASSERT_TRUE(t.ready());
+  ASSERT_EQ(collector.drain(), 1U);
+  EXPECT_EQ(collector.records[1].procedure, rec::procedure_reconfiguration);
+  EXPECT_EQ(collector.records[1].event, rec::event_completed);
+  EXPECT_EQ(collector.records[1].outcome, rec::outcome_success);
+
+  // The RRC Release message.
+  get_rrc_ue_control_message_handler()->get_rrc_ue_release_context(true, std::nullopt, std::nullopt, std::nullopt);
+  ASSERT_EQ(collector.drain(), 2U);
+  EXPECT_EQ(collector.records[2].procedure, rec::procedure_release);
+  EXPECT_EQ(collector.records[2].event, rec::event_started);
+  EXPECT_EQ(collector.records[3].procedure, rec::procedure_release);
+  EXPECT_EQ(collector.records[3].event, rec::event_completed);
+  EXPECT_EQ(collector.records[3].outcome, rec::outcome_success);
+}
+
+// An RRC reconfiguration that the UE answers with another message is reported as failed.
+TEST_F(rrc_ue_reconfig, a_failed_rrc_reconfiguration_reaches_the_procedure_seam_as_a_failure)
+{
+  using rec = seams::rrc_procedure_record;
+  seams::seam_collector<rec> collector;
+
+  rrc_reconfiguration_procedure_request args = generate_rrc_reconfiguration_procedure_request();
+  async_task<bool>         t = get_rrc_ue_control_message_handler()->handle_rrc_reconfiguration_request(args);
+  lazy_task_launcher<bool> t_launcher(t);
+  receive_ul_dcch_msg(test_helpers::create_ue_capability_info(1));
+  ASSERT_TRUE(t.ready());
+  ASSERT_FALSE(t.get());
+  ASSERT_EQ(collector.drain(), 2U);
+  EXPECT_EQ(collector.records[1].procedure, rec::procedure_reconfiguration);
+  EXPECT_EQ(collector.records[1].event, rec::event_completed);
+  EXPECT_EQ(collector.records[1].outcome, rec::outcome_failure);
 }

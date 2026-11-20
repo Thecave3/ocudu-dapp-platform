@@ -5,8 +5,10 @@
 
 #include "tests/ocudu_test_requirements.h"
 #include "tests/unittests/cu_cp/test_helpers.h"
+#include "tests/unittests/instrumentation/seam_test_helpers.h"
 #include "ue_manager_test_helpers.h"
 #include "ocudu/adt/format.h"
+#include "ocudu/instrumentation/seams/seam_records.h"
 #include "ocudu/ran/plmn_identity.h"
 #include <gtest/gtest.h>
 
@@ -95,6 +97,50 @@ TEST_F(ue_manager_test, when_valid_du_context_added_at_creation_then_ue_added)
 
   // Check that the number of DU UEs is 1.
   ASSERT_EQ(ue_mng.get_nof_du_ues(du_index), 1U);
+}
+
+TEST_F(ue_manager_test, ue_identity_seam_follows_the_life_of_a_ue)
+{
+  using record_type = seams::ue_identity_record;
+  seams::seam_collector<record_type> seam;
+
+  const cu_cp_ue_index_t ue_index = ue_mng.add_ue(cu_cp_du_index_t::min);
+  ASSERT_NE(ue_index, cu_cp_ue_index_t::invalid);
+  ASSERT_TRUE(ue_mng.update_ue_context(ue_index, gnb_du_id_t::min, MIN_PCI, to_rnti(0x4601), MIN_DU_CELL_INDEX));
+  ASSERT_TRUE(ue_mng.set_plmn(ue_index, plmn_identity::test_value()));
+  ue_mng.remove_ue(ue_index);
+
+  ASSERT_EQ(seam.drain(), 4U);
+  for (const record_type& record : seam.records) {
+    EXPECT_EQ(record.source, record_type::source_cu_cp);
+    EXPECT_EQ(record.cu_cp_ue_index, static_cast<uint64_t>(ue_index));
+    EXPECT_EQ(record.cu_cp_du_index, static_cast<uint16_t>(cu_cp_du_index_t::min));
+    EXPECT_NE(record.valid & record_type::valid_cu_cp_ue_index, 0U);
+    EXPECT_EQ(record.valid & record_type::valid_du_ue_index, 0U) << "The CU-CP does not know the UE index of the DU";
+  }
+
+  // Creation: the C-RNTI and the PCI are not known yet.
+  EXPECT_EQ(seam.records[0].event, record_type::event_add);
+  EXPECT_EQ(seam.records[0].valid & (record_type::valid_crnti | record_type::valid_pci), 0U);
+  EXPECT_EQ(seam.headers[0].rnti, seams::seam_point::none);
+
+  // The DU context brings the keys that join the record with those of the DU.
+  EXPECT_EQ(seam.records[1].event, record_type::event_update);
+  const uint16_t du_keys =
+      record_type::valid_crnti | record_type::valid_pci | record_type::valid_gnb_du_id | record_type::valid_pcell_index;
+  EXPECT_EQ(seam.records[1].valid & du_keys, du_keys);
+  EXPECT_EQ(seam.records[1].crnti, 0x4601U);
+  EXPECT_EQ(seam.records[1].pci, static_cast<uint16_t>(MIN_PCI));
+  EXPECT_EQ(seam.records[1].gnb_du_id, static_cast<uint64_t>(gnb_du_id_t::min));
+  EXPECT_EQ(seam.records[1].pcell_index, static_cast<uint16_t>(MIN_DU_CELL_INDEX));
+  EXPECT_EQ(seam.headers[1].rnti, 0x4601U);
+
+  EXPECT_EQ(seam.records[2].event, record_type::event_update);
+  EXPECT_EQ(seam.records[2].plmn_bcd, plmn_identity::test_value().to_bcd());
+
+  EXPECT_EQ(seam.records[3].event, record_type::event_remove);
+  EXPECT_EQ(seam.records[3].crnti, 0x4601U);
+  EXPECT_EQ(seam.records[3].pci, static_cast<uint16_t>(MIN_PCI));
 }
 
 /// Test successful creation of a DU UE.

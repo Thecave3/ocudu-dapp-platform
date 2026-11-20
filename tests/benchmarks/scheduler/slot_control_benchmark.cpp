@@ -95,5 +95,8 @@ int main(int argc, char** argv)
   std::printf("  slot start: clock, empty mailbox                  : %8.1f\n", measure(nof_slots, 0));
   std::printf("  submit, apply and poll 1 actuation per slot       : %8.1f\n", measure(nof_slots, 1));
   std::printf("  submit, apply and poll 64 actuations per slot     : %8.1f\n", measure(nof_slots / 16, 64));
+  std::printf("Slot control memory of one cell: %zu bytes, of which two slot snapshots of %zu bytes each\n",
+              sizeof(slot_cell_control_impl),
+              sizeof(slot_snapshot));
   return 0;
 }

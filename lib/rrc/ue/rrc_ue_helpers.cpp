@@ -10,6 +10,7 @@
 #include "ocudu/asn1/rrc_nr/ul_ccch_msg_ies.h"
 #include "ocudu/asn1/rrc_nr/ul_dcch_msg.h"
 #include "ocudu/asn1/rrc_nr/ul_dcch_msg_ies.h"
+#include "ocudu/instrumentation/seams/seam_msg_copy.h"
 #include "ocudu/lpp/reference_location.h"
 #include "ocudu/rrc/rrc_ue.h"
 #include "ocudu/rrc/ue_cap_utils.h"
@@ -70,6 +71,84 @@ template void ocudu::ocucp::log_rrc_message<asn1::rrc_nr::dl_dcch_msg_s>(rrc_ue_
                                                                          const asn1::rrc_nr::dl_dcch_msg_s& msg,
                                                                          srb_id_t                           srb_id,
                                                                          const char*                        msg_type);
+
+/// Logical channels of the RRC messages, numbered as RRCclass-NR of O-RAN.WG3.E2SM.
+static uint8_t rrc_msg_copy_class(const asn1::rrc_nr::ul_ccch_msg_s& /**/)
+{
+  return seams::msg_copy_record::rrc_ul_ccch;
+}
+static uint8_t rrc_msg_copy_class(const asn1::rrc_nr::ul_dcch_msg_s& /**/)
+{
+  return seams::msg_copy_record::rrc_ul_dcch;
+}
+static uint8_t rrc_msg_copy_class(const asn1::rrc_nr::dl_ccch_msg_s& /**/)
+{
+  return seams::msg_copy_record::rrc_dl_ccch;
+}
+static uint8_t rrc_msg_copy_class(const asn1::rrc_nr::dl_dcch_msg_s& /**/)
+{
+  return seams::msg_copy_record::rrc_dl_dcch;
+}
+
+template <class T>
+void ocudu::ocucp::emit_rrc_msg_copy(cu_cp_ue_index_t  ue_index,
+                                     rnti_t            c_rnti,
+                                     const direction_t dir,
+                                     byte_buffer_view  pdu,
+                                     const T&          msg,
+                                     srb_id_t          srb_id)
+{
+  using rec      = seams::msg_copy_record;
+  using choice_t = std::decay_t<decltype(msg.msg)>;
+  // Built on the stack: the record holds the octets of the message.
+  rec record;
+  seams::reset_msg_copy(record, rec::interface_rrc, dir == Rx ? rec::direction_incoming : rec::direction_outgoing);
+  record.message_type   = rrc_msg_copy_class(msg);
+  record.procedure_code = msg.msg.type().value == choice_t::types_opts::c1
+                              ? static_cast<uint16_t>(msg.msg.c1().type().value)
+                              : rec::rrc_message_extension;
+  record.srb            = static_cast<uint8_t>(srb_id);
+  record.valid          = rec::valid_srb;
+  if (ue_index != cu_cp_ue_index_t::invalid) {
+    record.cu_cp_ue_index = static_cast<uint64_t>(ue_index);
+    record.valid |= rec::valid_cu_cp_ue_index;
+  }
+  seams::seam_point where;
+  if (c_rnti != rnti_t::INVALID_RNTI) {
+    record.crnti = static_cast<uint16_t>(c_rnti);
+    record.valid |= rec::valid_crnti;
+    where.rnti = record.crnti;
+  }
+  seams::set_msg_copy_octets(record, pdu);
+  seams::emit(record, where);
+}
+template void ocudu::ocucp::emit_rrc_msg_copy<asn1::rrc_nr::ul_ccch_msg_s>(cu_cp_ue_index_t                   ue_index,
+                                                                           rnti_t                             c_rnti,
+                                                                           const direction_t                  dir,
+                                                                           byte_buffer_view                   pdu,
+                                                                           const asn1::rrc_nr::ul_ccch_msg_s& msg,
+                                                                           srb_id_t                           srb_id);
+
+template void ocudu::ocucp::emit_rrc_msg_copy<asn1::rrc_nr::ul_dcch_msg_s>(cu_cp_ue_index_t                   ue_index,
+                                                                           rnti_t                             c_rnti,
+                                                                           const direction_t                  dir,
+                                                                           byte_buffer_view                   pdu,
+                                                                           const asn1::rrc_nr::ul_dcch_msg_s& msg,
+                                                                           srb_id_t                           srb_id);
+
+template void ocudu::ocucp::emit_rrc_msg_copy<asn1::rrc_nr::dl_ccch_msg_s>(cu_cp_ue_index_t                   ue_index,
+                                                                           rnti_t                             c_rnti,
+                                                                           const direction_t                  dir,
+                                                                           byte_buffer_view                   pdu,
+                                                                           const asn1::rrc_nr::dl_ccch_msg_s& msg,
+                                                                           srb_id_t                           srb_id);
+
+template void ocudu::ocucp::emit_rrc_msg_copy<asn1::rrc_nr::dl_dcch_msg_s>(cu_cp_ue_index_t                   ue_index,
+                                                                           rnti_t                             c_rnti,
+                                                                           const direction_t                  dir,
+                                                                           byte_buffer_view                   pdu,
+                                                                           const asn1::rrc_nr::dl_dcch_msg_s& msg,
+                                                                           srb_id_t                           srb_id);
 
 static void decode_redcap_capabilities(rrc_ue_capabilities_t& capabilities, const asn1::rrc_nr::ue_nr_cap_s& ue_cap)
 {

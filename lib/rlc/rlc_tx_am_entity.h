@@ -174,9 +174,11 @@ public:
     if (not stopped_upper) {
       stopped_upper = true;
       high_metrics_timer.stop();
+      seam.stop_upper();
       // stop lower part (e.g. timers) from cell executor
       if (!pcell_executor.execute([this]() {
             stopped_lower = true;
+            seam.stop_lower();
             poll_retransmit_timer.stop();
             low_metrics_timer.stop();
           })) {

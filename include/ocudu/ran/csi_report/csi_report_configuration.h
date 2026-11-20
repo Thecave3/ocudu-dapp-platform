@@ -82,6 +82,8 @@ struct csi_report_configuration {
   csi_report_quantities quantities;
   /// Subband configuration parameters. Set to \c std::nullopt for no subband reporting.
   std::optional<csi_report_subband_configuration> subband;
+  /// Identifier of the report configuration, \e CSI-ReportConfigId in TS 38.331 Section 6.3.2. Values: {0, ..., 47}.
+  uint8_t report_cfg_id = 0;
 };
 
 inline const char* to_string(csi_report_quantities quantities)

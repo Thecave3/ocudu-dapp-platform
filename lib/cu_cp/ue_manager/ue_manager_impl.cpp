@@ -6,6 +6,7 @@
 #include "ue_manager_impl.h"
 #include "ocudu/adt/format.h"
 #include "ocudu/cu_cp/security_manager_config.h"
+#include "ocudu/instrumentation/seams/seam_records.h"
 
 using namespace ocudu;
 using namespace ocucp;
@@ -37,6 +38,42 @@ ue_manager::ue_manager(const ue_manager_config& cfg, const ue_manager_dependenci
 void ue_manager::stop()
 {
   ue_task_scheds.stop();
+}
+
+/// Emits the record of seam \c ue.identity of a UE of the CU-CP. Call it behind \c OCUDU_SEAM only.
+static void emit_ue_identity_seam(cu_cp_ue& ue, uint8_t event) noexcept
+{
+  using record_type            = seams::ue_identity_record;
+  const cu_cp_ue_context& ctxt = ue.get_ue_context();
+  record_type             record{};
+  record.source         = record_type::source_cu_cp;
+  record.event          = event;
+  record.cu_cp_ue_index = static_cast<uint64_t>(ue.get_ue_index());
+  record.cu_cp_du_index = static_cast<uint16_t>(ctxt.du_idx);
+  record.plmn_bcd       = ctxt.plmn.to_bcd();
+  record.valid = record_type::valid_cu_cp_ue_index | record_type::valid_cu_cp_du_index | record_type::valid_plmn;
+  if (ctxt.crnti != rnti_t::INVALID_RNTI) {
+    record.crnti = static_cast<uint16_t>(ctxt.crnti);
+    record.valid |= record_type::valid_crnti;
+  }
+  if (ue.get_pci() != INVALID_PCI) {
+    record.pci = static_cast<uint16_t>(ue.get_pci());
+    record.valid |= record_type::valid_pci;
+  }
+  if (ctxt.du_id != gnb_du_id_t::invalid) {
+    record.gnb_du_id = static_cast<uint64_t>(ctxt.du_id);
+    record.valid |= record_type::valid_gnb_du_id;
+  }
+  if (ue.get_pcell_index() != INVALID_DU_CELL_INDEX) {
+    record.pcell_index = static_cast<uint16_t>(ue.get_pcell_index());
+    record.valid |= record_type::valid_pcell_index;
+  }
+
+  seams::seam_point where;
+  if ((record.valid & record_type::valid_crnti) != 0) {
+    where.rnti = record.crnti;
+  }
+  seams::emit(record, where);
 }
 
 cu_cp_ue_index_t ue_manager::add_ue(cu_cp_du_index_t du_index)
@@ -71,6 +108,8 @@ cu_cp_ue_index_t ue_manager::add_ue(cu_cp_du_index_t du_index)
           cu_cp_ue_dependencies{.timers = timers, .task_exec = cu_cp_executor, .task_sched = std::move(ue_sched)}));
 
   logger.info("ue={} du_index={}: Created new CU-CP UE", ue_index, du_index);
+
+  OCUDU_SEAM(ue_identity, emit_ue_identity_seam(ues.at(ue_index), seams::ue_identity_record::event_add));
 
   return ue_index;
 }
@@ -129,6 +168,8 @@ bool ue_manager::update_ue_context(cu_cp_ue_index_t                   ue_index,
   // Add PCI and RNTI to lookup.
   pci_rnti_to_ue_index.emplace(std::make_tuple(pci, rnti), ue_index);
 
+  OCUDU_SEAM(ue_identity, emit_ue_identity_seam(ue, seams::ue_identity_record::event_update));
+
   logger.debug("ue={}: Updated UE with gnb_du_id={} pci={} rnti={} pcell_index={}",
                ue_index,
                fmt::underlying(du_id),
@@ -150,6 +191,8 @@ void ue_manager::remove_ue(cu_cp_ue_index_t ue_index)
     logger.warning("ue={}: Remove UE called for inexistent UE", ue_index);
     return;
   }
+
+  OCUDU_SEAM(ue_identity, emit_ue_identity_seam(ues.at(ue_index), seams::ue_identity_record::event_remove));
 
   // Remove UE from lookups.
   pci_t pci = ues.at(ue_index).get_pci();
@@ -198,6 +241,8 @@ bool ue_manager::set_plmn(cu_cp_ue_index_t ue_index, const plmn_identity& plmn)
   }
 
   ues.at(ue_index).get_ue_context().plmn = plmn;
+
+  OCUDU_SEAM(ue_identity, emit_ue_identity_seam(ues.at(ue_index), seams::ue_identity_record::event_update));
   logger.debug("ue={}: Set PLMN to {}", ue_index, plmn);
   return true;
 }

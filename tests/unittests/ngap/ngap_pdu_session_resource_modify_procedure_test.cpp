@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: BSD-3-Clause-Open-MPI
 // Portions of this file may implement 3GPP specifications, which may be subject to additional licensing requirements.
 
+#include "ngap_seam_test_helpers.h"
 #include "ngap_test_helpers.h"
 #include "tests/test_doubles/utils/test_rng.h"
 #include "ocudu/adt/format.h"
@@ -170,4 +171,27 @@ TEST_F(ngap_pdu_session_resource_modify_procedure_test,
   ngap->handle_message(pdu_session_resource_modify_request);
 
   ASSERT_TRUE(was_error_indication_sent());
+}
+
+// Seam ngap.procedure: a PDU Session Resource Modify leaves a record at its start and one at its end.
+TEST_F(ngap_pdu_session_resource_modify_procedure_test, pdu_session_resource_modify_reaches_the_procedure_seam)
+{
+  using rec                       = seams::ngap_procedure_record;
+  pdu_session_id_t pdu_session_id = uint_to_pdu_session_id(1);
+  cu_cp_ue_index_t ue_index       = this->start_procedure(pdu_session_id);
+  auto&            ue             = test_ues.at(ue_index);
+
+  seams::seam_collector<rec> collector;
+  EXPECT_EQ(collector.drain(), 0U);
+  ngap->handle_message(generate_valid_pdu_session_resource_modify_request_message(
+      ue.amf_ue_id.value(), ue.ran_ue_id.value(), pdu_session_id));
+  ASSERT_TRUE(was_pdu_session_resource_modify_request_valid());
+  ASSERT_EQ(collector.drain(), 2U);
+  expect_ngap_procedure_records(collector.records,
+                                0,
+                                rec::procedure_pdu_session_resource_modify,
+                                rec::outcome_success,
+                                ue_index,
+                                static_cast<uint64_t>(ue.amf_ue_id.value()),
+                                static_cast<uint64_t>(ue.ran_ue_id.value()));
 }

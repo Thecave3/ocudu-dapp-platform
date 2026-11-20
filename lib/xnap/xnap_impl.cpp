@@ -121,6 +121,7 @@ void xnap_impl::handle_message(const xnap_message& msg)
           }
         });
         log_xnap_pdu(logger, logger.debug.enabled(), true, msg.pdu);
+        OCUDU_SEAM(msg_copy, emit_xnap_msg_copy(true, msg.pdu));
         switch (msg.pdu.type().value) {
           case xnap_pdu_c::types_opts::init_msg:
             handle_initiating_message(msg.pdu.init_msg());

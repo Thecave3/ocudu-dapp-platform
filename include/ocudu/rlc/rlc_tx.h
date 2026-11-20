@@ -183,5 +183,9 @@ public:
   /// \brief Method called by RLC bearer whenever its buffer state is updated and the respective result
   /// needs to be forwarded to lower layers.
   virtual void on_buffer_state_update(const rlc_buffer_state& bsr) = 0;
+
+  /// \brief Method called by RLC bearer when it evaluated its buffer state and holds it back from the lower layers,
+  /// while seam \c rlc.dl_buffer_state is armed.
+  virtual void on_buffer_state_withheld(const rlc_buffer_state& bsr) {}
 };
 } // namespace ocudu

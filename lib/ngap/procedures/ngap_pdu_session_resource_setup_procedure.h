@@ -8,6 +8,7 @@
 #include "../ngap_validators/ngap_validators.h"
 #include "../ue_context/ngap_ue_context.h"
 #include "metrics/ngap_metrics_aggregator.h"
+#include "ngap_procedure_seam.h"
 #include "ocudu/ngap/ngap.h"
 #include "ocudu/support/async/async_task.h"
 
@@ -46,6 +47,8 @@ private:
   // the procedure must not hold references into it.
   const ngap_ue_ids ue_ids;
   ngap_ue_logger    logger;
+  /// Reports the start and the end of the procedure to seam \c ngap.procedure.
+  ngap_procedure_seam seam{seams::ngap_procedure_record::procedure_pdu_session_resource_setup};
 
   cu_cp_ue_context_release_request ue_context_release_request;
 

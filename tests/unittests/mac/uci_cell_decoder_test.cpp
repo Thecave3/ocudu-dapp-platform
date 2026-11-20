@@ -7,6 +7,8 @@
 #include "mac_test_helpers.h"
 #include "tests/ocudu_test_requirements.h"
 #include "tests/test_doubles/scheduler/scheduler_config_helper.h"
+#include "tests/unittests/instrumentation/seam_test_helpers.h"
+#include "ocudu/instrumentation/seams/seam_records.h"
 #include "ocudu/scheduler/result/sched_result_grid.h"
 #include "ocudu/support/executors/manual_task_worker.h"
 #include <gtest/gtest.h>
@@ -31,7 +33,9 @@ protected:
             .nof_reported_rs      = 1,
             .pmi_codebook         = pmi_codebook_two_port{},
             .ri_restriction       = ri_restriction_type({true, true}),
-            .quantities           = csi_report_quantities::cri_ri_pmi_cqi};
+            .quantities           = csi_report_quantities::cri_ri_pmi_cqi,
+            .subband              = std::nullopt,
+            .report_cfg_id        = 7};
   }
 
   uci_cell_decoder_aperiodic_csi_test() : decoder(make_cell_cfg(), rnti_table, rlf_handler)
@@ -130,4 +134,48 @@ TEST_F(uci_cell_decoder_aperiodic_csi_test, when_csi_part2_is_absent_then_report
   const auto& pusch_pdu = std::get<uci_indication::uci_pdu::uci_pusch_pdu>(ind.ucis[0].pdu);
   ASSERT_TRUE(pusch_pdu.csi.has_value());
   ASSERT_FALSE(pusch_pdu.csi->valid) << "A partial CSI report must not be taken into account";
+}
+
+// The MAC knows the CSI report configuration of a UCI. An armed seam carries its identifier with the bits as received.
+TEST_F(uci_cell_decoder_aperiodic_csi_test, raw_csi_seam_carries_the_bits_and_the_report_configuration)
+{
+  // Unarmed, the decoder emits nothing.
+  mac_uci_pdu::pusch_type::csi_information csi2;
+  csi2.is_valid = true;
+  csi2.payload.resize(1);
+  csi2.payload.set(0);
+  decoder.decode_uci(make_uci_ind(csi2));
+
+  seams::seam_collector<seams::uci_csi_raw_record> collector;
+  EXPECT_EQ(collector.drain(), 0U);
+
+  decoder.decode_uci(make_uci_ind(csi2));
+  ASSERT_EQ(collector.drain(), 1U);
+  const auto& record = collector.records[0];
+  EXPECT_EQ(record.du_ue_index, static_cast<uint16_t>(ue_idx));
+  EXPECT_EQ(record.rnti, static_cast<uint16_t>(test_rnti));
+  EXPECT_EQ(record.report_cfg_id, 7);
+  EXPECT_EQ(record.channel, seams::uci_csi_raw_record::channel_pusch);
+  EXPECT_EQ(record.flags, seams::uci_csi_raw_record::flag_part2_present);
+  // Five bits set, first bit first.
+  EXPECT_EQ(record.part1_nof_bits, 5U);
+  EXPECT_EQ(record.part1[0], 0xf8);
+  EXPECT_EQ(record.part2_nof_bits, 1U);
+  EXPECT_EQ(record.part2[0], 0x80);
+  EXPECT_EQ(collector.headers[0].rnti, static_cast<uint16_t>(test_rnti));
+  EXPECT_EQ(collector.headers[0].sfn, sl_rx.sfn());
+  EXPECT_EQ(collector.headers[0].slot, sl_rx.slot_index());
+
+  // A report whose second part the PHY did not detect is copied without it.
+  csi2.is_valid = false;
+  decoder.decode_uci(make_uci_ind(csi2));
+  ASSERT_EQ(collector.drain(), 1U);
+  EXPECT_EQ(collector.records[1].flags, 0);
+  EXPECT_EQ(collector.records[1].part2_nof_bits, 0U);
+
+  // A report that the PHY did not decode is not copied.
+  mac_uci_indication_message invalid = make_uci_ind(std::nullopt);
+  std::get<mac_uci_pdu::pusch_type>(invalid.ucis[0].pdu).csi_part1_info->is_valid = false;
+  decoder.decode_uci(invalid);
+  EXPECT_EQ(collector.drain(), 0U);
 }

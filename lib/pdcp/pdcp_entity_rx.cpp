@@ -99,6 +99,8 @@ pdcp_entity_rx::pdcp_entity_rx(uint32_t                        ue_index,
 
   // Create ROHC decompressor if needed.
   init_header_decompression();
+
+  seam_init(ue_index);
 }
 
 pdcp_entity_rx::~pdcp_entity_rx()
@@ -110,6 +112,8 @@ void pdcp_entity_rx::stop()
 {
   if (not stopped) {
     stopped = true;
+    seam_close(seams::pdcp_ul_record::flag_stopped);
+    seam_timer.stop();
     reordering_timer.stop();
     token_mngr.stop();
     metrics_timer.stop();
@@ -200,6 +204,7 @@ void pdcp_entity_rx::handle_pdu(byte_buffer_chain buf)
       logger.log_warning("Dropping PDU. Entity is stopped");
     }
     metrics.add_dropped_pdus(1);
+    OCUDU_SEAM2(pdcp_ul, pdcp_event, seam_pdu_dropped(0, buf.length(), seams::pdcp_event_record::drop_stopped));
     return;
   }
 
@@ -210,6 +215,7 @@ void pdcp_entity_rx::handle_pdu(byte_buffer_chain buf)
   }
 
   if (buffering) {
+    const uint32_t pdu_len = buf.length();
     if (not pdu_buffer.try_push(std::move(buf))) {
       if (cfg.custom.warn_on_drop) {
         logger.log_warning("Dropping PDU. SDU buffer is full");
@@ -217,6 +223,7 @@ void pdcp_entity_rx::handle_pdu(byte_buffer_chain buf)
         logger.log_debug("Dropping PDU. SDU buffer is full");
       }
       metrics.add_dropped_pdus(1);
+      OCUDU_SEAM2(pdcp_ul, pdcp_event, seam_pdu_dropped(0, pdu_len, seams::pdcp_event_record::drop_buffer_full));
       return;
     }
     logger.log_debug("Buffered PDU. Entity is paused");
@@ -232,6 +239,7 @@ void pdcp_entity_rx::handle_pdu(byte_buffer_chain buf)
   // Sanity check
   if (buf.empty()) {
     metrics.add_dropped_pdus(1);
+    OCUDU_SEAM2(pdcp_ul, pdcp_event, seam_pdu_dropped(0, 0, seams::pdcp_event_record::drop_other));
     logger.log_error("Dropping empty PDU.");
     return;
   }
@@ -240,6 +248,7 @@ void pdcp_entity_rx::handle_pdu(byte_buffer_chain buf)
   const size_t max_pdu_len = hdr_len_bytes + PDCP_SDU_MAX_SIZE + security::sec_mac_len;
   if (OCUDU_UNLIKELY(buf.length() > max_pdu_len)) {
     metrics.add_dropped_pdus(1);
+    OCUDU_SEAM2(pdcp_ul, pdcp_event, seam_pdu_dropped(0, buf.length(), seams::pdcp_event_record::drop_too_large));
     logger.log_warning("Dropping PDU. Cause: PDU too large. pdu_len={} max_pdu_len={}", buf.length(), max_pdu_len);
     return;
   }
@@ -247,6 +256,7 @@ void pdcp_entity_rx::handle_pdu(byte_buffer_chain buf)
   auto pdu_copy = buf.deep_copy();
   if (not pdu_copy.has_value()) {
     metrics.add_dropped_pdus(1);
+    OCUDU_SEAM2(pdcp_ul, pdcp_event, seam_pdu_dropped(0, buf.length(), seams::pdcp_event_record::drop_other));
     logger.log_error("Dropping PDU: Copy failed. pdu_len={}", buf.length());
     return;
   }
@@ -294,6 +304,7 @@ void pdcp_entity_rx::reestablish(security::sec_128_as_config sec_cfg)
   // - for UM DRBs and AM DRBs, reset the EHC protocol for downlink if drb-ContinueEHC-DL is not configured in
   //   TS 38.331 [3];
   init_header_decompression();
+  OCUDU_SEAM2(pdcp_ul, pdcp_event, seam_reestablished());
 
   // - for UM DRBs and SRBs, set RX_NEXT and RX_DELIV to the initial value;
   if (is_srb() || is_um()) {
@@ -311,10 +322,12 @@ void pdcp_entity_rx::handle_data_pdu(byte_buffer pdu, std::chrono::steady_clock:
 {
   // Count all received data PDUs.
   metrics.add_data_pdus(1, pdu.length());
+  OCUDU_SEAM2(pdcp_ul, pdcp_event, seam_data_pdu(pdu.length()));
 
   // Sanity check
   if (pdu.length() <= hdr_len_bytes) {
     metrics.add_dropped_pdus(1);
+    OCUDU_SEAM2(pdcp_ul, pdcp_event, seam_pdu_dropped(0, pdu.length(), seams::pdcp_event_record::drop_other));
     logger.log_error(pdu.begin(), pdu.end(), "RX PDU too small. pdu_len={} hdr_len={}", pdu.length(), hdr_len_bytes);
     return;
   }
@@ -325,6 +338,7 @@ void pdcp_entity_rx::handle_data_pdu(byte_buffer pdu, std::chrono::steady_clock:
   pdcp_data_pdu_header hdr = {};
   if (not read_data_pdu_header(hdr, pdu)) {
     metrics.add_dropped_pdus(1);
+    OCUDU_SEAM2(pdcp_ul, pdcp_event, seam_pdu_dropped(0, pdu.length(), seams::pdcp_event_record::drop_other));
     logger.log_error(
         pdu.begin(), pdu.end(), "Failed to extract SN. pdu_len={} hdr_len={}", pdu.length(), hdr_len_bytes);
     return;
@@ -349,6 +363,8 @@ void pdcp_entity_rx::handle_data_pdu(byte_buffer pdu, std::chrono::steady_clock:
     uint32_t hfn = HFN(st.rx_deliv);
     if (hfn == 0) {
       metrics.add_dropped_pdus(1);
+      OCUDU_SEAM2(
+          pdcp_ul, pdcp_event, seam_pdu_dropped(hdr.sn, pdu.length(), seams::pdcp_event_record::drop_out_of_window));
       logger.log_warning("Discarding PDU. No previous hyperframe. sn={} rx_deliv={}", hdr.sn, st.rx_deliv);
       return;
     }
@@ -378,9 +394,12 @@ void pdcp_entity_rx::handle_data_pdu(byte_buffer pdu, std::chrono::steady_clock:
       upper_cn.on_protocol_failure();
       max_count_overflow = true;
     }
+    OCUDU_SEAM2(
+        pdcp_ul, pdcp_event, seam_pdu_dropped(rcvd_count, pdu.length(), seams::pdcp_event_record::drop_max_count));
     return;
   }
 
+  const uint32_t   pdu_len = pdu.length();
   pdcp_rx_pdu_info pdu_info{.buf                = std::move(pdu),
                             .count              = rcvd_count,
                             .integrity_verified = false,
@@ -393,6 +412,7 @@ void pdcp_entity_rx::handle_data_pdu(byte_buffer pdu, std::chrono::steady_clock:
                                              // longer hold the crypto token causing races upon deletion.
       })) {
     logger.log_warning("Dropped PDU, crypto executor queue is full. count={}", rcvd_count);
+    OCUDU_SEAM2(pdcp_ul, pdcp_event, seam_pdu_dropped(rcvd_count, pdu_len, seams::pdcp_event_record::drop_queue_full));
   }
 }
 
@@ -406,6 +426,7 @@ void pdcp_entity_rx::apply_security(pdcp_rx_pdu_info&& pdu_info)
 
   if (not is_success(status)) {
     auto handle_failure = [this, status = status, count = rcvd_count, token = std::move(pdu_info.token)]() {
+      OCUDU_SEAM2(pdcp_ul, pdcp_event, seam_integrity_failed(count));
       switch (status) {
         case security::security_status::integrity_failure:
           logger.log_warning("Integrity failed, dropping PDU. count={}", count);
@@ -486,6 +507,7 @@ void pdcp_entity_rx::apply_reordering(pdcp_rx_pdu_info pdu_info)
       logger.log_debug("Out-of-order after timeout, duplicate or count wrap-around. count={} {}", rcvd_count, st);
     }
     metrics.add_dropped_pdus(1);
+    OCUDU_SEAM2(pdcp_ul, pdcp_event, seam_pdu_dropped(rcvd_count, 0, seams::pdcp_event_record::drop_out_of_window));
     return; // Invalid count, drop.
   }
 
@@ -499,6 +521,7 @@ void pdcp_entity_rx::apply_reordering(pdcp_rx_pdu_info pdu_info)
         logger.log_debug("Duplicate PDU dropped. count={}", rcvd_count);
       }
       metrics.add_dropped_pdus(1);
+      OCUDU_SEAM2(pdcp_ul, pdcp_event, seam_pdu_dropped(rcvd_count, 0, seams::pdcp_event_record::drop_duplicate));
       return; // PDU already present, drop.
     }
     logger.log_error("Removing old PDU with count={} for new PDU with count={}", sdu_info.count, rcvd_count);
@@ -564,6 +587,8 @@ void pdcp_entity_rx::handle_control_pdu(byte_buffer_chain pdu)
   pdcp_dc_field dc = pdcp_pdu_get_dc(hdr_byte);
   ocudu_assert(dc == pdcp_dc_field::control, "Invalid D/C field in control PDU. dc={}", dc);
 
+  OCUDU_SEAM2(pdcp_ul, pdcp_event, seam_control_pdu(pdu.length()));
+
   // Switch control PDU type (CPT)
   pdcp_control_pdu_header control_hdr = {};
   control_hdr.cpt                     = pdcp_control_pdu_get_cpt(hdr_byte);
@@ -592,6 +617,10 @@ void pdcp_entity_rx::deliver_sdu(pdcp_rx_sdu_info& sdu_info)
     auto sdu_latency_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() -
                                                                                sdu_info.time_of_arrival);
     metrics.add_sdu_latency_ns(sdu_latency_ns.count());
+    OCUDU_SEAM2(
+        pdcp_ul,
+        pdcp_event,
+        seam_sdu_delivered(sdu_info.count, sdu_info.buf.length(), static_cast<uint64_t>(sdu_latency_ns.count())));
     upper_dn.on_new_sdu(std::move(sdu_info.buf), sdu_info.integrity_verified);
   }
 }
@@ -613,6 +642,8 @@ void pdcp_entity_rx::advance_rx_window(uint32_t stop_count, bool stop_on_gap)
       if (stop_on_gap) {
         break;
       }
+      // The COUNT is skipped without having been received.
+      OCUDU_SEAM2(pdcp_ul, pdcp_event, seam_lost());
     }
 
     // Update RX_DELIV
@@ -700,6 +731,7 @@ bool pdcp_entity_rx::apply_header_decompression(byte_buffer& buf)
       logger.log_info("Header decompression failed. No PDU or feedback extracted. count={} {}", st.rx_deliv, st);
     }
     metrics.add_dropped_pdus(1);
+    OCUDU_SEAM2(pdcp_ul, pdcp_event, seam_pdu_dropped(st.rx_deliv, 0, seams::pdcp_event_record::drop_other));
     return false;
   }
 
@@ -852,12 +884,14 @@ void pdcp_entity_rx::configure_security(security::sec_128_as_config sec_cfg,
 void pdcp_entity_rx::handle_t_reordering_expire()
 {
   metrics.add_t_reordering_timeouts(1);
+  OCUDU_SEAM2(pdcp_ul, pdcp_event, seam_reordering_timeout_begin());
 
   // Deliver all PDCP SDU(s) with associated COUNT value(s) < RX_REORD
   advance_rx_window(st.rx_reord, false);
 
   // Deliver all PDCP SDU(s) consecutively associated COUNT value(s) starting from RX_REORD
   advance_rx_window(st.rx_next, true);
+  OCUDU_SEAM(pdcp_event, seam_reordering_timeout_end());
 
   // Log state
   log_state(ocudulog::basic_levels::debug);
@@ -925,4 +959,130 @@ void pdcp_entity_rx::record_reordering_delay(std::chrono::steady_clock::time_poi
   std::chrono::microseconds time_taken =
       std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - time_of_arrival);
   metrics.add_reordering_delay_us((uint32_t)time_taken.count());
+}
+
+/*
+ * Seams pdcp.ul and pdcp.event
+ */
+void pdcp_entity_rx::seam_init(uint32_t ue_index)
+{
+  seams::pdcp_ul_record identity = {};
+  identity.ue_index              = ue_index;
+  identity.rb_type               = rb_id.is_srb() ? seams::l2_rb_srb : seams::l2_rb_drb;
+  identity.rb_id = rb_id.is_srb() ? srb_id_to_uint(rb_id.get_srb_id()) : static_cast<uint8_t>(rb_id.get_drb_id());
+  identity.mode  = is_am() ? seams::l2_mode_am : seams::l2_mode_um;
+  seam_window.set_identity(identity);
+
+  seam_timer = ue_ctrl_timer_factory.create_timer();
+  seam_timer.set(std::chrono::milliseconds(seams::l2_summary_window_ms), [this]() { seam_close(0); });
+}
+
+seams::pdcp_ul_record* pdcp_entity_rx::seam_add()
+{
+  if (not seams::armed(seams::seam_id::pdcp_ul)) {
+    return nullptr;
+  }
+  bool                   opened = false;
+  seams::pdcp_ul_record& r      = seam_window.add(opened);
+  if (opened) {
+    seam_timer.run();
+  }
+  return &r;
+}
+
+void pdcp_entity_rx::seam_close(uint8_t extra_flags)
+{
+  seam_window.close({}, extra_flags);
+}
+
+void pdcp_entity_rx::seam_event(uint8_t event, uint32_t count, uint32_t bytes, uint32_t delay_us, uint32_t value)
+{
+  if (not seams::armed(seams::seam_id::pdcp_event)) {
+    return;
+  }
+  seams::pdcp_event_record r = {};
+  r.ue_index                 = seam_window.record().ue_index;
+  r.rb_id                    = seam_window.record().rb_id;
+  r.rb_type                  = seam_window.record().rb_type;
+  r.direction                = seams::pdcp_event_record::direction_ul;
+  r.event                    = event;
+  r.count                    = count;
+  r.bytes                    = bytes;
+  r.delay_us                 = delay_us;
+  r.value                    = value;
+  seams::emit(r);
+}
+
+void pdcp_entity_rx::seam_data_pdu(uint32_t bytes)
+{
+  if (seams::pdcp_ul_record* r = seam_add()) {
+    ++r->nof_pdus;
+    r->pdu_bytes += bytes;
+  }
+  seam_event(seams::pdcp_event_record::event_pdu_rx, 0, bytes, 0, 0);
+}
+
+void pdcp_entity_rx::seam_control_pdu(uint32_t bytes)
+{
+  if (seams::pdcp_ul_record* r = seam_add()) {
+    ++r->nof_control_pdus;
+    r->pdu_bytes += bytes;
+  }
+  seam_event(seams::pdcp_event_record::event_control_pdu_rx, 0, bytes, 0, 0);
+}
+
+void pdcp_entity_rx::seam_pdu_dropped(uint32_t count, uint32_t bytes, uint32_t reason)
+{
+  if (seams::pdcp_ul_record* r = seam_add()) {
+    ++r->nof_dropped_pdus;
+  }
+  seam_event(seams::pdcp_event_record::event_pdu_dropped, count, bytes, 0, reason);
+}
+
+void pdcp_entity_rx::seam_integrity_failed(uint32_t count)
+{
+  if (seams::pdcp_ul_record* r = seam_add()) {
+    ++r->nof_integrity_failures;
+  }
+  seam_event(seams::pdcp_event_record::event_integrity_failed, count, 0, 0, 0);
+}
+
+void pdcp_entity_rx::seam_sdu_delivered(uint32_t count, uint32_t bytes, uint64_t delay_ns)
+{
+  if (seams::pdcp_ul_record* r = seam_add()) {
+    ++r->nof_sdus;
+    r->sdu_bytes += bytes;
+    seams::add_l2_delay(*r, delay_ns);
+  }
+  seam_event(seams::pdcp_event_record::event_sdu_delivered, count, bytes, seams::saturated_us(delay_ns), 0);
+}
+
+void pdcp_entity_rx::seam_lost()
+{
+  if (seams::pdcp_ul_record* r = seam_add()) {
+    ++r->nof_lost_pdus;
+  }
+  ++seam_nof_lost;
+}
+
+void pdcp_entity_rx::seam_reordering_timeout_begin()
+{
+  if (seams::pdcp_ul_record* r = seam_add()) {
+    ++r->nof_reordering_timeouts;
+  }
+  seam_nof_lost = 0;
+}
+
+void pdcp_entity_rx::seam_reordering_timeout_end()
+{
+  seam_event(seams::pdcp_event_record::event_reordering_timeout, st.rx_deliv, 0, 0, seam_nof_lost);
+  seam_nof_lost = 0;
+}
+
+void pdcp_entity_rx::seam_reestablished()
+{
+  if (seams::pdcp_ul_record* r = seam_add()) {
+    r->flags |= seams::pdcp_ul_record::flag_reestablished;
+  }
+  seam_event(seams::pdcp_event_record::event_reestablished, st.rx_deliv, 0, 0, 0);
 }

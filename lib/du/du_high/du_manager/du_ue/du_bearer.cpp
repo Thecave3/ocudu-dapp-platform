@@ -8,6 +8,7 @@
 #include "ocudu/adt/format.h"
 #include "ocudu/f1u/du/f1u_bearer_factory.h"
 #include "ocudu/gtpu/gtpu_teid_pool.h"
+#include "ocudu/instrumentation/seams/bearer_identity_seam.h"
 #include "ocudu/ocudulog/ocudulog.h"
 
 using namespace ocudu;
@@ -108,6 +109,17 @@ void du_ue_drb::stop()
     return;
   }
   stopped = true;
+  OCUDU_SEAM(bearer_identity,
+             seams::emit_bearer_identity(seams::bearer_identity_record::source_du,
+                                         seams::bearer_identity_record::event_removal,
+                                         ue_id,
+                                         drb_id,
+                                         static_cast<uint8_t>(lcid),
+                                         uluptnl_info_list.empty() ? gtpu_teid_t{} : uluptnl_info_list[0].gtp_teid,
+                                         dluptnl_info_list.empty() ? seams::bearer_identity_record::no_teid
+                                                                   : dluptnl_info_list[0].gtp_teid.value(),
+                                         five_qi,
+                                         s_nssai));
   connector.disconnect();
   rlc_bearer->stop();
   drb_f1u->stop();
@@ -209,5 +221,15 @@ std::unique_ptr<du_ue_drb> ocudu::odu::create_drb(const drb_creation_info& drb_i
                          *drb->rlc_bearer,
                          drb_info.du_params.rlc.mac_ue_info_handler);
 
+  OCUDU_SEAM(bearer_identity,
+             seams::emit_bearer_identity(seams::bearer_identity_record::source_du,
+                                         seams::bearer_identity_record::event_setup,
+                                         ue_index,
+                                         drb->drb_id,
+                                         static_cast<uint8_t>(drb->lcid),
+                                         drb->uluptnl_info_list[0].gtp_teid,
+                                         dl_teid.value().value(),
+                                         drb->five_qi,
+                                         drb->s_nssai));
   return drb;
 }

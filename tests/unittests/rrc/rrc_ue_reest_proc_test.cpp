@@ -6,7 +6,9 @@
 #include "rrc_ue_test_helpers.h"
 #include "tests/ocudu_test_requirements.h"
 #include "tests/test_doubles/rrc/rrc_test_messages.h"
+#include "tests/unittests/instrumentation/seam_test_helpers.h"
 #include "ocudu/adt/format.h"
+#include "ocudu/instrumentation/seams/seam_records.h"
 #include "ocudu/ran/cu_cp_types.h"
 #include <gtest/gtest.h>
 
@@ -223,4 +225,24 @@ TEST_F(rrc_ue_reest, when_validated_context_import_fails_after_transfer_then_ue_
   EXPECT_EQ(rrc_ue_cu_cp_notifier.nof_up_context_setup_requests, 1U);
   EXPECT_EQ(rrc_ue_cu_cp_notifier.last_cu_cp_ue_context_release_request.ue_index, allocated_ue_index);
   EXPECT_TRUE(rrc_ue_f1ap_notifier.last_rrc_pdu.empty());
+}
+
+// Seam rrc.procedure: an RRC reestablishment reports its start and, once the UE completed it, its success.
+TEST_F(rrc_ue_reest, rrc_reestablishment_reaches_the_procedure_seam)
+{
+  using rec = seams::rrc_procedure_record;
+  seams::seam_collector<rec> collector;
+
+  add_ue_reestablishment_context(uint_to_ue_index(0));
+  receive_valid_reestablishment_request(1, to_rnti(0x4601));
+  ASSERT_EQ(collector.drain(), 1U);
+  EXPECT_EQ(collector.records[0].procedure, rec::procedure_reestablishment);
+  EXPECT_EQ(collector.records[0].event, rec::event_started);
+
+  receive_reestablishment_complete();
+  ASSERT_EQ(rrc_ue->get_rrc_state(), rrc_state::connected);
+  ASSERT_EQ(collector.drain(), 1U);
+  EXPECT_EQ(collector.records[1].procedure, rec::procedure_reestablishment);
+  EXPECT_EQ(collector.records[1].event, rec::event_completed);
+  EXPECT_EQ(collector.records[1].outcome, rec::outcome_success);
 }

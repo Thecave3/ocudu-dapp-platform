@@ -57,10 +57,12 @@ void rlc_tx_tm_entity::handle_sdu(byte_buffer sdu_buf, bool is_retx)
   if (sdu_queue.write(sdu_)) {
     logger.log_info(sdu_.buf.begin(), sdu_.buf.end(), "TX SDU. sdu_len={} {}", sdu_len, sdu_queue.get_state());
     metrics_high.metrics_add_sdus(1, sdu_len);
+    OCUDU_SEAM2(rlc_dl, rlc_event, seam.sdu(0, sdu_len));
     handle_changed_buffer_state();
   } else {
     logger.log_info("Dropped SDU. sdu_len={} {}", sdu_len, sdu_queue.get_state());
     metrics_high.metrics_add_lost_sdus(1);
+    OCUDU_SEAM2(rlc_dl, rlc_event, seam.sdu_dropped(0, sdu_len));
   }
 }
 
@@ -70,6 +72,7 @@ void rlc_tx_tm_entity::discard_sdu(uint32_t pdcp_sn_start, uint32_t block_size)
   logger.log_warning(
       "Ignoring invalid attempt to discard SDU in TM. pdcp_sn={} block_size={}", pdcp_sn_start, block_size);
   metrics_high.metrics_add_discard_failure(1);
+  OCUDU_SEAM2(rlc_dl, rlc_event, seam.discard(pdcp_sn_start, 0, 1));
 }
 
 // TS 38.322 v16.2.0 Sec. 5.2.1.1
@@ -125,6 +128,15 @@ size_t rlc_tx_tm_entity::pull_pdu(span<uint8_t> mac_sdu_buf) noexcept OCUDU_RTSA
 
   // Update metrics
   metrics_low.metrics_add_pdus_no_segmentation(1, sdu_len);
+  OCUDU_SEAM2(rlc_dl, rlc_event, {
+    seam.pdu(
+        0, pdu_len, false, seams::rlc_event_record::flag_first_segment | seams::rlc_event_record::flag_last_segment, 0);
+    seam.sdu_sent(0,
+                  sdu_len,
+                  static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                            std::chrono::steady_clock::now() - sdu.time_of_arrival)
+                                            .count()));
+  });
   if (metrics_low.is_enabled()) {
     std::chrono::time_point pull_end   = std::chrono::steady_clock::now();
     auto                    pull_delta = std::chrono::duration_cast<std::chrono::nanoseconds>(pull_end - pull_begin);

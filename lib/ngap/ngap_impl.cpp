@@ -24,6 +24,7 @@
 #include "procedures/ngap_ue_context_release_procedure.h"
 #include "ocudu/asn1/ngap/common.h"
 #include "ocudu/asn1/ngap/ngap.h"
+#include "ocudu/instrumentation/seams/seam_msg_copy.h"
 #include "ocudu/ngap/ngap_setup.h"
 #include "ocudu/ngap/ngap_types.h"
 #include "ocudu/ran/cause/ngap_cause.h"
@@ -2376,14 +2377,44 @@ static auto log_pdu_helper(ocudulog::basic_logger&       logger,
   log_ngap_pdu(logger, json_log, is_rx, ue_idx, pdu);
 }
 
+/// Copies a message that the NGAP sends or receives into seam msg.copy.
+static void emit_msg_copy(bool is_rx, const ngap_ue_context_list& ue_ctxt_list, const asn1::ngap::ngap_pdu_c& pdu)
+{
+  using rec = seams::msg_copy_record;
+  // Built on the stack: the record holds the octets of the message.
+  rec record;
+  seams::reset_msg_copy(record, rec::interface_ngap, is_rx ? rec::direction_incoming : rec::direction_outgoing);
+  if (not seams::set_msg_copy_procedure(record, pdu)) {
+    return;
+  }
+  if (const auto ran_ue_id = asn1_utils::get_ran_ue_id(pdu)) {
+    record.ran_ue_ngap_id = static_cast<uint32_t>(*ran_ue_id);
+    record.valid |= rec::valid_ran_ue_ngap_id;
+    const auto* ue = ue_ctxt_list.find(*ran_ue_id);
+    if (ue != nullptr and ue->ue_ids.ue_index != cu_cp_ue_index_t::invalid) {
+      record.cu_cp_ue_index = static_cast<uint64_t>(ue->ue_ids.ue_index);
+      record.valid |= rec::valid_cu_cp_ue_index;
+    }
+  }
+  if (const auto amf_ue_id = asn1_utils::get_amf_ue_id(pdu)) {
+    record.amf_ue_ngap_id = static_cast<uint64_t>(*amf_ue_id);
+    record.valid |= rec::valid_amf_ue_ngap_id;
+  }
+  if (seams::pack_msg_copy_octets(record, pdu)) {
+    seams::emit(record);
+  }
+}
+
 void ngap_impl::log_rx_pdu(const ngap_message& msg)
 {
   log_pdu_helper(logger, logger.debug.enabled(), true, ue_ctxt_list, msg.pdu);
+  OCUDU_SEAM(msg_copy, emit_msg_copy(true, ue_ctxt_list, msg.pdu));
 }
 
 bool ngap_impl::tx_pdu_notifier_with_logging::on_new_message(const ngap_message& msg)
 {
   log_pdu_helper(parent.logger, parent.logger.debug.enabled(), false, parent.ue_ctxt_list, msg.pdu);
+  OCUDU_SEAM(msg_copy, emit_msg_copy(false, parent.ue_ctxt_list, msg.pdu));
   if (decorated == nullptr) {
     return false;
   }

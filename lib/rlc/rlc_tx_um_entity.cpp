@@ -5,6 +5,7 @@
 
 #include "rlc_tx_um_entity.h"
 #include "rlc_um_pdu.h"
+#include "ocudu/instrumentation/seams/seam.h"
 #include "ocudu/ran/pdcp/pdcp_sn_util.h"
 #include "ocudu/ran/pdsch/pdsch_constants.h"
 
@@ -45,6 +46,7 @@ rlc_tx_um_entity::rlc_tx_um_entity(gnb_du_id_t                          du_id,
   pcap_context(ue_index, rb_id_, config)
 {
   metrics_low.metrics_set_mode(rlc_mode::um_bidir);
+  seam.set_mode(seams::l2_mode_um);
 
   // check PDCP SN length
   ocudu_assert(config.pdcp_sn_len == pdcp_sn_size::size12bits || config.pdcp_sn_len == pdcp_sn_size::size18bits,
@@ -80,10 +82,12 @@ void rlc_tx_um_entity::handle_sdu(byte_buffer sdu_buf, bool is_retx)
                     sdu_.pdcp_sn,
                     sdu_queue.get_state());
     metrics_high.metrics_add_sdus(1, sdu_length);
+    OCUDU_SEAM2(rlc_dl, rlc_event, seam.sdu(sdu_.pdcp_sn.value_or(0), sdu_length));
     handle_changed_buffer_state();
   } else {
     logger.log_info("Dropped SDU. sdu_len={} pdcp_sn={} {}", sdu_length, sdu_.pdcp_sn, sdu_queue.get_state());
     metrics_high.metrics_add_lost_sdus(1);
+    OCUDU_SEAM2(rlc_dl, rlc_event, seam.sdu_dropped(sdu_.pdcp_sn.value_or(0), sdu_length));
   }
 }
 
@@ -94,6 +98,7 @@ void rlc_tx_um_entity::discard_sdu(uint32_t pdcp_sn_start, uint32_t block_size)
     logger.log_warning(
         "Ignoring discard of empty SDU block. pdcp_sn_start={} block_size={}", pdcp_sn_start, block_size);
     metrics_high.metrics_add_discard_failure(1);
+    OCUDU_SEAM2(rlc_dl, rlc_event, seam.discard(pdcp_sn_start, 0, 1));
     return;
   }
   if (OCUDU_UNLIKELY(pdcp_sn_start > pdcp_sn_mask)) {
@@ -102,6 +107,7 @@ void rlc_tx_um_entity::discard_sdu(uint32_t pdcp_sn_start, uint32_t block_size)
                        block_size,
                        cfg.pdcp_sn_len);
     metrics_high.metrics_add_discard_failure(1);
+    OCUDU_SEAM2(rlc_dl, rlc_event, seam.discard(pdcp_sn_start, 0, 1));
     return;
   }
 
@@ -119,6 +125,7 @@ void rlc_tx_um_entity::discard_sdu(uint32_t pdcp_sn_start, uint32_t block_size)
   }
   metrics_high.metrics_add_discard(nof_ok);
   metrics_high.metrics_add_discard_failure(nof_fail);
+  OCUDU_SEAM2(rlc_dl, rlc_event, seam.discard(pdcp_sn_start, nof_ok, nof_fail));
   if (nof_ok > 0) {
     handle_changed_buffer_state();
   }
@@ -216,6 +223,13 @@ size_t rlc_tx_um_entity::pull_pdu(span<uint8_t> mac_sdu_buf) noexcept OCUDU_RTSA
 
   // Release SDU if needed
   if (header.si == rlc_si_field::full_sdu || header.si == rlc_si_field::last_segment) {
+    OCUDU_SEAM2(rlc_dl,
+                rlc_event,
+                seam.sdu_sent(header.sn,
+                              sdu.buf.length(),
+                              static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                                        std::chrono::steady_clock::now() - sdu.time_of_arrival)
+                                                        .count())));
     // Recycle SDU buffer in non real-time UE executor
     if (!ue_executor.defer([sdu = std::move(sdu.buf)]() mutable {
           // leaving this scope will implicitly delete the SDU
@@ -252,6 +266,18 @@ size_t rlc_tx_um_entity::pull_pdu(span<uint8_t> mac_sdu_buf) noexcept OCUDU_RTSA
   } else {
     metrics_low.metrics_add_pdus_with_segmentation_um(1, pdu_size);
   }
+  OCUDU_SEAM2(rlc_dl,
+              rlc_event,
+              seam.pdu(header.sn,
+                       pdu_size,
+                       false,
+                       (header.si == rlc_si_field::full_sdu || header.si == rlc_si_field::first_segment
+                            ? seams::rlc_event_record::flag_first_segment
+                            : 0) |
+                           (header.si == rlc_si_field::full_sdu || header.si == rlc_si_field::last_segment
+                                ? seams::rlc_event_record::flag_last_segment
+                                : 0),
+                       0));
   if (metrics_low.is_enabled()) {
     auto pdu_latency =
         std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - pull_begin);
@@ -329,6 +355,8 @@ void rlc_tx_um_entity::update_mac_buffer_state() noexcept OCUDU_RTSAN_NONBLOCKIN
         "Buffer state very large. Avoiding sending buffer state to lower layer. bs={} prev_buffer_state={}",
         bs,
         prev_buffer_state);
+    // An observer of the buffers still sees the state that the scheduler is spared.
+    OCUDU_SEAM(rlc_dl_buffer_state, lower_dn.on_buffer_state_withheld(bs));
   }
   prev_buffer_state = bs;
 }

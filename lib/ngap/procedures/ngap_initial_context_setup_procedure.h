@@ -7,6 +7,7 @@
 
 #include "../ue_context/ngap_ue_context.h"
 #include "metrics/ngap_metrics_aggregator.h"
+#include "ngap_procedure_seam.h"
 #include "ocudu/ngap/ngap.h"
 #include "ocudu/ngap/ngap_init_context_setup.h"
 #include "ocudu/support/async/async_task.h"
@@ -45,6 +46,8 @@ private:
   ngap_metrics_aggregator& metrics_handler;
   ngap_message_notifier&   amf_notifier;
   ngap_ue_logger           logger;
+  /// Reports the start and the end of the procedure to seam \c ngap.procedure.
+  ngap_procedure_seam seam{seams::ngap_procedure_record::procedure_initial_context_setup};
 
   // Maps PDU session ID to S-NSSAI for metrics.
   std::map<pdu_session_id_t, s_nssai_t> pdu_session_id_to_snssai;

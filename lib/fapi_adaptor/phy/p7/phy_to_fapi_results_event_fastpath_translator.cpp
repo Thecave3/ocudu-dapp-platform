@@ -4,11 +4,13 @@
 // Portions of this file may implement 3GPP specifications, which may be subject to additional licensing requirements.
 
 #include "phy_to_fapi_results_event_fastpath_translator.h"
+#include "phy_to_fapi_seams.h"
 #include "ocudu/fapi/p7/builders/crc_indication_builder.h"
 #include "ocudu/fapi/p7/builders/rach_indication_builder.h"
 #include "ocudu/fapi/p7/builders/rx_data_indication_builder.h"
 #include "ocudu/fapi/p7/builders/srs_indication_builder.h"
 #include "ocudu/fapi/p7/builders/uci_indication_builder.h"
+#include "ocudu/instrumentation/seams/seam.h"
 #include "ocudu/ran/prach/ra_helper.h"
 #include "ocudu/support/units.h"
 
@@ -108,6 +110,7 @@ void phy_to_fapi_results_event_fastpath_translator::on_new_prach_results(const u
         std::nullopt);
   }
 
+  OCUDU_SEAM(fapi_rach, emit_rach_seam(sector_id, msg));
   p7_notifier->on_rach_indication(msg);
 }
 
@@ -228,6 +231,7 @@ void phy_to_fapi_results_event_fastpath_translator::notify_pusch_uci_indication(
                                          (is_fapi_uci_payload_valid(status)) ? csi2.payload : uci_payload_type());
   }
 
+  OCUDU_SEAM(fapi_uci, emit_uci_seam(sector_id, msg));
   p7_notifier->on_uci_indication(msg);
 }
 
@@ -265,6 +269,7 @@ void phy_to_fapi_results_event_fastpath_translator::notify_crc_indication(const 
     builder.set_rapid_parameter(*result.n_rapid);
   }
 
+  OCUDU_SEAM(fapi_crc, emit_crc_seam(sector_id, msg));
   p7_notifier->on_crc_indication(msg);
 }
 
@@ -281,6 +286,7 @@ void phy_to_fapi_results_event_fastpath_translator::notify_rx_data_indication(co
     builder.set_rapid_parameter(*result.n_rapid);
   }
 
+  OCUDU_SEAM(fapi_rx_data, emit_rx_data_seam(sector_id, msg));
   p7_notifier->on_rx_data_indication(msg);
 }
 
@@ -511,6 +517,7 @@ void phy_to_fapi_results_event_fastpath_translator::on_new_pucch_results(const u
       ocudu_assert(0, "Unexpected PUCCH format {}", fmt::underlying(context.format));
   }
 
+  OCUDU_SEAM(fapi_uci, emit_uci_seam(sector_id, msg));
   p7_notifier->on_uci_indication(msg);
 }
 
@@ -568,5 +575,6 @@ void phy_to_fapi_results_event_fastpath_translator::on_new_srs_results(const ul_
         std::nullopt);
   }
 
+  OCUDU_SEAM(fapi_srs, emit_srs_seam(sector_id, msg));
   p7_notifier->on_srs_indication(msg);
 }

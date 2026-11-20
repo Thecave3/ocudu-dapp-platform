@@ -48,6 +48,8 @@ void rrc_reestablishment_procedure::operator()(coro_context<async_task<void>>& c
 {
   CORO_BEGIN(ctx);
 
+  OCUDU_SEAM(rrc_procedure, seam.started(context));
+
   logger.log_info("\"{}\" for old c-rnti={}, pci={} started...",
                   name(),
                   to_rnti(reestablishment_request.rrc_reest_request.ue_id.c_rnti),
@@ -149,6 +151,7 @@ void rrc_reestablishment_procedure::operator()(coro_context<async_task<void>>& c
       CORO_AWAIT(cu_cp_notifier.on_ue_release_required(ue_context_release_request));
     } else {
       logger.log_info("\"{}\" for old_ue={} finished successfully", name(), old_ue_reest_context.ue_index);
+      seam.completed(true);
     }
 
   } else if (transaction.has_response()) {

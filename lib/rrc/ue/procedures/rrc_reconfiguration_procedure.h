@@ -7,6 +7,7 @@
 
 #include "../rrc_ue_context.h"
 #include "../rrc_ue_logger.h"
+#include "rrc_procedure_seam.h"
 #include "rrc_ue_event_manager.h"
 #include "ocudu/rrc/rrc_ue.h"
 #include "ocudu/support/async/async_task.h"
@@ -43,6 +44,9 @@ private:
   rrc_ue_event_manager&                 event_mng;    // event manager for the RRC UE entity
   rrc_ue_control_message_handler&       srb_notifier; // For creating SRBs
   rrc_ue_logger&                        logger;
+
+  /// Reports the start and the end of the procedure to seam \c rrc.procedure.
+  rrc_procedure_seam seam{seams::rrc_procedure_record::procedure_reconfiguration};
 
   std::chrono::milliseconds     procedure_timeout{0};
   rrc_transaction               transaction;

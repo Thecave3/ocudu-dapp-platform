@@ -4,6 +4,8 @@
 // Portions of this file may implement 3GPP specifications, which may be subject to additional licensing requirements.
 
 #include "uci_cell_decoder.h"
+#include "ocudu/instrumentation/seams/seam_point_helpers.h"
+#include "ocudu/instrumentation/seams/seam_records.h"
 #include "ocudu/ran/csi_report/csi_report_on_pucch_helpers.h"
 #include "ocudu/ran/csi_report/csi_report_on_pusch_helpers.h"
 #include "ocudu/ran/ntn_cell_params.h"
@@ -90,6 +92,40 @@ decode_csi_bits(const mac_uci_pdu::pusch_type& pusch, const csi_report_configura
   const csi_report_packed& csi2_bits = has_csi_part2 ? pusch.csi_part2_info->payload : no_csi_part2;
 
   return csi_report_unpack_pusch(pusch.csi_part1_info->payload, csi2_bits, csi_rep_cfg);
+}
+
+/// Copies the bits of one part of a CSI report into the bytes of a seam record, first bit first.
+static uint16_t copy_csi_bits(uint8_t* out, const csi_report_packed& bits) noexcept
+{
+  const size_t nof_bits = std::min<size_t>(bits.size(), seams::uci_csi_raw_max_part_bytes * 8U);
+  for (size_t i = 0; i != nof_bits; ++i) {
+    if (bits.test(i)) {
+      out[i / 8] |= static_cast<uint8_t>(0x80U >> (i % 8));
+    }
+  }
+  return static_cast<uint16_t>(nof_bits);
+}
+
+/// Emits the record of seam \c uci.csi_raw of a decoded CSI report. Call it behind \c OCUDU_SEAM only.
+static void emit_csi_raw_seam(du_cell_index_t                 cell_index,
+                              slot_point                      sl_rx,
+                              const uci_indication::uci_pdu&  uci_pdu,
+                              uint8_t                         channel,
+                              const csi_report_configuration& csi_rep_cfg,
+                              const csi_report_packed&        part1,
+                              const csi_report_packed*        part2) noexcept
+{
+  seams::uci_csi_raw_record record{};
+  record.du_ue_index    = static_cast<uint16_t>(uci_pdu.ue_index);
+  record.rnti           = static_cast<uint16_t>(uci_pdu.crnti);
+  record.report_cfg_id  = csi_rep_cfg.report_cfg_id;
+  record.channel        = channel;
+  record.part1_nof_bits = copy_csi_bits(record.part1, part1);
+  if (part2 != nullptr) {
+    record.flags |= seams::uci_csi_raw_record::flag_part2_present;
+    record.part2_nof_bits = copy_csi_bits(record.part2, *part2);
+  }
+  seams::emit(record, seams::make_seam_point(cell_index, sl_rx, uci_pdu.crnti));
 }
 
 static bool grid_access_required(const mac_uci_indication_message& msg)
@@ -201,6 +237,16 @@ uci_indication uci_cell_decoder::decode_uci(const mac_uci_indication_message& ms
           for (const auto& expected_slot_uci : *slot_ucis_rd) {
             if (expected_slot_uci.rnti == uci_pdu.crnti) {
               pdu.csi = decode_csi_bits(*pusch, expected_slot_uci.csi_rep_cfg, aperiodic_csi_report);
+              OCUDU_SEAM(uci_csi_raw,
+                         emit_csi_raw_seam(cell_index,
+                                           msg.sl_rx,
+                                           uci_pdu,
+                                           seams::uci_csi_raw_record::channel_pusch,
+                                           expected_slot_uci.csi_rep_cfg,
+                                           pusch->csi_part1_info->payload,
+                                           pusch->csi_part2_info.has_value() and pusch->csi_part2_info->is_valid
+                                               ? &pusch->csi_part2_info->payload
+                                               : nullptr));
               break;
             }
           }
@@ -248,6 +294,14 @@ uci_indication uci_cell_decoder::decode_uci(const mac_uci_indication_message& ms
           for (const auto& expected_slot_uci : *slot_ucis_rd) {
             if (expected_slot_uci.rnti == uci_pdu.crnti) {
               pdu.csi = decode_csi_bits(*pucch_f2f3f4, expected_slot_uci.csi_rep_cfg);
+              OCUDU_SEAM(uci_csi_raw,
+                         emit_csi_raw_seam(cell_index,
+                                           msg.sl_rx,
+                                           uci_pdu,
+                                           seams::uci_csi_raw_record::channel_pucch,
+                                           expected_slot_uci.csi_rep_cfg,
+                                           pucch_f2f3f4->csi_part1_info->payload,
+                                           nullptr));
               break;
             }
           }

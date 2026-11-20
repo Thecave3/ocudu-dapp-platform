@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: BSD-3-Clause-Open-MPI
 // Portions of this file may implement 3GPP specifications, which may be subject to additional licensing requirements.
 
+#include "ngap_seam_test_helpers.h"
 #include "ngap_test_helpers.h"
 #include "tests/ocudu_test_requirements.h"
 #include "tests/test_doubles/utils/test_rng.h"
@@ -950,4 +951,85 @@ TEST_F(ngap_ue_context_management_procedure_test,
   ASSERT_TRUE(was_error_indication_sent());
   ASSERT_EQ(n2_gw.last_ngap_msgs.back().pdu.init_msg().value.error_ind()->cause.radio_network(),
             asn1::ngap::cause_radio_network_e::options::inconsistent_remote_ue_ngap_id);
+}
+
+// Seam ngap.procedure: the Initial Context Setup and the UE Context Release leave a record at their start and one at
+// their end while the seam is armed, and none while it is not.
+TEST_F(ngap_ue_context_management_procedure_test, initial_context_setup_and_release_reach_the_procedure_seam)
+{
+  using rec                 = seams::ngap_procedure_record;
+  cu_cp_ue_index_t ue_index = this->start_procedure();
+  auto&            ue       = test_ues.at(ue_index);
+  const uint64_t   amf_id   = static_cast<uint64_t>(ue.amf_ue_id.value());
+  const uint64_t   ran_id   = static_cast<uint64_t>(ue.ran_ue_id.value());
+
+  seams::seam_collector<rec> collector;
+  EXPECT_EQ(collector.drain(), 0U);
+
+  ngap->handle_message(
+      generate_valid_initial_context_setup_request_message(ue.amf_ue_id.value(), ue.ran_ue_id.value()));
+  ASSERT_TRUE(was_initial_context_setup_response_sent());
+  ASSERT_EQ(collector.drain(), 2U);
+  expect_ngap_procedure_records(
+      collector.records, 0, rec::procedure_initial_context_setup, rec::outcome_success, ue_index, amf_id, ran_id);
+
+  ngap->handle_message(generate_valid_ue_context_release_command_with_amf_ue_ngap_id(ue.amf_ue_id.value()));
+  ASSERT_TRUE(was_ue_context_release_complete_sent());
+  ASSERT_EQ(collector.drain(), 2U);
+  expect_ngap_procedure_records(
+      collector.records, 2, rec::procedure_ue_context_release, rec::outcome_success, ue_index, amf_id, ran_id);
+}
+
+// A procedure that runs while the seam is not armed leaves nothing.
+TEST_F(ngap_ue_context_management_procedure_test, an_initial_context_setup_reaches_no_seam_while_it_is_not_armed)
+{
+  using rec                 = seams::ngap_procedure_record;
+  cu_cp_ue_index_t ue_index = this->start_procedure();
+  auto&            ue       = test_ues.at(ue_index);
+
+  ngap->handle_message(
+      generate_valid_initial_context_setup_request_message(ue.amf_ue_id.value(), ue.ran_ue_id.value()));
+  ASSERT_TRUE(was_initial_context_setup_response_sent());
+
+  seams::seam_collector<rec> collector;
+  EXPECT_EQ(collector.drain(), 0U);
+}
+
+// Seam msg.copy: the Initial Context Setup Request from the AMF and the response of the CU-CP are copied as encoded,
+// with their procedure, direction and NGAP UE identifiers, while the seam is armed.
+TEST_F(ngap_ue_context_management_procedure_test, initial_context_setup_messages_reach_the_message_copy_seam)
+{
+  using rec                 = seams::msg_copy_record;
+  cu_cp_ue_index_t ue_index = this->start_procedure();
+  auto&            ue       = test_ues.at(ue_index);
+
+  seams::msg_copy_collector collector;
+  EXPECT_EQ(collector.drain(), 0U);
+
+  ngap_message request =
+      generate_valid_initial_context_setup_request_message(ue.amf_ue_id.value(), ue.ran_ue_id.value());
+  ngap->handle_message(request);
+  ASSERT_TRUE(was_initial_context_setup_response_sent());
+  collector.drain();
+  const auto copies = collector.of_interface(rec::interface_ngap);
+  ASSERT_EQ(copies.size(), 2U);
+  for (const rec* copy : copies) {
+    EXPECT_EQ(copy->procedure_code, ASN1_NGAP_ID_INIT_CONTEXT_SETUP);
+    EXPECT_EQ(copy->amf_ue_ngap_id, static_cast<uint64_t>(ue.amf_ue_id.value()));
+    EXPECT_EQ(copy->ran_ue_ngap_id, static_cast<uint64_t>(ue.ran_ue_id.value()));
+    EXPECT_NE(copy->valid & rec::valid_amf_ue_ngap_id, 0U);
+    EXPECT_NE(copy->valid & rec::valid_ran_ue_ngap_id, 0U);
+    EXPECT_NE(copy->valid & rec::valid_cu_cp_ue_index, 0U);
+    EXPECT_EQ(copy->cu_cp_ue_index, static_cast<uint64_t>(ue_index));
+  }
+  EXPECT_EQ(copies[0]->direction, rec::direction_incoming);
+  EXPECT_EQ(copies[0]->message_type, rec::message_initiating);
+  EXPECT_EQ(copies[1]->direction, rec::direction_outgoing);
+  EXPECT_EQ(copies[1]->message_type, rec::message_successful);
+
+  // The copy of the request is the message as encoded.
+  byte_buffer   expected;
+  asn1::bit_ref bref(expected);
+  ASSERT_EQ(asn1::pack(bref, request.pdu), asn1::OCUDUASN_SUCCESS);
+  EXPECT_EQ(seams::msg_copy_collector::octets(*copies[0]), std::vector<uint8_t>(expected.begin(), expected.end()));
 }

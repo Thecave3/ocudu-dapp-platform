@@ -4,6 +4,7 @@
 // Portions of this file may implement 3GPP specifications, which may be subject to additional licensing requirements.
 
 #include "lib/rlc/rlc_tx_am_entity.h"
+#include "tests/benchmarks/instrumentation/bench_l2_seams.h"
 #include "tests/test_doubles/pdcp/pdcp_pdu_generator.h"
 #include "ocudu/adt/byte_buffer_recycler.h"
 #include "ocudu/rlc/rlc_resource_defaults.h"
@@ -188,6 +189,9 @@ int main(int argc, char** argv)
   ocudulog::fetch_basic_logger("RLC").set_level(ocudulog::basic_levels::warning);
 
   ocudulog::init();
+
+  // Arms the PDCP and RLC seams that OCUDU_BENCH_SEAMS names.
+  bench_l2_seams l2_seams;
 
   bench_params params{};
   parse_args(argc, argv, params);

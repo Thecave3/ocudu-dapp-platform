@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: BSD-3-Clause-Open-MPI
 
 #include "ocudu/instrumentation/seams/seam_drain_worker.h"
+#include "ocudu/instrumentation/seams/seam_msg_copy.h"
 #include "ocudu/instrumentation/seams/seam_registry.h"
 #include <atomic>
 #include <cstring>
@@ -77,7 +78,9 @@ TEST_F(seam_registry_test, descriptor_table_is_indexed_by_id_and_names_are_uniqu
     EXPECT_EQ(static_cast<size_t>(desc.id), i);
     EXPECT_TRUE(names.insert(desc.name).second) << desc.name;
     EXPECT_GT(desc.record_bytes, 0U);
-    EXPECT_LE(desc.record_bytes, max_record_payload_bytes);
+    // Only the message copies have a variable length, above the size of the typed records.
+    EXPECT_LE(desc.record_bytes,
+              desc.id == seam_id::msg_copy ? max_variable_record_payload_bytes : max_record_payload_bytes);
     EXPECT_NE(desc.ring_capacity, 0U);
     EXPECT_EQ(desc.ring_capacity & (desc.ring_capacity - 1), 0U) << "Ring capacity is not a power of two";
     EXPECT_EQ(seam_registry::find(desc.name), &desc);
@@ -461,3 +464,57 @@ TEST_F(seam_registry_test, quiet_seams_are_polled_as_rarely_as_their_taps_tolera
 }
 
 } // namespace
+
+// Seam msg.copy: a record holds the fixed part and the octets of the message only, and a message longer than the
+// record is truncated, flagged, and keeps its length.
+TEST_F(seam_registry_test, message_copies_have_the_length_of_their_message_and_long_messages_are_truncated)
+{
+  const seam_descriptor* desc = seam_registry::find("msg.copy");
+  ASSERT_NE(desc, nullptr);
+  EXPECT_EQ(desc->id, seam_id::msg_copy);
+  EXPECT_EQ(desc->record_bytes, sizeof(msg_copy_record));
+  EXPECT_EQ(desc->layer, seam_layer::cu_cp);
+  ASSERT_TRUE(registry.arm(seam_id::msg_copy));
+  recording_tap discard;
+  registry.drain(seam_id::msg_copy, discard);
+
+  auto record = std::make_unique<msg_copy_record>();
+  reset_msg_copy(*record, msg_copy_record::interface_ngap, msg_copy_record::direction_outgoing);
+  std::vector<uint8_t> octets(37);
+  for (size_t i = 0; i != octets.size(); ++i) {
+    octets[i] = static_cast<uint8_t>(i * 7);
+  }
+  auto short_message = byte_buffer::create(octets);
+  ASSERT_TRUE(short_message.has_value());
+  set_msg_copy_octets(*record, short_message.value());
+  OCUDU_SEAM(msg_copy, emit(*record));
+
+  std::vector<uint8_t> long_octets(msg_copy_record::max_message_bytes + 100, 0xa5);
+  auto                 long_message = byte_buffer::create(long_octets);
+  ASSERT_TRUE(long_message.has_value());
+  reset_msg_copy(*record, msg_copy_record::interface_rrc, msg_copy_record::direction_incoming);
+  set_msg_copy_octets(*record, long_message.value());
+  OCUDU_SEAM(msg_copy, emit(*record));
+
+  recording_tap tap;
+  ASSERT_EQ(registry.drain(seam_id::msg_copy, tap), 2U);
+  registry.disarm(seam_id::msg_copy);
+
+  ASSERT_EQ(tap.records[0].payload.size(), msg_copy_record::fixed_bytes + octets.size());
+  EXPECT_EQ(tap.records[0].header.payload_bytes, msg_copy_record::fixed_bytes + octets.size());
+  msg_copy_record first;
+  std::memcpy(&first, tap.records[0].payload.data(), msg_copy_record::fixed_bytes);
+  EXPECT_EQ(first.interface, msg_copy_record::interface_ngap);
+  EXPECT_EQ(first.direction, msg_copy_record::direction_outgoing);
+  EXPECT_EQ(first.message_bytes, octets.size());
+  EXPECT_EQ(first.copied_bytes, octets.size());
+  EXPECT_EQ(first.flags & msg_copy_record::flag_truncated, 0U);
+  EXPECT_TRUE(std::equal(octets.begin(), octets.end(), tap.records[0].payload.begin() + msg_copy_record::fixed_bytes));
+
+  ASSERT_EQ(tap.records[1].payload.size(), sizeof(msg_copy_record));
+  msg_copy_record second;
+  std::memcpy(&second, tap.records[1].payload.data(), msg_copy_record::fixed_bytes);
+  EXPECT_EQ(second.message_bytes, long_octets.size());
+  EXPECT_EQ(second.copied_bytes, msg_copy_record::max_message_bytes);
+  EXPECT_NE(second.flags & msg_copy_record::flag_truncated, 0U);
+}

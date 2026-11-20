@@ -46,6 +46,7 @@ void rrc_setup_procedure::operator()(coro_context<async_task<void>>& ctx)
   CORO_BEGIN(ctx);
 
   logger.log_info("\"{}\" started...", name());
+  OCUDU_SEAM(rrc_procedure, seam.started(context));
 
   // create SRB1
   create_srb1();
@@ -135,6 +136,7 @@ void rrc_setup_procedure::operator()(coro_context<async_task<void>>& ctx)
   send_initial_ue_msg();
 
   logger.log_info("\"{}\" finished successfully", name());
+  seam.completed(true);
 
   CORO_RETURN();
 }

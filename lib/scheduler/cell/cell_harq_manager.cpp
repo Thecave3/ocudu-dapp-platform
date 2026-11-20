@@ -4,6 +4,8 @@
 // Portions of this file may implement 3GPP specifications, which may be subject to additional licensing requirements.
 
 #include "cell_harq_manager.h"
+#include "ocudu/instrumentation/seams/seam_point_helpers.h"
+#include "ocudu/instrumentation/seams/seam_records.h"
 #include "ocudu/scheduler/resource_grid_util.h"
 #include "ocudu/scheduler/result/pdsch_info.h"
 #include "ocudu/scheduler/result/pusch_info.h"
@@ -228,6 +230,76 @@ void cell_harq_repository<IsDl>::stop()
   last_sl_ind = {};
 }
 
+/// Emits the record of seam \c sched.harq of one event of a HARQ process. Call it behind \c OCUDU_SEAM only.
+template <typename Harq>
+static void emit_sched_harq_seam(const Harq& h,
+                                 bool        is_dl,
+                                 uint8_t     event,
+                                 uint8_t     feedback,
+                                 uint8_t     rv,
+                                 slot_point  slot,
+                                 bool        tb_discarded) noexcept
+{
+  seams::sched_harq_record record{};
+  record.du_ue_index        = static_cast<uint16_t>(h.ue_idx);
+  record.rnti               = static_cast<uint16_t>(h.rnti);
+  record.direction          = is_dl ? seams::sched_harq_record::direction_dl : seams::sched_harq_record::direction_ul;
+  record.event              = event;
+  record.harq_process_id    = static_cast<uint8_t>(h.h_id);
+  record.ndi                = h.ndi ? 1 : 0;
+  record.rv                 = rv;
+  record.mcs                = static_cast<uint8_t>(h.prev_tx_params.mcs.value());
+  record.mcs_table          = static_cast<uint8_t>(h.prev_tx_params.mcs_table);
+  if constexpr (std::is_same_v<Harq, dl_harq_process_impl>) {
+    record.nof_layers = h.prev_tx_params.nof_layers;
+  } else {
+    record.nof_layers = static_cast<uint8_t>(h.prev_tx_params.dmrs_ports.count());
+  }
+  record.nof_retxs          = h.nof_retxs;
+  record.max_nof_harq_retxs = h.max_nof_harq_retxs;
+  record.feedback           = feedback;
+  record.flags              = tb_discarded ? seams::sched_harq_record::flag_tb_discarded : 0;
+  record.tbs_bytes          = static_cast<uint32_t>(h.prev_tx_params.tbs.value());
+  seams::emit(record, seams::make_seam_point(seams::seam_point::none, slot, h.rnti));
+}
+
+/// Record of a new transmission or of a retransmission, once the grant of the process is known.
+template <typename Harq>
+static void emit_harq_tx_seam(const Harq& h, bool is_dl, uint8_t rv) noexcept
+{
+  using rec = seams::sched_harq_record;
+  emit_sched_harq_seam(
+      h, is_dl, h.nof_retxs == 0 ? rec::event_new_tx : rec::event_retx, rec::feedback_none, rv, h.slot_tx, false);
+}
+
+/// Record of a HARQ-ACK or CRC, before it changes the state of the process.
+template <typename Harq>
+static void emit_harq_feedback_seam(const Harq& h, bool is_dl, uint8_t feedback) noexcept
+{
+  using rec = seams::sched_harq_record;
+  emit_sched_harq_seam(h,
+                       is_dl,
+                       rec::event_feedback,
+                       feedback,
+                       rec::no_rv,
+                       h.slot_ack,
+                       feedback != rec::feedback_ack and h.nof_retxs >= h.max_nof_harq_retxs);
+}
+
+/// Record of a process that the scheduler gives up: no feedback arrived or no retransmission was scheduled in time.
+template <typename Harq>
+static void emit_harq_timeout_seam(const Harq& h, bool is_dl, slot_point sl_tx) noexcept
+{
+  using rec = seams::sched_harq_record;
+  emit_sched_harq_seam(h,
+                       is_dl,
+                       rec::event_timeout,
+                       h.status == harq_state_t::pending_retx ? rec::feedback_not_rescheduled : rec::feedback_missing,
+                       rec::no_rv,
+                       sl_tx,
+                       true);
+}
+
 template <bool IsDl>
 void cell_harq_repository<IsDl>::handle_harq_ack_timeout(harq_type& h, slot_point sl_tx)
 {
@@ -243,6 +315,8 @@ void cell_harq_repository<IsDl>::handle_harq_ack_timeout(harq_type& h, slot_poin
     dealloc_harq(h);
     return;
   }
+
+  OCUDU_SEAM(sched_harq, emit_harq_timeout_seam(h, IsDl, sl_tx));
 
   if (h.status == harq_state_t::pending_retx) {
     // This HARQ is being starved by the scheduler.
@@ -864,6 +938,7 @@ bool dl_harq_process_handle::dl_ack_info(mac_harq_ack_report_status ack, const s
   // Update HARQ state
   impl->last_pucch_snr = pucch_snr;
   const bool final_ack = ack == mac_harq_ack_report_status::ack;
+  OCUDU_SEAM(sched_harq, emit_harq_feedback_seam(*impl, true, static_cast<uint8_t>(ack)));
   harq_repo->handle_ack(*impl, final_ack);
 
   return true;
@@ -921,6 +996,7 @@ void dl_harq_process_handle::save_grant_params(const dl_harq_alloc_context& ctx,
   prev_params.rbs         = pdsch.rbs;
   prev_params.nof_symbols = pdsch.symbols.length();
   prev_params.dmrs_ports  = pdsch.dmrs.dmrs_ports;
+  OCUDU_SEAM(sched_harq, emit_harq_tx_seam(*impl, true, cw.rv_index));
 }
 
 bool ul_harq_process_handle::new_retx(slot_point pusch_slot, uint8_t nof_repetitions)
@@ -943,6 +1019,7 @@ expected<units::bytes> ul_harq_process_handle::ul_crc_info(bool ack)
     return make_unexpected(default_error_t{});
   }
 
+  OCUDU_SEAM(sched_harq, emit_harq_feedback_seam(*impl, false, ack ? uint8_t{1} : uint8_t{0}));
   harq_repo->handle_ack(*impl, ack);
 
   return ack ? impl->prev_tx_params.tbs : units::bytes{0};
@@ -981,6 +1058,7 @@ void ul_harq_process_handle::save_grant_params(const ul_harq_alloc_context& ctx,
   prev_tx_params.rbs         = pusch.rbs;
   prev_tx_params.nof_symbols = pusch.symbols.length();
   prev_tx_params.dmrs_ports  = pusch.dmrs.dmrs_ports;
+  OCUDU_SEAM(sched_harq, emit_harq_tx_seam(*impl, false, pusch.rv_index));
 
   if (impl->mode == harq_mode_t::feedback_disabled_or_mode_b) {
     // In NTN mode, save the HARQ info in history.

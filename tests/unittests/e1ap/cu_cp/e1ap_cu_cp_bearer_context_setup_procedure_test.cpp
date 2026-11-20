@@ -5,7 +5,9 @@
 
 #include "e1ap_cu_cp_test_helpers.h"
 #include "tests/test_doubles/utils/test_rng.h"
+#include "tests/unittests/instrumentation/seam_test_helpers.h"
 #include "ocudu/adt/format.h"
+#include "ocudu/instrumentation/seams/seam_records.h"
 #include "ocudu/support/async/async_test_utils.h"
 #include <gtest/gtest.h>
 
@@ -193,4 +195,89 @@ TEST_F(e1ap_cu_cp_bearer_context_setup_test,
   e1ap->cancel_ue_tasks(request.ue_index);
 
   ASSERT_TRUE(caller_task.ready());
+}
+
+// Seam e1ap.bearer: a bearer context setup leaves a record when it starts and one when the CU-UP answers, while the
+// seam is armed.
+TEST_F(e1ap_cu_cp_bearer_context_setup_test, bearer_context_setup_reaches_the_bearer_seam)
+{
+  using rec = seams::e1ap_bearer_record;
+  seams::seam_collector<rec> collector;
+
+  auto request = generate_bearer_context_setup_request(uint_to_ue_index(7));
+  this->start_procedure(request);
+  auto& ue = test_ues[request.ue_index];
+  ASSERT_EQ(collector.drain(), 1U);
+  EXPECT_EQ(collector.records[0].procedure, rec::procedure_bearer_context_setup);
+  EXPECT_EQ(collector.records[0].event, rec::event_started);
+  EXPECT_EQ(collector.records[0].outcome, rec::outcome_none);
+  EXPECT_EQ(collector.records[0].cu_cp_ue_index, 7U);
+  EXPECT_EQ(collector.records[0].gnb_cu_cp_ue_e1ap_id, static_cast<uint32_t>(ue.cu_cp_ue_e1ap_id.value()));
+  // The CU-UP has not assigned its identifier yet.
+  EXPECT_EQ(collector.records[0].flags, 0U);
+
+  ue.cu_up_ue_e1ap_id = int_to_gnb_cu_up_ue_e1ap_id(9);
+  e1ap->handle_message(
+      generate_bearer_context_setup_response(ue.cu_cp_ue_e1ap_id.value(), ue.cu_up_ue_e1ap_id.value()));
+  ASSERT_TRUE(was_bearer_context_setup_successful());
+  ASSERT_EQ(collector.drain(), 1U);
+  EXPECT_EQ(collector.records[1].procedure, rec::procedure_bearer_context_setup);
+  EXPECT_EQ(collector.records[1].event, rec::event_completed);
+  EXPECT_EQ(collector.records[1].outcome, rec::outcome_success);
+  EXPECT_EQ(collector.records[1].cu_cp_ue_index, 7U);
+}
+
+// A procedure that starts while the seam is not armed reports nothing.
+TEST_F(e1ap_cu_cp_bearer_context_setup_test, a_bearer_context_setup_started_unarmed_reaches_no_seam)
+{
+  auto request = generate_bearer_context_setup_request(uint_to_ue_index(7));
+  this->start_procedure(request);
+  auto& ue = test_ues[request.ue_index];
+
+  seams::seam_collector<seams::e1ap_bearer_record> collector;
+  ue.cu_up_ue_e1ap_id = int_to_gnb_cu_up_ue_e1ap_id(9);
+  e1ap->handle_message(
+      generate_bearer_context_setup_response(ue.cu_cp_ue_e1ap_id.value(), ue.cu_up_ue_e1ap_id.value()));
+  ASSERT_TRUE(was_bearer_context_setup_successful());
+  EXPECT_EQ(collector.drain(), 0U);
+}
+
+// Seam msg.copy: the Bearer Context Setup Request and its response are copied as encoded, with their procedure,
+// direction and E1AP UE identifiers, while the seam is armed.
+TEST_F(e1ap_cu_cp_bearer_context_setup_test, bearer_context_setup_messages_reach_the_message_copy_seam)
+{
+  using rec = seams::msg_copy_record;
+  seams::msg_copy_collector collector;
+
+  auto request = generate_bearer_context_setup_request(uint_to_ue_index(7));
+  this->start_procedure(request);
+  auto& ue = test_ues[request.ue_index];
+  ASSERT_EQ(collector.drain(), 1U);
+  const rec& sent = *collector.records[0];
+  EXPECT_EQ(sent.interface, rec::interface_e1ap);
+  EXPECT_EQ(sent.direction, rec::direction_outgoing);
+  EXPECT_EQ(sent.message_type, rec::message_initiating);
+  EXPECT_EQ(sent.procedure_code, ASN1_E1AP_ID_BEARER_CONTEXT_SETUP);
+  EXPECT_EQ(sent.gnb_cu_cp_ue_e1ap_id, static_cast<uint32_t>(ue.cu_cp_ue_e1ap_id.value()));
+  EXPECT_EQ(sent.valid & rec::valid_gnb_cu_up_ue_e1ap_id, 0U);
+  EXPECT_EQ(sent.cu_cp_ue_index, 7U);
+  {
+    byte_buffer   expected;
+    asn1::bit_ref bref(expected);
+    ASSERT_EQ(asn1::pack(bref, this->e1ap_pdu_notifier.last_e1ap_msg.pdu), asn1::OCUDUASN_SUCCESS);
+    EXPECT_EQ(seams::msg_copy_collector::octets(sent), std::vector<uint8_t>(expected.begin(), expected.end()));
+  }
+
+  ue.cu_up_ue_e1ap_id = int_to_gnb_cu_up_ue_e1ap_id(9);
+  e1ap->handle_message(
+      generate_bearer_context_setup_response(ue.cu_cp_ue_e1ap_id.value(), ue.cu_up_ue_e1ap_id.value()));
+  ASSERT_TRUE(was_bearer_context_setup_successful());
+  ASSERT_EQ(collector.drain(), 1U);
+  const rec& received = *collector.records[1];
+  EXPECT_EQ(received.direction, rec::direction_incoming);
+  EXPECT_EQ(received.message_type, rec::message_successful);
+  EXPECT_EQ(received.procedure_code, ASN1_E1AP_ID_BEARER_CONTEXT_SETUP);
+  EXPECT_EQ(received.gnb_cu_up_ue_e1ap_id, 9U);
+  EXPECT_NE(received.valid & rec::valid_gnb_cu_up_ue_e1ap_id, 0U);
+  EXPECT_EQ(received.cu_cp_ue_index, 7U);
 }

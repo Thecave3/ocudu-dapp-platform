@@ -5,7 +5,9 @@
 
 #include "rrc_ue_test_helpers.h"
 #include "tests/test_doubles/rrc/rrc_test_messages.h"
+#include "tests/unittests/instrumentation/seam_test_helpers.h"
 #include "ocudu/adt/format.h"
+#include "ocudu/instrumentation/seams/seam_records.h"
 #include <gtest/gtest.h>
 
 using namespace ocudu;
@@ -268,4 +270,97 @@ TEST_F(rrc_ue_setup, when_malformed_setup_complete_received_then_ue_deleted)
 
   // Verify that RRC requested UE context release.
   check_ue_release_requested();
+}
+
+// Seam rrc.procedure: an RRC setup leaves a record when it starts and one when it completes, with its outcome and
+// duration, while the seam is armed.
+TEST_F(rrc_ue_setup, rrc_setup_reaches_the_procedure_seam_only_while_it_is_armed)
+{
+  using rec = seams::rrc_procedure_record;
+  seams::seam_collector<rec> collector;
+
+  receive_setup_request();
+  ASSERT_EQ(collector.drain(), 1U);
+  EXPECT_EQ(collector.records[0].procedure, rec::procedure_setup);
+  EXPECT_EQ(collector.records[0].event, rec::event_started);
+  EXPECT_EQ(collector.records[0].outcome, rec::outcome_none);
+  EXPECT_EQ(collector.records[0].cu_cp_ue_index, static_cast<uint64_t>(allocated_ue_index));
+  EXPECT_EQ(collector.records[0].crnti, 0x1234U);
+  EXPECT_EQ(collector.headers[0].rnti, 0x1234U);
+
+  receive_setup_complete();
+  ASSERT_EQ(collector.drain(), 1U);
+  EXPECT_EQ(collector.records[1].procedure, rec::procedure_setup);
+  EXPECT_EQ(collector.records[1].event, rec::event_completed);
+  EXPECT_EQ(collector.records[1].outcome, rec::outcome_success);
+  EXPECT_EQ(collector.records[1].cu_cp_ue_index, static_cast<uint64_t>(allocated_ue_index));
+}
+
+// A procedure that starts while the seam is not armed reports nothing, also when the seam is armed before it ends.
+TEST_F(rrc_ue_setup, rrc_setup_started_unarmed_reaches_no_seam)
+{
+  receive_setup_request();
+  seams::seam_collector<seams::rrc_procedure_record> collector;
+  receive_setup_complete();
+  EXPECT_EQ(collector.drain(), 0U);
+}
+
+// An RRC setup whose RRC Setup Complete does not arrive is reported as failed.
+TEST_F(rrc_ue_setup, rrc_setup_timeout_reaches_the_procedure_seam_as_a_failure)
+{
+  using rec = seams::rrc_procedure_record;
+  seams::seam_collector<rec> collector;
+
+  receive_setup_request();
+  tick_timer();
+  check_ue_release_requested();
+  ASSERT_EQ(collector.drain(), 2U);
+  EXPECT_EQ(collector.records[1].event, rec::event_completed);
+  EXPECT_EQ(collector.records[1].outcome, rec::outcome_failure);
+}
+
+// Seam msg.copy: the RRC messages of a setup are copied as encoded, before PDCP, with their logical channel, their
+// position in the CHOICE of the channel, their direction, the CU-CP UE index and the C-RNTI.
+TEST_F(rrc_ue_setup, rrc_setup_messages_reach_the_message_copy_seam)
+{
+  using rec = seams::msg_copy_record;
+  seams::msg_copy_collector collector;
+
+  receive_setup_request();
+  ASSERT_EQ(collector.drain(), 2U);
+  const rec& request = *collector.records[0];
+  EXPECT_EQ(request.interface, rec::interface_rrc);
+  EXPECT_EQ(request.direction, rec::direction_incoming);
+  EXPECT_EQ(request.message_type, rec::rrc_ul_ccch);
+  EXPECT_EQ(request.procedure_code,
+            static_cast<uint16_t>(asn1::rrc_nr::ul_ccch_msg_type_c::c1_c_::types_opts::rrc_setup_request));
+  EXPECT_EQ(request.srb, 0U);
+  EXPECT_EQ(request.crnti, 0x1234U);
+  EXPECT_EQ(collector.headers[0].rnti, 0x1234U);
+  EXPECT_EQ(request.cu_cp_ue_index, static_cast<uint64_t>(allocated_ue_index));
+  EXPECT_EQ(seams::msg_copy_collector::octets(request),
+            std::vector<uint8_t>(rrc_setup_pdu.begin(), rrc_setup_pdu.end()));
+
+  const rec& setup = *collector.records[1];
+  EXPECT_EQ(setup.direction, rec::direction_outgoing);
+  EXPECT_EQ(setup.message_type, rec::rrc_dl_ccch);
+  EXPECT_EQ(setup.procedure_code,
+            static_cast<uint16_t>(asn1::rrc_nr::dl_ccch_msg_type_c::c1_c_::types_opts::rrc_setup));
+  EXPECT_EQ(seams::msg_copy_collector::octets(setup),
+            std::vector<uint8_t>(rrc_ue_f1ap_notifier.last_rrc_pdu.begin(), rrc_ue_f1ap_notifier.last_rrc_pdu.end()));
+
+  receive_setup_complete();
+  collector.drain();
+  bool complete_copied = false;
+  for (const auto& record : collector.records) {
+    if (record->message_type == rec::rrc_ul_dcch and
+        record->procedure_code ==
+            static_cast<uint16_t>(asn1::rrc_nr::ul_dcch_msg_type_c::c1_c_::types_opts::rrc_setup_complete)) {
+      complete_copied = true;
+      EXPECT_EQ(record->direction, rec::direction_incoming);
+      EXPECT_EQ(record->srb, 1U);
+      EXPECT_GT(record->copied_bytes, 0U);
+    }
+  }
+  EXPECT_TRUE(complete_copied);
 }

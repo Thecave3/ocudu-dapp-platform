@@ -44,6 +44,7 @@ void rrc_ue_impl::handle_ul_ccch_pdu(byte_buffer pdu, rnti_t c_rnti)
 
   // Log Rx message.
   log_rrc_message(logger, Rx, pdu, ul_ccch_msg, srb_id_t::srb0, "CCCH UL");
+  OCUDU_SEAM(msg_copy, emit_rrc_msg_copy(context.ue_index, context.c_rnti, Rx, pdu, ul_ccch_msg, srb_id_t::srb0));
 
   // Handle message.
   switch (ul_ccch_msg.msg.c1().type().value) {
@@ -245,6 +246,7 @@ void rrc_ue_impl::handle_pdu(const srb_id_t srb_id, byte_buffer rrc_pdu, bool in
 
   // Log Rx message.
   log_rrc_message(logger, Rx, rrc_pdu, ul_dcch_msg, srb_id, "DCCH UL");
+  OCUDU_SEAM(msg_copy, emit_rrc_msg_copy(context.ue_index, context.c_rnti, Rx, rrc_pdu, ul_dcch_msg, srb_id));
 
   // According to TS 38.331 Annex B1 several messages are allowed to be sent unprotected.
   // P=+: Message can be sent unprotected prior to security activation (e.g. before or during SMC transition).
@@ -540,6 +542,13 @@ rrc_ue_security_mode_command_context rrc_ue_impl::get_security_mode_command_cont
 
   // Log Tx message.
   log_rrc_message(logger, Tx, smc_ctxt.rrc_ue_security_mode_command_pdu, dl_dcch_msg, srb_id_t::srb1, "DCCH DL");
+  OCUDU_SEAM(msg_copy,
+             emit_rrc_msg_copy(context.ue_index,
+                               context.c_rnti,
+                               Tx,
+                               smc_ctxt.rrc_ue_security_mode_command_pdu,
+                               dl_dcch_msg,
+                               srb_id_t::srb1));
 
   return smc_ctxt;
 }
@@ -718,6 +727,13 @@ rrc_ue_impl::get_rrc_ue_handover_reconfiguration_context(const rrc_reconfigurati
     ho_reconf_ctxt.rrc_ue_handover_reconfiguration_pdu = result.pop_pdu();
     log_rrc_message(
         logger, Tx, ho_reconf_ctxt.rrc_ue_handover_reconfiguration_pdu, dl_dcch_msg, srb_id_t::srb1, "DCCH DL");
+    OCUDU_SEAM(msg_copy,
+               emit_rrc_msg_copy(context.ue_index,
+                                 context.c_rnti,
+                                 Tx,
+                                 ho_reconf_ctxt.rrc_ue_handover_reconfiguration_pdu,
+                                 dl_dcch_msg,
+                                 srb_id_t::srb1));
   }
   return ho_reconf_ctxt;
 }
@@ -867,6 +883,13 @@ rrc_ue_impl::get_rrc_ue_cond_reconfiguration_context(const rrc_reconfiguration_p
 
   // Log Tx message.
   log_rrc_message(logger, Tx, cond_reconf_ctxt.rrc_ue_cond_reconfiguration_pdu, dl_dcch_msg, srb_id_t::srb1, "DCCH DL");
+  OCUDU_SEAM(msg_copy,
+             emit_rrc_msg_copy(context.ue_index,
+                               context.c_rnti,
+                               Tx,
+                               cond_reconf_ctxt.rrc_ue_cond_reconfiguration_pdu,
+                               dl_dcch_msg,
+                               srb_id_t::srb1));
 
   return cond_reconf_ctxt;
 }
@@ -1017,6 +1040,9 @@ rrc_ue_impl::get_rrc_ue_release_context(bool                                    
 
       // Log Tx message.
       log_rrc_message(logger, Tx, release_context.rrc_pdu, dl_ccch_msg, srb_id_t::srb0, "CCCH DL");
+      OCUDU_SEAM(msg_copy,
+                 emit_rrc_msg_copy(
+                     context.ue_index, context.c_rnti, Tx, release_context.rrc_pdu, dl_ccch_msg, srb_id_t::srb0));
     } else {
       // Prepare SRB1 RRC Release PDU to return.
       if (!context.pdcp_manager.has_srb(srb_id_t::srb1)) {
@@ -1025,6 +1051,7 @@ rrc_ue_impl::get_rrc_ue_release_context(bool                                    
       }
 
       dl_dcch_msg_s      dl_dcch_msg;
+      OCUDU_SEAM(rrc_procedure, emit_rrc_release_seam(context));
       rrc_release_ies_s& release = dl_dcch_msg.msg.set_c1().set_rrc_release().crit_exts.set_rrc_release();
       if (release_wait_time.has_value()) {
         release.non_crit_ext_present = true;
@@ -1084,6 +1111,9 @@ rrc_ue_impl::get_rrc_ue_release_context(bool                                    
 
       // Log Tx message.
       log_rrc_message(logger, Tx, release_context.rrc_pdu, dl_dcch_msg, srb_id_t::srb1, "DCCH DL");
+      OCUDU_SEAM(msg_copy,
+                 emit_rrc_msg_copy(
+                     context.ue_index, context.c_rnti, Tx, release_context.rrc_pdu, dl_dcch_msg, srb_id_t::srb1));
     }
 
     // Log Tx message.
@@ -1281,6 +1311,8 @@ byte_buffer rrc_ue_impl::handle_rrc_handover_command(byte_buffer cmd)
 
   // Log Tx message.
   log_rrc_message(logger, Tx, ho_reconf_pdu, dl_dcch_msg, srb_id_t::srb1, "DCCH DL");
+  OCUDU_SEAM(msg_copy,
+             emit_rrc_msg_copy(context.ue_index, context.c_rnti, Tx, ho_reconf_pdu, dl_dcch_msg, srb_id_t::srb1));
 
   return ho_reconf_pdu;
 }

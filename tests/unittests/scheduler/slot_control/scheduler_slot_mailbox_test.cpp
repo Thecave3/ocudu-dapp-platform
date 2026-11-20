@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: BSD-3-Clause-Open-MPI
 
 #include "scheduler_slot_control_test_bench.h"
+#include "tests/unittests/instrumentation/seam_test_helpers.h"
+#include "ocudu/instrumentation/seams/seam_records.h"
 #include <cstring>
 
 using namespace ocudu;
@@ -201,6 +203,43 @@ TEST_F(scheduler_slot_mailbox_test, slice_reconfiguration_request_with_target_ap
     } else {
       EXPECT_TRUE(outcomes.empty());
     }
+  }
+}
+
+TEST_F(scheduler_slot_mailbox_test, slice_allocation_seam_shows_a_targeted_allocation_at_exactly_its_slot)
+{
+  static constexpr unsigned                             lead = 4;
+  seams::seam_collector<seams::slice_allocation_record> seam;
+  const slot_clock_reading                              start = now();
+  ASSERT_EQ(control->submit(client, make_slice1_actuation(1, 3, 7, slot_target::after(lead))).status,
+            slot_submit_status::queued);
+
+  for (unsigned i = 1; i != 12; ++i) {
+    seam.headers.clear();
+    seam.records.clear();
+    run_loaded_slot();
+    // One record per slice per slot: the two default slices and the two configured ones.
+    ASSERT_EQ(seam.drain(), 4U);
+    for (unsigned slice = 0; slice != 4; ++slice) {
+      const seams::slice_allocation_record& record = seam.records[slice];
+      EXPECT_EQ(record.slice_id, slice);
+      EXPECT_EQ(record.nof_slices, 4U);
+      EXPECT_EQ(record.cell_nof_rbs, cell_cfg().nof_dl_prbs);
+      EXPECT_EQ(seam.headers[slice].cell, 0U);
+      EXPECT_EQ(seam.headers[slice].sfn, snapshot->clock.slot.sfn);
+      EXPECT_EQ(seam.headers[slice].slot, snapshot->clock.slot.slot);
+      // The seam and the snapshot of the slot agree.
+      EXPECT_EQ(record.min_rbs, snapshot->slices[slice].min_rbs);
+      EXPECT_EQ(record.max_rbs, snapshot->slices[slice].max_rbs);
+      EXPECT_EQ(record.pdsch_rbs, snapshot->slices[slice].pdsch_rbs);
+      EXPECT_EQ(record.pusch_rbs, snapshot->slices[slice].pusch_rbs);
+      EXPECT_EQ(record.plmn_bcd, snapshot->slices[slice].plmn_bcd);
+    }
+    EXPECT_EQ(seam.records[2].sst, 1U);
+    EXPECT_EQ(seam.records[2].sd, 1U);
+    EXPECT_EQ(seam.records[2].max_rbs, i >= lead ? 7U : slice1_max_rbs) << "slot " << i;
+    EXPECT_EQ(seam.records[2].min_rbs, i >= lead ? 3U : slice1_min_rbs) << "slot " << i;
+    EXPECT_EQ(snapshot->clock.slot_count, start.slot_count + i);
   }
 }
 

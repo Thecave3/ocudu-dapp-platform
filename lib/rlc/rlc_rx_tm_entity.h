@@ -26,6 +26,7 @@ public:
   {
     // Stop all timers.
     high_metrics_timer.stop();
+    seam.stop();
   }
 
   // Interfaces for higher layers

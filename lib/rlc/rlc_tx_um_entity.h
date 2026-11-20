@@ -87,8 +87,12 @@ public:
     // Stop all timers. Any queued handlers of timers that just expired before this call are canceled automatically
     if (not stopped) {
       high_metrics_timer.stop();
+      seam.stop_upper();
       // stop lower timers from cell executor
-      if (!pcell_executor.execute([this]() { low_metrics_timer.stop(); })) {
+      if (!pcell_executor.execute([this]() {
+            seam.stop_lower();
+            low_metrics_timer.stop();
+          })) {
         logger.log_error("Unable to stop lower timers.");
       }
       stopped = true;

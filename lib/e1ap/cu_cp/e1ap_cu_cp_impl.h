@@ -106,6 +106,9 @@ private:
   /// \brief Log an E1AP Tx/Rx PDU.
   void log_pdu(bool is_rx, const e1ap_message& e1ap_pdu);
 
+  /// Copies a message that the E1AP sends or receives into seam msg.copy.
+  void emit_msg_copy(bool is_rx, const e1ap_message& msg);
+
   const e1ap_configuration e1ap_cfg;
   cu_cp_cu_up_index_t      cu_up_index;
   ocudulog::basic_logger&  logger;

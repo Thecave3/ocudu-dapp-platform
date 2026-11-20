@@ -9,8 +9,10 @@
 #include "lib/du/du_high/du_manager/metrics/du_procedure_metrics_collector.h"
 #include "tests/test_doubles/utils/test_rng.h"
 #include "tests/unittests/du_manager/du_manager_test_helpers.h"
+#include "tests/unittests/instrumentation/seam_test_helpers.h"
 #include "ocudu/adt/format.h"
 #include "ocudu/du/du_cell_config_helpers.h"
+#include "ocudu/instrumentation/seams/seam_records.h"
 #include "ocudu/mac/mac_pdu_handler.h"
 #include "ocudu/support/executors/manual_task_worker.h"
 #include <gtest/gtest.h>
@@ -200,6 +202,48 @@ TEST_F(du_ue_manager_tester, when_ue_create_request_is_received_for_stopped_cell
   ASSERT_FALSE(f1ap_dummy.last_ue_create.has_value());
   ASSERT_FALSE(mac_dummy.last_ue_create_msg.has_value());
   ASSERT_EQ(ue_mng.nof_ues(), 0);
+}
+
+TEST_F(du_ue_manager_tester, ue_identity_seam_reports_the_creation_and_the_removal_of_a_ue)
+{
+  using record_type = seams::ue_identity_record;
+  seams::seam_collector<record_type> seam;
+
+  push_ul_ccch_message(create_ul_ccch_message(to_rnti(0x4601)));
+  const du_ue_index_t ue_index = get_last_ue_index();
+  ASSERT_EQ(seam.drain(), 1U);
+  const record_type& added = seam.records[0];
+  EXPECT_EQ(added.source, record_type::source_du);
+  EXPECT_EQ(added.event, record_type::event_add);
+  const uint16_t expected_valid = record_type::valid_du_ue_index | record_type::valid_crnti | record_type::valid_pci |
+                                  record_type::valid_plmn | record_type::valid_nci | record_type::valid_tac |
+                                  record_type::valid_gnb_du_ue_f1ap_id | record_type::valid_pcell_index;
+  EXPECT_EQ(added.valid, expected_valid);
+  EXPECT_EQ(added.du_ue_index, static_cast<uint32_t>(ue_index));
+  EXPECT_EQ(added.crnti, 0x4601U);
+  EXPECT_EQ(added.pcell_index, 0U);
+  EXPECT_EQ(added.pci, static_cast<uint16_t>(cells[0].ran.pci));
+  EXPECT_EQ(added.plmn_bcd, cells[0].nr_cgi.plmn_id.to_bcd());
+  EXPECT_EQ(added.nci, cells[0].nr_cgi.nci.value());
+  EXPECT_EQ(added.tac, cells[0].tac);
+  EXPECT_EQ(added.gnb_du_ue_f1ap_id, static_cast<uint32_t>(ue_mng.find_ue(ue_index)->f1ap_ue_id));
+  EXPECT_EQ(seam.headers[0].rnti, 0x4601U);
+  EXPECT_EQ(seam.headers[0].cell, 0U);
+
+  mac_completes_ue_creation(true);
+  push_f1ap_ue_delete_request(ue_index);
+  worker.run_pending_tasks();
+  mac_completes_ue_deletion();
+  ASSERT_EQ(ue_mng.nof_ues(), 0);
+
+  seam.drain();
+  ASSERT_EQ(seam.records.size(), 2U);
+  const record_type& removed = seam.records[1];
+  EXPECT_EQ(removed.source, record_type::source_du);
+  EXPECT_EQ(removed.event, record_type::event_remove);
+  EXPECT_EQ(removed.du_ue_index, static_cast<uint32_t>(ue_index));
+  EXPECT_EQ(removed.crnti, 0x4601U);
+  EXPECT_EQ(removed.pci, added.pci);
 }
 
 TEST_F(du_ue_manager_tester, inexistent_ue_index_removal_is_handled)

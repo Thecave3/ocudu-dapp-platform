@@ -23,6 +23,60 @@ enum class seam_id : uint16_t {
   slot_clock = 1,
   /// Outcome of a slot-targeted control of a cell.
   slot_control_applied = 2,
+  /// Creation, update and removal of a UE context in the DU and in the CU-CP.
+  ue_identity = 3,
+  /// PDUs of the FAPI DL_TTI.request messages.
+  fapi_dl_tti = 4,
+  /// PDUs of the FAPI UL_TTI.request messages.
+  fapi_ul_tti = 5,
+  /// PDUs of the FAPI UL_DCI.request messages.
+  fapi_ul_dci = 6,
+  /// PDUs of the FAPI Tx_Data.request messages.
+  fapi_tx_data = 7,
+  /// FAPI CRC.indication messages.
+  fapi_crc = 8,
+  /// FAPI UCI.indication messages.
+  fapi_uci = 9,
+  /// FAPI SRS.indication messages.
+  fapi_srs = 10,
+  /// Preambles of the FAPI RACH.indication messages.
+  fapi_rach = 11,
+  /// FAPI Rx_Data.indication messages.
+  fapi_rx_data = 12,
+  /// RB limits and usage of the slices of a cell in a slot.
+  slice_allocation = 13,
+  /// Raw CSI reports of the UCI indications, with the CSI report configuration that the MAC decodes them with.
+  uci_csi_raw = 14,
+  /// Buffer states that the transmitting RLC entities of the DU report to the MAC.
+  rlc_dl_buffer_state = 15,
+  /// Indications that the MAC hands to the scheduler: UL BSR, PHR, MAC CEs and DL buffer states.
+  sched_input = 16,
+  /// Transmissions, retransmissions, feedback and timeouts of the HARQ processes of the scheduler.
+  sched_harq = 17,
+  /// Creation, reconfiguration, applied configuration and removal of a UE in the MAC scheduler.
+  ue_lifecycle = 18,
+  /// Start and completion of the RRC procedures of a UE in the CU-CP.
+  rrc_procedure = 19,
+  /// Start and completion of the NGAP procedures of a UE in the CU-CP.
+  ngap_procedure = 20,
+  /// Start and completion of the E1AP bearer context procedures in the CU-CP.
+  e1ap_bearer = 21,
+  /// Copies of the RRC, F1AP, NGAP, E1AP and XnAP messages that the CU-CP sends and receives, as encoded on the wire.
+  msg_copy = 22,
+  /// Windowed summary of a transmitting PDCP entity: SDUs, PDUs, drops, discards, SDU delay and TX window.
+  pdcp_dl = 23,
+  /// Windowed summary of a receiving PDCP entity: PDUs, delivered SDUs, drops, losses and delivery delay.
+  pdcp_ul = 24,
+  /// Windowed summary of a transmitting RLC entity: SDUs, discards, PDUs, retransmissions and SDU delay.
+  rlc_dl = 25,
+  /// Windowed summary of a receiving RLC entity: PDUs, delivered SDUs, losses and reassembly delay.
+  rlc_ul = 26,
+  /// Individual events of the PDCP entities. Opt-in: one record per SDU or PDU.
+  pdcp_event = 27,
+  /// Individual events of the RLC entities. Opt-in: one record per SDU or PDU.
+  rlc_event = 28,
+  /// Setup, F1-U tunnel change and removal of a DRB in the CU-UP and in the DU.
+  bearer_identity = 29,
   /// Number of seams.
   count
 };
@@ -33,8 +87,14 @@ constexpr size_t nof_seams = static_cast<size_t>(seam_id::count);
 /// [Implementation-defined] Largest payload of a seam record in bytes.
 constexpr size_t max_record_payload_bytes = 256;
 
+/// \brief [Implementation-defined] Largest payload of a record of variable length in bytes.
+///
+/// Only the message copies of seam \c msg.copy have a variable length: a fixed part followed by the octets of the
+/// message, which the record truncates to fit.
+constexpr size_t max_variable_record_payload_bytes = 8192;
+
 /// Layer of the RAN that hosts a seam.
-enum class seam_layer : uint8_t { registry, scheduler, mac, fapi, du_manager, cu_cp };
+enum class seam_layer : uint8_t { registry, scheduler, fapi, du_manager, cu_cp, mac, rlc, pdcp, cu_up };
 
 /// Event that produces the records of a seam.
 enum class seam_trigger : uint8_t {

@@ -36,6 +36,7 @@ void ngap_pdu_session_resource_modify_procedure::operator()(coro_context<async_t
   CORO_BEGIN(ctx);
 
   logger.log_info("\"{}\" started...", name());
+  OCUDU_SEAM(ngap_procedure, seam.started(ue_ids));
 
   // Verify PDU Session Resource Modify Request.
   verification_outcome = verify_pdu_session_resource_modify_request(request, asn1_request, logger);
@@ -66,8 +67,10 @@ void ngap_pdu_session_resource_modify_procedure::operator()(coro_context<async_t
     }
 
     logger.log_info("\"{}\" finished successfully", name());
+    seam.completed(true);
   } else {
     logger.log_warning("\"{}\" failed", name());
+    seam.completed(false);
   }
 
   CORO_RETURN();

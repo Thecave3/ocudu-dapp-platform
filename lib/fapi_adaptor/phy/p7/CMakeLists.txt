@@ -15,10 +15,11 @@ target_link_libraries(ocudu_fapi_to_phy_p7_fastpath_translator
 set(SOURCES
         phy_to_fapi_error_event_fastpath_translator.cpp
         phy_to_fapi_results_event_fastpath_translator.cpp
+        phy_to_fapi_seams.cpp
         phy_to_fapi_time_event_fastpath_translator.cpp)
 
 add_library(ocudu_phy_to_fapi_p7_fastpath_translator STATIC ${SOURCES})
-target_link_libraries(ocudu_phy_to_fapi_p7_fastpath_translator PRIVATE ocudulog)
+target_link_libraries(ocudu_phy_to_fapi_p7_fastpath_translator PRIVATE ocudulog ocudu_seams)
 
 add_library(ocudu_phy_to_fapi_p7_sector_fastpath_adaptor STATIC phy_fapi_p7_sector_fastpath_adaptor_impl.cpp)
 target_link_libraries(ocudu_phy_to_fapi_p7_sector_fastpath_adaptor PRIVATE ocudu_phy_to_fapi_p7_fastpath_translator

@@ -7,6 +7,7 @@
 
 #include "../rrc_ue_context.h"
 #include "../rrc_ue_logger.h"
+#include "rrc_procedure_seam.h"
 #include "rrc_ue_event_manager.h"
 #include "ocudu/asn1/rrc_nr/ul_dcch_msg_ies.h"
 #include "ocudu/ran/plmn_identity.h"
@@ -99,6 +100,9 @@ private:
   bool                            is_reestablishment_fallback = false;
   bool                            is_resume_fallback          = false;
   rrc_ue_logger&                  logger;
+
+  /// Reports the start and the end of the procedure to seam \c rrc.procedure.
+  rrc_procedure_seam seam{seams::rrc_procedure_record::procedure_setup};
 
   std::chrono::milliseconds procedure_timeout{0};
   /// Time at which the procedure was created, i.e. when the RRC UE received the request that starts the RRC setup.

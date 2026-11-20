@@ -19,5 +19,5 @@ set(SOURCES
 
 add_executable(xnap_test ${SOURCES})
 target_include_directories(xnap_test PRIVATE ${CMAKE_SOURCE_DIR})
-target_link_libraries(xnap_test xnap_test_helpers xnap_test_doubles ocudu_xnap ocudu_support rrc_ue_test_helpers ocudulog gtest gtest_main)
+target_link_libraries(xnap_test xnap_test_helpers xnap_test_doubles ocudu_xnap ocudu_seams ocudu_support rrc_ue_test_helpers ocudulog gtest gtest_main)
 gtest_discover_tests(xnap_test PROPERTIES "LABELS;xnap")

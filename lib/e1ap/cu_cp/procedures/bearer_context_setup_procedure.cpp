@@ -17,13 +17,15 @@ bearer_context_setup_procedure::bearer_context_setup_procedure(const e1ap_config
                                                                e1ap_bearer_transaction_manager& ev_mng_,
                                                                e1ap_ue_context_list&            ue_ctxt_list_,
                                                                e1ap_message_notifier&           e1ap_notif_,
-                                                               e1ap_ue_logger&                  logger_) :
+                                                               e1ap_ue_logger&                  logger_,
+                                                               const e1ap_ue_ids&               ue_ids_) :
   e1ap_cfg(e1ap_cfg_),
   request(request_),
   ev_mng(ev_mng_),
   ue_ctxt_list(ue_ctxt_list_),
   e1ap_notifier(e1ap_notif_),
-  logger(logger_)
+  logger(logger_),
+  ue_ids(ue_ids_)
 {
 }
 
@@ -32,6 +34,7 @@ void bearer_context_setup_procedure::operator()(coro_context<async_task<e1ap_bea
   CORO_BEGIN(ctx);
 
   logger.log_info("\"{}\" started...", name());
+  OCUDU_SEAM(e1ap_bearer, seam.started(ue_ids));
 
   // Subscribe to respective publisher to receive BEARER CONTEXT SETUP RESPONSE/FAILURE message.
   transaction_sink.subscribe_to(ev_mng.context_setup_outcome, e1ap_cfg.proc_timeout);
@@ -94,5 +97,6 @@ e1ap_bearer_context_setup_response bearer_context_setup_procedure::handle_bearer
     res.success = false;
   }
 
+  seam.completed(res.success);
   return res;
 }

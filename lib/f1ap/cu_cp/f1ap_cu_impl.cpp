@@ -30,6 +30,7 @@
 #include "ocudu/asn1/f1ap/f1ap_ies.h"
 #include "ocudu/asn1/f1ap/f1ap_pdu_contents.h"
 #include "ocudu/f1ap/f1ap_message.h"
+#include "ocudu/instrumentation/seams/seam_msg_copy.h"
 #include "ocudu/ran/cu_cp_types.h"
 #include "ocudu/ran/subcarrier_spacing.h"
 
@@ -148,6 +149,7 @@ void f1ap_cu_impl::handle_message(const f1ap_message& msg)
   if (not ctrl_exec.execute([this, msg]() {
         // Log received message.
         log_pdu(true, msg);
+        OCUDU_SEAM(msg_copy, emit_msg_copy(true, msg));
 
         switch (msg.pdu.type().value) {
           case asn1::f1ap::f1ap_pdu_c::types_opts::init_msg:
@@ -834,10 +836,38 @@ void f1ap_cu_impl::log_pdu(bool is_rx, const f1ap_message& pdu)
   log_f1ap_pdu(logger, is_rx, du_id, ue_idx, pdu, cfg.json_log_enabled);
 }
 
+void f1ap_cu_impl::emit_msg_copy(bool is_rx, const f1ap_message& msg)
+{
+  using rec = seams::msg_copy_record;
+  // Built on the stack: the record holds the octets of the message.
+  rec record;
+  seams::reset_msg_copy(record, rec::interface_f1ap, is_rx ? rec::direction_incoming : rec::direction_outgoing);
+  if (not seams::set_msg_copy_procedure(record, msg.pdu)) {
+    return;
+  }
+  if (const auto cu_ue_id = get_gnb_cu_ue_f1ap_id(msg.pdu)) {
+    record.gnb_cu_ue_f1ap_id = static_cast<uint32_t>(*cu_ue_id);
+    record.valid |= rec::valid_gnb_cu_ue_f1ap_id;
+    const auto* ue = ue_ctxt_list.find(*cu_ue_id);
+    if (ue != nullptr and ue->ue_ids.ue_index != cu_cp_ue_index_t::invalid) {
+      record.cu_cp_ue_index = static_cast<uint64_t>(ue->ue_ids.ue_index);
+      record.valid |= rec::valid_cu_cp_ue_index;
+    }
+  }
+  if (const auto du_ue_id = get_gnb_du_ue_f1ap_id(msg.pdu)) {
+    record.gnb_du_ue_f1ap_id = static_cast<uint32_t>(*du_ue_id);
+    record.valid |= rec::valid_gnb_du_ue_f1ap_id;
+  }
+  if (seams::pack_msg_copy_octets(record, msg.pdu)) {
+    seams::emit(record);
+  }
+}
+
 void f1ap_cu_impl::tx_pdu_notifier_with_logging::on_new_message(const f1ap_message& msg)
 {
   // Log message.
   parent.log_pdu(false, msg);
+  OCUDU_SEAM(msg_copy, parent.emit_msg_copy(false, msg));
 
   // Forward message to DU.
   decorated.on_new_message(msg);

@@ -15,6 +15,7 @@
 #include "procedures/bearer_context_setup_procedure.h"
 #include "ocudu/asn1/e1ap/e1ap.h"
 #include "ocudu/e1ap/cu_cp/inactivity_notification.h"
+#include "ocudu/instrumentation/seams/seam_msg_copy.h"
 #include "ocudu/ran/cause/e1ap_cause.h"
 #include "ocudu/ran/cu_cp_types.h"
 #include <variant>
@@ -144,7 +145,7 @@ e1ap_cu_cp_impl::handle_bearer_context_setup_request(const e1ap_bearer_context_s
   bearer_context_setup_request->gnb_cu_cp_ue_e1ap_id = to_underlying(ue_ctxt.ue_ids.cu_cp_ue_e1ap_id);
 
   return launch_async<bearer_context_setup_procedure>(
-      e1ap_cfg, e1ap_msg, ue_ctxt.bearer_ev_mng, ue_ctxt_list, pdu_notifier, ue_ctxt.logger);
+      e1ap_cfg, e1ap_msg, ue_ctxt.bearer_ev_mng, ue_ctxt_list, pdu_notifier, ue_ctxt.logger, ue_ctxt.ue_ids);
 }
 
 async_task<e1ap_bearer_context_modification_response>
@@ -175,7 +176,7 @@ e1ap_cu_cp_impl::handle_bearer_context_modification_request(const e1ap_bearer_co
   fill_asn1_bearer_context_modification_request(bearer_context_mod_request, request);
 
   return launch_async<bearer_context_modification_procedure>(
-      e1ap_cfg, e1ap_msg, ue_ctxt.bearer_ev_mng, pdu_notifier, ue_ctxt.logger);
+      e1ap_cfg, e1ap_msg, ue_ctxt.bearer_ev_mng, pdu_notifier, ue_ctxt.logger, ue_ctxt.ue_ids);
 }
 
 async_task<void>
@@ -219,6 +220,7 @@ void e1ap_cu_cp_impl::handle_message(const e1ap_message& msg)
   if (not ctrl_exec.execute([this, msg]() {
         // Log PDU.
         log_pdu(true, msg);
+        OCUDU_SEAM(msg_copy, emit_msg_copy(true, msg));
 
         switch (msg.pdu.type().value) {
           case asn1::e1ap::e1ap_pdu_c::types_opts::init_msg:
@@ -522,6 +524,33 @@ void e1ap_cu_cp_impl::log_pdu(bool is_rx, const e1ap_message& e1ap_pdu)
   log_e1ap_pdu(logger, is_rx, ue_idx, e1ap_pdu, e1ap_cfg.json_log_enabled);
 }
 
+void e1ap_cu_cp_impl::emit_msg_copy(bool is_rx, const e1ap_message& msg)
+{
+  using rec = seams::msg_copy_record;
+  // Built on the stack: the record holds the octets of the message.
+  rec record;
+  seams::reset_msg_copy(record, rec::interface_e1ap, is_rx ? rec::direction_incoming : rec::direction_outgoing);
+  if (not seams::set_msg_copy_procedure(record, msg.pdu)) {
+    return;
+  }
+  if (const auto cp_ue_id = get_gnb_cu_cp_ue_e1ap_id(msg.pdu)) {
+    record.gnb_cu_cp_ue_e1ap_id = static_cast<uint32_t>(*cp_ue_id);
+    record.valid |= rec::valid_gnb_cu_cp_ue_e1ap_id;
+    const auto* ue = ue_ctxt_list.find_ue(*cp_ue_id);
+    if (ue != nullptr and ue->ue_ids.ue_index != cu_cp_ue_index_t::invalid) {
+      record.cu_cp_ue_index = static_cast<uint64_t>(ue->ue_ids.ue_index);
+      record.valid |= rec::valid_cu_cp_ue_index;
+    }
+  }
+  if (const auto up_ue_id = get_gnb_cu_up_ue_e1ap_id(msg.pdu)) {
+    record.gnb_cu_up_ue_e1ap_id = static_cast<uint32_t>(*up_ue_id);
+    record.valid |= rec::valid_gnb_cu_up_ue_e1ap_id;
+  }
+  if (seams::pack_msg_copy_octets(record, msg.pdu)) {
+    seams::emit(record);
+  }
+}
+
 // ---- e1ap_message_notifier_with_logging
 
 e1ap_cu_cp_impl::e1ap_message_notifier_with_logging::e1ap_message_notifier_with_logging(
@@ -535,6 +564,7 @@ void e1ap_cu_cp_impl::e1ap_message_notifier_with_logging::on_new_message(const e
 {
   // Log message.
   parent.log_pdu(false, msg);
+  OCUDU_SEAM(msg_copy, parent.emit_msg_copy(false, msg));
 
   // Forward message to notifier.
   notifier.on_new_message(msg);

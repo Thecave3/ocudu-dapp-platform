@@ -6,6 +6,8 @@
 #include "lib/scheduler/cell/cell_harq_manager.h"
 #include "tests/ocudu_test_requirements.h"
 #include "tests/test_doubles/utils/test_rng.h"
+#include "tests/unittests/instrumentation/seam_test_helpers.h"
+#include "ocudu/instrumentation/seams/seam_records.h"
 #include "ocudu/scheduler/result/sched_result.h"
 #include "ocudu/scheduler/sched_consts.h"
 #include <gtest/gtest.h>
@@ -1858,4 +1860,85 @@ TEST_F(single_ntn_ue_ul_harq_mode_b_process_test,
   // The one naming no slice counts for both of them, the one naming a slice only for that slice.
   EXPECT_EQ(harq_ent.total_ul_bytes_waiting_ack(slice), unbound_bytes + pusch_info.tb_size_bytes);
   EXPECT_EQ(harq_ent.total_ul_bytes_waiting_ack(other_slice), unbound_bytes);
+}
+
+// Seam sched.harq: a HARQ process leaves one record per transmission, retransmission, feedback and timeout while the
+// seam is armed, and none while it is not.
+TEST_F(single_harq_process_test, harq_events_reach_the_seam_only_while_it_is_armed)
+{
+  using rec = seams::sched_harq_record;
+
+  // Unarmed: the transmissions of the fixture and this NACK leave nothing.
+  ASSERT_TRUE(h_dl.dl_ack_info(mac_harq_ack_report_status::nack, 5));
+  seams::seam_collector<rec> collector;
+  EXPECT_EQ(collector.drain(), 0U);
+
+  // DL retransmission with redundancy version 2, then DTX.
+  ASSERT_TRUE(h_dl.new_retx(current_slot, k1, 0));
+  ue_pdsch.pdsch_cfg.codewords[0].rv_index = 2;
+  h_dl.save_grant_params(dl_harq_alloc_context{dci_dl_rnti_config_type::c_rnti_f1_0}, ue_pdsch);
+  const slot_point dl_retx_slot = current_slot;
+  ASSERT_TRUE(h_dl.dl_ack_info(mac_harq_ack_report_status::dtx, std::nullopt));
+  // UL CRC that passes.
+  ASSERT_TRUE(h_ul.ul_crc_info(true).has_value());
+  ASSERT_EQ(collector.drain(), 3U);
+
+  const rec& retx = collector.records[0];
+  EXPECT_EQ(retx.direction, rec::direction_dl);
+  EXPECT_EQ(retx.event, rec::event_retx);
+  EXPECT_EQ(retx.du_ue_index, 0U);
+  EXPECT_EQ(retx.rnti, 0x4601U);
+  EXPECT_EQ(retx.harq_process_id, static_cast<uint8_t>(h_dl.id()));
+  EXPECT_EQ(retx.ndi, h_dl.ndi() ? 1U : 0U);
+  EXPECT_EQ(retx.rv, 2U);
+  EXPECT_EQ(retx.mcs, 10U);
+  EXPECT_EQ(retx.mcs_table, static_cast<uint8_t>(pdsch_mcs_table::qam64));
+  EXPECT_EQ(retx.nof_layers, 1U);
+  EXPECT_EQ(retx.nof_retxs, 1U);
+  EXPECT_EQ(retx.max_nof_harq_retxs, max_retxs);
+  EXPECT_EQ(retx.feedback, rec::feedback_none);
+  EXPECT_EQ(retx.flags, 0U);
+  EXPECT_EQ(retx.tbs_bytes, 10000U);
+  EXPECT_EQ(collector.headers[0].rnti, 0x4601U);
+  EXPECT_EQ(collector.headers[0].cell, seams::seam_point::none);
+  EXPECT_EQ(collector.headers[0].sfn, dl_retx_slot.sfn());
+  EXPECT_EQ(collector.headers[0].slot, dl_retx_slot.slot_index());
+
+  const rec& dtx = collector.records[1];
+  EXPECT_EQ(dtx.event, rec::event_feedback);
+  EXPECT_EQ(dtx.feedback, rec::feedback_dtx);
+  EXPECT_EQ(dtx.rv, rec::no_rv);
+  EXPECT_EQ(dtx.nof_retxs, 1U);
+  EXPECT_EQ(dtx.flags, 0U);
+
+  const rec& crc = collector.records[2];
+  EXPECT_EQ(crc.direction, rec::direction_ul);
+  EXPECT_EQ(crc.event, rec::event_feedback);
+  EXPECT_EQ(crc.feedback, rec::feedback_ack);
+  EXPECT_EQ(crc.nof_retxs, 0U);
+  EXPECT_EQ(crc.tbs_bytes, 10000U);
+
+  // The DL process is not retransmitted in time: the scheduler gives the transport block up.
+  for (unsigned i = 0; i != max_harq_retx_timeout + 1 and h_dl.has_pending_retx(); ++i) {
+    run_slot();
+  }
+  ASSERT_EQ(collector.drain(), 1U);
+  const rec& timeout = collector.records[3];
+  EXPECT_EQ(timeout.direction, rec::direction_dl);
+  EXPECT_EQ(timeout.event, rec::event_timeout);
+  EXPECT_EQ(timeout.feedback, rec::feedback_not_rescheduled);
+  EXPECT_EQ(timeout.flags, rec::flag_tb_discarded);
+
+  // A new transmission in the UL, and its CRC never arrives.
+  h_ul = harq_ent.alloc_ul_harq(current_slot, current_slot + k2, 0).value();
+  h_ul.save_grant_params(ul_harq_alloc_context{dci_ul_rnti_config_type::c_rnti_f0_0}, pusch_info);
+  for (unsigned i = 0; i != max_ack_wait_timeout + k2 + 1; ++i) {
+    run_slot();
+  }
+  ASSERT_EQ(collector.drain(), 2U);
+  EXPECT_EQ(collector.records[4].direction, rec::direction_ul);
+  EXPECT_EQ(collector.records[4].event, rec::event_new_tx);
+  EXPECT_EQ(collector.records[4].nof_retxs, 0U);
+  EXPECT_EQ(collector.records[5].event, rec::event_timeout);
+  EXPECT_EQ(collector.records[5].feedback, rec::feedback_missing);
 }

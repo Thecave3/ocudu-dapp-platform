@@ -79,3 +79,8 @@ gtest_discover_tests(pdcp_tx_stop_test)
 add_executable(pdcp_gen_helper pdcp_gen_helper.cpp)
 target_link_libraries(pdcp_gen_helper ocudu_pdcp ocudu_security ocudu_support ocudulog)
 target_include_directories(pdcp_gen_helper PRIVATE ${CMAKE_SOURCE_DIR})
+
+add_executable(pdcp_seams_test pdcp_seams_test.cpp)
+target_link_libraries(pdcp_seams_test ocudu_pdcp ocudu_seams ocudu_security ocudu_support ocudulog GTest::gtest GTest::gtest_main)
+target_include_directories(pdcp_seams_test PRIVATE ${CMAKE_SOURCE_DIR})
+gtest_discover_tests(pdcp_seams_test PROPERTIES LABELS "seams")

@@ -61,3 +61,8 @@ add_executable(rlc_tx_metrics_test rlc_tx_metrics_test.cpp)
 target_link_libraries(rlc_tx_metrics_test ocudu_rlc ocudu_support ocudulog GTest::gtest GTest::gtest_main)
 target_include_directories(rlc_tx_metrics_test PRIVATE ${CMAKE_SOURCE_DIR})
 gtest_discover_tests(rlc_tx_metrics_test)
+
+add_executable(rlc_seams_test rlc_seams_test.cpp)
+target_link_libraries(rlc_seams_test ocudu_rlc ocudu_seams ocudu_support ocudulog GTest::gtest GTest::gtest_main pdcp_test_doubles)
+target_include_directories(rlc_seams_test PRIVATE ${CMAKE_SOURCE_DIR})
+gtest_discover_tests(rlc_seams_test PROPERTIES LABELS "rlc;seams")
