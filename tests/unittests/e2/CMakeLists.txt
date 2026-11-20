@@ -142,3 +142,8 @@ add_executable(e2sm_llc_test e2sm_llc_test.cpp)
 target_link_libraries(e2sm_llc_test ocudulog ocudu_e2 e2ap_asn1 e2sm_llc_asn1 ocudu_llc_service ocudu_slot_control ocudu_seams ocudu_pcap ocudu_gateway ocudu_support e2_test_helpers f1ap_test_doubles GTest::gtest GTest::gtest_main)
 target_include_directories(e2sm_llc_test PRIVATE ${CMAKE_SOURCE_DIR})
 gtest_discover_tests(e2sm_llc_test)
+
+add_executable(e2sm_core_adapter_test e2sm_core_adapter_test.cpp)
+target_link_libraries(e2sm_core_adapter_test ocudu_e2 ocudu_ran_function_core ocudu_support ocudulog e2ap_asn1 ocudu_ran e2_test_helpers GTest::gtest GTest::gtest_main)
+target_include_directories(e2sm_core_adapter_test PRIVATE ${CMAKE_SOURCE_DIR})
+gtest_discover_tests(e2sm_core_adapter_test)

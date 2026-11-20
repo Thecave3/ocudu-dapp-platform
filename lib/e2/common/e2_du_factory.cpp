@@ -21,6 +21,7 @@
 #include "e2sm/e2sm_rc/e2sm_rc_control_service_impl.h"
 #include "e2sm/e2sm_rc/e2sm_rc_impl.h"
 #include "ocudu/e2/e2_agent_dependencies.h"
+#include "ocudu/e2/e2sm/e2sm_core_adapter.h"
 
 using namespace ocudu;
 
@@ -112,6 +113,16 @@ std::unique_ptr<e2_agent> ocudu::create_e2_du_agent(const e2ap_config& e2ap_cfg_
                                                                std::move(e2sm_llc_packer),
                                                                std::move(e2sm_llc_iface)});
     }
+  }
+
+  // RAN function cores served through the adapter of the cores.
+  for (auto& function : dependencies.function_cores) {
+    if (function.core == nullptr or function.core->definition().oid.empty()) {
+      continue;
+    }
+    e2ap_cfg.core_ran_functions.emplace_back(function.ran_function_id, function.core->definition().oid);
+    agent_dependencies.e2sm_modules.push_back(create_e2sm_core_module(
+        function.ran_function_id, std::move(function.core), dependencies.e2_exec, dependencies.logger));
   }
 
   // E2SM-DAPP

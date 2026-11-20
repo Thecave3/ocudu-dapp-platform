@@ -164,6 +164,16 @@ inline void fill_asn1_e2ap_setup_request(ocudulog::basic_logger&                
     }
   }
 
+  for (const auto& [ran_func_id, ran_oid] : e2ap_config.core_ran_functions) {
+    logger.info("Generate RAN function definition for OID: {}", ran_oid.c_str());
+    e2sm_interface* e2_iface = e2sm_mngr.get_e2sm_interface(ran_oid);
+    if (e2_iface) {
+      fill_ran_function_item(logger, setup, ran_oid, ran_func_id, e2_iface);
+    } else {
+      logger.error("No E2SM interface found for RAN OID {}", ran_oid.c_str());
+    }
+  }
+
   // E2 node component config, one list entry per collected setup exchange.
   auto& list = setup->e2node_component_cfg_addition;
   list.resize(node_cfgs.size());
