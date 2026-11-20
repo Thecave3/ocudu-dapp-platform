@@ -86,3 +86,28 @@ cu_configurator_impl::trigger_handover(const cu_cp_du_index_t&                so
   // Only confirm that the HO request was accepted, no info about the HO outcome.
   return return_handover_response(true);
 }
+
+bool cu_configurator_impl::trigger_inter_cu_handover(cu_cp_ue_index_t ue_index, const nr_cell_global_id_t& target_cgi)
+{
+  return mobility_mng.trigger_inter_cu_handover(ue_index, target_cgi);
+}
+
+bool cu_configurator_impl::trigger_ue_release(cu_cp_ue_index_t                                     ue_index,
+                                              std::optional<ocucp::cu_cp_release_redirect_nr_info> redirect)
+{
+  cu_cp_ue* u = ue_mng.find_du_ue(ue_index);
+  if (u == nullptr) {
+    return false;
+  }
+  // A handover in progress owns the UE: it ends with the release of the UE in the source by itself.
+  if (u->get_ue_context().reconfiguration_disabled) {
+    return false;
+  }
+
+  cu_cp_ue_context_release_request request;
+  request.ue_index         = ue_index;
+  request.cause            = redirect.has_value() ? ngap_cause_t{ngap_cause_radio_network_t::redirection}
+                                                  : ngap_cause_t{ngap_cause_misc_t::om_intervention};
+  request.redirect_nr_info = redirect;
+  return u->get_task_sched().schedule_async_task(ue_ctxt_handler.handle_ue_context_release(request));
+}

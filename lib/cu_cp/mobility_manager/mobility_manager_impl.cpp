@@ -117,6 +117,47 @@ bool mobility_manager::trigger_handover(pci_t         source_pci,
   return true;
 }
 
+bool mobility_manager::trigger_inter_cu_handover(cu_cp_ue_index_t ue_index, const nr_cell_global_id_t& target_cgi)
+{
+  cu_cp_ue* ue = ue_mng.find_du_ue(ue_index);
+  if (ue == nullptr) {
+    logger.warning("ue={}: Could not trigger inter-CU handover. Cause: UE not found", ue_index);
+    return false;
+  }
+  if (ue->get_ue_context().reconfiguration_disabled) {
+    logger.info("ue={}: Could not trigger inter-CU handover. Cause: UE cannot be reconfigured", ue_index);
+    return false;
+  }
+  // A cell of this CU-CP, active or not, is not the cell of another gNB.
+  if (du_db.find_du_any_state(target_cgi) != cu_cp_du_index_t::invalid) {
+    logger.info("ue={}: Could not trigger inter-CU handover. Cause: Cell nci={:#x} is served by this CU-CP",
+                ue_index,
+                target_cgi.nci.value());
+    return false;
+  }
+  std::optional<cell_meas_config> cell_cfg = cell_meas_mng.get_cell_config(target_cgi.nci);
+  if (not cell_cfg.has_value() or not cell_cfg->serving_cell_cfg.tac.has_value()) {
+    logger.info("ue={}: Could not trigger inter-CU handover. Cause: Cell nci={:#x} is not a neighbour with a known TAC",
+                ue_index,
+                target_cgi.nci.value());
+    return false;
+  }
+  // The handover goes through the AMF of the UE, which a UE without an NG context does not have.
+  if (ngap_db.find_ngap(ue->get_ue_context().amf_index) == nullptr) {
+    logger.info("ue={}: Could not trigger inter-CU handover. Cause: UE has no NG context", ue_index);
+    return false;
+  }
+  const gnb_id_t target_gnb_id = target_cgi.nci.gnb_id(cell_cfg->serving_cell_cfg.gnb_id_bit_length);
+
+  logger.info(
+      "ue={}: Trigger inter-CU handover to nci={:#x} of gnb_id={}", ue_index, target_cgi.nci.value(), target_gnb_id.id);
+  // Disable new reconfigurations from now on (except for the Handover Command).
+  ue->get_ue_context().reconfiguration_disabled = true;
+  handle_inter_cu_handover(
+      ue_index, target_gnb_id, target_cgi.plmn_id, *cell_cfg->serving_cell_cfg.tac, target_cgi.nci);
+  return true;
+}
+
 bool mobility_manager::trigger_conditional_handover(
     pci_t                                                source_pci,
     rnti_t                                               rnti,

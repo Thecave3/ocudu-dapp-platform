@@ -14,6 +14,7 @@
 #include "lib/e2/e2sm/e2sm_rc/e2sm_rc_asn1_packer.h"
 #include "lib/e2/e2sm/e2sm_rc/e2sm_rc_control_action_cu_executor.h"
 #include "lib/e2/e2sm/e2sm_rc/e2sm_rc_control_action_du_executor.h"
+#include "lib/e2/e2sm/e2sm_rc/e2sm_rc_control_action_ue_rrc_du_executor.h"
 #include "lib/e2/e2sm/e2sm_rc/e2sm_rc_control_service_impl.h"
 #include "lib/e2/e2sm/e2sm_rc/e2sm_rc_impl.h"
 #include "ocudu/asn1/e2ap/e2ap.h"
@@ -460,6 +461,64 @@ inline e2_message generate_ric_control_request_style3_action1(ocudulog::basic_lo
     ran_p.ran_param_value_type.ran_p_choice_elem_false().ran_param_value.set_value_oct_s().from_bytes(nr_cgi_bytes);
   }
 
+  return pack_ric_control_request(logger, ctrl_hdr, ctrl_msg);
+}
+
+/// A RAN parameter of a control message: an ELEMENT with a value.
+struct test_ran_param {
+  uint64_t                     id;
+  asn1::e2sm::ran_param_value_c value;
+};
+
+inline asn1::e2sm::ran_param_value_c make_int_ran_param_value(int64_t v)
+{
+  asn1::e2sm::ran_param_value_c value;
+  value.set_value_int() = v;
+  return value;
+}
+
+inline asn1::e2sm::ran_param_value_c make_bool_ran_param_value(bool v)
+{
+  asn1::e2sm::ran_param_value_c value;
+  value.set_value_boolean() = v;
+  return value;
+}
+
+/// \brief RIC Control Request of E2SM-RC with control header and message format 1.
+/// \param gnb_ue_id If true, the UE ID is a gNB UE ID (CU-CP); otherwise a gNB-DU UE ID (DU).
+inline e2_message generate_ric_control_request_rc(ocudulog::basic_logger&            logger,
+                                                  uint32_t                           style_type,
+                                                  uint32_t                           action_id,
+                                                  const std::vector<test_ran_param>& params,
+                                                  bool                               gnb_ue_id = false)
+{
+  asn1::e2sm::e2sm_rc_ctrl_hdr_s ctrl_hdr;
+  auto&                          hdr = ctrl_hdr.ric_ctrl_hdr_formats.set_ctrl_hdr_format1();
+  hdr.ric_style_type                 = style_type;
+  hdr.ric_ctrl_action_id             = action_id;
+  if (gnb_ue_id) {
+    asn1::e2sm::ue_id_gnb_s& ue = hdr.ue_id.set_gnb_ue_id();
+    ue.amf_ue_ngap_id           = 1;
+    ue.guami.plmn_id            = plmn_identity::test_value().to_bytes();
+    ue.guami.amf_region_id.from_number(1);
+    ue.guami.amf_set_id.from_number(1);
+    ue.guami.amf_pointer.from_number(1);
+    ue.gnb_cu_ue_f1ap_id_list.resize(1);
+    ue.gnb_cu_ue_f1ap_id_list[0].gnb_cu_ue_f1ap_id = 4;
+  } else {
+    hdr.ue_id.set_gnb_du_ue_id().gnb_cu_ue_f1ap_id = 4;
+  }
+
+  asn1::e2sm::e2sm_rc_ctrl_msg_s ctrl_msg;
+  auto&                          msg = ctrl_msg.ric_ctrl_msg_formats.set_ctrl_msg_format1();
+  for (const test_ran_param& p : params) {
+    asn1::e2sm::e2sm_rc_ctrl_msg_format1_item_s item;
+    item.ran_param_id = p.id;
+    auto& elem        = item.ran_param_value_type.set_ran_p_choice_elem_false();
+    elem.ran_param_value_present = true;
+    elem.ran_param_value         = p.value;
+    msg.ran_p_list.push_back(item);
+  }
   return pack_ric_control_request(logger, ctrl_hdr, ctrl_msg);
 }
 
@@ -1131,7 +1190,19 @@ public:
   }
   void handle_ntn_param_update(odu::du_ntn_param_update_request req) override {}
 
+  async_task<odu::du_ue_rrc_config_change_response>
+  configure_ue_rrc(const odu::du_ue_rrc_config_change_request& req) override
+  {
+    rrc_changes.push_back(req);
+    return launch_no_op_task(odu::du_ue_rrc_config_change_response{next_rrc_change_response});
+  }
+
   odu::du_mac_sched_control_config config;
+  /// Changes of the RRC configuration of a UE that the executors asked for.
+  std::vector<odu::du_ue_rrc_config_change_request> rrc_changes;
+  /// Outcome of the next change of the RRC configuration of a UE.
+  odu::du_ue_rrc_config_change_response next_rrc_change_response{
+      odu::du_ue_rrc_config_change_response::result_type::applied, {}};
 };
 
 /// \brief Slice policy core of the tests: it keeps what the executors ask for and answers at once.
@@ -1223,7 +1294,7 @@ public:
 
   cu_cp_du_index_t get_du_index(const cu_cp_ue_index_t& ue_index) const override { return uint_to_cu_cp_du_index(1); }
 
-  cu_cp_du_index_t get_du_index(const nr_cell_global_id_t& nr_cgi) const override { return uint_to_cu_cp_du_index(1); }
+  cu_cp_du_index_t get_du_index(const nr_cell_global_id_t& nr_cgi) const override { return target_du_index; }
 
   pci_t get_pci(const nr_cell_global_id_t& nr_cgi) const override { return pci_t(1); }
 
@@ -1238,6 +1309,29 @@ public:
       CORO_RETURN(ocucp::cu_cp_intra_cu_handover_response{true});
     });
   }
+
+  bool trigger_inter_cu_handover(cu_cp_ue_index_t ue_index, const nr_cell_global_id_t& target_cgi) override
+  {
+    inter_cu_handover_target = target_cgi;
+    return inter_cu_handover_accepted;
+  }
+
+  bool trigger_ue_release(cu_cp_ue_index_t ue_index, std::optional<ocucp::cu_cp_release_redirect_nr_info> redirect) override
+  {
+    released_ue      = ue_index;
+    release_redirect = redirect;
+    return release_accepted;
+  }
+
+  /// DU of the target cells: invalid for a cell of another gNB.
+  cu_cp_du_index_t target_du_index = uint_to_cu_cp_du_index(1);
+  /// Target of the last inter-CU handover the executor asked for.
+  std::optional<nr_cell_global_id_t> inter_cu_handover_target;
+  bool                               inter_cu_handover_accepted = true;
+  /// UE and redirection of the last release the executor asked for.
+  std::optional<cu_cp_ue_index_t>                      released_ue;
+  std::optional<ocucp::cu_cp_release_redirect_nr_info> release_redirect;
+  bool                                                 release_accepted = true;
 
   /// Whether the executor asked for a UE index.
   mutable bool ue_index_requested = false;
@@ -1471,11 +1565,23 @@ class e2_test_setup : public e2_test_base
     rc_control_action_3_1_executor =
         std::make_unique<e2sm_rc_control_action_3_1_cu_executor>(*cu_rc_param_configurator);
     e2sm_rc_control_service_style2->add_e2sm_rc_control_action_executor(std::move(rc_control_action_2_6_executor));
+    // The actions that change the RRC configuration of a UE, as the DU registers them.
+    for (uint32_t action_id : {1U, 2U, 4U, 5U}) {
+      e2sm_rc_control_service_style2->add_e2sm_rc_control_action_executor(
+          std::make_unique<e2sm_rc_control_action_ue_rrc_du_executor>(
+              *du_rc_param_configurator, *f1ap_ue_id_mapper, action_id));
+    }
     e2sm_rc_control_service_style3->add_e2sm_rc_control_action_executor(std::move(rc_control_action_3_1_executor));
+    // CONTROL style 4 action 4, RRC Connection Release, as the CU-CP registers it.
+    auto e2sm_rc_control_service_style4 = std::make_unique<e2sm_rc_control_service>(4);
+    e2sm_rc_control_service_style4->add_e2sm_rc_control_action_executor(
+        std::make_unique<e2sm_rc_control_action_4_4_cu_executor>(*cu_rc_param_configurator));
     e2sm_rc_packer->add_e2sm_control_service(e2sm_rc_control_service_style2.get());
     e2sm_rc_packer->add_e2sm_control_service(e2sm_rc_control_service_style3.get());
+    e2sm_rc_packer->add_e2sm_control_service(e2sm_rc_control_service_style4.get());
     e2sm_rc_iface->add_e2sm_control_service(std::move(e2sm_rc_control_service_style2));
     e2sm_rc_iface->add_e2sm_control_service(std::move(e2sm_rc_control_service_style3));
+    e2sm_rc_iface->add_e2sm_control_service(std::move(e2sm_rc_control_service_style4));
     e2sm_mngr = std::make_unique<e2sm_manager>(test_logger);
     e2sm_mngr->add_e2sm_service(e2sm_kpm_asn1_packer::oid, std::move(e2sm_kpm_iface));
     e2sm_mngr->add_e2sm_service("1.3.6.1.4.1.53148.1.1.2.3", std::move(e2sm_rc_iface));

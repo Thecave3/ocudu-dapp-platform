@@ -17,6 +17,8 @@ struct e2_control_answer {
   bool                 acknowledged = false;
   std::vector<uint8_t> outcome;
   cause_c              cause;
+  /// RIC Call Process ID of the answer, if it carries one.
+  std::optional<std::vector<uint8_t>> call_process_id;
   /// Number of the slot run of the test at which the answer was seen.
   unsigned at_slot = 0;
 };
@@ -99,8 +101,9 @@ protected:
   /// Sends a RIC Control Request for the function.
   void e2_send_control(const std::vector<uint8_t>& header,
                        const std::vector<uint8_t>& message,
-                       uint32_t                    requestor_id = 7,
-                       bool                        ack          = true)
+                       uint32_t                    requestor_id    = 7,
+                       bool                        ack             = true,
+                       bool                        call_process_id = false)
   {
     e2_message msg;
     msg.pdu.set_init_msg().load_info_obj(ASN1_E2AP_ID_RIC_CTRL);
@@ -112,6 +115,10 @@ protected:
     req->ric_ctrl_msg                    = byte_buffer::create(message).value();
     req->ric_ctrl_ack_request_present    = true;
     req->ric_ctrl_ack_request.value      = ack ? ric_ctrl_ack_request_e::ack : ric_ctrl_ack_request_e::no_ack;
+    if (call_process_id) {
+      req->ric_call_process_id_present = true;
+      req->ric_call_process_id         = byte_buffer::create(std::vector<uint8_t>{0x01, 0x02}).value();
+    }
     e2agent->get_e2_interface().handle_message(msg);
     task_worker.run_pending_tasks();
   }
@@ -142,6 +149,9 @@ protected:
           continue;
         }
         answer.cause = fail->cause;
+        if (fail->ric_call_process_id_present) {
+          answer.call_process_id = to_octets(fail->ric_call_process_id);
+        }
         if (fail->ric_ctrl_outcome_present) {
           answer.outcome = to_octets(fail->ric_ctrl_outcome);
         }
@@ -335,6 +345,33 @@ TEST_F(scheduler_llc_control_e3_only_test, the_e2_agent_without_the_authority_fa
   EXPECT_FALSE(answer->acknowledged);
   EXPECT_EQ(answer->cause.ric_request().value, cause_ric_request_e::action_not_supported);
   EXPECT_GT(served_in_next_slots(0, 20), 0U) << "Nothing was delegated";
+}
+
+// No function of the node serves INSERT: a control with a RIC Call Process ID is refused by the RIC Control procedure,
+// the core never sees it, and the failure echoes the identifier.
+TEST_F(scheduler_llc_control_test, a_control_with_a_call_process_id_is_refused_and_nothing_is_delegated)
+{
+  e2_send_control(
+      pack_control_header(1, 1), pack_lc_handling(hold(100, {drb}, slot_after(6), {1}, slot_after(6))), 7, true, true);
+  const auto answer = e2_wait_answer(7, 20);
+  ASSERT_TRUE(answer.has_value());
+  EXPECT_FALSE(answer->acknowledged);
+  EXPECT_EQ(answer->cause.ric_request().value, cause_ric_request_e::ric_call_process_id_invalid);
+  EXPECT_EQ(answer->call_process_id, (std::vector<uint8_t>{0x01, 0x02}));
+  EXPECT_TRUE(answer->outcome.empty());
+  EXPECT_GT(served_in_next_slots(0, 20), 0U) << "Nothing was delegated";
+}
+
+// Without the authority the function serves no control: the answer to any control, with a RIC Call Process ID too,
+// is the one of a control that the function does not serve.
+TEST_F(scheduler_llc_control_e3_only_test, a_control_with_a_call_process_id_gets_the_answer_of_any_control)
+{
+  e2_send_control(
+      pack_control_header(1, 1), pack_lc_handling(hold(100, {drb}, slot_after(6), {1}, slot_after(6))), 7, true, true);
+  const auto answer = e2_wait_answer(7, 20);
+  ASSERT_TRUE(answer.has_value());
+  EXPECT_FALSE(answer->acknowledged);
+  EXPECT_EQ(answer->cause.ric_request().value, cause_ric_request_e::action_not_supported);
 }
 
 TEST_F(scheduler_llc_control_no_core_authority_test, switches_of_the_interfaces_alone_give_no_authority)

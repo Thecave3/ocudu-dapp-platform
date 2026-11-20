@@ -96,14 +96,6 @@ bool e2sm_rc_control_service::control_request_supported(const e2sm_ric_control_r
     // TODO: check if ric_ctrl_decision supported
   }
 
-  // A RIC Call Process ID names a call process that an INSERT indication started. The node serves no INSERT and its
-  // definition of the style lists no RIC Call Process ID format (see get_control_style_definition()), whatever format
-  // the specification allows for the style: a control that carries one refers to no call process of the node.
-  if (req.ric_call_process_id_present) {
-    logger.info("RIC Control Request carries a RIC Call Process ID, and style {} advertises no format of it", style_id);
-    return false;
-  }
-
   if (config_req_executors.find(ctrl_hdr_f1.ric_ctrl_action_id) != config_req_executors.end()) {
     if (!config_req_executors.at(ctrl_hdr_f1.ric_ctrl_action_id)->ric_control_action_supported(req)) {
       return false;

@@ -5,6 +5,8 @@
 
 #pragma once
 
+#include "cu_cp_impl_interface.h"
+#include "mobility_manager/mobility_manager_impl.h"
 #include "mobility_manager_cu_cp_notifier.h"
 #include "ngap_repository.h"
 #include "ue_manager/ue_manager_impl.h"
@@ -16,11 +18,18 @@ namespace ocudu {
 class cu_configurator_impl : public cu_configurator
 {
 public:
-  cu_configurator_impl(ocucp::mobility_manager_cu_cp_notifier& mobility_notif_,
-                       ocucp::du_processor_repository&         du_db_,
-                       ocucp::ngap_repository&                 ngap_db_,
-                       ocucp::ue_manager&                      ue_mng_) :
-    mobility_notif(mobility_notif_), du_db(du_db_), ngap_db(ngap_db_), ue_mng(ue_mng_)
+  cu_configurator_impl(ocucp::mobility_manager_cu_cp_notifier&       mobility_notif_,
+                       ocucp::du_processor_repository&               du_db_,
+                       ocucp::ngap_repository&                       ngap_db_,
+                       ocucp::ue_manager&                            ue_mng_,
+                       ocucp::mobility_manager&                      mobility_mng_,
+                       ocucp::cu_cp_ue_context_manipulation_handler& ue_ctxt_handler_) :
+    mobility_notif(mobility_notif_),
+    du_db(du_db_),
+    ngap_db(ngap_db_),
+    ue_mng(ue_mng_),
+    mobility_mng(mobility_mng_),
+    ue_ctxt_handler(ue_ctxt_handler_)
   {
   }
 
@@ -42,13 +51,20 @@ public:
   trigger_handover(const cu_cp_du_index_t&                       source_du_index,
                    const ocucp::cu_cp_intra_cu_handover_request& handover_req) override;
 
+  bool trigger_inter_cu_handover(cu_cp_ue_index_t ue_index, const nr_cell_global_id_t& target_cgi) override;
+
+  bool trigger_ue_release(cu_cp_ue_index_t                                     ue_index,
+                          std::optional<ocucp::cu_cp_release_redirect_nr_info> redirect) override;
+
 private:
   async_task<ocucp::cu_cp_intra_cu_handover_response> return_handover_response(bool ack);
 
   ocucp::mobility_manager_cu_cp_notifier& mobility_notif;
   ocucp::du_processor_repository&         du_db;
   ocucp::ngap_repository&                 ngap_db;
-  ocucp::ue_manager&                      ue_mng;
+  ocucp::ue_manager&                            ue_mng;
+  ocucp::mobility_manager&                      mobility_mng;
+  ocucp::cu_cp_ue_context_manipulation_handler& ue_ctxt_handler;
 };
 
 } // namespace ocudu

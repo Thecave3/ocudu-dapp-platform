@@ -575,20 +575,282 @@ TEST_F(e2_test_setup, ric_control_procedure_with_unknown_control_style_is_failed
   e2->handle_e2_disconnection_request();
 }
 
-TEST_F(e2_test_setup, radio_resource_allocation_actions_the_du_cannot_apply_are_refused_as_not_supported)
+TEST_F(e2_test_setup, the_sps_action_that_the_du_cannot_apply_is_refused_as_not_supported)
 {
-  // CONTROL style 2 actions 1 to 5 (DRX, SR periodicity, SPS, configured grant, CQI table) change the RRC
-  // configuration of the UE. The DU changes it only in a UE context modification that the CU-CP starts, so it neither
-  // advertises nor applies them (plan item RC-04).
+  // CONTROL style 2 action 3 (SPS parameters configuration): the scheduler has no downlink semi-persistent scheduling,
+  // so the DU neither advertises nor applies it.
   e2->handle_e2_tnl_connection_request();
-  for (unsigned action_id = 1; action_id != 6; ++action_id) {
-    e2->handle_message(generate_ric_control_request(test_logger, 2, action_id, 1, 12));
-    ASSERT_TRUE(is_ric_control_failure(e2_client->last_tx_e2_pdu)) << "action " << action_id;
-    EXPECT_EQ(get_ric_request_cause(e2_client->last_tx_e2_pdu), asn1::e2ap::cause_ric_request_e::action_not_supported)
-        << "action " << action_id;
-  }
+  e2->handle_message(generate_ric_control_request(test_logger, 2, 3, 1, 12));
+  ASSERT_TRUE(is_ric_control_failure(e2_client->last_tx_e2_pdu));
+  EXPECT_EQ(get_ric_request_cause(e2_client->last_tx_e2_pdu), asn1::e2ap::cause_ric_request_e::action_not_supported);
   EXPECT_TRUE(slice_policy->requests.empty());
-  EXPECT_TRUE(du_rc_param_configurator->config.rrm_policy_ratio_list.empty());
+  EXPECT_TRUE(du_rc_param_configurator->rrc_changes.empty());
+  e2->handle_e2_disconnection_request();
+}
+
+namespace {
+
+/// The six RAN parameters of a DRX setup of CONTROL style 2 action 1.
+std::vector<test_ran_param> make_drx_params(int64_t on_duration, int64_t long_cycle, int64_t offset)
+{
+  using namespace e2sm_rc_ue_rrc_param;
+  return {{drx::on_duration_timer, make_int_ran_param_value(on_duration)},
+          {drx::inactivity_timer, make_int_ran_param_value(20)},
+          {drx::retx_timer_dl, make_int_ran_param_value(8)},
+          {drx::retx_timer_ul, make_int_ran_param_value(16)},
+          {drx::long_cycle, make_int_ran_param_value(long_cycle)},
+          {drx::long_start_offset, make_int_ran_param_value(offset)}};
+}
+
+} // namespace
+
+TEST_F(e2_test_setup, a_drx_parameter_configuration_reaches_the_du_as_a_drx_of_the_ue)
+{
+  e2->handle_e2_tnl_connection_request();
+  e2->handle_message(generate_ric_control_request_rc(test_logger, 2, 1, make_drx_params(10, 160, 40)));
+
+  ASSERT_EQ(e2_client->last_tx_e2_pdu.pdu.type().value, asn1::e2ap::e2ap_pdu_c::types_opts::successful_outcome);
+  ASSERT_EQ(du_rc_param_configurator->rrc_changes.size(), 1U);
+  const odu::du_ue_rrc_config_change_request& change = du_rc_param_configurator->rrc_changes.back();
+  // The UE is the one of the gNB-CU UE F1AP ID of the header.
+  EXPECT_EQ(change.ue_id, int_to_gnb_du_ue_f1ap_id(4));
+  ASSERT_TRUE(change.drx.has_value() and change.drx->has_value());
+  const drx_config& drx = **change.drx;
+  EXPECT_EQ(drx.on_duration_timer, std::chrono::milliseconds{10});
+  EXPECT_EQ(drx.inactivity_timer, std::chrono::milliseconds{20});
+  EXPECT_EQ(drx.retx_timer_dl, 8U);
+  EXPECT_EQ(drx.retx_timer_ul, 16U);
+  EXPECT_EQ(drx.long_cycle, std::chrono::milliseconds{160});
+  EXPECT_EQ(drx.long_start_offset, std::chrono::milliseconds{40});
+  EXPECT_FALSE(change.sr_period.has_value());
+  EXPECT_FALSE(change.configured_grant.has_value());
+  EXPECT_FALSE(change.mcs_table.has_value());
+  e2->handle_e2_disconnection_request();
+}
+
+TEST_F(e2_test_setup, a_drx_release_reaches_the_du_alone)
+{
+  using namespace e2sm_rc_ue_rrc_param;
+  e2->handle_e2_tnl_connection_request();
+  e2->handle_message(
+      generate_ric_control_request_rc(test_logger, 2, 1, {{drx::release, make_bool_ran_param_value(true)}}));
+  ASSERT_EQ(e2_client->last_tx_e2_pdu.pdu.type().value, asn1::e2ap::e2ap_pdu_c::types_opts::successful_outcome);
+  ASSERT_EQ(du_rc_param_configurator->rrc_changes.size(), 1U);
+  ASSERT_TRUE(du_rc_param_configurator->rrc_changes.back().drx.has_value());
+  EXPECT_FALSE(du_rc_param_configurator->rrc_changes.back().drx->has_value());
+
+  // A release with DRX parameters contradicts itself.
+  std::vector<test_ran_param> params = make_drx_params(10, 160, 40);
+  params.push_back({drx::release, make_bool_ran_param_value(true)});
+  e2->handle_message(generate_ric_control_request_rc(test_logger, 2, 1, params));
+  ASSERT_TRUE(is_ric_control_failure(e2_client->last_tx_e2_pdu));
+  EXPECT_EQ(get_ric_request_cause(e2_client->last_tx_e2_pdu), asn1::e2ap::cause_ric_request_e::ctrl_msg_invalid);
+  EXPECT_EQ(du_rc_param_configurator->rrc_changes.size(), 1U);
+  e2->handle_e2_disconnection_request();
+}
+
+TEST_F(e2_test_setup, drx_parameters_out_of_the_value_sets_of_ts_38_331_are_refused_before_the_du)
+{
+  e2->handle_e2_tnl_connection_request();
+  // On duration 7 ms is not a value of drx-onDurationTimer; offset 160 is not below the cycle; cycle 100 is not a
+  // long cycle; a setup with a missing parameter is incomplete.
+  std::vector<std::vector<test_ran_param>> invalid = {
+      make_drx_params(7, 160, 40), make_drx_params(10, 160, 160), make_drx_params(10, 100, 0)};
+  std::vector<test_ran_param> missing = make_drx_params(10, 160, 40);
+  missing.pop_back();
+  invalid.push_back(missing);
+  std::vector<test_ran_param> wrong_type = make_drx_params(10, 160, 40);
+  wrong_type[0].value                    = make_bool_ran_param_value(true);
+  invalid.push_back(wrong_type);
+  for (const auto& params : invalid) {
+    e2->handle_message(generate_ric_control_request_rc(test_logger, 2, 1, params));
+    ASSERT_TRUE(is_ric_control_failure(e2_client->last_tx_e2_pdu));
+    EXPECT_EQ(get_ric_request_cause(e2_client->last_tx_e2_pdu), asn1::e2ap::cause_ric_request_e::ctrl_msg_invalid);
+  }
+  EXPECT_TRUE(du_rc_param_configurator->rrc_changes.empty());
+  e2->handle_e2_disconnection_request();
+}
+
+TEST_F(e2_test_setup, an_sr_periodicity_configuration_reaches_the_du_in_slots)
+{
+  using namespace e2sm_rc_ue_rrc_param;
+  e2->handle_e2_tnl_connection_request();
+  e2->handle_message(
+      generate_ric_control_request_rc(test_logger, 2, 2, {{sr::periodicity, make_int_ran_param_value(80)}}));
+  ASSERT_EQ(e2_client->last_tx_e2_pdu.pdu.type().value, asn1::e2ap::e2ap_pdu_c::types_opts::successful_outcome);
+  ASSERT_EQ(du_rc_param_configurator->rrc_changes.size(), 1U);
+  EXPECT_EQ(du_rc_param_configurator->rrc_changes.back().sr_period, sr_periodicity::sl_80);
+
+  // 3 slots is not an SR periodicity of TS 38.331.
+  e2->handle_message(
+      generate_ric_control_request_rc(test_logger, 2, 2, {{sr::periodicity, make_int_ran_param_value(3)}}));
+  ASSERT_TRUE(is_ric_control_failure(e2_client->last_tx_e2_pdu));
+  EXPECT_EQ(get_ric_request_cause(e2_client->last_tx_e2_pdu), asn1::e2ap::cause_ric_request_e::ctrl_msg_invalid);
+  EXPECT_EQ(du_rc_param_configurator->rrc_changes.size(), 1U);
+  e2->handle_e2_disconnection_request();
+}
+
+TEST_F(e2_test_setup, a_configured_grant_control_reaches_the_du_as_an_activation_or_a_release)
+{
+  using namespace e2sm_rc_ue_rrc_param;
+  e2->handle_e2_tnl_connection_request();
+  for (bool active : {true, false}) {
+    e2->handle_message(
+        generate_ric_control_request_rc(test_logger, 2, 4, {{cg::activation, make_bool_ran_param_value(active)}}));
+    ASSERT_EQ(e2_client->last_tx_e2_pdu.pdu.type().value, asn1::e2ap::e2ap_pdu_c::types_opts::successful_outcome);
+    EXPECT_EQ(du_rc_param_configurator->rrc_changes.back().configured_grant, active);
+  }
+  e2->handle_e2_disconnection_request();
+}
+
+TEST_F(e2_test_setup, a_cqi_table_configuration_reaches_the_du_as_the_mcs_table_that_it_sets)
+{
+  using namespace e2sm_rc_ue_rrc_param;
+  e2->handle_e2_tnl_connection_request();
+  const std::array<pdsch_mcs_table, 3> expected = {
+      pdsch_mcs_table::qam64, pdsch_mcs_table::qam256, pdsch_mcs_table::qam64LowSe};
+  for (unsigned table = 1; table != 4; ++table) {
+    e2->handle_message(
+        generate_ric_control_request_rc(test_logger, 2, 5, {{cqi::table, make_int_ran_param_value(table)}}));
+    ASSERT_EQ(e2_client->last_tx_e2_pdu.pdu.type().value, asn1::e2ap::e2ap_pdu_c::types_opts::successful_outcome);
+    EXPECT_EQ(du_rc_param_configurator->rrc_changes.back().mcs_table, expected[table - 1]);
+  }
+  // Table 4 (1024QAM) is valid but has no MCS table in the DU.
+  e2->handle_message(generate_ric_control_request_rc(test_logger, 2, 5, {{cqi::table, make_int_ran_param_value(4)}}));
+  ASSERT_TRUE(is_ric_control_failure(e2_client->last_tx_e2_pdu));
+  EXPECT_EQ(get_ric_request_cause(e2_client->last_tx_e2_pdu),
+            asn1::e2ap::cause_ric_request_e::ctrl_failed_to_execute);
+  EXPECT_EQ(du_rc_param_configurator->rrc_changes.size(), 3U);
+  e2->handle_e2_disconnection_request();
+}
+
+TEST_F(e2_test_setup, the_outcome_of_the_du_sets_the_cause_of_the_ric_control_failure)
+{
+  using namespace e2sm_rc_ue_rrc_param;
+  using result_type = odu::du_ue_rrc_config_change_response::result_type;
+  e2->handle_e2_tnl_connection_request();
+  const std::vector<std::pair<result_type, asn1::e2ap::cause_ric_request_e::options>> cases = {
+      {result_type::ue_not_found, asn1::e2ap::cause_ric_request_e::ctrl_msg_invalid},
+      {result_type::not_supported, asn1::e2ap::cause_ric_request_e::ctrl_failed_to_execute},
+      {result_type::resources_unavailable, asn1::e2ap::cause_ric_request_e::function_res_limit},
+      {result_type::cu_refused, asn1::e2ap::cause_ric_request_e::ctrl_failed_to_execute},
+      {result_type::cu_timeout, asn1::e2ap::cause_ric_request_e::ctrl_timer_expired}};
+  for (const auto& [result, cause] : cases) {
+    du_rc_param_configurator->next_rrc_change_response.result = result;
+    e2->handle_message(
+        generate_ric_control_request_rc(test_logger, 2, 2, {{sr::periodicity, make_int_ran_param_value(40)}}));
+    ASSERT_TRUE(is_ric_control_failure(e2_client->last_tx_e2_pdu));
+    EXPECT_EQ(get_ric_request_cause(e2_client->last_tx_e2_pdu), cause);
+  }
+  // Busy is a processing overload.
+  du_rc_param_configurator->next_rrc_change_response.result = result_type::busy;
+  e2->handle_message(
+      generate_ric_control_request_rc(test_logger, 2, 2, {{sr::periodicity, make_int_ran_param_value(40)}}));
+  ASSERT_TRUE(is_ric_control_failure(e2_client->last_tx_e2_pdu));
+  const auto& failure = e2_client->last_tx_e2_pdu.pdu.unsuccessful_outcome().value.ric_ctrl_fail();
+  ASSERT_EQ(failure->cause.type().value, asn1::e2ap::cause_c::types_opts::misc);
+  EXPECT_EQ(failure->cause.misc().value, asn1::e2ap::cause_misc_e::ctrl_processing_overload);
+  e2->handle_e2_disconnection_request();
+}
+
+TEST_F(e2_test_setup, a_ue_rrc_control_needs_a_gnb_du_ue_id_and_its_own_ran_parameters)
+{
+  using namespace e2sm_rc_ue_rrc_param;
+  e2->handle_e2_tnl_connection_request();
+  // A gNB UE ID does not name a UE of the DU.
+  e2->handle_message(generate_ric_control_request_rc(
+      test_logger, 2, 2, {{sr::periodicity, make_int_ran_param_value(40)}}, /*gnb_ue_id=*/true));
+  ASSERT_TRUE(is_ric_control_failure(e2_client->last_tx_e2_pdu));
+  // A parameter of another action is not one of the action.
+  e2->handle_message(generate_ric_control_request_rc(test_logger, 2, 2, {{77, make_int_ran_param_value(40)}}));
+  ASSERT_TRUE(is_ric_control_failure(e2_client->last_tx_e2_pdu));
+  // A parameter twice.
+  e2->handle_message(generate_ric_control_request_rc(test_logger,
+                                                     2,
+                                                     2,
+                                                     {{sr::periodicity, make_int_ran_param_value(40)},
+                                                      {sr::periodicity, make_int_ran_param_value(80)}}));
+  ASSERT_TRUE(is_ric_control_failure(e2_client->last_tx_e2_pdu));
+  EXPECT_TRUE(du_rc_param_configurator->rrc_changes.empty());
+  e2->handle_e2_disconnection_request();
+}
+
+TEST_F(e2_test_setup, a_handover_to_a_cell_of_another_gnb_goes_through_xn_or_ng)
+{
+  e2->handle_e2_tnl_connection_request();
+  // The target cell is not a cell of this CU-CP.
+  cu_rc_param_configurator->target_du_index = cu_cp_du_index_t::invalid;
+  const plmn_identity plmn                  = plmn_identity::parse("00102").value();
+  e2->handle_message(generate_ric_control_request_style3_action1(test_logger, plmn.to_bytes(), {plmn.to_bytes()}));
+
+  ASSERT_EQ(e2_client->last_tx_e2_pdu.pdu.type().value, asn1::e2ap::e2ap_pdu_c::types_opts::successful_outcome);
+  EXPECT_FALSE(cu_rc_param_configurator->handover_triggered);
+  ASSERT_TRUE(cu_rc_param_configurator->inter_cu_handover_target.has_value());
+  EXPECT_EQ(cu_rc_param_configurator->inter_cu_handover_target->plmn_id, plmn);
+
+  // A cell that is neither of this CU-CP nor a known neighbour of another gNB is refused.
+  cu_rc_param_configurator->inter_cu_handover_accepted = false;
+  e2->handle_message(generate_ric_control_request_style3_action1(test_logger, plmn.to_bytes(), {plmn.to_bytes()}));
+  ASSERT_TRUE(is_ric_control_failure(e2_client->last_tx_e2_pdu));
+  EXPECT_EQ(get_ric_request_cause(e2_client->last_tx_e2_pdu),
+            asn1::e2ap::cause_ric_request_e::ctrl_failed_to_execute);
+  e2->handle_e2_disconnection_request();
+}
+
+TEST_F(e2_test_setup, an_rrc_connection_release_releases_the_ue_to_idle)
+{
+  e2->handle_e2_tnl_connection_request();
+  e2->handle_message(generate_ric_control_request_rc(test_logger, 4, 4, {}, /*gnb_ue_id=*/true));
+
+  ASSERT_EQ(e2_client->last_tx_e2_pdu.pdu.type().value, asn1::e2ap::e2ap_pdu_c::types_opts::successful_outcome);
+  ASSERT_TRUE(cu_rc_param_configurator->released_ue.has_value());
+  EXPECT_EQ(*cu_rc_param_configurator->released_ue, uint_to_ue_index(1));
+  EXPECT_FALSE(cu_rc_param_configurator->release_redirect.has_value());
+  e2->handle_e2_disconnection_request();
+}
+
+TEST_F(e2_test_setup, an_rrc_connection_release_can_redirect_the_ue_to_an_nr_carrier)
+{
+  using param = e2sm_rc_ue_release_param;
+  e2->handle_e2_tnl_connection_request();
+  e2->handle_message(generate_ric_control_request_rc(
+      test_logger,
+      4,
+      4,
+      {{static_cast<uint64_t>(param::redirect_nr_arfcn), make_int_ran_param_value(632628)},
+       {static_cast<uint64_t>(param::redirect_ssb_scs_khz), make_int_ran_param_value(30)}},
+      /*gnb_ue_id=*/true));
+
+  ASSERT_EQ(e2_client->last_tx_e2_pdu.pdu.type().value, asn1::e2ap::e2ap_pdu_c::types_opts::successful_outcome);
+  ASSERT_TRUE(cu_rc_param_configurator->release_redirect.has_value());
+  EXPECT_EQ(cu_rc_param_configurator->release_redirect->arfcn, 632628U);
+  EXPECT_EQ(cu_rc_param_configurator->release_redirect->ssb_scs, subcarrier_spacing::kHz30);
+  e2->handle_e2_disconnection_request();
+}
+
+TEST_F(e2_test_setup, an_rrc_connection_release_that_cannot_be_served_is_refused)
+{
+  using param = e2sm_rc_ue_release_param;
+  e2->handle_e2_tnl_connection_request();
+  // A subcarrier spacing without a carrier, an SSB spacing of 60 kHz, an ARFCN beyond ARFCN-ValueNR.
+  const std::vector<std::vector<test_ran_param>> invalid = {
+      {{static_cast<uint64_t>(param::redirect_ssb_scs_khz), make_int_ran_param_value(30)}},
+      {{static_cast<uint64_t>(param::redirect_nr_arfcn), make_int_ran_param_value(632628)},
+       {static_cast<uint64_t>(param::redirect_ssb_scs_khz), make_int_ran_param_value(60)}},
+      {{static_cast<uint64_t>(param::redirect_nr_arfcn), make_int_ran_param_value(3279166)}}};
+  for (const auto& params : invalid) {
+    e2->handle_message(generate_ric_control_request_rc(test_logger, 4, 4, params, /*gnb_ue_id=*/true));
+    ASSERT_TRUE(is_ric_control_failure(e2_client->last_tx_e2_pdu));
+    EXPECT_EQ(get_ric_request_cause(e2_client->last_tx_e2_pdu), asn1::e2ap::cause_ric_request_e::ctrl_msg_invalid);
+  }
+  EXPECT_FALSE(cu_rc_param_configurator->released_ue.has_value());
+
+  // A UE that the CU-CP cannot release now (a handover runs).
+  cu_rc_param_configurator->release_accepted = false;
+  e2->handle_message(generate_ric_control_request_rc(test_logger, 4, 4, {}, /*gnb_ue_id=*/true));
+  ASSERT_TRUE(is_ric_control_failure(e2_client->last_tx_e2_pdu));
+  EXPECT_EQ(get_ric_request_cause(e2_client->last_tx_e2_pdu),
+            asn1::e2ap::cause_ric_request_e::ctrl_failed_to_execute);
   e2->handle_e2_disconnection_request();
 }
 
@@ -614,26 +876,116 @@ TEST_F(e2_test_setup, ric_control_procedure_with_unsupported_request_is_failed)
   e2->handle_e2_disconnection_request();
 }
 
-TEST_F(e2_test_setup, control_with_a_call_process_id_on_a_style_that_advertises_no_format_of_it_is_failed)
+namespace {
+
+/// Service model that serves call processes, wrapping another one: its controls with a RIC Call Process ID go through.
+class call_process_serving_e2sm final : public e2sm_interface
 {
-  // CONTROL style 2 lists no RIC Call Process ID format in the definition of the DU: the node serves no INSERT, so a
-  // RIC Call Process ID refers to no call process of the node, although the specification allows a format for the
-  // style.
+public:
+  explicit call_process_serving_e2sm(e2sm_interface& inner_) : inner(inner_) {}
+
+  e2sm_handler& get_e2sm_packer() override { return inner.get_e2sm_packer(); }
+  bool          action_supported(const asn1::e2ap::ric_action_to_be_setup_item_s& ric_action) override
+  {
+    return inner.action_supported(ric_action);
+  }
+  std::unique_ptr<e2sm_report_service> get_e2sm_report_service(const byte_buffer& action_definition) override
+  {
+    return inner.get_e2sm_report_service(action_definition);
+  }
+  bool add_e2sm_control_service(std::unique_ptr<e2sm_control_service> control_service) override
+  {
+    return inner.add_e2sm_control_service(std::move(control_service));
+  }
+  e2sm_control_service* get_e2sm_control_service(const e2sm_ric_control_request& req) override
+  {
+    return inner.get_e2sm_control_service(req);
+  }
+  bool serves_call_processes() const override { return true; }
+
+private:
+  e2sm_interface& inner;
+};
+
+void add_call_process_id(e2_message& msg, uint64_t id)
+{
+  auto& request                        = msg.pdu.init_msg().value.ric_ctrl_request();
+  request->ric_call_process_id_present = true;
+  request->ric_call_process_id.from_number(id);
+}
+
+} // namespace
+
+TEST_F(e2_test_setup, a_call_process_id_to_rc_is_refused_before_decoding)
+{
+  // No RAN function of the node serves INSERT: a RIC Call Process ID names no call process of the node. CONTROL style
+  // 2 advertises no format of it, although the specification allows one for the style.
   ASSERT_FALSE(e2sm_rc_control_service(2).get_control_style_definition().ric_call_process_id_format_type_present);
   e2->handle_e2_tnl_connection_request();
   e2_message request_msg = generate_ric_control_request_style2_action6(test_logger, make_rrm_policy_ratio_list());
-  auto&      request     = request_msg.pdu.init_msg().value.ric_ctrl_request();
-  request->ric_call_process_id_present = true;
-  request->ric_call_process_id.from_number(1);
+  add_call_process_id(request_msg, 0x0a0b0c);
   e2->handle_message(request_msg);
 
   ASSERT_TRUE(is_ric_control_failure(e2_client->last_tx_e2_pdu));
-  EXPECT_EQ(get_ric_request_cause(e2_client->last_tx_e2_pdu), asn1::e2ap::cause_ric_request_e::ctrl_msg_invalid);
-  // The failure names the call process ID of the request (O-RAN.WG3.TS.E2AP, Section 9.1.1.8).
+  EXPECT_EQ(get_ric_request_cause(e2_client->last_tx_e2_pdu),
+            asn1::e2ap::cause_ric_request_e::ric_call_process_id_invalid);
+  // The failure carries the RIC Call Process ID of the request.
   const auto& failure = e2_client->last_tx_e2_pdu.pdu.unsuccessful_outcome().value.ric_ctrl_fail();
-  EXPECT_TRUE(failure->ric_call_process_id_present);
+  ASSERT_TRUE(failure->ric_call_process_id_present);
+  EXPECT_EQ(failure->ric_call_process_id.to_number(), 0x0a0b0cU);
+  EXPECT_FALSE(failure->ric_ctrl_outcome_present);
   EXPECT_TRUE(slice_policy->requests.empty());
   e2->handle_e2_disconnection_request();
+}
+
+TEST_F(e2_test_setup, the_call_process_id_failure_round_trips_with_the_identifier)
+{
+  e2->handle_e2_tnl_connection_request();
+  e2_message request_msg = generate_ric_control_request_style2_action6(test_logger, make_rrm_policy_ratio_list());
+  add_call_process_id(request_msg, 0x0102030405);
+  const auto& sent_id = request_msg.pdu.init_msg().value.ric_ctrl_request()->ric_call_process_id;
+  e2->handle_message(request_msg);
+  ASSERT_TRUE(is_ric_control_failure(e2_client->last_tx_e2_pdu));
+
+  // The failure packs, and the octets read back to the same cause and identifier.
+  byte_buffer   octets;
+  asn1::bit_ref writer(octets);
+  ASSERT_EQ(asn1::pack(writer, e2_client->last_tx_e2_pdu.pdu), asn1::OCUDUASN_SUCCESS);
+  asn1::e2ap::e2ap_pdu_c decoded;
+  asn1::cbit_ref         reader(octets);
+  ASSERT_EQ(asn1::unpack(decoded, reader), asn1::OCUDUASN_SUCCESS);
+  ASSERT_EQ(decoded.type().value, asn1::e2ap::e2ap_pdu_c::types_opts::unsuccessful_outcome);
+  const auto& failure = decoded.unsuccessful_outcome().value.ric_ctrl_fail();
+  EXPECT_EQ(failure->ric_request_id.ric_requestor_id,
+            request_msg.pdu.init_msg().value.ric_ctrl_request()->ric_request_id.ric_requestor_id);
+  ASSERT_EQ(failure->cause.type().value, asn1::e2ap::cause_c::types_opts::ric_request);
+  EXPECT_EQ(failure->cause.ric_request().value, asn1::e2ap::cause_ric_request_e::ric_call_process_id_invalid);
+  ASSERT_TRUE(failure->ric_call_process_id_present);
+  EXPECT_TRUE(std::equal(
+      failure->ric_call_process_id.begin(), failure->ric_call_process_id.end(), sent_id.begin(), sent_id.end()));
+  e2->handle_e2_disconnection_request();
+}
+
+TEST_F(e2_test_setup, a_function_that_serves_call_processes_receives_a_control_with_a_call_process_id)
+{
+  // The RC function of the fixture, as a service model that would serve INSERT: the check lets the control through,
+  // and the control service decides on it.
+  e2sm_interface* rc = e2sm_mngr->get_e2sm_interface(3);
+  ASSERT_NE(rc, nullptr);
+  e2sm_manager manager(test_logger);
+  manager.add_e2sm_service("1.3.6.1.4.1.53148.1.1.2.3", std::make_unique<call_process_serving_e2sm>(*rc));
+  manager.add_supported_ran_function(3, "1.3.6.1.4.1.53148.1.1.2.3");
+
+  e2_message request_msg = generate_ric_control_request_style2_action6(test_logger, make_rrm_policy_ratio_list());
+  add_call_process_id(request_msg, 1);
+  e2_message               sent;
+  dummy_e2_tx_pdu_notifier notifier(sent, []() {});
+  e2_ric_control_request   request;
+  request.request            = request_msg.pdu.init_msg().value.ric_ctrl_request();
+  async_task<void>         t = launch_async<e2ap_ric_control_procedure>(request, notifier, manager, test_logger);
+  lazy_task_launcher<void> launcher(t);
+  task_worker.run_pending_tasks();
+  ASSERT_EQ(slice_policy->requests.size(), 1U);
 }
 
 TEST_F(e2_test_setup, ric_control_failure_carries_the_control_outcome)
@@ -753,6 +1105,46 @@ TEST(e2sm_ccc_ric_control_request_test, a_message_that_is_not_json_under_a_valid
   ASSERT_TRUE(t.ready());
   ASSERT_TRUE(is_ric_control_failure(sent));
   EXPECT_EQ(get_ric_request_cause(sent), asn1::e2ap::cause_ric_request_e::ctrl_msg_invalid);
+}
+
+TEST(e2sm_ccc_ric_control_request_test, a_control_with_a_call_process_id_is_refused_before_decoding)
+{
+  ocudulog::basic_logger& logger = ocudulog::fetch_basic_logger("TEST");
+  e2sm_ccc_asn1_packer    packer;
+  auto                    ccc    = std::make_unique<e2sm_ccc_impl>(logger, packer);
+  auto                    style2 = std::make_unique<e2sm_ccc_control_service_style_2>();
+  packer.add_e2sm_control_service(style2.get());
+  ccc->add_e2sm_control_service(std::move(style2));
+  e2sm_manager manager(logger);
+  manager.add_e2sm_service(e2sm_ccc_asn1_packer::oid, std::move(ccc));
+  manager.add_supported_ran_function(e2sm_ccc_asn1_packer::ran_func_id, e2sm_ccc_asn1_packer::oid);
+
+  // Neither header nor message reads: the refusal comes before the service model decodes them.
+  e2_message msg;
+  msg.pdu.set_init_msg().load_info_obj(ASN1_E2AP_ID_RIC_CTRL);
+  auto& req                            = msg.pdu.init_msg().value.ric_ctrl_request();
+  req->ran_function_id                 = e2sm_ccc_asn1_packer::ran_func_id;
+  req->ric_request_id.ric_requestor_id = 1;
+  req->ric_call_process_id_present     = true;
+  req->ric_call_process_id.from_number(5);
+  const std::string text = "{not json";
+  ASSERT_TRUE(req->ric_ctrl_hdr.resize(text.size()));
+  std::copy(text.begin(), text.end(), req->ric_ctrl_hdr.begin());
+  ASSERT_TRUE(req->ric_ctrl_msg.resize(text.size()));
+  std::copy(text.begin(), text.end(), req->ric_ctrl_msg.begin());
+
+  e2_message               sent;
+  dummy_e2_tx_pdu_notifier notifier(sent, []() {});
+  e2_ric_control_request   request;
+  request.request            = req;
+  async_task<void>         t = launch_async<e2ap_ric_control_procedure>(request, notifier, manager, logger);
+  lazy_task_launcher<void> launcher(t);
+  ASSERT_TRUE(t.ready());
+  ASSERT_TRUE(is_ric_control_failure(sent));
+  EXPECT_EQ(get_ric_request_cause(sent), asn1::e2ap::cause_ric_request_e::ric_call_process_id_invalid);
+  const auto& failure = sent.pdu.unsuccessful_outcome().value.ric_ctrl_fail();
+  ASSERT_TRUE(failure->ric_call_process_id_present);
+  EXPECT_EQ(failure->ric_call_process_id.to_number(), 5U);
 }
 
 namespace {

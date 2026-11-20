@@ -19,6 +19,7 @@
 #include "e2sm/e2sm_llc/e2sm_llc_impl.h"
 #include "e2sm/e2sm_rc/e2sm_rc_asn1_packer.h"
 #include "e2sm/e2sm_rc/e2sm_rc_control_action_du_executor.h"
+#include "e2sm/e2sm_rc/e2sm_rc_control_action_ue_rrc_du_executor.h"
 #include "e2sm/e2sm_rc/e2sm_rc_control_service_impl.h"
 #include "e2sm/e2sm_rc/e2sm_rc_impl.h"
 #include "e2sm/e2sm_rc/e2sm_rc_node_info_report.h"
@@ -72,6 +73,14 @@ std::unique_ptr<e2_agent> ocudu::create_e2_du_agent(const e2ap_config& e2ap_cfg_
                                                                  dependencies.timers);
 
     rc_control_service_style->add_e2sm_rc_control_action_executor(std::move(rc_control_action_executor));
+    // Actions 1 (DRX), 2 (SR periodicity), 4 (configured grant) and 5 (CQI table) change the RRC configuration of the
+    // UE, through the gNB-DU initiated UE Context Modification. Action 3 (SPS) is not served: the scheduler has no
+    // downlink semi-persistent scheduling.
+    for (uint32_t action_id : {1U, 2U, 4U, 5U}) {
+      rc_control_service_style->add_e2sm_rc_control_action_executor(
+          std::make_unique<e2sm_rc_control_action_ue_rrc_du_executor>(
+              *dependencies.du_configurator, *dependencies.f1ap_ue_id_translator, action_id));
+    }
     e2sm_rc_packer->add_e2sm_control_service(rc_control_service_style.get());
     e2sm_rc_iface->add_e2sm_control_service(std::move(rc_control_service_style));
     // The slice-level PRB quota waits for its target slot: the RIC Control procedures do not hold up the agent, and

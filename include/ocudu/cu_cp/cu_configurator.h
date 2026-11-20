@@ -8,6 +8,7 @@
 #include "ocudu/cu_cp/cu_cp_intra_cu_ho_types.h"
 #include "ocudu/f1ap/f1ap_ue_id_types.h"
 #include "ocudu/ngap/ngap_types.h"
+#include "ocudu/ran/cu_cp_ue_context_release.h"
 #include "ocudu/ran/guami.h"
 #include "ocudu/support/async/async_task.h"
 #include <map>
@@ -46,6 +47,27 @@ public:
   virtual async_task<ocucp::cu_cp_intra_cu_handover_response>
   trigger_handover(const cu_cp_du_index_t&                       source_du_index,
                    const ocucp::cu_cp_intra_cu_handover_request& handover_req) = 0;
+
+  /// \brief Starts the handover of a UE to a cell of another gNB, through Xn (with an Xn-C peer of the gNB of the cell)
+  /// or NG (TS 38.300, Section 9.2.3).
+  ///
+  /// The cell has to be a neighbour cell that the CU-CP knows from its configuration, with its TAC and the length of
+  /// the gNB ID of its NR cell identity.
+  /// \return True if the handover started, false if the UE or the cell is unknown or the UE cannot be handed over.
+  virtual bool trigger_inter_cu_handover(cu_cp_ue_index_t ue_index, const nr_cell_global_id_t& target_cgi)
+  {
+    return false;
+  }
+
+  /// \brief Starts the release of a UE to RRC_IDLE (TS 38.331, Section 5.3.8): the CU-CP asks the AMF to release the
+  /// UE context, and sends the RRC Release on the UE Context Release Command of the AMF.
+  /// \param redirect NR carrier that the RRC Release redirects the UE to, if any.
+  /// \return True if the release started, false if the UE is unknown or cannot be released now.
+  virtual bool trigger_ue_release(cu_cp_ue_index_t                                     ue_index,
+                                  std::optional<ocucp::cu_cp_release_redirect_nr_info> redirect)
+  {
+    return false;
+  }
 };
 
 } // namespace ocudu

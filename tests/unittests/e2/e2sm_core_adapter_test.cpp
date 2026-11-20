@@ -294,7 +294,7 @@ TEST_F(e2sm_core_adapter_test, a_refused_control_is_a_failure_with_the_mapped_ca
 
 TEST_F(e2sm_core_adapter_test, a_control_with_a_call_process_id_is_failed_without_reaching_the_core)
 {
-  // A core serves no INSERT and lists no RIC Call Process ID format.
+  // A core serves no INSERT: the RIC Control procedure refuses the control before the adapter decodes it.
   connect();
   e2_message          msg          = make_control({0xc1}, {0xc2});
   ric_ctrl_request_s& req          = msg.pdu.init_msg().value.ric_ctrl_request();
@@ -305,7 +305,33 @@ TEST_F(e2sm_core_adapter_test, a_control_with_a_call_process_id_is_failed_withou
   ASSERT_EQ(client.tx_pdus.size(), 1U);
   ASSERT_EQ(client.tx_pdus[0].pdu.type().value, e2ap_pdu_c::types_opts::unsuccessful_outcome);
   const ric_ctrl_fail_s& failure = client.tx_pdus[0].pdu.unsuccessful_outcome().value.ric_ctrl_fail();
-  EXPECT_EQ(failure->cause.ric_request().value, cause_ric_request_e::ctrl_msg_invalid);
+  EXPECT_EQ(failure->cause.ric_request().value, cause_ric_request_e::ric_call_process_id_invalid);
+  ASSERT_TRUE(failure->ric_call_process_id_present);
+  EXPECT_EQ(failure->ric_call_process_id.to_number(), 1U);
+}
+
+// A core without CONTROL style, as the one of E2SM-KPM: a control with a RIC Call Process ID gets the answer of any
+// control that the function does not serve.
+TEST_F(e2sm_core_adapter_test, a_core_without_controls_answers_a_control_with_a_call_process_id_as_any_control)
+{
+  core->clear_control_styles();
+  connect();
+  for (bool with_call_process_id : {false, true}) {
+    client.tx_pdus.clear();
+    e2_message          msg = make_control({0xc1}, {0xc2});
+    ric_ctrl_request_s& req = msg.pdu.init_msg().value.ric_ctrl_request();
+    if (with_call_process_id) {
+      req->ric_call_process_id_present = true;
+      req->ric_call_process_id.from_number(1);
+    }
+    rx(msg);
+    EXPECT_TRUE(core->controls.empty());
+    ASSERT_EQ(client.tx_pdus.size(), 1U);
+    ASSERT_EQ(client.tx_pdus[0].pdu.type().value, e2ap_pdu_c::types_opts::unsuccessful_outcome);
+    const ric_ctrl_fail_s& failure = client.tx_pdus[0].pdu.unsuccessful_outcome().value.ric_ctrl_fail();
+    EXPECT_EQ(failure->cause.ric_request().value, cause_ric_request_e::action_not_supported) << with_call_process_id;
+    EXPECT_EQ(failure->ric_call_process_id_present, with_call_process_id);
+  }
 }
 
 TEST_F(e2sm_core_adapter_test, an_agent_that_stops_before_the_outcome_is_not_resumed_by_it)

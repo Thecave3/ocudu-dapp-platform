@@ -809,8 +809,7 @@ TEST_F(e2sm_dapp_test, control_is_relayed_to_the_dapp_and_acknowledged_with_the_
   bridge->outcome.outcome_data = {0x10, 0x20, 0x30};
 
   control_params p;
-  p.call_process_id = true;
-  int64_t before    = realtime_ns();
+  int64_t        before = realtime_ns();
   rx(make_control_request(p));
   int64_t after = realtime_ns();
 
@@ -828,7 +827,7 @@ TEST_F(e2sm_dapp_test, control_is_relayed_to_the_dapp_and_acknowledged_with_the_
   ASSERT_EQ(ran_function_id, ack->ran_function_id);
   ASSERT_EQ(3U, ack->ric_request_id.ric_requestor_id);
   ASSERT_EQ(4U, ack->ric_request_id.ric_instance_id);
-  ASSERT_TRUE(ack->ric_call_process_id_present);
+  ASSERT_FALSE(ack->ric_call_process_id_present);
   ASSERT_TRUE(ack->ric_ctrl_outcome_present);
   auto        outcome = unpack_dapp<e2sm_dapp_ctrl_outcome_s>(ack->ric_ctrl_outcome);
   const auto& o       = outcome.ric_ctrl_outcome_formats.ctrl_outcome_format1();
@@ -841,6 +840,23 @@ TEST_F(e2sm_dapp_test, control_is_relayed_to_the_dapp_and_acknowledged_with_the_
   ASSERT_EQ(42, o.sequence_id);
   ASSERT_TRUE(o.e3_ctrl_outcome_present);
   ASSERT_EQ(byte_buffer::create({0x10, 0x20, 0x30}).value(), o.e3_ctrl_outcome);
+}
+
+// E2SM-DAPP serves no INSERT: a control with a RIC Call Process ID is refused before it reaches a dApp, and the failure
+// echoes the identifier.
+TEST_F(e2sm_dapp_test, control_with_a_call_process_id_is_refused_and_not_relayed)
+{
+  connect();
+  control_params p;
+  p.call_process_id = true;
+  rx(make_control_request(p));
+  EXPECT_TRUE(bridge->controls.empty());
+  const ric_ctrl_fail_s& fail = only_control_failure();
+  ASSERT_EQ(cause_c::types_opts::ric_request, fail->cause.type().value);
+  EXPECT_EQ(cause_ric_request_e::ric_call_process_id_invalid, fail->cause.ric_request().value);
+  ASSERT_TRUE(fail->ric_call_process_id_present);
+  EXPECT_EQ(1U, fail->ric_call_process_id.to_number());
+  EXPECT_FALSE(fail->ric_ctrl_outcome_present);
 }
 
 TEST_F(e2sm_dapp_test, acknowledge_waits_for_the_outcome_of_the_dapp)
