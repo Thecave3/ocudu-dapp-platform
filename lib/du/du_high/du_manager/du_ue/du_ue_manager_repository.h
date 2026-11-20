@@ -27,6 +27,15 @@ public:
   /// \brief Update the CRNTI of an existing UE context.
   virtual void update_crnti(du_ue_index_t ue_index, rnti_t crnti) = 0;
 
+  /// \brief Sets the gNB-DU UE F1AP ID that the F1AP assigned to an existing UE context.
+  virtual void update_f1ap_ue_id(du_ue_index_t ue_index, gnb_du_ue_f1ap_id_t f1ap_ue_id)
+  {
+    if (du_ue* u = find_ue(ue_index)) {
+      u->f1ap_ue_id          = f1ap_ue_id;
+      u->f1ap_ue_id_assigned = true;
+    }
+  }
+
   /// \brief Find UE context based on DU UE index.
   virtual du_ue*       find_ue(du_ue_index_t ue_index)       = 0;
   virtual const du_ue* find_ue(du_ue_index_t ue_index) const = 0;

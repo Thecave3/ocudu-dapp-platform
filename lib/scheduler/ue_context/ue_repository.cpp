@@ -242,10 +242,8 @@ void ue_repository::reconfigure_ue(const ue_configuration& new_cfg, sched_ue_con
   // Configure Logical Channels.
   lc_mng.configure(new_cfg.logical_channels());
 
-  // DRX config.
-  if (new_cfg.drx_cfg().has_value()) {
-    u.drx_controller().reconfigure(new_cfg.drx_cfg());
-  }
+  // DRX config. A configuration without DRX releases it, as the UE does on a drx-Config release (TS 38.331).
+  u.drx_controller().reconfigure(new_cfg.drx_cfg());
 
   // The UE re-acquires its uplink timing through the random access that precedes a reestablishment, so a T_TA reported
   // before it no longer describes the UE. Discarding it falls back to the cell estimate until the UE reports again.

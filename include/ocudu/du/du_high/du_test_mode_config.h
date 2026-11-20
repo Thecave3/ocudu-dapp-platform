@@ -34,6 +34,11 @@ struct du_test_mode_config {
     std::optional<std::chrono::milliseconds> attach_detach_duration;
     /// \brief Guard period duration between a release cycle and the next creation cycle.
     std::chrono::milliseconds attach_detach_guard_duration{1000};
+    /// \brief Whether the DL traffic of the test UE is that of a data radio bearer instead of SRB1.
+    ///
+    /// The test mode then gives the MAC and the scheduler of the UE a logical channel with LCID 4 that the DU manager
+    /// and the F1AP do not know, and keeps its DL buffer full. SRB1 carries its signalling only.
+    bool pdsch_drb = false;
   };
 
   /// Creation of a phantom UE for test mode operation.

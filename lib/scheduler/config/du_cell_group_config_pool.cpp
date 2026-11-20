@@ -149,7 +149,8 @@ ue_cell_res_config& du_cell_config_pool::acquire_ue_cell_cfg()
 }
 
 /// Builds the BWP configuration of a UE from its BWP parameters and the resources that the RRM allocates to it.
-static ue_bwp_config make_ue_bwp_config(const ue_bwp_config& bwp_cfg, const ue_rrm_config& rrm_cfg)
+static ue_bwp_config
+make_ue_bwp_config(const ue_bwp_config& bwp_cfg, const ue_rrm_config& rrm_cfg, sr_periodicity cell_sr_period)
 {
   ue_bwp_config cfg = bwp_cfg;
 
@@ -165,6 +166,7 @@ static ue_bwp_config make_ue_bwp_config(const ue_bwp_config& bwp_cfg, const ue_r
   cfg.ul.pucch.res_set_cfg_id         = rrm_cfg.pucch.res_set_cfg_id;
   cfg.ul.pucch.sr_res_id              = rrm_cfg.pucch.sr_res_id;
   cfg.ul.pucch.sr_offset              = rrm_cfg.pucch.sr_offset;
+  cfg.ul.pucch.sr_period_slots        = sr_periodicity_to_slot(rrm_cfg.pucch.sr_period.value_or(cell_sr_period));
   cfg.ul.pucch.rep_f1_3_4_enabled     = rrm_cfg.pucch.rep_f1_3_4_enabled;
   cfg.ul.pucch.rep_f0_2_enabled       = rrm_cfg.pucch.rep_f0_2_enabled;
   cfg.ul.csi.periodic_report.reset();
@@ -193,10 +195,11 @@ ue_cell_config_ptr du_cell_config_pool::update_ue(const sched_ue_cell_config& ue
         cell_cfg_inst.bwp_res[to_bwp_id(0)].dl().pdsch.rep_td_alloc_list, ue_cell.ded->rrm.pdsch.max_nof_repetitions);
     add_bwp(
         ret,
-        cell_bwps[0]->add_ded_cfg(&serv_cell_cfg.init_dl_bwp,
-                                  serv_cell_cfg.ul_config.has_value() ? &serv_cell_cfg.ul_config->init_ul_bwp : nullptr,
-                                  make_ue_bwp_config(ue_cell.ded->bwps[0], ue_cell.ded->rrm),
-                                  ded_pdsch_td_list));
+        cell_bwps[0]->add_ded_cfg(
+            &serv_cell_cfg.init_dl_bwp,
+            serv_cell_cfg.ul_config.has_value() ? &serv_cell_cfg.ul_config->init_ul_bwp : nullptr,
+            make_ue_bwp_config(ue_cell.ded->bwps[0], ue_cell.ded->rrm, cell_cfg_inst.params.init_bwp.pucch.sr_period),
+            ded_pdsch_td_list));
   }
 
   // Hand out an intrusive_ptr to the pool-owned slot. Dropping the last reference (possibly on the RT thread) only

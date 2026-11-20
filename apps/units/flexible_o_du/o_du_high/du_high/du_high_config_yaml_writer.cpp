@@ -1224,6 +1224,7 @@ static YAML::Node build_du_high_testmode_section(const du_high_unit_test_mode_co
     }
     ue_node["attach_detach_guard_duration_ms"] = config.test_ue.attach_detach_guard_duration_ms;
     ue_node["pdsch_active"]                    = config.test_ue.pdsch_active;
+    ue_node["pdsch_drb"]                       = config.test_ue.pdsch_drb;
     ue_node["pusch_active"]                    = config.test_ue.pusch_active;
     ue_node["cqi"]                             = config.test_ue.cqi;
     ue_node["ri"]                              = config.test_ue.ri;

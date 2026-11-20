@@ -9,6 +9,7 @@
 #include "ocudu/ran/pdcch/dci_packing.h"
 #include "ocudu/ran/pdsch/pdsch_mcs.h"
 #include "ocudu/ran/resource_allocation/vrb_to_prb.h"
+#include "ocudu/ran/sr_configuration.h"
 #include "ocudu/scheduler/rrm/cell_pucch_resources.h"
 #include <optional>
 
@@ -35,6 +36,11 @@ struct ue_pucch_rrm_config {
   pucch_sr_resource_id sr_res_id;
   /// Slot offset of the SR.
   unsigned sr_offset;
+  /// \brief SR period of the UE, when it differs from the SR period of the cell.
+  ///
+  /// It is a multiple of the SR period of the cell, at the same offset: the SR occasions of the UE are a subset of
+  /// the ones that the RRM reserved for it, so that the period changes without another allocation.
+  std::optional<sr_periodicity> sr_period;
   /// Whether PUCCH repetition is enabled for the Format 1/3/4 resources.
   bool rep_f1_3_4_enabled = false;
   /// Whether PUCCH repetition is enabled for the Format 0/2 resources.
@@ -43,7 +49,8 @@ struct ue_pucch_rrm_config {
   bool operator==(const ue_pucch_rrm_config& other) const
   {
     return res_set_cfg_id == other.res_set_cfg_id and sr_res_id == other.sr_res_id and sr_offset == other.sr_offset and
-           rep_f1_3_4_enabled == other.rep_f1_3_4_enabled and rep_f0_2_enabled == other.rep_f0_2_enabled;
+           sr_period == other.sr_period and rep_f1_3_4_enabled == other.rep_f1_3_4_enabled and
+           rep_f0_2_enabled == other.rep_f0_2_enabled;
   }
 };
 

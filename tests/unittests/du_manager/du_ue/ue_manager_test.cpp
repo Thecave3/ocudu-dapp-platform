@@ -209,16 +209,28 @@ TEST_F(du_ue_manager_tester, ue_identity_seam_reports_the_creation_and_the_remov
   using record_type = seams::ue_identity_record;
   seams::seam_collector<record_type> seam;
 
+  // The F1AP numbers its UE contexts itself: the gNB-DU UE F1AP ID of the UE is not its UE index.
+  f1ap_dummy.next_ue_create_response.f1ap_ue_id = int_to_gnb_du_ue_f1ap_id(7);
   push_ul_ccch_message(create_ul_ccch_message(to_rnti(0x4601)));
   const du_ue_index_t ue_index = get_last_ue_index();
-  ASSERT_EQ(seam.drain(), 1U);
-  const record_type& added = seam.records[0];
+  ASSERT_NE(static_cast<uint32_t>(ue_index), 7U);
+  ASSERT_EQ(seam.drain(), 2U);
+  // The UE is added before the F1AP knows it: the record states no gNB-DU UE F1AP ID.
+  const record_type added = seam.records[0];
   EXPECT_EQ(added.source, record_type::source_du);
   EXPECT_EQ(added.event, record_type::event_add);
   const uint16_t expected_valid = record_type::valid_du_ue_index | record_type::valid_crnti | record_type::valid_pci |
                                   record_type::valid_plmn | record_type::valid_nci | record_type::valid_tac |
-                                  record_type::valid_gnb_du_ue_f1ap_id | record_type::valid_pcell_index;
+                                  record_type::valid_pcell_index;
   EXPECT_EQ(added.valid, expected_valid);
+  // The identifier follows in an update, once the F1AP has assigned it.
+  const record_type updated = seam.records[1];
+  EXPECT_EQ(updated.event, record_type::event_update);
+  EXPECT_EQ(updated.valid, expected_valid | record_type::valid_gnb_du_ue_f1ap_id);
+  EXPECT_EQ(updated.gnb_du_ue_f1ap_id, 7U);
+  EXPECT_EQ(updated.du_ue_index, static_cast<uint32_t>(ue_index));
+  EXPECT_EQ(ue_mng.find_ue(ue_index)->f1ap_ue_id, int_to_gnb_du_ue_f1ap_id(7));
+  EXPECT_TRUE(ue_mng.find_ue(ue_index)->f1ap_ue_id_assigned);
   EXPECT_EQ(added.du_ue_index, static_cast<uint32_t>(ue_index));
   EXPECT_EQ(added.crnti, 0x4601U);
   EXPECT_EQ(added.pcell_index, 0U);
@@ -226,7 +238,6 @@ TEST_F(du_ue_manager_tester, ue_identity_seam_reports_the_creation_and_the_remov
   EXPECT_EQ(added.plmn_bcd, cells[0].nr_cgi.plmn_id.to_bcd());
   EXPECT_EQ(added.nci, cells[0].nr_cgi.nci.value());
   EXPECT_EQ(added.tac, cells[0].tac);
-  EXPECT_EQ(added.gnb_du_ue_f1ap_id, static_cast<uint32_t>(ue_mng.find_ue(ue_index)->f1ap_ue_id));
   EXPECT_EQ(seam.headers[0].rnti, 0x4601U);
   EXPECT_EQ(seam.headers[0].cell, 0U);
 
@@ -237,8 +248,9 @@ TEST_F(du_ue_manager_tester, ue_identity_seam_reports_the_creation_and_the_remov
   ASSERT_EQ(ue_mng.nof_ues(), 0);
 
   seam.drain();
-  ASSERT_EQ(seam.records.size(), 2U);
-  const record_type& removed = seam.records[1];
+  ASSERT_EQ(seam.records.size(), 3U);
+  const record_type& removed = seam.records[2];
+  EXPECT_EQ(removed.gnb_du_ue_f1ap_id, 7U);
   EXPECT_EQ(removed.source, record_type::source_du);
   EXPECT_EQ(removed.event, record_type::event_remove);
   EXPECT_EQ(removed.du_ue_index, static_cast<uint32_t>(ue_index));

@@ -1610,7 +1610,8 @@ static odu::du_test_mode_config generate_test_mode_config(const du_high_unit_con
                                                     test_ue.i_1_3,
                                                     test_ue.i_2,
                                                     attach_detach_duration,
-                                                    std::chrono::milliseconds{test_ue.attach_detach_guard_duration_ms}};
+                                                    std::chrono::milliseconds{test_ue.attach_detach_guard_duration_ms},
+                                                    test_ue.pdsch_drb};
 
   return test_cfg;
 }

@@ -29,7 +29,8 @@ struct du_ue_context {
   const du_ue_index_t ue_index;
   rnti_t              rnti = rnti_t::INVALID_RNTI;
   /// gNB-DU UE F1AP ID that the F1AP allocated to the UE. It differs from the UE index, which the DU reuses.
-  gnb_du_ue_f1ap_id_t f1ap_ue_id = gnb_du_ue_f1ap_id_t::invalid;
+  gnb_du_ue_f1ap_id_t f1ap_ue_id          = gnb_du_ue_f1ap_id_t::invalid;
+  bool                f1ap_ue_id_assigned = false;
   du_cell_index_t     pcell_index;
   /// \brief The NR Cell Global Identity of the UE's serving cell.
   nr_cell_global_id_t nr_cgi;

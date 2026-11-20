@@ -249,6 +249,9 @@ f1ap_du_test::ue_test_context* f1ap_du_test::run_f1ap_ue_create(du_ue_index_t ue
   test_logger.info("Creating ueId={}", msg.ue_index);
   f1ap_ue_creation_response resp = f1ap->handle_ue_creation_request(msg);
   if (resp.result) {
+    // The response states the gNB-DU UE F1AP ID that the F1AP assigned to the UE.
+    EXPECT_NE(resp.f1ap_ue_id, gnb_du_ue_f1ap_id_t::invalid);
+    EXPECT_EQ(resp.f1ap_ue_id, f1ap->get_gnb_du_ue_f1ap_id(msg.ue_index));
     unsigned count = 0;
     for (auto& f1c_bearer : test_ues[ue_index].f1c_bearers) {
       f1c_bearer.bearer = resp.f1c_bearers_added[count++];

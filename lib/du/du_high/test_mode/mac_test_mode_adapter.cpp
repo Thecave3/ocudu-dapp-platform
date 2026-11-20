@@ -10,6 +10,7 @@
 #include "ocudu/mac/mac_cell_timing_context.h"
 #include "ocudu/mac/mac_factory.h"
 #include "ocudu/ran/harq_id.h"
+#include "ocudu/scheduler/config/logical_channel_config_factory.h"
 #include <functional>
 #include <utility>
 
@@ -51,6 +52,31 @@ public:
 private:
   byte_buffer tx_sdu;
 };
+
+/// Receiver of the UL SDUs of the data radio bearer that the test mode adds to a test UE. The UE sends none.
+class test_ue_mac_sdu_rx_sink : public mac_sdu_rx_notifier
+{
+public:
+  void on_new_sdu(byte_buffer_slice sdu) override {}
+};
+
+/// LCID of the data radio bearer that the test mode adds to a test UE when its DL traffic is that of a bearer.
+constexpr lcid_t test_ue_drb_lcid = LCID_MIN_DRB;
+
+/// Adds the logical channel of the data radio bearer of a test UE to a scheduler configuration that lists the
+/// logical channels of the UE without it.
+void add_test_ue_drb(sched_ue_config_request& sched_cfg)
+{
+  if (not sched_cfg.lc_config_list.has_value()) {
+    return;
+  }
+  for (const auto& lc : *sched_cfg.lc_config_list) {
+    if (lc.lcid == test_ue_drb_lcid) {
+      return;
+    }
+  }
+  sched_cfg.lc_config_list->push_back(config_helpers::create_default_logical_channel_config(test_ue_drb_lcid));
+}
 
 } // namespace
 
@@ -627,7 +653,8 @@ mac_cell_controller& mac_test_mode_adapter::add_cell(const mac_cell_creation_req
 
   // Create the cell in the MAC test mode.
   auto func_dl_bs_push = [this](du_ue_index_t ue_index) {
-    handle_dl_buffer_state_update({ue_index, lcid_t::LCID_SRB1, TEST_UE_DL_BUFFER_STATE_UPDATE_SIZE});
+    handle_dl_buffer_state_update(
+        {ue_index, test_ue.pdsch_drb ? test_ue_drb_lcid : lcid_t::LCID_SRB1, TEST_UE_DL_BUFFER_STATE_UPDATE_SIZE});
   };
 
   auto new_cell =
@@ -665,7 +692,9 @@ void mac_test_mode_adapter::remove_cell(du_cell_index_t cell_index)
 void mac_test_mode_adapter::handle_dl_buffer_state_update(const mac_dl_buffer_state_indication_message& dl_bs)
 {
   mac_dl_buffer_state_indication_message dl_bs_copy = dl_bs;
-  if (is_test_ue(dl_bs.ue_index) and test_ue.pdsch_active and dl_bs.lcid != LCID_SRB0) {
+  // With the DL traffic on a data radio bearer, the signalling bearers keep the buffer state of their RLC entities.
+  if (is_test_ue(dl_bs.ue_index) and test_ue.pdsch_active and dl_bs.lcid != LCID_SRB0 and
+      (not test_ue.pdsch_drb or dl_bs.lcid == test_ue_drb_lcid)) {
     // It is the test UE. Set a positive DL buffer state if PDSCH is set to "activated".
     dl_bs_copy.bs = TEST_UE_DL_BUFFER_STATE_UPDATE_SIZE;
   }
@@ -680,7 +709,7 @@ mac_test_mode_adapter::adapt_bearers(const std::vector<mac_logical_channel_confi
   auto test_ue_adapted_bearers = orig_bearers;
   for (auto& bearer : test_ue_adapted_bearers) {
     if (bearer.lcid != lcid_t::LCID_SRB0) {
-      if (test_ue.pdsch_active) {
+      if (test_ue.pdsch_active and not test_ue.pdsch_drb) {
         bearer.dl_bearer = &dl_adapter;
       }
     }
@@ -702,6 +731,13 @@ async_task<mac_ue_create_response> mac_test_mode_adapter::handle_ue_create_reque
 
     // Add adapters to the UE config bearers before passing it to MAC.
     cfg_copy.bearers = adapt_bearers(cfg.bearers);
+    if (test_ue.pdsch_active and test_ue.pdsch_drb) {
+      // The data radio bearer of the DL traffic of the test UE, in the MAC and in the scheduler.
+      static test_ue_mac_sdu_tx_builder_adapter drb_dl_adapter;
+      static test_ue_mac_sdu_rx_sink            drb_ul_sink;
+      cfg_copy.bearers.push_back({test_ue_drb_lcid, &drb_ul_sink, &drb_dl_adapter});
+      add_test_ue_drb(cfg_copy.sched_cfg);
+    }
 
     // Forward test UE creation request to MAC.
     return mac_adapted->get_ue_configurator().handle_ue_create_request(cfg_copy);
@@ -720,6 +756,10 @@ mac_test_mode_adapter::handle_ue_reconfiguration_request(const mac_ue_reconfigur
 
     // Add adapters to the UE config bearers before passing it to MAC.
     cfg_adapted.bearers_to_addmod = adapt_bearers(cfg.bearers_to_addmod);
+    if (test_ue.pdsch_active and test_ue.pdsch_drb) {
+      // A reconfiguration lists the logical channels that the DU manager knows: the bearer of the test mode stays.
+      add_test_ue_drb(cfg_adapted.sched_cfg);
+    }
 
     return mac_adapted->get_ue_configurator().handle_ue_reconfiguration_request(cfg_adapted);
   }
