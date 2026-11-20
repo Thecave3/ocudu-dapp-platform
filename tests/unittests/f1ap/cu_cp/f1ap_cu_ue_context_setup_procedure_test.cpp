@@ -6,7 +6,10 @@
 #include "f1ap_cu_test_helpers.h"
 #include "tests/test_doubles/f1ap/f1ap_test_messages.h"
 #include "tests/test_doubles/utils/test_rng.h"
+#include "tests/unittests/instrumentation/seam_test_helpers.h"
 #include "ocudu/adt/format.h"
+#include "ocudu/asn1/f1ap/common.h"
+#include "ocudu/instrumentation/seams/seam_records.h"
 #include "ocudu/support/async/async_test_utils.h"
 #include <gtest/gtest.h>
 
@@ -199,4 +202,60 @@ TEST_F(f1ap_cu_ue_context_setup_test, when_ue_setup_procedure_timeouts_for_exist
 
   // The F1AP-CU keeps the UE context, because the DU can still have it.
   ASSERT_EQ(f1ap->get_nof_ues(), 1);
+}
+
+// Seam msg.copy: every F1AP message that the CU-CP sends or receives is copied as encoded, with its procedure, its
+// direction and the UE identifiers that it carries, while the seam is armed.
+TEST_F(f1ap_cu_ue_context_setup_test, f1ap_messages_reach_the_message_copy_seam_only_while_it_is_armed)
+{
+  using rec = seams::msg_copy_record;
+  seams::msg_copy_collector collector;
+  // The DRB of the test request has no QoS flow and does not encode: a request without DRB does.
+  this->start_procedure(create_ue_context_setup_request({}));
+  ASSERT_EQ(collector.drain(), 1U);
+  const rec& request = *collector.records[0];
+  EXPECT_EQ(request.interface, rec::interface_f1ap);
+  EXPECT_EQ(request.direction, rec::direction_outgoing);
+  EXPECT_EQ(request.message_type, rec::message_initiating);
+  EXPECT_EQ(request.procedure_code, ASN1_F1AP_ID_UE_CONTEXT_SETUP);
+  EXPECT_NE(request.valid & rec::valid_gnb_cu_ue_f1ap_id, 0U);
+  EXPECT_NE(request.valid & rec::valid_cu_cp_ue_index, 0U);
+  EXPECT_EQ(request.cu_cp_ue_index, 19U);
+  EXPECT_EQ(request.flags & rec::flag_truncated, 0U);
+  {
+    // The copy is the message as encoded on the wire.
+    byte_buffer   expected;
+    asn1::bit_ref bref(expected);
+    ASSERT_EQ(asn1::pack(bref, this->f1ap_pdu_notifier.last_f1ap_msg.pdu), asn1::OCUDUASN_SUCCESS);
+    EXPECT_EQ(seams::msg_copy_collector::octets(request), std::vector<uint8_t>(expected.begin(), expected.end()));
+    EXPECT_EQ(request.message_bytes, expected.length());
+  }
+
+  const gnb_cu_ue_f1ap_id_t cu_ue_id{request.gnb_cu_ue_f1ap_id};
+  f1ap_message response = test_helpers::generate_ue_context_setup_response(cu_ue_id, int_to_gnb_du_ue_f1ap_id(77));
+  f1ap->handle_message(response);
+  tick();
+  ASSERT_EQ(collector.drain(), 1U);
+  const rec& answer = *collector.records[1];
+  EXPECT_EQ(answer.interface, rec::interface_f1ap);
+  EXPECT_EQ(answer.direction, rec::direction_incoming);
+  EXPECT_EQ(answer.message_type, rec::message_successful);
+  EXPECT_EQ(answer.procedure_code, ASN1_F1AP_ID_UE_CONTEXT_SETUP);
+  EXPECT_NE(answer.valid & rec::valid_gnb_du_ue_f1ap_id, 0U);
+  EXPECT_EQ(answer.gnb_du_ue_f1ap_id, 77U);
+  EXPECT_EQ(answer.gnb_cu_ue_f1ap_id, request.gnb_cu_ue_f1ap_id);
+  EXPECT_EQ(answer.cu_cp_ue_index, 19U);
+  EXPECT_GT(answer.copied_bytes, 0U);
+  ASSERT_TRUE(was_ue_context_setup_response_received());
+}
+
+// A message sent while seam msg.copy is not armed is not copied.
+TEST_F(f1ap_cu_ue_context_setup_test, f1ap_messages_sent_while_the_message_copy_seam_is_unarmed_are_not_copied)
+{
+  {
+    seams::msg_copy_collector discard;
+  }
+  this->start_procedure(create_ue_context_setup_request({drb_id_t::drb1}));
+  seams::msg_copy_collector collector;
+  EXPECT_EQ(collector.drain(), 0U);
 }

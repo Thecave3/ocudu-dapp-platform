@@ -9,6 +9,7 @@
 #include "ocudu/f1ap/du/f1c_rx_sdu_notifier.h"
 #include "ocudu/f1u/du/f1u_gateway.h"
 #include "ocudu/f1u/du/f1u_rx_sdu_notifier.h"
+#include "ocudu/instrumentation/seams/seam_records.h"
 #include "ocudu/mac/mac_sdu_handler.h"
 #include "ocudu/mac/mac_ue_control_information_handler.h"
 #include "ocudu/rlc/rlc_rx.h"
@@ -231,10 +232,31 @@ public:
       // Discard.
       bs.bs = 0;
     }
+    OCUDU_SEAM(rlc_dl_buffer_state, emit_buffer_state_seam(bs.bs, rlc_bs));
     mac->handle_dl_buffer_state_update(bs);
   }
 
+  void on_buffer_state_withheld(const rlc_buffer_state& rlc_bs) override
+  {
+    emit_buffer_state_seam(connected.load(std::memory_order_relaxed) ? rlc_bs.pending_bytes : 0, rlc_bs);
+  }
+
 private:
+  /// Emits the record of seam \c rlc.dl_buffer_state. Call it behind \c OCUDU_SEAM only.
+  void emit_buffer_state_seam(unsigned pending_bytes, const rlc_buffer_state& rlc_bs) const noexcept
+  {
+    seams::rlc_dl_buffer_state_record record{};
+    record.du_ue_index   = static_cast<uint16_t>(ue_index);
+    record.lcid          = static_cast<uint8_t>(lcid);
+    record.pending_bytes = pending_bytes;
+    if (rlc_bs.hol_toa.has_value() and pending_bytes != 0) {
+      record.flags |= seams::rlc_dl_buffer_state_record::flag_hol_toa_valid;
+      record.hol_toa_monotonic_ns = static_cast<uint64_t>(
+          std::chrono::duration_cast<std::chrono::nanoseconds>(rlc_bs.hol_toa->time_since_epoch()).count());
+    }
+    seams::emit(record);
+  }
+
   du_ue_index_t                       ue_index = INVALID_DU_UE_INDEX;
   std::atomic<bool>                   connected{true};
   lcid_t                              lcid;

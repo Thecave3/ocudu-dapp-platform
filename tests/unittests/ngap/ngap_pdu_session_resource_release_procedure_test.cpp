@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: BSD-3-Clause-Open-MPI
 // Portions of this file may implement 3GPP specifications, which may be subject to additional licensing requirements.
 
+#include "ngap_seam_test_helpers.h"
 #include "ngap_test_helpers.h"
 #include "tests/test_doubles/utils/test_rng.h"
 #include "ocudu/adt/format.h"
@@ -226,4 +227,51 @@ TEST_F(ngap_pdu_session_resource_release_procedure_test,
   run_pdu_session_resource_setup(ue_index, pdu_session_id);
   // Check that PDU Session Resource Setup Request was invalid.
   ASSERT_TRUE(was_pdu_session_resource_setup_request_valid());
+}
+
+// Seam ngap.procedure: a PDU Session Resource Release leaves a record at its start and one at its end.
+TEST_F(ngap_pdu_session_resource_release_procedure_test, pdu_session_resource_release_reaches_the_procedure_seam)
+{
+  using rec                       = seams::ngap_procedure_record;
+  pdu_session_id_t pdu_session_id = uint_to_pdu_session_id(1);
+  cu_cp_ue_index_t ue_index       = this->start_procedure(pdu_session_id);
+  auto&            ue             = test_ues.at(ue_index);
+
+  seams::seam_collector<rec> collector;
+  EXPECT_EQ(collector.drain(), 0U);
+  ngap->handle_message(
+      generate_valid_pdu_session_resource_release_command(ue.amf_ue_id.value(), ue.ran_ue_id.value(), pdu_session_id));
+  ASSERT_TRUE(was_pdu_session_resource_release_command_valid());
+  ASSERT_EQ(collector.drain(), 2U);
+  expect_ngap_procedure_records(collector.records,
+                                0,
+                                rec::procedure_pdu_session_resource_release,
+                                rec::outcome_success,
+                                ue_index,
+                                static_cast<uint64_t>(ue.amf_ue_id.value()),
+                                static_cast<uint64_t>(ue.ran_ue_id.value()));
+}
+
+// A PDU Session Resource Release that releases no PDU session is reported as failed.
+TEST_F(ngap_pdu_session_resource_release_procedure_test,
+       a_failed_pdu_session_resource_release_reaches_the_seam_as_a_failure)
+{
+  using rec                       = seams::ngap_procedure_record;
+  pdu_session_id_t pdu_session_id = uint_to_pdu_session_id(1);
+  cu_cp_ue_index_t ue_index       = this->start_procedure(pdu_session_id);
+  auto&            ue             = test_ues.at(ue_index);
+  cu_cp_notifier.set_pdu_session_resource_release_outcome(
+      ngap_pdu_session_resource_release_response{.released_pdu_sessions = {}});
+
+  seams::seam_collector<rec> collector;
+  ngap->handle_message(
+      generate_valid_pdu_session_resource_release_command(ue.amf_ue_id.value(), ue.ran_ue_id.value(), pdu_session_id));
+  ASSERT_EQ(collector.drain(), 2U);
+  expect_ngap_procedure_records(collector.records,
+                                0,
+                                rec::procedure_pdu_session_resource_release,
+                                rec::outcome_failure,
+                                ue_index,
+                                static_cast<uint64_t>(ue.amf_ue_id.value()),
+                                static_cast<uint64_t>(ue.ran_ue_id.value()));
 }

@@ -26,6 +26,7 @@ rlc_rx_um_entity::rlc_rx_um_entity(gnb_du_id_t                       gnb_du_id,
   pcap_context(ue_index, rb_id, config)
 {
   metrics.metrics_set_mode(rlc_mode::um_bidir);
+  seam.set_mode(seams::l2_mode_um);
 
   // check reassembly_timer
   ocudu_assert(reassembly_timer.is_valid(), "Cannot create RLC RX UM: reassembly_timer not configured.");
@@ -48,9 +49,11 @@ void rlc_rx_um_entity::handle_pdu(byte_buffer_slice buf)
   if (not rlc_um_read_data_pdu_header(buf.view(), cfg.sn_field_length, &header)) {
     logger.log_warning(buf.begin(), buf.end(), "RX PDU with malformed header. pdu_len={}", buf.length());
     metrics.metrics_add_malformed_pdus(1);
+    OCUDU_SEAM2(rlc_ul, rlc_event, seam.malformed(buf.length()));
     return;
   }
   logger.log_info(buf.begin(), buf.end(), "RX PDU. pdu_len={} {}", buf.length(), header);
+  OCUDU_SEAM2(rlc_ul, rlc_event, seam.pdu(header.sn, buf.length()));
 
   // length check: there must be at least one payload byte
   size_t header_len = rlc_um_nr_packed_length(header);
@@ -69,6 +72,7 @@ void rlc_rx_um_entity::handle_pdu(byte_buffer_slice buf)
     if (!sdu) {
       logger.log_error("Dropped SDU, failed to create SDU buffer. sdu_len={}", sdu_len);
       metrics.metrics_add_lost_pdus(1);
+      OCUDU_SEAM2(rlc_ul, rlc_event, seam.lost(0));
       return;
     }
 
@@ -77,6 +81,8 @@ void rlc_rx_um_entity::handle_pdu(byte_buffer_slice buf)
     metrics.metrics_add_sdus(1, sdu.value().length());
     auto latency = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - start);
     metrics.metrics_add_sdu_latency(latency.count() / 1000);
+    OCUDU_SEAM2(
+        rlc_ul, rlc_event, seam.sdu_delivered(header.sn, sdu.value().length(), static_cast<uint64_t>(latency.count())));
     upper_dn.on_new_sdu(std::move(sdu.value()));
     // Nothing else to do here ...
     return;
@@ -114,6 +120,7 @@ void rlc_rx_um_entity::handle_pdu(byte_buffer_slice buf)
     if (!sdu) {
       logger.log_error("Dropped SDU, failed to reassemble. sn={}", header.sn);
       metrics.metrics_add_lost_pdus(1);
+      OCUDU_SEAM2(rlc_ul, rlc_event, seam.lost(0));
       // Do not pass empty SDU to upper layers and continue as normal to maintain state
     } else {
       logger.log_info("RX SDU. sn={} sdu_len={}", header.sn, sdu.value().length());
@@ -121,6 +128,9 @@ void rlc_rx_um_entity::handle_pdu(byte_buffer_slice buf)
                                                                           sdu_info.time_of_arrival);
       metrics.metrics_add_sdu_latency(latency.count() / 1000);
       metrics.metrics_add_sdus(1, sdu.value().length());
+      OCUDU_SEAM2(rlc_ul,
+                  rlc_event,
+                  seam.sdu_delivered(header.sn, sdu.value().length(), static_cast<uint64_t>(latency.count())));
       upper_dn.on_new_sdu(std::move(sdu.value()));
     }
     // Release all segments
@@ -178,12 +188,14 @@ void rlc_rx_um_entity::handle_pdu(byte_buffer_slice buf)
           // count incomplete SDUs as lost
           logger.log_info("Discarding incomplete SDU. sn={}", sn_upd);
           metrics.metrics_add_lost_pdus(1);
+          OCUDU_SEAM2(rlc_ul, rlc_event, seam.lost(0));
         }
         rx_window.remove_sn(sn_upd);
       } else {
         // count non-existing SDUs as lost
         logger.log_info("Discarding SDU. sn={}", sn_upd);
         metrics.metrics_add_lost_pdus(1);
+        OCUDU_SEAM2(rlc_ul, rlc_event, seam.lost(0));
       }
     }
     /*
@@ -285,6 +297,7 @@ bool rlc_rx_um_entity::handle_segment_data_sdu(const rlc_um_pdu_header& header, 
     if (!new_sdu_added) {
       logger.log_warning("Dropped SDU segment, adding to RX window failed. sn={}", header.sn);
       metrics.metrics_add_lost_pdus(1);
+      OCUDU_SEAM2(rlc_ul, rlc_event, seam.lost(0));
       return false;
     }
   }
@@ -469,12 +482,14 @@ void rlc_rx_um_entity::on_expired_reassembly_timer()
           // count incomplete SDUs as lost
           logger.log_info("Discarding incomplete SDU. sn={}", sn_upd);
           metrics.metrics_add_lost_pdus(1);
+          OCUDU_SEAM2(rlc_ul, rlc_event, seam.lost(0));
         }
         rx_window.remove_sn(sn_upd);
       } else {
         // count non-existing SDUs as lost
         logger.log_info("Discarding SDU. sn={}", sn_upd);
         metrics.metrics_add_lost_pdus(1);
+        OCUDU_SEAM2(rlc_ul, rlc_event, seam.lost(0));
       }
     } else {
       // continue removing fully received SDUs starting from rx_timer_trigger; stop at first incomplete or unseen SDU.

@@ -37,6 +37,7 @@ void rrc_reconfiguration_procedure::operator()(coro_context<async_task<bool>>& c
   }
 
   logger.log_info("\"{}\" started...", name());
+  OCUDU_SEAM(rrc_procedure, seam.started(context));
   // create new transaction for RRC Reconfiguration procedure
   transaction = event_mng.transactions.create_transaction(procedure_timeout);
 
@@ -69,6 +70,7 @@ void rrc_reconfiguration_procedure::operator()(coro_context<async_task<bool>>& c
     }
   }
 
+  seam.completed(procedure_result);
   CORO_RETURN(procedure_result);
 }
 

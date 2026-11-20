@@ -16,6 +16,7 @@
 #include "ocudu/adt/byte_buffer.h"
 #include "ocudu/adt/byte_buffer_chain.h"
 #include "ocudu/adt/ring_buffer.h"
+#include "ocudu/instrumentation/seams/seam_summary.h"
 #include "ocudu/pdcp/pdcp_config.h"
 #include "ocudu/pdcp/pdcp_tx.h"
 #include "ocudu/rohc/rohc_factory.h"
@@ -381,6 +382,29 @@ private:
 
   pdcp_tx_metrics          metrics;
   pdcp_metrics_aggregator& metrics_agg;
+
+  // Seams pdcp.dl and pdcp.event. The methods run only while one of them is armed.
+
+  /// Summary of the current window of seam pdcp.dl.
+  seams::summary_window<seams::pdcp_dl_record> seam_window;
+  /// Closes the window of seam pdcp.dl.
+  unique_timer seam_timer;
+  /// Discards of the current burst, reported as one record of seam pdcp.event.
+  seams::pdcp_event_record seam_discards = {};
+
+  void                   seam_init(uint32_t ue_index);
+  seams::pdcp_dl_record& seam_add();
+  void                   seam_close(uint8_t extra_flags);
+  void                   seam_event(uint8_t event, uint32_t count, uint32_t bytes, uint32_t delay_us, uint32_t value);
+  void                   seam_sdu(uint32_t bytes);
+  void                   seam_sdu_dropped(uint32_t bytes, uint32_t reason, bool counted);
+  void                   seam_sdu_dropped(uint32_t bytes, uint32_t reason);
+  void                   seam_pdu(uint32_t count, uint32_t bytes, bool is_retx, uint64_t delay_ns);
+  void                   seam_control_pdu(uint32_t bytes);
+  void                   seam_notification(uint8_t event, uint32_t notif_sn);
+  void                   seam_discard(uint32_t count);
+  void                   seam_discard_burst_end();
+  void                   seam_reestablished();
 };
 } // namespace ocudu
 

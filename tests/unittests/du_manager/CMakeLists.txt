@@ -12,8 +12,14 @@ target_include_directories(du_manager_test_helpers PUBLIC ${CMAKE_SOURCE_DIR})
 target_link_libraries(du_manager_test_helpers ocudu_du_manager ocudu_support ocudulog)
 
 add_executable(du_bearer_test du_ue/du_bearer_test.cpp)
-target_link_libraries(du_bearer_test du_manager_test_helpers ocudu_du_manager ocudu_support ocudulog gtest ocudu_gtest_main)
+target_include_directories(du_bearer_test PRIVATE ${CMAKE_SOURCE_DIR})
+target_link_libraries(du_bearer_test du_manager_test_helpers ocudu_du_manager ocudu_seams ocudu_support ocudulog gtest ocudu_gtest_main)
 gtest_discover_tests(du_bearer_test)
+
+add_executable(rlc_buffer_state_seam_test du_ue/rlc_buffer_state_seam_test.cpp)
+target_link_libraries(rlc_buffer_state_seam_test ocudu_du_manager ocudu_seams ocudu_support ocudulog gtest ocudu_gtest_main)
+target_include_directories(rlc_buffer_state_seam_test PRIVATE ${CMAKE_SOURCE_DIR})
+gtest_discover_tests(rlc_buffer_state_seam_test PROPERTIES LABELS "instrumentation")
 
 add_executable(ue_manager_test du_ue/ue_manager_test.cpp)
 target_link_libraries(ue_manager_test

@@ -9,6 +9,7 @@
 #include "ocudu/adt/format.h"
 #include "ocudu/asn1/rrc_nr/dl_ccch_msg.h"
 #include "ocudu/asn1/rrc_nr/dl_dcch_msg.h"
+#include "ocudu/instrumentation/seams/seam.h"
 
 using namespace ocudu;
 using namespace ocucp;
@@ -21,6 +22,7 @@ void rrc_ue_impl::send_dl_ccch(const dl_ccch_msg_s& dl_ccch_msg)
 
   // Log Tx message
   log_rrc_message(logger, Tx, pdu, dl_ccch_msg, srb_id_t::srb0, "CCCH DL");
+  OCUDU_SEAM(msg_copy, emit_rrc_msg_copy(context.ue_index, context.c_rnti, Tx, pdu, dl_ccch_msg, srb_id_t::srb0));
 
   // Send down the stack.
   logger.log_debug(pdu.begin(), pdu.end(), "Tx {} PDU", srb_id_t::srb0);
@@ -39,6 +41,7 @@ void rrc_ue_impl::send_dl_dcch(srb_id_t srb_id, const dl_dcch_msg_s& dl_dcch_msg
 
   // Log Tx message.
   log_rrc_message(logger, Tx, pdu, dl_dcch_msg, srb_id, "DCCH DL");
+  OCUDU_SEAM(msg_copy, emit_rrc_msg_copy(context.ue_index, context.c_rnti, Tx, pdu, dl_dcch_msg, srb_id));
 
   // Encrypt via PDCP and send down to F1AP.
   pdcp_tx_result encrypt_result = context.get_pdcp_notifier(srb_id)->on_new_pdu(std::move(pdu));

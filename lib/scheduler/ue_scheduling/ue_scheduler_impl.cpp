@@ -7,6 +7,7 @@
 #include "../configured_grant/configured_grant_type1_sched_impl.h"
 #include "../configured_grant/configured_grant_type2_sched_impl.h"
 #include "../logging/cell_metrics_handler.h"
+#include "ocudu/instrumentation/seams/seam.h"
 
 using namespace ocudu;
 
@@ -161,6 +162,8 @@ void ue_scheduler_impl::post_process_results(du_cell_index_t cell_index, slot_po
 
   // The post processing is done for DL and UL slots.
   cell.intra_slice_sched.post_process_results();
+
+  OCUDU_SEAM(slice_allocation, cell.slice_sched.emit_slice_allocation_seam(sl_tx));
 
   // Update the PUCCH power control data.
   const auto& slot_alloc = (*cell.cell_res_alloc)[0];

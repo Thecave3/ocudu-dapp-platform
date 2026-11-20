@@ -15,7 +15,8 @@ set(SOURCES
   rlc_rx_am_entity.cpp
   rlc_rx_tm_entity.cpp
   rlc_rx_um_entity.cpp
+  rlc_seams.cpp
 )
 
 add_library(ocudu_rlc STATIC ${SOURCES})
-target_link_libraries(ocudu_rlc ocudu_instrumentation ocudu_support ocudu_pcap)
+target_link_libraries(ocudu_rlc ocudu_instrumentation ocudu_seams ocudu_support ocudu_pcap)

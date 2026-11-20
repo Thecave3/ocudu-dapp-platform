@@ -8,6 +8,7 @@
 #include "rlc_bearer_logger.h"
 #include "rlc_bearer_metrics_collector.h"
 #include "rlc_rx_metrics_container.h"
+#include "rlc_seams.h"
 #include "ocudu/pcap/rlc_pcap.h"
 #include "ocudu/rlc/rlc_rx.h"
 
@@ -32,6 +33,7 @@ protected:
     pcap(pcap_),
     ue_timer_factory{timers, ue_executor_},
     high_metrics_timer(ue_timer_factory.create_timer()),
+    seam(ue_index, rb_id, ue_timer_factory),
     metrics_coll(metrics_coll_)
   {
     if (metrics_coll.get_metrics_period().count()) {
@@ -50,6 +52,9 @@ protected:
   timer_factory                     ue_timer_factory;
 
   unique_timer high_metrics_timer;
+
+  /// Seams rlc.ul and rlc.event of the entity.
+  rlc_rx_seams seam;
 
 private:
   rlc_bearer_metrics_collector& metrics_coll;

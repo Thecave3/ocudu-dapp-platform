@@ -29,6 +29,7 @@ void ngap_pdu_session_resource_release_procedure::operator()(coro_context<async_
   CORO_BEGIN(ctx);
 
   logger.log_info("\"{}\" started...", name());
+  OCUDU_SEAM(ngap_procedure, seam.started(ue_ids));
 
   // Handle mandatory IEs.
   CORO_AWAIT_VALUE(response, cu_cp_notifier.on_new_pdu_session_resource_release_command(command));
@@ -37,8 +38,10 @@ void ngap_pdu_session_resource_release_procedure::operator()(coro_context<async_
 
   if (validate_and_send_response()) {
     logger.log_info("\"{}\" finished successfully", name());
+    seam.completed(true);
   } else {
     logger.log_warning("\"{}\" failed", name());
+    seam.completed(false);
   }
 
   CORO_RETURN();

@@ -9,6 +9,7 @@
 #include "ocudu/f1u/cu_up/f1u_bearer_factory.h"
 #include "ocudu/gtpu/gtpu_tunnel_pdcp_factory.h"
 #include "ocudu/gtpu/gtpu_tunnel_psup_factory.h"
+#include "ocudu/instrumentation/seams/bearer_identity_seam.h"
 #include "ocudu/pdcp/pdcp_factory.h"
 #include "ocudu/rohc/rohc_support.h"
 #include "ocudu/sdap/sdap_factory.h"
@@ -442,6 +443,16 @@ drb_setup_result pdu_session_manager_impl::handle_drb_to_setup_item(pdu_session&
                                           ue_ctrl_exec);
 
   new_drb->f1u_ul_teid = f1u_ul_teid;
+  OCUDU_SEAM(bearer_identity,
+             seams::emit_bearer_identity(seams::bearer_identity_record::source_cu_up,
+                                         seams::bearer_identity_record::event_setup,
+                                         ue_index,
+                                         new_drb->drb_id,
+                                         seams::bearer_identity_record::no_lcid,
+                                         f1u_ul_teid,
+                                         seams::bearer_identity_record::no_teid,
+                                         five_qi,
+                                         new_session.snssai));
 
   drb_result.gtp_tunnel = f1u_ul_tunnel_addr;
 
@@ -587,6 +598,16 @@ pdu_session_manager_impl::modify_pdu_session(const e1ap_pdu_session_res_to_modif
       if (not f1u_teid_allocator.release_teid(old_f1u_ul_teid)) {
         logger.log_error("Could not free old F1-U ul_teid={}", old_f1u_ul_teid);
       }
+      OCUDU_SEAM(bearer_identity,
+                 seams::emit_bearer_identity(seams::bearer_identity_record::source_cu_up,
+                                             seams::bearer_identity_record::event_tunnel_moved,
+                                             ue_index,
+                                             drb->drb_id,
+                                             seams::bearer_identity_record::no_lcid,
+                                             drb->f1u_ul_teid,
+                                             seams::bearer_identity_record::no_teid,
+                                             five_qi,
+                                             pdu_session->snssai));
     }
 
     // F1-U apply modification
@@ -719,6 +740,16 @@ pdu_session_manager_impl::modify_pdu_session(const e1ap_pdu_session_res_to_modif
     if (not f1u_teid_allocator.release_teid(drb_iter->second->f1u_ul_teid)) {
       logger.log_error("{} drb_id={} could not free ul_teid={}", session.pdu_session_id, drb_to_rem);
     }
+    OCUDU_SEAM(bearer_identity,
+               seams::emit_bearer_identity(seams::bearer_identity_record::source_cu_up,
+                                           seams::bearer_identity_record::event_removal,
+                                           ue_index,
+                                           drb_iter->second->drb_id,
+                                           seams::bearer_identity_record::no_lcid,
+                                           drb_iter->second->f1u_ul_teid,
+                                           seams::bearer_identity_record::no_teid,
+                                           five_qi_t::invalid,
+                                           pdu_session->snssai));
     pdu_session->drbs.erase(drb_iter);
 
     logger.log_info("Removed {} for {}", drb_to_rem, session.pdu_session_id);
@@ -775,6 +806,16 @@ void pdu_session_manager_impl::disconnect_pdu_session(pdu_session_id_t pdu_sessi
   auto& pdu_session = pdu_sessions.at(pdu_session_id);
   pdu_session->stop();
   for (const auto& drb : pdu_session->drbs) {
+    OCUDU_SEAM(bearer_identity,
+               seams::emit_bearer_identity(seams::bearer_identity_record::source_cu_up,
+                                           seams::bearer_identity_record::event_removal,
+                                           ue_index,
+                                           drb.second->drb_id,
+                                           seams::bearer_identity_record::no_lcid,
+                                           drb.second->f1u_ul_teid,
+                                           seams::bearer_identity_record::no_teid,
+                                           five_qi_t::invalid,
+                                           pdu_session->snssai));
     if (!f1u_teid_allocator.release_teid(drb.second->f1u_ul_teid)) {
       logger.log_error(
           "{} could not remove ul_teid at session termination. ul_teid={}", pdu_session_id, drb.second->f1u_ul_teid);

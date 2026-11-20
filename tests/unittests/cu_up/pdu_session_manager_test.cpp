@@ -5,6 +5,7 @@
 
 #include "pdu_session_manager_test.h"
 #include "cu_up_test_helpers.h"
+#include "tests/unittests/instrumentation/seam_test_helpers.h"
 #include <gtest/gtest.h>
 
 using namespace ocudu;
@@ -649,4 +650,35 @@ int main(int argc, char** argv)
 {
   ::testing::InitGoogleTest(&argc, argv);
   return RUN_ALL_TESTS();
+}
+
+/// The setup and the removal of a DRB reach seam bearer.identity with the F1-U UL TEID that the DU uses.
+TEST_F(pdu_session_manager_test, drb_setup_and_removal_reach_the_bearer_identity_seam)
+{
+  seams::seam_collector<seams::bearer_identity_record> collector;
+
+  pdu_session_id_t                   psi    = uint_to_pdu_session_id(1);
+  drb_id_t                           drb_id = uint_to_drb_id(2);
+  e1ap_pdu_session_res_to_setup_item item =
+      generate_pdu_session_res_to_setup_item(psi, drb_id, uint_to_qos_flow_id(8), uint_to_five_qi(9));
+  pdu_session_setup_result setup_result = pdu_session_mng->setup_pdu_session(item, direct_forwarding_path);
+  ASSERT_TRUE(setup_result.success);
+  ASSERT_FALSE(f1u_gw->created_ul_teid_list.empty());
+  const gtpu_teid_t ul_teid = f1u_gw->created_ul_teid_list.front();
+
+  ASSERT_EQ(collector.drain(), 1U);
+  const seams::bearer_identity_record setup = collector.records[0];
+  EXPECT_EQ(setup.source, seams::bearer_identity_record::source_cu_up);
+  EXPECT_EQ(setup.event, seams::bearer_identity_record::event_setup);
+  EXPECT_EQ(setup.drb_id, 2U);
+  EXPECT_EQ(setup.lcid, seams::bearer_identity_record::no_lcid);
+  EXPECT_EQ(setup.f1u_ul_teid, ul_teid.value());
+  EXPECT_EQ(setup.five_qi, 9U);
+
+  pdu_session_mng->remove_pdu_session(psi);
+  ASSERT_EQ(collector.drain(), 1U);
+  EXPECT_EQ(collector.records[1].event, seams::bearer_identity_record::event_removal);
+  EXPECT_EQ(collector.records[1].drb_id, 2U);
+  EXPECT_EQ(collector.records[1].f1u_ul_teid, ul_teid.value());
+  EXPECT_EQ(collector.records[1].ue_index, setup.ue_index);
 }

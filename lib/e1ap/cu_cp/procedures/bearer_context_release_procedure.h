@@ -6,6 +6,7 @@
 #pragma once
 
 #include "../ue_context/e1ap_cu_cp_ue_context.h"
+#include "e1ap_bearer_seam.h"
 #include "ocudu/e1ap/common/e1ap_common.h"
 #include "ocudu/e1ap/common/e1ap_message.h"
 #include "ocudu/e1ap/cu_cp/e1ap_configuration.h"
@@ -38,6 +39,8 @@ private:
   cu_cp_ue_index_t         ue_index;
   e1ap_ue_context_list&    ue_ctxt_list;
   e1ap_message_notifier&   e1ap_notifier;
+  /// Reports the start and the end of the procedure to seam \c e1ap.bearer.
+  e1ap_bearer_seam seam{seams::e1ap_bearer_record::procedure_bearer_context_release};
 
   protocol_transaction_outcome_observer<asn1::e1ap::bearer_context_release_complete_s> transaction_sink;
 };

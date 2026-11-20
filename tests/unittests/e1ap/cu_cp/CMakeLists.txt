@@ -21,6 +21,7 @@ add_executable(e1ap_cu_cp_test ${SOURCES})
 set_target_properties(e1ap_cu_cp_test PROPERTIES UNITY_BUILD ON)
 target_include_directories(e1ap_cu_cp_test PRIVATE ${CMAKE_SOURCE_DIR})
 target_link_libraries(e1ap_cu_cp_test
+        ocudu_seams
         e1ap_cu_cp_test_helpers
         e1ap_test_helpers
         ocudu_pcap

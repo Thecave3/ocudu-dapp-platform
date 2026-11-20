@@ -33,6 +33,7 @@ set(SOURCES
 add_library(ocudu_ngap STATIC ${SOURCES})
 
 target_link_libraries(ocudu_ngap
+	ocudu_seams
 	ocudu_cu_cp
 	ngap_asn1
 	ocudu_gateway

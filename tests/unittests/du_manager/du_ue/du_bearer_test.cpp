@@ -7,6 +7,7 @@
 #include "lib/du/du_high/du_manager/du_ue/du_ue_bearer_manager.h"
 #include "tests/test_doubles/utils/test_rng.h"
 #include "tests/unittests/du_manager/du_manager_test_helpers.h"
+#include "tests/unittests/instrumentation/seam_test_helpers.h"
 #include "ocudu/adt/format.h"
 #include "ocudu/du/du_cell_config_helpers.h"
 #include <gtest/gtest.h>
@@ -113,4 +114,28 @@ TEST_F(du_ue_bearer_manager_test, when_there_is_a_hole_in_allocated_lcids_then_a
   std::optional<lcid_t> found_lcid = bearers.allocate_lcid();
   ASSERT_TRUE(found_lcid.has_value());
   ASSERT_EQ(*found_lcid, lcid_hole);
+}
+
+// The creation and the removal of a DRB reach seam bearer.identity with its LCID and its F1-U tunnels.
+TEST_F(du_ue_bearer_manager_test, drb_creation_and_removal_reach_the_bearer_identity_seam)
+{
+  seams::seam_collector<seams::bearer_identity_record> collector;
+
+  std::unique_ptr<du_ue_drb> drb = create_dummy_drb(drb_id_t::drb3, uint_to_lcid(6));
+  ASSERT_NE(drb, nullptr);
+  ASSERT_EQ(collector.drain(), 1U);
+  const seams::bearer_identity_record setup = collector.records[0];
+  EXPECT_EQ(setup.source, seams::bearer_identity_record::source_du);
+  EXPECT_EQ(setup.event, seams::bearer_identity_record::event_setup);
+  EXPECT_EQ(setup.ue_index, 0U);
+  EXPECT_EQ(setup.drb_id, 3U);
+  EXPECT_EQ(setup.lcid, 6U);
+  EXPECT_EQ(setup.f1u_ul_teid, 0U);
+  EXPECT_EQ(setup.f1u_dl_teid, drb->dluptnl_info_list[0].gtp_teid.value());
+  EXPECT_EQ(setup.five_qi, 9U);
+
+  drb->stop();
+  ASSERT_EQ(collector.drain(), 1U);
+  EXPECT_EQ(collector.records[1].event, seams::bearer_identity_record::event_removal);
+  EXPECT_EQ(collector.records[1].lcid, 6U);
 }

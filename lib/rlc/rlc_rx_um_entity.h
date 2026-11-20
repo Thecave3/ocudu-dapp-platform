@@ -102,6 +102,7 @@ public:
   {
     // Stop all timers. Any queued handlers of timers that just expired before this call are canceled automatically
     high_metrics_timer.stop();
+    seam.stop();
     reassembly_timer.stop();
   }
 

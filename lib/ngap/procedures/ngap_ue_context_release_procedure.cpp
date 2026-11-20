@@ -33,6 +33,7 @@ void ngap_ue_context_release_procedure::operator()(coro_context<async_task<void>
   CORO_BEGIN(ctx);
 
   logger.log_info("\"{}\" with cause={} started...", name(), command.cause);
+  OCUDU_SEAM(ngap_procedure, seam.started(ue_ids));
 
   // Notify DU processor about UE Context Release Command.
   CORO_AWAIT_VALUE(ue_context_release_complete, cu_cp_notifier.on_new_ue_context_release_command(command));
@@ -55,8 +56,10 @@ void ngap_ue_context_release_procedure::operator()(coro_context<async_task<void>
     }
 
     logger.log_info("\"{}\" finished successfully", name());
+    seam.completed(true);
   } else {
     logger.log_warning("\"{}\" failed", name());
+    seam.completed(false);
   }
   CORO_RETURN();
 }

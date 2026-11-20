@@ -31,6 +31,7 @@ rlc_rx_am_entity::rlc_rx_am_entity(gnb_du_id_t                       gnb_du_id,
   pcap_context(ue_index, rb_id, config)
 {
   metrics.metrics_set_mode(rlc_mode::am);
+  seam.set_mode(seams::l2_mode_am);
 
   // check status_prohibit_timer
   ocudu_assert(status_prohibit_timer.is_valid(), "Cannot create RLC RX AM, status_prohibit_timer not configured.");
@@ -77,6 +78,7 @@ void rlc_rx_am_entity::handle_pdu(byte_buffer_slice buf)
 
   if (rlc_am_status_pdu::is_control_pdu(buf.view())) {
     metrics.metrics_add_ctrl_pdus(1, buf.length());
+    OCUDU_SEAM2(rlc_ul, rlc_event, seam.control_pdu(buf.length()));
     handle_control_pdu(std::move(buf));
   } else {
     handle_data_pdu(std::move(buf));
@@ -115,9 +117,11 @@ void rlc_rx_am_entity::handle_data_pdu(byte_buffer_slice buf)
   if (not rlc_am_read_data_pdu_header(buf.view(), cfg.sn_field_length, &header)) {
     logger.log_warning(buf.begin(), buf.end(), "RX PDU with malformed header. pdu_len={}", buf.length());
     metrics.metrics_add_malformed_pdus(1);
+    OCUDU_SEAM2(rlc_ul, rlc_event, seam.malformed(buf.length()));
     return;
   }
   logger.log_info(buf.begin(), buf.end(), "RX PDU. pdu_len={} {}", buf.length(), header);
+  OCUDU_SEAM2(rlc_ul, rlc_event, seam.pdu(header.sn, buf.length()));
 
   // length check: there must be at least one payload byte
   size_t header_len = header.get_packed_size();
@@ -195,6 +199,7 @@ void rlc_rx_am_entity::handle_data_pdu(byte_buffer_slice buf)
     if (!sdu) {
       logger.log_error("Dropped SDU, failed to reassemble. sn={}", header.sn);
       metrics.metrics_add_lost_pdus(1);
+      OCUDU_SEAM2(rlc_ul, rlc_event, seam.lost(header.sn));
       // Do not pass empty SDU to upper layers and continue as normal to maintain state
     } else {
       logger.log_info("RX SDU. sn={} sdu_len={}", header.sn, sdu.value().length());
@@ -202,6 +207,9 @@ void rlc_rx_am_entity::handle_data_pdu(byte_buffer_slice buf)
       auto latency = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() -
                                                                           sdu_info.time_of_arrival);
       metrics.metrics_add_sdu_latency(latency.count() / 1000);
+      OCUDU_SEAM2(rlc_ul,
+                  rlc_event,
+                  seam.sdu_delivered(header.sn, sdu.value().length(), static_cast<uint64_t>(latency.count())));
       upper_dn.on_new_sdu(std::move(sdu.value()));
     }
     // Release all buffers of sdu_data; keep "fully_received == true" for correct construction of status report
@@ -328,6 +336,7 @@ bool rlc_rx_am_entity::handle_full_data_sdu(const rlc_am_pdu_header& header, byt
     if (!new_sdu_added) {
       logger.log_warning("Dropped SDU, adding to RX window failed. sn={}", header.sn);
       metrics.metrics_add_lost_pdus(1);
+      OCUDU_SEAM2(rlc_ul, rlc_event, seam.lost(header.sn));
       return false;
     }
   }
@@ -360,6 +369,7 @@ bool rlc_rx_am_entity::handle_segment_data_sdu(const rlc_am_pdu_header& header, 
     if (!new_sdu_added) {
       logger.log_warning("Dropped SDU segment, adding to RX window failed. sn={}", header.sn);
       metrics.metrics_add_lost_pdus(1);
+      OCUDU_SEAM2(rlc_ul, rlc_event, seam.lost(header.sn));
       return false;
     }
   }

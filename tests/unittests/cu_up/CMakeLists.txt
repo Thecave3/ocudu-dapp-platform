@@ -19,7 +19,7 @@ target_include_directories(cu_up_ue_manager_test PRIVATE ${CMAKE_SOURCE_DIR})
 gtest_discover_tests(cu_up_ue_manager_test)
 
 add_executable(pdu_session_manager_test pdu_session_manager_test.cpp)
-target_link_libraries(pdu_session_manager_test ocudu_cu_up ocudu_support e1ap_asn1 ocudulog GTest::gtest gtest_main)
+target_link_libraries(pdu_session_manager_test ocudu_cu_up ocudu_seams ocudu_support e1ap_asn1 ocudulog GTest::gtest gtest_main)
 target_include_directories(pdu_session_manager_test PRIVATE ${CMAKE_SOURCE_DIR})
 gtest_discover_tests(pdu_session_manager_test)
 

@@ -48,4 +48,5 @@ target_link_libraries(ocudu_mac
         ocudu_ran
         ocudu_pcap
         rrc_nr_asn1
-        ocudu_instrumentation)
+        ocudu_instrumentation
+        ocudu_seams)

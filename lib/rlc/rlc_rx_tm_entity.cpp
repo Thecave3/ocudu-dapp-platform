@@ -28,6 +28,7 @@ void rlc_rx_tm_entity::handle_pdu(byte_buffer_slice buf)
 {
   size_t pdu_len = buf.length();
   metrics.metrics_add_pdus(1, pdu_len);
+  OCUDU_SEAM2(rlc_ul, rlc_event, seam.pdu(0, pdu_len));
   if (pdu_len == 0) {
     logger.log_warning("Dropped empty PDU.");
     return;
@@ -39,10 +40,12 @@ void rlc_rx_tm_entity::handle_pdu(byte_buffer_slice buf)
   if (!sdu) {
     logger.log_error("Dropped SDU, failed to create SDU buffer. sdu_len={}", pdu_len);
     metrics.metrics_add_lost_pdus(1);
+    OCUDU_SEAM2(rlc_ul, rlc_event, seam.lost(0));
     return;
   }
 
   logger.log_info(sdu.value().begin(), sdu.value().end(), "RX SDU. sdu_len={}", sdu.value().length());
   metrics.metrics_add_sdus(1, sdu.value().length());
+  OCUDU_SEAM2(rlc_ul, rlc_event, seam.sdu_delivered(0, sdu.value().length(), 0));
   upper_dn.on_new_sdu(std::move(sdu.value()));
 }

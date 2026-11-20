@@ -41,6 +41,17 @@ void log_rrc_message(rrc_ue_logger&    logger,
                      srb_id_t          srb_id,
                      const char*       msg_type);
 
+/// \brief Copies an RRC message that the CU-CP sends or receives into seam msg.copy.
+///
+/// Call it behind \c OCUDU_SEAM. The octets are those of the RRC PDU, before PDCP.
+template <class T>
+void emit_rrc_msg_copy(cu_cp_ue_index_t  ue_index,
+                       rnti_t            c_rnti,
+                       const direction_t dir,
+                       byte_buffer_view  pdu,
+                       const T&          msg,
+                       srb_id_t          srb_id);
+
 // UE Capabilities.
 
 rrc_ue_capabilities_t get_capabilities(asn1::rrc_nr::ue_nr_cap_s& ue_capabilities, rrc_ue_logger& logger);

@@ -60,6 +60,9 @@ public:
   /// Writes the RRM policy of a slice and the RBs that it holds in the given slot.
   void fill_slice_state(ran_slice_id_t id, slot_point slot, slot_snapshot_slice& out) const;
 
+  /// Emits one record of seam \c slice.allocation per slice of the cell. Call it behind \c OCUDU_SEAM only.
+  void emit_slice_allocation_seam(slot_point slot) const noexcept;
+
 private:
   /// Returns the total number of RBs that are reserved for dedicated RBs + those that have been already allocated to
   /// other slices.

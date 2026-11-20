@@ -28,3 +28,13 @@ target_link_libraries(phy_to_fapi_results_event_fastpath_translator_test
     ocudulog
     ocudu_upper_phy_support gtest gtest_main)
 gtest_discover_tests(phy_to_fapi_results_event_fastpath_translator_test)
+
+add_executable(phy_to_fapi_seams_test phy_to_fapi_seams_test.cpp)
+target_include_directories(phy_to_fapi_seams_test
+    PRIVATE ${CMAKE_SOURCE_DIR}/lib/fapi_adaptor/phy/p7 ${CMAKE_SOURCE_DIR})
+target_link_libraries(phy_to_fapi_seams_test
+    PRIVATE ocudu_phy_to_fapi_p7_fastpath_translator
+    ocudu_seams
+    ocudulog
+    ocudu_upper_phy_support gtest gtest_main)
+gtest_discover_tests(phy_to_fapi_seams_test)

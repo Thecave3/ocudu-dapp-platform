@@ -4,6 +4,7 @@
 // Portions of this file may implement 3GPP specifications, which may be subject to additional licensing requirements.
 
 #include "lib/pdcp/pdcp_entity_tx.h"
+#include "tests/benchmarks/instrumentation/bench_l2_seams.h"
 #include "ocudu/support/benchmark_utils.h"
 #include "ocudu/support/executors/task_worker.h"
 #include "ocudu/support/executors/task_worker_pool.h"
@@ -289,6 +290,9 @@ int main(int argc, char** argv)
   parse_args(argc, argv, params, app_params);
 
   ocudulog::init();
+
+  // Arms the PDCP and RLC seams that OCUDU_BENCH_SEAMS names.
+  bench_l2_seams l2_seams;
 
   ocudulog::sink* log_sink = (app_params.log_filename == "stdout")
                                  ? ocudulog::create_stdout_sink()

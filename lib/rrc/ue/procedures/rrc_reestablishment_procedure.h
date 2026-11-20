@@ -7,6 +7,7 @@
 
 #include "../rrc_ue_context.h"
 #include "../rrc_ue_logger.h"
+#include "rrc_procedure_seam.h"
 #include "rrc_ue_event_manager.h"
 #include "ocudu/rrc/rrc_ue.h"
 #include "ocudu/support/async/async_task.h"
@@ -95,6 +96,9 @@ private:
   rrc_ue_ngap_notifier&                   ngap_notifier;         // notifier to the NGAP
   rrc_ue_event_manager&                   event_mng;             // event manager for the RRC UE entity
   rrc_ue_logger&                          logger;
+
+  /// Reports the start and the end of the procedure to seam \c rrc.procedure.
+  rrc_procedure_seam seam{seams::rrc_procedure_record::procedure_reestablishment};
 
   const asn1::rrc_nr::pdcp_cfg_s          srb1_pdcp_cfg;
   std::chrono::milliseconds               procedure_timeout{0};

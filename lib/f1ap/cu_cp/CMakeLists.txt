@@ -26,4 +26,4 @@ add_library(ocudu_f1ap_cu
         ue_context/ue_ul_bearer_manager.cpp)
 
 target_include_directories(ocudu_f1ap_cu PRIVATE ..)
-target_link_libraries(ocudu_f1ap_cu ocudu_support ocudu_ran ocudu_f1ap_common f1ap_asn1)
+target_link_libraries(ocudu_f1ap_cu ocudu_support ocudu_ran ocudu_f1ap_common f1ap_asn1 ocudu_seams)

@@ -4,9 +4,11 @@
 // Portions of this file may implement 3GPP specifications, which may be subject to additional licensing requirements.
 
 #include "lib/xnap/procedures/xn_setup_procedure_asn1_helpers.h"
+#include "tests/unittests/instrumentation/seam_test_helpers.h"
 #include "xnap_test_helpers.h"
 #include "xnap_test_messages.h"
 #include "ocudu/adt/format.h"
+#include "ocudu/instrumentation/seams/seam_records.h"
 #include "ocudu/ran/cause/xnap_cause.h"
 #include "ocudu/support/async/async_test_utils.h"
 #include <gtest/gtest.h>
@@ -282,4 +284,29 @@ int main(int argc, char** argv)
 {
   ::testing::InitGoogleTest(&argc, argv);
   return RUN_ALL_TESTS();
+}
+
+// Seam msg.copy: the Xn Setup Request of the peer and the response are copied as encoded, with their procedure and
+// direction, while the seam is armed. XnAP copies carry no UE identifier.
+TEST_F(xn_setup_procedure_test, xn_setup_messages_reach_the_message_copy_seam)
+{
+  using rec = seams::msg_copy_record;
+  seams::msg_copy_collector collector;
+
+  xnap_message xn_setup_req = generate_asn1_xn_setup_request(xnap_peer_cfg, {});
+  xnap->handle_message(xn_setup_req);
+  xnap_message rep = get_last_message();
+  collector.drain();
+  const auto copies = collector.of_interface(rec::interface_xnap);
+  ASSERT_EQ(copies.size(), 2U);
+  EXPECT_EQ(copies[0]->direction, rec::direction_incoming);
+  EXPECT_EQ(copies[0]->message_type, rec::message_initiating);
+  EXPECT_EQ(copies[0]->procedure_code, xn_setup_req.pdu.init_msg().proc_code);
+  EXPECT_EQ(copies[0]->valid, 0U);
+  EXPECT_EQ(copies[1]->direction, rec::direction_outgoing);
+  EXPECT_EQ(copies[1]->message_type, rec::message_successful);
+  byte_buffer   expected;
+  asn1::bit_ref bref(expected);
+  ASSERT_EQ(asn1::pack(bref, rep.pdu), asn1::OCUDUASN_SUCCESS);
+  EXPECT_EQ(seams::msg_copy_collector::octets(*copies[1]), std::vector<uint8_t>(expected.begin(), expected.end()));
 }

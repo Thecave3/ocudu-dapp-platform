@@ -11,7 +11,8 @@ add_executable(pusch_resident_acceptance_test
         pusch_resident_acceptance_test.cpp
         ${PROJECT_SOURCE_DIR}/lib/phy/upper/channel_processors/pusch/pusch_decoder_impl.cpp
         ${PROJECT_SOURCE_DIR}/lib/phy/upper/channel_processors/pusch/pusch_codeblock_decoder.cpp
-        ${PROJECT_SOURCE_DIR}/lib/fapi_adaptor/phy/p7/phy_to_fapi_results_event_fastpath_translator.cpp)
+        ${PROJECT_SOURCE_DIR}/lib/fapi_adaptor/phy/p7/phy_to_fapi_results_event_fastpath_translator.cpp
+        ${PROJECT_SOURCE_DIR}/lib/fapi_adaptor/phy/p7/phy_to_fapi_seams.cpp)
 target_compile_definitions(pusch_resident_acceptance_test PRIVATE ENABLE_CUDA)
 target_include_directories(pusch_resident_acceptance_test PRIVATE
         ${PROJECT_SOURCE_DIR}/lib
@@ -20,7 +21,7 @@ target_include_directories(pusch_resident_acceptance_test PRIVATE
         ${PROJECT_SOURCE_DIR}/lib/phy/upper/channel_coding/ldpc
         ${PROJECT_SOURCE_DIR}/lib/fapi_adaptor/phy/p7)
 target_link_libraries(pusch_resident_acceptance_test PRIVATE ocudu_ldpc ocudu_crc_calculator
-        log_likelihood_ratio ocuduvec ocudu_ran ocudu_instrumentation ocudu_support ocudulog
+        log_likelihood_ratio ocuduvec ocudu_ran ocudu_instrumentation ocudu_seams ocudu_support ocudulog
         GTest::gtest GTest::gtest_main)
 gtest_discover_tests(pusch_resident_acceptance_test)
 
