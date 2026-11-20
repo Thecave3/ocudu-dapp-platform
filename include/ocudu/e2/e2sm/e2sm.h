@@ -43,6 +43,10 @@ struct e2sm_ric_control_request {
   std::variant<asn1::e2sm::e2sm_rc_ctrl_msg_s, asn1::e2sm_ccc::ric_ctrl_msg_s, asn1::e2sm_dapp::e2sm_dapp_ctrl_msg_s>
        request_ctrl_msg;
   bool ric_ctrl_ack_request;
+  /// Encoded RIC Control Header, for a service model whose core decodes it.
+  std::vector<uint8_t> ctrl_hdr_octets;
+  /// Encoded RIC Control Message, for a service model whose core decodes it.
+  std::vector<uint8_t> ctrl_msg_octets;
 };
 
 struct e2sm_ric_control_response {
@@ -56,6 +60,8 @@ struct e2sm_ric_control_response {
                asn1::e2sm_dapp::e2sm_dapp_ctrl_outcome_s>
                       ric_ctrl_outcome;
   asn1::e2ap::cause_c cause;
+  /// Encoded RIC Control Outcome, for a service model whose core encodes it.
+  std::vector<uint8_t> ctrl_outcome_octets;
 };
 
 /// RIC control action executor maps an control action request to the proper stack functions.

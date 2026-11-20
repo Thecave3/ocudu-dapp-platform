@@ -6,7 +6,6 @@
 #pragma once
 
 #include "ocudu/e2/e2sm/e2sm_dapp.h"
-#include <memory>
 #include "ocudu/ocudulog/logger.h"
 #include "ocudu/ran/gnb_cu_up_id.h"
 #include "ocudu/ran/gnb_du_id.h"
@@ -16,6 +15,8 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <utility>
+#include <vector>
 
 namespace ocudu {
 
@@ -27,6 +28,10 @@ class e2_node_component_config_provider;
 namespace llc {
 class llc_service;
 } // namespace llc
+
+namespace ran_functions {
+class ran_function_core;
+} // namespace ran_functions
 
 namespace odu {
 
@@ -52,6 +57,16 @@ struct e2ap_config {
   e2sm_dapp_config e2sm_dapp;
   /// Enables E2SM-LLC. It takes effect on the E2 agent of a DU that is given the Lower Layers Control core.
   bool e2sm_llc_enabled = false;
+  /// RAN functions that the agent serves through the adapter of a RAN function core, as identifier and object
+  /// identifier. The agent factory fills it from \c e2ap_dependencies::function_cores.
+  std::vector<std::pair<uint16_t, std::string>> core_ran_functions;
+};
+
+/// RAN function core that an E2 agent serves through the E2 adapter of the cores.
+struct e2sm_function_core {
+  /// Identifier under which the E2 node announces the function.
+  uint16_t                                          ran_function_id = 0;
+  std::shared_ptr<ran_functions::ran_function_core> core;
 };
 
 /// E2AP dependencies.
@@ -68,6 +83,8 @@ struct e2ap_dependencies {
   std::shared_ptr<e2sm_dapp_e3_bridge> dapp_e3_bridge = {};
   /// Core of the Lower Layers Control RAN function, shared with the E3 agent of the node. Null if the node has none.
   std::shared_ptr<llc::llc_service> llc_service = {};
+  /// RAN function cores that the agent serves besides the service models that its configuration enables.
+  std::vector<e2sm_function_core> function_cores = {};
 };
 
 } // namespace ocudu

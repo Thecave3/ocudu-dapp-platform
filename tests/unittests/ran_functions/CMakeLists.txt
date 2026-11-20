@@ -28,3 +28,18 @@ target_link_libraries(llc_control_test
         ocudu_gtest_main)
 target_include_directories(llc_control_test PRIVATE ${CMAKE_SOURCE_DIR})
 gtest_discover_tests(llc_control_test PROPERTIES LABELS "e2ap;dapp")
+if (TARGET ocudu_e3_core_function)
+  add_executable(ran_function_core_test core/ran_function_core_test.cpp)
+  target_link_libraries(ran_function_core_test
+          ocudu_e3_core_function
+          ocudu_llc_function_core
+          e2sm_llc_asn1
+          ocudu_slot_control
+          ocudu_seams
+          ocudu_support
+          ocudulog
+          GTest::gtest
+          ocudu_gtest_main)
+  target_include_directories(ran_function_core_test PRIVATE ${CMAKE_SOURCE_DIR})
+  gtest_discover_tests(ran_function_core_test PROPERTIES LABELS "e2ap;dapp")
+endif ()

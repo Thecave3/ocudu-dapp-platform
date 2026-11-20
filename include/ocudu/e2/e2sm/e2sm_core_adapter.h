@@ -1,0 +1,27 @@
+// SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
+// SPDX-License-Identifier: BSD-3-Clause-Open-MPI
+
+#pragma once
+
+#include "ocudu/e2/e2_agent_dependencies.h"
+#include "ocudu/ran_functions/ran_function_core.h"
+#include "ocudu/support/executors/task_executor.h"
+
+namespace ocudu {
+
+/// \brief Creates the E2 adapter of a RAN function core: the E2 service model module of an E2 agent.
+///
+/// The module announces the short name, the object identifier and the encoded definition of the core. It hands the
+/// core the octets of the RIC Event Trigger Definition and of the RIC Action Definition of a REPORT action, sends each
+/// report of the core as a RIC Indication from the E2 executor, and hands the core the octets of the RIC Control
+/// Header and Message of a RIC Control Request.
+/// \param[in] ran_function_id Identifier under which the E2 node announces the function.
+/// \param[in] core            Core of the function, which may also serve other adapters.
+/// \param[in] e2_exec         Executor of the E2 agent.
+/// \param[in] logger          Logger of the service model.
+e2sm_module create_e2sm_core_module(uint16_t                                          ran_function_id,
+                                    std::shared_ptr<ran_functions::ran_function_core> core,
+                                    task_executor&                                    e2_exec,
+                                    ocudulog::basic_logger&                           logger);
+
+} // namespace ocudu
