@@ -348,11 +348,11 @@ private:
   }
 
   nvmlDevice_t device{};
+  bool         initialized{};
+  unsigned     observation_count{};
 #endif
-  bool                    initialized{};
   bool                    available{};
   bool                    healthy{};
-  unsigned                observation_count{};
   std::set<unsigned int>  foreign_pids;
   std::string             nvml_driver_version = "unavailable";
   std::string             uuid                = "unavailable";
@@ -482,7 +482,7 @@ void synchronize_last(pusch_demodulator& demodulator)
   require(output.valid && output.completion_token != nullptr, "missing resident completion token");
   require(cudaEventSynchronize(static_cast<cudaEvent_t>(output.completion_token)) == cudaSuccess,
           "CUDA completion synchronization");
-  demodulator.report_deferred_dapp_completion();
+  demodulator.report_deferred_inline_receiver_completion();
 }
 
 class benchmark_fixture
@@ -534,7 +534,7 @@ public:
       context->demodulator = decorated->create();
       require(static_cast<bool>(context->demodulator), "accelerated PUSCH demodulator lane");
       context->demodulator->enable_resident_mode();
-      context->demodulator->enable_resident_dapp_diagnostic_timing(!sample_csv_path.empty());
+      context->demodulator->enable_inline_receiver_diagnostic_timing(!sample_csv_path.empty());
       test_support::populate_identity_pusch_grid(context->grid, context->config, nof_prb);
       lanes.push_back(std::move(context));
     }
@@ -823,10 +823,10 @@ std::vector<measurement> collect_device_pipeline(benchmark_fixture& fixture,
       require(output.valid && output.execution_context == previous.execution_context &&
                   output.completion_token != nullptr,
               "invalid resident device-pipeline completion");
-      resident_dapp_diagnostic_timing stages;
+      inline_receiver_diagnostic_timing stages;
       if (collect_stages) {
         require(output.buffer_index >= 0, "missing resident completion slot");
-        stages = fixture.demodulator(lane).get_resident_dapp_diagnostic_timing(output.buffer_index);
+        stages = fixture.demodulator(lane).get_inline_receiver_diagnostic_timing(output.buffer_index);
         require(stages.valid && stages.completion_slot == static_cast<unsigned>(output.buffer_index) &&
                     stages.module_begin_token != nullptr && stages.module_end_token != nullptr &&
                     stages.inline_end_token != nullptr,
@@ -834,7 +834,7 @@ std::vector<measurement> collect_device_pipeline(benchmark_fixture& fixture,
       }
       require(cudaEventRecord(end, stream) == cudaSuccess, "CUDA device-pipeline end record");
       require(cudaEventSynchronize(end) == cudaSuccess, "CUDA device-pipeline completion synchronization");
-      fixture.demodulator(lane).report_deferred_dapp_completion();
+      fixture.demodulator(lane).report_deferred_inline_receiver_completion();
       const std::array<cudaEvent_t, 5> boundaries = {
           begin,
           collect_stages ? static_cast<cudaEvent_t>(stages.module_begin_token) : end,

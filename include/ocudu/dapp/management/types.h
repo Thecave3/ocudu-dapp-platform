@@ -98,9 +98,66 @@ struct interface_record {
     }
     bool operator!=(const pusch_profile& other) const noexcept { return !(*this == other); }
   };
+  /// Admission envelope of the SRS channel estimator (ocudu_dapp_srs_profile_v1).
+  struct srs_profile {
+    uint32_t max_nof_rx_ports{};
+    uint32_t max_nof_tx_ports{};
+    uint32_t max_sequence_length{};
+    uint32_t comb_mask{};
+    bool     operator==(const srs_profile& other) const noexcept
+    {
+      return max_nof_rx_ports == other.max_nof_rx_ports && max_nof_tx_ports == other.max_nof_tx_ports &&
+             max_sequence_length == other.max_sequence_length && comb_mask == other.comb_mask;
+    }
+    bool operator!=(const srs_profile& other) const noexcept { return !(*this == other); }
+  };
   std::optional<pusch_profile> pusch;
   binding_requirement          requirement{binding_requirement::required};
   binding_state                state{binding_state::unbound};
+  /// Set for the SRS channel estimator, whose Class-A profile replaces the PUSCH one.
+  std::optional<srs_profile> srs;
+  /// Admission envelope of the PRACH detector (ocudu_dapp_prach_profile_v1).
+  struct prach_profile {
+    uint32_t max_nof_rx_ports{};
+    uint32_t format_mask{};
+    uint32_t restricted_set_mask{};
+    bool     operator==(const prach_profile& other) const noexcept
+    {
+      return max_nof_rx_ports == other.max_nof_rx_ports && format_mask == other.format_mask &&
+             restricted_set_mask == other.restricted_set_mask;
+    }
+    bool operator!=(const prach_profile& other) const noexcept { return !(*this == other); }
+  };
+  /// Set for the PRACH detector, whose Class-A profile replaces the PUSCH one.
+  std::optional<prach_profile> prach;
+  /// Admission envelope of the channel emulator (ocudu_dapp_channel_emulator_profile_v1).
+  struct channel_emulator_profile {
+    uint32_t max_nof_ports{};
+    uint32_t max_nof_subcarriers{};
+    uint32_t direction_mask{};
+    bool     operator==(const channel_emulator_profile& other) const noexcept
+    {
+      return max_nof_ports == other.max_nof_ports && max_nof_subcarriers == other.max_nof_subcarriers &&
+             direction_mask == other.direction_mask;
+    }
+    bool operator!=(const channel_emulator_profile& other) const noexcept { return !(*this == other); }
+  };
+  /// Set for the channel emulator, whose Class-A profile replaces the PUSCH one.
+  std::optional<channel_emulator_profile> channel_emulator;
+  /// Admission envelope of the PUCCH detector (ocudu_dapp_pucch_profile_v1).
+  struct pucch_profile {
+    uint32_t max_nof_rx_ports{};
+    uint32_t format_mask{};
+    uint32_t max_nof_prb{};
+    bool     operator==(const pucch_profile& other) const noexcept
+    {
+      return max_nof_rx_ports == other.max_nof_rx_ports && format_mask == other.format_mask &&
+             max_nof_prb == other.max_nof_prb;
+    }
+    bool operator!=(const pucch_profile& other) const noexcept { return !(*this == other); }
+  };
+  /// Set for the PUCCH detector, whose Class-A profile replaces the PUSCH one.
+  std::optional<pucch_profile> pucch;
 };
 
 struct package_record {
@@ -251,6 +308,15 @@ struct load_request {
   const void*             create_args{};
 };
 
+/// Explicit admission of one locally staged, signed native package. No upload,
+/// loader invocation, lifecycle change, or caller-selected trust path.
+struct catalog_admit_request {
+  identifier              transaction_id;
+  identifier              package_id;
+  std::optional<uint64_t> expected_inventory_generation;
+  bool                    dry_run{};
+};
+
 struct lifecycle_request {
   identifier              transaction_id;
   identifier              instance_id;
@@ -264,6 +330,7 @@ struct lifecycle_request {
 };
 
 uint64_t canonical_fingerprint(const load_request& request) noexcept;
+uint64_t canonical_fingerprint(const catalog_admit_request& request) noexcept;
 uint64_t canonical_fingerprint(const lifecycle_request& request) noexcept;
 uint64_t canonical_fingerprint(const config_set_request& request) noexcept;
 uint64_t canonical_fingerprint(const model_request& request) noexcept;

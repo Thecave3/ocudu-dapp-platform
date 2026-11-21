@@ -6,7 +6,11 @@
 #include "ocudu/dapp/abi/v1/base.h"
 #include "ocudu/dapp/runtime/package_provenance.h"
 #include "ocudu/dapp/runtime/package_signature.h"
+#include "ocudu/dapp/use_cases/v1/channel_emulator.h"
 #include "ocudu/dapp/use_cases/v1/channel_estimator.h"
+#include "ocudu/dapp/use_cases/v1/prach_detector.h"
+#include "ocudu/dapp/use_cases/v1/pucch_detector.h"
+#include "ocudu/dapp/use_cases/v1/srs_channel_estimator.h"
 #include <algorithm>
 #include <array>
 #include <cerrno>
@@ -200,8 +204,19 @@ std::optional<ocudu_dapp_threading_v1> parse_threading(const std::string& value)
 
 std::optional<interface_record> parse_interface(const json& value)
 {
-  static constexpr std::initializer_list<const char*> fields = {
-      "interface_id", "major", "minor", "class", "placements", "threading", "binding", "capabilities", "pusch_profile"};
+  static constexpr std::initializer_list<const char*> fields = {"interface_id",
+                                                                "major",
+                                                                "minor",
+                                                                "class",
+                                                                "placements",
+                                                                "threading",
+                                                                "binding",
+                                                                "capabilities",
+                                                                "pusch_profile",
+                                                                "srs_profile",
+                                                                "prach_profile",
+                                                                "channel_emulator_profile",
+                                                                "pucch_profile"};
   if (!has_only_fields(value, fields) || !value.contains("interface_id") || !value.contains("major") ||
       !value.contains("minor") || !value.contains("class") || !value.contains("placements") ||
       !value.contains("threading") || !value.at("interface_id").is_number_unsigned() ||
@@ -284,8 +299,119 @@ std::optional<interface_record> parse_interface(const json& value)
       return std::nullopt;
     }
   }
-  const bool class_a = *dapp_class == OCUDU_DAPP_CLASS_A_INLINE_V1;
-  if (class_a != pusch.has_value()) {
+  std::optional<interface_record::srs_profile> srs;
+  if (value.contains("srs_profile")) {
+    static constexpr std::initializer_list<const char*> profile_fields = {
+        "max_rx_ports", "max_tx_ports", "max_sequence_length", "comb_mask"};
+    const auto& profile = value.at("srs_profile");
+    if (!profile.is_object() || !has_only_fields(profile, profile_fields)) {
+      return std::nullopt;
+    }
+    for (const char* field : profile_fields) {
+      if (!profile.contains(field) || !profile.at(field).is_number_unsigned() ||
+          profile.at(field).get<uint64_t>() > UINT32_MAX) {
+        return std::nullopt;
+      }
+    }
+    srs                          = interface_record::srs_profile{profile.at("max_rx_ports").get<uint32_t>(),
+                                        profile.at("max_tx_ports").get<uint32_t>(),
+                                        profile.at("max_sequence_length").get<uint32_t>(),
+                                        profile.at("comb_mask").get<uint32_t>()};
+    constexpr uint32_t all_combs = OCUDU_DAPP_SRS_COMB_2_V1 | OCUDU_DAPP_SRS_COMB_4_V1;
+    if (srs->max_nof_rx_ports == 0 || srs->max_nof_rx_ports > OCUDU_DAPP_SRS_MAX_RX_PORTS_V1 ||
+        srs->max_nof_tx_ports == 0 || srs->max_nof_tx_ports > OCUDU_DAPP_SRS_MAX_TX_PORTS_V1 ||
+        srs->max_sequence_length == 0 || srs->max_sequence_length > OCUDU_DAPP_SRS_MAX_SEQUENCE_LENGTH_V1 ||
+        srs->comb_mask == 0 || (srs->comb_mask & ~all_combs) != 0) {
+      return std::nullopt;
+    }
+  }
+  std::optional<interface_record::prach_profile> prach;
+  if (value.contains("prach_profile")) {
+    static constexpr std::initializer_list<const char*> profile_fields = {
+        "max_rx_ports", "format_mask", "restricted_set_mask"};
+    const auto& profile = value.at("prach_profile");
+    if (!profile.is_object() || !has_only_fields(profile, profile_fields)) {
+      return std::nullopt;
+    }
+    for (const char* field : profile_fields) {
+      if (!profile.contains(field) || !profile.at(field).is_number_unsigned() ||
+          profile.at(field).get<uint64_t>() > UINT32_MAX) {
+        return std::nullopt;
+      }
+    }
+    prach                            = interface_record::prach_profile{profile.at("max_rx_ports").get<uint32_t>(),
+                                            profile.at("format_mask").get<uint32_t>(),
+                                            profile.at("restricted_set_mask").get<uint32_t>()};
+    constexpr uint32_t all_formats   = (1U << OCUDU_DAPP_PRACH_FORMAT_COUNT_V1) - 1U;
+    constexpr uint32_t all_set_types = (1U << OCUDU_DAPP_PRACH_UNRESTRICTED_V1) |
+                                       (1U << OCUDU_DAPP_PRACH_RESTRICTED_TYPE_A_V1) |
+                                       (1U << OCUDU_DAPP_PRACH_RESTRICTED_TYPE_B_V1);
+    if (prach->max_nof_rx_ports == 0 || prach->max_nof_rx_ports > OCUDU_DAPP_PRACH_MAX_RX_PORTS_V1 ||
+        prach->format_mask == 0 || (prach->format_mask & ~all_formats) != 0 || prach->restricted_set_mask == 0 ||
+        (prach->restricted_set_mask & ~all_set_types) != 0) {
+      return std::nullopt;
+    }
+  }
+  // Every Class-A interface declares the profile of its use case, and only that one.
+  std::optional<interface_record::channel_emulator_profile> channel_emulator;
+  if (value.contains("channel_emulator_profile")) {
+    static constexpr std::initializer_list<const char*> profile_fields = {
+        "max_ports", "max_subcarriers", "direction_mask"};
+    const auto& profile = value.at("channel_emulator_profile");
+    if (!profile.is_object() || !has_only_fields(profile, profile_fields)) {
+      return std::nullopt;
+    }
+    for (const char* field : profile_fields) {
+      if (!profile.contains(field) || !profile.at(field).is_number_unsigned() ||
+          profile.at(field).get<uint64_t>() > UINT32_MAX) {
+        return std::nullopt;
+      }
+    }
+    channel_emulator = interface_record::channel_emulator_profile{profile.at("max_ports").get<uint32_t>(),
+                                                                  profile.at("max_subcarriers").get<uint32_t>(),
+                                                                  profile.at("direction_mask").get<uint32_t>()};
+    constexpr uint32_t all_directions = (1U << OCUDU_DAPP_CHANNEL_EMULATOR_DIRECTION_COUNT_V1) - 1U;
+    if (channel_emulator->max_nof_ports == 0 ||
+        channel_emulator->max_nof_ports > OCUDU_DAPP_CHANNEL_EMULATOR_MAX_PORTS_V1 ||
+        channel_emulator->max_nof_subcarriers == 0 ||
+        channel_emulator->max_nof_subcarriers > OCUDU_DAPP_CHANNEL_EMULATOR_MAX_SUBCARRIERS_V1 ||
+        channel_emulator->direction_mask == 0 || (channel_emulator->direction_mask & ~all_directions) != 0) {
+      return std::nullopt;
+    }
+  }
+  std::optional<interface_record::pucch_profile> pucch;
+  if (value.contains("pucch_profile")) {
+    static constexpr std::initializer_list<const char*> profile_fields = {"max_rx_ports", "format_mask", "max_prb"};
+    const auto&                                         profile        = value.at("pucch_profile");
+    if (!profile.is_object() || !has_only_fields(profile, profile_fields)) {
+      return std::nullopt;
+    }
+    for (const char* field : profile_fields) {
+      if (!profile.contains(field) || !profile.at(field).is_number_unsigned() ||
+          profile.at(field).get<uint64_t>() > UINT32_MAX) {
+        return std::nullopt;
+      }
+    }
+    pucch                          = interface_record::pucch_profile{profile.at("max_rx_ports").get<uint32_t>(),
+                                            profile.at("format_mask").get<uint32_t>(),
+                                            profile.at("max_prb").get<uint32_t>()};
+    constexpr uint32_t all_formats = (1U << OCUDU_DAPP_PUCCH_FORMAT_COUNT_V1) - 1U;
+    if (pucch->max_nof_rx_ports == 0 || pucch->max_nof_rx_ports > OCUDU_DAPP_PUCCH_MAX_RX_PORTS_V1 ||
+        pucch->format_mask == 0 || (pucch->format_mask & ~all_formats) != 0 || pucch->max_nof_prb == 0 ||
+        pucch->max_nof_prb > OCUDU_DAPP_PUCCH_MAX_PRBS_V1) {
+      return std::nullopt;
+    }
+  }
+  const bool class_a                    = *dapp_class == OCUDU_DAPP_CLASS_A_INLINE_V1;
+  const bool srs_estimator              = interface_id == OCUDU_DAPP_INTERFACE_SRS_CHANNEL_ESTIMATOR_V1;
+  const bool prach_detector             = interface_id == OCUDU_DAPP_INTERFACE_PRACH_DETECTOR_V1;
+  const bool channel_emulator_interface = interface_id == OCUDU_DAPP_INTERFACE_CHANNEL_EMULATOR_V1;
+  const bool pucch_detector             = interface_id == OCUDU_DAPP_INTERFACE_PUCCH_DETECTOR_V1;
+  const bool own_profile = srs_estimator || prach_detector || channel_emulator_interface || pucch_detector;
+  if ((own_profile && !class_a) || pusch.has_value() != (class_a && !own_profile) ||
+      srs.has_value() != (class_a && srs_estimator) || prach.has_value() != (class_a && prach_detector) ||
+      channel_emulator.has_value() != (class_a && channel_emulator_interface) ||
+      pucch.has_value() != (class_a && pucch_detector)) {
     return std::nullopt;
   }
   return interface_record{static_cast<uint32_t>(interface_id),
@@ -297,7 +423,11 @@ std::optional<interface_record> parse_interface(const json& value)
                           capabilities,
                           pusch,
                           requirement,
-                          binding_state::unbound};
+                          binding_state::unbound,
+                          srs,
+                          prach,
+                          channel_emulator,
+                          pucch};
 }
 
 package_manifest_result
@@ -439,7 +569,9 @@ ocudu::dapp::read_package_manifest(const std::string&                catalog_roo
       return {{}, "manifest must be an existing non-symbolic file"};
     }
 
-    fd_guard descriptor{::open(candidate.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW)};
+    // A staged FIFO (including a racing regular-file replacement) must not
+    // block the management worker before fstat rejects its type.
+    fd_guard descriptor{::open(candidate.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK)};
     if (descriptor.value < 0) {
       return {{}, std::string("unable to open manifest: ") + std::strerror(errno)};
     }

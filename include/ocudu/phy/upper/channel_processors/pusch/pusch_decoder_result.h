@@ -34,25 +34,45 @@ struct pusch_decoder_result {
     unsigned nof_cbs         = 0;
     bool     valid           = false;
     /// Gap profiling: host-side overhead components (microseconds).
-    float extract_bits_us        = 0;     ///< CPU extract_decoded_bits time.
-    float grid_staging_us        = 0;     ///< CPU grid staging memcpy time.
-    float demod_sync_us          = 0;     ///< Resident demodulator synchronization time.
-    bool  device_grid_used       = false; ///< GPU consumed a CUDA-visible grid directly.
-    bool  owned_device_grid_used = false; ///< GPU consumed the immutable producer-owned snapshot.
+    /// CPU extract_decoded_bits time.
+    float extract_bits_us = 0;
+    /// CPU grid staging memcpy time.
+    float grid_staging_us = 0;
+    /// Resident demodulator synchronization time.
+    float demod_sync_us = 0;
+    /// GPU consumed a CUDA-visible grid directly.
+    bool device_grid_used = false;
+    /// GPU consumed the immutable producer-owned snapshot.
+    bool owned_device_grid_used = false;
     /// Detailed gap profiling: timestamps for critical path analysis.
-    float ch_estimate_us        = 0; ///< CPU channel estimation time (estimator.estimate callback).
-    float process_data_setup_us = 0; ///< process_data() config/setup overhead.
-    float demod_call_us         = 0; ///< demodulator.demodulate() call time.
-    float decode_call_us        = 0; ///< Resident decode call time.
-    float join_notify_us        = 0; ///< join_and_notify() time (TB concat + CRC).
-    float sinr_readback_us      = 0; ///< Deferred SINR readback time.
-    float decoder_config_us     = 0; ///< Host-side decoder configure path inside resident decode.
-    float rate_match_config_us  = 0; ///< Host-side rate dematcher configure path inside resident decode.
-    float completion_wait_us    = 0; ///< Host wait on resident decode completion.
-    float tb_output_copy_us     = 0; ///< Host memcpy from pinned TB staging to the caller buffer.
-    float avg_iters_query_us    = 0; ///< Host query for average LDPC iterations.
+    /// CPU channel estimation time (estimator.estimate callback).
+    float ch_estimate_us = 0;
+    /// process_data() config/setup overhead.
+    float process_data_setup_us = 0;
+    /// demodulator.demodulate() call time.
+    float demod_call_us = 0;
+    /// Resident decode call time.
+    float decode_call_us = 0;
+    /// join_and_notify() time (TB concat + CRC).
+    float join_notify_us = 0;
+    /// Deferred SINR readback time.
+    float sinr_readback_us = 0;
+    /// Host-side decoder configure path inside resident decode.
+    float decoder_config_us = 0;
+    /// Host-side rate dematcher configure path inside resident decode.
+    float rate_match_config_us = 0;
+    /// Host wait on resident decode completion.
+    float completion_wait_us = 0;
+    /// Host memcpy from pinned TB staging to the caller buffer.
+    float tb_output_copy_us = 0;
+    /// Host query for average LDPC iterations.
+    float avg_iters_query_us = 0;
   };
   acceleration_timing acceleration_pipeline_timing;
+  /// False for a software-invalid resident input, not a measured radio CRC failure. Such a result must not deliver
+  /// payload, CSI or radio CRC diagnostics. FAPI suppresses its CRC/RX indications; normal HARQ timeout handles the
+  /// missing transmission. This does not add a private meaning to any standardized FAPI wire field.
+  bool input_valid = true;
 };
 
 } // namespace ocudu

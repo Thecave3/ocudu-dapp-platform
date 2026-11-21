@@ -56,9 +56,18 @@ public:
 
   bool is_resident_mode_enabled() const override { return base->is_resident_mode_enabled(); }
 
+  bool install_inline_receiver(std::shared_ptr<pusch_inline_receiver> receiver) override
+  {
+    return base->install_inline_receiver(std::move(receiver));
+  }
+
   resident_softbit_buffer get_resident_softbits() const override { return base->get_resident_softbits(); }
 
+  void finish_resident_consumers() override { base->finish_resident_consumers(); }
+
   bool used_host_codeword_fallback() const override { return base->used_host_codeword_fallback(); }
+
+  bool discarded_inline_input() const override { return base->discarded_inline_input(); }
 
   resident_uci_buffer get_resident_uci() const override { return base->get_resident_uci(); }
 
@@ -66,12 +75,34 @@ public:
 
   float get_last_grid_staging_us() const override { return base->get_last_grid_staging_us(); }
 
+  bool used_device_grid() const override { return base->used_device_grid(); }
+
+  bool used_owned_device_grid() const override { return base->used_owned_device_grid(); }
+
   float get_last_demod_sync_us() const override { return base->get_last_demod_sync_us(); }
 
   float report_deferred_sinr(pusch_demodulator_notifier& demodulator_notifier) override
   {
     return base->report_deferred_sinr(demodulator_notifier);
   }
+
+  void report_deferred_inline_receiver_completion() override { base->report_deferred_inline_receiver_completion(); }
+
+  void enable_inline_receiver_diagnostic_timing(bool enabled) override
+  {
+    base->enable_inline_receiver_diagnostic_timing(enabled);
+  }
+
+  inline_receiver_diagnostic_timing get_inline_receiver_diagnostic_timing(unsigned completion_slot) const override
+  {
+    return base->get_inline_receiver_diagnostic_timing(completion_slot);
+  }
+
+  // Forward the constellation capture: the base no-ops would leave the PUSCH symbol diagnostics empty.
+  void enable_symbol_capture() override { base->enable_symbol_capture(); }
+  void disable_symbol_capture() override { base->disable_symbol_capture(); }
+  span<const std::complex<float>> get_captured_symbols() const override { return base->get_captured_symbols(); }
+  void wait_captured_symbols() override { base->wait_captured_symbols(); }
 
 private:
   // See pusch_codeword_buffer interface for documentation.

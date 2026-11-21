@@ -46,4 +46,10 @@ public:
   /// \return A read-only view of the generated sequence.
   virtual span<const cf_t> generate(const configuration& config) = 0;
 };
+
+/// \brief Gets the sequence number \f$u\f$ of a logical root sequence index.
+///
+/// As per TS38.211 Table 6.3.3.1-3 for long preambles and Table 6.3.3.1-4 for short preambles. The index wraps around
+/// the table, as in the generated sequences.
+unsigned prach_get_sequence_number(unsigned root_sequence_index, bool long_preamble);
 } // namespace ocudu

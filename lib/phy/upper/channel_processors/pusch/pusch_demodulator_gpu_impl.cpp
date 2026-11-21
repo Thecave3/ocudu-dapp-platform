@@ -8,7 +8,10 @@
 #include "../../phy_acceleration_runtime_options.h"
 #include "cuda/pusch_sch_llr_compactor.h"
 #include "pusch_acceleration_runtime_options.h"
+#include "pusch_demodulation_metrics.h"
 #include "pusch_demodulator_gpu_stats.h"
+#include "pusch_inline_drain.h"
+#include "pusch_metric_readback_completion.h"
 #include "ocudu/ocudulog/ocudulog.h"
 #include "ocudu/phy/upper/channel_processors/pusch/pusch_codeword_buffer.h"
 #include "ocudu/phy/upper/channel_processors/pusch/pusch_demodulator_notifier.h"
@@ -163,6 +166,14 @@ inline float sanitize_sinr_db(float value, uint16_t rnti)
 
 inline void sanitize_stats_in_place(pusch_demodulator_notifier::demodulation_stats& stats, uint16_t rnti)
 {
+  if (stats.channel_estimator_sinr_dB.has_value()) {
+    float v = sanitize_sinr_db(*stats.channel_estimator_sinr_dB, rnti);
+    if (std::isnan(v)) {
+      stats.channel_estimator_sinr_dB.reset();
+    } else {
+      stats.channel_estimator_sinr_dB = v;
+    }
+  }
   if (stats.sinr_dB.has_value()) {
     float v = sanitize_sinr_db(stats.sinr_dB.value(), rnti);
     if (std::isnan(v)) {
@@ -570,7 +581,7 @@ pusch_demodulator_gpu_impl::pusch_demodulator_gpu_impl(
   const char* trace_env = std::getenv("OCUDU_PUSCH_ACCELERATION_TRACE");
   enable_path_tracing_  = trace_env && (std::string(trace_env) == "1" || std::string(trace_env) == "true");
   if (enable_path_tracing_) {
-    fmt::print("[PUSCH GPU] Path tracing ENABLED via OCUDU_PUSCH_ACCELERATION_TRACE\n");
+    ocudulog::fetch_basic_logger("PHY").info("PUSCH GPU: path tracing enabled by OCUDU_PUSCH_ACCELERATION_TRACE");
   }
 
   // Time interpolation mode, from the same configuration the CPU channel estimator is given. The
@@ -584,15 +595,16 @@ pusch_demodulator_gpu_impl::pusch_demodulator_gpu_impl(
   const char* ti_env = std::getenv("OCUDU_TIME_INTERP");
   if (ti_env && std::string(ti_env) == "linear") {
     time_interp_mode_ = 1;
-    fmt::print("[PUSCH GPU] Time interpolation: linear (OCUDU_TIME_INTERP=linear)\n");
+    ocudulog::fetch_basic_logger("PHY").info("PUSCH GPU: time interpolation linear, set by OCUDU_TIME_INTERP=linear");
   }
 
   // Noise estimation mode: 1 = pilot-residual (default), 0 = cross-validation.
-  // OCUDU_NOISE_MODE=cv restores the old cross-validation mode for A/B testing.
+  // OCUDU_NOISE_MODE=cv selects cross-validation for A/B testing.
   const char* noise_env = std::getenv("OCUDU_NOISE_MODE");
   if (noise_env && std::string(noise_env) == "cv") {
     noise_mode_ = 0;
-    fmt::print("[PUSCH GPU] Noise estimation: cross-validation (OCUDU_NOISE_MODE=cv)\n");
+    ocudulog::fetch_basic_logger("PHY").info(
+        "PUSCH GPU: noise estimation by cross-validation, set by OCUDU_NOISE_MODE=cv");
   }
 
   // Reserve space for accumulated symbols (max 14 symbols * 273 RB * 12 RE * 4 layers).
@@ -715,11 +727,10 @@ pusch_demodulator_gpu_impl::pusch_demodulator_gpu_impl(
 
   if (e2e_status == NR_LDPC_SUCCESS) {
     // Size every buffer the processing would grow, so that no slot frees device memory.
-    nr_ldpc_status_t reserve_status =
-        pusch_e2e_reserve_capacity(e2e_handle_,
-                                   static_cast<int>(max_nof_rb_),
-                                   static_cast<int>(MAX_PUSCH_GPU_RX_PORTS),
-                                   static_cast<int>(pusch_constants::MAX_NOF_LAYERS));
+    nr_ldpc_status_t reserve_status = pusch_e2e_reserve_capacity(e2e_handle_,
+                                                                 static_cast<int>(max_nof_rb_),
+                                                                 static_cast<int>(MAX_PUSCH_GPU_RX_PORTS),
+                                                                 static_cast<int>(pusch_constants::MAX_NOF_LAYERS));
     if (reserve_status != NR_LDPC_SUCCESS) {
       ocudulog::fetch_basic_logger("PHY").warning("PUSCH GPU: E2E capacity reservation failed, status={}",
                                                   static_cast<int>(reserve_status));
@@ -729,8 +740,9 @@ pusch_demodulator_gpu_impl::pusch_demodulator_gpu_impl(
       ocudulog::fetch_basic_logger("PHY").warning("PUSCH GPU: transform deprecoder preplan failed, status={}",
                                                   static_cast<int>(preplan_status));
     }
-    use_gpu_chest_        = true;
-    use_gpu_equalization_ = true; // E2E pipeline includes GPU equalization
+    use_gpu_chest_ = true;
+    // E2E pipeline includes GPU equalization
+    use_gpu_equalization_ = true;
     ocudulog::fetch_basic_logger("PHY").debug("PUSCH GPU: CUDA E2E handle created successfully");
   } else {
     e2e_handle_           = nullptr;
@@ -773,6 +785,10 @@ pusch_demodulator_gpu_impl::pusch_demodulator_gpu_impl(
   if (err != cudaSuccess) {
     d2h_event_ = nullptr;
   }
+
+  // Pre-allocate constellation diagnostic staging (pinned host + device tap + events).
+  // Must not allocate on the first rate-limited capture during Msg3/RACH.
+  ensure_eq_diag_resources();
 
   // Initialize CUDA memory pool for async allocations.
   cudaDeviceGetMemPool(&mem_pool_, device_id_);
@@ -820,7 +836,8 @@ pusch_demodulator_gpu_impl::pusch_demodulator_gpu_impl(
   // Pre-allocate unified input buffer for E2E path.
   constexpr size_t MAX_SUBCARRIERS = 273 * 12;
   constexpr size_t MAX_SYMBOLS     = 14;
-  constexpr size_t MAX_PORTS_ALLOC = 8; // Support up to 8 RX ports for massive MIMO
+  // Support up to 8 RX ports for massive MIMO
+  constexpr size_t MAX_PORTS_ALLOC = 8;
   constexpr size_t ALIGN           = 256;
 
   size_t grid_stride         = MAX_SYMBOLS * MAX_SUBCARRIERS;
@@ -999,34 +1016,41 @@ pusch_demodulator_gpu_impl::pusch_demodulator_gpu_impl(
   if (gpu_available_ && use_gpu_chest_ && e2e_handle_) {
     ocudulog::fetch_basic_logger("PHY").debug("Pre-configuring E2E GPU caches for max size (273 PRB, 256QAM)...");
 
-    pusch_e2e_config_t max_cfg          = {};
-    max_cfg.nof_prb                     = 273; // Max bandwidth (100 MHz)
-    max_cfg.start_prb                   = 0;
-    max_cfg.nof_symbols                 = 14;
-    max_cfg.start_symbol                = 0;
+    pusch_e2e_config_t max_cfg = {};
+    // Max bandwidth (100 MHz)
+    max_cfg.nof_prb      = 273;
+    max_cfg.start_prb    = 0;
+    max_cfg.nof_symbols  = 14;
+    max_cfg.start_symbol = 0;
     // The most DM-RS symbols a PUSCH can carry (symbols 2, 5, 8 and 11), so that the configuration buffers are sized
     // for every transmission.
     max_cfg.dmrs_symbol_mask            = 0x0924;
     max_cfg.dmrs_type                   = DMRS_TYPE_1;
     max_cfg.nof_cdm_groups_without_data = 2;
-    max_cfg.mod_order                   = 8; // 256QAM (maximum)
-    max_cfg.nof_rx_ports                = 4; // Standard max: 4 RX antennas
-    max_cfg.nof_tx_layers               = 1; // Single layer (SISO)
-    max_cfg.n_id                        = 0;
-    max_cfg.n_scid                      = 0;
-    max_cfg.slot_idx                    = 0;
-    max_cfg.dmrs_scaling                = 1.0f;
-    max_cfg.tx_scaling                  = 1.0f;
-    max_cfg.grid_nof_subcarriers        = 273 * 12;
-    max_cfg.grid_nof_symbols            = 14;
+    // 256QAM (maximum)
+    max_cfg.mod_order = 8;
+    // Standard max: 4 RX antennas
+    max_cfg.nof_rx_ports = 4;
+    // Single layer (SISO)
+    max_cfg.nof_tx_layers        = 1;
+    max_cfg.n_id                 = 0;
+    max_cfg.n_scid               = 0;
+    max_cfg.slot_idx             = 0;
+    max_cfg.dmrs_scaling         = 1.0f;
+    max_cfg.tx_scaling           = 1.0f;
+    max_cfg.grid_nof_subcarriers = 273 * 12;
+    max_cfg.grid_nof_symbols     = 14;
     max_cfg.equalizer_algorithm =
         (equalizer_algorithm_ == channel_equalizer_algorithm_type::mmse) ? EQUALIZER_MMSE : EQUALIZER_ZF;
-    max_cfg.scrambling_id     = 0;
-    max_cfg.rnti              = 0xffff;
-    max_cfg.scs_khz           = 30; // Default 30 kHz SCS for warmup
-    max_cfg.use_low_papr_dmrs = 0;  // Normal DMRS (no transform precoding)
+    max_cfg.scrambling_id = 0;
+    max_cfg.rnti          = 0xffff;
+    // Default 30 kHz SCS for warmup
+    max_cfg.scs_khz = 30;
+    // Normal DMRS (no transform precoding)
+    max_cfg.use_low_papr_dmrs = 0;
     max_cfg.n_rs_id           = 0;
-    max_cfg.enable_evm_metric = 0; // Keep latency warmup on the default metrics path.
+    // Keep latency warmup on the default metrics path.
+    max_cfg.enable_evm_metric = 0;
 
     nr_ldpc_status_t cfg_status = pusch_e2e_configure(e2e_handle_, &max_cfg);
     if (cfg_status != NR_LDPC_SUCCESS) {
@@ -1048,13 +1072,288 @@ pusch_demodulator_gpu_impl::pusch_demodulator_gpu_impl(
     } else {
       ocudulog::fetch_basic_logger("PHY").debug("E2E Msg3 transform warmup complete");
     }
+    cuda_stream_wait_unbounded(stream_);
   } else if (gpu_available_) {
     cuda_stream_wait_unbounded(stream_);
   }
 }
 
+void pusch_demodulator_gpu_impl::ensure_eq_diag_resources()
+{
+  // Host pinned + completion event are required for every capture path (inline receiver D2H and E2E tap).
+  // Device tap buffers are only needed for conventional E2E set_eq_output: allocate best-effort.
+  const std::size_t capacity = MAX_CAPTURE_EQ_SYMBOLS;
+  const std::size_t eq_bytes = capacity * sizeof(std::complex<float>);
+  const std::size_t nv_bytes = capacity * sizeof(float);
+
+  if (h_eq_diag_pinned_ == nullptr) {
+    if (cudaMallocHost(reinterpret_cast<void**>(&h_eq_diag_pinned_), eq_bytes) != cudaSuccess) {
+      h_eq_diag_pinned_ = nullptr;
+      static_cast<void>(cudaGetLastError());
+      eq_diag_capacity_ = 0;
+      return;
+    }
+  }
+  if (eq_diag_ready_event_ == nullptr) {
+    if (cudaEventCreateWithFlags(&eq_diag_ready_event_, cudaEventDisableTiming) != cudaSuccess) {
+      eq_diag_ready_event_ = nullptr;
+      static_cast<void>(cudaGetLastError());
+    }
+  }
+  if (eq_diag_event_ == nullptr) {
+    if (cudaEventCreateWithFlags(&eq_diag_event_, cudaEventDisableTiming) != cudaSuccess) {
+      eq_diag_event_ = nullptr;
+      static_cast<void>(cudaGetLastError());
+    }
+  }
+  // E2E conventional tap buffers (optional for the inline receiver path).
+  if (d_eq_diag_ == nullptr) {
+    if (cudaMalloc(&d_eq_diag_, eq_bytes) != cudaSuccess) {
+      d_eq_diag_ = nullptr;
+      static_cast<void>(cudaGetLastError());
+    }
+  }
+  if (d_eq_noise_diag_ == nullptr) {
+    if (cudaMalloc(&d_eq_noise_diag_, nv_bytes) != cudaSuccess) {
+      d_eq_noise_diag_ = nullptr;
+      static_cast<void>(cudaGetLastError());
+    }
+  }
+  // Capacity is usable as soon as host staging exists.
+  if (h_eq_diag_pinned_ != nullptr) {
+    eq_diag_capacity_ = capacity;
+  }
+}
+
+void pusch_demodulator_gpu_impl::configure_e2e_eq_tap(bool enable)
+{
+  if (e2e_handle_ == nullptr) {
+    return;
+  }
+  if (enable) {
+    ensure_eq_diag_resources();
+    if (d_eq_diag_ == nullptr || d_eq_noise_diag_ == nullptr) {
+      return;
+    }
+    pusch_e2e_set_eq_output(e2e_handle_, static_cast<float2*>(d_eq_diag_), static_cast<float*>(d_eq_noise_diag_));
+    eq_diag_tap_on_ = true;
+  } else if (eq_diag_tap_on_) {
+    pusch_e2e_set_eq_output(e2e_handle_, nullptr, nullptr);
+    eq_diag_tap_on_ = false;
+  }
+}
+
+void pusch_demodulator_gpu_impl::enable_symbol_capture()
+{
+  // Request capture for the next demodulation only. The previous grant's diagnostic storage remains owned
+  // until begin_grant() succeeds in demodulate(), where all per-grant capture state is reset together.
+  capture_symbols_enabled_ = true;
+  capture_requested_slot_  = true;
+  ocudulog::fetch_basic_logger("PHY").debug(
+      "constellation capture enable pinned={} cap={}", h_eq_diag_pinned_ != nullptr, eq_diag_capacity_);
+}
+
+void pusch_demodulator_gpu_impl::disable_symbol_capture()
+{
+  capture_symbols_enabled_ = false;
+}
+
+bool pusch_demodulator_gpu_impl::force_eq_diag_host_copy()
+{
+  // Only actual symbol producers may advertise a source. last_nof_eq_re_ is
+  // also the noise-reduction extent: a full receiver can set it without
+  // supplying symbols, so it is NOT permission to read d_symbols_.
+  const void* src = last_capture_src_;
+  std::size_t n   = last_capture_n_;
+  if (src == nullptr || n == 0) {
+    if (last_e2e_eq_count_ > 0 && d_eq_diag_ != nullptr) {
+      src = d_eq_diag_;
+      n   = last_e2e_eq_count_;
+    }
+  }
+  if (src == nullptr || n == 0) {
+    return false;
+  }
+  ensure_eq_diag_resources();
+  n = std::min(n, eq_diag_capacity_ != 0 ? eq_diag_capacity_ : n);
+  if (n == 0) {
+    return false;
+  }
+  captured_eq_host_.resize(n);
+  // Blocking D2H: only called from decoder pre-join after LDPC has already waited on stream_.
+  if (cudaMemcpy(captured_eq_host_.data(), src, n * sizeof(std::complex<float>), cudaMemcpyDeviceToHost) !=
+      cudaSuccess) {
+    static_cast<void>(cudaGetLastError());
+    captured_eq_host_.clear();
+    eq_diag_host_valid_ = false;
+    eq_diag_count_      = 0;
+    return false;
+  }
+  eq_diag_count_      = n;
+  eq_diag_host_valid_ = true;
+  eq_diag_queued_     = true;
+  // Also mirror into pinned buffer for any legacy readers.
+  if (h_eq_diag_pinned_ != nullptr && eq_diag_capacity_ >= n) {
+    std::memcpy(h_eq_diag_pinned_, captured_eq_host_.data(), n * sizeof(std::complex<float>));
+  }
+  return true;
+}
+
+void pusch_demodulator_gpu_impl::queue_eq_symbol_d2h(const void* src,
+                                                     std::size_t nof_eq_symbols,
+                                                     cudaEvent_t ready_event)
+{
+  // Fully off the slot-critical CPU path: only enqueue GPU work.
+  // Sibling stream waits for source-ready, then D2H in parallel with soft-demod/LDPC.
+  if ((!capture_symbols_enabled_ && !capture_requested_slot_) || src == nullptr || nof_eq_symbols == 0) {
+    static std::atomic<unsigned> skip_logs{0};
+    if (skip_logs.fetch_add(1, std::memory_order_relaxed) < 4) {
+      ocudulog::fetch_basic_logger("PHY").debug("constellation queue SKIP enabled={} req={} src={} n={} this={}",
+                                                capture_symbols_enabled_,
+                                                capture_requested_slot_,
+                                                src != nullptr,
+                                                nof_eq_symbols,
+                                                static_cast<const void*>(this));
+    }
+    return;
+  }
+  ensure_eq_diag_resources();
+  // Always record the device source so pre-join can force a blocking D2H even if async fails.
+  const std::size_t n_cap = eq_diag_capacity_ != 0 ? eq_diag_capacity_ : MAX_CAPTURE_EQ_SYMBOLS;
+  const std::size_t n     = std::min(nof_eq_symbols, n_cap);
+  last_capture_src_       = src;
+  last_capture_n_         = n;
+  static std::atomic<unsigned> queue_logs{0};
+  if (queue_logs.fetch_add(1, std::memory_order_relaxed) < 4) {
+    ocudulog::fetch_basic_logger("PHY").debug("constellation queue OK n={} src={} pinned={} this={}",
+                                              n,
+                                              src != nullptr,
+                                              h_eq_diag_pinned_ != nullptr,
+                                              static_cast<const void*>(this));
+  }
+  if (h_eq_diag_pinned_ == nullptr || eq_diag_capacity_ == 0) {
+    return;
+  }
+  const std::size_t bytes    = n * sizeof(std::complex<float>);
+  cudaStream_t      download = d2h_stream_ != nullptr ? d2h_stream_ : stream_;
+  if (d2h_stream_ != nullptr) {
+    if (ready_event != nullptr) {
+      cudaStreamWaitEvent(download, ready_event, 0);
+    } else if (eq_diag_ready_event_ != nullptr) {
+      cudaEventRecord(eq_diag_ready_event_, stream_);
+      cudaStreamWaitEvent(download, eq_diag_ready_event_, 0);
+    }
+  }
+  if (cudaMemcpyAsync(h_eq_diag_pinned_, src, bytes, cudaMemcpyDeviceToHost, download) == cudaSuccess) {
+    if (eq_diag_event_ != nullptr) {
+      cudaEventRecord(eq_diag_event_, download);
+    }
+    eq_diag_count_  = n;
+    eq_diag_queued_ = true;
+    // valid only after event/stream sync or force copy
+    eq_diag_host_valid_ = false;
+  } else {
+    static_cast<void>(cudaGetLastError());
+    eq_diag_queued_     = false;
+    eq_diag_count_      = 0;
+    eq_diag_host_valid_ = false;
+  }
+}
+
+span<const std::complex<float>> pusch_demodulator_gpu_impl::get_captured_symbols() const
+{
+  static_assert(sizeof(cf_t) == sizeof(std::complex<float>), "cf_t must be compatible with std::complex<float>.");
+  // Preferred: stable host snapshot filled by wait_captured_symbols().
+  if (!captured_eq_host_.empty()) {
+    return span<const std::complex<float>>(captured_eq_host_.data(), captured_eq_host_.size());
+  }
+  // Host already validated (after wait_captured_symbols or sync fallback).
+  if (eq_diag_host_valid_ && h_eq_diag_pinned_ && eq_diag_count_ != 0) {
+    return span<const std::complex<float>>(h_eq_diag_pinned_, eq_diag_count_);
+  }
+  // Async path: only return when D2H has finished: never stall the main demod stream.
+  if (eq_diag_queued_ && eq_diag_event_ && h_eq_diag_pinned_ && eq_diag_count_ != 0) {
+    if (cudaEventQuery(eq_diag_event_) == cudaSuccess) {
+      return span<const std::complex<float>>(h_eq_diag_pinned_, eq_diag_count_);
+    }
+    // Not ready yet (caller on slot-critical path): empty is OK; pre-join will wait+retry.
+    return {};
+  }
+  // CPU-equalization path already has host-side accumulated symbols (no D2H).
+  if (accumulated_count_ != 0 && !accumulated_symbols_.empty()) {
+    return span<const std::complex<float>>(reinterpret_cast<const std::complex<float>*>(accumulated_symbols_.data()),
+                                           accumulated_count_);
+  }
+  return {};
+}
+
+void pusch_demodulator_gpu_impl::wait_captured_symbols()
+{
+  // Off slot-critical path (decoder pre-join). Prefer async D2H completion, then force a
+  // blocking copy from the device EQ buffer for this slot (inline receiver d_symbols_ or E2E tap).
+  if (!capture_requested_slot_ && !eq_diag_queued_ && last_capture_src_ == nullptr && last_nof_eq_re_ == 0 &&
+      last_e2e_eq_count_ == 0 && captured_eq_host_.empty()) {
+    return;
+  }
+
+  // 1) Drain async D2H if it was queued.
+  if (eq_diag_queued_ && eq_diag_event_ != nullptr) {
+    if (cudaEventSynchronize(eq_diag_event_) == cudaSuccess && h_eq_diag_pinned_ != nullptr && eq_diag_count_ != 0) {
+      captured_eq_host_.assign(h_eq_diag_pinned_, h_eq_diag_pinned_ + eq_diag_count_);
+      eq_diag_host_valid_     = true;
+      capture_requested_slot_ = false;
+      return;
+    }
+    static_cast<void>(cudaGetLastError());
+  }
+  if (eq_diag_queued_ && d2h_stream_ != nullptr && h_eq_diag_pinned_ != nullptr && eq_diag_count_ != 0) {
+    cudaStreamSynchronize(d2h_stream_);
+    captured_eq_host_.assign(h_eq_diag_pinned_, h_eq_diag_pinned_ + eq_diag_count_);
+    eq_diag_host_valid_     = true;
+    capture_requested_slot_ = false;
+    return;
+  }
+
+  // 2) Force blocking D2H from device EQ (always available after LDPC has waited on stream_).
+  if (force_eq_diag_host_copy()) {
+    capture_requested_slot_ = false;
+    return;
+  }
+
+  // 3) CPU EQ path.
+  if (accumulated_count_ != 0 && !accumulated_symbols_.empty()) {
+    captured_eq_host_.resize(accumulated_count_);
+    std::memcpy(
+        captured_eq_host_.data(), accumulated_symbols_.data(), accumulated_count_ * sizeof(std::complex<float>));
+    eq_diag_count_          = accumulated_count_;
+    eq_diag_host_valid_     = true;
+    capture_requested_slot_ = false;
+    return;
+  }
+
+  capture_requested_slot_ = false;
+  // Rate-limited so we can see empty captures without spamming every slot.
+  ocudulog::fetch_basic_logger("PHY").debug(
+      "constellation capture empty after wait: queued={} count={} last_nof_eq={} last_e2e={} inline_receiver={}",
+      eq_diag_queued_,
+      eq_diag_count_,
+      last_nof_eq_re_,
+      last_e2e_eq_count_,
+      last_inline_replaced_);
+}
+
 pusch_demodulator_gpu_impl::~pusch_demodulator_gpu_impl()
 {
+  if (stream_ != nullptr) {
+    cuda_stream_wait_unbounded(stream_);
+  }
+  if (inline_receiver_) {
+    // The hook slot can retain this adapter beyond the demodulator lifetime. Do not leave it
+    // holding a completion token for an event owned and destroyed below.
+    inline_receiver_->on_completion(nullptr);
+  }
+  inline_receiver_.reset();
+
   // Free device memory.
   if (d_symbols_)
     cudaFree(d_symbols_);
@@ -1129,6 +1428,26 @@ pusch_demodulator_gpu_impl::~pusch_demodulator_gpu_impl()
   for (int i = 0; i < NUM_BUFFERS; ++i) {
     if (h_sch_re_indices_pinned_[i])
       cudaFreeHost(h_sch_re_indices_pinned_[i]);
+  }
+  if (h_eq_diag_pinned_) {
+    cudaFreeHost(h_eq_diag_pinned_);
+    h_eq_diag_pinned_ = nullptr;
+  }
+  if (d_eq_diag_) {
+    cudaFree(d_eq_diag_);
+    d_eq_diag_ = nullptr;
+  }
+  if (d_eq_noise_diag_) {
+    cudaFree(d_eq_noise_diag_);
+    d_eq_noise_diag_ = nullptr;
+  }
+  if (eq_diag_ready_event_) {
+    cudaEventDestroy(eq_diag_ready_event_);
+    eq_diag_ready_event_ = nullptr;
+  }
+  if (eq_diag_event_) {
+    cudaEventDestroy(eq_diag_event_);
+    eq_diag_event_ = nullptr;
   }
   if (d2h_stream_)
     cudaStreamDestroy(d2h_stream_);
@@ -1327,12 +1646,34 @@ void pusch_demodulator_gpu_impl::demodulate(pusch_codeword_buffer&              
                                             const dmrs_pusch_estimator_results& est_results,
                                             const configuration&                config)
 {
+  // Admission precedes even host-vector resets: an earlier receiver or diagnostic stream may still own them.
+  // The dependency loan normally prevents reentry. Fail closed here as well; never overwrite pending tensors
+  // or carry a completed neural acceptance descriptor into a later baseline/CE/EQ grant.
+  if (inline_receiver_ && !inline_receiver_->begin_grant()) {
+    gpu_llrs_valid_         = false;
+    host_codeword_written_  = false;
+    inline_input_discarded_ = true;
+    return;
+  }
+
   unsigned nof_rx_ports = static_cast<unsigned>(config.rx_ports.size());
 
   // Reset GPU LLR state from previous demodulation.
   gpu_llrs_valid_                    = false;
   last_device_grid_used_             = false;
   last_owned_device_grid_used_       = false;
+  last_inline_replaced_               = false;
+  last_inline_post_eq_noise_valid_    = false;
+  last_inline_evm_valid_              = false;
+  last_common_pilot_csi_             = false;
+  last_nof_eq_re_                    = 0;
+  last_capture_src_                  = nullptr;
+  last_capture_n_                    = 0;
+  last_e2e_eq_count_                  = 0;
+  eq_diag_queued_                    = false;
+  eq_diag_host_valid_                = false;
+  eq_diag_count_                     = 0;
+  captured_eq_host_.clear();
   gpu_uci_llrs_valid_                = false;
   gpu_uci_decoded_valid_             = false;
   gpu_harq_ack_decoded_              = false;
@@ -1340,6 +1681,7 @@ void pusch_demodulator_gpu_impl::demodulate(pusch_codeword_buffer&              
   gpu_uci_demux_pending_             = false;
   gpu_uci_device_decode_requested_   = false;
   host_codeword_written_             = false;
+  inline_input_discarded_            = false;
   last_resident_llrs_                = nullptr;
   h_harq_ack_payload_size_           = 0;
   h_csi_part1_payload_size_          = 0;
@@ -1376,7 +1718,8 @@ void pusch_demodulator_gpu_impl::demodulate(pusch_codeword_buffer&              
                             (config.nof_tx_layers == 4);
   bool can_use_gpu_eq = use_gpu_equalization_ && gpu_usable && supported_gpu_mimo &&
                         (nof_rx_ports == 1 || nof_rx_ports == 2 || nof_rx_ports == 4 || nof_rx_ports == 8) &&
-                        (config.nof_tx_layers <= nof_rx_ports); // Layers <= ports required
+                        // Layers <= ports required
+                        (config.nof_tx_layers <= nof_rx_ports);
 
   // Stats accumulators.
   unsigned total_sinr_softbit_count   = 0;
@@ -1397,27 +1740,25 @@ void pusch_demodulator_gpu_impl::demodulate(pusch_codeword_buffer&              
   // kronecker_product mask computation (saves ~7-15μs total per slot).
   size_t gpu_write_idx     = 0;
   bool   re_indices_cached = false;
-  // Declare RE masks — only computed when needed (cache miss or CPU path).
+  // Declare RE masks: only computed when needed (cache miss or CPU path).
   re_symbol_mask_type re_mask;
   re_symbol_mask_type re_mask_dmrs;
 
   if (can_use_gpu_eq) {
     int dmrs_type_val = (config.dmrs_type == dmrs_config_type::type1) ? 1 : 2;
-    if (re_indices_cache_.matches(static_cast<unsigned>(config.rb_mask.count()),
-                                  static_cast<unsigned>(config.rb_mask.find_lowest()),
-                                  static_cast<unsigned>(config.rb_mask.find_highest()),
+    if (re_indices_cache_.matches(config.rb_mask,
                                   config.dmrs_symb_pos.to_uint64(),
                                   config.start_symbol_index,
                                   config.nof_symbols,
                                   dmrs_type_val,
                                   config.nof_cdm_groups_without_data,
                                   nof_subcarriers)) {
-      // Cache hit — reuse h_re_indices_ and RE count from previous call.
+      // Cache hit: reuse h_re_indices_ and RE count from previous call.
       // Skip kronecker_product mask computation (not needed when indices are cached).
       raw_accumulated_re_ = re_indices_cache_.cached_total_re;
       re_indices_cached   = true;
     } else {
-      // Cache miss — compute RE masks and RE count.
+      // Cache miss: compute RE masks and RE count.
       re_prb_mask active_re_per_prb      = ~re_prb_mask();
       re_prb_mask active_re_per_prb_dmrs = ~get_dmrs_prb_mask(config.dmrs_type, config.nof_cdm_groups_without_data);
       re_mask                            = config.rb_mask.kronecker_product<NOF_SUBCARRIERS_PER_RB>(active_re_per_prb);
@@ -1578,9 +1919,7 @@ void pusch_demodulator_gpu_impl::demodulate(pusch_codeword_buffer&              
   // Update RE indices cache after building new indices (on cache miss).
   if (can_use_gpu_eq && !re_indices_cached) {
     int dmrs_type_val = (config.dmrs_type == dmrs_config_type::type1) ? 1 : 2;
-    re_indices_cache_.update(static_cast<unsigned>(config.rb_mask.count()),
-                             static_cast<unsigned>(config.rb_mask.find_lowest()),
-                             static_cast<unsigned>(config.rb_mask.find_highest()),
+    re_indices_cache_.update(config.rb_mask,
                              config.dmrs_symb_pos.to_uint64(),
                              config.start_symbol_index,
                              config.nof_symbols,
@@ -1663,6 +2002,11 @@ void pusch_demodulator_gpu_impl::demodulate(pusch_codeword_buffer&              
         accumulated_count_,
         raw_accumulated_re_,
         can_use_gpu_eq);
+  }
+
+  if (inline_input_discarded_) {
+    // No host softbits/end marker or synthetic "clean" stats may escape a failed inline submission.
+    return;
   }
 
   // Report final stats (only for CPU equalization paths).
@@ -1870,19 +2214,21 @@ void pusch_demodulator_gpu_impl::process_gpu_e2e(pusch_codeword_buffer&         
   auto       us_since = [](std::chrono::steady_clock::time_point t0) {
     return std::chrono::duration<float, std::micro>(std::chrono::steady_clock::now() - t0).count();
   };
-  float us_prep  = 0.0f;
-  float us_cfg   = 0.0f;
-  float us_h2d   = 0.0f;
-  float us_eq    = 0.0f;
-  float us_post  = 0.0f;
-  int   cfg_kind = 0; // 0=hit, 1=full configure, 2=data-params only
+  float us_prep = 0.0f;
+  float us_cfg  = 0.0f;
+  float us_h2d  = 0.0f;
+  float us_eq   = 0.0f;
+  float us_post = 0.0f;
+  // 0=hit, 1=full configure, 2=data-params only
+  int cfg_kind = 0;
 
   const auto resident_compaction = get_resident_sch_compaction_config(config);
   size_t     nof_re              = raw_accumulated_re_;
   unsigned   nof_rx_ports        = cached_nof_rx_ports_;
   unsigned   nof_tx_layers       = config.nof_tx_layers;
   int        mod_order           = get_bits_per_symbol(config.modulation);
-  size_t     num_llrs            = nof_re * nof_tx_layers * mod_order; // MIMO: layers * mod_order LLRs per RE
+  // MIMO: layers * mod_order LLRs per RE
+  size_t num_llrs = nof_re * nof_tx_layers * mod_order;
 
   // Grid dimensions.
   unsigned nof_subcarriers = grid.get_nof_subc();
@@ -1912,8 +2258,9 @@ void pusch_demodulator_gpu_impl::process_gpu_e2e(pusch_codeword_buffer&         
   // - GPU processing current slot (buffer N)
   // - D2H transfer of previous slot (buffer N-1)
   // All three operations can overlap for maximum throughput.
-  int buf_idx                = current_buf_;
-  current_buf_               = (current_buf_ + 1) % NUM_BUFFERS; // Rotate to next buffer
+  int buf_idx = current_buf_;
+  // Rotate to next buffer
+  current_buf_               = (current_buf_ + 1) % NUM_BUFFERS;
   cudaStream_t upload_stream = h2d_stream_ ? h2d_stream_ : stream_;
 
   if (gpu_e2e_timing_enabled_) {
@@ -2174,7 +2521,7 @@ void pusch_demodulator_gpu_impl::process_gpu_e2e(pusch_codeword_buffer&         
          (!h_csi_part1_re_indices_.empty() && (resident_compaction.nof_csi_part1_bits > 11)));
     gpu_uci_device_decode_requested_ = decode_short_uci_on_device || decode_polar_uci_on_device;
     size_t sch_llrs_half_bytes       = resident_compaction.nof_ul_sch_bits * sizeof(uint16_t);
-    // SCH buffers are pre-allocated at MAX in the constructor — never free/malloc here.
+    // SCH buffers are pre-allocated at MAX in the constructor: never free/malloc here.
     if (h_sch_re_indices_.empty() || sch_llrs_half_bytes > d_sch_llrs_half_capacity_[buf_idx] ||
         h_sch_re_indices_.size() > d_sch_re_indices_capacity_[buf_idx]) {
       ocudulog::fetch_basic_logger("PHY").error(
@@ -2195,7 +2542,7 @@ void pusch_demodulator_gpu_impl::process_gpu_e2e(pusch_codeword_buffer&         
       size_t   harq_ack_bytes          = harq_ack_llrs * sizeof(uint16_t);
       size_t   csi_part1_bytes         = csi_part1_llrs * sizeof(uint16_t);
 
-      // UCI buffers are pre-allocated at MAX in the constructor — capacity check only.
+      // UCI buffers are pre-allocated at MAX in the constructor: capacity check only.
       if (harq_ack_bytes > d_harq_ack_llrs_half_capacity_[buf_idx] ||
           csi_part1_bytes > d_csi_part1_llrs_half_capacity_[buf_idx] ||
           h_harq_ack_re_indices_.size() > d_harq_ack_re_indices_capacity_[buf_idx] ||
@@ -2240,9 +2587,8 @@ void pusch_demodulator_gpu_impl::process_gpu_e2e(pusch_codeword_buffer&         
   // Get host staging pointer for geometry metadata when the RE-index cache misses.
   char* h_staging            = static_cast<char*>(h_unified_staging_[buf_idx]);
   int*  h_indices_staging    = reinterpret_cast<int*>(h_staging + unified_indices_offset_);
-  bool  re_indices_on_device = d_re_indices_cache_[buf_idx].matches(static_cast<unsigned>(config.rb_mask.count()),
-                                                                   static_cast<unsigned>(config.rb_mask.find_lowest()),
-                                                                   static_cast<unsigned>(config.rb_mask.find_highest()),
+  bool  re_indices_on_device = d_re_indices_offsets_[buf_idx] == unified_indices_offset_ &&
+                              d_re_indices_cache_[buf_idx].matches(config.rb_mask,
                                                                    config.dmrs_symb_pos.to_uint64(),
                                                                    config.start_symbol_index,
                                                                    config.nof_symbols,
@@ -2326,7 +2672,7 @@ void pusch_demodulator_gpu_impl::process_gpu_e2e(pusch_codeword_buffer&         
   int compensate_cfo = compensate_cfo_ ? 1 : 0;
 
   // Structural match avoids full pusch_e2e_configure (DMRS precompute + stream sync).
-  // RNTI / n_id / mod_order are data-scramble params only — update via lightweight path.
+  // RNTI / n_id / mod_order are data-scramble params only: update via lightweight path.
   // Per-slot fields (slot_idx, nof_prb, start_prb, dmrs mask) use update_slot_config.
   const bool structural_matched =
       e2e_config_cache_.matches_structural(config_prb,
@@ -2353,15 +2699,16 @@ void pusch_demodulator_gpu_impl::process_gpu_e2e(pusch_codeword_buffer&         
   bool             configured_this_call = false;
   if (!structural_matched && e2e_handle_) {
     // Structural config changed - must full reconfigure (may sync for DMRS/scramble precompute).
-    pusch_e2e_config_t e2e_cfg   = {};
-    e2e_cfg.nof_prb              = config_prb;
-    e2e_cfg.nof_symbols          = static_cast<int>(config.nof_symbols);
-    e2e_cfg.nof_rx_ports         = static_cast<int>(nof_rx_ports);
-    e2e_cfg.nof_tx_layers        = static_cast<int>(config.nof_tx_layers); // MIMO: 1, 2, 3, or 4 layers supported
-    e2e_cfg.grid_nof_subcarriers = static_cast<int>(nof_subcarriers);
-    e2e_cfg.grid_nof_symbols     = static_cast<int>(nof_symbols);
-    e2e_cfg.dmrs_type            = (dmrs_type_int == 1) ? DMRS_TYPE_1 : DMRS_TYPE_2;
-    e2e_cfg.dmrs_symbol_mask     = static_cast<int>(config.dmrs_symb_pos.to_uint64());
+    pusch_e2e_config_t e2e_cfg = {};
+    e2e_cfg.nof_prb            = config_prb;
+    e2e_cfg.nof_symbols        = static_cast<int>(config.nof_symbols);
+    e2e_cfg.nof_rx_ports       = static_cast<int>(nof_rx_ports);
+    // MIMO: 1, 2, 3, or 4 layers supported
+    e2e_cfg.nof_tx_layers               = static_cast<int>(config.nof_tx_layers);
+    e2e_cfg.grid_nof_subcarriers        = static_cast<int>(nof_subcarriers);
+    e2e_cfg.grid_nof_symbols            = static_cast<int>(nof_symbols);
+    e2e_cfg.dmrs_type                   = (dmrs_type_int == 1) ? DMRS_TYPE_1 : DMRS_TYPE_2;
+    e2e_cfg.dmrs_symbol_mask            = static_cast<int>(config.dmrs_symb_pos.to_uint64());
     e2e_cfg.nof_cdm_groups_without_data = static_cast<int>(config.nof_cdm_groups_without_data);
     e2e_cfg.scrambling_id               = dmrs_scrambling_id;
     e2e_cfg.n_scid                      = n_scid;
@@ -2549,7 +2896,7 @@ void pusch_demodulator_gpu_impl::process_gpu_e2e(pusch_codeword_buffer&         
       }
     }
   } else {
-    // SLOW PATH: Non-contiguous grid — fall back to staging buffer for grid data.
+    // SLOW PATH: Non-contiguous grid: fall back to staging buffer for grid data.
     uint32_t* h_grid_staging = reinterpret_cast<uint32_t*>(h_staging + unified_grid_offset_);
     for (unsigned port = 0; port < nof_rx_ports; ++port) {
       size_t port_offset = port * grid_stride;
@@ -2570,9 +2917,7 @@ void pusch_demodulator_gpu_impl::process_gpu_e2e(pusch_codeword_buffer&         
   // DMA metadata. RE indices are geometry-only and cached per device buffer.
   if (!re_indices_on_device) {
     cudaMemcpyAsync(d_re_indices_, h_indices_staging, indices_bytes, cudaMemcpyHostToDevice, upload_stream);
-    d_re_indices_cache_[buf_idx].update(static_cast<unsigned>(config.rb_mask.count()),
-                                        static_cast<unsigned>(config.rb_mask.find_lowest()),
-                                        static_cast<unsigned>(config.rb_mask.find_highest()),
+    d_re_indices_cache_[buf_idx].update(config.rb_mask,
                                         config.dmrs_symb_pos.to_uint64(),
                                         config.start_symbol_index,
                                         config.nof_symbols,
@@ -2580,6 +2925,7 @@ void pusch_demodulator_gpu_impl::process_gpu_e2e(pusch_codeword_buffer&         
                                         config.nof_cdm_groups_without_data,
                                         nof_subcarriers,
                                         raw_accumulated_re_);
+    d_re_indices_offsets_[buf_idx] = unified_indices_offset_;
   }
 
   // Record profiling: H2D end
@@ -2607,10 +2953,210 @@ void pusch_demodulator_gpu_impl::process_gpu_e2e(pusch_codeword_buffer&         
     cudaEventRecord(prof_kernel_start_, stream_);
   }
 
-  // Run E2E kernel. The optimized single-layer and MIMO paths both emit FP16
-  // device LLRs so GPU-resident LDPC decode can consume them directly.
-  // Use triple-buffered LLR output for this iteration (buf_idx).
-  if (config.enable_transform_precoding) {
+  // Opt-in common feedback for controlled baseline/full-receiver comparisons.
+  // Select channel_estimator SINR explicitly in the sector configuration; never
+  // relabel pilot SINR as post-EQ. Unsupported receiver grants remain conventional.
+  static const bool common_pilot_csi =
+      phy_acceleration_env_flag_enabled("OCUDU_PUSCH_COMMON_PILOT_CSI", false);
+  const int pilot_dc = config.dc_position.has_value() &&
+                               *config.dc_position <= static_cast<unsigned>(std::numeric_limits<int>::max())
+                           ? static_cast<int>(*config.dc_position)
+                           : config.dc_position.has_value() ? -2 : -1;
+  const bool common_pilot_admitted = common_pilot_csi &&
+      pusch_e2e_validate_pilot_metrics(e2e_handle_, d_grid_cbf16_, pilot_dc) == NR_LDPC_SUCCESS;
+
+  // Demodulator operations the inline receiver completes its part with, on this stream.
+  class inline_receiver_services final : public pusch_inline_receiver_services
+  {
+  public:
+    inline_receiver_services(pusch_demodulator_gpu_impl& demod_,
+                             const configuration&        config_,
+                             int                         buf_idx_,
+                             size_t                      num_llrs_,
+                             size_t                      nof_eq_symbols_,
+                             int                         mod_order_,
+                             nr_ldpc_status_t&           status_) :
+      demod(demod_),
+      cfg(config_),
+      buf_idx(buf_idx_),
+      num_llrs(num_llrs_),
+      nof_eq_symbols(nof_eq_symbols_),
+      mod_order(mod_order_),
+      status(status_)
+    {
+    }
+
+    bool demodulate_equalized() override
+    {
+      if (!configure_scrambling()) {
+        return false;
+      }
+      status = scrambler_generate_sequence(demod.scr_handle_, static_cast<int>(num_llrs), demod.stream_);
+      if (status != NR_LDPC_SUCCESS) {
+        return false;
+      }
+      const int demod_status = modulator_soft_demod_descramble_half(demod.mod_handle_,
+                                                                    static_cast<cuFloatComplex*>(demod.d_symbols_),
+                                                                    static_cast<float*>(demod.d_noise_vars_),
+                                                                    scrambler_get_sequence_ptr(demod.scr_handle_),
+                                                                    demod.d_llrs_half_[buf_idx],
+                                                                    static_cast<int>(nof_eq_symbols),
+                                                                    mod_order,
+                                                                    demod.stream_);
+      status                 = demod_status == 0 ? NR_LDPC_SUCCESS : NR_LDPC_ERROR_CUDA_FAILED;
+      return demod_status == 0;
+    }
+
+    bool descramble_llrs() override
+    {
+      if (!configure_scrambling()) {
+        return false;
+      }
+      status = scrambler_descramble_llr_half_inplace(
+          demod.scr_handle_, demod.d_llrs_half_[buf_idx], static_cast<int>(num_llrs), demod.stream_);
+      return status == NR_LDPC_SUCCESS;
+    }
+
+    void capture_equalized_symbols() override
+    {
+      // The size is kept even if the soft demodulation fails later: the pre-join forced copy needs it.
+      demod.last_nof_eq_re_   = nof_eq_symbols;
+      demod.last_capture_src_ = demod.d_symbols_;
+      demod.last_capture_n_   = nof_eq_symbols;
+      // Asynchronous copy on the sibling stream, in parallel with the soft demodulation.
+      demod.queue_eq_symbol_d2h(demod.d_symbols_, nof_eq_symbols);
+    }
+
+    void discard_captured_symbols() override
+    {
+      demod.last_capture_src_   = nullptr;
+      demod.last_capture_n_     = 0;
+      demod.eq_diag_queued_     = false;
+      demod.eq_diag_host_valid_ = false;
+      demod.eq_diag_count_      = 0;
+    }
+
+  private:
+    /// \brief Configures the PUSCH data scrambling (TS 38.211 Section 6.3.1.1): c_init = n_RNTI·2^15 + q·2^14 + n_ID.
+    ///
+    /// The slot index is NOT part of the data scrambling (only of the DM-RS). Passing n_s to scrambler_configure()
+    /// injects (n_s & 0x1F) << 4 into c_init and fails every CRC even with correct equalized symbols. This matches the
+    /// conventional GPU path (n_s = 0).
+    bool configure_scrambling()
+    {
+      nr_scrambling_config_t scr_cfg{};
+      scr_cfg.n_RNTI = static_cast<uint16_t>(cfg.rnti);
+      scr_cfg.n_ID   = cfg.n_id;
+      scr_cfg.q      = 0;
+      scr_cfg.n_s    = 0;
+      status         = scrambler_configure(demod.scr_handle_, &scr_cfg);
+      return status == NR_LDPC_SUCCESS;
+    }
+
+    pusch_demodulator_gpu_impl& demod;
+    const configuration&        cfg;
+    int                         buf_idx;
+    size_t                      num_llrs;
+    size_t                      nof_eq_symbols;
+    int                         mod_order;
+    nr_ldpc_status_t&           status;
+  };
+
+  // Give the inline receiver first authority over the prepared grid, RE indices, stream and caller-owned FP16 output.
+  // Overwrite permission is independent of successful output: a partial or uncertain submission can fail AND forbid
+  // the conventional recovery.
+  pusch_inline_receiver_result inline_result;
+  if (inline_receiver_) {
+    const pusch_inline_receiver_buffers buffers{
+        .grid_cbf16           = d_grid_cbf16_,
+        .data_re_indices      = reinterpret_cast<const uint32_t*>(d_re_indices_),
+        .equalized_cf32       = d_symbols_,
+        .post_eq_noise_f32    = d_noise_vars_,
+        .llrs_f16             = d_llrs_half_[buf_idx],
+        .nof_grid_ports       = nof_rx_ports,
+        .nof_grid_symbols     = nof_symbols,
+        .nof_grid_subcarriers = nof_subcarriers,
+        .nof_data_re          = static_cast<uint32_t>(nof_re),
+        .device_ordinal       = 0,
+        .completion_slot      = static_cast<uint32_t>(buf_idx),
+        .execution_stream     = reinterpret_cast<uintptr_t>(stream_),
+        .codeword             = {.data              = d_llrs_half_[buf_idx],
+                                 .nof_softbits      = num_llrs,
+                                 .execution_context = static_cast<void*>(stream_),
+                                 .completion_token  = static_cast<void*>(kernel_complete_[buf_idx]),
+                                 .valid             = gpu_resident_mode_ && !compact_sch_llrs,
+                                 .n_id              = config.n_id,
+                                 .rnti              = static_cast<uint16_t>(config.rnti),
+                                 .buffer_index      = buf_idx},
+        .consumer_streams     = {
+            static_cast<void*>(stream_), static_cast<void*>(h2d_stream_), static_cast<void*>(d2h_stream_)}};
+    inline_receiver_services services(*this,
+                                      config,
+                                      buf_idx,
+                                      num_llrs,
+                                      static_cast<size_t>(nof_re) * static_cast<size_t>(nof_tx_layers),
+                                      mod_order,
+                                      status);
+    inline_result =
+        inline_receiver_->process(buffers,
+                                  config,
+                                  {.common_pilot_csi_requested = common_pilot_csi,
+                                   .common_pilot_csi_admitted  = common_pilot_admitted,
+                                   .capture_requested          = capture_symbols_enabled_ || capture_requested_slot_},
+                                  services);
+  }
+  bool       inline_replaced            = inline_result.replaced;
+  bool       inline_post_eq_noise_valid = inline_result.post_eq_noise_valid;
+  const bool inline_equalized_valid     = inline_result.equalized_symbols_valid;
+
+  if (inline_result.discard) {
+    // Exceptional path only. Module work, staging and optional constellation copies must all finish
+    // before returning the direct-grid hold or allowing this demodulator's storage to be reused.
+    const bool drained = drain_inline_streams(std::array<cudaStream_t, 3>{stream_, h2d_stream_, d2h_stream_},
+                                               [](cudaStream_t stream) {
+                                                 return cuda_stream_wait_unbounded(stream) == cudaSuccess;
+                                               });
+    if (!drained) {
+      // No production quarantine/resource-retirement owner is installed yet. Do not unwind/recycle
+      // uncertain storage or manufacture a completion event. Completion-required modules remain disabled.
+      report_fatal_error("PUSCH failed inline receiver could not be fenced; refusing unsafe buffer reuse.");
+    }
+    inline_receiver_->on_completion(nullptr);
+    inline_receiver_->on_consumers_returned();
+    grid_hold.drop();
+    gpu_llrs_valid_ = false;
+    host_codeword_written_ = false;
+    last_metrics_submission_ok_ = false;
+    last_inline_replaced_            = false;
+    last_inline_post_eq_noise_valid_ = false;
+    last_inline_evm_valid_           = false;
+    last_resident_llrs_ = nullptr;
+    last_num_llrs_ = 0;
+    last_capture_src_ = nullptr;
+    last_capture_n_ = 0;
+    eq_diag_queued_ = false;
+    eq_diag_host_valid_ = false;
+    eq_diag_count_ = 0;
+    captured_eq_host_.clear();
+    inline_input_discarded_ = true;
+    ocudulog::fetch_basic_logger("PHY").warning(
+        "PUSCH inline receiver input discarded for rnti=0x{:04x}; no conventional overwrite or decode.",
+        static_cast<unsigned>(config.rnti));
+    return;
+  }
+
+  // Conventional GPU E2E: optionally mirror equalized symbols for constellation (ai-ran set_eq_output tap).
+  // Zero cost when capture is off (NULL pointers). An inline receiver already queued its D2H from d_symbols_.
+  const bool want_e2e_eq_tap = !inline_replaced && capture_symbols_enabled_;
+  if (want_e2e_eq_tap) {
+    configure_e2e_eq_tap(true);
+  } else {
+    configure_e2e_eq_tap(false);
+  }
+
+  // Run the conventional E2E kernel unless the inline receiver produced the complete pre-descrambling
+  // result and OCUDU successfully appended scrambling reversal.
+  if (!inline_replaced && config.enable_transform_precoding) {
     int dft_size         = static_cast<int>(config.rb_mask.count()) * NOF_SUBCARRIERS_PER_RB;
     int nof_data_symbols = (dft_size > 0) ? static_cast<int>(nof_re / static_cast<unsigned>(dft_size)) : 0;
 
@@ -2622,10 +3168,10 @@ void pusch_demodulator_gpu_impl::process_gpu_e2e(pusch_codeword_buffer&         
                                                          dft_size,
                                                          nof_data_symbols,
                                                          stream_);
-  } else if (config.nof_tx_layers == 1) {
+  } else if (!inline_replaced && config.nof_tx_layers == 1) {
     status = pusch_e2e_process_full_gpu_optimized(
         e2e_handle_, d_grid_cbf16_, d_llrs_half_[buf_idx], d_re_indices_, static_cast<int>(nof_re), stream_);
-  } else {
+  } else if (!inline_replaced) {
     status = pusch_e2e_process_full_gpu_optimized_mimo_half(
         e2e_handle_, d_grid_cbf16_, d_llrs_half_[buf_idx], d_re_indices_, static_cast<int>(nof_re), stream_);
   }
@@ -2640,9 +3186,12 @@ void pusch_demodulator_gpu_impl::process_gpu_e2e(pusch_codeword_buffer&         
   us_eq              = us_since(t_eq0);
   const auto t_post0 = std::chrono::steady_clock::now();
 
-  if (status != NR_LDPC_SUCCESS) {
+  if (!inline_replaced && status != NR_LDPC_SUCCESS) {
     cudaError_t cuda_status = cudaGetLastError();
     check_gpu_wait(cuda_stream_wait_bounded(stream_), stream_, "kernel failure");
+    if (inline_receiver_) {
+      inline_receiver_->on_completion(nullptr);
+    }
     ocudulog::fetch_basic_logger("PHY").warning(
         "PUSCH GPU E2E kernel failed with status {} (CUDA: {}); falling back to CPU.",
         static_cast<int>(status),
@@ -2650,6 +3199,19 @@ void pusch_demodulator_gpu_impl::process_gpu_e2e(pusch_codeword_buffer&         
     grid_hold.drop();
     process_cpu_grid_fallback(codeword_buffer, notifier, grid, est_results, config);
     return;
+  }
+
+  bool common_pilot_failed = false;
+  if (common_pilot_admitted) {
+    // This must precede grid_hold.commit(): its completion event is the grid's
+    // lifetime boundary. Refreshing after it would read an already-reusable grid.
+    const auto pilot_status =
+        inline_replaced ? pusch_e2e_process_pilot_metrics_with_dc(e2e_handle_, d_grid_cbf16_, pilot_dc, stream_)
+                        : pusch_e2e_refresh_pilot_metrics_with_dc(e2e_handle_, d_grid_cbf16_, pilot_dc, stream_);
+    last_common_pilot_csi_ = pilot_status == NR_LDPC_SUCCESS;
+    common_pilot_failed = !last_common_pilot_csi_;
+    // No CPU rerun, invented SINR, or overwriting already-produced LLRs on a
+    // measurement failure. Suppress all CSI and retain the existing completion fence.
   }
 
   if (use_device_grid_reader) {
@@ -2827,7 +3389,7 @@ void pusch_demodulator_gpu_impl::process_gpu_e2e(pusch_codeword_buffer&         
         // ALWAYS queue the LLR D2H, even when device polar decode is also
         // running. If device decode later fails its CRC (publish_device_uci
         // returns false), finalize_resident_uci falls through to the host
-        // LLR demap — and that path reads h_harq_ack_llrs_half_ unconditionally.
+        // LLR demap: and that path reads h_harq_ack_llrs_half_ unconditionally.
         // Before this fix, when device decode launched the D2H was skipped
         // and the fallback read uninitialized memory → scheduler got garbage
         // LLRs → HARQ-ACK decode failed silently → looked like UE went silent.
@@ -2890,42 +3452,116 @@ void pusch_demodulator_gpu_impl::process_gpu_e2e(pusch_codeword_buffer&         
   //
   // Resident no-UCI path (default on; OCUDU_PUSCH_SINR_SIDE_STREAM=0 disables): route the tiny SINR
   // readback copies to d2h_stream_ so the compute stream goes straight from the demod
-  // kernels to the decoder's kernels. A D2H between two kernels on the same stream costs
-  // a large dispatch boundary on GB10; the side stream overlaps the copies with decode.
+  // kernels to the decoder's kernels. Skip when an inline receiver produced the LLRs.
   static const bool sinr_side_stream = []() {
     const char* v = std::getenv("OCUDU_PUSCH_SINR_SIDE_STREAM");
     return (v == nullptr) || (v[0] != '0');
   }();
   const bool resident_skip_sync =
       gpu_resident_mode_ && !resident_host_uci_demux_enabled(config) && !compact_uci_on_device;
-  if (resident_skip_sync && sinr_side_stream && (d2h_stream_ != nullptr) && kernel_complete_[buf_idx]) {
-    cudaEventRecord(kernel_complete_[buf_idx], stream_);
-    cudaStreamWaitEvent(d2h_stream_, kernel_complete_[buf_idx], 0);
-    pusch_e2e_sinr_async_launch(e2e_handle_, d2h_stream_);
-    last_sinr_on_side_stream_ = true;
-  } else {
-    pusch_e2e_sinr_async_launch(e2e_handle_, stream_);
-
-    // PHASE 2.2: Record kernel completion event for async D2H coordination.
-    if (kernel_complete_[buf_idx]) {
-      cudaEventRecord(kernel_complete_[buf_idx], stream_);
+  last_sinr_on_side_stream_ = false;
+  last_metrics_submission_ok_  = false;
+  last_metrics_fence_recorded_ = false;
+  bool producer_event_recorded = false;
+  bool noise_metrics_failed = false;
+  bool inline_evm_valid        = false;
+  if (inline_replaced && (inline_post_eq_noise_valid || inline_equalized_valid)) {
+    // Same compute stream as the producer: the existing completion fence covers
+    // reduction and readback for both immediate and deferred stats.
+    const unsigned count = nof_re * nof_tx_layers;
+    if (!inline_receiver_->enqueue_metrics(inline_post_eq_noise_valid ? static_cast<const float*>(d_noise_vars_)
+                                                                      : nullptr,
+                                           inline_equalized_valid ? d_symbols_ : nullptr,
+                                           count,
+                                           static_cast<unsigned>(mod_order),
+                                           stream_)) {
+      inline_post_eq_noise_valid = false;
+      noise_metrics_failed = true;
+      static_cast<void>(cudaGetLastError());
+    } else {
+      inline_evm_valid = inline_equalized_valid;
     }
-    last_sinr_on_side_stream_ = false;
+    last_metrics_submission_ok_ = inline_post_eq_noise_valid || inline_evm_valid;
+  }
+  if (!inline_replaced || last_common_pilot_csi_) {
+    last_metrics_submission_ok_ = false;
+    if (resident_skip_sync && sinr_side_stream && (d2h_stream_ != nullptr) && kernel_complete_[buf_idx] &&
+        d2h_complete_[buf_idx]) {
+      producer_event_recorded = cudaEventRecord(kernel_complete_[buf_idx], stream_) == cudaSuccess;
+      if (producer_event_recorded && cudaStreamWaitEvent(d2h_stream_, kernel_complete_[buf_idx], 0) == cudaSuccess) {
+        // A failed second copy can leave the first pending. Keep the side-stream
+        // completion path even on submission failure, but never report its values.
+        last_sinr_on_side_stream_ = true;
+        last_metrics_submission_ok_ =
+            pusch_e2e_sinr_async_launch_checked(e2e_handle_, d2h_stream_) == NR_LDPC_SUCCESS;
+      }
+    } else {
+      last_metrics_submission_ok_ =
+          pusch_e2e_sinr_async_launch_checked(e2e_handle_, stream_) == NR_LDPC_SUCCESS;
+    }
+  }
+  if (common_pilot_failed || noise_metrics_failed) {
+    last_metrics_submission_ok_ = false;
+  }
+
+  // PHASE 2.2: Record kernel completion event for async D2H / inline receiver coordination.
+  // Side-stream SINR path already recorded kernel_complete_ above.
+  if (kernel_complete_[buf_idx]) {
+    bool event_ok = producer_event_recorded;
+    if (!event_ok) {
+      if (cudaEventRecord(kernel_complete_[buf_idx], stream_) != cudaSuccess) {
+        last_metrics_submission_ok_ = false;
+        static_cast<void>(cudaGetLastError());
+        cuda_stream_wait_unbounded(stream_);
+        event_ok = false;
+      } else {
+        event_ok = true;
+      }
+    }
+    if (!last_sinr_on_side_stream_) {
+      last_metrics_fence_recorded_ = event_ok;
+    }
+    if (inline_receiver_) {
+      inline_receiver_->on_completion(event_ok ? static_cast<void*>(kernel_complete_[buf_idx]) : nullptr);
+    }
+  } else if (inline_receiver_) {
+    cuda_stream_wait_unbounded(stream_);
+    inline_receiver_->on_completion(nullptr);
+  }
+
+  // Conventional E2E constellation D2H: wait on kernel_complete, copy d_eq_diag_ on sibling stream
+  // (overlaps LDPC on main stream). Skip if an inline receiver already queued D2H from d_symbols_.
+  if (want_e2e_eq_tap && d_eq_diag_ != nullptr) {
+    const std::size_t nof_eq = static_cast<std::size_t>(nof_re) * static_cast<std::size_t>(std::max(1U, nof_tx_layers));
+    last_e2e_eq_count_       = nof_eq;
+    if (!eq_diag_queued_) {
+      queue_eq_symbol_d2h(d_eq_diag_, nof_eq, kernel_complete_[buf_idx]);
+    }
   }
 
   // Store which buffer was just written for decoder to read from.
-  last_buf_           = buf_idx;
-  last_resident_llrs_ = compact_sch_llrs ? d_sch_llrs_half_[buf_idx] : d_llrs_half_[buf_idx];
-  last_num_llrs_      = compact_sch_llrs ? resident_compaction.nof_ul_sch_bits : num_llrs;
-  last_n_id_          = config.n_id;
-  last_rnti_          = static_cast<uint16_t>(config.rnti);
-  gpu_llrs_valid_     = true;
+  last_buf_                        = buf_idx;
+  last_resident_llrs_              = compact_sch_llrs ? d_sch_llrs_half_[buf_idx] : d_llrs_half_[buf_idx];
+  last_num_llrs_                   = compact_sch_llrs ? resident_compaction.nof_ul_sch_bits : num_llrs;
+  last_n_id_                       = config.n_id;
+  last_rnti_                       = static_cast<uint16_t>(config.rnti);
+  gpu_llrs_valid_                  = true;
+  last_inline_replaced_            = inline_replaced;
+  last_inline_post_eq_noise_valid_ = inline_replaced && inline_post_eq_noise_valid;
+  last_inline_evm_valid_           = inline_replaced && inline_evm_valid;
+  // Preserve last_nof_eq_re_ if EQ was already stashed above by an inline receiver. Only overwrite
+  // when the inline receiver succeeded so deferred SINR still has a size; do NOT zero it when soft-demod
+  // falls back: constellation force-D2H still needs the EQ buffer size.
+  if (inline_replaced) {
+    last_nof_eq_re_ = static_cast<std::size_t>(nof_re) * static_cast<std::size_t>(nof_tx_layers);
+  }
 
   // GPU-resident mode without scheduler-visible UCI: SKIP sync and SINR readback here. The decoder will sync with the
   // GPU via cudaStreamSynchronize, after which SINR can be read from pinned memory via report_deferred_sinr().
   // UCI-bearing PUSCH keeps the early sync so HARQ/CSI can be notified before SCH completion.
   if (gpu_resident_mode_ && !resident_host_uci_demux_enabled(config) && !compact_uci_on_device) {
-    last_demod_sync_us_    = 0; // No sync in demodulator
+    // No sync in demodulator
+    last_demod_sync_us_    = 0;
     gpu_uci_demux_pending_ = compact_uci_on_device;
     if (gpu_e2e_timing_enabled_) {
       cudaEventRecord(gpu_e2e_timing_[buf_idx].final_end, stream_);
@@ -2934,13 +3570,21 @@ void pusch_demodulator_gpu_impl::process_gpu_e2e(pusch_codeword_buffer&         
     if (d2h_complete_[buf_idx]) {
       // When the SINR readback was routed to the side stream, the completion event must
       // cover those copies (it transitively covers the demod kernels via kernel_complete_).
-      cudaEventRecord(d2h_complete_[buf_idx], last_sinr_on_side_stream_ ? d2h_stream_ : stream_);
+      last_metrics_fence_recorded_ =
+          cudaEventRecord(d2h_complete_[buf_idx], last_sinr_on_side_stream_ ? d2h_stream_ : stream_) == cudaSuccess;
+      if (!last_metrics_fence_recorded_) {
+        last_metrics_submission_ok_ = false;
+        // Exceptional path only: an old event must not permit reuse while a
+        // partial readback still writes the single host result buffer.
+        static_cast<void>(cuda_stream_wait_unbounded(last_sinr_on_side_stream_ ? d2h_stream_ : stream_));
+      }
     }
     us_post = us_since(t_post0);
     // Host wall breakdown for the resident async path (kernels still in flight).
     ocudulog::fetch_basic_logger("PHY").info(
         "PUSCH demod phase rnti=0x{:x} prep={:.1f}us cfg={:.1f}us(kind={}) h2d={:.1f}us eq={:.1f}us "
-        "post={:.1f}us total={:.1f}us transform_precoding={} direct_grid={} re_idx_cached={} compact={}",
+        "post={:.1f}us total={:.1f}us transform_precoding={} inline_receiver={} direct_grid={} re_idx_cached={} "
+        "compact={}",
         static_cast<unsigned>(config.rnti),
         us_prep,
         us_cfg,
@@ -2950,6 +3594,7 @@ void pusch_demodulator_gpu_impl::process_gpu_e2e(pusch_codeword_buffer&         
         us_post,
         us_since(t_demod0),
         config.enable_transform_precoding,
+        inline_replaced,
         use_device_grid_reader,
         re_indices_on_device,
         compact_sch_llrs);
@@ -2959,10 +3604,12 @@ void pusch_demodulator_gpu_impl::process_gpu_e2e(pusch_codeword_buffer&         
   // Non-GPU-resident mode: sync and report SINR immediately.
   {
     auto        sync_start  = std::chrono::steady_clock::now();
-    cudaError_t sync_status = kernel_complete_[buf_idx] ? cuda_event_wait_bounded(kernel_complete_[buf_idx])
-                                                        : cuda_stream_wait_bounded(stream_);
+    cudaError_t sync_status = (kernel_complete_[buf_idx] != nullptr && last_metrics_fence_recorded_)
+                                  ? cuda_event_wait_bounded(kernel_complete_[buf_idx])
+                                  : cuda_stream_wait_bounded(stream_);
     auto        sync_end    = std::chrono::steady_clock::now();
     last_demod_sync_us_     = std::chrono::duration<float, std::micro>(sync_end - sync_start).count();
+    last_metrics_submission_ok_ = last_metrics_submission_ok_ && sync_status == cudaSuccess;
     if (!check_gpu_wait(sync_status, stream_, "demodulation")) {
       // Nothing the GPU wrote can be trusted: report no measurements and let every decoder fail.
       notifier.on_end_stats({});
@@ -2982,18 +3629,25 @@ void pusch_demodulator_gpu_impl::process_gpu_e2e(pusch_codeword_buffer&         
     }
 
     // Read SINR/EPRE/RSRP/TA from pinned memory (async D2H already complete after event sync).
-    float gpu_sinr_db      = pusch_e2e_sinr_get_result(e2e_handle_);
-    float gpu_dmrs_sinr_db = pusch_e2e_dmrs_sinr_get_result(e2e_handle_);
-    float gpu_epre_db      = pusch_e2e_epre_get_result(e2e_handle_);
-    float gpu_rsrp_db      = pusch_e2e_rsrp_get_result(e2e_handle_);
-    float gpu_ta_s         = pusch_e2e_ta_get_result(e2e_handle_);
-    float gpu_cfo_hz       = pusch_e2e_cfo_get_result(e2e_handle_);
-    float gpu_evm          = pusch_e2e_evm_get_result(e2e_handle_);
+    // Inline receiver: derive the post-EQ SINR from d_noise_vars_ (E2E SINR path skipped).
+    if (inline_replaced) {
+      notifier.on_end_stats(read_completed_inline_stats());
+    } else if (last_metrics_submission_ok_) {
+      float gpu_sinr_db      = pusch_e2e_post_eq_sinr_get_result(e2e_handle_);
+      float gpu_dmrs_sinr_db = pusch_e2e_dmrs_sinr_get_result(e2e_handle_);
+      float gpu_epre_db      = pusch_e2e_epre_get_result(e2e_handle_);
+      float gpu_rsrp_db      = pusch_e2e_rsrp_get_result(e2e_handle_);
+      float gpu_ta_s         = pusch_e2e_ta_get_result(e2e_handle_);
+      float gpu_cfo_hz       = pusch_e2e_cfo_get_result(e2e_handle_);
+      float gpu_evm          = pusch_e2e_evm_get_result(e2e_handle_);
 
-    pusch_demodulator_notifier::demodulation_stats stats =
-        build_e2e_final_stats(gpu_sinr_db, gpu_dmrs_sinr_db, gpu_epre_db, gpu_rsrp_db, gpu_ta_s, gpu_cfo_hz, gpu_evm);
-    sanitize_stats_in_place(stats, static_cast<uint16_t>(config.rnti));
-    notifier.on_end_stats(stats);
+      pusch_demodulator_notifier::demodulation_stats stats = make_pusch_e2e_demodulation_stats(
+          gpu_sinr_db, gpu_dmrs_sinr_db, gpu_epre_db, gpu_rsrp_db, gpu_ta_s, gpu_cfo_hz, gpu_evm);
+      sanitize_stats_in_place(stats, static_cast<uint16_t>(config.rnti));
+      notifier.on_end_stats(stats);
+    } else {
+      notifier.on_end_stats({});
+    }
   }
 
   if (compact_uci_on_device) {
@@ -3324,7 +3978,7 @@ void pusch_demodulator_gpu_impl::finalize_resident_uci()
 
   // Diagnostic: when neither valid path produced output, the caller
   // (pusch_processor_impl.cpp:602-605) just logs a generic warning about
-  // "UCI may have used fallback demux". That's too coarse — under repeat
+  // "UCI may have used fallback demux". That's too coarse: under repeat
   // failure there's no way to tell which subpath dropped. This log reports
   // the exact state so we can point the fix at the right condition.
   //
@@ -3348,8 +4002,43 @@ void pusch_demodulator_gpu_impl::finalize_resident_uci()
   }
 }
 
+bool pusch_demodulator_gpu_impl::install_inline_receiver(std::shared_ptr<pusch_inline_receiver> receiver)
+{
+  if (!receiver || inline_receiver_ || !stream_) {
+    return false;
+  }
+  if (!receiver->bind(static_cast<void*>(stream_), static_cast<void*>(e2e_handle_))) {
+    return false;
+  }
+  inline_receiver_ = std::move(receiver);
+  return true;
+}
+
 float pusch_demodulator_gpu_impl::report_deferred_sinr(pusch_demodulator_notifier& notifier)
 {
+  // Test the current fence even after a failed submission: the first of two
+  // readbacks may still be queued. Never inspect stale host results on failure.
+  const bool valid_buffer = last_buf_ >= 0 && last_buf_ < NUM_BUFFERS;
+  cudaEvent_t completion_event = valid_buffer ? d2h_complete_[last_buf_] : nullptr;
+  if (completion_event == nullptr && valid_buffer && !last_sinr_on_side_stream_) {
+    completion_event = kernel_complete_[last_buf_];
+  }
+  last_metrics_submission_ok_ =
+      pusch_metric_readback_completed(last_metrics_submission_ok_ && valid_buffer,
+                                     last_metrics_fence_recorded_,
+                                     last_sinr_on_side_stream_,
+                                     completion_event,
+                                     last_sinr_on_side_stream_ ? d2h_stream_ : stream_);
+  if (!last_metrics_submission_ok_) {
+    notifier.on_end_stats({});
+    return 0.0F;
+  }
+  // Inline receiver: E2E SINR D2H was skipped; after decoder
+  // stream sync, derive CSI from post-EQ noise for CRC / scheduler feedback.
+  if (last_inline_replaced_) {
+    notifier.on_end_stats(read_completed_inline_stats());
+    return 0.0F;
+  }
   // Read SINR from pinned memory. The async D2H was launched before kernel_complete_
   // event was recorded. After the decoder's cudaStreamSynchronize, the E2E kernel
   // (and its SINR D2H) are guaranteed complete.
@@ -3371,7 +4060,7 @@ float pusch_demodulator_gpu_impl::report_deferred_sinr(pusch_demodulator_notifie
     notifier.on_end_stats({});
     return 0.0F;
   }
-  float gpu_sinr_db      = pusch_e2e_sinr_get_result(e2e_handle_);
+  float gpu_sinr_db      = pusch_e2e_post_eq_sinr_get_result(e2e_handle_);
   float gpu_dmrs_sinr_db = pusch_e2e_dmrs_sinr_get_result(e2e_handle_);
   float gpu_epre_db      = pusch_e2e_epre_get_result(e2e_handle_);
   float gpu_rsrp_db      = pusch_e2e_rsrp_get_result(e2e_handle_);
@@ -3379,10 +4068,38 @@ float pusch_demodulator_gpu_impl::report_deferred_sinr(pusch_demodulator_notifie
   float gpu_cfo_hz       = pusch_e2e_cfo_get_result(e2e_handle_);
   float gpu_evm          = pusch_e2e_evm_get_result(e2e_handle_);
 
-  pusch_demodulator_notifier::demodulation_stats stats =
-      build_e2e_final_stats(gpu_sinr_db, gpu_dmrs_sinr_db, gpu_epre_db, gpu_rsrp_db, gpu_ta_s, gpu_cfo_hz, gpu_evm);
+  auto stats = make_pusch_e2e_demodulation_stats(
+      gpu_sinr_db, gpu_dmrs_sinr_db, gpu_epre_db, gpu_rsrp_db, gpu_ta_s, gpu_cfo_hz, gpu_evm);
   sanitize_stats_in_place(stats, last_rnti_);
   notifier.on_end_stats(stats);
 
   return 0.0F;
+}
+
+pusch_demodulator_notifier::demodulation_stats pusch_demodulator_gpu_impl::read_completed_inline_stats() const
+{
+  if (!last_metrics_submission_ok_) {
+    return {};
+  }
+  // No getters before the immediate/deferred caller has checked completion.
+  const float post_eq_sinr = last_inline_post_eq_noise_valid_ ? inline_receiver_->get_post_eq_sinr_dB() : NAN;
+  auto        stats        = make_pusch_e2e_demodulation_stats(
+      post_eq_sinr,
+      last_common_pilot_csi_ ? pusch_e2e_channel_estimator_sinr_get_result(e2e_handle_) : NAN,
+      last_common_pilot_csi_ ? pusch_e2e_epre_get_result(e2e_handle_) : NAN,
+      last_common_pilot_csi_ ? pusch_e2e_rsrp_get_result(e2e_handle_) : NAN,
+      last_common_pilot_csi_ ? pusch_e2e_ta_get_result(e2e_handle_) : NAN,
+      last_common_pilot_csi_ ? pusch_e2e_cfo_get_result(e2e_handle_) : NAN,
+      last_inline_evm_valid_ ? pusch_e2e_evm_get_result(e2e_handle_) : NAN);
+  stats = select_pusch_inline_demodulation_stats(
+      stats, true, last_common_pilot_csi_, last_inline_post_eq_noise_valid_, last_inline_evm_valid_);
+  sanitize_stats_in_place(stats, last_rnti_);
+  return stats;
+}
+
+void pusch_demodulator_gpu_impl::report_deferred_inline_receiver_completion()
+{
+  if (inline_receiver_ != nullptr && last_buf_ >= 0) {
+    inline_receiver_->on_device_completion(static_cast<unsigned>(last_buf_));
+  }
 }

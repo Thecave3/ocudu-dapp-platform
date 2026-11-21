@@ -424,25 +424,17 @@ struct portable_data_store::implementation {
   portable_publish_result publish_one(subscription*                      item,
                                       const portable_publication_source& source,
                                       uint64_t                           now,
-                                      uint64_t&                          remaining_copy_bytes) noexcept
+                                      uint64_t&                          remaining_copy_bytes,
+                                      bool                               claimed = false) noexcept
   {
-    if (item->lease_expiry_ns.load(std::memory_order_acquire) == 0) {
+    // A claimed publication was sampled by claim_one(); sampling it again would skip it.
+    if (!claimed) {
+      const portable_publish_result sampling = sample_one(item, source.interface_id, source.cell_id, now);
+      if (sampling != portable_publish_result::published) {
+        return sampling;
+      }
+    } else if (item->lease_expiry_ns.load(std::memory_order_acquire) == 0) {
       return portable_publish_result::no_subscription;
-    }
-    // Update active count, but never scan shared_ptr ownership on this path.
-    // Cached demand can remain conservatively fast until the next control update;
-    // producer hard floors and this copy budget still apply.
-    if (expire_if_due(item, now, false)) {
-      return portable_publish_result::no_subscription;
-    }
-    if (item->request.interface_id != source.interface_id ||
-        (item->request.cell_id && *item->request.cell_id != source.cell_id)) {
-      return portable_publish_result::no_subscription;
-    }
-    const uint64_t ordinal = item->observed_objects.fetch_add(1, std::memory_order_relaxed);
-    if (ordinal % item->request.sample_every_n != 0) {
-      item->sampled_objects.fetch_add(1, std::memory_order_relaxed);
-      return portable_publish_result::sampled;
     }
     const std::size_t chunks =
         (source.tensor.size() + item->request.maximum_chunk_bytes - 1U) / item->request.maximum_chunk_bytes;
@@ -501,6 +493,86 @@ struct portable_data_store::implementation {
     item->published_tensor_bytes.fetch_add(source.tensor.size(), std::memory_order_relaxed);
     remaining_copy_bytes -= copy_bytes;
     return portable_publish_result::published;
+  }
+
+  /// One publication's sampling for one subscription: published when the subscription takes it, sampled when its
+  /// sample_every_n skips it, no_subscription when it does not want the interface or cell or has expired.
+  portable_publish_result sample_one(subscription* item, uint32_t interface_id, uint32_t cell_id, uint64_t now) noexcept
+  {
+    if (item->lease_expiry_ns.load(std::memory_order_acquire) == 0) {
+      return portable_publish_result::no_subscription;
+    }
+    // Update active count, but never scan shared_ptr ownership on this path.
+    // Cached demand can remain conservatively fast until the next control update;
+    // producer hard floors and this copy budget still apply.
+    if (expire_if_due(item, now, false)) {
+      return portable_publish_result::no_subscription;
+    }
+    if (item->request.interface_id != interface_id || (item->request.cell_id && *item->request.cell_id != cell_id)) {
+      return portable_publish_result::no_subscription;
+    }
+    const uint64_t ordinal = item->observed_objects.fetch_add(1, std::memory_order_relaxed);
+    if (ordinal % item->request.sample_every_n != 0) {
+      item->sampled_objects.fetch_add(1, std::memory_order_relaxed);
+      return portable_publish_result::sampled;
+    }
+    return portable_publish_result::published;
+  }
+
+  portable_publication_claim claim(uint32_t interface_id, uint32_t cell_id) noexcept
+  {
+    portable_publication_claim result;
+    if (!interface_index(interface_id)) {
+      return result;
+    }
+    const uint64_t now = monotonic_ns();
+    for (std::size_t index = 0; index != slots.size(); ++index) {
+      publication_guard guard(publication_slots[index]);
+      // A slot being swapped is skipped, as publish() skips it.
+      if (!guard.acquired || publication_slots[index].borrowed == nullptr) {
+        continue;
+      }
+      if (sample_one(publication_slots[index].borrowed, interface_id, cell_id, now) ==
+          portable_publish_result::published) {
+        result.subscriptions |= uint64_t{1} << index;
+      }
+    }
+    return result;
+  }
+
+  portable_publish_result publish(const portable_publication_source& source, const portable_publication_claim& claim) noexcept
+  {
+    if (!interface_index(source.interface_id) || source.publication_sequence == 0 || source.route_epoch == 0 ||
+        source.metadata.empty() || source.metadata.data() == nullptr || source.tensor.data() == nullptr ||
+        source.metadata.size() > config.maximum_metadata_bytes || source.tensor.empty()) {
+      return portable_publish_result::invalid;
+    }
+    if (source.tensor.size() > config.maximum_object_bytes) {
+      return portable_publish_result::object_too_large;
+    }
+    portable_publish_result aggregate            = portable_publish_result::no_subscription;
+    const uint64_t          now                  = monotonic_ns();
+    uint64_t                remaining_copy_bytes = config.maximum_publication_copy_bytes;
+    for (std::size_t index = 0; index != slots.size(); ++index) {
+      if ((claim.subscriptions & (uint64_t{1} << index)) == 0) {
+        continue;
+      }
+      publication_guard guard(publication_slots[index]);
+      if (!guard.acquired || publication_slots[index].borrowed == nullptr) {
+        if (aggregate != portable_publish_result::published) {
+          aggregate = portable_publish_result::busy;
+        }
+        continue;
+      }
+      const auto result = publish_one(publication_slots[index].borrowed, source, now, remaining_copy_bytes, true);
+      if (result == portable_publish_result::published) {
+        aggregate = result;
+      } else if (aggregate != portable_publish_result::published &&
+                 result != portable_publish_result::no_subscription) {
+        aggregate = result;
+      }
+    }
+    return aggregate;
   }
 
   portable_publish_result publish(const portable_publication_source& source) noexcept
@@ -652,6 +724,17 @@ portable_interface_demand portable_data_store::demand(uint32_t interface_id) con
 portable_publish_result portable_data_store::publish(const portable_publication_source& source) noexcept
 {
   return state->publish(source);
+}
+
+portable_publication_claim portable_data_store::claim(uint32_t interface_id, uint32_t cell_id) noexcept
+{
+  return state->claim(interface_id, cell_id);
+}
+
+portable_publish_result portable_data_store::publish(const portable_publication_source& source,
+                                                     const portable_publication_claim&  claim) noexcept
+{
+  return state->publish(source, claim);
 }
 
 const char* ocudu::dapp::e3::to_string(portable_subscription_code code) noexcept

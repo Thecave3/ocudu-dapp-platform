@@ -87,10 +87,10 @@ TEST(portable_data_store_test, concurrent_removal_and_replacement_do_not_reclaim
   ASSERT_TRUE(store->subscribe(request(1)));
   const std::vector<uint8_t> metadata(16, 1), tensor(1024, 2);
   std::atomic<bool>          stop{false};
-  std::thread                producer([&] {
+  std::thread                producer([&, &producer_store = store] {
     uint64_t sequence = 1;
     while (!stop.load(std::memory_order_relaxed)) {
-      store->publish(publication(sequence++, metadata, tensor));
+      producer_store->publish(publication(sequence++, metadata, tensor));
     }
   });
   for (unsigned iteration = 0; iteration != 200; ++iteration) {
@@ -186,6 +186,56 @@ TEST(portable_data_store_test, sampling_and_cell_filter_do_not_enqueue)
   ASSERT_EQ(polled.chunks.size(), 1U);
   EXPECT_EQ(polled.chunks.front().publication_sequence, 2U);
   EXPECT_EQ(polled.subscription->sampled_objects, 1U);
+}
+
+TEST(portable_data_store_test, claims_sample_before_the_producer_reads_and_publish_only_to_the_claimed)
+{
+  auto [store, detail] = portable_data_store::create(test_config());
+  ASSERT_NE(store, nullptr) << detail;
+  // Every third object for one subscriber, every object for the other, a third on another cell.
+  auto sparse           = request(1);
+  sparse.sample_every_n = 3;
+  auto other_cell       = request(3);
+  other_cell.cell_id    = 5;
+  ASSERT_TRUE(store->subscribe(sparse));
+  ASSERT_TRUE(store->subscribe(request(2)));
+  ASSERT_TRUE(store->subscribe(other_cell));
+  const std::vector<uint8_t> metadata{1};
+  const std::vector<uint8_t> tensor(512, 3);
+
+  // Six claims on cell 0: the sparse subscriber takes objects 0 and 3, the full one all six, the cell-5 one none.
+  unsigned sparse_taken = 0;
+  for (uint64_t sequence = 1; sequence <= 6; ++sequence) {
+    const auto claim = store->claim(OCUDU_DAPP_INTERFACE_SPECTRUM_V1, 0);
+    ASSERT_FALSE(claim.empty());
+    EXPECT_EQ(store->publish(publication(sequence, metadata, tensor), claim), portable_publish_result::published);
+    sparse_taken += store->poll(make_id(1), 8).chunks.size();
+    // Polled every time, so that the shallow queue never fills.
+    EXPECT_EQ(store->poll(make_id(2), 8).chunks.size(), 1U);
+  }
+  EXPECT_EQ(sparse_taken, 2U);
+  auto polled = store->poll(make_id(3), 8);
+  ASSERT_TRUE(polled);
+  EXPECT_TRUE(polled.chunks.empty());
+  EXPECT_EQ(polled.subscription->sampled_objects, 0U);
+
+  // With the sparse subscriber alone, the claims of the objects it skips are empty: the producer does not read
+  // them, and they still advance its sampling, so it takes every third object as before (6 and 9, not 7 and 8).
+  ASSERT_TRUE(store->unsubscribe(make_id(2)));
+  const auto take = [&claimer = store] { return !claimer->claim(OCUDU_DAPP_INTERFACE_SPECTRUM_V1, 0).empty(); };
+  EXPECT_TRUE(take());  // object 6
+  EXPECT_FALSE(take()); // object 7
+  EXPECT_FALSE(take()); // object 8
+  const auto ninth = store->claim(OCUDU_DAPP_INTERFACE_SPECTRUM_V1, 0);
+  ASSERT_FALSE(ninth.empty());
+  EXPECT_EQ(store->publish(publication(9, metadata, tensor), ninth), portable_publish_result::published);
+  polled = store->poll(make_id(1), 8);
+  ASSERT_TRUE(polled);
+  ASSERT_EQ(polled.chunks.size(), 1U);
+  EXPECT_EQ(polled.chunks.front().publication_sequence, 9U);
+  EXPECT_EQ(polled.subscription->sampled_objects, 6U);
+  // Nobody subscribes to the SRS-ISAC interface.
+  EXPECT_TRUE(store->claim(0x00010002, 0).empty());
 }
 
 TEST(portable_data_store_test, drop_policies_preserve_whole_object_boundaries)

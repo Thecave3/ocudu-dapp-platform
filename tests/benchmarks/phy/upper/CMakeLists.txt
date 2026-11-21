@@ -11,3 +11,7 @@ add_subdirectory(equalization)
 add_subdirectory(precoding)
 add_subdirectory(sequence_generators)
 add_subdirectory(signal_processors)
+
+if(ENABLE_DAPP)
+  add_subdirectory(dapp)
+endif()

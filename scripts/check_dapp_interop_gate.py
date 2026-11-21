@@ -46,6 +46,10 @@ REQUIRED = {
         "portable_data_store_test.fanout_copy_budget_drops_whole_objects_and_rotates_admission",
         "portable_data_store_test.concurrent_removal_and_replacement_do_not_reclaim_a_borrowed_producer_slot",
         "dapp_telemetry_isolation.no_producer_allocation",
+        "dapp_e3_cli.cross_language",
+        "dapp_package_signature.runtime_policy_reload_is_monotonic_and_keeps_original_immutable",
+        "dapp_package_signature.runtime_catalog_verifies_then_admits_without_loading_and_replays_transactions",
+        "dapp_package_signature.special_files_never_wait_for_a_fifo_writer",
     },
     # Any runner (no kernel SCTP needed): both libe3 variants over the ZMQ link layer (APER and Protobuf),
     # libe3's encoder vectors against our codecs, and the schema-level checks.

@@ -67,6 +67,10 @@ add_executable(upper_phy_rx_symbol_handler_test upper_phy_rx_symbol_handler_test
 target_link_libraries(upper_phy_rx_symbol_handler_test ocudu_upper_phy ocudu_phy_support ocudulog GTest::gtest GTest::gtest_main)
 gtest_discover_tests(upper_phy_rx_symbol_handler_test)
 
+if(ENABLE_DAPP)
+  add_subdirectory(dapp)
+endif()
+
 if(CUDA_ACCEL_FOUND)
   add_executable(pdsch_grid_output_strategy_test pdsch_grid_output_strategy_test.cpp)
   target_include_directories(pdsch_grid_output_strategy_test PRIVATE

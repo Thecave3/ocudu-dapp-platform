@@ -18,12 +18,17 @@
 #include "ocudu/ran/rnti.h"
 #include "ocudu/ran/sch/modulation_scheme.h"
 #include "ocudu/ran/slot_point.h"
+#include <complex>
+#include <memory>
 
 namespace ocudu {
+
+class pusch_resource_loan_provider;
 
 class pusch_codeword_buffer;
 class pusch_demodulator_notifier;
 class resource_grid_reader;
+class pusch_inline_receiver;
 
 /// \brief PUSCH demodulator interface.
 ///
@@ -37,6 +42,8 @@ class pusch_demodulator
 public:
   /// Parameters defining the demodulation procedure of a PUSCH transmission.
   struct configuration {
+    /// DU-local cell identifier, used to attribute the inline receiver invocations.
+    uint32_t cell_id = 0;
     /// Radio Network Temporary Identifier, see parameter \f$n_{RNTI}\f$ in TS38.211 Section 6.3.1.1.
     rnti_t rnti;
     /// Allocation CRB list: the entries set to true are used for transmission.
@@ -60,6 +67,10 @@ public:
     unsigned dmrs_scrambling_id;
     /// DMRS sequence initialization, see parameter \f$n_{SCID}\f$ in TS38.211 Section 6.4.1.1.1.1. Values {0, 1}.
     bool n_scid;
+    /// DM-RS amplitude relative to PUSCH data symbols.
+    float dmrs_scaling = 1.0F;
+    /// Cyclic prefix used to derive the number of symbols per slot.
+    cyclic_prefix c_prefix = cyclic_prefix::NORMAL;
     /// Number of transmit layers.
     unsigned nof_tx_layers;
     /// \brief Direct current position.
@@ -89,6 +100,8 @@ public:
     std::optional<unsigned> n_rapid;
     /// Resident accelerator handoff options.
     pusch_resident_demodulation_config resident;
+    /// Borrowed only during demodulate(); acquire a loan before any deferred use of host-owned resources.
+    pusch_resource_loan_provider* resource_owner = nullptr;
   };
 
   /// Default destructor.
@@ -127,11 +140,22 @@ public:
   /// \brief Checks if resident accelerator mode is currently enabled.
   virtual bool is_resident_mode_enabled() const { return false; }
 
+  /// \brief Installs an inline receiver during dependency construction, before any demodulation.
+  /// \return True if the demodulator supports inline receivers and bound this one.
+  virtual bool install_inline_receiver(std::shared_ptr<pusch_inline_receiver>) { return false; }
+
   /// \brief Gets resident softbit buffer information from the last demodulation.
   virtual resident_softbit_buffer get_resident_softbits() const { return {}; }
+  /// After synchronous resident decoder return and CPU diagnostics; retain the originating dependency through this call.
+  virtual void finish_resident_consumers() {}
 
   /// \brief Returns true if the last resident-mode demodulation recovered through the host codeword buffer.
   virtual bool used_host_codeword_fallback() const { return false; }
+
+  /// True only for a failed inline replacement whose producer/side streams were successfully drained.
+  /// No softbits were submitted to the decoder. Caller must settle UCI/diagnostics and discard the configured TB.
+  /// Not permission to retire a native completion ticket or release independently owned resources.
+  virtual bool discarded_inline_input() const { return false; }
 
   /// Gets compact UCI LLRs from the last demodulation.
   virtual resident_uci_buffer get_resident_uci() const { return {}; }
@@ -158,6 +182,33 @@ public:
   /// \param[in] notifier The demodulator notifier to report stats to.
   /// \return SINR readback time in microseconds.
   virtual float report_deferred_sinr(pusch_demodulator_notifier& notifier) { return 0; }
+
+  /// Reports the device completion of the last grant to its inline receiver, after accelerator synchronization.
+  virtual void report_deferred_inline_receiver_completion() {}
+
+  /// Enables the opt-in stage diagnostics of the inline receiver. This must be configured before concurrent processing
+  /// starts.
+  virtual void enable_inline_receiver_diagnostic_timing(bool) {}
+
+  /// Returns opaque stage timing tokens for a fixed resident completion slot.
+  virtual inline_receiver_diagnostic_timing get_inline_receiver_diagnostic_timing(unsigned) const { return {}; }
+
+  /// \brief Enable equalized-symbol capture for the next demodulation (constellation diagnostics).
+  ///
+  /// GPU-resident paths may leave the buffer empty: diagnostics are best-effort.
+  virtual void enable_symbol_capture() {}
+
+  /// Disable equalized-symbol capture.
+  virtual void disable_symbol_capture() {}
+
+  /// Captured equalized symbols from the last demodulate() when capture was enabled.
+  /// Non-blocking: may return empty if async D2H is still in flight (call again after
+  /// \ref wait_captured_symbols from the decoder pre-join path).
+  virtual span<const std::complex<float>> get_captured_symbols() const { return {}; }
+
+  /// Wait for any in-flight constellation D2H to finish. Safe from decoder pre-join
+  /// (off the slot-critical path). Default is a no-op for CPU paths.
+  virtual void wait_captured_symbols() {}
 };
 
 } // namespace ocudu

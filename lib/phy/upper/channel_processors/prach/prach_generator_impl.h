@@ -30,12 +30,6 @@ private:
   /// Temporary sequence.
   std::vector<cf_t> sequence;
 
-  /// Calculates sequence number \f$u\f$ as per TS38.211 Table 6.3.3.1-3.
-  static unsigned get_sequence_number_long(unsigned root_sequence_index);
-
-  /// Calculates sequence number \f$u\f$ as per TS38.211 Table 6.3.3.1-4.
-  static unsigned get_sequence_number_short(unsigned root_sequence_index);
-
   /// \brief Generates the sequence \f$y_{u,v}\f$ for long preambles.
   /// \param[in] u   Sequence number.
   /// \param[in] C_v Sequence shift.
@@ -49,6 +43,12 @@ private:
   span<const cf_t> generate_y_u_v_short(unsigned u, unsigned C_v);
 
 public:
+  /// Calculates sequence number \f$u\f$ as per TS38.211 Table 6.3.3.1-3.
+  static unsigned get_sequence_number_long(unsigned root_sequence_index);
+
+  /// Calculates sequence number \f$u\f$ as per TS38.211 Table 6.3.3.1-4.
+  static unsigned get_sequence_number_short(unsigned root_sequence_index);
+
   prach_generator_impl() : sequence(LONG)
   {
     // Do nothing.

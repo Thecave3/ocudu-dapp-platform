@@ -15,6 +15,8 @@ maxItems      INTEGER ::= 1024
 maxValueBytes INTEGER ::= 1048576
 maxDataChunks INTEGER ::= 8
 maxDataChunkBytes INTEGER ::= 65536
+-- Keeps a full route table below the 16 KiB open-type fragment every APER decoder handles.
+maxPuschRoutes INTEGER ::= 512
 
 Identifier ::= OCTET STRING (SIZE (16))
 Hash256 ::= OCTET STRING (SIZE (32))
@@ -70,6 +72,35 @@ PuschProfile ::= SEQUENCE {
   ...
 }
 
+SrsProfile ::= SEQUENCE {
+  maxRxPorts        INTEGER (1..8),
+  maxTxPorts        INTEGER (1..4),
+  maxSequenceLength INTEGER (1..1632),
+  combMask          INTEGER (1..3),
+  ...
+}
+
+PrachProfile ::= SEQUENCE {
+  maxRxPorts        INTEGER (1..8),
+  formatMask        INTEGER (1..2047),
+  restrictedSetMask INTEGER (1..7),
+  ...
+}
+
+ChannelEmulatorProfile ::= SEQUENCE {
+  maxPorts          INTEGER (1..8),
+  maxSubcarriers    INTEGER (1..3300),
+  directionMask     INTEGER (1..7),
+  ...
+}
+
+PucchProfile ::= SEQUENCE {
+  maxRxPorts        INTEGER (1..8),
+  formatMask        INTEGER (1..31),
+  maxPrb            INTEGER (1..16),
+  ...
+}
+
 InterfaceRecord ::= SEQUENCE {
   interfaceId      INTEGER (1..4294967295),
   interfaceMajor   INTEGER (0..65535),
@@ -81,7 +112,11 @@ InterfaceRecord ::= SEQUENCE {
   puschProfile     PuschProfile OPTIONAL,
   ...,
   bindingRequirement BindingRequirement OPTIONAL,
-  bindingState       BindingState OPTIONAL
+  bindingState       BindingState OPTIONAL,
+  srsProfile         SrsProfile OPTIONAL,
+  prachProfile       PrachProfile OPTIONAL,
+  channelEmulatorProfile ChannelEmulatorProfile OPTIONAL,
+  pucchProfile       PucchProfile OPTIONAL
 }
 
 PackageRecord ::= SEQUENCE {
@@ -520,6 +555,58 @@ RequestHeader ::= SEQUENCE {
   ...
 }
 
+-- Explicitly admit one locally staged signed native bundle, without loading it.
+-- The host pins catalog root and trust-store path; neither is supplied remotely.
+CatalogAdmit ::= SEQUENCE {
+  packageId Identifier,
+  ...
+}
+
+-- Per-UE routing of Class-A PUSCH grants between active channel-estimator, equalizer and
+-- receiver dApp instances and the stock receiver. An entry names an instance; the host resolves it
+-- to the hook point that instance occupies and re-resolves on every (de)activation, so an entry
+-- whose instance is not active selects the stock receiver. UEs without an entry follow the default.
+-- primary is the behaviour without routing: the first instance of each hook, with the usual
+-- equalizer/receiver exclusivity.
+PuschRouteTarget ::= CHOICE {
+  primary      NULL,
+  conventional NULL,
+  instance     Identifier,
+  ...
+}
+PuschRouteEntry ::= SEQUENCE {
+  cellIndex INTEGER (0..65534) OPTIONAL, -- DU-local cell (CellDescriptor.cellId); absent: every cell
+  rnti      INTEGER (1..65519),          -- C-RNTI
+  target    PuschRouteTarget,
+  ...
+}
+-- query returns the table. replace sets the default (absent: primary) and every entry. update
+-- inserts or overwrites the given entries; an entry targeting primary removes that UE. clear
+-- removes every entry and resets the default to primary.
+PuschRoutingAction ::= ENUMERATED { query(0), replace(1), update(2), clear(3), ... }
+PuschRouting ::= SEQUENCE {
+  action        PuschRoutingAction,
+  defaultTarget PuschRouteTarget OPTIONAL,
+  entries       SEQUENCE (SIZE (0..maxPuschRoutes)) OF PuschRouteEntry OPTIONAL,
+  ...
+}
+PuschRouteHook ::= ENUMERATED { channelEstimator(0), equalizer(1), receiver(2), ... }
+PuschRouteBinding ::= SEQUENCE {
+  instanceId Identifier,
+  hook       PuschRouteHook,
+  slot       INTEGER (0..7),
+  ...
+}
+PuschRoutingResult ::= SEQUENCE {
+  generation         Generation,
+  slotsPerHook       INTEGER (1..8),
+  defaultTarget      PuschRouteTarget,
+  entries            SEQUENCE (SIZE (0..maxPuschRoutes)) OF PuschRouteEntry,
+  bindings           SEQUENCE (SIZE (0..24)) OF PuschRouteBinding,
+  unavailableLookups Counter, -- grants whose entry named an inactive instance (served by the stock receiver)
+  ...
+}
+
 ManagementOperation ::= CHOICE {
   inventory InventoryQuery,
   lifecycle LifecycleControl,
@@ -535,7 +622,9 @@ ManagementOperation ::= CHOICE {
   dataPoll DataPollQuery,
   ...,
   ranControl RanControl,
-  cellInfo CellInfoQuery
+  cellInfo CellInfoQuery,
+  catalogAdmit CatalogAdmit,
+  puschRouting PuschRouting
 }
 ManagementRequest ::= SEQUENCE { header RequestHeader, operation ManagementOperation, ... }
 
@@ -550,7 +639,8 @@ ManagementPayload ::= CHOICE {
   dataSubscriptions DataSubscriptionResult,
   dataPublications DataPublicationResult,
   ...,
-  cellInfo CellInfoResult
+  cellInfo CellInfoResult,
+  puschRouting PuschRoutingResult
 }
 ManagementResponse ::= SEQUENCE {
   transactionId Identifier,
