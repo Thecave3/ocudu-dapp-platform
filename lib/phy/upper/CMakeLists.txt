@@ -64,7 +64,7 @@ add_library(ocudu_uplink_processor
         uplink_processor_impl.cpp
         uplink_processor_pool_impl.cpp
         uplink_request_processor_impl.cpp)
-target_link_libraries(ocudu_uplink_processor ocudu_channel_processors)
+target_link_libraries(ocudu_uplink_processor ocudu_channel_processors ocudu_seams)
 
 set(OCUDU_UPPER_PHY_SOURCES
         diagnostics/zmq_diag_wire_format.cpp

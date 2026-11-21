@@ -18,6 +18,7 @@
 #include "ocudu/scheduler/slot_control/slot_time.h"
 #include <array>
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -82,6 +83,24 @@ struct cell_config {
   uint64_t nci = 0;
 };
 
+/// \brief IQ format of the SRS copies, as the U-plane of O-RAN.WG4.CUS states it.
+///
+/// The fronthaul of the DU decompresses the SRS into the resource grid; the copy compresses the grid again with this
+/// format.
+struct srs_copy_format {
+  /// Compression method, the values of \c udCompMeth of O-RAN.WG4.CUS, Section 8.3.3.13.
+  enum class method : uint8_t { none = 0, block_floating_point = 1 };
+
+  method compression = method::block_floating_point;
+  /// IQ bit width, from 1 to 16 (from 2 for block floating point).
+  unsigned iq_width = 9;
+  /// \brief Whether the compression of the SRS is static, as the M-Plane configures it.
+  ///
+  /// A static format leaves \c udCompHdr out of the sections, as per O-RAN.WG4.CUS, Table 8.3.2-1; otherwise each
+  /// section carries it.
+  bool static_compression = true;
+};
+
 /// Parameters of the core.
 struct service_config {
   /// Slot control plane of the scheduler: source of the measurements and of the slot time stamps. Without it the core
@@ -103,6 +122,11 @@ struct service_config {
   uint32_t maximum_indication_bytes = 8000;
   /// [Implementation-defined] Largest number of CSI reports that wait for the core.
   uint32_t csi_queue_records = 4096;
+  /// IQ format of the SRS copies of REPORT style 1.
+  srs_copy_format srs_copy;
+  /// [Implementation-defined] Largest number of SRS receptions that wait for the core. Each holds a slot of the bulk
+  /// area of seam srs.raw, which has \c seams::srs_raw_bulk_slots.
+  uint32_t srs_queue_records = 16;
   /// CONTROL services. They need the slot control plane.
   control_config control;
   /// \brief Whether the DU runs in the process of its CU-UP.
@@ -136,6 +160,11 @@ public:
   virtual ~report_sink() = default;
 
   virtual void on_report(const report& indication) noexcept = 0;
+
+  /// \brief Returns the largest indication header and message, in octets together, that the sink can send.
+  ///
+  /// The core does not hand a larger indication to the sink, and counts it.
+  virtual size_t maximum_report_bytes() const noexcept { return SIZE_MAX; }
 };
 
 /// \brief Subscription to a report. Destroying it ends the reports: the sink is not called after the destructor
@@ -210,6 +239,16 @@ struct service_stats {
   uint64_t nof_unknown_hol = 0;
   /// CSI reports dropped because the queue of the core was full.
   uint64_t nof_dropped_csi = 0;
+  /// SRS receptions copied into at least one indication.
+  uint64_t nof_srs_copies = 0;
+  /// SRS receptions dropped because the queue of the core was full.
+  uint64_t nof_dropped_srs = 0;
+  /// SRS receptions whose copy was gone from the bulk area of seam srs.raw when the core read it.
+  uint64_t nof_expired_srs = 0;
+  /// SRS receptions whose RNTI the core could not attribute to a UE of the DU.
+  uint64_t nof_srs_without_ue = 0;
+  /// Indications not handed to a sink because they exceed what it can send (\c report_sink::maximum_report_bytes()).
+  uint64_t nof_oversized_reports = 0;
   /// Reports that could not be encoded.
   uint64_t nof_encode_failures = 0;
   /// DRBs of the CU-UP whose PDCP buffer status the core could not attribute to a UE of the DU, because seam

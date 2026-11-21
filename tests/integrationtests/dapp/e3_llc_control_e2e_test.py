@@ -196,11 +196,18 @@ def run(client, nof_controls):
     subscription = llc.subscribe_measurements(
         client, measurements=("dl-rlc-buffer-status", "dl-harq-statistics"), time_alignment=TimeAlignment(every_n_slots=1)
     )
-    newest = latest_buffer(client, wait_s=20.0)
-    require(newest is not None, "no DL RLC buffer status of the data radio bearer arrives")
+    # The bearer exists from the creation of the UE; the test mode fills it when it schedules the RRC Setup of the
+    # UE, a few slots later. A subscription that the DU accepts before the cell runs (a PHY whose start takes
+    # seconds) sees those slots, with an empty bearer.
+    deadline = time.monotonic() + 20.0
+    while True:
+        newest = latest_buffer(client, wait_s=max(0.0, deadline - time.monotonic()))
+        require(newest is not None, "no DL RLC buffer status of the data radio bearer arrives")
+        if newest[1].buffer_bytes > 0:
+            break
+        require(time.monotonic() < deadline, "the bearer has no data")
     ue = newest[1].ue
     require(ue.rnti == TEST_RNTI, f"unexpected UE {ue}")
-    require(newest[1].buffer_bytes > 0, "the bearer has no data")
     report["ue"] = {"gnb_cu_ue_f1ap_id": ue.gnb_cu_ue_f1ap_id, "rnti": ue.rnti, "lcid": DRB_LCID}
 
     # A grant for a channel that is not delegated is not executed.

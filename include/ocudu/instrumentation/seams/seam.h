@@ -77,6 +77,9 @@ enum class seam_id : uint16_t {
   rlc_event = 28,
   /// Setup, F1-U tunnel change and removal of a DRB in the CU-UP and in the DU.
   bearer_identity = 29,
+  /// Resource elements of the SRS received in a slot, per receive port and SRS symbol. The record references a slot of
+  /// the bulk area of the seam (\c seam_bulk_area), which holds the resource elements.
+  srs_raw = 30,
   /// Number of seams.
   count
 };
@@ -94,7 +97,7 @@ constexpr size_t max_record_payload_bytes = 256;
 constexpr size_t max_variable_record_payload_bytes = 8192;
 
 /// Layer of the RAN that hosts a seam.
-enum class seam_layer : uint8_t { registry, scheduler, fapi, du_manager, cu_cp, mac, rlc, pdcp, cu_up };
+enum class seam_layer : uint8_t { registry, scheduler, fapi, du_manager, cu_cp, mac, rlc, pdcp, cu_up, phy };
 
 /// Event that produces the records of a seam.
 enum class seam_trigger : uint8_t {
@@ -150,8 +153,9 @@ namespace detail {
 /// Per-seam armed flags. Written by the registry only, thus the cache line that holds them stays shared.
 extern std::atomic<uint8_t> armed_flags[nof_seams];
 
-/// Filters, timestamps and copies a record into the ring of the seam. Never blocks and never allocates.
-void push(seam_id id, const seam_point& where, const void* payload, size_t payload_bytes) noexcept;
+/// \brief Filters, timestamps and copies a record into the ring of the seam. Never blocks and never allocates.
+/// \return True if the record is in the ring, false if it was filtered out or dropped.
+bool push(seam_id id, const seam_point& where, const void* payload, size_t payload_bytes) noexcept;
 
 /// Adds \c count samples of the copy time of a seam, as \c push does for one record out of its sampling period. For
 /// the tests of the statistics.
@@ -176,6 +180,18 @@ void emit(const Record& record, const seam_point& where = {}) noexcept
   static_assert(std::is_trivially_copyable_v<Record>, "A seam record is a trivially copyable type");
   static_assert(sizeof(Record) <= max_record_payload_bytes, "A seam record exceeds the largest payload");
   detail::push(Record::id, where, &record, sizeof(Record));
+}
+
+/// \brief Copies a typed record into the ring of its seam and tells whether it got there.
+///
+/// For a record that references a resource of its producer (a slot of a bulk area), which the producer releases when
+/// the record does not reach the ring.
+template <typename Record>
+bool try_emit(const Record& record, const seam_point& where = {}) noexcept
+{
+  static_assert(std::is_trivially_copyable_v<Record>, "A seam record is a trivially copyable type");
+  static_assert(sizeof(Record) <= max_record_payload_bytes, "A seam record exceeds the largest payload");
+  return detail::push(Record::id, where, &record, sizeof(Record));
 }
 
 } // namespace seams

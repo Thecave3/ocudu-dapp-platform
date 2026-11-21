@@ -3,7 +3,7 @@
 
 # Transport-neutral cores of RAN functions: one implementation of a service model, which the E2 agent and the E3 agent
 # each serve through an adapter.
-add_library(ocudu_llc_service STATIC llc/llc_service.cpp llc/llc_control_executor.cpp)
+add_library(ocudu_llc_service STATIC llc/llc_service.cpp llc/llc_control_executor.cpp llc/llc_srs_copy.cpp)
 set_target_properties(ocudu_llc_service PROPERTIES POSITION_INDEPENDENT_CODE ON)
 target_link_libraries(ocudu_llc_service
         PUBLIC ocudu_ran ocudu_support

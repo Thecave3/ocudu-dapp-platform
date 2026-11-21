@@ -36,6 +36,19 @@ if (TARGET ocudu_doa_estimator)
     gtest_discover_tests(srs_estimator_test)
 endif (TARGET ocudu_doa_estimator)
 
+add_executable(srs_raw_copy_test srs/srs_raw_copy_test.cpp)
+target_link_libraries(srs_raw_copy_test ocudu_srs_estimator ocudu_phy_support ocudu_seams ocudulog GTest::gtest
+        GTest::gtest_main)
+if(CUDA_ACCEL_FOUND)
+    target_include_directories(srs_raw_copy_test PRIVATE ${PROJECT_SOURCE_DIR}/lib/phy/upper)
+    target_link_libraries(srs_raw_copy_test ocudu_upper_phy CUDA::cudart)
+    target_compile_definitions(srs_raw_copy_test PRIVATE ENABLE_CUDA)
+    # Serialise GPU tests: the CUDA runtime rejects allocations while several exclusive device contexts are active.
+    gtest_discover_tests(srs_raw_copy_test PROPERTIES RESOURCE_LOCK ocudu_cuda_device)
+else()
+    gtest_discover_tests(srs_raw_copy_test)
+endif()
+
 if(CUDA_ACCEL_FOUND)
     add_executable(srs_estimator_cuda_test srs/srs_estimator_cuda_test.cpp)
     target_include_directories(srs_estimator_cuda_test PRIVATE ${PROJECT_SOURCE_DIR}/lib/phy/upper ${CUDA_ACCEL_INCLUDE_DIRS})

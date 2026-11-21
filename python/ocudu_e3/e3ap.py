@@ -1121,6 +1121,15 @@ class E3Client:
                 complete.radio_time = indication.radio_time
                 complete.by_reference = descriptor
                 return complete
+            if isinstance(indication, e3llc.LlcIndication):
+                # The row holds the E2SM-LLC indication message; the payload carried the header.
+                complete = e3llc.decode_e2sm_indication(indication.header, data)
+                complete.telemetry_id = indication.telemetry_id
+                complete.sequence = sequence
+                complete.subscription_id = subscription_id
+                complete.radio_time = indication.radio_time
+                complete.by_reference = descriptor
+                return complete
             if isinstance(indication, RawIndication):
                 indication.record = data
             elif isinstance(indication, isac.IsacIndication):

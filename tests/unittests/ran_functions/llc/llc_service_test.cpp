@@ -2,9 +2,12 @@
 // SPDX-License-Identifier: BSD-3-Clause-Open-MPI
 
 #include "llc_test_doubles.h"
+#include "ocudu/adt/complex.h"
+#include "ocudu/instrumentation/seams/seam_bulk_area.h"
 #include "ocudu/instrumentation/seams/seam_drain_worker.h"
 #include "ocudu/instrumentation/seams/seam_point_helpers.h"
 #include "ocudu/instrumentation/seams/seam_records.h"
+#include <cmath>
 #include <gtest/gtest.h>
 #include <map>
 
@@ -75,8 +78,8 @@ protected:
 
   admission subscribe(std::vector<uint8_t>           trigger,
                       std::vector<uint8_t>           action,
-                      collecting_sink&               sink,
-                      std::optional<slot_alignment>  alignment = std::nullopt,
+                      report_sink&                   sink,
+                      std::optional<slot_alignment>  alignment  = std::nullopt,
                       std::optional<du_cell_index_t> cell_index = std::nullopt)
   {
     subscription_request request;
@@ -210,13 +213,17 @@ TEST_F(llc_service_test, requests_that_cannot_be_served_are_refused)
   EXPECT_EQ(check({}, rlc_action), refusal::event_trigger_not_supported);
   EXPECT_EQ(check(periodic_trigger(10), {0xff, 0xff}), refusal::action_not_supported);
 
-  // SRS is not copied.
+  // The copy is of the information whose arrival triggers it, of one type.
   e2sm_llc_event_trigger_s trigger;
   auto&                    event = trigger.ric_event_trigger_formats.emplace<e2sm_llc_event_trigger_format1_s>();
   event.msg_list.push_back({1, lower_layers_info_type_e::srs, std::nullopt, std::nullopt});
-  EXPECT_EQ(check(pack_llc(trigger), copy_action()), refusal::event_trigger_not_supported);
-  EXPECT_NE(detail.find("SRS"), std::string::npos);
+  EXPECT_EQ(check(pack_llc(trigger), copy_action(lower_layers_info_type_e::srs)), refusal::none) << detail;
+  EXPECT_EQ(check(pack_llc(trigger), copy_action()), refusal::action_not_supported);
   EXPECT_EQ(check(csi_trigger(), copy_action(lower_layers_info_type_e::srs)), refusal::action_not_supported);
+  event.msg_list[0].logical_or = logical_or_e::true_value;
+  event.msg_list.push_back({2, lower_layers_info_type_e::csi, std::nullopt, std::nullopt});
+  EXPECT_EQ(check(pack_llc(trigger), copy_action(lower_layers_info_type_e::srs)), refusal::event_trigger_not_supported);
+  EXPECT_NE(detail.find("SRS"), std::string::npos);
 
   // Two events connected by "and".
   event.msg_list.clear();
@@ -280,6 +287,7 @@ TEST_F(llc_service_test, requests_that_cannot_be_served_are_refused)
   EXPECT_EQ(service->stats().nof_streams, 0U);
   EXPECT_TRUE(cell().periods.empty());
   EXPECT_EQ(seams::seam_registry::instance().nof_subscribers(seams::seam_id::uci_csi_raw), 0U);
+  EXPECT_EQ(seams::seam_registry::instance().nof_subscribers(seams::seam_id::srs_raw), 0U);
   EXPECT_EQ(seams::seam_registry::instance().nof_subscribers(seams::seam_id::rlc_dl_buffer_state), 0U);
 }
 
@@ -859,6 +867,214 @@ TEST_F(llc_service_test, csi_reports_are_copied_as_received)
   // The seam is armed only while a subscription wants copies.
   admitted.admitted.reset();
   EXPECT_FALSE(seams::armed(seams::seam_id::uci_csi_raw));
+}
+
+/// Sink that sends indications of at most a given size, as the E2 agent does.
+class limited_sink final : public report_sink
+{
+public:
+  explicit limited_sink(size_t limit_) : limit(limit_) {}
+  void   on_report(const report& indication) noexcept override { inner.on_report(indication); }
+  size_t maximum_report_bytes() const noexcept override { return limit; }
+
+  collecting_sink inner;
+  const size_t    limit;
+};
+
+/// Reports that the DU UE manager made a UE with a C-RNTI in cell 0.
+void emit_du_ue(uint32_t ue_index, uint16_t crnti, uint8_t event = seams::ue_identity_record::event_add)
+{
+  seams::ue_identity_record record{};
+  record.source = seams::ue_identity_record::source_du;
+  record.event  = event;
+  record.valid  = seams::ue_identity_record::valid_du_ue_index | seams::ue_identity_record::valid_crnti |
+                 seams::ue_identity_record::valid_pcell_index;
+  record.du_ue_index = ue_index;
+  record.crnti       = crnti;
+  record.pcell_index = 0;
+  seams::emit(record);
+}
+
+/// Value of a resource element of an SRS copy.
+cbf16_t srs_value(unsigned port, unsigned symbol, unsigned re)
+{
+  return cbf16_t(cf_t(0.25F * std::cos(0.1F * static_cast<float>(re + 7 * symbol)) / static_cast<float>(port + 1),
+                      0.25F * std::sin(0.1F * static_cast<float>(re + 3 * port))));
+}
+
+/// Emits a copy of an SRS reception as the PHY does: the resource elements in a slot of the bulk area, the record in
+/// the ring.
+bool emit_srs(uint16_t   rnti,
+              slot_point slot,
+              unsigned   nof_ports,
+              unsigned   nof_symbols,
+              unsigned   start_prb,
+              unsigned   nof_prbs)
+{
+  // The PHY copies behind the hook of the seam.
+  seams::seam_bulk_area* area = seams::seam_bulk_area::of(seams::seam_id::srs_raw);
+  if (area == nullptr or not seams::armed(seams::seam_id::srs_raw)) {
+    return false;
+  }
+  const unsigned nof_re = nof_prbs * 12;
+  const size_t   bytes  = static_cast<size_t>(nof_ports) * nof_symbols * nof_re * sizeof(cbf16_t);
+  auto           held   = area->acquire(bytes);
+  if (not held.has_value()) {
+    return false;
+  }
+  auto* out = reinterpret_cast<cbf16_t*>(held->bytes.data());
+  for (unsigned port = 0; port != nof_ports; ++port) {
+    for (unsigned symbol = 0; symbol != nof_symbols; ++symbol) {
+      for (unsigned re = 0; re != nof_re; ++re) {
+        *out++ = srs_value(port, symbol, re);
+      }
+    }
+  }
+  area->publish(*held);
+  seams::srs_raw_record record{};
+  record.bulk_slot       = held->slot;
+  record.bulk_generation = held->generation;
+  record.bulk_bytes      = static_cast<uint32_t>(bytes);
+  record.start_prb       = static_cast<uint16_t>(start_prb);
+  record.nof_prbs        = static_cast<uint16_t>(nof_prbs);
+  record.grid_prbs       = 273;
+  record.start_symbol    = 12;
+  record.nof_symbols     = static_cast<uint8_t>(nof_symbols);
+  record.nof_rx_ports    = static_cast<uint8_t>(nof_ports);
+  record.nof_tx_ports    = 1;
+  record.comb_size       = 2;
+  for (unsigned port = 0; port != nof_ports; ++port) {
+    record.rx_ports[port] = static_cast<uint8_t>(port);
+  }
+  if (not seams::try_emit(record, seams::make_seam_point(0, slot, to_rnti(rnti)))) {
+    area->cancel(*held);
+    return false;
+  }
+  return true;
+}
+
+// LLC-03: an SRS reception of a UE that a condition names is copied per receive antenna and SRS symbol, as U-plane
+// sections, under the identifier of the condition; the copy of a UE that no condition names is not made.
+TEST_F(llc_service_test, srs_receptions_are_copied_per_antenna_and_symbol)
+{
+  // UE 101 has DU UE index 1 and C-RNTI 0x4602; UE 100 has index 0 and C-RNTI 0x4601.
+  emit_du_ue(0, 0x4601);
+  emit_du_ue(1, 0x4602);
+  e2sm_llc_event_trigger_s trigger;
+  auto&                    event = trigger.ric_event_trigger_formats.emplace<e2sm_llc_event_trigger_format1_s>();
+  event.msg_list.push_back({7, lower_layers_info_type_e::srs, std::nullopt, std::nullopt});
+  event.msg_list[0].associated_ue_info.emplace().ue_info_list.resize(1);
+  event.msg_list[0].associated_ue_info->ue_info_list[0].ue_type = du_ue_id(101);
+
+  collecting_sink sink;
+  limited_sink    small(100);
+  EXPECT_FALSE(seams::armed(seams::seam_id::srs_raw));
+  auto admitted = subscribe(pack_llc(trigger), copy_action(lower_layers_info_type_e::srs), sink);
+  ASSERT_NE(admitted.admitted, nullptr) << admitted.detail;
+  EXPECT_EQ(admitted.admitted->style(), report_style::information_copy);
+  ASSERT_TRUE(seams::armed(seams::seam_id::srs_raw));
+  EXPECT_FALSE(seams::armed(seams::seam_id::uci_csi_raw));
+  // The same report through a sink that cannot send it.
+  auto second = subscribe(pack_llc(trigger), copy_action(lower_layers_info_type_e::srs), small);
+  ASSERT_NE(second.admitted, nullptr) << second.detail;
+  EXPECT_EQ(service->stats().nof_streams, 1U);
+  seams::seam_bulk_area* area = seams::seam_bulk_area::of(seams::seam_id::srs_raw);
+  ASSERT_NE(area, nullptr);
+
+  cell().start_slot(100 * 20 + 12);
+  const slot_point sl_rx(subcarrier_spacing::kHz30, 100, 8);
+  // The identity of the UEs reaches the core first: the drain worker may wait for up to 100 ms with UE records only.
+  std::this_thread::sleep_for(std::chrono::milliseconds(150));
+  ASSERT_TRUE(emit_srs(0x4602, sl_rx, 4, 2, 10, 51));
+  // UE 100 is named by no condition, and C-RNTI 0x4999 by no UE.
+  ASSERT_TRUE(emit_srs(0x4601, sl_rx, 4, 2, 10, 51));
+  ASSERT_TRUE(emit_srs(0x4999, sl_rx, 4, 2, 10, 51));
+
+  ASSERT_TRUE(sink.wait_for(1));
+  std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  const auto reports = sink.take();
+  ASSERT_EQ(reports.size(), 1U);
+  EXPECT_EQ(reports[0].style, report_style::information_copy);
+  EXPECT_EQ(reports[0].slot.sfn, 100);
+  EXPECT_EQ(reports[0].slot.slot, 8);
+  e2sm_llc_ind_hdr_s header;
+  ASSERT_TRUE(unpack_llc(header, reports[0].header));
+  EXPECT_EQ(header.ric_event_trigger_condition_id, 7);
+  e2sm_llc_ind_msg_s message;
+  ASSERT_TRUE(unpack_llc(message, reports[0].message));
+  const auto& format1 = std::get<e2sm_llc_ind_msg_format1_s>(message.ric_ind_msg_formats);
+  EXPECT_EQ(format1.slot_time_stamp.slot_info.sfn, 100);
+  EXPECT_EQ(format1.slot_time_stamp.slot_info.slot_index, 8);
+  const auto& srs = std::get<srs_s>(format1.lower_layers_info_type);
+  ASSERT_EQ(srs.srs_receive_ant_list.size(), 4U);
+  for (const auto& antenna : srs.srs_receive_ant_list) {
+    ASSERT_EQ(antenna.srs_symbol_list.size(), 2U);
+    for (const auto& symbol : antenna.srs_symbol_list) {
+      // Block floating point of 9 bits, static: udCompHdr 0x91 in the element, and not in the section.
+      EXPECT_EQ(symbol.srs_compression_hdr, 0x91);
+      const std::vector<uint8_t> raw(symbol.raw_srs.begin(), symbol.raw_srs.end());
+      ASSERT_EQ(raw.size(), 4U + 51U * 28U);
+      // sectionId 0, rb 0, symInc 0, startPrbu 10, numPrbu 51.
+      EXPECT_EQ(raw[0], 0x00);
+      EXPECT_EQ(raw[1], 0x00);
+      EXPECT_EQ(raw[2], 10);
+      EXPECT_EQ(raw[3], 51);
+    }
+  }
+  // Two sections of different content.
+  EXPECT_NE(std::vector<uint8_t>(srs.srs_receive_ant_list[0].srs_symbol_list[0].raw_srs.begin(),
+                                 srs.srs_receive_ant_list[0].srs_symbol_list[0].raw_srs.end()),
+            std::vector<uint8_t>(srs.srs_receive_ant_list[1].srs_symbol_list[0].raw_srs.begin(),
+                                 srs.srs_receive_ant_list[1].srs_symbol_list[0].raw_srs.end()));
+
+  const service_stats stats = service->stats();
+  EXPECT_EQ(stats.nof_srs_copies, 1U);
+  EXPECT_EQ(stats.nof_srs_without_ue, 1U);
+  EXPECT_EQ(stats.nof_oversized_reports, 1U);
+  EXPECT_EQ(small.inner.size(), 0U);
+  // Every slot of the bulk area went back to the PHY.
+  EXPECT_EQ(area->nof_busy(), 0U);
+
+  // The seam is armed only while a subscription wants copies.
+  admitted.admitted.reset();
+  EXPECT_TRUE(seams::armed(seams::seam_id::srs_raw));
+  second.admitted.reset();
+  EXPECT_FALSE(seams::armed(seams::seam_id::srs_raw));
+  EXPECT_FALSE(emit_srs(0x4602, sl_rx, 1, 1, 0, 1));
+  EXPECT_EQ(area->nof_busy(), 0U);
+}
+
+// LLC-03: an SRS copy of a UE whose C-RNTI changed, or that left, follows the DU UE manager.
+TEST_F(llc_service_test, srs_copies_follow_the_c_rnti_of_the_ue)
+{
+  emit_du_ue(2, 0x4603);
+  e2sm_llc_event_trigger_s trigger;
+  auto&                    event = trigger.ric_event_trigger_formats.emplace<e2sm_llc_event_trigger_format1_s>();
+  event.msg_list.push_back({3, lower_layers_info_type_e::srs, std::nullopt, std::nullopt});
+  collecting_sink sink;
+  auto            admitted = subscribe(pack_llc(trigger), copy_action(lower_layers_info_type_e::srs), sink);
+  ASSERT_NE(admitted.admitted, nullptr) << admitted.detail;
+  cell().start_slot(10 * 20 + 2);
+  const slot_point sl_rx(subcarrier_spacing::kHz30, 10, 1);
+  std::this_thread::sleep_for(std::chrono::milliseconds(150));
+  ASSERT_TRUE(emit_srs(0x4603, sl_rx, 1, 1, 0, 4));
+  ASSERT_TRUE(sink.wait_for(1));
+  // The UE takes C-RNTI 0x4700: the old one names nobody.
+  emit_du_ue(2, 0x4700, seams::ue_identity_record::event_update);
+  std::this_thread::sleep_for(std::chrono::milliseconds(150));
+  ASSERT_TRUE(emit_srs(0x4603, sl_rx, 1, 1, 0, 4));
+  ASSERT_TRUE(emit_srs(0x4700, sl_rx, 1, 4, 0, 4));
+  ASSERT_TRUE(sink.wait_for(2));
+  std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  EXPECT_EQ(sink.size(), 2U);
+  EXPECT_EQ(service->stats().nof_srs_without_ue, 1U);
+  // The UE leaves.
+  emit_du_ue(2, 0x4700, seams::ue_identity_record::event_remove);
+  std::this_thread::sleep_for(std::chrono::milliseconds(150));
+  ASSERT_TRUE(emit_srs(0x4700, sl_rx, 1, 1, 0, 4));
+  std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  EXPECT_EQ(sink.size(), 2U);
+  EXPECT_EQ(service->stats().nof_srs_without_ue, 2U);
 }
 
 // A cell whose lower layers snapshots cannot be allocated refuses the subscription and keeps nothing of it.

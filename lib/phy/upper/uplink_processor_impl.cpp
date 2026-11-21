@@ -5,9 +5,11 @@
 
 #include "uplink_processor_impl.h"
 #include "ocudu/adt/format.h"
+#include "ocudu/instrumentation/seams/seam.h"
 #include "ocudu/instrumentation/traces/du_traces.h"
 #include "ocudu/ocudulog/ocudulog.h"
 #include "ocudu/phy/support/prach_buffer_context.h"
+#include "ocudu/phy/upper/signal_processors/srs/srs_raw_copy.h"
 #include "ocudu/phy/upper/unique_rx_buffer.h"
 #include "ocudu/phy/upper/upper_phy_rx_results_notifier.h"
 #include "ocudu/ran/sch/sch_segmentation.h"
@@ -503,6 +505,9 @@ void uplink_processor_impl::process_srs(const uplink_pdu_slot_repository::srs_pd
     } else {
       notifier.on_new_srs_results(result);
     }
+    // The copy follows the report, so that it does not delay the scheduler. The grid stays valid until the PDU is
+    // finished below.
+    OCUDU_SEAM(srs_raw, emit_srs_raw_copy(grid->get_reader(), pdu.config, pdu.context.rnti));
     state_machine.on_finish_processing_pdu();
   });
 

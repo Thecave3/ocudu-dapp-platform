@@ -16,6 +16,7 @@
 #include "phy_acceleration_runtime_options.h"
 #include "resource_grid_pinned_impl.h"
 #include "ocudu/adt/tensor.h"
+#include "ocudu/ocudulog/ocudulog.h"
 #include "ocudu/ocuduvec/conversion.h"
 #include "ocudu/ocuduvec/copy.h"
 #include "ocudu/ocuduvec/zero.h"
@@ -289,7 +290,7 @@ public:
 
     // GB10: any host touch of the live UL VA can migrate PTEs home; the
     // next fade/PUSCH load Xid 31's FAULT_PTE @ 0x140000. Do not depend
-    // on pages_device_resident — that flag can be stale. Extra UL RGs
+    // on pages_device_resident: that flag can be stale. Extra UL RGs
     // are GPU-cleared above; if that failed, leave the buffer dirty.
     if (uplink_no_host_migrate && !host_reads_device_memory_directly) {
       alloc_mask.reset_all();
@@ -344,6 +345,8 @@ private:
     }
 
     bool supports_device_grid_reading() const override { return parent.managed_data != nullptr; }
+
+    bool host_read_is_current() const override { return parent.host_read_is_current(); }
 
     const void* get_device_grid_cbf16() const override { return parent.managed_data; }
 
@@ -862,7 +865,7 @@ private:
     // Portable device-read gate:
     //   GH200 (CPU can load GPU-resident managed): always legal.
     //   GB10 / discrete-managed: legal only while a GPU producer last touched
-    //   the allocation. Prefetch-to-device is a no-op and must not count —
+    //   the allocation. Prefetch-to-device is a no-op and must not count:
     //   that lie is what Xid 31'd PUSCH at 0x140000 after a host consumer.
     //   Host copy is the fallback for that slot only.
     if (host_reads_device_memory_directly || pages_device_resident ||
@@ -1059,11 +1062,11 @@ private:
     if ((count & (count - 1)) != 0) {
       return;
     }
-    fmt::print(stderr,
-               "OCUDU WARNING: CUDA-visible resource grid read served from its host shadow, not from the grid "
-               "({} reads so far): the data is blank where the grid has content. Host access failed: {}.\n",
-               count,
-               describe_host_access_failure());
+    ocudulog::fetch_basic_logger("PHY").warning(
+        "CUDA-visible resource grid read served from its host shadow, not from the grid ({} reads so far): the data is "
+        "blank where the grid has content. Host access failed: {}.",
+        count,
+        describe_host_access_failure());
   }
 
   bool allocate_host_pinned() const
@@ -1167,20 +1170,18 @@ private:
   const char* host_access_failure_name() const { return cudaGetErrorName(host_access_error); }
   const char* host_access_failure_text() const { return cudaGetErrorString(host_access_error); }
 
-  /// Host I/O used to abort the process here. A sticky Xid 31 on any earlier
-  /// kernel makes every later cudaEventQuery fail; killing the gNB on the first
-  /// DMRS put that notices is how we took 11 GB cores. Skip the access instead.
+  /// \brief Reports that host access to the grid failed, for the first 32 failures.
+  ///
+  /// The access is skipped, not fatal: a sticky Xid 31 on any earlier kernel makes every later cudaEventQuery fail, and
+  /// aborting on the first DMRS write that notices produces multi-gigabyte core dumps.
   void log_host_access_failure(const char* what) const
   {
     const unsigned k = host_access_failure_logs.fetch_add(1, std::memory_order_relaxed);
     if (k >= 32) {
       return;
     }
-    fmt::print(stderr,
-               "OCUDU WARNING: Failed to prepare CUDA-visible resource grid {} ({}): {}.\n",
-               what,
-               k,
-               describe_host_access_failure());
+    ocudulog::fetch_basic_logger("PHY").warning(
+        "Failed to prepare CUDA-visible resource grid {} ({}): {}.", what, k, describe_host_access_failure());
   }
 
   /// \brief Describes why host access to the grid failed.
@@ -1394,6 +1395,21 @@ private:
 #endif
   }
 
+  /// \brief Returns true if a host read would read the grid as written: from the coherent mirror, or from the live grid
+  /// where the host may read it. Otherwise a host read is served from the host snapshot, which may be of an earlier
+  /// slot.
+  bool host_read_is_current() const
+  {
+    std::lock_guard<std::mutex> lock(grid_ready_mutex);
+    if (managed_data == nullptr or host_reads_device_memory_directly) {
+      return true;
+    }
+    if (mirror_reader != nullptr and mirror_coherent) {
+      return true;
+    }
+    return not uplink_no_host_migrate;
+  }
+
   /// Prepares a host read: from the mirror when it is coherent, else from the synchronised live grid.
   host_read_source prepare_host_read() const
   {
@@ -1527,24 +1543,24 @@ private:
     const uint64_t p_100us  = st.producer_over_100us.exchange(0, std::memory_order_relaxed);
     const uint64_t mirrored = st.mirrored_regions.exchange(0, std::memory_order_relaxed);
     const uint64_t prefetch = st.device_prefetches.exchange(0, std::memory_order_relaxed);
-    fmt::print(stderr,
-               "OCUDU grid stats/s: host reads {} (mirror {}, live {}, failed {}) wait avg {:.1f} us max {:.1f} us, "
-               "{} > 100 us, {} > 1 ms; device mappings {} (mirrored regions {}, device prefetches {}) lock wait avg "
-               "{:.1f} us max {:.1f} us, {} > 100 us\n",
-               reads,
-               mirror,
-               live,
-               failed,
-               reads != 0 ? static_cast<double>(total_ns) / reads / 1000.0 : 0.0,
-               static_cast<double>(max_ns) / 1000.0,
-               n100us,
-               n1ms,
-               prepares,
-               mirrored,
-               prefetch,
-               prepares != 0 ? static_cast<double>(p_ns) / prepares / 1000.0 : 0.0,
-               static_cast<double>(p_max_ns) / 1000.0,
-               p_100us);
+    ocudulog::fetch_basic_logger("PHY").info(
+        "CUDA-visible grid stats/s: host reads {} (mirror {}, live {}, failed {}) wait avg {:.1f} us max {:.1f} us, "
+        "{} > 100 us, {} > 1 ms; device mappings {} (mirrored regions {}, device prefetches {}) lock wait avg "
+        "{:.1f} us max {:.1f} us, {} > 100 us",
+        reads,
+        mirror,
+        live,
+        failed,
+        reads != 0 ? static_cast<double>(total_ns) / reads / 1000.0 : 0.0,
+        static_cast<double>(max_ns) / 1000.0,
+        n100us,
+        n1ms,
+        prepares,
+        mirrored,
+        prefetch,
+        prepares != 0 ? static_cast<double>(p_ns) / prepares / 1000.0 : 0.0,
+        static_cast<double>(p_max_ns) / 1000.0,
+        p_100us);
   }
 
   void*                                      mirror_host = nullptr;
@@ -1658,8 +1674,8 @@ private:
       host_pinned_valid       = false;
       static std::atomic<bool> logged_device_fork{false};
       if (!logged_device_fork.exchange(true, std::memory_order_relaxed)) {
-        fmt::print(stderr,
-                   "OCUDU: UL Class-C host snapshot forked from producer-owned CUDA grid (live grid untouched)\n");
+        ocudulog::fetch_basic_logger("PHY").info(
+            "UL Class-C host snapshot forked from producer-owned CUDA grid (live grid untouched)");
       }
       return true;
     }
@@ -1716,7 +1732,7 @@ private:
     owned_snapshot_generation[next] = generation;
     static std::atomic<bool> logged{false};
     if (!logged.exchange(true, std::memory_order_relaxed)) {
-      fmt::print(stderr, "OCUDU: UL Class-C snapshot armed (host-home + pinned H2D, no live GPU load)\n");
+      ocudulog::fetch_basic_logger("PHY").info("UL Class-C snapshot armed (host-home + pinned H2D, no live GPU load)");
     }
     return true;
 #else
@@ -1771,7 +1787,7 @@ private:
     owned_snapshot_pusch_compatible = true;
 
     // Fade kernel writes mapped-pinned host from registers on this stream.
-    // The snapshot-ready event is also the host-ready event — no D2H.
+    // The snapshot-ready event is also the host-ready event: no D2H.
     if (host_pinned[w] != nullptr && host_pinned_dev[w] != nullptr) {
       host_pinned_enqueued[w] =
           host_pinned_ready[w] != nullptr && cudaEventRecord(static_cast<cudaEvent_t>(host_pinned_ready[w]),
@@ -1976,7 +1992,7 @@ private:
 
   /// True when a GPU kernel last produced this allocation (map / apply / clear).
   ///
-  /// Not "prefetch claimed the pages are on the device" — that is a no-op on
+  /// Not "prefetch claimed the pages are on the device": that is a no-op on
   /// GB10. Host pull_pages_home clears this after waiting for device_read_holds.
   /// Device reads of the live VA are allowed only while this is set (or the
   /// part is fully coherent). Never cudaMemcpy the live managed VA on GB10.
@@ -2129,7 +2145,7 @@ public:
   {
     if (use_managed_grid) {
       // UL fade is skipped (Xid 31 @ 0x140000). PUCCH must host-read the
-      // live grid — do not set uplink_no_host_migrate or CSI is zeros and
+      // live grid: do not set uplink_no_host_migrate or CSI is zeros and
       // UEs RLF.
       // Uplink grids are written on the device (O-RAN decompression, OFDM demodulation) and read on both sides:
       // they keep a host mirror for the host consumers (PUCCH, host PUSCH/SRS).

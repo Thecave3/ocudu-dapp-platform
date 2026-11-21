@@ -61,6 +61,8 @@ public:
     sink.on_report(out);
   }
 
+  size_t maximum_report_bytes() const noexcept override { return sink.maximum_report_bytes(); }
+
   std::unique_ptr<llc::subscription> inner;
 
 private:

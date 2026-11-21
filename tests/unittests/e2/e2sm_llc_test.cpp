@@ -9,8 +9,11 @@
 #include "tests/unittests/e2/common/e2_test_helpers.h"
 #include "tests/unittests/ran_functions/llc/llc_test_doubles.h"
 #include "ocudu/e2/e2_du_factory.h"
+#include "ocudu/instrumentation/seams/seam_bulk_area.h"
 #include "ocudu/instrumentation/seams/seam_drain_worker.h"
+#include <cstring>
 #include <gtest/gtest.h>
+#include <thread>
 
 using namespace ocudu;
 using namespace ocudu::llc;
@@ -511,16 +514,100 @@ TEST_F(e2sm_llc_test, csi_copy_subscription_yields_an_indication_per_arrival)
   EXPECT_FALSE(seams::armed(seams::seam_id::uci_csi_raw));
 }
 
+// LLC-03: an SRS copy is sent in one RIC Indication when it fits one E2AP PDU. A larger one is not split, since the
+// SRS information element names neither its antennas nor its symbols: it is not sent, and counted.
+TEST_F(e2sm_llc_test, srs_copy_subscription_sends_what_fits_one_e2ap_pdu)
+{
+  connect();
+  // The DU UE manager made UE 1 with C-RNTI 0x4602: gNB-CU UE F1AP ID 101.
+  seams::ue_identity_record identity{};
+  identity.source = seams::ue_identity_record::source_du;
+  identity.valid  = seams::ue_identity_record::valid_du_ue_index | seams::ue_identity_record::valid_crnti |
+                   seams::ue_identity_record::valid_pcell_index;
+  identity.du_ue_index = 1;
+  identity.crnti       = 0x4602;
+  seams::emit(identity);
+  e2sm_llc_event_trigger_s trigger;
+  trigger.ric_event_trigger_formats.emplace<e2sm_llc_event_trigger_format1_s>().msg_list.push_back(
+      {4, lower_layers_info_type_e::srs, std::nullopt, std::nullopt});
+  ASSERT_EQ(e2ap_pdu_c::types_opts::successful_outcome,
+            subscribe(43, pack_llc(trigger), golden("action_definition_srs")).pdu.type().value);
+  ASSERT_TRUE(seams::armed(seams::seam_id::srs_raw));
+  plane->cells[0].start_slot(100 * 20 + 12);
+  std::this_thread::sleep_for(std::chrono::milliseconds(150));
+
+  // The copy of a reception of 273 PRBs of nof_ports receive ports and nof_symbols symbols.
+  const auto emit_srs = [](unsigned nof_ports, unsigned nof_symbols) {
+    seams::seam_bulk_area* area = seams::seam_bulk_area::of(seams::seam_id::srs_raw);
+    ASSERT_NE(area, nullptr);
+    const size_t bytes = static_cast<size_t>(nof_ports) * nof_symbols * 273 * 12 * 4;
+    auto         held  = area->acquire(bytes);
+    ASSERT_TRUE(held.has_value());
+    std::memset(held->bytes.data(), 0x3c, bytes);
+    area->publish(*held);
+    seams::srs_raw_record record{};
+    record.bulk_slot       = held->slot;
+    record.bulk_generation = held->generation;
+    record.bulk_bytes      = static_cast<uint32_t>(bytes);
+    record.nof_prbs        = 273;
+    record.grid_prbs       = 273;
+    record.start_symbol    = 14 - nof_symbols;
+    record.nof_symbols     = static_cast<uint8_t>(nof_symbols);
+    record.nof_rx_ports    = static_cast<uint8_t>(nof_ports);
+    record.flags           = seams::srs_raw_record::flag_whole_carrier;
+    seams::seam_point where;
+    where.cell       = 0;
+    where.rnti       = 0x4602;
+    where.sfn        = 100;
+    where.slot       = 8;
+    where.numerology = 1;
+    ASSERT_TRUE(seams::try_emit(record, where));
+  };
+  // Block floating point of 9 bits: 4 x 1 x 273 PRBs is about 30 kB, 8 x 4 x 273 PRBs about 245 kB.
+  emit_srs(8, 4);
+  emit_srs(4, 1);
+
+  ASSERT_TRUE(wait_for_indications(1));
+  std::this_thread::sleep_for(std::chrono::milliseconds(50));
+  ASSERT_EQ(client.tx_pdus.size(), 1U);
+  const ric_ind_s& ind = indication_of(client.tx_pdus[0]);
+  EXPECT_EQ(ind->ric_request_id.ric_requestor_id, 43U);
+  e2sm_llc_ind_hdr_s header;
+  ASSERT_TRUE(unpack_llc(header, to_octets(ind->ric_ind_hdr)));
+  EXPECT_EQ(header.ric_event_trigger_condition_id, 4U);
+  e2sm_llc_ind_msg_s message;
+  ASSERT_TRUE(unpack_llc(message, to_octets(ind->ric_ind_msg)));
+  EXPECT_GT(ind->ric_ind_msg.size(), 30000U);
+  const auto& srs =
+      std::get<srs_s>(std::get<e2sm_llc_ind_msg_format1_s>(message.ric_ind_msg_formats).lower_layers_info_type);
+  ASSERT_EQ(srs.srs_receive_ant_list.size(), 4U);
+  ASSERT_EQ(srs.srs_receive_ant_list[3].srs_symbol_list.size(), 1U);
+  EXPECT_EQ(srs.srs_receive_ant_list[3].srs_symbol_list[0].raw_srs.length(), 4U + 273U * 28U);
+  // The whole E2AP PDU of the indication fits the SCTP gateway.
+  {
+    byte_buffer   packed;
+    asn1::bit_ref bref(packed);
+    ASSERT_EQ(asn1::pack(bref, client.tx_pdus[0].pdu), asn1::OCUDUASN_SUCCESS);
+    EXPECT_LE(packed.length(), 65535U);
+  }
+  EXPECT_EQ(service->stats().nof_oversized_reports, 1U);
+  EXPECT_EQ(service->stats().nof_srs_copies, 2U);
+
+  unsubscribe(43);
+  EXPECT_FALSE(seams::armed(seams::seam_id::srs_raw));
+}
+
 // C-03: what is not implemented is refused with the cause that E2AP has for it, and leaves no subscription behind.
 TEST_F(e2sm_llc_test, unsupported_requests_are_refused_with_a_cause)
 {
   connect();
   const auto rlc_action = measurements_action({lower_layers_meas_type_e::dl_rlc_buffer_status});
 
-  // An event trigger for SRS, of which the DU makes no copy.
+  // An event trigger for SRS and CSI: the copy of an action is of one type.
   e2sm_llc_event_trigger_s srs;
-  srs.ric_event_trigger_formats.emplace<e2sm_llc_event_trigger_format1_s>().msg_list.push_back(
-      {1, lower_layers_info_type_e::srs, std::nullopt, std::nullopt});
+  auto&                    event = srs.ric_event_trigger_formats.emplace<e2sm_llc_event_trigger_format1_s>();
+  event.msg_list.push_back({1, lower_layers_info_type_e::srs, std::nullopt, logical_or_e::true_value});
+  event.msg_list.push_back({2, lower_layers_info_type_e::csi, std::nullopt, std::nullopt});
   e2_message answer = subscribe(51, pack_llc(srs), golden("action_definition_srs"));
   ASSERT_EQ(e2ap_pdu_c::types_opts::unsuccessful_outcome, answer.pdu.type().value);
   const auto& failure = answer.pdu.unsuccessful_outcome().value.ric_sub_fail();

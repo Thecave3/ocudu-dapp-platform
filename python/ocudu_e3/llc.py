@@ -17,8 +17,10 @@ itself (``o-ran-wg3-e2sm-llc.asn``, shipped with its licence in ``schema/o-ran``
 
 What the RAN serves is in the function definition (``client.ran_function(SERVICE_MODEL_LLC).data``).
 OCUDU serves REPORT style 2 (DL RLC buffer status, DL HARQ statistics, slot time stamp, and the DL
-PDCP buffer status in a gNB that runs the CU-UP with the DU) and REPORT style 1 for CSI; it refuses SRS
-copies. See ``docs/e2/e2sm_llc.md``.
+PDCP buffer status in a gNB that runs the CU-UP with the DU) and REPORT style 1 for CSI and for SRS.
+An SRS copy holds, per receive antenna and SRS symbol, a U-plane section of O-RAN.WG4.CUS
+(:class:`SrsSection`, whose :meth:`~SrsSection.iq` decompresses it); a dApp on the same host may take
+large copies by reference (``subscribe_srs_copy(..., by_reference=True)``). See ``docs/e2/e2sm_llc.md``.
 
 The CONTROL services, when the RAN gives dApps the authority (``control_ids`` of the function is then
 ``[1, 2]``): a dApp takes DL logical channels of a UE from the scheduler of the DU (style 1) and
@@ -206,6 +208,19 @@ def csi_trigger(condition_id: int = 1, ue_ids: Optional[Sequence[int]] = None) -
     )
 
 
+def srs_trigger(condition_id: int = 1, ue_ids: Optional[Sequence[int]] = None) -> bytes:
+    """``E2SM-LLC-EventTrigger`` format 1 with one condition: the reception of SRS of the given UEs or,
+    without any, of any UE. The indications name ``condition_id``: the SRS element names no UE, so a
+    condition per UE is how a dApp tells the copies of several UEs apart."""
+    item = {"ric-eventTriggerCondition-ID": int(condition_id), "lowerLayersInfoType": "srs"}
+    info = _ue_info(ue_ids)
+    if info is not None:
+        item["associatedUEInfo"] = info
+    return load_codec().encode(
+        "E2SM-LLC-EventTrigger", {"ric-eventTrigger-formats": ("eventTrigger-Format1", {"message-List": [item]})}
+    )
+
+
 def measurements_action(measurements: Sequence[str]) -> bytes:
     """``E2SM-LLC-ActionDefinition`` of REPORT style 2 for measurement types named as in the
     grammar (:data:`MEASUREMENTS`)."""
@@ -231,6 +246,17 @@ def csi_copy_action() -> bytes:
         {
             "ric-Style-Type": REPORT_STYLE_INFORMATION_COPY,
             "ric-actionDefinition-formats": ("actionDefinition-Format1", {"lowerLayersInfoType": "csi"}),
+        },
+    )
+
+
+def srs_copy_action() -> bytes:
+    """``E2SM-LLC-ActionDefinition`` of REPORT style 1 for the copy of SRS."""
+    return load_codec().encode(
+        "E2SM-LLC-ActionDefinition",
+        {
+            "ric-Style-Type": REPORT_STYLE_INFORMATION_COPY,
+            "ric-actionDefinition-formats": ("actionDefinition-Format1", {"lowerLayersInfoType": "srs"}),
         },
     )
 
@@ -275,6 +301,30 @@ def subscribe_csi_copy(
         [REPORT_STYLE_INFORMATION_COPY],
         ran_function=SERVICE_MODEL_LLC,
         subscription_data=subscription_data(csi_trigger(condition_id, ue_ids), csi_copy_action()),
+        subscription_time_s=subscription_time_s,
+    )
+
+
+def subscribe_srs_copy(
+    client,
+    *,
+    condition_id: int = 1,
+    ue_ids: Optional[Sequence[int]] = None,
+    by_reference: bool = False,
+    minimum_by_reference_bytes: Optional[int] = None,
+    subscription_time_s: Optional[int] = None,
+):
+    """Subscribe ``client`` to the copy of every SRS reception of the given UEs (or of any UE).
+
+    With ``by_reference`` (needs the granted ``byReference`` and ``dataChannel`` capabilities, on the
+    host of the RAN) a copy of at least ``minimum_by_reference_bytes`` arrives in a row of a shared
+    region; the client reads it and :attr:`LlcIndication.srs` holds it as if it came in band."""
+    return client.subscribe(
+        [REPORT_STYLE_INFORMATION_COPY],
+        ran_function=SERVICE_MODEL_LLC,
+        subscription_data=subscription_data(srs_trigger(condition_id, ue_ids), srs_copy_action()),
+        by_reference=by_reference,
+        minimum_by_reference_bytes=minimum_by_reference_bytes,
         subscription_time_s=subscription_time_s,
     )
 
@@ -406,6 +456,97 @@ class CsiReport:
     slot: Optional[SlotTimeStamp] = None
 
 
+def _sign_extend(value: int, width: int) -> int:
+    return value - (1 << width) if value & (1 << (width - 1)) else value
+
+
+@dataclass(frozen=True)
+class SrsSection:
+    """The raw SRS of one receive antenna and SRS symbol: a U-plane section from octet 13 of
+    O-RAN.WG4.CUS, Table 8.3.2-1 (E2SM-LLC, Section 8.3.19)."""
+
+    #: ``srsCompressionHeader``: the ``udCompHdr`` of a static format.
+    compression_header: int
+    #: The octets of the section, as received.
+    raw: bytes
+    #: Whether the section carries its own ``udCompHdr`` (a format that is not static).
+    dynamic: bool = False
+
+    @property
+    def section_id(self) -> int:
+        return (self.raw[0] << 4) | (self.raw[1] >> 4)
+
+    @property
+    def start_prb(self) -> int:
+        return ((self.raw[1] & 0x03) << 8) | self.raw[2]
+
+    @property
+    def num_prbu(self) -> int:
+        """``numPrbu``: 0 means every PRB of the carrier."""
+        return self.raw[3]
+
+    @property
+    def ud_comp_hdr(self) -> int:
+        return self.raw[4] if self.dynamic else self.compression_header
+
+    @property
+    def iq_width(self) -> int:
+        width = self.ud_comp_hdr >> 4
+        return 16 if width == 0 else width
+
+    @property
+    def compression_method(self) -> int:
+        """``udCompMeth``: 0 no compression, 1 block floating point."""
+        return self.ud_comp_hdr & 0x0F
+
+    @property
+    def prb_bytes(self) -> int:
+        return (1 if self.compression_method == 1 else 0) + (24 * self.iq_width + 7) // 8
+
+    @property
+    def payload(self) -> bytes:
+        return self.raw[6:] if self.dynamic else self.raw[4:]
+
+    @property
+    def nof_prbs(self) -> int:
+        return len(self.payload) // self.prb_bytes
+
+    def iq(self) -> List[complex]:
+        """The resource elements of the section, 12 per PRB, at the scale of the resource grid of the
+        RAN: the full scale of the IQ width (no compression) or of 16 bits (block floating point) is 1."""
+        method, width, size = self.compression_method, self.iq_width, self.prb_bytes
+        if method not in (0, 1):
+            raise ValueError(f"udCompMeth {method} is not read")
+        out: List[complex] = []
+        payload = self.payload
+        for prb in range(len(payload) // size):
+            chunk = payload[prb * size : (prb + 1) * size]
+            exponent, scale = 0, (1 << (width - 1)) - 1
+            if method == 1:
+                exponent, scale = chunk[0] & 0x0F, 32767
+                chunk = chunk[1:]
+            bits = int.from_bytes(chunk, "big")
+            total = len(chunk) * 8
+            values = [
+                _sign_extend((bits >> (total - (i + 1) * width)) & ((1 << width) - 1), width) << exponent for i in range(24)
+            ]
+            out.extend(complex(values[2 * i] / scale, values[2 * i + 1] / scale) for i in range(12))
+        return out
+
+
+@dataclass
+class SrsCopy:
+    """An SRS reception as the RAN received it: one list of sections per receive antenna, in the order
+    of O-RAN.WG4.CUS, Clause 12.5.4, each with one section per SRS symbol from l0."""
+
+    antennas: List[List[SrsSection]]
+    slot: Optional[SlotTimeStamp] = None
+
+    @property
+    def nof_symbols(self) -> int:
+        return len(self.antennas[0]) if self.antennas else 0
+
+
 def _bits(value) -> str:
     octets, nof_bits = value
     return "".join("1" if octets[i // 8] & (0x80 >> (i % 8)) else "0" for i in range(nof_bits))
@@ -425,6 +566,8 @@ class LlcIndication:
     pdcp_buffers: List[PdcpBuffer] = field(default_factory=list)
     harq_statistics: List[HarqStatistics] = field(default_factory=list)
     csi_reports: List[CsiReport] = field(default_factory=list)
+    #: The SRS copy of an indication of REPORT style 1 for SRS.
+    srs: Optional[SrsCopy] = None
     #: The slot time stamp measurements: the slot at the time the RAN made the indication.
     time_stamps: List[SlotTimeStamp] = field(default_factory=list)
     #: The octets of the E2SM-LLC indication header and message, as an xApp receives them over E2.
@@ -435,22 +578,53 @@ class LlcIndication:
     subscription_id: Optional[int] = None
     #: ``E3-IndicationMessage.sequence``: counted by the RAN from one per subscription.
     sequence: Optional[int] = None
+    #: ``E3-IndicationMessage.byReference``: the row that held the message, for a copy by reference.
+    by_reference: Optional[object] = None
 
     @property
     def stream(self) -> str:
         return LLC_NAMES.get(self.telemetry_id, f"llc-{self.telemetry_id}")
 
 
-def decode_indication(payload: bytes, telemetry_id: Optional[int] = None, codec: Optional[LlcCodec] = None) -> LlcIndication:
-    """Read ``E3-IndicationMessage.protocolData`` of an E3SM-LLC indication."""
+def decode_indication(
+    payload: bytes,
+    telemetry_id: Optional[int] = None,
+    codec: Optional[LlcCodec] = None,
+    message_by_reference: Optional[bytes] = None,
+) -> LlcIndication:
+    """Read ``E3-IndicationMessage.protocolData`` of an E3SM-LLC indication.
+
+    An indication by reference carries an empty message: its octets are the row that
+    ``E3-IndicationMessage.byReference`` names, given here as ``message_by_reference``."""
     codec = codec or load_codec()
     container = codec.decode("E3LLC-IndicationData", payload)
     header = bytes(container["indicationHeader"])
     message = bytes(container["indicationMessage"])
+    if not message and message_by_reference is not None:
+        message = bytes(message_by_reference)
+    if not message:
+        # By reference, and the row was not given: the header alone.
+        _kind, header_body = codec.decode("E2SM-LLC-IndicationHeader", header)["ric-indicationHeader-formats"]
+        out = LlcIndication(
+            telemetry_id=int(telemetry_id) if telemetry_id is not None else REPORT_STYLE_INFORMATION_COPY,
+            condition_id=header_body.get("ric-eventTriggerCondition-ID"),
+            header=header,
+        )
+        return out
     out = decode_e2sm_indication(header, message, codec)
     if telemetry_id is not None:
         out.telemetry_id = int(telemetry_id)
     return out
+
+
+def _has_section_comp_hdr(comp_hdr: int, raw: bytes) -> bool:
+    """Whether a section carries its udCompHdr: its length is then that of a dynamic section.
+
+    E2SM-LLC makes srsCompressionHeader mandatory in its grammar, so the element does not tell; the
+    length does, since a dynamic section is two octets longer than whole PRBs of its format."""
+    width = (comp_hdr >> 4) or 16
+    size = (1 if comp_hdr & 0x0F == 1 else 0) + (24 * width + 7) // 8
+    return len(raw) >= 6 and (len(raw) - 6) % size == 0 and (len(raw) - 4) % size != 0
 
 
 def decode_e2sm_indication(header: bytes, message: bytes, codec: Optional[LlcCodec] = None) -> LlcIndication:
@@ -481,6 +655,22 @@ def decode_e2sm_indication(header: bytes, message: bytes, codec: Optional[LlcCod
                             slot=out.slot,
                         )
                     )
+        elif info_kind == "sRS":
+            out.srs = SrsCopy(
+                antennas=[
+                    [
+                        SrsSection(
+                            compression_header=bytes(symbol["srsCompressionHeader"])[0],
+                            raw=bytes(symbol["rawSRS"]),
+                            # A section of a dynamic format repeats udCompHdr after its header and a reserved octet.
+                            dynamic=_has_section_comp_hdr(bytes(symbol["srsCompressionHeader"])[0], bytes(symbol["rawSRS"])),
+                        )
+                        for symbol in antenna["srsSymbol-List"]
+                    ]
+                    for antenna in info["srsReceiveAntenna-List"]
+                ],
+                slot=out.slot,
+            )
         return out
     for item in body["lowerLayersMeasurement-List"]:
         stamp = SlotTimeStamp.from_asn(item["slotTimeStamp"])

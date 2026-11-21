@@ -24,7 +24,14 @@ target_link_libraries(srs_estimator_benchmark
         ocudu_phy_support
         ocudu_dft
         ocudu_sequence_generators)
+target_link_libraries(srs_estimator_benchmark ocudu_seams)
+if(CUDA_ACCEL_FOUND)
+    target_include_directories(srs_estimator_benchmark PRIVATE ${CMAKE_SOURCE_DIR}/lib/phy/upper)
+    target_link_libraries(srs_estimator_benchmark ocudu_upper_phy CUDA::cudart)
+    target_compile_definitions(srs_estimator_benchmark PRIVATE ENABLE_CUDA)
+endif()
 add_test(srs_estimator_benchmark srs_estimator_benchmark -D -s -R 1)
+add_test(srs_estimator_benchmark_srs_copy srs_estimator_benchmark -s -R 3 -c armed -x 2 -y 1)
 
 foreach(srs_gpu_benchmark
         srs_estimator_gpu_config_sweep

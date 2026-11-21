@@ -70,6 +70,66 @@ def group(ident, ues, cgi=None):
 NR_CGI = ("nR-CGI", {"pLMNIdentity": b"\x00\xf1\x10", "nRCellIdentity": (b"\x00\x06\x6c\x00\x10", 36)})
 
 
+
+def srs_re(port, symbol, index):
+    """Resource element of the SRS copies: multiples of 1/128 below 1, which BF16 holds exactly."""
+    real = ((port * 37 + symbol * 11 + index * 5) % 255 - 127) / 128
+    imag = ((port * 19 + symbol * 23 + index * 13) % 251 - 125) / 128
+    return real, imag
+
+
+def quantize(value, width):
+    """A value of the grid as an integer of the IQ width: nearest, ties to even, symmetric saturation."""
+    full = (1 << (width - 1)) - 1
+    lowest = -32768 if width == 16 else -full
+    return max(lowest, min(full, round(value * full)))
+
+
+def cus_prbs(samples, method, width):
+    """PRB fields of a U-plane section (O-RAN.WG4.CUS, Table 8.3.2-1): no compression, or block floating point
+    (Annex A.1.2) from the 16-bit samples, the exponent in udCompParam."""
+    out = bytearray()
+    for prb in range(len(samples) // 12):
+        res = samples[prb * 12 : prb * 12 + 12]
+        flat = [part for re in res for part in re]
+        if method == "none":
+            ints = [quantize(x, width) for x in flat]
+            prefix = b""
+        else:
+            ints16 = [quantize(x, 16) for x in flat]
+            largest = max(v if v >= 0 else -v - 1 for v in ints16)
+            exponent = max(0, largest.bit_length() - (width - 1))
+            ints = [v >> exponent for v in ints16]
+            prefix = bytes([exponent])
+        bits = "".join(format(v & ((1 << width) - 1), f"0{width}b") for v in ints)
+        bits += "0" * (-len(bits) % 8)
+        out += prefix + int(bits, 2).to_bytes(len(bits) // 8, "big")
+    return bytes(out)
+
+
+def srs_section(port, symbol, start_prb, nof_prbs, method, width, static):
+    """Raw SRS of one receive port and symbol: section header from octet 13, udCompHdr when dynamic, PRBs."""
+    comp_hdr = ((0 if width == 16 else width) << 4) | (0 if method == "none" else 1)
+    num_prbu = 0 if nof_prbs > 255 else nof_prbs
+    head = bytes([0, (start_prb >> 8) & 0x03, start_prb & 0xFF, num_prbu])
+    if not static:
+        head += bytes([comp_hdr, 0])
+    samples = [srs_re(port, symbol, i) for i in range(nof_prbs * 12)]
+    return comp_hdr, head + cus_prbs(samples, method, width)
+
+
+def srs_copy(nof_ports, nof_symbols, start_prb, nof_prbs, method, width, static):
+    """The SRS element of a copy, as the core builds it."""
+    antennas = []
+    for port in range(nof_ports):
+        symbols = []
+        for symbol in range(nof_symbols):
+            comp_hdr, raw = srs_section(port, symbol, start_prb, nof_prbs, method, width, static)
+            symbols.append({"srsCompressionHeader": bytes([comp_hdr]), "rawSRS": raw})
+        antennas.append({"srsSymbol-List": symbols})
+    return ("sRS", {"srsReceiveAntenna-List": antennas})
+
+
 def fixtures(encoder):
     out = []
 
@@ -543,6 +603,23 @@ def fixtures(encoder):
         ),
     )
 
+    # SRS copies as the core builds them. The resource elements are those of srs_re().
+    add(
+        "indication_srs_copy_bfp9_static",
+        "E2SM-LLC-IndicationMessage",
+        format1(srs_copy(2, 2, 10, 3, "bfp", 9, True)),
+    )
+    add(
+        "indication_srs_copy_none16_dynamic",
+        "E2SM-LLC-IndicationMessage",
+        format1(srs_copy(1, 1, 270, 2, "none", 16, False)),
+    )
+    add(
+        "indication_srs_copy_bfp9_carrier",
+        "E2SM-LLC-IndicationMessage",
+        format1(srs_copy(3, 1, 0, 273, "bfp", 9, True)),
+    )
+
     # Containers of E3SM-LLC. Their octet strings are encodings of the values above.
     encoded = {name: bytes(encoder.encode(type_name, value)) for name, type_name, value in out}
     add(
@@ -579,6 +656,21 @@ def fixtures(encoder):
         "e3_indication_20000_octets",
         "E3LLC-IndicationData",
         {"indicationHeader": encoded["indication_header_plain"], "indicationMessage": bytes(i % 251 for i in range(20000))},
+    )
+    # An SRS copy of the carrier in band, above 16383 octets, and the same copy by reference: the header, and an empty
+    # message whose octets are in the row that the E3 indication names.
+    add(
+        "e3_indication_srs_carrier",
+        "E3LLC-IndicationData",
+        {
+            "indicationHeader": encoded["indication_header_condition"],
+            "indicationMessage": encoded["indication_srs_copy_bfp9_carrier"],
+        },
+    )
+    add(
+        "e3_indication_srs_by_reference",
+        "E3LLC-IndicationData",
+        {"indicationHeader": encoded["indication_header_condition"], "indicationMessage": b""},
     )
 
     # CONTROL style 1: control header, logical channel handling control (clause 8.3.25) and its outcome.
