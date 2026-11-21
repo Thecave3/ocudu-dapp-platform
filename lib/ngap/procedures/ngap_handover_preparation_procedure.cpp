@@ -91,6 +91,7 @@ void ngap_handover_preparation_procedure::operator()(coro_context<async_task<nga
     logger.log_warning("\"{}\" failed. Cause: Received HandoverPreparationFailure ({})",
                        name(),
                        asn1_utils::get_cause_str(transaction_sink.failure()->cause));
+    cu_cp_notifier.on_reception_of_handover_preparation_failure();
     CORO_EARLY_RETURN(ngap_handover_preparation_response{false});
   }
 

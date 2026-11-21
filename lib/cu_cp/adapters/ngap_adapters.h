@@ -123,6 +123,12 @@ public:
     cu_cp_handler->handle_transmission_of_handover_required();
   }
 
+  void on_reception_of_handover_preparation_failure() override
+  {
+    ocudu_assert(cu_cp_handler != nullptr, "CU-CP NGAP handler must not be nullptr");
+    cu_cp_handler->handle_reception_of_handover_preparation_failure();
+  }
+
   async_task<bool> on_new_rrc_handover_command(cu_cp_rrc_handover_command command) override
   {
     ocudu_assert(cu_cp_handler != nullptr, "CU-CP NGAP handler must not be nullptr");

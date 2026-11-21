@@ -367,6 +367,11 @@ public:
 
   void on_transmission_of_handover_required() override { logger.info("Received a new Handover Required"); }
 
+  void on_reception_of_handover_preparation_failure() override
+  {
+    logger.info("Received a Handover Preparation Failure");
+  }
+
   async_task<bool> on_new_rrc_handover_command(cu_cp_rrc_handover_command command) override
   {
     logger.info("Received a new RRC Handover Command");

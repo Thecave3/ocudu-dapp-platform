@@ -221,6 +221,7 @@ expected<ue_cell::crc_outcome, ue_cell::crc_not_concluded> ue_cell::handle_crc_p
 
   // Update UL HARQ state.
   const unsigned nof_retxs = h_ul->nof_retxs();
+  const bool     last_tx   = nof_retxs >= h_ul->max_nof_retxs();
   auto           tbs_ret   = h_ul->ul_crc_info(combined_crc_success);
 
   if (not tbs_ret.has_value()) {
@@ -235,7 +236,7 @@ expected<ue_cell::crc_outcome, ue_cell::crc_not_concluded> ue_cell::handle_crc_p
   if (is_cg and not combined_crc_success and crc_pdu.ul_sinr_dB.has_value() and
       (not std::isfinite(crc_pdu.ul_sinr_dB.value()) or
        crc_pdu.ul_sinr_dB.value() < expert_cfg.cg_pusch_sinr_threshold_dB)) {
-    return crc_outcome{.tbs = units::bytes(0U), .pusch_transmitted = false, .is_cg = is_cg};
+    return crc_outcome{.tbs = units::bytes(0U), .pusch_transmitted = false, .is_cg = is_cg, .last_tx = false};
   }
 
   // With CG, MCS is fixed, thus we don't want to update OLLA or channel state.
@@ -272,7 +273,7 @@ expected<ue_cell::crc_outcome, ue_cell::crc_not_concluded> ue_cell::handle_crc_p
     }
   }
 
-  return crc_outcome{.tbs = tbs_ret.value(), .pusch_transmitted = true, .is_cg = is_cg};
+  return crc_outcome{.tbs = tbs_ret.value(), .pusch_transmitted = true, .is_cg = is_cg, .last_tx = last_tx};
 }
 
 void ue_cell::handle_srs_channel_matrix(const srs_channel_matrix& channel_matrix)

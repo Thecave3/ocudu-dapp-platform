@@ -70,6 +70,11 @@ void intra_cu_handover_target_routine::operator()(coro_context<async_task<void>>
   }
   // Notify mobility manager about successful handover execution.
   mobility_mng.get_metrics_handler().aggregate_successful_handover_execution();
+  if (const cu_cp_ue* ue = ue_mng.find_du_ue(request.source_ue_index);
+      ue != nullptr and ue->get_ue_context().handover_intra_frequency.has_value()) {
+    mobility_mng.get_metrics_handler().aggregate_successful_handover_execution_frequency(
+        *ue->get_ue_context().handover_intra_frequency);
+  }
   mobility_mng.get_metrics_handler().aggregate_intra_gnb_handover_execution_time(
       std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start_time));
 

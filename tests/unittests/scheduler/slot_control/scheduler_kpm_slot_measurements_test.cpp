@@ -738,6 +738,11 @@ TEST_F(scheduler_kpm_slot_test, e2_and_e3_receive_the_same_octets_of_the_slot_me
   unsigned nof_distributions = 0;
   for (const auto& item : description.ric_report_style_list[0].meas_info_action_list) {
     const std::string name = item.meas_name.to_string();
+    if (name == "L1M.PHR1" or name == "L1M.ATADist") {
+      // The distributions of the scheduler metrics have bins of their own.
+      EXPECT_TRUE(item.bin_range_def.is_present()) << name;
+      continue;
+    }
     if (name != "RRU.PrbTotDlDist" and name != "RRU.PrbTotUlDist") {
       EXPECT_FALSE(item.bin_range_def.is_present()) << name;
       continue;

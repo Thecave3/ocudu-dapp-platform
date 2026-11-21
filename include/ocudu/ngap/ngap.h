@@ -219,6 +219,9 @@ public:
   /// \brief Notifiy about the transmission of a handover required message to the AMF.
   virtual void on_transmission_of_handover_required() = 0;
 
+  /// Notifies about the reception of a HANDOVER PREPARATION FAILURE message from the AMF.
+  virtual void on_reception_of_handover_preparation_failure() = 0;
+
   /// \brief Notify about the reception of a new RRC Handover Command (TS 38.331 section 11.2.2).
   /// \param[in] command The Handover Command, including the data forwarding tunnels of the target.
   /// \returns True if the Handover command is valid and was successfully handled by the DU.

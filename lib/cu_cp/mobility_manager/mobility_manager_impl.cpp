@@ -453,6 +453,17 @@ void mobility_manager::handle_intra_cu_handover(cu_cp_ue_index_t source_ue_index
   ue_context->get_task_sched().schedule_async_task(launch_async(std::move(ho_trigger)));
 }
 
+std::optional<bool> mobility_manager::is_intra_frequency(nr_cell_identity source_nci, nr_cell_identity target_nci)
+{
+  const std::optional<cell_meas_config> source = cell_meas_mng.get_cell_config(source_nci);
+  const std::optional<cell_meas_config> target = cell_meas_mng.get_cell_config(target_nci);
+  if (not source.has_value() or not target.has_value() or not source->serving_cell_cfg.ssb_arfcn.has_value() or
+      not target->serving_cell_cfg.ssb_arfcn.has_value()) {
+    return std::nullopt;
+  }
+  return *source->serving_cell_cfg.ssb_arfcn == *target->serving_cell_cfg.ssb_arfcn;
+}
+
 void mobility_manager::handle_inter_cu_handover(cu_cp_ue_index_t source_ue_index,
                                                 gnb_id_t         target_gnb_id,
                                                 plmn_identity    target_plmn,
@@ -467,6 +478,9 @@ void mobility_manager::handle_inter_cu_handover(cu_cp_ue_index_t source_ue_index
   }
 
   cu_cp_ue_context& ue_ctxt = ue_context->get_ue_context();
+  const std::optional<nr_cell_global_id_t> serving_cell = ue_context->get_serving_cell_id();
+  ue_ctxt.handover_intra_frequency =
+      serving_cell.has_value() ? is_intra_frequency(serving_cell->nci, target_nci) : std::nullopt;
 
   auto* ngap = ngap_db.find_ngap(ue_ctxt.amf_index);
 

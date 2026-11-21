@@ -46,7 +46,7 @@ bool e2sm_kpm_impl::action_supported(const asn1::e2ap::ric_action_to_be_setup_it
     case 5:
       return process_action_definition_format5(e2sm_kpm_action_def);
     default:
-      logger.info("Unknown RIC style type %i -> do not admit action %i (type %i)",
+      logger.info("Unknown RIC style type {} -> do not admit action {} (type {})",
                   e2sm_kpm_action_def.ric_style_type,
                   ric_action.ric_action_id,
                   fmt::underlying(ric_action.ric_action_type.value));
@@ -86,8 +86,6 @@ bool e2sm_kpm_impl::process_action_def_meas_info_list(const meas_info_list_l&   
                                                       const bool&                       cell_scope)
 {
   // Process meas_info_list, if at least one metric is not supported do not admit action.
-  std::map<std::string, e2sm_kpm_label_enum> admitted_value_type_labels;
-
   for (uint32_t i = 0; i < meas_info_list.size(); i++) {
     const meas_type_c& meas_type = meas_info_list[i].meas_type;
     if (meas_type.type() != meas_type_c::types::meas_name) {
@@ -99,18 +97,15 @@ bool e2sm_kpm_impl::process_action_def_meas_info_list(const meas_info_list_l&   
     // (a bin of a distribution, the DRBs of a slice or of a 5QI, ...). Every label of the item has to be served.
     for (uint32_t l = 0; l < meas_info_list[i].label_info_list.size(); l++) {
       const meas_label_s& meas_label = meas_info_list[i].label_info_list[l].meas_label;
-      if (du_meas_provider.is_metric_supported(meas_type, meas_label, level, cell_scope)) {
-        admitted_value_type_labels[meas_identifier] = NO_LABEL;
-      } else {
+      if (not du_meas_provider.is_metric_supported(meas_type, meas_label, level, cell_scope)) {
+        logger.debug("Measurement {} (item {}, label {}) is not served -> do not admit action", meas_identifier, i, l);
         return false;
       }
     }
   }
-  std::string admitted_action_str = "";
-  for (const auto& it : admitted_value_type_labels) {
-    admitted_action_str = admitted_action_str + it.first + " [" + e2sm_kpm_label_2_str(it.second) + "], ";
+  if (logger.debug.enabled()) {
+    logger.debug("E2 Agent admitted actions [with labels]: {}", kpm_meas_info_list_to_string(meas_info_list));
   }
-  logger.debug("E2 Agent admitted actions [with labels]: {}", admitted_action_str);
   return true;
 }
 
@@ -123,13 +118,13 @@ bool e2sm_kpm_impl::process_action_definition_format1(
   meas_info_list_l meas_info_list = action_definition.meas_info_list;
 
   if (granul_period == 0) {
-    logger.debug("Action granularity period of %i is not supported -> do not admitted action\n", granul_period);
+    logger.debug("Action granularity period of {} is not supported -> do not admit action", granul_period);
     return false;
   }
 
   if (cell_scope) {
     if (not du_meas_provider.is_cell_supported(action_definition.cell_global_id)) {
-      logger.debug("Cell not available -> do not admitted action\n");
+      logger.debug("Cell not available -> do not admit action");
       return false;
     }
   }
@@ -170,6 +165,7 @@ bool e2sm_kpm_impl::process_action_definition_format2(const e2sm_kpm_action_defi
   const e2sm_kpm_action_definition_format1_s& subscript_info = action_definition.subscript_info;
 
   if (not du_meas_provider.is_ue_supported(ueid)) {
+    logger.debug("UE ID of type {} not supported -> do not admit action", ueid.type().to_string());
     return false;
   }
 
@@ -185,13 +181,13 @@ bool e2sm_kpm_impl::process_action_definition_format3(const e2sm_kpm_action_defi
   uint64_t granul_period = action_definition.granul_period;
 
   if (granul_period == 0) {
-    logger.debug("Action granularity period of %i is not supported -> do not admitted action\n", granul_period);
+    logger.debug("Action granularity period of {} is not supported -> do not admit action", granul_period);
     return false;
   }
 
   if (cell_scope) {
     if (not du_meas_provider.is_cell_supported(action_definition.cell_global_id)) {
-      logger.debug("Cell not available -> do not admit action\n");
+      logger.debug("Cell not available -> do not admit action");
       return false;
     }
   }
@@ -272,6 +268,7 @@ bool e2sm_kpm_impl::process_action_definition_format5(const e2sm_kpm_action_defi
     const ue_id_c& ueid = action_definition.matching_ue_id_list[i].ue_id;
     // if at least one UE not present -> do not admit
     if (not du_meas_provider.is_ue_supported(ueid)) {
+      logger.debug("UE ID of type {} not supported -> do not admit action", ueid.type().to_string());
       return false;
     }
   }
@@ -302,7 +299,7 @@ std::unique_ptr<e2sm_report_service> e2sm_kpm_impl::get_e2sm_report_service(cons
     case 5:
       return std::make_unique<e2sm_kpm_report_service_style5>(std::move(e2sm_kpm_action_def), du_meas_provider);
     default:
-      logger.info("Unknown RIC style type %i", ric_style_type);
+      logger.info("Unknown RIC style type {}", ric_style_type);
       return nullptr;
   }
 }

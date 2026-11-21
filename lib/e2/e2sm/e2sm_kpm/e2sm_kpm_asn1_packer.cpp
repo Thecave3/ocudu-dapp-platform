@@ -5,6 +5,7 @@
 
 #include "e2sm_kpm_asn1_packer.h"
 #include "ocudu/e2/e2sm/e2sm_core_adapter.h"
+#include "ocudu/ocudulog/ocudulog.h"
 
 using namespace asn1::e2ap;
 using namespace asn1::e2sm;
@@ -28,7 +29,7 @@ e2sm_kpm_asn1_packer::handle_packed_e2sm_action_definition(const ocudu::byte_buf
   action_def.service_model = e2sm_service_model_t::KPM;
   if (asn1::unpack(std::get<e2sm_kpm_action_definition_s>(action_def.action_definition), bref) !=
       asn1::OCUDUASN_SUCCESS) {
-    fmt::println("Failed to unpack E2SM KPM Action Definition");
+    ocudulog::fetch_basic_logger("E2SM-KPM").info("Failed to unpack E2SM-KPM Action Definition");
     action_def.service_model = e2sm_service_model_t::UNKNOWN_SM;
   }
   return action_def;
@@ -37,14 +38,14 @@ e2sm_kpm_asn1_packer::handle_packed_e2sm_action_definition(const ocudu::byte_buf
 e2sm_ric_control_request
 e2sm_kpm_asn1_packer::handle_packed_ric_control_request(const asn1::e2ap::ric_ctrl_request_s& req)
 {
-  fmt::println("Failure - RIC control not available in e2sm_kpm.");
+  ocudulog::fetch_basic_logger("E2SM-KPM").info("E2SM-KPM serves no RIC control");
   e2sm_ric_control_request control_request = {};
   return control_request;
 }
 
 e2_ric_control_response e2sm_kpm_asn1_packer::pack_ric_control_response(const e2sm_ric_control_response& e2sm_response)
 {
-  fmt::println("Failure - RIC control not available in e2sm_kpm.");
+  ocudulog::fetch_basic_logger("E2SM-KPM").info("E2SM-KPM serves no RIC control");
   e2_ric_control_response control_response = {};
   return control_response;
 }
@@ -58,13 +59,13 @@ e2sm_kpm_asn1_packer::handle_packed_event_trigger_definition(const ocudu::byte_b
   e2sm_event_trigger_def.ric_service_type = e2sm_event_trigger_definition::e2sm_ric_service_type_t::UNKNOWN;
   e2sm_event_trigger_def.report_period    = 0;
   if (asn1::unpack(e2sm_kpm_event_trigger_def, bref) != asn1::OCUDUASN_SUCCESS) {
-    fmt::println("Failed to unpack E2SM KPM Event Trigger Definition");
+    ocudulog::fetch_basic_logger("E2SM-KPM").info("Failed to unpack E2SM-KPM Event Trigger Definition");
     return e2sm_event_trigger_def;
   }
   // Only event_definition_format1 carries a report period.
   if (e2sm_kpm_event_trigger_def.event_definition_formats.type() !=
       e2sm_kpm_event_trigger_definition_s::event_definition_formats_c_::types::event_definition_format1) {
-    fmt::println("Unsupported E2SM KPM Event Trigger Definition format");
+    ocudulog::fetch_basic_logger("E2SM-KPM").info("Unsupported E2SM-KPM Event Trigger Definition format");
     return e2sm_event_trigger_def;
   }
 
@@ -201,7 +202,7 @@ asn1::unbounded_octstring<true> e2sm_kpm_asn1_packer::pack_ran_function_descript
   ocudu::byte_buffer buf;
   asn1::bit_ref      bref(buf);
   if (asn1::pack(bref, ran_function_desc) != asn1::OCUDUASN_SUCCESS) {
-    fmt::println("Failed to pack E2SM KPM RAN Function Description");
+    ocudulog::fetch_basic_logger("E2SM-KPM").error("Failed to pack E2SM-KPM RAN Function Description");
     asn1::unbounded_octstring<true> err_buf;
     return err_buf;
   }
@@ -213,8 +214,11 @@ asn1::unbounded_octstring<true> e2sm_kpm_asn1_packer::pack_ran_function_descript
 std::vector<uint8_t> ocudu::e2sm_kpm_definition_without_bin_ranges(span<const uint8_t> definition)
 {
   e2sm_kpm_ra_nfunction_description_s description;
-  byte_buffer                         input = byte_buffer::create(definition).value();
-  asn1::cbit_ref                      in_ref(input);
+  auto                                input = byte_buffer::create(definition);
+  if (not input.has_value()) {
+    return {};
+  }
+  asn1::cbit_ref in_ref(input.value());
   if (asn1::unpack(description, in_ref) != asn1::OCUDUASN_SUCCESS) {
     return {};
   }

@@ -1399,6 +1399,9 @@ cu_cp_impl::handle_ue_context_release_command(const cu_cp_ue_context_release_com
       command.cause == ngap_cause_t{ngap_cause_radio_network_t::successful_ho}) {
     // Notify mobility manager metrics handler about the successful handover execution over NG.
     mobility_mng.get_metrics_handler().aggregate_successful_inter_gnb_handover_execution();
+    if (const std::optional<bool> intra_freq = ue->get_ue_context().handover_intra_frequency) {
+      mobility_mng.get_metrics_handler().aggregate_successful_handover_execution_frequency(*intra_freq);
+    }
   }
 
   e1ap_bearer_context_manager* e1ap_bearer_ctxt_mng = nullptr;
@@ -1479,6 +1482,11 @@ void cu_cp_impl::handle_transmission_of_handover_required()
 {
   // Notify mobility manager metrics handler about the requested handover preparation.
   mobility_mng.get_metrics_handler().aggregate_requested_handover_preparation();
+}
+
+void cu_cp_impl::handle_reception_of_handover_preparation_failure()
+{
+  mobility_mng.get_metrics_handler().aggregate_failed_handover_preparation();
 }
 
 async_task<bool> cu_cp_impl::handle_new_rrc_handover_command(cu_cp_rrc_handover_command      command,
@@ -1637,6 +1645,9 @@ void cu_cp_impl::handle_xnap_ue_context_release_received(cu_cp_ue_index_t ue_ind
   if (ue->get_ue_context().inter_gnb_handover_execution_requested) {
     // Notify mobility manager metrics handler about the successful handover execution over Xn.
     mobility_mng.get_metrics_handler().aggregate_successful_inter_gnb_handover_execution();
+    if (const std::optional<bool> intra_freq = ue->get_ue_context().handover_intra_frequency) {
+      mobility_mng.get_metrics_handler().aggregate_successful_handover_execution_frequency(*intra_freq);
+    }
   }
 
   cu_cp_ue_context_release_command command;
@@ -1977,6 +1988,7 @@ cu_cp_impl::handle_measurement_config_request(cu_cp_ue_index_t                  
 
 void cu_cp_impl::handle_measurement_report(cu_cp_ue_index_t ue_index, const rrc_meas_results& meas_results)
 {
+  mobility_mng.get_metrics_handler().aggregate_measurement_report(meas_results);
   cell_meas_mng.report_measurement(ue_index, meas_results);
 }
 
@@ -2558,6 +2570,9 @@ cu_cp_impl::handle_inter_cu_handover_request(const cu_cp_inter_cu_handover_reque
         if (std::holds_alternative<cu_cp_handover_request_ack>(response)) {
           // Notify mobility manager metrics handler about the successful handover resource allocation.
           mobility_mng.get_metrics_handler().aggregate_successful_inter_gnb_handover_resource_allocation();
+        } else {
+          // The NGAP answers with a HANDOVER FAILURE, the XnAP with a HANDOVER PREPARATION FAILURE.
+          mobility_mng.get_metrics_handler().aggregate_failed_inter_gnb_handover_resource_allocation();
         }
         CORO_RETURN(response);
       });

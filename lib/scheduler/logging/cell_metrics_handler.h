@@ -138,6 +138,25 @@ class cell_metrics_handler final : public sched_metrics_ue_configurator
     std::optional<float>                   last_dl_olla;
     std::optional<float>                   last_ul_olla;
     std::optional<ul_crc_link_adaptation_info> last_ul_crc;
+    /// Data burst of a direction that is running: its first slot, the last slot of a transmission that left data in
+    /// the buffer, and the bits of those transmissions.
+    struct data_burst {
+      slot_point first_slot;
+      slot_point last_slot;
+      uint64_t   bits = 0;
+      /// Volume and number of slots of the bursts of the report period, as per TS 28.552, Section 5.1.1.3.1.
+      uint64_t thp_bits  = 0;
+      unsigned thp_slots = 0;
+
+      /// Accounts a new transmission of UE data of the burst.
+      void on_new_tx(slot_point sl, uint64_t tx_bits, bool empties_buffer);
+      /// Adds the running part of the burst to the volume and time of the report period, and starts a new part.
+      void close_report_period();
+    };
+    data_burst dl_burst;
+    data_burst ul_burst;
+    /// UL buffer of the last BSR minus the bytes of the new PUSCH transmissions scheduled since.
+    unsigned                               ul_pending_bytes = 0;
     non_persistent_data                    data;
 
     scheduler_ue_metrics compute_report(std::chrono::microseconds metric_report_period, unsigned nof_slots_per_sf);
@@ -153,6 +172,18 @@ class cell_metrics_handler final : public sched_metrics_ue_configurator
     unsigned total_prach_preambles = 0;
     // Counter for detected PRACH preambles for 2-step RACH (MsgA). Subset of total_prach_preambles.
     unsigned two_step_prachs_detected = 0;
+    // Detected PRACH preambles by range. Subsets of total_prach_preambles.
+    unsigned nof_dedicated_preambles = 0;
+    unsigned nof_group_a_preambles   = 0;
+    // DL HARQ-ACK reports of NACK or DTX for the first and for the last transmission of a transport block.
+    unsigned nof_dl_initial_harq_nok = 0;
+    unsigned nof_dl_last_harq_nok    = 0;
+    // CRC KOs of the last PUSCH transmission of a transport block.
+    unsigned nof_ul_last_crc_nok = 0;
+    // Type 1 power headroom reports by bin.
+    std::array<unsigned, scheduler_cell_metrics::nof_phr_bins> phr_type1_histogram{};
+    // Timing Advance Commands of the RARs by bin.
+    std::array<unsigned, scheduler_cell_metrics::nof_ta_bins> rar_ta_histogram{};
     // Counter of error indications.
     unsigned error_indication_counter = 0;
     // Tracks the sum of scheduler decision latencies.
@@ -264,10 +295,12 @@ public:
   void handle_conres_ce_never_acked();
 
   /// \brief Register CRC indication.
+  /// \param[in] last_tx Whether the PUSCH is the last transmission that its HARQ process allows.
   void handle_crc_indication(slot_point                                 sl_rx,
                              const ul_crc_pdu_indication&               crc_pdu,
                              units::bytes                               tbs,
-                             std::optional<ul_crc_link_adaptation_info> feedback = std::nullopt);
+                             std::optional<ul_crc_link_adaptation_info> feedback = std::nullopt,
+                             bool                                       last_tx  = false);
 
   /// \brief Handle SRS indication.
   void handle_srs_indication(const srs_indication::srs_indication_pdu& srs_pdu, unsigned ri);
@@ -276,7 +309,10 @@ public:
   void handle_uci_with_harq_ack(du_ue_index_t ue_index, slot_point slot_rx, bool pucch);
 
   /// \brief Register HARQ-ACK UCI indication.
-  void handle_dl_harq_ack(du_ue_index_t ue_index, bool ack, units::bytes tbs);
+  /// \param[in] initial_tx Whether the HARQ-ACK is that of the first transmission of the transport block.
+  /// \param[in] last_tx Whether the HARQ-ACK is that of the last transmission that the HARQ process allows.
+  void
+  handle_dl_harq_ack(du_ue_index_t ue_index, bool ack, units::bytes tbs, bool initial_tx = false, bool last_tx = false);
 
   /// \brief Register HARQ timeout.
   void handle_harq_timeout(du_ue_index_t ue_index, bool is_dl);

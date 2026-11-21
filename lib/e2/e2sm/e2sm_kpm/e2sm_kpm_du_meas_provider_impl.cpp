@@ -31,10 +31,30 @@ static bool is_slot_layer_or_peak(const std::string& meas_name)
          meas_name == "CARR.AverageLayersUl" or meas_name == "RRU.MaxLayerDlMimo" or meas_name == "RRU.MaxLayerUlMimo";
 }
 
-/// Returns whether a measurement is a count of transport block errors of the scheduler metrics.
-static bool is_tb_error_count(const std::string& meas_name)
+/// Returns whether a measurement is computed from the counts of the cell metrics of the scheduler.
+static bool is_sched_count(const std::string& meas_name)
 {
-  return meas_name == "TB.ErrTotNbrDl" or meas_name == "TB.ErrNbrUlInitial" or meas_name == "TB.ErrTotNbrUl";
+  static constexpr std::array<std::string_view, 11> names = {"TB.ErrTotNbrDl",
+                                                             "TB.ErrNbrUlInitial",
+                                                             "TB.ErrTotNbrUl",
+                                                             "TB.IntialErrNbrDl",
+                                                             "TB.ResidualErrNbrDl",
+                                                             "TB.ResidualErrNbrUl",
+                                                             "RACH.PreambleDedCell",
+                                                             "RACH.PreambleACell",
+                                                             "RACH.PreambleBCell",
+                                                             "L1M.PHR1",
+                                                             "L1M.ATADist"};
+  return std::find(names.begin(), names.end(), meas_name) != names.end();
+}
+
+/// Returns the number of bins of a distribution of the scheduler metrics, or zero.
+static unsigned nof_sched_bins(const std::string& meas_name)
+{
+  if (meas_name == "L1M.PHR1") {
+    return scheduler_cell_metrics::nof_phr_bins;
+  }
+  return meas_name == "L1M.ATADist" ? scheduler_cell_metrics::nof_ta_bins : 0;
 }
 
 /// Returns whether a measurement is the distribution of the DL PDCP SDU delay.
@@ -180,6 +200,46 @@ e2sm_kpm_du_meas_provider_impl::e2sm_kpm_du_meas_provider_impl(odu::f1ap_ue_id_t
   supported_metrics.emplace(
       "TB.ErrTotNbrUl",
       e2sm_kpm_supported_metric_t{NO_LABEL, E2_NODE_LEVEL, true, &e2sm_kpm_du_meas_provider_impl::get_tb_err_total_ul});
+  // Sections 5.1.1.7.2, 5.1.1.7.5 and 5.1.1.7.10: the faulty transport blocks at the first and at the last HARQ
+  // feedback. Section 5.1.1.20.1: the PRACH preambles received per second, by range.
+  const std::pair<const char*, metric_meas_getter_func_ptr> sched_counts[] = {
+      {"TB.IntialErrNbrDl", &e2sm_kpm_du_meas_provider_impl::get_tb_err_initial_dl},
+      {"TB.ResidualErrNbrDl", &e2sm_kpm_du_meas_provider_impl::get_tb_err_residual_dl},
+      {"TB.ResidualErrNbrUl", &e2sm_kpm_du_meas_provider_impl::get_tb_err_residual_ul},
+      {"RACH.PreambleDedCell", &e2sm_kpm_du_meas_provider_impl::get_preambles_dedicated},
+      {"RACH.PreambleACell", &e2sm_kpm_du_meas_provider_impl::get_preambles_group_a},
+      {"RACH.PreambleBCell", &e2sm_kpm_du_meas_provider_impl::get_preambles_group_b}};
+  for (const auto& [name, getter] : sched_counts) {
+    supported_metrics.emplace(name, e2sm_kpm_supported_metric_t{NO_LABEL, E2_NODE_LEVEL, true, getter});
+  }
+  // Sections 5.1.1.26.1 and 5.1.1.33.1: histograms of the power headroom and of the Timing Advance, one record per
+  // bin. The bins are those of the scheduler metrics: the power headroom in dB, the Timing Advance Command in its unit.
+  supported_metrics.emplace(
+      "L1M.PHR1",
+      e2sm_kpm_supported_metric_t{
+          DIST_BIN_X_LABEL, E2_NODE_LEVEL, true, &e2sm_kpm_du_meas_provider_impl::get_phr_type1_dist});
+  supported_metrics.emplace(
+      "L1M.ATADist",
+      e2sm_kpm_supported_metric_t{DIST_BIN_X_LABEL, E2_NODE_LEVEL, true, &e2sm_kpm_du_meas_provider_impl::get_ta_dist});
+  for (unsigned bin = 0; bin != scheduler_cell_metrics::nof_phr_bins; ++bin) {
+    bin_range_item_s item;
+    item.bin_idx = bin + 1;
+    item.start_value.set_value_int() =
+        scheduler_cell_metrics::phr_bins_start_db + static_cast<int>(bin) * scheduler_cell_metrics::phr_bin_width_db;
+    // TS 38.133, Table 10.1.17.1-1: the highest power headroom level is 38 dB.
+    item.end_value.set_value_int() = bin + 1 == scheduler_cell_metrics::nof_phr_bins
+                                         ? 38
+                                         : scheduler_cell_metrics::phr_bins_start_db +
+                                               static_cast<int>(bin + 1) * scheduler_cell_metrics::phr_bin_width_db;
+    phr_bins.bin_range_list_x.push_back(item);
+  }
+  for (unsigned bin = 0; bin != scheduler_cell_metrics::nof_ta_bins; ++bin) {
+    bin_range_item_s item;
+    item.bin_idx                     = bin + 1;
+    item.start_value.set_value_int() = bin * scheduler_cell_metrics::ta_bin_width;
+    item.end_value.set_value_int()   = (bin + 1) * scheduler_cell_metrics::ta_bin_width;
+    ta_bins.bin_range_list_x.push_back(item);
+  }
 
   // Check if the supported metrics are matching e2sm_kpm metrics definitions.
   check_e2sm_kpm_metrics_definitions(get_e2sm_kpm_28_552_metrics());
@@ -259,8 +319,6 @@ e2sm_kpm_du_meas_provider_impl::~e2sm_kpm_du_meas_provider_impl() = default;
 void e2sm_kpm_du_meas_provider_impl::remove_rlc_measurements()
 {
   for (const char* name : {"DRB.RlcSduDelayDl",
-                           "DRB.UEThpDl",
-                           "DRB.UEThpUl",
                            "DRB.RlcPacketDropRateDl",
                            "DRB.RlcSduTransmittedVolumeDL",
                            "DRB.RlcSduTransmittedVolumeUL",
@@ -407,16 +465,17 @@ bool e2sm_kpm_du_meas_provider_impl::start_stream(uint64_t                   str
     stream.holds_prb          = stream.holds_prb or source == slot_source::prb;
     stream.holds_tb           = stream.holds_tb or source == slot_source::tb;
     stream.holds_pdcp         = stream.holds_pdcp or is_pdcp_measurement(name);
-    stream.holds_tb_errors    = stream.holds_tb_errors or (level == E2_NODE_LEVEL and is_tb_error_count(name));
+    stream.holds_sched        = stream.holds_sched or (level == E2_NODE_LEVEL and is_sched_count(name)) or
+                         name == "DRB.UEThpDl" or name == "DRB.UEThpUl";
     // The RBs per slice come from the slice list of the snapshots, which only a stream with such a label asks for.
     stream.holds_slices =
         stream.holds_slices or (level == E2_NODE_LEVEL and is_prb_used(name) and (labels & selection_labels) != 0 and
                                 slot_aggregator != nullptr and slot_aggregator->has_prb_source());
   }
-  // The first report of the stream counts the errors of the scheduler metrics that arrive from here on.
-  stream.tb_errors_baseline = tb_errors;
+  // The first report of the stream counts the scheduler metrics that arrive from here on.
+  stream.sched_baseline = sched_totals;
   if (not stream.holds_prb and not stream.holds_tb and not stream.holds_pdcp and not stream.holds_slices) {
-    if (stream.holds_tb_errors) {
+    if (stream.holds_sched) {
       slot_streams.insert_or_assign(stream_id, stream);
     }
     return true;
@@ -503,8 +562,8 @@ void e2sm_kpm_du_meas_provider_impl::begin_collection(uint64_t stream_id)
   if (stream.holds_pdcp) {
     collected_pdcp = pdcp_source->read();
   }
-  collected_tb_errors = tb_errors;
-  collected_stream    = stream_id;
+  collected_sched  = sched_totals;
+  collected_stream = stream_id;
 }
 
 void e2sm_kpm_du_meas_provider_impl::end_collection(uint64_t stream_id)
@@ -519,7 +578,7 @@ void e2sm_kpm_du_meas_provider_impl::end_collection(uint64_t stream_id)
   if (stream.holds_pdcp) {
     stream.pdcp_baseline = collected_pdcp;
   }
-  stream.tb_errors_baseline = collected_tb_errors;
+  stream.sched_baseline = collected_sched;
   collected_stream.reset();
 }
 
@@ -531,6 +590,12 @@ e2sm_kpm_du_meas_provider_impl::get_bin_range_definition(const std::string& meas
   }
   if (is_pdcp_delay_dist(meas_name)) {
     return &pdcp_delay_bins;
+  }
+  if (meas_name == "L1M.PHR1") {
+    return &phr_bins;
+  }
+  if (meas_name == "L1M.ATADist") {
+    return &ta_bins;
   }
   return is_prb_usage_dist(meas_name) ? &prb_usage_bins : nullptr;
 }
@@ -595,19 +660,90 @@ void e2sm_kpm_du_meas_provider_impl::push_tb_count(uint64_t kpm_slot_source_stat
   items.push_back(item);
 }
 
-void e2sm_kpm_du_meas_provider_impl::push_tb_error_count(uint64_t tb_error_counters::*     counter,
-                                                         std::vector<meas_record_item_c>& items) const
+e2sm_kpm_du_meas_provider_impl::sched_counters e2sm_kpm_du_meas_provider_impl::sched_window() const
 {
   // A collection of a report stream reads the window of the stream; any other read, the totals.
-  meas_record_item_c item;
-  item.set_integer() = tb_errors.*counter;
-  if (collected_stream.has_value()) {
-    const slot_stream& stream = slot_streams.at(*collected_stream);
-    if (stream.holds_tb_errors) {
-      item.set_integer() = collected_tb_errors.*counter - stream.tb_errors_baseline.*counter;
+  if (not collected_stream.has_value()) {
+    return sched_totals;
+  }
+  const slot_stream& stream = slot_streams.at(*collected_stream);
+  if (not stream.holds_sched) {
+    return sched_totals;
+  }
+  const sched_counters& now    = collected_sched;
+  const sched_counters& before = stream.sched_baseline;
+  sched_counters        window;
+  for (uint64_t sched_counters::*counter : {&sched_counters::dl_nok,
+                                            &sched_counters::ul_nok,
+                                            &sched_counters::ul_initial_nok,
+                                            &sched_counters::dl_initial_nok,
+                                            &sched_counters::dl_last_nok,
+                                            &sched_counters::ul_last_nok,
+                                            &sched_counters::dedicated_preambles,
+                                            &sched_counters::group_a_preambles,
+                                            &sched_counters::elapsed_us}) {
+    window.*counter = now.*counter - before.*counter;
+  }
+  for (size_t bin = 0; bin != window.phr_bins.size(); ++bin) {
+    window.phr_bins[bin] = now.phr_bins[bin] - before.phr_bins[bin];
+  }
+  for (size_t bin = 0; bin != window.ta_bins.size(); ++bin) {
+    window.ta_bins[bin] = now.ta_bins[bin] - before.ta_bins[bin];
+  }
+  for (const auto& [ue_index, counters] : now.ue_thp) {
+    const auto       it   = before.ue_thp.find(ue_index);
+    ue_thp_counters& diff = window.ue_thp[ue_index];
+    diff                  = counters;
+    if (it != before.ue_thp.end()) {
+      diff.dl_bits -= it->second.dl_bits;
+      diff.dl_us -= it->second.dl_us;
+      diff.ul_bits -= it->second.ul_bits;
+      diff.ul_us -= it->second.ul_us;
     }
   }
+  return window;
+}
+
+void e2sm_kpm_du_meas_provider_impl::push_sched_count(uint64_t sched_counters::*       counter,
+                                                      std::vector<meas_record_item_c>& items) const
+{
+  meas_record_item_c item;
+  item.set_integer() = sched_window().*counter;
   items.push_back(item);
+}
+
+void e2sm_kpm_du_meas_provider_impl::push_preamble_rate(uint64_t sched_counters::*       counter,
+                                                        std::vector<meas_record_item_c>& items) const
+{
+  // TS 28.552, Section 5.1.1.20.1: the mean number of preambles received per second over the period. A period that
+  // spans no slot has no rate.
+  const sched_counters window = sched_window();
+  meas_record_item_c   item;
+  item.set_no_value();
+  if (window.elapsed_us != 0) {
+    const uint64_t count = counter != nullptr ? window.*counter : 0;
+    item.set_integer()   = static_cast<int64_t>(std::llround(1e6 * static_cast<double>(count) / window.elapsed_us));
+  }
+  items.push_back(item);
+}
+
+template <size_t N>
+void e2sm_kpm_du_meas_provider_impl::push_sched_bins(std::array<uint64_t, N> sched_counters::*bins,
+                                                     const label_info_list_l&                 label_info_list,
+                                                     std::vector<meas_record_item_c>&         items) const
+{
+  const sched_counters window = sched_window();
+  for (const label_info_item_s& label : label_info_list) {
+    meas_record_item_c item;
+    item.set_no_value();
+    if (is_dist_bin_x_only(label.meas_label)) {
+      const uint32_t bin = label.meas_label.dist_bin_x;
+      if (bin >= 1 and bin <= N) {
+        item.set_integer() = (window.*bins)[bin - 1];
+      }
+    }
+    items.push_back(item);
+  }
 }
 
 void e2sm_kpm_du_meas_provider_impl::push_peak_prbs(bool is_dl, std::vector<meas_record_item_c>& items) const
@@ -661,7 +797,7 @@ bool e2sm_kpm_du_meas_provider_impl::get_tb_err_total_dl(const label_info_list_l
                                                          const std::optional<cgi_c>       cell_global_id,
                                                          std::vector<meas_record_item_c>& items)
 {
-  push_tb_error_count(&tb_error_counters::dl_nok, items);
+  push_sched_count(&sched_counters::dl_nok, items);
   return true;
 }
 
@@ -670,7 +806,7 @@ bool e2sm_kpm_du_meas_provider_impl::get_tb_err_initial_ul(const label_info_list
                                                            const std::optional<cgi_c>       cell_global_id,
                                                            std::vector<meas_record_item_c>& items)
 {
-  push_tb_error_count(&tb_error_counters::ul_initial_nok, items);
+  push_sched_count(&sched_counters::ul_initial_nok, items);
   return true;
 }
 
@@ -679,7 +815,80 @@ bool e2sm_kpm_du_meas_provider_impl::get_tb_err_total_ul(const label_info_list_l
                                                          const std::optional<cgi_c>       cell_global_id,
                                                          std::vector<meas_record_item_c>& items)
 {
-  push_tb_error_count(&tb_error_counters::ul_nok, items);
+  push_sched_count(&sched_counters::ul_nok, items);
+  return true;
+}
+
+bool e2sm_kpm_du_meas_provider_impl::get_tb_err_initial_dl(const label_info_list_l          label_info_list,
+                                                           const std::vector<ue_id_c>&      ues,
+                                                           const std::optional<cgi_c>       cell_global_id,
+                                                           std::vector<meas_record_item_c>& items)
+{
+  push_sched_count(&sched_counters::dl_initial_nok, items);
+  return true;
+}
+
+bool e2sm_kpm_du_meas_provider_impl::get_tb_err_residual_dl(const label_info_list_l          label_info_list,
+                                                            const std::vector<ue_id_c>&      ues,
+                                                            const std::optional<cgi_c>       cell_global_id,
+                                                            std::vector<meas_record_item_c>& items)
+{
+  push_sched_count(&sched_counters::dl_last_nok, items);
+  return true;
+}
+
+bool e2sm_kpm_du_meas_provider_impl::get_tb_err_residual_ul(const label_info_list_l          label_info_list,
+                                                            const std::vector<ue_id_c>&      ues,
+                                                            const std::optional<cgi_c>       cell_global_id,
+                                                            std::vector<meas_record_item_c>& items)
+{
+  push_sched_count(&sched_counters::ul_last_nok, items);
+  return true;
+}
+
+bool e2sm_kpm_du_meas_provider_impl::get_preambles_dedicated(const label_info_list_l          label_info_list,
+                                                             const std::vector<ue_id_c>&      ues,
+                                                             const std::optional<cgi_c>       cell_global_id,
+                                                             std::vector<meas_record_item_c>& items)
+{
+  push_preamble_rate(&sched_counters::dedicated_preambles, items);
+  return true;
+}
+
+bool e2sm_kpm_du_meas_provider_impl::get_preambles_group_a(const label_info_list_l          label_info_list,
+                                                           const std::vector<ue_id_c>&      ues,
+                                                           const std::optional<cgi_c>       cell_global_id,
+                                                           std::vector<meas_record_item_c>& items)
+{
+  push_preamble_rate(&sched_counters::group_a_preambles, items);
+  return true;
+}
+
+bool e2sm_kpm_du_meas_provider_impl::get_preambles_group_b(const label_info_list_l          label_info_list,
+                                                           const std::vector<ue_id_c>&      ues,
+                                                           const std::optional<cgi_c>       cell_global_id,
+                                                           std::vector<meas_record_item_c>& items)
+{
+  // The RACH configuration of the cells has no group B (TS 38.331, groupBconfigured): no preamble is of group B.
+  push_preamble_rate(nullptr, items);
+  return true;
+}
+
+bool e2sm_kpm_du_meas_provider_impl::get_phr_type1_dist(const label_info_list_l          label_info_list,
+                                                        const std::vector<ue_id_c>&      ues,
+                                                        const std::optional<cgi_c>       cell_global_id,
+                                                        std::vector<meas_record_item_c>& items)
+{
+  push_sched_bins(&sched_counters::phr_bins, label_info_list, items);
+  return true;
+}
+
+bool e2sm_kpm_du_meas_provider_impl::get_ta_dist(const label_info_list_l          label_info_list,
+                                                 const std::vector<ue_id_c>&      ues,
+                                                 const std::optional<cgi_c>       cell_global_id,
+                                                 std::vector<meas_record_item_c>& items)
+{
+  push_sched_bins(&sched_counters::ta_bins, label_info_list, items);
   return true;
 }
 
@@ -830,9 +1039,28 @@ void e2sm_kpm_du_meas_provider_impl::report_metrics(const scheduler_cell_metrics
   for (auto& ue_metric : cell_metrics.ue_metrics) {
     last_ue_metrics.push_back(ue_metric);
     // The counts of a report are those of its period: the totals add them.
-    tb_errors.dl_nok += ue_metric.dl_nof_nok;
-    tb_errors.ul_nok += ue_metric.ul_nof_nok;
-    tb_errors.ul_initial_nok += ue_metric.ul_first_tx_nok;
+    sched_totals.dl_nok += ue_metric.dl_nof_nok;
+    sched_totals.ul_nok += ue_metric.ul_nof_nok;
+    sched_totals.ul_initial_nok += ue_metric.ul_first_tx_nok;
+    ue_thp_counters& thp = sched_totals.ue_thp[ue_metric.ue_index];
+    thp.dl_bits += ue_metric.dl_thp_volume_bits;
+    thp.dl_us += ue_metric.dl_thp_time.count();
+    thp.ul_bits += ue_metric.ul_thp_volume_bits;
+    thp.ul_us += ue_metric.ul_thp_time.count();
+  }
+  sched_totals.dl_initial_nok += cell_metrics.nof_dl_initial_harq_nok;
+  sched_totals.dl_last_nok += cell_metrics.nof_dl_last_harq_nok;
+  sched_totals.ul_last_nok += cell_metrics.nof_ul_last_crc_nok;
+  sched_totals.dedicated_preambles += cell_metrics.nof_dedicated_preambles;
+  sched_totals.group_a_preambles += cell_metrics.nof_group_a_preambles;
+  if (cell_metrics.slot.valid()) {
+    sched_totals.elapsed_us += uint64_t{cell_metrics.nof_slots} * 1000U / cell_metrics.slot.nof_slots_per_subframe();
+  }
+  for (size_t bin = 0; bin != sched_totals.phr_bins.size(); ++bin) {
+    sched_totals.phr_bins[bin] += cell_metrics.phr_type1_histogram[bin];
+  }
+  for (size_t bin = 0; bin != sched_totals.ta_bins.size(); ++bin) {
+    sched_totals.ta_bins[bin] += cell_metrics.rar_ta_histogram[bin];
   }
   // Scheduler metrics are always delivered, RLC only when UEs are present to clear RLC history.
   clear_rlc_metrics();
@@ -840,20 +1068,25 @@ void e2sm_kpm_du_meas_provider_impl::report_metrics(const scheduler_cell_metrics
 
 void e2sm_kpm_du_meas_provider_impl::report_metrics(const rlc_metrics& metrics)
 {
+  // The RLC measurements are those of the DRBs (TS 28.552, Sections 5.1.1.3 and 5.1.3): the report of a signalling
+  // radio bearer would replace that of a DRB in the window of the UE.
+  if (not metrics.rb_id.is_drb()) {
+    return;
+  }
   logger.debug("Received RLC metrics: ue={} {}.", metrics.ue_index, metrics.rb_id.get_drb_id());
-  ue_aggr_rlc_metrics[metrics.ue_index].push_back(metrics);
-  if (ue_aggr_rlc_metrics[metrics.ue_index].size() > max_rlc_metrics) {
-    ue_aggr_rlc_metrics[metrics.ue_index].pop_front();
+  // The window is per DRB: the measurements of a UE add up those of its DRBs, and the labels select DRBs.
+  auto& reports = drb_rlc_metrics[kpm_du_drb_key(static_cast<uint16_t>(metrics.ue_index),
+                                                 static_cast<uint8_t>(metrics.rb_id.get_drb_id()))];
+  reports.push_back(metrics);
+  if (reports.size() > max_rlc_metrics) {
+    reports.pop_front();
   }
-  // The labels select DRBs: a DU that knows the class of its DRBs keeps the reports of each DRB.
-  if (pdcp_source != nullptr and metrics.rb_id.is_drb()) {
-    auto& reports = drb_rlc_metrics[kpm_du_drb_key(static_cast<uint16_t>(metrics.ue_index),
-                                                   static_cast<uint8_t>(metrics.rb_id.get_drb_id()))];
-    reports.push_back(metrics);
-    if (reports.size() > max_rlc_metrics) {
-      reports.pop_front();
-    }
-  }
+}
+
+bool e2sm_kpm_du_meas_provider_impl::has_rlc_reports(uint32_t ue_index) const
+{
+  const auto it = drb_rlc_metrics.lower_bound(kpm_du_drb_key(static_cast<uint16_t>(ue_index), 0));
+  return it != drb_rlc_metrics.end() and (it->first >> 8U) == ue_index;
 }
 
 void e2sm_kpm_du_meas_provider_impl::clear_rlc_metrics()
@@ -868,16 +1101,6 @@ void e2sm_kpm_du_meas_provider_impl::clear_rlc_metrics()
   }
 
   last_rlc_metrics_clear_time = current_time;
-  auto it                     = ue_aggr_rlc_metrics.begin();
-  while (it != ue_aggr_rlc_metrics.end()) {
-    du_ue_index_t       ue_index   = to_du_ue_index(it->first);
-    gnb_du_ue_f1ap_id_t ue_f1ap_id = f1ap_ue_id_provider.get_gnb_du_ue_f1ap_id(ue_index);
-    if (ue_f1ap_id == gnb_du_ue_f1ap_id_t::invalid) {
-      it = ue_aggr_rlc_metrics.erase(it);
-    } else {
-      ++it;
-    }
-  }
   for (auto drb = drb_rlc_metrics.begin(); drb != drb_rlc_metrics.end();) {
     if (f1ap_ue_id_provider.get_gnb_du_ue_f1ap_id(to_du_ue_index(drb->first >> 8U)) == gnb_du_ue_f1ap_id_t::invalid) {
       drb = drb_rlc_metrics.erase(drb);
@@ -958,12 +1181,14 @@ bool e2sm_kpm_du_meas_provider_impl::is_metric_supported(const asn1::e2sm::meas_
   if ((is_prb_usage_dist(meas_name) or is_tb_count(meas_name) or is_slot_layer_or_peak(meas_name)) and
       slot_source_of(meas_name, level) == slot_source::none) {
     // Measurements of the slot sources: E2 node level, on a node that has the source.
+    logger.debug("Measurement {} is not offered: the node has no source of it at the level of the action.", meas_name);
     return false;
   }
 
   // A measurement is admitted only at a level that the node advertises it at: elsewhere it would yield no record.
   const auto it = supported_metrics.find(meas_name);
   if (it == supported_metrics.end()) {
+    logger.debug("Measurement {} is not offered by the node.", meas_name);
     return false;
   }
   if ((it->second.supported_levels & level) == 0) {
@@ -980,12 +1205,17 @@ bool e2sm_kpm_du_meas_provider_impl::is_metric_supported(const asn1::e2sm::meas_
   }
   const std::optional<kpm_label_filter> filter = kpm_make_label_filter(label);
   if (not filter.has_value()) {
+    logger.debug("Measurement {} is not offered: the label of the action holds an invalid value.", meas_name);
     return false;
   }
   // A distribution is reported one bin per label: the label names a bin that the node counts.
   if ((allowed & DIST_BIN_X_LABEL) != 0) {
-    const unsigned nof_bins = is_pdcp_delay_dist(meas_name) ? seams::nof_l2_delay_buckets : kpm_prb_usage_nof_bins;
+    const unsigned nof_bins = is_pdcp_delay_dist(meas_name)    ? seams::nof_l2_delay_buckets
+                              : nof_sched_bins(meas_name) != 0 ? nof_sched_bins(meas_name)
+                                                               : kpm_prb_usage_nof_bins;
     if (not filter->dist_bin_x.has_value() or *filter->dist_bin_x < 1 or *filter->dist_bin_x > nof_bins) {
+      logger.debug(
+          "Measurement {} is not offered: the label of the action names no bin of 1 to {}.", meas_name, nof_bins);
       return false;
     }
   }
@@ -1074,8 +1304,8 @@ void e2sm_kpm_du_meas_provider_impl::collect_matching_ues(const CondList&       
   // The UEs with DRBs: those that reported RLC metrics, and those whose DRBs the DU stated on seam bearer.identity.
   const kpm_du_drb_classes drbs = pdcp_source != nullptr ? pdcp_source->read_du_drbs() : kpm_du_drb_classes{};
   std::set<uint16_t>       candidates;
-  for (const auto& ue : ue_aggr_rlc_metrics) {
-    candidates.insert(ue.first);
+  for (const auto& drb : drb_rlc_metrics) {
+    candidates.insert(static_cast<uint16_t>(drb.first >> 8U));
   }
   for (const auto& drb : drbs) {
     candidates.insert(static_cast<uint16_t>(drb.first >> 8U));
@@ -1478,14 +1708,21 @@ bool e2sm_kpm_du_meas_provider_impl::get_delay_ul(const asn1::e2sm::label_info_l
   }
 
   if (ues.empty()) {
-    float sum_ul_delay_ms = std::accumulate(
-        last_ue_metrics.begin(), last_ue_metrics.end(), 0.0f, [](float sum, const scheduler_ue_metrics& metric) {
-          return sum + metric.avg_crc_delay_ms.value_or(0.0f);
-        });
-    float              mean_ul_delay_ms = sum_ul_delay_ms / static_cast<float>(last_ue_metrics.size());
+    // TS 28.552, Section 5.1.1.1.3: the arithmetic mean over the packets of the cell. The delay of a UE is its mean
+    // over its UL CRC indications, so it weighs as many as it has. A UE without CRC indications has no delay.
+    double   sum_ul_delay_ms = 0;
+    uint64_t nof_crcs        = 0;
+    for (const scheduler_ue_metrics& metric : last_ue_metrics) {
+      const uint64_t weight = uint64_t(metric.ul_nof_ok) + metric.ul_nof_nok;
+      if (not metric.avg_crc_delay_ms.has_value() or weight == 0) {
+        continue;
+      }
+      sum_ul_delay_ms += static_cast<double>(*metric.avg_crc_delay_ms) * weight;
+      nof_crcs += weight;
+    }
     meas_record_item_c meas_record_item;
-    if (mean_ul_delay_ms) {
-      meas_record_item.set_real().value = mean_ul_delay_ms * 10; // unit is 0.1ms
+    if (nof_crcs != 0) {
+      meas_record_item.set_real().value = sum_ul_delay_ms / nof_crcs * 10; // unit is 0.1ms
     } else {
       meas_record_item.set_no_value();
     }
@@ -1523,76 +1760,8 @@ bool e2sm_kpm_du_meas_provider_impl::get_drb_dl_mean_throughput(const asn1::e2sm
                                                                 const std::optional<asn1::e2sm::cgi_c>  cell_global_id,
                                                                 std::vector<asn1::e2sm::meas_record_item_c>& items)
 {
-  if (not kpm_is_no_label_list(label_info_list)) {
-    push_rlc_labelled(rlc_meas::thp_dl, label_info_list, ues, items);
-    return true;
-  }
-  bool meas_collected = false;
-  if (ue_aggr_rlc_metrics.empty()) {
-    return handle_no_meas_data_available(ues, items, asn1::e2sm::meas_record_item_c::types::options::real);
-  }
-  if ((label_info_list.size() > 1 or
-       (label_info_list.size() == 1 and not label_info_list[0].meas_label.no_label_present))) {
-    logger.debug("Metric: DRB.UEThpDl supports only NO_LABEL label.");
-    return meas_collected;
-  }
-  double                     seconds = 1;
-  std::map<uint16_t, double> ue_throughput;
-  for (auto& ue : ue_aggr_rlc_metrics) {
-    size_t num_pdu_bytes_with_segmentation;
-    if (std::holds_alternative<rlc_um_tx_metrics_lower>(ue.second.front().tx.tx_low.mode_specific)) {
-      // get average from queue
-      num_pdu_bytes_with_segmentation =
-          std::accumulate(ue.second.begin(), ue.second.end(), size_t{0}, [](size_t sum, const rlc_metrics& metric) {
-            auto& um = std::get<rlc_um_tx_metrics_lower>(metric.tx.tx_low.mode_specific);
-            return sum + um.num_pdu_bytes_with_segmentation;
-          });
-      num_pdu_bytes_with_segmentation /= ue.second.size();
-    } else if (std::holds_alternative<rlc_am_tx_metrics_lower>(ue.second.front().tx.tx_low.mode_specific)) {
-      num_pdu_bytes_with_segmentation =
-          std::accumulate(ue.second.begin(), ue.second.end(), size_t{0}, [](size_t sum, const rlc_metrics& metric) {
-            auto& am = std::get<rlc_am_tx_metrics_lower>(metric.tx.tx_low.mode_specific);
-            return sum + am.num_pdu_bytes_with_segmentation;
-          });
-      num_pdu_bytes_with_segmentation /= ue.second.size();
-    } else {
-      num_pdu_bytes_with_segmentation = 0;
-    }
-    auto num_pdu_bytes_no_segmentation =
-        std::accumulate(ue.second.begin(), ue.second.end(), size_t{0}, [](size_t sum, const rlc_metrics& metric) {
-          return sum + metric.tx.tx_low.num_pdu_bytes_no_segmentation;
-        });
-    num_pdu_bytes_no_segmentation /= ue.second.size();
-    seconds = (float)std::chrono::duration_cast<std::chrono::milliseconds>(ue.second.back().metrics_period).count() /
-              (float)1000;
-    ue_throughput[ue.first] = bytes_to_kbits(num_pdu_bytes_no_segmentation + num_pdu_bytes_with_segmentation) / seconds;
-  }
-  if (ues.empty()) {
-    meas_record_item_c meas_record_item;
-    double             total_throughput = 0;
-    for (auto& ue : ue_throughput) {
-      total_throughput += ue.second;
-    }
-    meas_record_item.set_real().value = total_throughput;
-    items.push_back(meas_record_item);
-    meas_collected = true;
-  }
-
-  for (auto& ue : ues) {
-    meas_record_item_c  meas_record_item;
-    gnb_cu_ue_f1ap_id_t gnb_cu_ue_f1ap_id = int_to_gnb_cu_ue_f1ap_id(ue.gnb_du_ue_id().gnb_cu_ue_f1ap_id);
-    uint32_t            ue_idx            = f1ap_ue_id_provider.get_ue_index(gnb_cu_ue_f1ap_id);
-    if (ue_throughput.count(ue_idx) == 0) {
-      meas_record_item.set_no_value();
-      items.push_back(meas_record_item);
-      meas_collected = true;
-      continue;
-    }
-    meas_record_item.set_real().value = ue_throughput[ue_idx];
-    items.push_back(meas_record_item);
-    meas_collected = true;
-  }
-  return meas_collected;
+  push_ue_thp(true, label_info_list, ues, items);
+  return true;
 }
 
 bool e2sm_kpm_du_meas_provider_impl::get_drb_ul_mean_throughput(const asn1::e2sm::label_info_list_l     label_info_list,
@@ -1600,58 +1769,79 @@ bool e2sm_kpm_du_meas_provider_impl::get_drb_ul_mean_throughput(const asn1::e2sm
                                                                 const std::optional<asn1::e2sm::cgi_c>  cell_global_id,
                                                                 std::vector<asn1::e2sm::meas_record_item_c>& items)
 {
-  if (not kpm_is_no_label_list(label_info_list)) {
-    push_rlc_labelled(rlc_meas::thp_ul, label_info_list, ues, items);
-    return true;
-  }
-  bool meas_collected = false;
-  if (ue_aggr_rlc_metrics.empty()) {
-    return handle_no_meas_data_available(ues, items, asn1::e2sm::meas_record_item_c::types::options::real);
-  }
-  if ((label_info_list.size() > 1 or
-       (label_info_list.size() == 1 and not label_info_list[0].meas_label.no_label_present))) {
-    logger.debug("Metric: DRB.UEThpUl supports only NO_LABEL label.");
-    return meas_collected;
-  }
+  push_ue_thp(false, label_info_list, ues, items);
+  return true;
+}
 
-  double                     seconds = 1;
-  std::map<uint16_t, double> ue_throughput;
-  for (auto& ue : ue_aggr_rlc_metrics) {
-    auto num_pdu_bytes =
-        std::accumulate(ue.second.begin(), ue.second.end(), size_t{0}, [](size_t sum, const rlc_metrics& metric) {
-          return sum + metric.rx.num_pdu_bytes;
-        });
-    num_pdu_bytes /= ue.second.size();
-    seconds = (float)std::chrono::duration_cast<std::chrono::milliseconds>(ue.second.back().metrics_period).count() /
-              (float)1000;
-    ue_throughput[ue.first] = bytes_to_kbits(num_pdu_bytes) / seconds; // unit is kbps
-  }
+void e2sm_kpm_du_meas_provider_impl::push_ue_thp(bool                                    is_dl,
+                                                 const label_info_list_l&                labels,
+                                                 const std::vector<asn1::e2sm::ue_id_c>& ues,
+                                                 std::vector<meas_record_item_c>&        items)
+{
+  const sched_counters     window = sched_window();
+  const kpm_du_drb_classes drbs   = pdcp_source != nullptr ? pdcp_source->read_du_drbs() : kpm_du_drb_classes{};
+  const std::vector<const meas_label_s*> label_list = labels_or_no_label(labels);
+  // A UE is selected by a label of a 5QI or an S-NSSAI when one of its DRBs is of that class, by a label of a PLMN when
+  // the cells of the DU serve it.
+  const auto selects = [&](const kpm_label_filter& filter, du_ue_index_t ue_index) {
+    if (filter.plmn_bcd.has_value() and filter.plmn_bcd != plmn_bcd) {
+      return false;
+    }
+    if (not filter.sst.has_value() and not filter.five_qi.has_value()) {
+      return true;
+    }
+    for (auto it = drbs.lower_bound(kpm_du_drb_key(ue_index, 0)); it != drbs.end() and (it->first >> 8U) == ue_index;
+         ++it) {
+      if (filter.selects(it->second, plmn_bcd)) {
+        return true;
+      }
+    }
+    return false;
+  };
+  // TS 28.552, Section 5.1.1.3.1: the sum of the volumes over the sum of the times, times 1000, in kbit/s; 0 when no
+  // UE has a burst time.
+  const auto make_item = [](uint64_t bits, uint64_t us) {
+    meas_record_item_c item;
+    item.set_real().value = us == 0 ? 0.0 : static_cast<double>(bits) * 1e3 / static_cast<double>(us);
+    return item;
+  };
+  const auto volume = [is_dl](const ue_thp_counters& c) { return is_dl ? c.dl_bits : c.ul_bits; };
+  const auto time   = [is_dl](const ue_thp_counters& c) { return is_dl ? c.dl_us : c.ul_us; };
+
   if (ues.empty()) {
-    meas_record_item_c meas_record_item;
-    double             total_throughput = 0;
-    for (auto& ue : ue_throughput) {
-      total_throughput += ue.second;
+    for (const meas_label_s* label : label_list) {
+      const std::optional<kpm_label_filter> filter = kpm_make_label_filter(*label);
+      if (not filter.has_value()) {
+        items.emplace_back().set_no_value();
+        continue;
+      }
+      uint64_t bits = 0;
+      uint64_t us   = 0;
+      for (const auto& [ue_index, counters] : window.ue_thp) {
+        if (selects(*filter, ue_index)) {
+          bits += volume(counters);
+          us += time(counters);
+        }
+      }
+      items.push_back(make_item(bits, us));
     }
-    meas_record_item.set_real().value = total_throughput;
-    items.push_back(meas_record_item);
-    meas_collected = true;
+    return;
   }
-
-  for (auto& ue : ues) {
-    meas_record_item_c  meas_record_item;
-    gnb_cu_ue_f1ap_id_t gnb_cu_ue_f1ap_id = int_to_gnb_cu_ue_f1ap_id(ue.gnb_du_ue_id().gnb_cu_ue_f1ap_id);
-    uint32_t            ue_idx            = f1ap_ue_id_provider.get_ue_index(gnb_cu_ue_f1ap_id);
-    if (ue_throughput.count(ue_idx) == 0) {
-      meas_record_item.set_no_value();
-      items.push_back(meas_record_item);
-      meas_collected = true;
-      continue;
+  for (const auto& ue : ues) {
+    const du_ue_index_t ue_index = ue_index_of(ue);
+    const auto          it       = window.ue_thp.find(ue_index);
+    for (const meas_label_s* label : label_list) {
+      const std::optional<kpm_label_filter> filter = kpm_make_label_filter(*label);
+      if (it == window.ue_thp.end() or not filter.has_value()) {
+        // A UE that the scheduler metrics do not hold has no value.
+        items.emplace_back().set_no_value();
+      } else if (selects(*filter, ue_index)) {
+        items.push_back(make_item(volume(it->second), time(it->second)));
+      } else {
+        items.push_back(make_item(0, 0));
+      }
     }
-    meas_record_item.set_real().value = ue_throughput[ue_idx];
-    items.push_back(meas_record_item);
-    meas_collected = true;
   }
-  return meas_collected;
 }
 
 namespace {
@@ -1664,12 +1854,10 @@ struct rlc_drop_count {
   uint64_t nof_dropped = 0;
   uint64_t nof_in      = 0;
 
-  void add(const std::deque<rlc_metrics>& reports)
+  void operator()(const rlc_metrics& metric)
   {
-    for (const rlc_metrics& metric : reports) {
-      nof_dropped += uint64_t(metric.tx.tx_high.num_dropped_sdus) + metric.tx.tx_high.num_discarded_sdus;
-      nof_in += uint64_t(metric.tx.tx_high.num_sdus) + metric.tx.tx_high.num_dropped_sdus;
-    }
+    nof_dropped += uint64_t(metric.tx.tx_high.num_dropped_sdus) + metric.tx.tx_high.num_discarded_sdus;
+    nof_in += uint64_t(metric.tx.tx_high.num_sdus) + metric.tx.tx_high.num_dropped_sdus;
   }
 
   /// The drop rate is the fraction of the SDUs that entered multiplied by 1e6.
@@ -1691,7 +1879,7 @@ bool e2sm_kpm_du_meas_provider_impl::get_drb_rlc_packet_drop_rate_dl(
     push_rlc_labelled(rlc_meas::drop_rate_dl, label_info_list, ues, items);
     return true;
   }
-  if (ue_aggr_rlc_metrics.empty()) {
+  if (drb_rlc_metrics.empty()) {
     return handle_no_meas_data_available(ues, items, asn1::e2sm::meas_record_item_c::types::options::no_value);
   }
 
@@ -1708,9 +1896,7 @@ bool e2sm_kpm_du_meas_provider_impl::get_drb_rlc_packet_drop_rate_dl(
   if (ues.empty()) {
     // E2 level measurements: the SDUs of every UE.
     rlc_drop_count count;
-    for (const auto& rlc_metric : ue_aggr_rlc_metrics) {
-      count.add(rlc_metric.second);
-    }
+    for_each_rlc_report(std::nullopt, [&count](const rlc_metrics& metric) { count(metric); });
     meas_record_item_c meas_record_item;
     meas_record_item.set_integer() = count.rate();
     items.push_back(meas_record_item);
@@ -1722,12 +1908,11 @@ bool e2sm_kpm_du_meas_provider_impl::get_drb_rlc_packet_drop_rate_dl(
     meas_record_item_c  meas_record_item;
     gnb_cu_ue_f1ap_id_t gnb_cu_ue_f1ap_id = int_to_gnb_cu_ue_f1ap_id(ue.gnb_du_ue_id().gnb_cu_ue_f1ap_id);
     uint32_t            ue_idx            = f1ap_ue_id_provider.get_ue_index(gnb_cu_ue_f1ap_id);
-    const auto          it                = ue_aggr_rlc_metrics.find(ue_idx);
-    if (it == ue_aggr_rlc_metrics.end()) {
+    if (not has_rlc_reports(ue_idx)) {
       meas_record_item.set_no_value();
     } else {
       rlc_drop_count count;
-      count.add(it->second);
+      for_each_rlc_report(ue_idx, [&count](const rlc_metrics& metric) { count(metric); });
       meas_record_item.set_integer() = count.rate();
     }
     items.push_back(meas_record_item);
@@ -1746,7 +1931,7 @@ bool e2sm_kpm_du_meas_provider_impl::get_drb_rlc_sdu_transmitted_volume_dl(
     return true;
   }
   bool meas_collected = false;
-  if (ue_aggr_rlc_metrics.empty()) {
+  if (drb_rlc_metrics.empty()) {
     return handle_no_meas_data_available(ues, items, asn1::e2sm::meas_record_item_c::types::options::integer);
   }
 
@@ -1763,13 +1948,10 @@ bool e2sm_kpm_du_meas_provider_impl::get_drb_rlc_sdu_transmitted_volume_dl(
   if (ues.empty()) {
     // E2 level measurements.
     meas_record_item_c meas_record_item;
-    size_t             total_tx_num_sdu_bytes = 0;
-    for (auto& rlc_metric : ue_aggr_rlc_metrics) {
-      total_tx_num_sdu_bytes += std::accumulate(
-          rlc_metric.second.begin(), rlc_metric.second.end(), 0, [](size_t sum, const rlc_metrics& metric) {
-            return sum + metric.tx.tx_high.num_sdu_bytes;
-          });
-    }
+    uint64_t           total_tx_num_sdu_bytes = 0;
+    for_each_rlc_report(std::nullopt, [&total_tx_num_sdu_bytes](const rlc_metrics& metric) {
+      total_tx_num_sdu_bytes += metric.tx.tx_high.num_sdu_bytes;
+    });
     meas_record_item.set_integer() = total_tx_num_sdu_bytes * 8 / 1000; // unit is kbit
     items.push_back(meas_record_item);
     meas_collected = true;
@@ -1779,17 +1961,16 @@ bool e2sm_kpm_du_meas_provider_impl::get_drb_rlc_sdu_transmitted_volume_dl(
       meas_record_item_c  meas_record_item;
       gnb_cu_ue_f1ap_id_t gnb_cu_ue_f1ap_id = int_to_gnb_cu_ue_f1ap_id(ue.gnb_du_ue_id().gnb_cu_ue_f1ap_id);
       uint32_t            ue_idx            = f1ap_ue_id_provider.get_ue_index(gnb_cu_ue_f1ap_id);
-      if (ue_aggr_rlc_metrics.count(ue_idx) == 0) {
+      if (not has_rlc_reports(ue_idx)) {
         meas_record_item.set_no_value();
         items.push_back(meas_record_item);
         meas_collected = true;
         continue;
       }
-      int num_sdu_bytes =
-          std::accumulate(ue_aggr_rlc_metrics[ue_idx].begin(),
-                          ue_aggr_rlc_metrics[ue_idx].end(),
-                          0,
-                          [](size_t sum, const rlc_metrics& metric) { return sum + metric.tx.tx_high.num_sdu_bytes; });
+      // 64-bit: the bits of a report do not fit an int above 268 MB.
+      uint64_t num_sdu_bytes = 0;
+      for_each_rlc_report(
+          ue_idx, [&num_sdu_bytes](const rlc_metrics& metric) { num_sdu_bytes += metric.tx.tx_high.num_sdu_bytes; });
       meas_record_item.set_integer() = num_sdu_bytes * 8 / 1000; // unit is kbit
       items.push_back(meas_record_item);
       meas_collected = true;
@@ -1809,7 +1990,7 @@ bool e2sm_kpm_du_meas_provider_impl::get_drb_rlc_sdu_transmitted_volume_ul(
     return true;
   }
   bool meas_collected = false;
-  if (ue_aggr_rlc_metrics.empty()) {
+  if (drb_rlc_metrics.empty()) {
     return handle_no_meas_data_available(ues, items, asn1::e2sm::meas_record_item_c::types::options::integer);
   }
 
@@ -1826,13 +2007,10 @@ bool e2sm_kpm_du_meas_provider_impl::get_drb_rlc_sdu_transmitted_volume_ul(
   if (ues.empty()) {
     // E2 level measurements.
     meas_record_item_c meas_record_item;
-    size_t             total_rx_num_sdu_bytes = 0;
-    for (auto& rlc_metric : ue_aggr_rlc_metrics) {
-      total_rx_num_sdu_bytes += std::accumulate(
-          rlc_metric.second.begin(), rlc_metric.second.end(), 0, [](size_t sum, const rlc_metrics& metric) {
-            return sum + metric.rx.num_sdu_bytes;
-          });
-    }
+    uint64_t           total_rx_num_sdu_bytes = 0;
+    for_each_rlc_report(std::nullopt, [&total_rx_num_sdu_bytes](const rlc_metrics& metric) {
+      total_rx_num_sdu_bytes += metric.rx.num_sdu_bytes;
+    });
     meas_record_item.set_integer() = total_rx_num_sdu_bytes * 8 / 1000; // unit is kbit
     items.push_back(meas_record_item);
     meas_collected = true;
@@ -1842,17 +2020,16 @@ bool e2sm_kpm_du_meas_provider_impl::get_drb_rlc_sdu_transmitted_volume_ul(
       meas_record_item_c  meas_record_item;
       gnb_cu_ue_f1ap_id_t gnb_cu_ue_f1ap_id = int_to_gnb_cu_ue_f1ap_id(ue.gnb_du_ue_id().gnb_cu_ue_f1ap_id);
       uint32_t            ue_idx            = f1ap_ue_id_provider.get_ue_index(gnb_cu_ue_f1ap_id);
-      if (ue_aggr_rlc_metrics.count(ue_idx) == 0) {
+      if (not has_rlc_reports(ue_idx)) {
         meas_record_item.set_no_value();
         items.push_back(meas_record_item);
         meas_collected = true;
         continue;
       }
-      int num_sdu_bytes =
-          std::accumulate(ue_aggr_rlc_metrics[ue_idx].begin(),
-                          ue_aggr_rlc_metrics[ue_idx].end(),
-                          0,
-                          [](size_t sum, const rlc_metrics& metric) { return sum + metric.rx.num_sdu_bytes; });
+      // 64-bit: the bits of a report do not fit an int above 268 MB.
+      uint64_t num_sdu_bytes = 0;
+      for_each_rlc_report(ue_idx,
+                          [&num_sdu_bytes](const rlc_metrics& metric) { num_sdu_bytes += metric.rx.num_sdu_bytes; });
       meas_record_item.set_integer() = num_sdu_bytes * 8 / 1000; // unit is kbit
       items.push_back(meas_record_item);
       meas_collected = true;
@@ -1871,7 +2048,7 @@ bool e2sm_kpm_du_meas_provider_impl::get_drb_dl_rlc_sdu_latency(const asn1::e2sm
     return true;
   }
   bool meas_collected = false;
-  if (ue_aggr_rlc_metrics.empty()) {
+  if (drb_rlc_metrics.empty()) {
     return handle_no_meas_data_available(ues, items, asn1::e2sm::meas_record_item_c::types::options::no_value);
   }
 
@@ -1882,23 +2059,17 @@ bool e2sm_kpm_du_meas_provider_impl::get_drb_dl_rlc_sdu_latency(const asn1::e2sm
   }
 
   if (ues.empty()) {
+    // TS 28.552, Section 5.1.3.3.3: the sum of the delays of the SDUs over their number, over all the UEs.
     meas_record_item_c meas_record_item;
-    double             av_ue_sdu_latency_us = 0;
-    for (auto& rlc_metric : ue_aggr_rlc_metrics) {
-      uint64_t tot_num_of_pulled_sdus = std::accumulate(
-          rlc_metric.second.begin(), rlc_metric.second.end(), uint64_t{0}, [](uint64_t sum, const rlc_metrics& metric) {
-            return sum + metric.tx.tx_low.num_of_pulled_sdus;
-          });
-      uint64_t tot_sum_sdu_latency_us = std::accumulate(
-          rlc_metric.second.begin(), rlc_metric.second.end(), uint64_t{0}, [](uint64_t sum, const rlc_metrics& metric) {
-            return sum + metric.tx.tx_low.sum_sdu_latency_us;
-          });
-      if (tot_num_of_pulled_sdus && tot_sum_sdu_latency_us) {
-        av_ue_sdu_latency_us += static_cast<double>(tot_sum_sdu_latency_us) / tot_num_of_pulled_sdus;
-      }
-    }
-    if (av_ue_sdu_latency_us) {
-      float av_ue_sdu_latency_ms = (av_ue_sdu_latency_us / ue_aggr_rlc_metrics.size()) / 100; // Unit is 0.1 ms.
+    uint64_t           tot_num_of_pulled_sdus = 0;
+    uint64_t           tot_sum_sdu_latency_us = 0;
+    for_each_rlc_report(std::nullopt, [&](const rlc_metrics& metric) {
+      tot_num_of_pulled_sdus += metric.tx.tx_low.num_of_pulled_sdus;
+      tot_sum_sdu_latency_us += metric.tx.tx_low.sum_sdu_latency_us;
+    });
+    if (tot_num_of_pulled_sdus != 0 and tot_sum_sdu_latency_us != 0) {
+      float av_ue_sdu_latency_ms =
+          (static_cast<double>(tot_sum_sdu_latency_us) / tot_num_of_pulled_sdus) / 100; // Unit is 0.1 ms.
       av_ue_sdu_latency_ms       = std::round(av_ue_sdu_latency_ms * 10.0f) / 10.0f;
       meas_record_item.set_real();
       meas_record_item.real().value = av_ue_sdu_latency_ms;
@@ -1915,22 +2086,19 @@ bool e2sm_kpm_du_meas_provider_impl::get_drb_dl_rlc_sdu_latency(const asn1::e2sm
       meas_record_item_c  meas_record_item;
       gnb_cu_ue_f1ap_id_t gnb_cu_ue_f1ap_id = int_to_gnb_cu_ue_f1ap_id(ue.gnb_du_ue_id().gnb_cu_ue_f1ap_id);
       uint32_t            ue_idx            = f1ap_ue_id_provider.get_ue_index(gnb_cu_ue_f1ap_id);
-      if (ue_aggr_rlc_metrics.count(ue_idx) == 0) {
+      if (not has_rlc_reports(ue_idx)) {
         meas_record_item.set_no_value();
         items.push_back(meas_record_item);
         meas_collected = true;
         continue;
       }
-      uint64_t tot_sdu_latency_us = std::accumulate(
-          ue_aggr_rlc_metrics[ue_idx].begin(),
-          ue_aggr_rlc_metrics[ue_idx].end(),
-          uint64_t{0},
-          [](uint64_t sum, const rlc_metrics& metric) { return sum + metric.tx.tx_low.sum_sdu_latency_us; });
-      uint64_t tot_num_sdus =
-          std::accumulate(ue_aggr_rlc_metrics[ue_idx].begin(),
-                          ue_aggr_rlc_metrics[ue_idx].end(),
-                          uint64_t{0},
-                          [](uint64_t sum, const rlc_metrics& metric) { return sum + metric.tx.tx_high.num_sdus; });
+      // The delays are summed over the SDUs that the MAC pulled, not over those that entered the RLC.
+      uint64_t tot_sdu_latency_us = 0;
+      uint64_t tot_num_sdus       = 0;
+      for_each_rlc_report(ue_idx, [&](const rlc_metrics& metric) {
+        tot_sdu_latency_us += metric.tx.tx_low.sum_sdu_latency_us;
+        tot_num_sdus += metric.tx.tx_low.num_of_pulled_sdus;
+      });
       if (tot_sdu_latency_us && tot_num_sdus) {
         float av_ue_sdu_latency_ms = (static_cast<double>(tot_sdu_latency_us) / tot_num_sdus) / 100; // Unit is 0.1 ms.
         av_ue_sdu_latency_ms       = std::round(av_ue_sdu_latency_ms * 10.0f) / 10.0f;
@@ -1958,7 +2126,7 @@ bool e2sm_kpm_du_meas_provider_impl::get_drb_ul_rlc_sdu_latency(const asn1::e2sm
     return true;
   }
   bool meas_collected = false;
-  if (ue_aggr_rlc_metrics.empty()) {
+  if (drb_rlc_metrics.empty()) {
     return handle_no_meas_data_available(ues, items, asn1::e2sm::meas_record_item_c::types::options::no_value);
   }
 
@@ -1969,24 +2137,17 @@ bool e2sm_kpm_du_meas_provider_impl::get_drb_ul_rlc_sdu_latency(const asn1::e2sm
   }
 
   if (ues.empty()) {
+    // The arithmetic mean over the SDUs of all the UEs, as TS 28.552, Section 5.1.3.3.3, states it for the DL.
     meas_record_item_c meas_record_item;
-    double             av_ue_sdu_latency_us = 0;
-    for (auto& rlc_metric : ue_aggr_rlc_metrics) {
-      uint64_t tot_num_sdus = std::accumulate(
-          rlc_metric.second.begin(), rlc_metric.second.end(), uint64_t{0}, [](uint64_t sum, const rlc_metrics& metric) {
-            return sum + metric.rx.num_sdus;
-          });
-      uint64_t tot_sdu_latency_us = std::accumulate(
-          rlc_metric.second.begin(), rlc_metric.second.end(), uint64_t{0}, [](uint64_t sum, const rlc_metrics& metric) {
-            return sum + metric.rx.sdu_latency_us;
-          });
-      if (tot_num_sdus && tot_sdu_latency_us) {
-        av_ue_sdu_latency_us += static_cast<double>(tot_sdu_latency_us) / tot_num_sdus;
-      }
-    }
-    if (av_ue_sdu_latency_us) {
+    uint64_t           tot_num_sdus       = 0;
+    uint64_t           tot_sdu_latency_us = 0;
+    for_each_rlc_report(std::nullopt, [&](const rlc_metrics& metric) {
+      tot_num_sdus += metric.rx.num_sdus;
+      tot_sdu_latency_us += metric.rx.sdu_latency_us;
+    });
+    if (tot_num_sdus != 0 and tot_sdu_latency_us != 0) {
       meas_record_item.set_real();
-      meas_record_item.real().value = (av_ue_sdu_latency_us / ue_aggr_rlc_metrics.size()) / 100; // Unit is 0.1ms.
+      meas_record_item.real().value = (static_cast<double>(tot_sdu_latency_us) / tot_num_sdus) / 100; // Unit is 0.1ms.
       items.push_back(meas_record_item);
       meas_collected = true;
     } else {
@@ -2000,22 +2161,18 @@ bool e2sm_kpm_du_meas_provider_impl::get_drb_ul_rlc_sdu_latency(const asn1::e2sm
       meas_record_item_c  meas_record_item;
       gnb_cu_ue_f1ap_id_t gnb_cu_ue_f1ap_id = int_to_gnb_cu_ue_f1ap_id(ue.gnb_du_ue_id().gnb_cu_ue_f1ap_id);
       uint32_t            ue_idx            = f1ap_ue_id_provider.get_ue_index(gnb_cu_ue_f1ap_id);
-      if (ue_aggr_rlc_metrics.count(ue_idx) == 0) {
+      if (not has_rlc_reports(ue_idx)) {
         meas_record_item.set_no_value();
         items.push_back(meas_record_item);
         meas_collected = true;
         continue;
       }
-      uint64_t tot_sdu_latency_us =
-          std::accumulate(ue_aggr_rlc_metrics[ue_idx].begin(),
-                          ue_aggr_rlc_metrics[ue_idx].end(),
-                          uint64_t{0},
-                          [](uint64_t sum, const rlc_metrics& metric) { return sum + metric.rx.sdu_latency_us; });
-      uint64_t tot_num_sdus =
-          std::accumulate(ue_aggr_rlc_metrics[ue_idx].begin(),
-                          ue_aggr_rlc_metrics[ue_idx].end(),
-                          uint64_t{0},
-                          [](uint64_t sum, const rlc_metrics& metric) { return sum + metric.rx.num_sdus; });
+      uint64_t tot_sdu_latency_us = 0;
+      uint64_t tot_num_sdus       = 0;
+      for_each_rlc_report(ue_idx, [&](const rlc_metrics& metric) {
+        tot_sdu_latency_us += metric.rx.sdu_latency_us;
+        tot_num_sdus += metric.rx.num_sdus;
+      });
       if (tot_sdu_latency_us && tot_num_sdus) {
         meas_record_item.set_real();
         meas_record_item.real().value =
@@ -2066,7 +2223,7 @@ void e2sm_kpm_du_meas_provider_impl::push_pdcp(pdcp_meas                        
         }
         break;
       case pdcp_meas::sdu_volume_dl:
-        // Unit is kbit, as per TS 28.552, Section 5.1.2.1.1.1.
+        // Unit is kbit: E2SM-KPM, Section 7.9.1, replaces the Mbit of TS 28.552, Section 5.1.2.1.1.1, with kbit.
         item.set_integer() = c.dl_sdu_bytes * 8 / 1000;
         break;
       case pdcp_meas::sdu_volume_ul:
@@ -2164,9 +2321,6 @@ namespace {
 
 /// Sums of the RLC metrics of a set of DRBs, over the reports of each DRB that the provider keeps.
 struct rlc_drb_sums {
-  /// Throughputs in kbit/s, summed over the DRBs.
-  double thp_dl_kbps = 0;
-  double thp_ul_kbps = 0;
   /// SDU bytes transmitted and received.
   uint64_t dl_sdu_bytes = 0;
   uint64_t ul_sdu_bytes = 0;
@@ -2184,16 +2338,7 @@ struct rlc_drb_sums {
     if (reports.empty()) {
       return;
     }
-    uint64_t dl_pdu_bytes = 0;
-    uint64_t ul_pdu_bytes = 0;
     for (const rlc_metrics& m : reports) {
-      dl_pdu_bytes += m.tx.tx_low.num_pdu_bytes_no_segmentation;
-      if (const auto* um = std::get_if<rlc_um_tx_metrics_lower>(&m.tx.tx_low.mode_specific)) {
-        dl_pdu_bytes += um->num_pdu_bytes_with_segmentation;
-      } else if (const auto* am = std::get_if<rlc_am_tx_metrics_lower>(&m.tx.tx_low.mode_specific)) {
-        dl_pdu_bytes += am->num_pdu_bytes_with_segmentation;
-      }
-      ul_pdu_bytes += m.rx.num_pdu_bytes;
       dl_sdu_bytes += m.tx.tx_high.num_sdu_bytes;
       ul_sdu_bytes += m.rx.num_sdu_bytes;
       nof_dropped += uint64_t(m.tx.tx_high.num_dropped_sdus) + m.tx.tx_high.num_discarded_sdus;
@@ -2202,13 +2347,6 @@ struct rlc_drb_sums {
       dl_sdus += m.tx.tx_low.num_of_pulled_sdus;
       ul_latency_us += m.rx.sdu_latency_us;
       ul_sdus += m.rx.num_sdus;
-    }
-    // The throughput of a DRB is that of the mean report of the DRB over the period of its reports.
-    const double seconds =
-        std::chrono::duration_cast<std::chrono::milliseconds>(reports.back().metrics_period).count() / 1000.0;
-    if (seconds > 0) {
-      thp_dl_kbps += 8.0 * dl_pdu_bytes / reports.size() / 1e3 / seconds;
-      thp_ul_kbps += 8.0 * ul_pdu_bytes / reports.size() / 1e3 / seconds;
     }
   }
 };
@@ -2226,12 +2364,6 @@ void e2sm_kpm_du_meas_provider_impl::push_rlc_labelled(rlc_meas                 
     meas_record_item_c item;
     item.set_no_value();
     switch (meas) {
-      case rlc_meas::thp_dl:
-        item.set_real().value = sums.thp_dl_kbps;
-        break;
-      case rlc_meas::thp_ul:
-        item.set_real().value = sums.thp_ul_kbps;
-        break;
       case rlc_meas::volume_dl:
         // Unit is kbit.
         item.set_integer() = sums.dl_sdu_bytes * 8 / 1000;
@@ -2288,7 +2420,7 @@ void e2sm_kpm_du_meas_provider_impl::push_rlc_labelled(rlc_meas                 
   }
   for (const auto& ue : ues) {
     const du_ue_index_t ue_index = ue_index_of(ue);
-    const bool          present  = ue_index != INVALID_DU_UE_INDEX and ue_aggr_rlc_metrics.count(ue_index) != 0;
+    const bool          present  = ue_index != INVALID_DU_UE_INDEX and has_rlc_reports(ue_index);
     for (const meas_label_s* label : label_list) {
       const std::optional<kpm_label_filter> filter = kpm_make_label_filter(*label);
       if (present and filter.has_value()) {

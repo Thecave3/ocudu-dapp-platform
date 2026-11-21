@@ -231,6 +231,8 @@ public:
     bool pusch_transmitted;
     /// Whether the PUSCH was a Configured Grant PUSCH.
     bool is_cg;
+    /// Whether the PUSCH was the last transmission that its HARQ process allows.
+    bool last_tx = false;
   };
 
   /// \brief Handle CRC PDU indication.

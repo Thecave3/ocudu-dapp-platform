@@ -324,6 +324,20 @@ protected:
       pdcp_window(d);
       provider.report_metrics(rlc_report(d));
     }
+    // The data bursts of the scheduler: 1 ms of bursts per UE, 80 bits per unit of scale of its first DRB in DL.
+    scheduler_cell_metrics cell;
+    cell.nof_prbs = 51;
+    for (uint16_t du_ue : {uint16_t{3}, uint16_t{4}}) {
+      const uint32_t       scale = du_ue == 3 ? 1 : 3;
+      scheduler_ue_metrics ue{};
+      ue.ue_index           = to_du_ue_index(du_ue);
+      ue.dl_thp_volume_bits = 80 * scale;
+      ue.dl_thp_time        = std::chrono::microseconds{1000};
+      ue.ul_thp_volume_bits = 40 * scale;
+      ue.ul_thp_time        = std::chrono::microseconds{1000};
+      cell.ue_metrics.push_back(ue);
+    }
+    provider.report_metrics(cell);
     worker->run_once();
   }
 
@@ -449,11 +463,13 @@ TEST_F(e2sm_kpm_labels_test, the_labels_of_an_rlc_measurement_select_the_drbs_of
   EXPECT_EQ(int_of(volume_dl[2]), 80 * (2 + 3));
   auto volume_ul = measure("DRB.RlcSduTransmittedVolumeUL", labels, {});
   EXPECT_EQ(int_of(volume_ul[0]), 40 * 4);
+  // The average UE throughput of the scheduler bursts: a label selects the UEs with a DRB of its class, whose volumes
+  // are summed over their summed times (TS 28.552, Section 5.1.1.3.1).
   auto thp_dl = measure("DRB.UEThpDl", labels, {});
-  EXPECT_EQ(real_of(thp_dl[0]), 80.0 * 4);
-  EXPECT_EQ(real_of(thp_dl[1]), 80.0 * 2);
+  EXPECT_EQ(real_of(thp_dl[0]), (80.0 + 240.0) / 2);
+  EXPECT_EQ(real_of(thp_dl[1]), 80.0);
   auto thp_ul = measure("DRB.UEThpUl", labels, {});
-  EXPECT_EQ(real_of(thp_ul[2]), 40.0 * 5);
+  EXPECT_EQ(real_of(thp_ul[2]), (40.0 + 120.0) / 2);
   // 1 dropped of 11 that entered, per unit of scale.
   auto drop = measure("DRB.RlcPacketDropRateDl", labels, {});
   EXPECT_EQ(int_of(drop[0]), 4 * 1000000 / 44);
@@ -486,6 +502,35 @@ TEST_F(e2sm_kpm_labels_test, the_labels_of_an_rlc_measurement_select_the_drbs_of
 }
 
 // A label is admitted for a measurement at a level when each of its fields is served there; noLabel goes alone.
+/// The log of the admitted actions names the fields of each label of each measurement.
+TEST(e2sm_kpm_label_string_test, the_measurements_of_an_action_are_listed_with_their_labels)
+{
+  meas_info_list_l list;
+  meas_info_item_s by_slice_and_5qi;
+  by_slice_and_5qi.meas_type.set_meas_name().from_string("DRB.UEThpDl");
+  label_info_item_s slice{};
+  slice.meas_label.slice_id_present = true;
+  label_info_item_s five_qi{};
+  five_qi.meas_label.five_qi_present = true;
+  label_info_item_s plmn_and_slice{};
+  plmn_and_slice.meas_label.plmn_id_present  = true;
+  plmn_and_slice.meas_label.slice_id_present = true;
+  by_slice_and_5qi.label_info_list.push_back(slice);
+  by_slice_and_5qi.label_info_list.push_back(five_qi);
+  by_slice_and_5qi.label_info_list.push_back(plmn_and_slice);
+  list.push_back(by_slice_and_5qi);
+  meas_info_item_s without_label;
+  without_label.meas_type.set_meas_name().from_string("RRU.PrbTotDl");
+  label_info_item_s no_label{};
+  no_label.meas_label.no_label_present = true;
+  without_label.label_info_list.push_back(no_label);
+  list.push_back(without_label);
+
+  EXPECT_EQ(kpm_meas_info_list_to_string(list),
+            "DRB.UEThpDl [SLICE_ID_LABEL, FIVE_QI_LABEL, PLMN_ID_LABEL|SLICE_ID_LABEL], RRU.PrbTotDl [NO_LABEL]");
+  EXPECT_EQ(kpm_label_mask_to_string(0), "UNKNOWN_LABEL");
+}
+
 TEST_F(e2sm_kpm_labels_test, a_label_is_admitted_only_where_it_is_served)
 {
   for (const auto level : {E2_NODE_LEVEL, UE_LEVEL}) {

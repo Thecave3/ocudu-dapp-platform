@@ -35,6 +35,10 @@ struct cu_cp_metrics_report {
     gnb_du_id_t            id;
     std::vector<cell_info> cells;
     rrc_du_metrics         rrc_metrics;
+    /// UE CONTEXT RELEASE REQUEST messages received from the DU and UE CONTEXT RELEASE COMMAND messages sent to it,
+    /// since the DU connected, see TS 28.552 section 5.1.3.5.
+    unsigned nof_ue_context_release_requests = 0;
+    unsigned nof_ue_context_release_commands = 0;
   };
 
   std::vector<ue_info>        ues;

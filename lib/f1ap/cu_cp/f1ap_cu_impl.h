@@ -59,7 +59,9 @@ public:
   void handle_message(const f1ap_message& msg) override;
 
   // f1ap_statistics_handler functions.
-  size_t get_nof_ues() const override { return ue_ctxt_list.size(); }
+  size_t   get_nof_ues() const override { return ue_ctxt_list.size(); }
+  unsigned get_nof_ue_context_release_requests() const override { return nof_ue_context_release_requests; }
+  unsigned get_nof_ue_context_release_commands() const override { return nof_ue_context_release_commands; }
 
   // f1ap_ue_context_removal_handler functions.
   void remove_ue_context(cu_cp_ue_index_t ue_index) override;
@@ -186,6 +188,10 @@ private:
 
   // Repository of UE Contexts.
   f1ap_ue_context_list ue_ctxt_list;
+
+  /// UE CONTEXT RELEASE REQUEST messages received and UE CONTEXT RELEASE COMMAND messages sent.
+  unsigned nof_ue_context_release_requests = 0;
+  unsigned nof_ue_context_release_commands = 0;
 
   // Nofifiers and handles.
   f1ap_du_processor_notifier& du_processor_notifier;

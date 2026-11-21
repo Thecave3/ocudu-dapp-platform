@@ -9,8 +9,10 @@
 #include "lib/ran_functions/core/octet_pair.h"
 #include "tests/unittests/e2/common/e2_test_helpers.h"
 #include "tests/unittests/ran_functions/llc/llc_test_doubles.h"
+#include "ocudu/cu_cp/cu_cp_metrics_notifier.h"
 #include "ocudu/e2/e2_du_factory.h"
 #include "ocudu/e2/e2sm/kpm_function_core.h"
+#include "ocudu/f1u/cu_up/f1u_bearer.h"
 #include "ocudu/ran_functions/e3_core_function.h"
 #include "fmt/format.h"
 #include <gtest/gtest.h>
@@ -508,9 +510,7 @@ TEST_F(kpm_function_core_test, a_du_without_rlc_metrics_does_not_offer_the_drb_m
     auto function = create_e3_core_function({.ran_function_id = 14, .ran_function_name = "E3SM-KPM", .core = du_core});
     ASSERT_NE(function, nullptr);
 
-    for (const char* name : {"DRB.UEThpDl",
-                             "DRB.UEThpUl",
-                             "DRB.RlcSduDelayDl",
+    for (const char* name : {"DRB.RlcSduDelayDl",
                              "DRB.RlcDelayUl",
                              "DRB.RlcPacketDropRateDl",
                              "DRB.RlcSduTransmittedVolumeDL",
@@ -529,6 +529,299 @@ TEST_F(kpm_function_core_test, a_du_without_rlc_metrics_does_not_offer_the_drb_m
     EXPECT_NE(function->admit(e3_context, request).subscription, nullptr);
     du_core->set_ue_id_translator(nullptr);
   }
+}
+
+TEST_F(kpm_function_core_test, a_report_period_beyond_an_hour_is_served_as_an_hour)
+{
+  struct null_sink final : public report_sink {
+    void on_report(const report& indication) noexcept override { static_cast<void>(indication); }
+  } sink;
+  const std::vector<uint8_t> trigger = trigger_of(4'000'000);
+  const std::vector<uint8_t> action  = style1_action({"DRB.UEThpUl"});
+  subscription_request       request;
+  request.event_trigger     = trigger;
+  request.action_definition = action;
+  admission admitted        = core->subscribe(request, sink);
+  ASSERT_NE(admitted.admitted, nullptr) << admitted.detail;
+  ASSERT_TRUE(admitted.admitted->period().has_value());
+  EXPECT_EQ(*admitted.admitted->period(), std::chrono::hours(1));
+  EXPECT_EQ(admitted.admitted->style(), 1U);
+}
+
+TEST_F(kpm_function_core_test, the_core_checks_a_trigger_alone_and_refuses_a_slot_grid_or_a_missing_action)
+{
+  struct null_sink final : public report_sink {
+    void on_report(const report& indication) noexcept override { static_cast<void>(indication); }
+  } sink;
+  const std::vector<uint8_t> trigger = trigger_of(20);
+  subscription_request       request;
+  request.event_trigger = trigger;
+  std::string detail;
+  // A trigger without action is checked alone.
+  EXPECT_EQ(core->check(request, &detail), refusal::none) << detail;
+  // It cannot be subscribed to.
+  admission admitted = core->subscribe(request, sink);
+  EXPECT_EQ(admitted.admitted, nullptr);
+  EXPECT_EQ(admitted.cause, refusal::action_not_supported);
+  EXPECT_EQ(admitted.detail, "the subscription has no action definition");
+
+  // E2SM-KPM reports at its report period: a slot grid is refused.
+  const std::vector<uint8_t> action = style1_action({"DRB.UEThpUl"});
+  request.action_definition         = action;
+  request.alignment                 = slot_alignment{};
+  EXPECT_EQ(core->check(request, &detail), refusal::invalid_request);
+  EXPECT_NE(detail.find("slot grid"), std::string::npos) << detail;
+  EXPECT_EQ(core->stats().nof_streams, 0U);
+}
+
+TEST_F(kpm_function_core_test, the_cores_of_a_cu_cp_and_a_cu_up_serve_the_measurements_of_their_node)
+{
+  auto cu_cp = create_cu_cp_kpm_function_core(kpm_function_core_config{factory, nullptr});
+  auto cu_up = create_cu_up_kpm_function_core(kpm_function_core_config{factory, nullptr});
+  ASSERT_NE(cu_cp, nullptr);
+  ASSERT_NE(cu_up, nullptr);
+  EXPECT_EQ(cu_cp->definition().short_name, core->definition().short_name);
+
+  const auto admits = [this](const std::shared_ptr<cu_kpm_function_core>& cu, const char* name) {
+    auto function = create_e3_core_function({.ran_function_id = 14, .ran_function_name = "E3SM-KPM", .core = cu});
+    e3ap_subscription_request request;
+    request.telemetry_identifiers = {1};
+    EXPECT_TRUE(pack_octet_pair(request.subscription_data, trigger_of(10), style1_action({name})));
+    return function->admit(e3_context, request).subscription != nullptr;
+  };
+  EXPECT_TRUE(admits(cu_cp, "RRC.ConnEstabAtt"));
+  EXPECT_FALSE(admits(cu_cp, "DRB.PdcpReordDelayUl"));
+  EXPECT_TRUE(admits(cu_up, "DRB.PdcpReordDelayUl"));
+  EXPECT_FALSE(admits(cu_up, "RRC.ConnEstabAtt"));
+
+  // The metrics of the node reach the provider through the entry of the core, and the reports follow.
+  struct counting_sink final : public report_sink {
+    void on_report(const report& indication) noexcept override
+    {
+      static_cast<void>(indication);
+      ++nof_reports;
+    }
+    unsigned nof_reports = 0;
+  } sink;
+  const std::vector<uint8_t> trigger = trigger_of(10);
+  const std::vector<uint8_t> action  = style1_action({"RRC.ConnEstabAtt"});
+  subscription_request       request;
+  request.event_trigger     = trigger;
+  request.action_definition = action;
+  admission admitted        = cu_cp->subscribe(request, sink);
+  ASSERT_NE(admitted.admitted, nullptr) << admitted.detail;
+  cu_cp->metrics_notifier().report_metrics(cu_cp_metrics_report{});
+  cu_up->metrics_notifier().report_metrics(pdcp_metrics_container{});
+  cu_up->metrics_notifier().report_metrics(ocuup::f1u_metrics_container{});
+  tick(30);
+  EXPECT_EQ(cu_cp->stats().nof_collections, 3U);
+  EXPECT_EQ(sink.nof_reports + cu_cp->stats().nof_empty_collections, 3U);
+  EXPECT_EQ(cu_cp->counters().nof_subscriptions, 1U);
+  admitted.admitted.reset();
+  EXPECT_EQ(cu_cp->counters().nof_subscriptions, 0U);
+}
+
+/// Octets of a string of hexadecimal digits.
+static std::vector<uint8_t> from_hex(std::string_view hex)
+{
+  std::vector<uint8_t> octets;
+  for (size_t i = 0; i + 1 < hex.size(); i += 2) {
+    octets.push_back(static_cast<uint8_t>(std::stoul(std::string(hex.substr(i, 2)), nullptr, 16)));
+  }
+  return octets;
+}
+
+/// A REPORT style 1 action that names every measurement that the CU-CP advertises is admitted. The octets are those
+/// of the action that an xApp sent in the second interoperability round (1033 octets, 38 measurements without label,
+/// granularity period 1000 ms, event trigger with a report period of 1000 ms), before the RIC truncated them.
+TEST_F(kpm_function_core_test, the_cu_cp_admits_an_action_with_every_measurement_it_advertises)
+{
+  auto cu_cp = create_cu_cp_kpm_function_core(kpm_function_core_config{factory, nullptr});
+  ASSERT_NE(cu_cp, nullptr);
+
+  const std::vector<uint8_t> trigger = from_hex("0803e7");
+  const std::vector<uint8_t> action =
+      from_hex("00010100002501104d4d2e43686f457865496e747261537563630120000001604d4d2e436f6e666967496e74657252657143"
+               "686f5565730120000001604d4d2e436f6e666967496e74726152657143686f5565730120000000f04d4d2e486f457865496e"
+               "7465725265710120000001004d4d2e486f457865496e746572537563630120000000f04d4d2e486f457865496e7472615265"
+               "710120000001004d4d2e486f457865496e747261537563630120000001004d4d2e486f50726570496e746572526571012000"
+               "0001104d4d2e486f50726570496e746572537563630120000001004d4d2e486f50726570496e747261526571012000000110"
+               "4d4d2e486f50726570496e747261537563630120000001304d4d2e486f526573416c6c6f496e746572526571012000000140"
+               "4d4d2e486f526573416c6c6f496e746572537563630120000001a05041472e4469736361726465644e6272436e496e697469"
+               "617465640120000001905041472e52656365697665644e6272436e496e697469617465640120000000f05252432e436f6e6e"
+               "45737461624174740120000001505252432e436f6e6e45737461624661696c43617573650120000002305252432e436f6e6e"
+               "45737461624661696c43617573652e4e6574776f726b52656a6563740120000001005252432e436f6e6e4573746162537563"
+               "630120000000a05252432e436f6e6e4d61780120000000b05252432e436f6e6e4d65616e0120000001205252432e496e6163"
+               "74697665436f6e6e4d61780120000001305252432e496e616374697665436f6e6e4d65616e0120000000d05252432e526545"
+               "737461624174740120000001c05252432e5265457374616246616c6c6261636b546f53657475704174740120000001b05252"
+               "432e5265457374616253756363576974685565436f6e746578740120000001e05252432e5265457374616253756363576974"
+               "686f75745565436f6e746578740120000000c05252432e526573756d654174740120000001b05252432e526573756d654661"
+               "6c6c6261636b546f53657475704174740120000002105252432e526573756d65466f6c6c6f77656462794e6574776f726b52"
+               "656c656173650120000001d05252432e526573756d65466f6c6c6f776564627953757370656e73696f6e0120000000d05252"
+               "432e526573756d65537563630120000001705252432e526573756d6553756363427946616c6c6261636b012000000150534d"
+               "2e50445553657373696f6e53657475704661696c012000000140534d2e50445553657373696f6e5365747570526571012000"
+               "000150534d2e50445553657373696f6e5365747570537563630120000001205545434e54582e436f6e6e4573746162417474"
+               "0120000001305545434e54582e436f6e6e457374616253756363012000004003e7");
+  ASSERT_EQ(action.size(), 1033U);
+
+  subscription_request request;
+  request.event_trigger     = trigger;
+  request.action_definition = action;
+  std::string detail;
+  EXPECT_EQ(cu_cp->check(request, &detail), refusal::none) << detail;
+
+  // The same measurements, as the node encodes them.
+  e2sm_kpm_ra_nfunction_description_s description;
+  const std::vector<uint8_t>          encoded = cu_cp->definition().encoded;
+  ASSERT_FALSE(encoded.empty());
+  {
+    auto           buffer = byte_buffer::create(encoded).value();
+    asn1::cbit_ref bref(buffer);
+    ASSERT_EQ(asn1::unpack(description, bref), asn1::OCUDUASN_SUCCESS);
+  }
+  // A measurement advertised with bins is a distribution: its label names its first bin.
+  e2sm_kpm_action_definition_s own;
+  own.ric_style_type                                                          = 1;
+  own.action_definition_formats.set_action_definition_format1().granul_period = 1000;
+  for (const auto& style : description.ric_report_style_list) {
+    if (style.ric_report_style_type != 1) {
+      continue;
+    }
+    for (const auto& item : style.meas_info_action_list) {
+      meas_info_item_s meas;
+      meas.meas_type.set_meas_name().from_string(item.meas_name.to_string());
+      label_info_item_s label{};
+      if (item.bin_range_def.is_present()) {
+        label.meas_label.dist_bin_x_present = true;
+        label.meas_label.dist_bin_x         = 1;
+      } else {
+        label.meas_label.no_label_present = true;
+        label.meas_label.no_label         = meas_label_s::no_label_opts::true_value;
+      }
+      meas.label_info_list.push_back(label);
+      own.action_definition_formats.action_definition_format1().meas_info_list.push_back(meas);
+    }
+  }
+  ASSERT_EQ(own.action_definition_formats.action_definition_format1().meas_info_list.size(), 48U);
+  const std::vector<uint8_t> own_action = pack_e2sm(own);
+  request.action_definition             = own_action;
+  EXPECT_EQ(cu_cp->check(request, &detail), refusal::none) << detail;
+
+  // The action is subscribed to as well.
+  struct null_sink final : public report_sink {
+    void on_report(const report& indication) noexcept override { static_cast<void>(indication); }
+  } sink;
+  request.action_definition = action;
+  admission admitted        = cu_cp->subscribe(request, sink);
+  EXPECT_NE(admitted.admitted, nullptr) << admitted.detail;
+}
+
+/// The RIC Subscription Request of the second interoperability round, as the CU-CP received it (1079 octets). The
+/// subscription manager of the RIC copies an action definition into a buffer of 1024 octets: the octets of the 1033
+/// that follow are not those that the xApp sent (octet 1024 reads 0x01, octets 1032 on read 0), so the last
+/// measurement is named "UECNTX.ConnEstabSuc" and the granularity period is lost. The CU-CP refuses the action, as it
+/// refuses any measurement that it does not offer, and logs the name at the debug level.
+TEST_F(kpm_function_core_test, the_cu_cp_agent_refuses_the_action_definition_that_the_ric_truncated)
+{
+  constexpr uint16_t cu_cp_function_id = 2;
+  e2agent.reset();
+  auto cu_cp     = create_cu_cp_kpm_function_core(kpm_function_core_config{factory, nullptr});
+  auto collector = std::make_unique<e2_node_component_config_collector>(task_worker, 1);
+  collector->deliver(e2_node_component_interface_type::f1, byte_buffer{}, byte_buffer{});
+  client.tx_pdus.clear();
+  e2agent = create_e2_du_agent(cfg,
+                               e2ap_dependencies{.e2_client                      = client,
+                                                 .e2_metrics_var                 = &du_metrics,
+                                                 .f1ap_ue_id_translator          = &f1ap_ue_id_mapper,
+                                                 .du_configurator                = &du_configurator,
+                                                 .timers                         = factory,
+                                                 .e2_exec                        = task_worker,
+                                                 .node_component_config_provider = std::move(collector),
+                                                 .logger                         = ocudulog::fetch_basic_logger("TEST"),
+                                                 .function_cores                 = {{cu_cp_function_id, cu_cp}}});
+  task_worker.run_pending_tasks();
+  e2agent->start();
+  task_worker.run_pending_tasks();
+  ASSERT_FALSE(client.tx_pdus.empty());
+  e2_message setup_response = generate_e2_setup_response(get_transaction_id(client.tx_pdus.back().pdu).value());
+  setup_response.pdu.successful_outcome()
+      .value.e2setup_resp()
+      ->ran_functions_accepted[0]
+      ->ran_function_id_item()
+      .ran_function_id = cu_cp_function_id;
+  rx(setup_response);
+  ASSERT_TRUE(e2agent->is_ric_connected());
+  client.tx_pdus.clear();
+
+  const std::vector<uint8_t> octets =
+      from_hex("0008408432000003001d000500007b000c000500020002001e00841b00030803e70000134084106001008409000101000025"
+               "01104d4d2e43686f457865496e747261537563630120000001604d4d2e436f6e666967496e74657252657143686f55657301"
+               "20000001604d4d2e436f6e666967496e74726152657143686f5565730120000000f04d4d2e486f457865496e746572526571"
+               "0120000001004d4d2e486f457865496e746572537563630120000000f04d4d2e486f457865496e7472615265710120000001"
+               "004d4d2e486f457865496e747261537563630120000001004d4d2e486f50726570496e7465725265710120000001104d4d2e"
+               "486f50726570496e746572537563630120000001004d4d2e486f50726570496e7472615265710120000001104d4d2e486f50"
+               "726570496e747261537563630120000001304d4d2e486f526573416c6c6f496e7465725265710120000001404d4d2e486f52"
+               "6573416c6c6f496e746572537563630120000001a05041472e4469736361726465644e6272436e496e697469617465640120"
+               "000001905041472e52656365697665644e6272436e496e697469617465640120000000f05252432e436f6e6e457374616241"
+               "74740120000001505252432e436f6e6e45737461624661696c43617573650120000002305252432e436f6e6e457374616246"
+               "61696c43617573652e4e6574776f726b52656a6563740120000001005252432e436f6e6e4573746162537563630120000000"
+               "a05252432e436f6e6e4d61780120000000b05252432e436f6e6e4d65616e0120000001205252432e496e616374697665436f"
+               "6e6e4d61780120000001305252432e496e616374697665436f6e6e4d65616e0120000000d05252432e526545737461624174"
+               "740120000001c05252432e5265457374616246616c6c6261636b546f53657475704174740120000001b05252432e52654573"
+               "74616253756363576974685565436f6e746578740120000001e05252432e5265457374616253756363576974686f75745565"
+               "436f6e746578740120000000c05252432e526573756d654174740120000001b05252432e526573756d6546616c6c6261636b"
+               "546f53657475704174740120000002105252432e526573756d65466f6c6c6f77656462794e6574776f726b52656c65617365"
+               "0120000001d05252432e526573756d65466f6c6c6f776564627953757370656e73696f6e0120000000d05252432e52657375"
+               "6d65537563630120000001705252432e526573756d6553756363427946616c6c6261636b012000000150534d2e5044555365"
+               "7373696f6e53657475704661696c012000000140534d2e50445553657373696f6e5365747570526571012000000150534d2e"
+               "50445553657373696f6e5365747570537563630120000001205545434e54582e436f6e6e4573746162417474012000000130"
+               "5545434e54582e436f6e6e457374616253750163012000004003000000");
+  ASSERT_EQ(octets.size(), 1079U);
+  byte_buffer    buffer = byte_buffer::create(octets).value();
+  asn1::cbit_ref bref(buffer);
+  e2_message     request;
+  ASSERT_EQ(asn1::unpack(request.pdu, bref), asn1::OCUDUASN_SUCCESS);
+  ASSERT_EQ(request.pdu.init_msg().value.ric_sub_request()->ran_function_id, cu_cp_function_id);
+  const auto& definition = request.pdu.init_msg()
+                               .value.ric_sub_request()
+                               ->ric_sub_details.ric_action_to_be_setup_list[0]
+                               ->ric_action_to_be_setup_item()
+                               .ric_action_definition;
+  const std::vector<uint8_t> received(definition.begin(), definition.end());
+  ASSERT_EQ(received.size(), 1033U);
+  EXPECT_EQ(received[1024], 0x01);
+  EXPECT_EQ(received[1032], 0x00);
+  rx(request);
+  ASSERT_EQ(client.tx_pdus.size(), 1U);
+  ASSERT_EQ(client.tx_pdus[0].pdu.type().value, e2ap_pdu_c::types_opts::unsuccessful_outcome);
+  EXPECT_EQ(client.tx_pdus[0].pdu.unsuccessful_outcome().value.ric_sub_fail()->cause.ric_request().value,
+            cause_ric_request_e::action_not_supported);
+}
+
+TEST_F(kpm_function_core_test, a_metrics_forwarder_keeps_its_core_alive_and_hands_it_the_metrics)
+{
+  auto                                du_core = create_du_kpm_function_core(kpm_function_core_config{factory, nullptr});
+  std::weak_ptr<du_kpm_function_core> du_alive         = du_core;
+  std::unique_ptr<e2_du_metrics_notifier> du_forwarder = make_kpm_metrics_forwarder(du_core);
+  du_core.reset();
+  EXPECT_FALSE(du_alive.expired());
+  scheduler_cell_metrics metrics;
+  metrics.nof_prbs = 52;
+  du_forwarder->report_metrics(metrics);
+  du_forwarder->report_metrics(rlc_metrics{});
+  du_forwarder.reset();
+  EXPECT_TRUE(du_alive.expired());
+
+  auto cu_core = create_cu_up_kpm_function_core(kpm_function_core_config{factory, nullptr});
+  std::weak_ptr<cu_kpm_function_core>     cu_alive     = cu_core;
+  std::unique_ptr<e2_cu_metrics_notifier> cu_forwarder = make_kpm_metrics_forwarder(cu_core);
+  cu_core.reset();
+  EXPECT_FALSE(cu_alive.expired());
+  cu_forwarder->report_metrics(cu_cp_metrics_report{});
+  cu_forwarder->report_metrics(pdcp_metrics_container{});
+  cu_forwarder->report_metrics(ocuup::f1u_metrics_container{});
+  cu_forwarder.reset();
+  EXPECT_TRUE(cu_alive.expired());
 }
 
 /// Measurement, not a check: the time of a report period of the core with a subscriber on E2, on E3 and on both.

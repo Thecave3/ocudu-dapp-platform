@@ -65,6 +65,12 @@ public:
     cu_cp_handler->handle_transmission_of_xnap_handover_request();
   }
 
+  void on_reception_of_handover_preparation_failure() override
+  {
+    ocudu_assert(cu_cp_handler != nullptr, "CU-CP XNAP handler must not be nullptr");
+    cu_cp_handler->handle_reception_of_handover_preparation_failure();
+  }
+
   void on_handover_cancel_received(cu_cp_ue_index_t ue_index) override
   {
     ocudu_assert(cu_cp_handler != nullptr, "CU-CP XNAP handler must not be nullptr");

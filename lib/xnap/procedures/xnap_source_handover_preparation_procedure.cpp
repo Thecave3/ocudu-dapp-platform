@@ -102,6 +102,9 @@ void xnap_source_handover_preparation_procedure::operator()(
       logger.log_warning("\"{}\" failed. Cause: Received Handover Preparation Failure ({})",
                          name(),
                          asn1_utils::get_cause_str(transaction_sink.failure()->cause));
+      if (!request.is_conditional_handover) {
+        cu_cp_notifier.on_reception_of_handover_preparation_failure();
+      }
       discard_cho_cell_prep();
       CORO_EARLY_RETURN(xnap_handover_preparation_response{false});
     }

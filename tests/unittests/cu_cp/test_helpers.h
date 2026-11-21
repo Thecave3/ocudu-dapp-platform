@@ -1040,6 +1040,11 @@ public:
 
   void handle_transmission_of_xnap_handover_request() override { logger.info("Sent a handover request message"); }
 
+  void handle_reception_of_handover_preparation_failure() override
+  {
+    logger.info("Received a handover preparation failure message");
+  }
+
   void handle_handover_cancel_received(cu_cp_ue_index_t ue_index) override
   {
     logger.info("ue={}: Received a handover cancel message", ue_index);

@@ -44,6 +44,33 @@ TEST_F(f1ap_cu_test, when_ue_release_command_received_then_procedure_succeeds)
   ASSERT_EQ(t.get(), cu_cp_ue_index_t::min);
 }
 
+// TS 28.552, Sections 5.1.3.5.1 and 5.1.3.5.2: the F1AP counts the UE CONTEXT RELEASE REQUESTs that the DU sends and
+// the UE CONTEXT RELEASE COMMANDs that it sends to the DU.
+TEST_F(f1ap_cu_test, ue_context_release_requests_and_commands_are_counted)
+{
+  f1ap->handle_message(test_helpers::generate_init_ul_rrc_message_transfer(int_to_gnb_du_ue_f1ap_id(41255)));
+  ASSERT_EQ(f1ap->get_nof_ue_context_release_requests(), 0U);
+  ASSERT_EQ(f1ap->get_nof_ue_context_release_commands(), 0U);
+
+  // A request of the DU counts, also one that repeats a request.
+  f1ap->handle_message(
+      test_helpers::generate_ue_context_release_request(int_to_gnb_cu_ue_f1ap_id(0), int_to_gnb_du_ue_f1ap_id(41255)));
+  f1ap->handle_message(
+      test_helpers::generate_ue_context_release_request(int_to_gnb_cu_ue_f1ap_id(0), int_to_gnb_du_ue_f1ap_id(41255)));
+  EXPECT_EQ(f1ap->get_nof_ue_context_release_requests(), 2U);
+
+  f1ap_ue_context_release_command cmd;
+  cmd.ue_index                           = cu_cp_ue_index_t::min;
+  cmd.cause                              = f1ap_cause_radio_network_t::unspecified;
+  async_task<cu_cp_ue_index_t>         t = f1ap->handle_ue_context_release_command(cmd);
+  lazy_task_launcher<cu_cp_ue_index_t> t_launcher(t);
+  EXPECT_EQ(f1ap->get_nof_ue_context_release_commands(), 1U);
+  f1ap->handle_message(
+      test_helpers::generate_ue_context_release_complete(int_to_gnb_cu_ue_f1ap_id(0), int_to_gnb_du_ue_f1ap_id(41255)));
+  ASSERT_TRUE(t.ready());
+  EXPECT_EQ(f1ap->get_nof_ue_context_release_commands(), 1U);
+}
+
 TEST_F(f1ap_cu_test, when_f1ap_stopped_while_ue_context_release_in_flight_then_teardown_does_not_crash)
 {
   // Action 1: Add UE

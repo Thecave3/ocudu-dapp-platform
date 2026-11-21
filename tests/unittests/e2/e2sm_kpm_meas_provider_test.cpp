@@ -374,6 +374,18 @@ TEST_P(e2sm_kpm_du_meas_provider_test, e2sm_kpm_ind_three_drb_rlc_metrics)
         metrics->report_metrics(rlc_metrics);
       }
     }
+    // The data bursts of the scheduler: 80 kbit/s in DL and 40 kbit/s in UL for each UE.
+    scheduler_cell_metrics cell;
+    for (uint32_t id : ue_ids) {
+      scheduler_ue_metrics ue{};
+      ue.ue_index           = to_du_ue_index(id);
+      ue.dl_thp_volume_bits = 80;
+      ue.dl_thp_time        = std::chrono::microseconds{1000};
+      ue.ul_thp_volume_bits = 40;
+      ue.ul_thp_time        = std::chrono::microseconds{1000};
+      cell.ue_metrics.push_back(ue);
+    }
+    metrics->report_metrics(cell);
 
     // Trigger measurement collection.
     report_service->collect_measurements();

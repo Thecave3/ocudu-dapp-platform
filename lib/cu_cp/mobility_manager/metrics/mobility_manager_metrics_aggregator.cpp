@@ -4,6 +4,7 @@
 // Portions of this file may implement 3GPP specifications, which may be subject to additional licensing requirements.
 
 #include "mobility_manager_metrics_aggregator.h"
+#include <algorithm>
 
 using namespace ocudu;
 using namespace ocucp;
@@ -16,6 +17,47 @@ void mobility_manager_metrics_aggregator::aggregate_requested_handover_preparati
 void mobility_manager_metrics_aggregator::aggregate_successful_handover_preparation()
 {
   ++aggregated_mobility_manager_metrics.nof_successful_handover_preparations;
+}
+
+void mobility_manager_metrics_aggregator::aggregate_failed_handover_preparation()
+{
+  ++aggregated_mobility_manager_metrics.nof_failed_handover_preparations;
+}
+
+void mobility_manager_metrics_aggregator::aggregate_failed_inter_gnb_handover_resource_allocation()
+{
+  ++aggregated_mobility_manager_metrics.nof_failed_inter_gnb_handover_resource_allocations;
+}
+
+void mobility_manager_metrics_aggregator::aggregate_requested_handover_execution_frequency(bool intra_freq)
+{
+  ++(intra_freq ? aggregated_mobility_manager_metrics.nof_intra_freq_handover_executions_requested
+                : aggregated_mobility_manager_metrics.nof_inter_freq_handover_executions_requested);
+}
+
+void mobility_manager_metrics_aggregator::aggregate_successful_handover_execution_frequency(bool intra_freq)
+{
+  ++(intra_freq ? aggregated_mobility_manager_metrics.nof_successful_intra_freq_handover_executions
+                : aggregated_mobility_manager_metrics.nof_successful_inter_freq_handover_executions);
+}
+
+void mobility_manager_metrics_aggregator::aggregate_measurement_report(const rrc_meas_results& meas_results)
+{
+  static constexpr unsigned bin_width = mobility_management_metrics::meas_report_bin_width;
+  static constexpr unsigned last_bin  = mobility_management_metrics::nof_meas_report_bins - 1;
+  auto&                     metrics   = aggregated_mobility_manager_metrics;
+  for (const rrc_meas_result_serv_mo& serving_mo : meas_results.meas_result_serving_mo_list) {
+    const auto& ssb_cell = serving_mo.meas_result_serving_cell.cell_results.results_ssb_cell;
+    if (not ssb_cell.has_value()) {
+      continue;
+    }
+    if (ssb_cell->rsrq.has_value()) {
+      ++metrics.serving_cell_ss_rsrq_bins[std::min(*ssb_cell->rsrq / bin_width, last_bin)];
+    }
+    if (ssb_cell->sinr.has_value()) {
+      ++metrics.serving_cell_ss_sinr_bins[std::min(*ssb_cell->sinr / bin_width, last_bin)];
+    }
+  }
 }
 
 void mobility_manager_metrics_aggregator::aggregate_requested_inter_gnb_handover_resource_allocation()
