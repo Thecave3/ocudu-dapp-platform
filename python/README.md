@@ -47,6 +47,47 @@ with E3Client("127.0.0.1", 36423, dapp_name="my-observer") as client:
     health = client.health()                     # management request over the same association
 ```
 
+## Changes in 0.4.0
+
+0.4.0 follows the agent of the bulk-data plane (`docs/dapp/e3_data_channel.md`). The by-reference API is
+unchanged for a caller: `subscribe(..., by_reference=True)`, records with their bulk field filled, `torn_reads`.
+
+- **Shared regions arrive as file descriptors.** The default capabilities gain `dataChannel`. At setup the
+  client connects the RAN's data channel (a local socket) with the one-time token of the setup response
+  (`data_channel.py`, `DataChannelClient`); the RAN passes it the descriptor of every region its subscriptions
+  use, read-only. Nothing is opened in `/dev/shm`, and `SharedRegionReader(region, fd)` takes a descriptor
+  instead of a directory.
+- **`client.data_channel_error`** says why delivery by reference is unavailable when the socket could not be
+  reached (the dApp is on another host, or in a container that does not mount the socket's directory);
+  `subscribe(by_reference=True)` then raises `E3ProtocolError` with that text. In band works anywhere.
+- **A lost data channel is resumed** with the token of its last acknowledgement; the regions arrive again.
+  Mappings outlive the connection, so delivery does not stop meanwhile.
+- **`E3Subscription.region_reader` is shared**: the subscriptions by reference of a RAN function use one
+  region, and the mapping belongs to the data channel, which closes it at the RAN's revocation. A
+  subscription by reference whose function has no bulk data has no `shared_region`.
+- **`TensorDescriptor.lease_expiry_ns`** is set: the realtime-clock time until which the RAN keeps the row.
+- **RAN events by reference**: `slot.snapshot` with `by_reference=True` returns the complete record (with
+  its UE list) read from the region; `indication.by_reference` holds the descriptor.
+
+## Changes in 0.3.0
+
+The package keeps no separate changelog; this section is it. 0.3.0 follows the agent of
+`wg2_e3_convergence` and changes the API in these places (each is described further down):
+
+- **RAN functions are found by name.** `client.ran_function("E3SM-RC")` and
+  `setup_result.ran_function(...)`; the numbers 10, 11, 15 and 17 are the agent's defaults and its
+  configuration may change them. The `RAN_FUNCTION_*` constants remain as those defaults.
+- **xApp control handlers return their answer.** `on_xapp_control` returns `None`, `bytes` or an
+  `XAppControlAnswer` (`accept(outcome)` / `refuse(cause, detail, outcome)`). A handler that raises
+  no longer stops the receive loop; the control is answered negatively.
+- **Indication `sequence` is the agent's**, per (subscription, telemetry), from 1, and continues
+  through a modification. For function 10 it used to be the producer's publication number.
+- **An indication is decoded when the dApp takes it** (`next_indication()`), not while a procedure
+  waits for its answer.
+- **New service models:** `E3SM-RC` (slot-targeted slice quota, `radioTime` capability) and
+  `E3SM-OCUDU-RAN-EVENTS` (seam streams and `slot.snapshot`). Both refuse a cell they do not serve.
+- **A fragmented control that is refused is answered once.**
+
 ## One wire, capabilities instead of profiles
 
 There is one E3AP grammar and no profile to choose. A dApp states the optional features it
@@ -55,7 +96,7 @@ connection only when it is in both sets.
 
 | `E3Client(capabilities=...)` | What the client sends | What it gets |
 |---|---|---|
-| default: `{"fragmentation", "byReference", "subscriptionModification"}` (everything this client implements) | the set, and its `dAppInstance` | `setup.capabilities` = the granted subset; payloads above 32 KiB in fragments; shared-memory delivery on request; `modify_subscription()`; RAN function name / version / OID; `ranInstance`; per-indication subscription id and sequence |
+| default: `{"fragmentation", "byReference", "dataChannel", "subscriptionModification"}` | the set, and its `dAppInstance` | `setup.capabilities` = the granted subset; payloads above 32 KiB in fragments; shared-memory delivery on request; `modify_subscription()`; RAN function name / version / OID; `ranInstance`; per-indication subscription id and sequence |
 | a subset, or `()` | that set (an empty set is still sent: it says "I know the shared grammar") | only what was granted; the rest behaves as below |
 | `None` | libe3 0.6.0's setup request, bit for bit (no set, no `dAppInstance` unless one is given) | the root grammar and the additions libe3 itself declares: no fragments (an object above 32 KiB is not delivered), no by-reference, no modification, functions without name / version / OID; refusal causes, the granted interval and `E3-ControlResponse` still work |
 
@@ -116,7 +157,8 @@ for indication in client.indications(timeout=1.0):    # keeps running across a g
   identity must survive a restart of the dApp process.
 - **What is restored**: setup, then every remembered subscription with its current parameters
   (modifications included; a finite `subscription_time_s` is asked for with what is left of it).
-  By-reference regions are mapped again.
+  The data channel is collected again with the token of the new setup, and the by-reference regions are
+  mapped again from the descriptors it delivers.
 - **What changed**: `on_reconnect` gets a `ReconnectEvent` (`previous_dapp_id`, `dapp_id`,
   `subscriptions` old id -> new id, `changed_subscriptions`, `failed`, `expired`,
   `ran_restarted`, `identifiers_changed`), and the `E3Subscription` objects and

@@ -27,12 +27,33 @@ struct e3_peer {
   e3ap_capabilities capabilities;
 };
 
+/// \brief Shared memory that the agent lends to its RAN functions for delivery by reference.
+///
+/// A function writes the bulk part of its objects into the rows of a region and names the row in the indication. The
+/// agent accounts the region to its budget and hands its descriptor to every dApp whose subscription uses it.
+class e3_region_pool
+{
+public:
+  virtual ~e3_region_pool() = default;
+
+  /// \brief Creates a region whose rows each hold one object of up to \c row_payload_bytes.
+  ///
+  /// The agent sets the number of rows and their retention. The region lives until its last holder releases it.
+  /// \return The region, or nullptr with the reason in \c detail when the budget of the agent is exhausted.
+  virtual std::shared_ptr<e3_shared_region> create_region(uint64_t row_payload_bytes, std::string& detail) noexcept = 0;
+};
+
 /// Subscription that the agent asks a RAN function to admit.
 struct e3_subscription_context {
   e3_peer  peer;
   uint16_t subscription_id{};
   /// Number of times the subscription was modified. It wraps at 256.
   uint8_t generation{};
+  /// Source of shared regions when the dApp asked for delivery by reference and may receive it. Null otherwise: the
+  /// function then delivers in band.
+  e3_region_pool* regions{nullptr};
+  /// Size below which the bulk part of an object stays in band.
+  uint32_t minimum_by_reference_bytes{};
 };
 
 /// One indication of a subscription, as the service model encodes it.
@@ -42,7 +63,7 @@ struct e3_indication {
   uint64_t sequence{};
   /// Encoded service-model payload. Valid during the call only.
   span<const uint8_t> payload;
-  /// Location of the bulk part of the payload when it sits in the shared region of the subscription.
+  /// Location of the bulk part of the payload when it sits in a row of a region of the subscription.
   std::optional<e3ap_tensor_descriptor> by_reference;
   /// Slot in which the data was taken. The agent sends it to peers that were granted the radioTime capability.
   std::optional<e3ap_radio_time> radio_time;
@@ -69,12 +90,6 @@ public:
 
   /// Counts one object that the service model could not deliver.
   virtual void count_dropped() noexcept = 0;
-
-  /// Returns the shared region of the subscription, or nullptr when it delivers in band.
-  virtual e3_shared_region* region() noexcept = 0;
-
-  /// Returns the size below which the bulk part of an object stays in band.
-  virtual uint32_t minimum_by_reference_bytes() const noexcept = 0;
 };
 
 /// \brief Subscription of one dApp to telemetry of one RAN function.
@@ -101,6 +116,12 @@ public:
   ///
   /// The agent drains \c predecessor first. Both subscriptions were admitted by the same function.
   virtual void succeed(const e3_subscription& predecessor) noexcept { static_cast<void>(predecessor); }
+
+  /// \brief Returns the regions whose rows the indications of the subscription name.
+  ///
+  /// The set is fixed at admission. The agent sends the descriptor of each region to the dApp before it answers the
+  /// request, and states the first one in the response.
+  virtual std::vector<std::shared_ptr<e3_shared_region>> regions() const { return {}; }
 };
 
 /// Answer of a RAN function to a subscription request.

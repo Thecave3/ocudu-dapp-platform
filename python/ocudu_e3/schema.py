@@ -64,9 +64,14 @@ E3AP_CAPABILITIES = (
     "serviceUpdate",
 )
 # What this client implements, and therefore all it may ask for.
-E3AP_SUPPORTED_CAPABILITIES = frozenset({"fragmentation", "byReference", "subscriptionModification"})
-# What E3Client asks for unless told otherwise.
-E3AP_DEFAULT_CAPABILITIES = E3AP_SUPPORTED_CAPABILITIES
+E3AP_SUPPORTED_CAPABILITIES = frozenset(
+    {"fragmentation", "byReference", "dataChannel", "subscriptionModification", "radioTime"}
+)
+# What E3Client asks for unless told otherwise. A dApp that wants slot-aligned streams, the slot
+# of its indications or slot-targeted controls passes ``capabilities=E3AP_SUPPORTED_CAPABILITIES``.
+# ``byReference`` and ``dataChannel`` go together: the RAN grants both or neither, because a region
+# reaches the dApp over the data channel only.
+E3AP_DEFAULT_CAPABILITIES = frozenset({"fragmentation", "byReference", "dataChannel", "subscriptionModification"})
 
 
 def encode_capabilities(names: Iterable[str]) -> tuple[bytes, int]:

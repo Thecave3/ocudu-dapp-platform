@@ -105,6 +105,11 @@ public:
   }
   /// Periodic hook while associations exist; used for publication draining.
   virtual void on_timer(std::vector<sctp_association*>& associations) { static_cast<void>(associations); }
+  /// Returns a descriptor that the server thread watches for input on behalf of the carrier, or -1. It is asked once,
+  /// when the server starts.
+  virtual int event_descriptor() noexcept { return -1; }
+  /// Called on the server thread when the event descriptor is readable.
+  virtual void on_event() {}
 };
 
 class sctp_association_server;

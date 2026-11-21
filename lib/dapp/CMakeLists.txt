@@ -20,6 +20,14 @@ target_include_directories(ocudu_dapp_management PUBLIC
   $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/include>
   $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
 
+# Sealed memory regions and the local data channel that passes their descriptors (docs/dapp/e3_data_channel.md). The
+# E3 agent and the bulk plane of the E2 agent (E2M-06) both deliver by reference through them.
+add_library(ocudu_dapp_data_channel STATIC
+  e3/shared_region.cpp
+  e3/data_channel.cpp)
+target_include_directories(ocudu_dapp_data_channel PUBLIC ${PROJECT_SOURCE_DIR}/include)
+target_link_libraries(ocudu_dapp_data_channel PUBLIC ocudu_dapp_management ocudu_support)
+
 add_library(ocudu_dapp_runtime STATIC
   ipc/shared_spsc_ring.cpp
   ipc/seqpacket_channel.cpp
@@ -255,13 +263,14 @@ if (ENABLE_E3)
       e3/sctp_association_server.cpp
       e3/e3ap_sctp_server.cpp
       e3/zmq_association_server.cpp
-      e3/shared_region.cpp
       e3/telemetry_publisher.cpp
       e3/ran_functions/ran_function.cpp
       e3/ran_functions/management_function.cpp
       e3/ran_functions/telemetry_function.cpp)
     target_include_directories(ocudu_dapp_e3_sctp PUBLIC ${PROJECT_SOURCE_DIR}/include)
-    target_link_libraries(ocudu_dapp_e3_sctp PUBLIC ocudu_dapp_e3ap_codec ocudu_dapp_e3_codec PRIVATE ocudu_dapp_runtime)
+    target_link_libraries(ocudu_dapp_e3_sctp
+      PUBLIC ocudu_dapp_e3ap_codec ocudu_dapp_e3_codec ocudu_dapp_data_channel ocudu_slot_control ocudu_seams
+      PRIVATE ocudu_dapp_runtime ocudu_gateway)
     # libe3's ZMQ link layer (RAN side), for libe3 dApps that do not speak SCTP. Compiled in only with
     # libzmq; instantiated only when the E3AP server configuration asks for it.
     if (ZEROMQ_FOUND)

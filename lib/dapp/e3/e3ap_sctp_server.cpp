@@ -73,10 +73,24 @@ struct subscription_state {
   uint8_t generation{};
   /// Protocol lifetime, independent of the renewable portable-store lease.
   std::optional<std::chrono::steady_clock::time_point> expires_at;
-  /// Present when the dApp asked for by-reference delivery.
-  std::unique_ptr<e3_shared_region> region;
-  uint32_t                          minimum_by_reference_bytes{};
-  std::unique_ptr<e3_subscription>  handle;
+  /// Regions whose rows the indications of the subscription name.
+  std::vector<std::shared_ptr<e3_shared_region>> regions;
+  std::unique_ptr<e3_subscription>               handle;
+  /// Number of the last indication of each telemetry of the subscription, by telemetry identifier.
+  std::vector<std::pair<uint16_t, uint64_t>> sequences;
+
+  /// Returns the number of the next indication of a telemetry. A number is used once, whether the indication leaves
+  /// or not, so that the dApp sees a gap for every indication that it did not get.
+  uint64_t take_sequence(uint16_t telemetry_id)
+  {
+    for (auto& item : sequences) {
+      if (item.first == telemetry_id) {
+        return ++item.second;
+      }
+    }
+    sequences.emplace_back(telemetry_id, 1);
+    return 1;
+  }
 };
 
 /// Encoding a peer speaks, fixed by its setup request.
@@ -140,10 +154,20 @@ uint64_t request_key(const e3ap_subscription_request& request) noexcept
   return hash;
 }
 
-/// Features of the shared grammar this agent implements; a setup grants those of them the dApp asked for.
-constexpr e3ap_capabilities supported_capabilities{e3ap_capability::fragmentation,
-                                                   e3ap_capability::by_reference,
-                                                   e3ap_capability::subscription_modification};
+/// Features of the shared grammar this agent always implements; a setup grants those of them the
+/// dApp asked for. The agent adds radioTime when it was given a slot control plane, and dataChannel
+/// and byReference when it serves a data channel.
+constexpr e3ap_capabilities base_capabilities{e3ap_capability::fragmentation,
+                                              e3ap_capability::subscription_modification};
+
+/// [Implementation-defined] Interval at which the timer of the agent applies the timeouts of the data channel.
+constexpr uint64_t data_channel_timeout_check_ns = 50'000'000;
+
+/// Memory of the shared regions of an agent. The regions refer to it, so it outlives the agent when a region does.
+struct region_account {
+  std::atomic<uint64_t> bytes{0};
+  std::atomic<uint32_t> regions{0};
+};
 
 struct dapp_session {
   uint64_t    association_id{};
@@ -179,6 +203,12 @@ struct dapp_session {
   std::atomic<uint32_t>*                 shared_pdu_ids{};
   uint16_t                               next_subscription_id{1};
   std::map<uint16_t, subscription_state> subscriptions;
+  /// A region that the dApp was sent, with the number of its subscriptions that use it.
+  struct held_region {
+    std::shared_ptr<e3_shared_region> region;
+    unsigned                          uses{};
+  };
+  std::vector<held_region>               regions;
   std::optional<control_assembly>        control;
   uint64_t                               control_requests{};
 
@@ -276,7 +306,114 @@ struct e3ap_sctp_server::implementation {
   uint16_t next_fresh_id{1};
   /// Freed identifiers, oldest first, with the time they were freed.
   std::deque<std::pair<uint16_t, std::chrono::steady_clock::time_point>> freed_ids;
-  uint64_t                                                               shared_region_bytes{};
+
+  /// Lends shared regions to the RAN functions within the budget of the agent.
+  struct region_pool final : e3_region_pool {
+    explicit region_pool(const e3ap_sctp_server_config& config_) : config(config_) {}
+
+    std::shared_ptr<e3_shared_region> create_region(uint64_t row_payload_bytes, std::string& detail) noexcept override
+    {
+      try {
+        const uint64_t row_bytes = (64ULL + row_payload_bytes + 63) / 64 * 64;
+        const uint64_t required  = 64 + row_bytes * config.shared_region_rows;
+        const uint64_t used      = account->bytes.load(std::memory_order_relaxed);
+        if (used > config.maximum_shared_region_bytes || required > config.maximum_shared_region_bytes - used) {
+          detail = "shared region admission budget exhausted";
+          return nullptr;
+        }
+        e3_shared_region_config region_config;
+        region_config.name              = "e3r-" + std::to_string(++created);
+        region_config.row_payload_bytes = row_payload_bytes;
+        region_config.nof_rows          = config.shared_region_rows;
+        region_config.row_retention     = config.shared_region_row_retention;
+        auto region                     = e3_shared_region::create(region_config);
+        if (!region.first) {
+          detail = "cannot create a shared region: " + region.second;
+          return nullptr;
+        }
+        const uint64_t bytes = region.first->size();
+        // The deleter holds the account, not the agent: a region may outlive the agent in the hands of a function.
+        std::shared_ptr<e3_shared_region> shared(region.first.get(), [held = account, bytes](e3_shared_region* item) {
+          held->bytes.fetch_sub(bytes, std::memory_order_relaxed);
+          held->regions.fetch_sub(1, std::memory_order_relaxed);
+          delete item;
+        });
+        static_cast<void>(region.first.release());
+        account->bytes.fetch_add(bytes, std::memory_order_relaxed);
+        account->regions.fetch_add(1, std::memory_order_relaxed);
+        return shared;
+      } catch (...) {
+        detail = "out of memory";
+        return nullptr;
+      }
+    }
+
+    const e3ap_sctp_server_config&  config;
+    std::shared_ptr<region_account> account{std::make_shared<region_account>()};
+    uint64_t                        created{0};
+  };
+  region_pool regions{config};
+  /// Socket on which dApps of the same host collect the descriptors of their regions. Null when not served.
+  std::unique_ptr<e3_data_channel> channel;
+  /// Monotonic time at which the timer last applied the timeouts of the data channel.
+  uint64_t channel_serviced_ns{0};
+
+  /// \brief Sends a dApp the regions of a subscription that it does not hold yet and counts their use.
+  /// \return An empty text, or why the dApp may not hold them.
+  std::string hold_regions(dapp_session& session, const std::vector<std::shared_ptr<e3_shared_region>>& wanted)
+  {
+    const auto held = [&session](const std::shared_ptr<e3_shared_region>& region) {
+      return std::find_if(session.regions.begin(), session.regions.end(), [&region](const auto& item) {
+        return item.region == region;
+      });
+    };
+    uint64_t    bytes = 0;
+    std::size_t count = session.regions.size();
+    for (const auto& item : session.regions) {
+      bytes += item.region->size();
+    }
+    for (auto it = wanted.begin(); it != wanted.end(); ++it) {
+      if (held(*it) == session.regions.end() && std::find(wanted.begin(), it, *it) == it) {
+        bytes += (*it)->size();
+        ++count;
+      }
+    }
+    if (count > config.maximum_shared_regions_per_dapp || bytes > config.maximum_shared_region_bytes_per_dapp) {
+      return "shared region quota of this dApp exhausted";
+    }
+    for (std::size_t index = 0; index != wanted.size(); ++index) {
+      const auto found = held(wanted[index]);
+      if (found != session.regions.end()) {
+        ++found->uses;
+        continue;
+      }
+      if (channel == nullptr || !channel->grant(session.association_id, wanted[index])) {
+        release_regions(session, {wanted.begin(), wanted.begin() + static_cast<std::ptrdiff_t>(index)});
+        return "the data channel of this dApp is not connected";
+      }
+      session.regions.push_back({wanted[index], 1});
+    }
+    return {};
+  }
+
+  /// Ends the use of regions by a subscription. A region that no subscription of the dApp uses is withdrawn from it.
+  void release_regions(dapp_session& session, const std::vector<std::shared_ptr<e3_shared_region>>& used) noexcept
+  {
+    for (const auto& region : used) {
+      const auto found = std::find_if(session.regions.begin(), session.regions.end(), [&region](const auto& item) {
+        return item.region == region;
+      });
+      if (found == session.regions.end()) {
+        continue;
+      }
+      if (--found->uses == 0) {
+        if (channel != nullptr) {
+          channel->revoke(session.association_id, region->name());
+        }
+        session.regions.erase(found);
+      }
+    }
+  }
 
   /// A dApp that vanished without a release, kept for \c restore_grace under its dAppInstance.
   struct parked_dapp {
@@ -670,7 +807,22 @@ struct e3ap_sctp_server::implementation {
         response.ran_functions_present = true;
         if (request.capabilities) {
           // The dApp knows the shared grammar: grant what both sides implement, and say so.
-          session.capabilities  = *request.capabilities & supported_capabilities;
+          session.capabilities = *request.capabilities & supported_capabilities;
+          // A region reaches a dApp over the data channel only: one capability is of no use without the other.
+          if (session.grants(e3ap_capability::by_reference) != session.grants(e3ap_capability::data_channel)) {
+            session.capabilities->reset(e3ap_capability::by_reference);
+            session.capabilities->reset(e3ap_capability::data_channel);
+          }
+          if (session.grants(e3ap_capability::data_channel)) {
+            const auto token = channel != nullptr ? channel->issue_token(session.association_id, session.dapp_id)
+                                                  : std::optional<management::identifier>{};
+            if (token) {
+              response.data_channel = e3ap_data_channel{channel->path(), *token};
+            } else {
+              session.capabilities->reset(e3ap_capability::by_reference);
+              session.capabilities->reset(e3ap_capability::data_channel);
+            }
+          }
           response.capabilities = session.capabilities;
           response.ran_instance = ran_instance;
           if (session.grants(e3ap_capability::fragmentation)) {
@@ -707,14 +859,10 @@ struct e3ap_sctp_server::implementation {
 
   admission refused(e3ap_cause cause, std::string detail) const { return {std::nullopt, cause, std::move(detail)}; }
 
-  /// Validates \p request against the function it names, has the function admit it and reserves
-  /// what it needs in shared memory. With \p region_kept the subscription being modified has a
-  /// region that the caller hands over once the request is admitted, so none is made or charged here.
-  admission admit(dapp_session&                    session,
-                  const e3ap_subscription_request& request,
-                  uint16_t                         subscription_id,
-                  uint8_t                          generation,
-                  bool                             region_kept = false)
+  /// Validates \p request against the function it names, has the function admit it and sends the
+  /// dApp the shared regions that the subscription delivers through.
+  admission
+  admit(dapp_session& session, const e3ap_subscription_request& request, uint16_t subscription_id, uint8_t generation)
   {
     auto* function = function_of(request.ran_function_identifier);
     if (function == nullptr) {
@@ -750,7 +898,23 @@ struct e3ap_sctp_server::implementation {
     context.peer            = peer_of(session);
     context.subscription_id = subscription_id;
     context.generation      = generation;
-    auto admitted           = function->admit(context, request);
+    if (by_reference) {
+      // The descriptors of the regions travel before the response. A dApp that has not collected its data channel
+      // could not map them: it is told to connect first. Its hello may be waiting on the socket right now.
+      if (channel != nullptr) {
+        channel->service();
+      }
+      if (channel == nullptr || !channel->connected(session.association_id)) {
+        subscriptions_without_data_channel.fetch_add(1, std::memory_order_relaxed);
+        return refused(e3ap_cause::invalid_request,
+                       "connect the data channel of the setup response and wait for its hello acknowledgement before "
+                       "subscribing by reference");
+      }
+      context.regions = &regions;
+      context.minimum_by_reference_bytes =
+          request.minimum_by_reference_bytes.value_or(config.default_minimum_by_reference_bytes);
+    }
+    auto admitted = function->admit(context, request);
     if (!admitted.subscription) {
       return refused(admitted.cause, std::move(admitted.detail));
     }
@@ -764,27 +928,11 @@ struct e3ap_sctp_server::implementation {
     created.generation      = generation;
     created.handle          = std::move(admitted.subscription);
     if (by_reference) {
-      if (!region_kept) {
-        const uint64_t row_bytes      = (64ULL + config.maximum_payload_bytes + 63) / 64 * 64;
-        const uint64_t required_bytes = 64 + row_bytes * config.shared_region_rows;
-        if (required_bytes > config.maximum_shared_region_bytes - shared_region_bytes) {
-          return refused(e3ap_cause::resource_exhausted, "shared region admission budget exhausted");
-        }
-        e3_shared_region_config region_config;
-        region_config.name = config.shared_region_name_prefix + "-" + std::to_string(::getpid()) + "-" +
-                             std::to_string(session.association_id) + "-" + std::to_string(subscription_id);
-        region_config.row_payload_bytes = config.maximum_payload_bytes;
-        region_config.nof_rows          = std::max<uint16_t>(1, config.shared_region_rows);
-        region_config.mode              = config.shared_region_mode;
-        auto region                     = e3_shared_region::create(region_config);
-        if (!region.first) {
-          return refused(e3ap_cause::resource_exhausted, "cannot map a shared region: " + region.second);
-        }
-        created.region = std::move(region.first);
-        shared_region_bytes += required_bytes;
+      created.regions = created.handle->regions();
+      auto failure    = hold_regions(session, created.regions);
+      if (!failure.empty()) {
+        return refused(e3ap_cause::resource_exhausted, std::move(failure));
       }
-      created.minimum_by_reference_bytes =
-          request.minimum_by_reference_bytes.value_or(config.default_minimum_by_reference_bytes);
     }
     if (request.subscription_time_s.value_or(0) != 0) {
       created.expires_at = std::chrono::steady_clock::now() + std::chrono::seconds(*request.subscription_time_s);
@@ -801,8 +949,8 @@ struct e3ap_sctp_server::implementation {
     response.control_identifiers     = subscription.control_ids;
     response.ran_function_identifier = subscription.ran_function;
     response.periodicity = subscription.handle->granted_interval();
-    if (subscription.region) {
-      response.shared_region = subscription.region->descriptor();
+    if (!subscription.regions.empty()) {
+      response.shared_region = subscription.regions.front()->descriptor();
     }
   }
 
@@ -938,11 +1086,9 @@ struct e3ap_sctp_server::implementation {
         return reject(e3ap_cause::duplicate, "another subscription of this dApp already has these parameters");
       }
     }
-    const bool keeps_region = current.region && request.delivery_mode == e3ap_delivery_mode::by_reference;
-    auto       admitted     = admit(
-        session, request, modification.subscription_id, static_cast<uint8_t>(current.generation + 1), keeps_region);
+    auto admitted = admit(session, request, modification.subscription_id, static_cast<uint8_t>(current.generation + 1));
     if (!admitted.created) {
-      // Refused: the subscription goes on exactly as it was, its region included.
+      // Refused: the subscription goes on exactly as it was, its regions included.
       return reject(admitted.cause, std::move(admitted.detail));
     }
     if (!modification.subscription_time_s) {
@@ -955,11 +1101,10 @@ struct e3ap_sctp_server::implementation {
     // over where its predecessor stopped: nothing is lost in between, nothing sent twice.
     drain_subscription(association, session, current);
     admitted.created->handle->succeed(*current.handle);
-    if (keeps_region) {
-      admitted.created->region = std::move(current.region);
-    } else if (current.region) {
-      shared_region_bytes -= current.region->descriptor().region_bytes;
-    }
+    // The streams go on under the same subscription identifier, so their indications go on being numbered.
+    admitted.created->sequences = std::move(current.sequences);
+    // The new subscription holds its regions already: one that both use stays with the dApp.
+    release_regions(session, current.regions);
     current = std::move(*admitted.created);
     subscriptions_modified.fetch_add(1, std::memory_order_relaxed);
     publish_connection(session);
@@ -969,11 +1114,8 @@ struct e3ap_sctp_server::implementation {
 
   void remove_subscription(dapp_session& session, subscription_state& subscription) noexcept
   {
-    static_cast<void>(session);
-    if (subscription.region) {
-      shared_region_bytes -= subscription.region->descriptor().region_bytes;
-      subscription.region.reset();
-    }
+    release_regions(session, subscription.regions);
+    subscription.regions.clear();
     subscription.handle.reset();
     subscriptions_removed.fetch_add(1, std::memory_order_relaxed);
     if (live_subscriptions.load(std::memory_order_relaxed) != 0) {
@@ -1321,8 +1463,6 @@ struct e3ap_sctp_server::implementation {
     }
     void count_filtered() noexcept override { owner.indications_filtered.fetch_add(1, std::memory_order_relaxed); }
     void count_dropped() noexcept override { owner.indications_dropped.fetch_add(1, std::memory_order_relaxed); }
-    e3_shared_region* region() noexcept override { return subscription.region.get(); }
-    uint32_t minimum_by_reference_bytes() const noexcept override { return subscription.minimum_by_reference_bytes; }
 
     implementation&     owner;
     sctp_association&   association;
@@ -1411,6 +1551,7 @@ struct e3ap_sctp_server::implementation {
   std::atomic<uint64_t>                    indications_dropped{0};
   std::atomic<uint64_t>                    protocol_errors{0};
   std::atomic<uint64_t>                    indications_by_reference{0};
+  std::atomic<uint64_t>                    subscriptions_without_data_channel{0};
   std::atomic<uint64_t>                    reports_received{0};
   std::atomic<uint64_t>                    xapp_controls_sent{0};
   std::atomic<uint64_t>                    xapp_controls_dropped{0};
@@ -1612,6 +1753,9 @@ void e3ap_sctp_server::on_closed(sctp_association& association)
   if (session->setup_done && !(keep && session->dapp_instance)) {
     state->release_dapp_id(*session);
   }
+  if (state->channel != nullptr) {
+    state->channel->close_peer(session->association_id);
+  }
   if (state->connections) {
     state->connections->erase(session->association_id);
   }
@@ -1623,6 +1767,12 @@ void e3ap_sctp_server::on_timer(std::vector<sctp_association*>& associations)
   const uint64_t setup_ns =
       static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(state->config.setup_timeout).count());
   state->expire_parked();
+  if (state->channel != nullptr && now - state->channel_serviced_ns >= data_channel_timeout_check_ns) {
+    // The timeouts of the data channel. Its input wakes the worker through the event descriptor, so the timer
+    // need not look at it at every tick.
+    state->channel_serviced_ns = now;
+    state->channel->service();
+  }
   const bool stopping   = state->stopping.load(std::memory_order_relaxed);
   auto       superseded = std::move(state->superseded);
   state->superseded.clear();
@@ -1662,6 +1812,18 @@ void e3ap_sctp_server::on_timer(std::vector<sctp_association*>& associations)
   }
 }
 
+int e3ap_sctp_server::event_descriptor() noexcept
+{
+  return state->channel != nullptr ? state->channel->event_descriptor() : -1;
+}
+
+void e3ap_sctp_server::on_event()
+{
+  if (state->channel != nullptr) {
+    state->channel->service();
+  }
+}
+
 bool e3ap_sctp_server::retain_idle_association(sctp_association& association) noexcept
 {
   auto* session = state->session_of(association);
@@ -1697,8 +1859,10 @@ e3ap_sctp_server_create_result e3ap_sctp_server::create(management_service*     
       config.lease_us == 0 || config.queue_depth_chunks == 0 || config.queue_depth_chunks > 1024 ||
       config.ran_identifier.empty() || config.ran_identifier.size() > 64 || config.setup_timeout.count() < 0 ||
       config.shared_region_rows == 0 || config.maximum_shared_region_bytes == 0 ||
-      config.maximum_shared_region_bytes > 256ULL * 1024 * 1024 || config.identifier_quarantine.count() < 0 ||
-      config.restore_grace.count() < 0) {
+      config.maximum_shared_region_bytes > 1024ULL * 1024 * 1024 || config.shared_region_row_retention.count() < 0 ||
+      config.shared_region_row_retention > std::chrono::seconds(1) || config.maximum_shared_regions_per_dapp == 0 ||
+      config.maximum_shared_region_bytes_per_dapp == 0 || config.identifier_quarantine.count() < 0 ||
+      config.restore_grace.count() < 0 || config.control_assembly_timeout.count() <= 0) {
     return {nullptr, "invalid E3AP SCTP server bounds"};
   }
   try {
@@ -1726,6 +1890,15 @@ e3ap_sctp_server_create_result e3ap_sctp_server::create(management_service*     
     }
     if (management != nullptr) {
       state->functions.push_back(create_management_function(*management));
+    }
+    if (state->config.data_channel_enabled) {
+      auto channel = e3_data_channel::create(state->config.data_channel);
+      if (!channel.first) {
+        return {nullptr, "E3 data channel: " + channel.second};
+      }
+      state->channel = std::move(channel.first);
+      state->supported_capabilities.set(e3ap_capability::data_channel);
+      state->supported_capabilities.set(e3ap_capability::by_reference);
     }
     auto server    = std::unique_ptr<e3ap_sctp_server>(new e3ap_sctp_server(std::move(state)));
     if (server->state->config.zmq) {
@@ -1782,6 +1955,10 @@ void e3ap_sctp_server::stop() noexcept
   if (state->zmq_transport != nullptr) {
     state->zmq_transport->stop();
   }
+  // The worker has ended: nothing serves the data channel any more.
+  if (state->channel != nullptr) {
+    state->channel->stop();
+  }
 }
 
 uint16_t e3ap_sctp_server::port() const noexcept
@@ -1814,6 +1991,12 @@ e3ap_sctp_server_metrics e3ap_sctp_server::metrics() const noexcept
   result.protocol_errors           = state->protocol_errors.load(std::memory_order_relaxed);
   result.live_subscriptions        = state->live_subscriptions.load(std::memory_order_relaxed);
   result.indications_by_reference  = state->indications_by_reference.load(std::memory_order_relaxed);
+  result.subscriptions_without_data_channel = state->subscriptions_without_data_channel.load(std::memory_order_relaxed);
+  result.shared_regions                     = state->regions.account->regions.load(std::memory_order_relaxed);
+  result.shared_region_bytes                = state->regions.account->bytes.load(std::memory_order_relaxed);
+  if (state->channel != nullptr) {
+    result.data_channel = state->channel->metrics();
+  }
   result.reports_received          = state->reports_received.load(std::memory_order_relaxed);
   result.xapp_controls_sent        = state->xapp_controls_sent.load(std::memory_order_relaxed);
   result.xapp_controls_dropped     = state->xapp_controls_dropped.load(std::memory_order_relaxed);

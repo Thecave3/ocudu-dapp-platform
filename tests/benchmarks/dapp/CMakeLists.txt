@@ -19,6 +19,19 @@ target_compile_definitions(dapp_runtime_benchmark PRIVATE
   DAPP_CLASS_C_FIXTURE="$<TARGET_FILE:dapp_class_c_fixture>"
   DAPP_CLASS_C_PROCESS_WORKER="$<TARGET_FILE:dapp_class_c_process_worker>")
 
+# Stand-alone: the backings of a by-reference region (named shared memory, sealed memory file).
+add_executable(shared_region_backing_benchmark shared_region_backing_benchmark.cpp)
+target_include_directories(shared_region_backing_benchmark PRIVATE ${PROJECT_SOURCE_DIR}/include)
+target_link_libraries(shared_region_backing_benchmark PRIVATE Threads::Threads rt)
+if(CUDA_ACCEL_FOUND)
+  target_compile_definitions(shared_region_backing_benchmark PRIVATE SRB_WITH_CUDA)
+  target_link_libraries(shared_region_backing_benchmark PRIVATE CUDA::cudart)
+endif()
+add_test(NAME shared_region_backing_benchmark.shm
+  COMMAND shared_region_backing_benchmark -m pingpong -b shm -r process -s 1500000 -n 500)
+add_test(NAME shared_region_backing_benchmark.memfd
+  COMMAND shared_region_backing_benchmark -m pingpong -b memfd -r process -s 1500000 -n 500)
+
 if(OCUDU_DAPP_REFERENCE_BUILD_DIR)
   if(NOT OCUDU_DAPP_REFERENCE_INCLUDE_DIR)
     get_filename_component(OCUDU_DAPP_REFERENCE_INCLUDE_DIR

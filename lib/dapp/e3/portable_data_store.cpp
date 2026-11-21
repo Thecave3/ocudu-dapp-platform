@@ -27,7 +27,8 @@ uint64_t monotonic_ns() noexcept
 
 constexpr std::size_t nof_class_c_interfaces = 2;
 constexpr std::size_t nof_telemetry_streams  = telemetry_stream_pusch_grid - telemetry_stream_pusch_symbols +
-                                              1; // derived: adding a stream cannot leave the tables short
+                                              // derived: adding a stream cannot leave the tables short
+                                              1;
 constexpr std::size_t nof_store_interfaces = nof_class_c_interfaces + nof_telemetry_streams;
 
 /// Class-C v1 interfaces occupy the first slots; telemetry streams follow in
@@ -388,6 +389,61 @@ struct portable_data_store::implementation {
     }
   }
 
+  portable_take_result
+  take(const management::identifier& id, uint32_t maximum_chunks, portable_chunk_visitor& visitor) noexcept
+  {
+    if (id.is_zero() || maximum_chunks == 0 || maximum_chunks > 8) {
+      return {portable_subscription_code::invalid_request, 0, 0};
+    }
+    auto current = find(id);
+    if (!current) {
+      return {portable_subscription_code::not_found, 0, 0};
+    }
+    const uint64_t now = monotonic_ns();
+    if (current->lease_expiry_ns.load(std::memory_order_acquire) == 0 || expire_if_due(current.get(), now)) {
+      return {portable_subscription_code::not_found, 0, current->dropped_objects.load(std::memory_order_relaxed)};
+    }
+    std::unique_lock<std::mutex> lock(current->queue_mutex, std::try_to_lock);
+    if (!lock.owns_lock()) {
+      return {portable_subscription_code::busy, 0, current->dropped_objects.load(std::memory_order_relaxed)};
+    }
+    {
+      std::lock_guard<std::mutex> control_lock(control_mutex);
+      const bool                  registered = std::any_of(slots.begin(), slots.end(), [&](const auto& slot) {
+        return std::atomic_load_explicit(&slot, std::memory_order_acquire) == current;
+      });
+      if (!registered) {
+        return {portable_subscription_code::not_found, 0, 0};
+      }
+      renew(current, expiry(current->request.lease_us));
+    }
+    const std::size_t count = std::min<std::size_t>(maximum_chunks, current->count);
+    std::size_t       read  = current->tail;
+    uint32_t          taken = 0;
+    for (; taken != count; ++taken) {
+      const queued_chunk& source = current->queue[read];
+      portable_chunk_view view;
+      view.interface_id         = source.interface_id;
+      view.cell_id              = source.cell_id;
+      view.publication_sequence = source.publication_sequence;
+      view.route_epoch          = source.route_epoch;
+      view.chunk_index          = source.chunk_index;
+      view.chunk_count          = source.chunk_count;
+      view.tensor_size          = source.tensor_size;
+      view.dropped_objects      = source.dropped_objects;
+      view.metadata             = {source.storage.data(), source.metadata_size};
+      view.tensor_chunk         = {source.storage.data() + source.metadata_size, source.tensor_chunk_size};
+      if (!visitor.on_chunk(view)) {
+        break;
+      }
+      read = (read + 1) % current->queue.size();
+    }
+    current->tail = read;
+    current->count -= taken;
+    current->queued_chunks.store(current->count, std::memory_order_relaxed);
+    return {portable_subscription_code::ok, taken, current->dropped_objects.load(std::memory_order_relaxed)};
+  }
+
   void drop_oldest_object(subscription& item) noexcept
   {
     if (item.count == 0) {
@@ -699,6 +755,13 @@ portable_subscription_result portable_data_store::subscriptions() const noexcept
 portable_poll_result portable_data_store::poll(const management::identifier& id, uint32_t maximum_chunks) noexcept
 {
   return state->poll(id, maximum_chunks);
+}
+
+portable_take_result portable_data_store::take(const management::identifier& id,
+                                               uint32_t                      maximum_chunks,
+                                               portable_chunk_visitor&       visitor) noexcept
+{
+  return state->take(id, maximum_chunks, visitor);
 }
 
 bool portable_data_store::has_active(uint32_t interface_id) const noexcept

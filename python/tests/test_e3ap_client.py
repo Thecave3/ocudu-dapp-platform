@@ -56,7 +56,7 @@ SERVER = os.environ.get("OCUDU_E3AP_TEST_SERVER")
 SETUP_GOLDEN_HEX = "00000080312e302e30007800300076"
 # The same PDU with the envelope timestamp 1756800000000000000 ns (a root field).
 SETUP_TS_GOLDEN_HEX = "4000081861684ac56800000080312e302e30007800300076"
-ALL_GRANTED = frozenset({"fragmentation", "byReference", "subscriptionModification"})
+ALL_GRANTED = frozenset({"fragmentation", "byReference", "dataChannel", "subscriptionModification"})
 SETUP_BODY = {"e3apProtocolVersion": b"1.0.0", "dAppName": b"x", "dAppVersion": b"0", "vendor": b"v"}
 
 
@@ -264,7 +264,7 @@ class ClientNegotiationTests(OfflineClientCase):
         self.assertEqual(self.sent("setupRequest")[-1]["dAppInstance"], bytes(range(16)))
 
     def test_capabilities_this_client_does_not_implement_are_never_requested(self):
-        for name in ("radioTime", "dataChannel", "serviceUpdate", "noSuchFeature"):
+        for name in ("serviceUpdate", "noSuchFeature"):
             with self.subTest(name), self.assertRaises(ValueError):
                 E3Client(codec=self.codec, capabilities={"fragmentation", name})
         with self.assertRaises(ValueError):
@@ -336,9 +336,13 @@ class ClientProcedureTests(OfflineClientCase):
         client = self.client()
         client.setup()
         reader = Mock()
-        client.subscriptions[7] = Mock(subscription_id=7, region_reader=reader)
+        subscription = Mock(subscription_id=7, region_reader=reader)
+        client.subscriptions[7] = subscription
+        client._data_channel = Mock()
         client.unsubscribe(7)  # the RAN answers notFound: the subscription expired there
-        reader.close.assert_called_once()
+        # The mapping belongs to the data channel, which takes the revocation of the RAN.
+        self.assertIsNone(subscription.region_reader)
+        client._data_channel.poll.assert_called()
         self.assertNotIn(7, client.subscriptions)
 
     def test_modification_needs_the_capability_and_updates_the_subscription_in_place(self):
@@ -440,6 +444,7 @@ class ClientProcedureTests(OfflineClientCase):
                 client.setup()
                 reader = Mock()
                 client.subscriptions[7] = Mock(region_reader=reader)
+                client._data_channel = reader
                 if operation == "failed_release":
                     client._send = Mock(side_effect=E3TransportError("peer went away"))
                     client.release()
@@ -725,7 +730,8 @@ class OfflineCodecTests(unittest.TestCase):
         control = {"dAppIdentifier": 7, "ranFunctionIdentifier": 11, "controlIdentifier": 1, "actionData": b"\xaa",
                    "requestAck": True, "validitySlots": 5}
         cases = [
-            ("setupRequest", {**SETUP_BODY, "capabilities": encode_capabilities(ALL_GRANTED), "dAppInstance": instance},
+            ("setupRequest", {**SETUP_BODY, "dAppInstance": instance,
+                              "capabilities": encode_capabilities(["fragmentation", "byReference", "subscriptionModification"])},
              "00000480312e302e3000780030007603800210c810000102030405060708090a0b0c0d0e0f"),
             ("setupRequest", {**SETUP_BODY, "capabilities": encode_capabilities(())},
              "00000480312e302e300078003000760300020000"),
@@ -782,7 +788,7 @@ class OfflineCodecTests(unittest.TestCase):
 
         body = {
             "memoryDomain": "posixShared",
-            "location": ("posixShared", {"regionName": b"/ocudu-e3-1-2-3", "rowIndex": 1, "byteOffset": (128).to_bytes(8, "big")}),
+            "location": ("posixShared", {"regionName": b"e3r-1", "rowIndex": 1, "byteOffset": (128).to_bytes(8, "big")}),
             "byteLength": (734208).to_bytes(8, "big"),
             "generation": (4).to_bytes(8, "big"),
             "elementType": "complexFp32",
@@ -1187,7 +1193,10 @@ class LiveAgentTests(LiveCase):
             )
             self.assertIsNotNone(subscription.shared_region)
             self.assertIsNotNone(subscription.region_reader)
-            self.assertEqual(subscription.shared_region.memory_domain, "posixShared")
+            self.assertEqual(subscription.shared_region.memory_domain, "sharedFd")
+            # The region has no name in a file system: its descriptor came on the data channel.
+            self.assertFalse(os.path.exists("/dev/shm/" + subscription.shared_region.region_name))
+            self.assertTrue(client.setup_result.granted("dataChannel"))
             self.assertGreaterEqual(subscription.shared_region.nof_rows, 1)
             seen = None
             deadline = time.monotonic() + 10
@@ -1209,8 +1218,107 @@ class LiveAgentTests(LiveCase):
             self.assertEqual(row["byte_length"], seen.by_reference.byte_length)
             self.assertEqual(row["sequence"], seen.sequence)
             self.assertEqual(client.torn_reads, 0)
+            self.assertIsNotNone(seen.by_reference.lease_expiry_ns)
+            reader = subscription.region_reader
             client.unsubscribe(subscription)
-            self.assertIsNone(subscription.region_reader._map if subscription.region_reader else None)
+            # The RAN revoked the region before it confirmed the delete: the mapping is gone.
+            self.assertIsNone(subscription.region_reader)
+            self.assertTrue(reader.closed)
+            self.assertEqual(client._data_channel.regions, {})
+
+    # -- data channel ------------------------------------------------------
+    def by_reference(self, client, **kwargs):
+        return client.subscribe(
+            ["pusch.symbols"], configs=[SubscriptionConfig("pusch.symbols", minimum_interval_ms=0)],
+            by_reference=True, minimum_by_reference_bytes=256, **kwargs,
+        )
+
+    def test_the_data_channel_token_admits_one_connection_of_its_dapp(self):
+        from ocudu_e3.data_channel import DataChannelClient, DataChannelError
+
+        client = self.client()
+        seen = {}
+        original = client._connect_data_channel
+        client._connect_data_channel = lambda body: (seen.update(body["dataChannel"]), original(body))[1]
+        setup = client.setup()
+        self.assertTrue(setup.granted("dataChannel") and setup.granted("byReference"))
+        self.assertTrue(client._data_channel.connected)
+        path, token = seen["path"].decode(), bytes(seen["token"])
+        self.assertEqual(len(token), 16)
+        # The token is spent, a guess is refused, and so is the resume token under another dApp identifier.
+        for candidate, dapp_id in ((token, setup.dapp_id), (bytes(16), setup.dapp_id), (os.urandom(16), setup.dapp_id),
+                                   (client._data_channel.resume_token, setup.dapp_id + 1)):
+            with self.subTest(candidate=candidate.hex()), self.assertRaises(DataChannelError):
+                DataChannelClient().connect(path, candidate, dapp_id, timeout=2.0)
+        # None of that disturbed the session: by reference still works.
+        subscription = self.by_reference(client)
+        self.assertTrue(self.collect(client, 1, stream="pusch.symbols"))
+        client.unsubscribe(subscription)
+
+    def test_a_peer_that_did_not_negotiate_the_data_channel_gets_neither_capability(self):
+        for asked in ({"fragmentation", "byReference"}, {"fragmentation", "dataChannel"}):
+            with self.subTest(asked=sorted(asked)):
+                client = self.client(capabilities=asked)
+                setup = client.setup()
+                self.assertEqual(setup.capabilities, frozenset({"fragmentation"}))
+                self.assertIsNone(client._data_channel)
+                with self.assertRaises(E3ProtocolError):
+                    self.by_reference(client)
+
+    def test_by_reference_needs_the_data_channel_connected_first(self):
+        client = self.client()
+        client._connect_data_channel = lambda body: None
+        client.setup()
+        # The client refuses by itself; a dApp that asks all the same is refused by the RAN.
+        with self.assertRaises(E3ProtocolError):
+            self.by_reference(client)
+        refused = self.exchange(client, "subscriptionRequest", {
+            "dAppIdentifier": client.dapp_id, "ranFunctionIdentifier": client.ran_function("E3SM-OCUDU-PHY-DATA").ran_function_id,
+            "telemetryIdentifierList": [1], "controlIdentifierList": [], "deliveryMode": "byReference"}, "subscriptionResponse")
+        self.assertEqual(refused["responseCode"], "negative")
+        self.assertEqual(refused["cause"], "invalidRequest")
+        self.assertIn("data channel", refused["detail"].decode())
+
+    def test_a_lost_data_channel_is_resumed_and_its_regions_arrive_again(self):
+        client = self.client()
+        client.setup()
+        subscription = self.by_reference(client)
+        self.assertTrue(self.collect(client, 2, stream="pusch.symbols"))
+        channel = client._data_channel
+        name = subscription.shared_region.region_name
+        channel.disconnect()
+        # The mapping outlives the connection: delivery goes on.
+        seen = self.collect(client, 2, stream="pusch.symbols")
+        self.assertTrue(seen and all(item.by_reference is not None for item in seen))
+        # A new subscription by reference connects the channel again and is sent the region once more.
+        received = channel.regions_received
+        second = self.by_reference(client, periodicity_us=1000)
+        self.assertTrue(channel.connected)
+        self.assertEqual(second.shared_region.region_name, name)
+        channel.poll(2.0)
+        self.assertGreater(channel.regions_received, received)
+        self.assertTrue(self.collect(client, 2, stream="pusch.symbols"))
+        self.assertEqual(client.torn_reads, 0)
+
+    def test_dapps_share_one_region_and_none_can_write_it(self):
+        clients = [self.client() for _ in range(3)]
+        subscriptions = []
+        for client in clients:
+            client.setup()
+            subscriptions.append(self.by_reference(client))
+        self.assertEqual(len({item.shared_region.region_name for item in subscriptions}), 1)
+        for client, subscription in zip(clients, subscriptions):
+            seen = self.collect(client, 2, stream="pusch.symbols")
+            self.assertEqual(len(seen), 2)
+            self.assertTrue(all(item.by_reference is not None and item.record.equalized_symbols for item in seen))
+            with self.assertRaises(TypeError):
+                subscription.region_reader._map[0] = 0
+            self.assertEqual(client.torn_reads, 0)
+        # One dApp leaves: its mapping goes, the others are served on.
+        reader = subscriptions[0].region_reader
+        clients[0].unsubscribe(subscriptions[0])
+        self.assertTrue(reader.closed)
+        self.assertTrue(self.collect(clients[1], 2, stream="pusch.symbols"))
 
     def test_subscription_streams_records_and_honors_rnti_filter(self):
         with self.client() as client:

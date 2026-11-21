@@ -604,7 +604,7 @@ TEST(dapp_e3ap_codec, by_reference_descriptors_and_regions_round_trip)
   response.response_code   = e3ap_response_code::positive;
   response.subscription_id = 1;
   e3ap_shared_region region;
-  region.region_name     = "/ocudu-e3-1234-3-1";
+  region.region_name     = "e3r-1";
   region.region_bytes    = 64 + 4 * (64 + 4 * 1024 * 1024);
   region.row_bytes       = 64 + 4 * 1024 * 1024;
   region.nof_rows        = 4;
@@ -620,9 +620,9 @@ TEST(dapp_e3ap_codec, by_reference_descriptors_and_regions_round_trip)
   EXPECT_EQ(response_back.shared_region->region_bytes, region.region_bytes);
   EXPECT_EQ(response_back.shared_region->row_bytes, region.row_bytes);
   EXPECT_EQ(response_back.shared_region->nof_rows, 4U);
-  EXPECT_EQ(response_back.shared_region->memory_domain, e3ap_memory_domain::posix_shared);
+  EXPECT_EQ(response_back.shared_region->memory_domain, e3ap_memory_domain::shared_fd);
 
-  // Indication carries a POSIX shared-region descriptor.
+  // Indication carries the descriptor of a row of the region.
   e3ap_indication_message indication;
   indication.dapp_identifier         = 3;
   indication.ran_function_identifier = e3ap_ran_function_telemetry;
@@ -631,8 +631,8 @@ TEST(dapp_e3ap_codec, by_reference_descriptors_and_regions_round_trip)
   indication.telemetry_identifier    = telemetry_id_pusch_symbols;
   indication.sequence                = 42;
   e3ap_tensor_descriptor descriptor;
-  descriptor.memory_domain = e3ap_memory_domain::posix_shared;
-  descriptor.location      = e3ap_posix_shared_location{"/ocudu-e3-1234-3-1", 2, 64 + 2 * (64 + 4 * 1024 * 1024) + 64};
+  descriptor.memory_domain   = e3ap_memory_domain::shared_fd;
+  descriptor.location        = e3ap_posix_shared_location{"e3r-1", 2, 64 + 2 * (64 + 4 * 1024 * 1024) + 64};
   descriptor.byte_length   = 734208;
   descriptor.generation    = 10;
   descriptor.element_type  = e3ap_element_type::complex_fp32;
@@ -649,10 +649,10 @@ TEST(dapp_e3ap_codec, by_reference_descriptors_and_regions_round_trip)
   const auto& indication_back = std::get<e3ap_indication_message>(decoded.value->message);
   ASSERT_TRUE(indication_back.by_reference);
   const auto& d = *indication_back.by_reference;
-  EXPECT_EQ(d.memory_domain, e3ap_memory_domain::posix_shared);
+  EXPECT_EQ(d.memory_domain, e3ap_memory_domain::shared_fd);
   ASSERT_TRUE(std::holds_alternative<e3ap_posix_shared_location>(d.location));
   const auto& location = std::get<e3ap_posix_shared_location>(d.location);
-  EXPECT_EQ(location.region_name, "/ocudu-e3-1234-3-1");
+  EXPECT_EQ(location.region_name, "e3r-1");
   EXPECT_EQ(location.row_index, 2U);
   EXPECT_EQ(location.byte_offset, 64U + 2 * (64 + 4 * 1024 * 1024) + 64);
   EXPECT_EQ(d.byte_length, 734208U);

@@ -53,6 +53,7 @@ from .schema import (
     read_u64,
 )
 from .sctp import SctpAssociation, SctpTransportError
+from .data_channel import DataChannelClient, DataChannelError
 from .shared_region import SharedRegion, SharedRegionReader, TensorDescriptor
 from .telemetry import TelemetryIndication, attach_bulk, decode_indication
 
@@ -407,7 +408,7 @@ class E3Client:
     transparently because every PDU is matched by type and id.
 
     **Capabilities.** ``capabilities`` is the set of optional features of the shared grammar the
-    client asks for (default: ``fragmentation``, ``byReference`` and ``subscriptionModification``,
+    client asks for (default: ``fragmentation``, ``byReference`` with ``dataChannel``, and ``subscriptionModification``,
     everything this client implements). What the RAN granted is in ``setup_result.capabilities``
     and a feature is used only when it was granted. ``capabilities=None`` sends neither the set
     nor a ``dAppInstance``: the client is then a peer of the root grammar, as an unpatched libe3
@@ -437,7 +438,7 @@ class E3Client:
         port: int = E3AP_DEFAULT_PORT,
         *,
         dapp_name: str = "ocudu-e3-python",
-        dapp_version: str = "0.2.0",
+        dapp_version: str = "0.4.0",
         vendor: str = "OCUDU",
         codec: Optional[E3Codec] = None,
         schema_dir=None,
@@ -481,6 +482,9 @@ class E3Client:
         self._lock = threading.Lock()
         self.setup_result: Optional[SetupResult] = None
         self.dapp_id: Optional[int] = None
+        self._data_channel: Optional[DataChannelClient] = None
+        #: Why the data channel of the last setup could not be connected, if it could not.
+        self.data_channel_error: Optional[str] = None
         # Management responses and telemetry share one association. Bound the
         # indications accumulated while a control request is in flight so a
         # stalled peer cannot grow client memory without limit.
@@ -540,6 +544,10 @@ class E3Client:
         self.dapp_id = None
         self.setup_result = None
 
+    def fileno_data_channel(self) -> int:
+        """Descriptor of the data channel socket, or -1; for callers that multiplex with ``select``."""
+        return self._data_channel.fileno() if self._data_channel is not None else -1
+
     def __enter__(self) -> "E3Client":
         return self
 
@@ -560,10 +568,45 @@ class E3Client:
         return self.connected or (self._lost is not None and self.reconnect_policy is not None)
 
     def _close_region_readers(self) -> None:
+        """The session is over: the data channel and every mapping received on it go with it."""
         for subscription in self.subscriptions.values():
-            if subscription.region_reader is not None:
-                subscription.region_reader.close()
-                subscription.region_reader = None
+            subscription.region_reader = None
+        if self._data_channel is not None:
+            self._data_channel.close()
+            self._data_channel = None
+
+    def _connect_data_channel(self, body: dict) -> None:
+        """Collect the data channel that a setup response states. A channel that cannot be
+        reached (the RAN is on another host, or its socket is not visible in this container) is
+        not an error of the setup: delivery by reference is then unavailable, and says why."""
+        self._data_channel = None
+        self.data_channel_error = None
+        channel = body.get("dataChannel")
+        if channel is None:
+            return
+        client = DataChannelClient()
+        try:
+            client.connect(_text(channel["path"]), bytes(channel["token"]), body["dAppIdentifier"], self.timeout)
+        except DataChannelError as error:
+            self.data_channel_error = str(error)
+            return
+        self._data_channel = client
+
+    def _region_reader(self, name: str, wait: bool = False) -> Optional[SharedRegionReader]:
+        """The mapping of a region the RAN sent on the data channel."""
+        channel = self._data_channel
+        if channel is None:
+            return None
+        reader = channel.region(name, self.timeout if wait else 0.0)
+        if reader is None and not channel.connected and channel.resume_token is not None:
+            # The channel was lost while the association stayed up: its regions are sent again.
+            try:
+                channel.resume(self.timeout)
+            except DataChannelError as error:
+                self.data_channel_error = str(error)
+                return None
+            reader = channel.region(name, self.timeout if wait else 0.0)
+        return reader
 
     def _take_id(self) -> int:
         with self._lock:
@@ -822,7 +865,42 @@ class E3Client:
                 attach_bulk(indication.record, data)
             if len(self._pending_indications) == self._pending_indications.maxlen:
                 self.pending_indication_drops += 1
-            self._pending_indications.append(indication)
+            self._pending_indications.append(pending)
+
+    def _decode_indication(
+        self, body: dict, payload: bytes, sequence: Optional[int], subscription_id: Optional[int]
+    ) -> Optional[TelemetryIndication]:
+        """Decode the service-model record of a complete indication; ``None`` on a torn by-reference read."""
+        # The function of the subscription says how to read the payload. An indication of the root
+        # grammar names no subscription: there the function number of the message does.
+        subscription = self.subscriptions.get(subscription_id) if subscription_id is not None else None
+        function_id = subscription.ran_function_id if subscription is not None else body.get("ranFunctionIdentifier")
+        if self._service_model_of(function_id) == SERVICE_MODEL_RAN_EVENTS:
+            indication = ran_events.decode_indication(self.codec, payload, body.get("telemetryIdentifier"))
+            indication.sequence = sequence
+        else:
+            indication = decode_indication(self.codec, payload)
+            indication.indication_sequence = sequence
+        indication.subscription_id = subscription_id
+        if "radioTime" in body:
+            indication.radio_time = RadioTime.from_asn(body["radioTime"])
+        if "byReference" in body:
+            descriptor = TensorDescriptor.from_asn(body["byReference"])
+            indication.by_reference = descriptor
+            # The descriptor names its region; the mapping came on the data channel.
+            name = getattr(descriptor.location, "region_name", None)
+            reader = self._region_reader(name) if name is not None else None
+            data = reader.read(descriptor) if reader is not None else None
+            if data is None:
+                self.torn_reads += 1
+                return None
+            attach_bulk(indication.record, data)
+        return indication
+
+    def _take_indication(self) -> TelemetryIndication:
+        """Remove and return the oldest pending indication, decoding it if that was deferred."""
+        pending = self._pending_indications.popleft()
+        return pending.decode() if isinstance(pending, _DeferredIndication) else pending
 
     def _control_result(self, body: dict, outcome: Optional[bytes] = None) -> ControlResult:
         return ControlResult(
@@ -959,6 +1037,7 @@ class E3Client:
             ran_instance=bytes(body["ranInstance"]) if "ranInstance" in body else None,
             dapp_instance=self.dapp_instance,
         )
+        self._connect_data_channel(body)
         self._fragmentation = result.granted("fragmentation")
         self._fragment_bytes = result.maximum_fragment_bytes if self._fragmentation else E3AP_MAX_FRAGMENT_BYTES
         self.setup_result = result
@@ -980,6 +1059,18 @@ class E3Client:
     def _require_by_reference(self) -> None:
         if not self.granted("byReference"):
             raise E3ProtocolError("by-reference delivery is not available", "invalidRequest", "the byReference capability was not granted at setup")
+        channel = self._data_channel
+        if channel is not None and not channel.connected and channel.resume_token is not None:
+            try:
+                channel.resume(self.timeout)
+            except DataChannelError as error:
+                self.data_channel_error = str(error)
+        if channel is None or not channel.connected:
+            raise E3ProtocolError(
+                "by-reference delivery is not available",
+                "invalidRequest",
+                self.data_channel_error or "the RAN stated no data channel in its setup response",
+            )
 
     def _request_subscription(self, parameters: _SubscriptionParameters, subscription_time_s: Optional[int]) -> dict:
         pdu_id = self._take_id()
@@ -1002,19 +1093,22 @@ class E3Client:
         subscription.telemetry_ids = list(response.get("telemetryIdentifierList", parameters.telemetry_ids))
         subscription.control_ids = list(response.get("controlIdentifierList", parameters.control_ids))
         subscription.granted_periodicity_us = response.get("periodicity")
+        # A subscription by reference whose function has no bulk data names no region.
         region = SharedRegion.from_asn(response["sharedRegion"]) if "sharedRegion" in response else None
-        if region is None and parameters.by_reference:
-            raise E3ProtocolError("agent granted the subscription without a shared region")
-        if region != subscription.shared_region or (region is not None and subscription.region_reader is None):
-            if subscription.region_reader is not None:
-                subscription.region_reader.close()
-                subscription.region_reader = None
-            subscription.shared_region = region
-            if region is not None:
-                try:
-                    subscription.region_reader = SharedRegionReader(region)
-                except OSError as error:
-                    raise E3TransportError(f"cannot map the agent's shared region: {error}") from error
+        subscription.shared_region = region
+        subscription.region_reader = None
+        if region is not None:
+            # The RAN sent the descriptor of the region on the data channel before this response.
+            subscription.region_reader = self._region_reader(region.region_name, wait=True)
+            if subscription.region_reader is None:
+                detail = self._data_channel.last_error if self._data_channel is not None else None
+                raise E3TransportError(
+                    f"the shared region {region.region_name} did not arrive on the data channel"
+                    + (f": {detail}" if detail else "")
+                )
+        elif self._data_channel is not None:
+            # Take the revocation of a region that the subscription used before a modification.
+            self._data_channel.poll(0.0)
 
     def subscribe(
         self,
@@ -1204,9 +1298,11 @@ class E3Client:
         if response.get("responseCode") != "positive" and not expired_local:
             raise E3ProtocolError("E3 subscription delete refused", response.get("cause"), _text(response.get("detail")))
         removed = self.subscriptions.pop(subscription_id, None)
-        if removed is not None and removed.region_reader is not None:
-            removed.region_reader.close()
+        if removed is not None:
             removed.region_reader = None
+        if self._data_channel is not None:
+            # The RAN revoked the regions that no subscription of this dApp uses any more.
+            self._data_channel.poll(0.0)
 
     def release(self) -> None:
         """Send E3 Release and close. The RAN removes every subscription and closes the

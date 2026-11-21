@@ -7,9 +7,14 @@ header followed by rows of ``row_bytes``; each row starts with a 64-byte row
 header whose first field is a seqlock generation (odd while the agent writes,
 even when complete). ``read`` copies the tensor and rejects an observed
 generation change; ``view`` hands out a zero-copy memoryview for callers that
-check the generation themselves. This is a trusted local-writer protocol, not
-protection against a backing-file owner that truncates or corrupts a live map,
-and not an asynchronous GPU lease.
+check the generation themselves.
+
+A region is a sealed memory file of the agent. It has no name in any file
+system: its descriptor arrives on the E3 data channel (``data_channel.py``)
+and is mapped read-only here. The agent seals the file against resizing, so a
+live map cannot be truncated under the reader. A row keeps its bytes until
+the ``lease_expiry_ns`` of its descriptor at least; this is not a lease for
+asynchronous GPU work beyond that time.
 """
 from __future__ import annotations
 
@@ -124,43 +129,58 @@ class TensorDescriptor:
 
 
 class SharedRegionReader:
-    """Read-only mapping of one agent-owned POSIX shared-memory region."""
+    """Read-only mapping of one agent-owned shared region.
 
-    def __init__(self, region: SharedRegion, shm_dir: str = "/dev/shm", *, maximum_bytes: int = 256 * 1024 * 1024):
+    ``fd`` is the descriptor received on the data channel. The reader owns it from the call on,
+    also when the constructor raises, and closes it once the region is mapped.
+    """
+
+    def __init__(self, region: SharedRegion, fd: int, *, maximum_bytes: int = 256 * 1024 * 1024):
         self.region = region
         self._map = None
-        self._fd = -1
-        if (not re.fullmatch(r"/[A-Za-z0-9_.-]{1,62}", region.region_name)
-                or region.region_name in ("/.", "/..")):
-            raise SharedRegionError("region name must be a single canonical POSIX shm component")
-        if (region.memory_domain != "posixShared" or region.layout_version != 1
+        self._fd = fd
+        try:
+            self._open(region, maximum_bytes)
+        except Exception:
+            self.close()
+            raise
+
+    def _open(self, region: SharedRegion, maximum_bytes: int) -> None:
+        if not re.fullmatch(r"[A-Za-z0-9_.-]{1,63}", region.region_name):
+            raise SharedRegionError("region name must be 1 to 63 characters of [A-Za-z0-9_.-]")
+        if (region.memory_domain != "sharedFd" or region.layout_version != 1
                 or region.header_bytes != REGION_HEADER.size or not 1 <= region.nof_rows <= 65535
                 or region.row_bytes < ROW_HEADER.size + 64 or region.row_bytes % 64
                 or region.region_bytes != region.header_bytes + region.nof_rows * region.row_bytes
                 or region.region_bytes > maximum_bytes):
             raise SharedRegionError("invalid or oversized shared region layout")
-        path = os.path.join(shm_dir, region.region_name[1:])
-        try:
-            self._fd = os.open(path, os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW)
-            info = os.fstat(self._fd)
-            if not stat.S_ISREG(info.st_mode) or info.st_size != region.region_bytes:
-                raise SharedRegionError("shared region backing file size/type mismatch")
-            self._map = mmap.mmap(self._fd, region.region_bytes, mmap.MAP_SHARED, mmap.PROT_READ)
-            magic, version, header_bytes, row_header_bytes, nof_rows, row_bytes, _write, _gen = REGION_HEADER.unpack_from(
-                self._map, 0
-            )
-            if (magic != REGION_MAGIC or version != region.layout_version
-                    or header_bytes != region.header_bytes or row_header_bytes != ROW_HEADER.size
-                    or row_bytes != region.row_bytes or nof_rows != region.nof_rows):
-                raise SharedRegionError(f"{path} layout does not match the advertised E3-SharedRegion")
-            self.row_header_bytes = row_header_bytes
-        except Exception:
-            self.close()
-            raise
+        info = os.fstat(self._fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_size != region.region_bytes:
+            raise SharedRegionError("shared region descriptor size/type mismatch")
+        self._map = mmap.mmap(self._fd, region.region_bytes, mmap.MAP_SHARED, mmap.PROT_READ)
+        # The mapping keeps the region alive; the descriptor is not needed any more.
+        os.close(self._fd)
+        self._fd = -1
+        magic, version, header_bytes, row_header_bytes, nof_rows, row_bytes, _write, _gen = REGION_HEADER.unpack_from(
+            self._map, 0
+        )
+        if (magic != REGION_MAGIC or version != region.layout_version
+                or header_bytes != region.header_bytes or row_header_bytes != ROW_HEADER.size
+                or row_bytes != region.row_bytes or nof_rows != region.nof_rows):
+            raise SharedRegionError(f"region {region.region_name} does not match its announced layout")
+        self.row_header_bytes = row_header_bytes
+
+    @property
+    def closed(self) -> bool:
+        return self._map is None
 
     def close(self) -> None:
         if getattr(self, "_map", None) is not None:
-            self._map.close()
+            try:
+                self._map.close()
+            except BufferError:
+                # A view handed out by view() is still alive; the map goes with it.
+                pass
             self._map = None
         if getattr(self, "_fd", -1) >= 0:
             os.close(self._fd)
@@ -211,8 +231,8 @@ class SharedRegionReader:
 
     def _validate_descriptor(self, descriptor: TensorDescriptor) -> PosixSharedLocation:
         location = descriptor.location
-        if descriptor.memory_domain != "posixShared" or not isinstance(location, PosixSharedLocation):
-            raise SharedRegionError("descriptor does not point into a POSIX shared region")
+        if descriptor.memory_domain != "sharedFd" or not isinstance(location, PosixSharedLocation):
+            raise SharedRegionError("descriptor does not point into a shared region")
         if location.region_name != self.region.region_name:
             raise SharedRegionError("descriptor names another region")
         start = self._row_offset(location.row_index)
@@ -256,7 +276,10 @@ class SharedRegionReader:
         return memoryview(self._map)[location.byte_offset : end]
 
     def read(self, descriptor: TensorDescriptor) -> Optional[bytes]:
-        """Copy the tensor; returns None when the row was overwritten meanwhile (torn read)."""
+        """Copy the tensor; returns None when the row was overwritten meanwhile (torn read), and
+        when the region was revoked or retired by the agent."""
+        if self._map is None:
+            return None
         location = self._validate_descriptor(descriptor)
         if self._row_generation(location.row_index) != descriptor.generation:
             return None

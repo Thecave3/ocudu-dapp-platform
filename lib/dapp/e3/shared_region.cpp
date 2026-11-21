@@ -3,6 +3,7 @@
 
 #include "ocudu/dapp/e3/shared_region.h"
 #include "ocudu/dapp/e3/shared_region_layout.h"
+#include "ocudu/support/io/unique_fd.h"
 #include <atomic>
 #include <cerrno>
 #include <chrono>
@@ -10,6 +11,7 @@
 #include <fcntl.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <unistd.h>
 
 using namespace ocudu::dapp::e3;
@@ -22,6 +24,22 @@ uint64_t realtime_ns() noexcept
       std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
   return value > 0 ? static_cast<uint64_t>(value) : 0;
 }
+
+uint64_t monotonic_ns() noexcept
+{
+  const auto value =
+      std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+  return value > 0 ? static_cast<uint64_t>(value) : 1;
+}
+
+// Values of <linux/memfd.h> and <linux/fcntl.h>, which older C libraries do not expose.
+constexpr unsigned memfd_cloexec       = 0x0001U;
+constexpr unsigned memfd_allow_sealing = 0x0002U;
+constexpr int      f_add_seals         = 1024 + 9;
+constexpr int      seal_seal           = 0x0001;
+constexpr int      seal_shrink         = 0x0002;
+constexpr int      seal_grow           = 0x0004;
+constexpr int      seal_future_write   = 0x0010;
 
 void store_release(uint64_t* target, uint64_t value) noexcept
 {
@@ -38,13 +56,13 @@ constexpr uint64_t align_up(uint64_t value, uint64_t alignment) noexcept
 std::pair<std::unique_ptr<e3_shared_region>, std::string>
 e3_shared_region::create(const e3_shared_region_config& config) noexcept
 {
-  if (config.name.size() < 2 || config.name.front() != '/' || config.name.size() > 63 || config.name == "/." ||
-      config.name == "/.." ||
-      config.name.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.-", 1) !=
+  if (config.name.empty() || config.name.size() > 63 ||
+      config.name.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.-") !=
           std::string::npos) {
-    return {nullptr, "shared region name must be a POSIX shm name of at most 63 characters starting with '/'"};
+    return {nullptr, "shared region name must be 1 to 63 characters of [A-Za-z0-9_.-]"};
   }
-  if (config.row_payload_bytes == 0 || config.row_payload_bytes > 256ULL * 1024 * 1024 || config.nof_rows == 0) {
+  if (config.row_payload_bytes == 0 || config.row_payload_bytes > 256ULL * 1024 * 1024 || config.nof_rows == 0 ||
+      config.row_retention.count() < 0) {
     return {nullptr, "shared region needs a non-empty row and at least one row"};
   }
   const uint64_t row_bytes = align_up(OCUDU_E3_SHARED_ROW_HEADER_BYTES_V1 + config.row_payload_bytes, 64);
@@ -52,40 +70,51 @@ e3_shared_region::create(const e3_shared_region_config& config) noexcept
   if (bytes > 256ULL * 1024 * 1024) {
     return {nullptr, "shared region exceeds 256 MiB"};
   }
-  // Never unlink a colliding live region. Operator cleanup of stale names is
-  // separate from admission, and O_EXCL preserves the current owner's mapping.
-  const int descriptor = ::shm_open(config.name.c_str(), O_CREAT | O_EXCL | O_RDWR | O_CLOEXEC, config.mode);
-  if (descriptor < 0) {
-    return {nullptr, std::string("shm_open failed: ") + std::strerror(errno)};
+  // An anonymous memory file: it has no name that another process could open, collide with or find left over, and
+  // it disappears with its last descriptor and mapping, also when this process is killed.
+  const std::string label = "ocudu-e3:" + config.name;
+  ocudu::unique_fd  descriptor(
+      static_cast<int>(::syscall(SYS_memfd_create, label.c_str(), memfd_cloexec | memfd_allow_sealing)));
+  if (!descriptor.is_open()) {
+    return {nullptr, std::string("memfd_create failed: ") + std::strerror(errno)};
   }
-  // shm_open applies the umask; make the requested mode explicit.
-  if (::fchmod(descriptor, config.mode) != 0 || ::ftruncate(descriptor, static_cast<off_t>(bytes)) != 0) {
-    const std::string detail = std::string("ftruncate failed: ") + std::strerror(errno);
-    ::close(descriptor);
-    ::shm_unlink(config.name.c_str());
-    return {nullptr, detail};
+  if (::ftruncate(descriptor.value(), static_cast<off_t>(bytes)) != 0) {
+    return {nullptr, std::string("ftruncate failed: ") + std::strerror(errno)};
   }
-  // Reserve tmpfs backing before touching pages: ENOSPC must reject the
+  // Reserve the backing before touching pages: ENOSPC must reject the
   // subscription rather than SIGBUS the carrier/gNB on the first write.
-  const int allocation_error = ::posix_fallocate(descriptor, 0, static_cast<off_t>(bytes));
+  const int allocation_error = ::posix_fallocate(descriptor.value(), 0, static_cast<off_t>(bytes));
   if (allocation_error != 0) {
-    ::close(descriptor);
-    ::shm_unlink(config.name.c_str());
     return {nullptr, std::string("shared region backing allocation failed: ") + std::strerror(allocation_error)};
   }
-  // MAP_POPULATE pre-faults every page so the first rows do not pay page
-  // faults on the carrier worker; huge pages are requested best-effort.
-  void* base = ::mmap(nullptr, bytes, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_POPULATE, descriptor, 0);
+  // MAP_POPULATE pre-faults every page so the first rows do not pay page faults on the carrier worker.
+  void* base = ::mmap(nullptr, bytes, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_POPULATE, descriptor.value(), 0);
   if (base == MAP_FAILED) {
-    const std::string detail = std::string("mmap failed: ") + std::strerror(errno);
-    ::close(descriptor);
-    ::shm_unlink(config.name.c_str());
+    return {nullptr, std::string("mmap failed: ") + std::strerror(errno)};
+  }
+  // The seals follow the writer's mapping, which is the only writable one the region ever has: the size is fixed,
+  // every later mapping is read-only and write() is refused, for every holder of a descriptor and for good.
+  if (::fcntl(descriptor.value(), f_add_seals, seal_shrink | seal_grow | seal_future_write | seal_seal) != 0) {
+    const std::string detail = std::string("cannot seal the shared region: ") + std::strerror(errno);
+    ::munmap(base, bytes);
     return {nullptr, detail};
   }
-#ifdef MADV_HUGEPAGE
-  ::madvise(base, bytes, MADV_HUGEPAGE);
-#endif
-  std::unique_ptr<e3_shared_region> region(new e3_shared_region(config, descriptor, base, bytes));
+  // Consumers get a descriptor that is open for reading only. Without /proc the sealed descriptor itself is handed
+  // out: the seals refuse a write through it all the same.
+  const std::string self = "/proc/self/fd/" + std::to_string(descriptor.value());
+  ocudu::unique_fd  read_only(::open(self.c_str(), O_RDONLY | O_CLOEXEC));
+  if (read_only.is_open()) {
+    descriptor = std::move(read_only);
+  }
+  std::unique_ptr<e3_shared_region> region;
+  try {
+    region.reset(new e3_shared_region(config, descriptor.value(), base, bytes));
+    region->committed_ns.assign(config.nof_rows, 0);
+  } catch (...) {
+    ::munmap(base, bytes);
+    return {nullptr, "out of memory"};
+  }
+  static_cast<void>(descriptor.release());
   region->row_bytes = row_bytes;
   auto* header      = reinterpret_cast<ocudu_e3_shared_region_header_v1*>(region->base);
   std::memset(header, 0, sizeof(*header));
@@ -113,13 +142,48 @@ e3_shared_region::e3_shared_region(e3_shared_region_config config_, int fd_, voi
 
 e3_shared_region::~e3_shared_region()
 {
+  retire();
   if (base != nullptr) {
     ::munmap(base, bytes);
   }
   if (fd >= 0) {
     ::close(fd);
   }
-  ::shm_unlink(config.name.c_str());
+}
+
+int e3_shared_region::consumer_descriptor() const noexcept
+{
+  return fd;
+}
+
+bool e3_shared_region::next_row_free() const noexcept
+{
+  if (retired) {
+    return false;
+  }
+  const uint64_t last = committed_ns[next_row];
+  return config.row_retention.count() == 0 || last == 0 ||
+         monotonic_ns() - last >= static_cast<uint64_t>(config.row_retention.count()) * 1000ULL;
+}
+
+void e3_shared_region::retire() noexcept
+{
+  if (retired || base == nullptr) {
+    return;
+  }
+  abort();
+  retired = true;
+  // One odd generation above every generation a descriptor named: no copy of any row validates again.
+  const uint64_t ended  = generation + 1;
+  auto*          header = reinterpret_cast<ocudu_e3_shared_region_header_v1*>(base);
+  store_release(&header->write_index, OCUDU_E3_SHARED_REGION_NO_ROW);
+  store_release(&header->generation, ended);
+  for (uint16_t row = 0; row != config.nof_rows; ++row) {
+    auto* row_header = reinterpret_cast<ocudu_e3_shared_row_header_v1*>(base + OCUDU_E3_SHARED_REGION_HEADER_BYTES_V1 +
+                                                                        row_bytes * row);
+    store_release(&row_header->generation, ended);
+  }
+  std::atomic_thread_fence(std::memory_order_seq_cst);
 }
 
 std::optional<e3_shared_region_write> e3_shared_region::write(uint64_t                   sequence,
@@ -144,7 +208,7 @@ bool e3_shared_region::begin(uint64_t sequence,
   if (in_progress) {
     abort();
   }
-  if (byte_length > config.row_payload_bytes) {
+  if (retired || byte_length > config.row_payload_bytes) {
     return false;
   }
   writing_row               = next_row;
@@ -195,7 +259,13 @@ std::optional<e3_shared_region_write> e3_shared_region::commit() noexcept
   auto* header = reinterpret_cast<ocudu_e3_shared_region_header_v1*>(base);
   store_release(&header->generation, done);
   store_release(&header->write_index, writing_row);
-  return e3_shared_region_write{writing_row, row_offset + OCUDU_E3_SHARED_ROW_HEADER_BYTES_V1, done, writing_length};
+  e3_shared_region_write written{
+      writing_row, row_offset + OCUDU_E3_SHARED_ROW_HEADER_BYTES_V1, done, writing_length, std::nullopt};
+  committed_ns[writing_row] = monotonic_ns();
+  if (config.row_retention.count() != 0) {
+    written.lease_expiry_ns = realtime_ns() + static_cast<uint64_t>(config.row_retention.count()) * 1000ULL;
+  }
+  return written;
 }
 
 void e3_shared_region::abort() noexcept
@@ -234,7 +304,7 @@ ocudu::span<const uint8_t> e3_shared_region::bytes_of(const e3_shared_region_wri
 e3ap_shared_region e3_shared_region::descriptor() const noexcept
 {
   e3ap_shared_region result;
-  result.memory_domain  = e3ap_memory_domain::posix_shared;
+  result.memory_domain  = e3ap_memory_domain::shared_fd;
   result.region_name    = config.name;
   result.region_bytes   = bytes;
   result.header_bytes   = OCUDU_E3_SHARED_REGION_HEADER_BYTES_V1;

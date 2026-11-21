@@ -3,6 +3,7 @@
 
 #include "ocudu/adt/scope_exit.h"
 #include "ocudu/dapp/e3/aper_codec.h"
+#include "ocudu/dapp/e3/data_channel_client.h"
 #include "ocudu/dapp/e3/e3_connection_registry.h"
 #include "ocudu/dapp/e3/e3ap_asn1_codec.h"
 #include "ocudu/dapp/e3/e3ap_codec.h"
@@ -22,6 +23,7 @@
 #include <complex>
 #include <cstdio>
 #include <cstring>
+#include <dirent.h>
 #include <fcntl.h>
 #include <functional>
 #include <gtest/gtest.h>
@@ -44,7 +46,22 @@ namespace {
 /// The capabilities the agent grants.
 e3ap_capabilities supported_capabilities()
 {
-  return {e3ap_capability::fragmentation, e3ap_capability::by_reference, e3ap_capability::subscription_modification};
+  return {e3ap_capability::fragmentation,
+          e3ap_capability::by_reference,
+          e3ap_capability::data_channel,
+          e3ap_capability::subscription_modification};
+}
+
+/// What the agent grants of a requested set: a region reaches a dApp over the data channel only, so byReference and
+/// dataChannel are granted together or not at all.
+e3ap_capabilities granted_of(e3ap_capabilities requested)
+{
+  auto granted = requested & supported_capabilities();
+  if (granted.has(e3ap_capability::by_reference) != granted.has(e3ap_capability::data_channel)) {
+    granted.reset(e3ap_capability::by_reference);
+    granted.reset(e3ap_capability::data_channel);
+  }
+  return granted;
 }
 
 /// What a test client is: its encoding, and the capability set its setup request states. No set at
@@ -73,10 +90,18 @@ peer_kind root_protobuf()
 {
   return {"root grammar, Protobuf", true, std::nullopt};
 }
-/// A shared-grammar peer that states the given capabilities.
-peer_kind shared_with(e3ap_capabilities capabilities, bool protobuf = false)
+/// A shared-grammar peer that states exactly the given capabilities.
+peer_kind shared_with_exactly(e3ap_capabilities capabilities, bool protobuf = false)
 {
   return {"shared grammar, chosen capabilities", protobuf, capabilities};
+}
+/// A shared-grammar peer that states the given capabilities, and dataChannel with byReference.
+peer_kind shared_with(e3ap_capabilities capabilities, bool protobuf = false)
+{
+  if (capabilities.has(e3ap_capability::by_reference)) {
+    capabilities.set(e3ap_capability::data_channel);
+  }
+  return shared_with_exactly(capabilities, protobuf);
 }
 std::vector<peer_kind> every_peer()
 {
@@ -95,6 +120,8 @@ struct setup_options {
   std::optional<management::identifier> instance;
   bool                                  stamp{true};
   std::string                           name{"test-dapp"};
+  /// Connect the data channel that the setup response states.
+  bool collect_data_channel{true};
 };
 
 /// Minimal blocking E3AP client over a one-to-one SCTP association.
@@ -135,9 +162,24 @@ public:
 
   bool ok() const { return connected; }
 
+  /// Connects the data channel of the last setup response with its token.
+  std::string collect_data_channel()
+  {
+    return channel.connect(
+        last_setup.data_channel->path, last_setup.data_channel->token.bytes, *last_setup.dapp_identifier);
+  }
+
+  /// Returns the mapping of a region that the agent sent on the data channel, or nullptr.
+  const e3_region_mapping* region(const std::string& name)
+  {
+    channel.poll(0);
+    return channel.region(name);
+  }
+
   /// Vanishes without a release.
   void disconnect()
   {
+    channel.close();
     if (descriptor >= 0) {
       ::close(descriptor);
       descriptor = -1;
@@ -298,6 +340,9 @@ public:
     if (response->response_code != e3ap_response_code::positive || !response->dapp_identifier) {
       return std::nullopt;
     }
+    if (options.collect_data_channel && response->data_channel) {
+      EXPECT_EQ(collect_data_channel(), "");
+    }
     dapp_id = *response->dapp_identifier;
     return response->dapp_identifier;
   }
@@ -362,6 +407,8 @@ public:
 
   peer_kind           kind;
   e3ap_setup_response last_setup;
+  /// Data channel of the session, connected at setup when the agent granted it.
+  e3_data_channel_client channel;
   uint16_t            dapp_id{};
   uint32_t            last_request_id{};
   /// PDU identifier of the message \ref receive_as returned last.
@@ -423,7 +470,7 @@ struct fixture {
     agent(*manager, 8, 32),
     store(make_store()),
     connections(std::make_shared<e3_connection_registry>()),
-    service(agent, {}, store, connections)
+    service(agent, store, connections)
   {
     telemetry_publisher_config publisher_config;
     publisher_config.store                          = store;
@@ -520,14 +567,10 @@ std::vector<uint8_t> stream_interval_data(uint16_t telemetry_id, uint32_t interv
   return encoded ? *encoded.value : std::vector<uint8_t>{};
 }
 
-bool region_exists(const std::string& name)
+/// True while the dApp holds the region: the agent sent it on the data channel and has not revoked it.
+bool region_exists(test_client& peer, const std::string& name)
 {
-  const int descriptor = ::shm_open(name.c_str(), O_RDONLY, 0);
-  if (descriptor < 0) {
-    return false;
-  }
-  ::close(descriptor);
-  return true;
+  return peer.region(name) != nullptr;
 }
 
 /// Stream catalog whose PUSCH CRC stream has the given default and hard floor.
@@ -626,17 +669,25 @@ TEST(dapp_e3ap_sctp_server, grants_the_requested_capabilities_that_the_agent_sup
   for (const bool protobuf : {false, true}) {
     for (const auto requested : requests) {
       SCOPED_TRACE(testing::Message() << (protobuf ? "Protobuf" : "APER") << " requested bits " << requested.to_bits());
-      test_client peer(server.server->port(), shared_with(requested, protobuf));
+      test_client peer(server.server->port(), shared_with_exactly(requested, protobuf));
       ASSERT_TRUE(peer.setup());
       ++setups;
       const auto& response = peer.last_setup;
       // Present even when empty: the agent says that it read the set.
       ASSERT_TRUE(response.capabilities);
-      EXPECT_EQ(*response.capabilities, requested & supported_capabilities());
+      EXPECT_EQ(*response.capabilities, granted_of(requested));
       EXPECT_FALSE(response.capabilities->has(e3ap_capability::radio_time));
-      EXPECT_FALSE(response.capabilities->has(e3ap_capability::data_channel));
       EXPECT_FALSE(response.capabilities->has(e3ap_capability::service_update));
-      EXPECT_FALSE(response.data_channel);
+      // The data channel and its token go to the dApp that was granted it, and to no other.
+      const bool channel = requested.has(e3ap_capability::by_reference) && requested.has(e3ap_capability::data_channel);
+      EXPECT_EQ(response.capabilities->has(e3ap_capability::data_channel), channel);
+      EXPECT_EQ(response.capabilities->has(e3ap_capability::by_reference), channel);
+      ASSERT_EQ(response.data_channel.has_value(), channel);
+      if (channel) {
+        EXPECT_EQ(response.data_channel->path.front(), '@');
+        EXPECT_FALSE(response.data_channel->token.is_zero());
+        EXPECT_TRUE(peer.channel.connected());
+      }
       // What the shared grammar adds to the setup response.
       EXPECT_TRUE(response.ran_instance);
       ASSERT_EQ(response.ran_functions.size(), 2U);
@@ -1333,9 +1384,7 @@ TEST(dapp_e3ap_sctp_server, refused_resubscription_does_not_forfeit_the_identifi
   auto    config               = test_server_config();
   config.maximum_payload_bytes = 65536;
   config.shared_region_rows    = 1;
-  // Exactly one region.
-  config.maximum_shared_region_bytes = 65664;
-  auto server                        = e3ap_sctp_server::create(&f.service, f.store, config);
+  auto server                  = e3ap_sctp_server::create(&f.service, f.store, config);
   ASSERT_TRUE(server);
   setup_options options;
   options.instance = instance_of(0xA7);
@@ -1356,23 +1405,19 @@ TEST(dapp_e3ap_sctp_server, refused_resubscription_does_not_forfeit_the_identifi
     ASSERT_TRUE(first.remove(*scratch_granted->subscription_id));
   }
   ASSERT_TRUE(wait_until([&] { return server.server->metrics().transport.live_associations == 0; }));
-  // While the dApp is away another one takes the only region.
-  test_client other(server.server->port());
-  ASSERT_TRUE(other.setup());
-  auto taking          = other.crc_request();
-  taking.delivery_mode = e3ap_delivery_mode::by_reference;
-  auto taken           = other.subscribe(taking);
-  ASSERT_TRUE(taken && taken->subscription_id);
-  ASSERT_EQ(taken->response_code, e3ap_response_code::positive) << taken->detail;
-
+  // The dApp returns and asks again before it has collected its data channel: refused.
   test_client back(server.server->port());
+  options.collect_data_channel = false;
   ASSERT_EQ(back.setup(options), std::optional<uint16_t>(1));
   auto refused = back.subscribe(held);
   ASSERT_TRUE(refused);
   EXPECT_EQ(refused->response_code, e3ap_response_code::negative);
-  EXPECT_EQ(refused->cause, e3ap_cause::resource_exhausted);
-  // The region is free again: the same request is still the subscription the dApp held.
-  ASSERT_TRUE(other.remove(*taken->subscription_id));
+  EXPECT_EQ(refused->cause, e3ap_cause::invalid_request);
+  EXPECT_EQ(server.server->metrics().subscriptions_without_data_channel, 1U);
+  EXPECT_EQ(server.server->metrics().shared_regions, 0U);
+  EXPECT_TRUE(f.store->subscriptions().subscriptions.empty());
+  // With the channel connected the same request is still the subscription the dApp held.
+  ASSERT_EQ(back.collect_data_channel(), "");
   auto granted = back.subscribe(held);
   ASSERT_TRUE(granted);
   EXPECT_EQ(granted->response_code, e3ap_response_code::positive) << granted->detail;
@@ -1649,7 +1694,6 @@ TEST(dapp_e3ap_sctp_server, subscription_expiry_reclaims_shared_memory_and_admis
   auto    config                        = test_server_config();
   config.maximum_payload_bytes          = 65536;
   config.shared_region_rows             = 1;
-  config.maximum_shared_region_bytes    = 65664;
   config.maximum_subscriptions_per_dapp = 1;
   auto server                           = e3ap_sctp_server::create(&f.service, f.store, config, f.connections);
   ASSERT_TRUE(server);
@@ -1660,11 +1704,24 @@ TEST(dapp_e3ap_sctp_server, subscription_expiry_reclaims_shared_memory_and_admis
   request.delivery_mode       = e3ap_delivery_mode::by_reference;
   auto first                  = peer.subscribe(request);
   ASSERT_TRUE(first && first->shared_region);
-  EXPECT_TRUE(region_exists(first->shared_region->region_name));
+  EXPECT_TRUE(region_exists(peer, first->shared_region->region_name));
+  const auto* mapping = peer.region(first->shared_region->region_name);
+  ASSERT_NE(mapping, nullptr);
+  ocudu_e3_shared_region_header_v1 before;
+  std::memcpy(&before, mapping->data(), sizeof(before));
+  EXPECT_EQ(before.generation % 2, 0U);
+  EXPECT_EQ(server.server->metrics().shared_region_bytes, first->shared_region->region_bytes);
   ASSERT_TRUE(wait_until([&] { return server.server->metrics().subscriptions_expired == 1; }));
-  EXPECT_FALSE(region_exists(first->shared_region->region_name));
+  // The region is retired before the dApp has even read the revocation: its mapping fails every read from here on.
+  ocudu_e3_shared_region_header_v1 after;
+  std::memcpy(&after, mapping->data(), sizeof(after));
+  EXPECT_EQ(after.generation % 2, 1U);
+  EXPECT_EQ(after.write_index, OCUDU_E3_SHARED_REGION_NO_ROW);
+  EXPECT_TRUE(wait_until([&] { return !region_exists(peer, first->shared_region->region_name); }));
+  EXPECT_EQ(server.server->metrics().shared_regions, 0U);
+  EXPECT_EQ(server.server->metrics().shared_region_bytes, 0U);
   EXPECT_TRUE(f.store->subscriptions().subscriptions.empty());
-  // The same request is a new subscription once the old one has expired: the budget of one region
+  // The same request is a new subscription once the old one has expired: the memory of the region
   // and the limit of one subscription are both free again.
   request.subscription_time_s = 0;
   auto second                 = peer.subscribe(request);
@@ -2304,7 +2361,7 @@ TEST(dapp_e3ap_sctp_server, modification_replaces_the_fields_it_carries_and_keep
     ASSERT_TRUE(response);
     ASSERT_TRUE(response->shared_region);
     const std::string region_name = response->shared_region->region_name;
-    EXPECT_TRUE(region_exists(region_name));
+    EXPECT_TRUE(region_exists(peer, region_name));
     EXPECT_EQ(response->periodicity, std::optional<us>(us(4000)));
     stored = f.store->subscriptions();
     ASSERT_EQ(stored.subscriptions.size(), 1U);
@@ -2317,7 +2374,7 @@ TEST(dapp_e3ap_sctp_server, modification_replaces_the_fields_it_carries_and_keep
     ASSERT_TRUE(response);
     ASSERT_TRUE(response->shared_region);
     EXPECT_EQ(response->shared_region->region_name, region_name);
-    EXPECT_TRUE(region_exists(region_name));
+    EXPECT_TRUE(region_exists(peer, region_name));
 
     // deliveryMode back in band: the region goes.
     modification               = blank();
@@ -2325,7 +2382,7 @@ TEST(dapp_e3ap_sctp_server, modification_replaces_the_fields_it_carries_and_keep
     response                   = accepted(modification);
     ASSERT_TRUE(response);
     EXPECT_FALSE(response->shared_region);
-    EXPECT_FALSE(region_exists(region_name));
+    EXPECT_FALSE(region_exists(peer, region_name));
 
     // Nothing at all: the subscription as it is.
     response = accepted(blank());
@@ -2398,7 +2455,6 @@ TEST(dapp_e3ap_sctp_server, modification_is_refused_with_a_cause_and_leaves_the_
   config.streams                     = streams_with_crc(0, std::nullopt);
   config.maximum_payload_bytes       = 65536;
   config.shared_region_rows          = 1;
-  config.maximum_shared_region_bytes = 65664;
   auto server                        = e3ap_sctp_server::create(&f.service, f.store, config);
   ASSERT_TRUE(server);
   test_client peer(server.server->port());
@@ -2441,7 +2497,7 @@ TEST(dapp_e3ap_sctp_server, modification_is_refused_with_a_cause_and_leaves_the_
       EXPECT_EQ(second_again->periodicity, second->periodicity);
       EXPECT_FALSE(second_again->shared_region);
     }
-    EXPECT_TRUE(region_exists(region_name));
+    EXPECT_TRUE(region_exists(peer, region_name));
     EXPECT_EQ(f.store->subscriptions().subscriptions.size(), 2U);
     EXPECT_EQ(f.store->demand(telemetry_stream_pusch_crc).fastest_requested_us, 1000U);
     EXPECT_EQ(server.server->metrics().live_subscriptions, 2U);
@@ -2500,13 +2556,21 @@ TEST(dapp_e3ap_sctp_server, modification_is_refused_with_a_cause_and_leaves_the_
   EXPECT_EQ(refused->cause, e3ap_cause::invalid_request);
   untouched();
 
-  // A second region does not fit the budget: the in-band subscription stays in band.
+  // The dApp lost its data channel: the in-band subscription stays in band, and the subscription by reference
+  // goes on through the mapping that the dApp holds.
+  peer.channel.disconnect();
+  ASSERT_TRUE(wait_until([&] { return server.server->metrics().data_channel.live_connections == 0; }));
   modification               = of(*second->subscription_id);
   modification.delivery_mode = e3ap_delivery_mode::by_reference;
   refused                    = peer.modify(modification);
   ASSERT_TRUE(refused);
   EXPECT_EQ(refused->response_code, e3ap_response_code::negative);
-  EXPECT_EQ(refused->cause, e3ap_cause::resource_exhausted);
+  EXPECT_EQ(refused->cause, e3ap_cause::invalid_request);
+  untouched();
+  // It connects again with the token of its last connection and is sent the region it holds once more.
+  const auto resume = peer.channel.resume_token();
+  ASSERT_EQ(peer.channel.connect(peer.last_setup.data_channel->path, resume, peer.dapp_id), "");
+  ASSERT_TRUE(peer.channel.poll(2000));
   untouched();
 
   // After all the refusals the by-reference subscription still delivers into its region.
@@ -2525,37 +2589,26 @@ TEST(dapp_e3ap_sctp_server, modification_is_refused_with_a_cause_and_leaves_the_
   EXPECT_EQ(std::get<e3ap_posix_shared_location>(indication->by_reference->location).region_name, region_name);
 }
 
-TEST(dapp_e3ap_sctp_server, shared_region_budget_returns_to_zero_across_modifications)
+TEST(dapp_e3ap_sctp_server, shared_region_memory_returns_to_zero_across_modifications)
 {
   fixture f;
   auto    config               = test_server_config();
   config.maximum_payload_bytes = 65536;
   config.shared_region_rows    = 1;
-  // Exactly one region.
-  config.maximum_shared_region_bytes = 65664;
-  auto server                        = e3ap_sctp_server::create(&f.service, f.store, config);
+  auto server                  = e3ap_sctp_server::create(&f.service, f.store, config);
   ASSERT_TRUE(server);
   test_client peer(server.server->port());
   ASSERT_TRUE(peer.setup());
-  using us                    = std::chrono::microseconds;
-  auto first_request          = peer.crc_request();
-  auto probe_request          = peer.crc_request();
-  probe_request.periodicity   = us(77);
-  probe_request.delivery_mode = e3ap_delivery_mode::by_reference;
-  auto first                  = peer.subscribe(first_request);
+  using us           = std::chrono::microseconds;
+  auto first_request = peer.crc_request();
+  auto first         = peer.subscribe(first_request);
   ASSERT_TRUE(first && first->subscription_id);
-  // Tells whether the budget has room for one region, by trying to take it and giving it back.
+  // Tells whether the agent holds no shared memory.
   const auto budget_free = [&] {
-    auto probe = peer.subscribe(probe_request);
-    EXPECT_TRUE(probe);
-    if (!probe || probe->response_code != e3ap_response_code::positive) {
-      if (probe) {
-        EXPECT_EQ(probe->cause, e3ap_cause::resource_exhausted);
-      }
-      return false;
-    }
-    EXPECT_TRUE(peer.remove(*probe->subscription_id));
-    return true;
+    const auto metrics = server.server->metrics();
+    EXPECT_EQ(metrics.shared_regions == 0, metrics.shared_region_bytes == 0);
+    EXPECT_LE(metrics.shared_regions, 1U);
+    return metrics.shared_regions == 0;
   };
   const auto modify = [&](const std::function<void(e3ap_subscription_modification&)>& change) {
     e3ap_subscription_modification modification;
@@ -2577,7 +2630,7 @@ TEST(dapp_e3ap_sctp_server, shared_region_budget_returns_to_zero_across_modifica
     auto response = modify([](auto& m) { m.delivery_mode = e3ap_delivery_mode::by_reference; });
     ASSERT_TRUE(response && response->shared_region);
     region_name = response->shared_region->region_name;
-    EXPECT_TRUE(region_exists(region_name));
+    EXPECT_TRUE(region_exists(peer, region_name));
     EXPECT_FALSE(budget_free());
     // Changes that keep the region neither take the budget twice nor give it back.
     response = modify([&](auto& m) { m.periodicity = us(1000 + round); });
@@ -2586,7 +2639,7 @@ TEST(dapp_e3ap_sctp_server, shared_region_budget_returns_to_zero_across_modifica
     response = modify([&](auto& m) { m.minimum_by_reference_bytes = 64 + round; });
     ASSERT_TRUE(response && response->shared_region);
     EXPECT_EQ(response->shared_region->region_name, region_name);
-    EXPECT_TRUE(region_exists(region_name));
+    EXPECT_TRUE(region_exists(peer, region_name));
     EXPECT_FALSE(budget_free());
     // A refused change neither.
     e3ap_subscription_modification bad;
@@ -2596,13 +2649,13 @@ TEST(dapp_e3ap_sctp_server, shared_region_budget_returns_to_zero_across_modifica
     auto refused          = peer.modify(bad);
     ASSERT_TRUE(refused);
     EXPECT_EQ(refused->response_code, e3ap_response_code::negative);
-    EXPECT_TRUE(region_exists(region_name));
+    EXPECT_TRUE(region_exists(peer, region_name));
     EXPECT_FALSE(budget_free());
     // By reference to in band: the region goes and the budget is whole again.
     response = modify([](auto& m) { m.delivery_mode = e3ap_delivery_mode::in_band; });
     ASSERT_TRUE(response);
     EXPECT_FALSE(response->shared_region);
-    EXPECT_FALSE(region_exists(region_name));
+    EXPECT_FALSE(region_exists(peer, region_name));
     EXPECT_TRUE(budget_free());
   }
   // A subscription modified to by reference gives the budget back when it is deleted, and when
@@ -2618,7 +2671,8 @@ TEST(dapp_e3ap_sctp_server, shared_region_budget_returns_to_zero_across_modifica
   region_name = response->shared_region->region_name;
   peer.disconnect();
   ASSERT_TRUE(wait_until([&] { return server.server->metrics().transport.live_associations == 0; }));
-  EXPECT_FALSE(region_exists(region_name));
+  EXPECT_TRUE(budget_free());
+  EXPECT_EQ(server.server->metrics().data_channel.live_connections, 0U);
   test_client next(server.server->port());
   ASSERT_TRUE(next.setup());
   auto request          = next.crc_request();
@@ -3878,18 +3932,19 @@ TEST(dapp_e3ap_sctp_server, delivers_large_tensors_by_reference_through_a_shared
     ASSERT_EQ(response->response_code, e3ap_response_code::positive) << response->detail;
     ASSERT_TRUE(response->shared_region) << "by-reference subscriptions advertise their region";
     const auto region = *response->shared_region;
-    EXPECT_EQ(region.memory_domain, e3ap_memory_domain::posix_shared);
+    EXPECT_EQ(region.memory_domain, e3ap_memory_domain::shared_fd);
     EXPECT_EQ(region.nof_rows, 2U);
     EXPECT_EQ(region.header_bytes, 64U);
     EXPECT_GE(region.row_bytes, 64U + 4 * 1024 * 1024);
     EXPECT_EQ(region.region_bytes, 64U + region.row_bytes * 2);
 
-    // Map the region read-only exactly as an external dApp would.
-    const int fd = ::shm_open(region.region_name.c_str(), O_RDONLY, 0);
-    ASSERT_GE(fd, 0) << "region " << region.region_name << " must exist: " << std::strerror(errno);
-    void* base = ::mmap(nullptr, region.region_bytes, PROT_READ, MAP_SHARED, fd, 0);
-    ASSERT_NE(base, MAP_FAILED);
-    ::close(fd);
+    // The descriptor of the region arrived on the data channel before the response; the mapping is read-only.
+    const auto* mapping = client.region(region.region_name);
+    ASSERT_NE(mapping, nullptr) << "region " << region.region_name << " must have arrived: " << client.channel.error();
+    EXPECT_EQ(mapping->layout().region_bytes, region.region_bytes);
+    EXPECT_EQ(mapping->layout().row_bytes, region.row_bytes);
+    EXPECT_NE(::access(("/dev/shm/" + region.region_name).c_str(), F_OK), 0);
+    const void* base   = mapping->data();
     const auto* header = static_cast<const ocudu_e3_shared_region_header_v1*>(base);
     EXPECT_EQ(header->magic, OCUDU_E3_SHARED_REGION_MAGIC_V1);
     EXPECT_EQ(header->nof_rows, 2U);
@@ -3961,50 +4016,224 @@ TEST(dapp_e3ap_sctp_server, delivers_large_tensors_by_reference_through_a_shared
     }
     EXPECT_TRUE(wait_until([&] { return server.server->metrics().indications_by_reference == 1; }));
     EXPECT_EQ(server.server->metrics().indications_not_representable, 0U);
-    ::munmap(base, region.region_bytes);
 
-    // Deleting the subscription unlinks the region.
+    // Deleting the subscription withdraws the region from the dApp and frees it.
     auto removed = client.remove(*response->subscription_id);
     ASSERT_TRUE(removed);
     EXPECT_EQ(removed->response_code, e3ap_response_code::positive);
-    EXPECT_FALSE(region_exists(region.region_name));
+    EXPECT_FALSE(region_exists(client, region.region_name));
+    EXPECT_EQ(server.server->metrics().shared_regions, 0U);
+    EXPECT_EQ(server.server->metrics().data_channel.revocations_sent, 1U);
   }
 }
 
-TEST(dapp_e3ap_sctp_server, shared_region_budget_rejects_and_reclaims_without_store_leaks)
+TEST(dapp_e3ap_sctp_server, shared_region_budget_and_quota_reject_without_store_leaks)
+{
+  // One region of one row of 64 KiB is 65664 octets.
+  const auto refusal_of = [](uint64_t budget, uint64_t quota_bytes, uint32_t quota_regions) {
+    fixture f;
+    auto    config                              = test_server_config();
+    config.maximum_payload_bytes                = 65536;
+    config.shared_region_rows                   = 1;
+    config.maximum_shared_region_bytes          = budget;
+    config.maximum_shared_region_bytes_per_dapp = quota_bytes;
+    config.maximum_shared_regions_per_dapp      = quota_regions;
+    auto server                                 = e3ap_sctp_server::create(&f.service, f.store, config, f.connections);
+    EXPECT_TRUE(server);
+    test_client peer(server.server->port());
+    EXPECT_TRUE(peer.setup());
+    auto request          = peer.crc_request();
+    request.delivery_mode = e3ap_delivery_mode::by_reference;
+    auto response         = peer.subscribe(request);
+    EXPECT_TRUE(response);
+    const bool refused = response && response->response_code == e3ap_response_code::negative;
+    if (refused) {
+      EXPECT_EQ(response->cause, e3ap_cause::resource_exhausted);
+      // A refusal leaves nothing behind: no store subscription, no region, no descriptor at the dApp.
+      EXPECT_TRUE(f.store->subscriptions().subscriptions.empty());
+      EXPECT_EQ(server.server->metrics().live_subscriptions, 0U);
+      EXPECT_EQ(server.server->metrics().shared_regions, 0U);
+      EXPECT_EQ(server.server->metrics().data_channel.regions_sent, 0U);
+      // In band the dApp is served all the same.
+      request.delivery_mode = e3ap_delivery_mode::in_band;
+      auto in_band          = peer.subscribe(request);
+      EXPECT_TRUE(in_band && in_band->response_code == e3ap_response_code::positive);
+    }
+    return refused;
+  };
+  EXPECT_FALSE(refusal_of(65664, 65664, 1));
+  EXPECT_TRUE(refusal_of(65663, 65664, 1)) << "aggregate budget";
+  EXPECT_TRUE(refusal_of(65664, 65663, 1)) << "bytes per dApp";
+}
+
+TEST(dapp_e3ap_sctp_server, subscriptions_by_reference_share_one_region_and_one_store_subscription_per_stream)
 {
   fixture f;
-  auto    config                     = test_server_config();
-  config.maximum_payload_bytes       = 65536;
-  config.shared_region_rows          = 1;
-  config.maximum_shared_region_bytes = 65664;
-  auto server                        = e3ap_sctp_server::create(&f.service, f.store, config, f.connections);
+  auto    config                        = full_rate_config();
+  config.maximum_payload_bytes          = 65536;
+  config.shared_region_rows             = 4;
+  config.transport.maximum_associations = 8;
+  auto server                           = e3ap_sctp_server::create(&f.service, f.store, config, f.connections);
   ASSERT_TRUE(server);
-  test_client peer(server.server->port());
-  ASSERT_TRUE(peer.setup());
-  auto request          = peer.crc_request();
-  request.delivery_mode = e3ap_delivery_mode::by_reference;
-  auto first            = peer.subscribe(request);
-  ASSERT_TRUE(first && first->subscription_id && first->shared_region);
-  // The same request again is the subscription already held: no second region is asked for.
-  auto repeated = peer.subscribe(request);
-  ASSERT_TRUE(repeated && repeated->shared_region);
-  EXPECT_EQ(repeated->subscription_id, first->subscription_id);
-  EXPECT_EQ(repeated->shared_region->region_name, first->shared_region->region_name);
-  // Another by-reference subscription does not fit the budget, and leaves nothing in the store.
-  auto other        = request;
-  other.periodicity = std::chrono::microseconds(1000);
-  auto rejected     = peer.subscribe(other);
-  ASSERT_TRUE(rejected);
-  EXPECT_EQ(rejected->response_code, e3ap_response_code::negative);
-  EXPECT_EQ(rejected->cause, e3ap_cause::resource_exhausted);
+  std::vector<std::unique_ptr<test_client>> peers;
+  std::vector<e3ap_subscription_response>   granted;
+  for (unsigned index = 0; index != 4; ++index) {
+    peers.push_back(std::make_unique<test_client>(server.server->port()));
+    ASSERT_TRUE(peers.back()->setup());
+    auto request                       = peers.back()->crc_request();
+    request.delivery_mode              = e3ap_delivery_mode::by_reference;
+    request.minimum_by_reference_bytes = 0;
+    auto response                      = peers.back()->subscribe(request);
+    ASSERT_TRUE(response && response->shared_region);
+    ASSERT_EQ(response->response_code, e3ap_response_code::positive) << response->detail;
+    granted.push_back(*response);
+  }
+  // Four dApps, one region, one subscription in the store.
+  for (const auto& response : granted) {
+    EXPECT_EQ(response.shared_region->region_name, granted.front().shared_region->region_name);
+  }
+  EXPECT_EQ(server.server->metrics().shared_regions, 1U);
+  EXPECT_EQ(server.server->metrics().shared_region_bytes, granted.front().shared_region->region_bytes);
+  EXPECT_EQ(server.server->metrics().data_channel.regions_sent, 4U);
   EXPECT_EQ(f.store->subscriptions().subscriptions.size(), 1U);
-  EXPECT_EQ(server.server->metrics().live_subscriptions, 1U);
-  ASSERT_TRUE(peer.remove(*first->subscription_id));
-  auto replacement = peer.subscribe(other);
-  ASSERT_TRUE(replacement && replacement->shared_region);
-  EXPECT_EQ(replacement->response_code, e3ap_response_code::positive);
+  // A second subscription of the same dApp uses the region it already holds: no second descriptor.
+  auto second                       = peers.front()->crc_request();
+  second.delivery_mode              = e3ap_delivery_mode::by_reference;
+  second.minimum_by_reference_bytes = 0;
+  second.periodicity                = std::chrono::microseconds(1000);
+  auto second_granted               = peers.front()->subscribe(second);
+  ASSERT_TRUE(second_granted && second_granted->shared_region);
+  EXPECT_EQ(second_granted->shared_region->region_name, granted.front().shared_region->region_name);
+  EXPECT_EQ(server.server->metrics().data_channel.regions_sent, 4U);
+  // Other store parameters, another feed.
+  EXPECT_EQ(f.store->subscriptions().subscriptions.size(), 2U);
+  ASSERT_TRUE(peers.front()->remove(*second_granted->subscription_id));
   EXPECT_EQ(f.store->subscriptions().subscriptions.size(), 1U);
+  EXPECT_TRUE(region_exists(*peers.front(), granted.front().shared_region->region_name));
+
+  // Every object is written once and every dApp is pointed at the same row.
+  for (unsigned object = 0; object != 3; ++object) {
+    publish_crc(*f.publisher, {0x4601, slot_point{1, 20, 3 + object}, true});
+    std::optional<e3ap_tensor_descriptor> first;
+    for (auto& peer : peers) {
+      auto indication = peer->receive_as<e3ap_indication_message>();
+      ASSERT_TRUE(indication);
+      ASSERT_TRUE(indication->by_reference);
+      ASSERT_TRUE(indication->by_reference->lease_expiry_ns);
+      EXPECT_EQ(indication->by_reference->memory_domain, e3ap_memory_domain::shared_fd);
+      const auto& location = std::get<e3ap_posix_shared_location>(indication->by_reference->location);
+      EXPECT_EQ(location.region_name, granted.front().shared_region->region_name);
+      if (!first) {
+        first = indication->by_reference;
+      } else {
+        EXPECT_EQ(std::get<e3ap_posix_shared_location>(first->location).row_index, location.row_index);
+        EXPECT_EQ(first->generation, indication->by_reference->generation);
+      }
+      const auto* mapping = peer->region(location.region_name);
+      ASSERT_NE(mapping, nullptr);
+      std::vector<uint8_t> copy(indication->by_reference->byte_length);
+      EXPECT_TRUE(mapping->read(location.row_index,
+                                location.byte_offset,
+                                indication->by_reference->byte_length,
+                                indication->by_reference->generation,
+                                copy.data()));
+    }
+  }
+  EXPECT_EQ(server.server->metrics().indications_by_reference, 12U);
+  // The region lives as long as one dApp uses it, and each dApp that leaves is told so.
+  for (unsigned index = 0; index != 3; ++index) {
+    ASSERT_TRUE(peers[index]->remove(*granted[index].subscription_id));
+    EXPECT_FALSE(region_exists(*peers[index], granted[index].shared_region->region_name));
+    EXPECT_EQ(server.server->metrics().shared_regions, 1U);
+  }
+  peers[3]->disconnect();
+  EXPECT_TRUE(wait_until([&] { return server.server->metrics().shared_regions == 0; }));
+  EXPECT_TRUE(wait_until([&] { return f.store->subscriptions().subscriptions.empty(); }));
+}
+
+TEST(dapp_e3ap_sctp_server, by_reference_sessions_leave_no_descriptor_and_no_region_on_any_exit_path)
+{
+  const auto open_descriptors = [] {
+    std::size_t count = 0;
+    DIR*        dir   = ::opendir("/proc/self/fd");
+    while (dir != nullptr && ::readdir(dir) != nullptr) {
+      ++count;
+    }
+    if (dir != nullptr) {
+      ::closedir(dir);
+    }
+    return count;
+  };
+  fixture f;
+  auto    config                        = full_rate_config();
+  config.maximum_payload_bytes          = 65536;
+  config.transport.maximum_associations = 8;
+  // Parked identifiers are of no interest here and would run out.
+  config.restore_grace = std::chrono::seconds(0);
+  auto server          = e3ap_sctp_server::create(&f.service, f.store, config, f.connections);
+  ASSERT_TRUE(server);
+  const std::size_t before = open_descriptors();
+  for (unsigned cycle = 0; cycle != 200; ++cycle) {
+    SCOPED_TRACE(cycle);
+    test_client peer(server.server->port());
+    ASSERT_TRUE(peer.setup());
+    auto request                       = peer.crc_request();
+    request.delivery_mode              = e3ap_delivery_mode::by_reference;
+    request.minimum_by_reference_bytes = 0;
+    auto granted                       = peer.subscribe(request);
+    ASSERT_TRUE(granted && granted->shared_region);
+    ASSERT_EQ(granted->response_code, e3ap_response_code::positive) << granted->detail;
+    ASSERT_TRUE(region_exists(peer, granted->shared_region->region_name));
+    switch (cycle % 5) {
+      case 0:
+        // Delete, then release.
+        ASSERT_TRUE(peer.remove(*granted->subscription_id));
+        ASSERT_TRUE(peer.post(e3ap_release_message{peer.dapp_id}));
+        break;
+      case 1:
+        // Release with the subscription live.
+        ASSERT_TRUE(peer.post(e3ap_release_message{peer.dapp_id}));
+        break;
+      case 2: {
+        // Modification to in band, then the association is lost.
+        e3ap_subscription_modification modification;
+        modification.dapp_identifier = peer.dapp_id;
+        modification.subscription_id = *granted->subscription_id;
+        modification.delivery_mode   = e3ap_delivery_mode::in_band;
+        ASSERT_TRUE(peer.modify(modification));
+        break;
+      }
+      case 3:
+        // The data channel is lost first, then the association.
+        peer.channel.disconnect();
+        break;
+      default:
+        // The association is lost with everything live.
+        break;
+    }
+    peer.disconnect();
+    ASSERT_TRUE(wait_until([&] {
+      const auto metrics = server.server->metrics();
+      return metrics.transport.live_associations == 0 && metrics.shared_regions == 0 &&
+             metrics.data_channel.live_connections == 0;
+    }));
+  }
+  EXPECT_TRUE(f.store->subscriptions().subscriptions.empty());
+  EXPECT_EQ(server.server->metrics().shared_region_bytes, 0U);
+  EXPECT_EQ(open_descriptors(), before);
+  // The agent stops with a session live: nothing remains either.
+  {
+    test_client peer(server.server->port());
+    ASSERT_TRUE(peer.setup());
+    auto request          = peer.crc_request();
+    request.delivery_mode = e3ap_delivery_mode::by_reference;
+    ASSERT_TRUE(peer.subscribe(request));
+    server.server->stop();
+    EXPECT_TRUE(wait_until([&] { return server.server->metrics().shared_regions == 0; }));
+  }
+  server.server.reset();
+  // The listening socket and the poller of the data channel went with the agent.
+  EXPECT_LT(open_descriptors(), before);
 }
 
 TEST(dapp_e3ap_sctp_server, reclaims_the_slot_of_a_peer_that_vanishes_with_output_pending)
@@ -4190,12 +4419,8 @@ std::vector<double> measure_delivery(fixture&     f,
   }
   EXPECT_TRUE(wait_until([&] { return f.store->has_active(telemetry_stream_pusch_symbols); }));
 
-  const uint8_t* region_base  = nullptr;
-  std::size_t    region_bytes = 0;
-  auto           cleanup      = make_scope_exit([&] {
-    if (region_base != nullptr) {
-      ::munmap(const_cast<uint8_t*>(region_base), region_bytes);
-    }
+  const uint8_t* region_base = nullptr;
+  auto           cleanup     = make_scope_exit([&] {
     e3ap_pdu remove;
     remove.id      = 6;
     remove.message = e3ap_subscription_delete{dapp_id, *response->subscription_id};
@@ -4207,19 +4432,12 @@ std::vector<double> measure_delivery(fixture&     f,
       ADD_FAILURE() << "missing shared region";
       return {};
     }
-    const int fd = ::shm_open(response->shared_region->region_name.c_str(), O_RDONLY, 0);
-    if (fd < 0) {
-      ADD_FAILURE() << "cannot open shared region";
+    const auto* mapping = client.region(response->shared_region->region_name);
+    if (mapping == nullptr) {
+      ADD_FAILURE() << "the shared region did not arrive on the data channel";
       return {};
     }
-    region_bytes = response->shared_region->region_bytes;
-    void* base   = ::mmap(nullptr, region_bytes, PROT_READ, MAP_SHARED, fd, 0);
-    ::close(fd);
-    if (base == MAP_FAILED) {
-      ADD_FAILURE() << "cannot map shared region";
-      return {};
-    }
-    region_base = static_cast<const uint8_t*>(base);
+    region_base = mapping->data();
   }
 
   std::vector<std::complex<float>> symbols(symbols_per_object, {1.0F, -1.0F});
@@ -4318,10 +4536,10 @@ TEST(dapp_e3ap_sctp_server, by_reference_delivery_is_faster_than_in_band_for_lar
   EXPECT_LT(by_ref[objects / 2], in_band[objects / 2]);
 }
 
-TEST(dapp_e3ap_sctp_server, shared_region_creation_does_not_unlink_an_existing_owner)
+TEST(dapp_e3ap_sctp_server, shared_regions_of_one_name_are_separate_and_reject_a_foreign_descriptor)
 {
   e3_shared_region_config config;
-  config.name              = "/ocudu-e3-owner-test-" + std::to_string(::getpid());
+  config.name              = "ocudu-e3-owner-test";
   config.row_payload_bytes = 128;
   config.nof_rows          = 1;
   auto first               = e3_shared_region::create(config);
@@ -4336,11 +4554,12 @@ TEST(dapp_e3ap_sctp_server, shared_region_creation_does_not_unlink_an_existing_o
   invalid            = *written;
   invalid.generation = 1;
   EXPECT_TRUE(first.first->bytes_of(invalid).empty());
+  // The name is a key on the data channel, not a name in a file system: a region of the same name is another
+  // memory file, and neither disturbs the other.
   auto second = e3_shared_region::create(config);
-  EXPECT_FALSE(second.first);
-  int fd = ::shm_open(config.name.c_str(), O_RDONLY, 0);
-  ASSERT_GE(fd, 0);
-  ::close(fd);
+  ASSERT_TRUE(second.first);
+  EXPECT_TRUE(second.first->bytes_of(*written).empty());
+  EXPECT_EQ(first.first->bytes_of(*written).size(), payload.size());
   config.name = "/../bad";
   EXPECT_FALSE(e3_shared_region::create(config).first);
 }

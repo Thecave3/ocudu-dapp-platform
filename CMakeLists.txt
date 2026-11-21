@@ -911,6 +911,9 @@ if(ENABLE_DAPP)
       FILES_MATCHING PATTERN "*.h")
     install(FILES
       ${PROJECT_SOURCE_DIR}/include/ocudu/dapp/e3/aper_codec.h
+      ${PROJECT_SOURCE_DIR}/include/ocudu/dapp/e3/data_channel_client.h
+      ${PROJECT_SOURCE_DIR}/include/ocudu/dapp/e3/data_channel_protocol.h
+      ${PROJECT_SOURCE_DIR}/include/ocudu/dapp/e3/shared_region_layout.h
       ${PROJECT_SOURCE_DIR}/include/ocudu/dapp/e3/e3ap_codec.h
       ${PROJECT_SOURCE_DIR}/include/ocudu/dapp/e3/e3ap_asn1_codec.h
       ${PROJECT_SOURCE_DIR}/include/ocudu/dapp/e3/e3ap_protobuf_codec.h
