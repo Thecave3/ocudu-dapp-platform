@@ -320,7 +320,12 @@ int main(int argc, char** argv)
                                bench_case{"10MHz", 24, 512},
                                bench_case{"20MHz", 51, 1024},
                                bench_case{"40MHz", 106, 2048},
-                               bench_case{"100MHz", 273, 4096}}) {
+                               bench_case{"100MHz", 273, 4096},
+                               // 3 x 2^k DFT sizes of the 23.04, 46.08, 92.16 and 184.32 MHz sampling rates.
+                               bench_case{"20MHz@23.04", 51, 768},
+                               bench_case{"40MHz@46.08", 106, 1536},
+                               bench_case{"80MHz@92.16", 217, 3072},
+                               bench_case{"100MHz@184.32", 273, 6144}}) {
     if ((only_nof_prb != 0) && (bc.nof_prb != only_nof_prb)) {
       continue;
     }

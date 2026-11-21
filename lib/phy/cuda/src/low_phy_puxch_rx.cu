@@ -5,6 +5,7 @@
 
 #include "../include/cuda_gpu_wait_timeout.h"
 #include "low_phy_puxch_rx.h"
+#include "shared_memory_fft.cuh"
 #include "vkFFT.h"
 #include <algorithm>
 #include <cmath>
@@ -129,6 +130,19 @@ static bool scattered_zero_copy_enabled()
       env_flag_enabled_or_default("OCUDU_LOWPHY_RX_SCATTERED_ZERO_COPY",
                                   zero_copy_staging_enabled() && device_is_integrated());
   return enabled;
+}
+
+// Fused demodulation (shared_memory_fft.cuh) for the DFT sizes it supports within the device's shared-memory
+// budget; everything else keeps VkFFT. OCUDU_LOWPHY_RX_FUSED_DEMOD=0 selects VkFFT for every size (A/B).
+static bool fused_demod_enabled()
+{
+  static const bool enabled = env_flag_enabled_or_default("OCUDU_LOWPHY_RX_FUSED_DEMOD", true);
+  return enabled;
+}
+
+static bool fused_demod_supported(const ocudu_lowphy_puxch_rx_config_t& cfg)
+{
+  return fused_demod_enabled() && shared_fft::device_supports(cfg.dft_size) && (cfg.rg_size <= cfg.dft_size);
 }
 
 static bool cuda_graphs_enabled()
@@ -360,6 +374,96 @@ __global__ void __launch_bounds__(THREADS)
   output[dst] = cfloat_to_cbf16(x);
 }
 
+
+/* ============================================================================
+ * FUSED OFDM DEMODULATION
+ *
+ * Cyclic-prefix removal, the DFT (shared_memory_fft.cuh) and the resource-grid
+ * extraction of one (symbol, port) batch in one kernel, for the DFT sizes the
+ * transform supports: 2^k and 3 x 2^k, which every SDR sampling rate the
+ * split-8 configuration accepts gives. Replaces the load kernel, the VkFFT
+ * launch and the extract kernel; VkFFT remains for the other sizes.
+ * ============================================================================ */
+
+/// Where a batch's FFT window comes from: contiguous windows (base, stride, offset) or one mapped pointer per batch.
+struct fused_demod_input {
+  const int16_t*       base;
+  int                  stride; // complex samples between consecutive batches
+  int                  offset; // complex samples from a batch's start to its window
+  int                  use_bases;
+  scattered_ci16_bases bases;
+  int                  nof_batches;
+  float                gain;
+};
+
+template <int N>
+__global__ void __launch_bounds__(shared_fft::geometry<N>::THREADS)
+    puxch_fused_demod_kernel(uint32_t* __restrict__ output,
+                             const cuFloatComplex* __restrict__ d_twiddle,
+                             const cuFloatComplex* __restrict__ d_window_phase,
+                             const fused_demod_input in,
+                             const extract_kernel_params p)
+{
+  using G = shared_fft::geometry<N>;
+  extern __shared__ __align__(16) cuFloatComplex s_fused[];
+  cuFloatComplex* s_a = s_fused;
+  cuFloatComplex* s_b = s_fused + G::PADDED;
+
+  const int batch = blockIdx.x;
+  if (batch >= in.nof_batches) {
+    return;
+  }
+  const int16_t* src = in.use_bases ? in.bases.ptr[batch]
+                                    : in.base + (static_cast<size_t>(batch) * in.stride + in.offset) * 2U;
+
+  // Window samples, scaled to float: every load of a thread is in flight before the first store, so the latency
+  // of the (possibly host-mapped) sample buffer is paid once.
+  {
+    constexpr int PER_THREAD = (N + G::THREADS - 1) / G::THREADS;
+    int32_t       packed[PER_THREAD];
+    #pragma unroll
+    for (int i = 0; i < PER_THREAD; ++i) {
+      const int n = threadIdx.x + i * G::THREADS;
+      packed[i]   = (n < N) ? *reinterpret_cast<const int32_t*>(src + 2 * n) : 0;
+    }
+    #pragma unroll
+    for (int i = 0; i < PER_THREAD; ++i) {
+      const int n = threadIdx.x + i * G::THREADS;
+      if (n < N) {
+        const auto re              = static_cast<int16_t>(packed[i] & 0xffff);
+        const auto im              = static_cast<int16_t>((packed[i] >> 16) & 0xffff);
+        s_a[shared_fft::pad(n)] = make_cuFloatComplex(static_cast<float>(re) * in.gain,
+                                                      static_cast<float>(im) * in.gain);
+      }
+    }
+  }
+  __syncthreads();
+
+  const cuFloatComplex* x = shared_fft::transform<N>(s_a, s_b, d_twiddle);
+
+  // Resource-grid extraction, as extract_puxch_grid_symbol_batch_kernel.
+  const int port_batch   = batch % p.nof_ports;
+  const int symbol_batch = batch / p.nof_ports;
+  float     phase_re     = p.phase_scale_re;
+  float     phase_im     = p.phase_scale_im;
+  if (p.use_symbol_phases != 0) {
+    phase_re = p.symbol_phase_scale_re[symbol_batch];
+    phase_im = p.symbol_phase_scale_im[symbol_batch];
+  }
+  const int    half_grid     = p.rg_size >> 1;
+  const int    output_port   = p.port_indices[port_batch];
+  const int    output_symbol = p.symbol_index + symbol_batch;
+  const size_t dst_base = (static_cast<size_t>(output_port) * p.grid_nof_symbols + output_symbol) * p.grid_nof_subc;
+  for (int k = threadIdx.x; k < p.rg_size; k += G::THREADS) {
+    const int      bin = fft_bin_from_re(k, half_grid, N);
+    cuFloatComplex v   = cmul(x[shared_fft::pad(bin)], make_cuFloatComplex(phase_re, phase_im));
+    if (d_window_phase != nullptr) {
+      v = cmul(v, __ldg(&d_window_phase[bin]));
+    }
+    output[dst_base + k] = cfloat_to_cbf16(v);
+  }
+}
+
 } // namespace
 
 struct ocudu_lowphy_puxch_rx_handle {
@@ -372,6 +476,7 @@ struct ocudu_lowphy_puxch_rx_handle {
   int16_t*        d_input_ci16        = nullptr;
   cuFloatComplex* d_freq              = nullptr;
   cuFloatComplex* d_window_phase      = nullptr;
+  shared_fft::twiddle_table twiddle; // fused demodulation
   size_t          input_ci16_count    = 0;
   size_t          input_ci16_capacity = 0;
   size_t          window_ci16_count   = 0;
@@ -427,15 +532,16 @@ struct ocudu_lowphy_puxch_rx_handle {
 
 namespace {
 
-// Tiny single-symbol / single-port cases pay more for mapped registration + scattered
-// loads than for a short pack+H2D; keep a size gate (i16 sample count across batches).
+// With the separate load kernel, tiny single-symbol / single-port cases pay more for mapped registration +
+// scattered loads than for a short pack+H2D, hence a size gate (i16 sample count across batches). The fused
+// kernel reads the mapped windows itself, so with it the scattered path wins at every size.
 static bool scattered_zero_copy_worthwhile(const ocudu_lowphy_puxch_rx_handle* h, int nof_symbols)
 {
   if ((h == nullptr) || !scattered_zero_copy_enabled() || !h->zero_copy_staging) {
     return false;
   }
   // Multi-symbol batch always benefits (host pack of many windows dominates).
-  if (nof_symbols > 1) {
+  if ((nof_symbols > 1) || fused_demod_supported(h->cfg)) {
     return true;
   }
   static const size_t min_i16 =
@@ -517,6 +623,7 @@ static void release_buffers(ocudu_lowphy_puxch_rx_handle* h)
     cudaFree(h->d_window_phase);
     h->d_window_phase = nullptr;
   }
+  h->twiddle.release();
   if (h->d_warmup_output != nullptr) {
     cudaFree(h->d_warmup_output);
     h->d_warmup_output = nullptr;
@@ -856,6 +963,99 @@ static bool ensure_plan(ocudu_lowphy_puxch_rx_handle* h)
   return true;
 }
 
+/* Prepares whichever DFT backend the configuration uses. */
+static bool ensure_dft(ocudu_lowphy_puxch_rx_handle* h)
+{
+  return fused_demod_supported(h->cfg) ? h->twiddle.ensure(h->cfg.dft_size, h->stream) : ensure_plan(h);
+}
+
+/// Launch configuration of the fused kernel instantiation of one DFT size; func is null for unsupported sizes.
+struct fused_demod_kernel_shape {
+  void*  func    = nullptr;
+  int    threads = 0;
+  size_t shmem   = 0;
+};
+
+static fused_demod_kernel_shape fused_demod_kernel_shape_for(int dft_size)
+{
+  fused_demod_kernel_shape shape;
+  shared_fft::dispatch_size(dft_size, [&shape](auto size) {
+    constexpr int N = decltype(size)::value;
+    using G         = shared_fft::geometry<N>;
+    static const bool enabled = shared_fft::enable_dynamic_shared_memory<N>(puxch_fused_demod_kernel<N>);
+    if (enabled) {
+      shape = {reinterpret_cast<void*>(puxch_fused_demod_kernel<N>), G::THREADS, G::SHMEM};
+    }
+    return enabled;
+  });
+  return shape;
+}
+
+static bool launch_fused_demod(ocudu_lowphy_puxch_rx_handle* h, const fused_demod_input& in, void* output_cbf16)
+{
+  if (!h->twiddle.ready(h->cfg.dft_size) || (in.nof_batches <= 0)) {
+    return false;
+  }
+  const fused_demod_kernel_shape shape = fused_demod_kernel_shape_for(h->cfg.dft_size);
+  if (shape.func == nullptr) {
+    return false;
+  }
+  uint32_t*             output         = static_cast<uint32_t*>(output_cbf16);
+  const cuFloatComplex* d_twiddle      = h->twiddle.data();
+  const cuFloatComplex* d_window_phase = h->d_window_phase;
+  extract_kernel_params extract_params = make_extract_params(h->cfg);
+  void*                 args[]         = {&output, &d_twiddle, &d_window_phase, const_cast<fused_demod_input*>(&in),
+                                          &extract_params};
+  return check_cuda(cudaLaunchKernel(shape.func, dim3(in.nof_batches), dim3(shape.threads), args, shape.shmem,
+                                     h->stream));
+}
+
+/// Placement of the FFT windows in a device-resident input: window b starts at (b * stride + offset) complex
+/// samples, depending on whether the input holds whole symbols or bare FFT windows.
+struct contiguous_window_geometry {
+  int stride;
+  int offset;
+};
+
+static contiguous_window_geometry window_geometry(const ocudu_lowphy_puxch_rx_config_t& cfg, bool input_is_fft_window)
+{
+  if (input_is_fft_window) {
+    return {cfg.dft_size, 0};
+  }
+  return {cfg.input_nof_samples, static_cast<int>(cfg.cyclic_prefix_length - cfg.window_offset)};
+}
+
+static fused_demod_input make_contiguous_fused_input(const ocudu_lowphy_puxch_rx_handle* h,
+                                                     const int16_t*                      d_input,
+                                                     bool                                input_is_fft_window,
+                                                     int                                 nof_batches,
+                                                     float                               input_scale)
+{
+  const contiguous_window_geometry geometry = window_geometry(h->cfg, input_is_fft_window);
+  fused_demod_input                in       = {};
+  in.base                                   = d_input;
+  in.stride                                 = geometry.stride;
+  in.offset                                 = geometry.offset;
+  in.nof_batches                            = nof_batches;
+  in.gain                                   = 1.0f / input_scale;
+  return in;
+}
+
+/* Fused demodulation of nof_batches windows at one mapped host pointer each. */
+static bool launch_fused_demod_scattered(ocudu_lowphy_puxch_rx_handle* h,
+                                         const scattered_ci16_bases&   bases,
+                                         int                           nof_batches,
+                                         float                         input_scale,
+                                         void*                         output_cbf16)
+{
+  fused_demod_input in = {};
+  in.use_bases         = 1;
+  in.bases             = bases;
+  in.nof_batches       = nof_batches;
+  in.gain              = 1.0f / input_scale;
+  return launch_fused_demod(h, in, output_cbf16);
+}
+
 static cudaError_t wait_event_yielding(cudaEvent_t event)
 {
   // Bounded: a stuck GPU makes the wait fail instead of blocking the real-time thread.
@@ -1065,11 +1265,14 @@ static bool enqueue_puxch_demod_ci16_uncaptured(ocudu_lowphy_puxch_rx_handle* h,
     return false;
   }
 
-  int load_blocks  = (h->cfg.nof_ports * h->cfg.dft_size + THREADS - 1) / THREADS;
-  int input_offset = input_is_fft_window ? 0 : (h->cfg.cyclic_prefix_length - h->cfg.window_offset);
-  int input_stride = input_is_fft_window ? h->cfg.dft_size : h->cfg.input_nof_samples;
+  if (fused_demod_supported(h->cfg)) {
+    return launch_fused_demod(
+        h, make_contiguous_fused_input(h, d_input, input_is_fft_window, h->cfg.nof_ports, input_scale), output_cbf16);
+  }
+  const contiguous_window_geometry geometry    = window_geometry(h->cfg, input_is_fft_window);
+  const int                        load_blocks = (h->cfg.nof_ports * h->cfg.dft_size + THREADS - 1) / THREADS;
   load_puxch_fft_input_ci16_kernel<<<load_blocks, THREADS, 0, h->stream>>>(
-      h->d_freq, d_input, h->cfg.dft_size, input_stride, input_offset, h->cfg.nof_ports, 1.0f / input_scale);
+      h->d_freq, d_input, h->cfg.dft_size, geometry.stride, geometry.offset, h->cfg.nof_ports, 1.0f / input_scale);
   if (!check_cuda(cudaGetLastError())) {
     return false;
   }
@@ -1088,12 +1291,15 @@ static bool enqueue_puxch_demod_ci16_symbol_batch_uncaptured(ocudu_lowphy_puxch_
     return false;
   }
 
-  int nof_batches  = h->cfg.nof_ports * nof_symbols;
-  int load_blocks  = (nof_batches * h->cfg.dft_size + THREADS - 1) / THREADS;
-  int input_offset = input_is_fft_window ? 0 : (h->cfg.cyclic_prefix_length - h->cfg.window_offset);
-  int input_stride = input_is_fft_window ? h->cfg.dft_size : h->cfg.input_nof_samples;
+  const int nof_batches = h->cfg.nof_ports * nof_symbols;
+  if (fused_demod_supported(h->cfg)) {
+    return launch_fused_demod(
+        h, make_contiguous_fused_input(h, d_input, input_is_fft_window, nof_batches, input_scale), output_cbf16);
+  }
+  const contiguous_window_geometry geometry    = window_geometry(h->cfg, input_is_fft_window);
+  const int                        load_blocks = (nof_batches * h->cfg.dft_size + THREADS - 1) / THREADS;
   load_puxch_fft_input_ci16_kernel<<<load_blocks, THREADS, 0, h->stream>>>(
-      h->d_freq, d_input, h->cfg.dft_size, input_stride, input_offset, nof_batches, 1.0f / input_scale);
+      h->d_freq, d_input, h->cfg.dft_size, geometry.stride, geometry.offset, nof_batches, 1.0f / input_scale);
   if (!check_cuda(cudaGetLastError())) {
     return false;
   }
@@ -1118,6 +1324,9 @@ static bool enqueue_puxch_demod_ci16_scattered_uncaptured(ocudu_lowphy_puxch_rx_
     return false;
   }
 
+  if (fused_demod_supported(h->cfg)) {
+    return launch_fused_demod_scattered(h, bases, nof_batches, input_scale, output_cbf16);
+  }
   int load_blocks = (nof_batches * h->cfg.dft_size + THREADS - 1) / THREADS;
   load_puxch_fft_input_ci16_scattered_kernel<<<load_blocks, THREADS, 0, h->stream>>>(
       h->d_freq, bases, h->cfg.dft_size, nof_batches, 1.0f / input_scale);
@@ -1256,8 +1465,23 @@ find_device_graph(ocudu_lowphy_puxch_rx_handle* h,
   return nullptr;
 }
 
-static cudaGraphNode_t find_extract_kernel_node(cudaGraph_t graph, int nof_symbols)
+/* The kernel of a captured graph that writes the resource grid: the fused kernel, or the extract kernel of the
+ * VkFFT path. */
+static void* grid_writing_kernel_function(const ocudu_lowphy_puxch_rx_handle* h, int nof_symbols)
 {
+  if (fused_demod_supported(h->cfg)) {
+    return fused_demod_kernel_shape_for(h->cfg.dft_size).func;
+  }
+  return (nof_symbols > 1) ? reinterpret_cast<void*>(extract_puxch_grid_symbol_batch_kernel)
+                           : reinterpret_cast<void*>(extract_puxch_grid_kernel);
+}
+
+static cudaGraphNode_t find_extract_kernel_node(cudaGraph_t graph, const ocudu_lowphy_puxch_rx_handle* h, int nof_symbols)
+{
+  void* expected_func = grid_writing_kernel_function(h, nof_symbols);
+  if (expected_func == nullptr) {
+    return nullptr;
+  }
   size_t nof_nodes = 0;
   if ((graph == nullptr) || (cudaGraphGetNodes(graph, nullptr, &nof_nodes) != cudaSuccess) || (nof_nodes == 0)) {
     (void)cudaGetLastError();
@@ -1278,10 +1502,9 @@ static cudaGraphNode_t find_extract_kernel_node(cudaGraph_t graph, int nof_symbo
 
     cudaKernelNodeParams params = {};
     if (cudaGraphKernelNodeGetParams(node, &params) != cudaSuccess) {
+      (void)cudaGetLastError();
       continue;
     }
-    void* expected_func = (nof_symbols > 1) ? reinterpret_cast<void*>(extract_puxch_grid_symbol_batch_kernel)
-                                           : reinterpret_cast<void*>(extract_puxch_grid_kernel);
     if (params.func == expected_func) {
       return node;
     }
@@ -1290,6 +1513,7 @@ static cudaGraphNode_t find_extract_kernel_node(cudaGraph_t graph, int nof_symbo
   return nullptr;
 }
 
+/* Points the grid-writing kernel of an instantiated graph at a new output grid. */
 static bool update_graph_extract_output(ocudu_lowphy_puxch_rx_handle::device_graph_entry& entry,
                                         ocudu_lowphy_puxch_rx_handle*                     h,
                                         void*                                             output_cbf16)
@@ -1300,24 +1524,34 @@ static bool update_graph_extract_output(ocudu_lowphy_puxch_rx_handle::device_gra
 
   uint32_t*             output         = static_cast<uint32_t*>(output_cbf16);
   const cuFloatComplex* d_freq         = h->d_freq;
+  const cuFloatComplex* d_twiddle      = h->twiddle.data();
   const cuFloatComplex* d_window_phase = h->d_window_phase;
   extract_kernel_params extract_params = make_extract_params(h->cfg);
   int                   nof_symbols    = entry.nof_symbols;
-  void*                 args[]         = {&output, &d_freq, &d_window_phase, &extract_params, &nof_symbols};
-  void*                 single_args[]  = {&output, &d_freq, &d_window_phase, &extract_params};
+  const int             nof_batches    = entry.nof_symbols * h->cfg.nof_ports;
+  fused_demod_input     fused_in =
+      make_contiguous_fused_input(h, entry.d_input, entry.input_is_fft_window, nof_batches, entry.input_scale);
+  void* batch_args[]  = {&output, &d_freq, &d_window_phase, &extract_params, &nof_symbols};
+  void* single_args[] = {&output, &d_freq, &d_window_phase, &extract_params};
+  void* fused_args[]  = {&output, &d_twiddle, &d_window_phase, &fused_in, &extract_params};
 
   cudaKernelNodeParams params = {};
-  params.func = (entry.nof_symbols > 1) ? reinterpret_cast<void*>(extract_puxch_grid_symbol_batch_kernel)
-                                        : reinterpret_cast<void*>(extract_puxch_grid_kernel);
-  params.gridDim = (entry.nof_symbols > 1)
-                       ? dim3((entry.nof_symbols * h->cfg.nof_ports * h->cfg.rg_size + THREADS - 1) / THREADS)
-                       : dim3((h->cfg.nof_ports * h->cfg.rg_size + THREADS - 1) / THREADS);
-  params.blockDim             = dim3(THREADS);
-  params.sharedMemBytes       = 0;
-  params.kernelParams         = (entry.nof_symbols > 1) ? args : single_args;
+  params.func                 = grid_writing_kernel_function(h, entry.nof_symbols);
   params.extra                = nullptr;
+  if (fused_demod_supported(h->cfg)) {
+    const fused_demod_kernel_shape shape = fused_demod_kernel_shape_for(h->cfg.dft_size);
+    params.gridDim                       = dim3(nof_batches);
+    params.blockDim                      = dim3(shape.threads);
+    params.sharedMemBytes                = static_cast<unsigned>(shape.shmem);
+    params.kernelParams                  = fused_args;
+  } else {
+    params.gridDim        = dim3((nof_batches * h->cfg.rg_size + THREADS - 1) / THREADS);
+    params.blockDim       = dim3(THREADS);
+    params.sharedMemBytes = 0;
+    params.kernelParams   = (entry.nof_symbols > 1) ? batch_args : single_args;
+  }
 
-  if (cudaGraphExecKernelNodeSetParams(entry.exec, entry.extract_node, &params) != cudaSuccess) {
+  if ((params.func == nullptr) || (cudaGraphExecKernelNodeSetParams(entry.exec, entry.extract_node, &params) != cudaSuccess)) {
     (void)cudaGetLastError();
     return false;
   }
@@ -1387,7 +1621,7 @@ static bool capture_device_graph(ocudu_lowphy_puxch_rx_handle* h,
     return false;
   }
 
-  cudaGraphNode_t extract_node = find_extract_kernel_node(captured_graph, nof_symbols);
+  cudaGraphNode_t extract_node = find_extract_kernel_node(captured_graph, h, nof_symbols);
   if (extract_node == nullptr) {
     cudaGraphExecDestroy(graph_exec);
     cudaGraphDestroy(captured_graph);
@@ -1488,7 +1722,7 @@ static bool warmup_handle(ocudu_lowphy_puxch_rx_handle* h)
   int          saved_active_nof_symbols = h->active_nof_symbols;
   h->active_nof_symbols                 = 1;
   h->stream                             = (h->owned_stream != nullptr) ? h->owned_stream : h->stream;
-  if ((h->stream == nullptr) || !ensure_buffers(h) || !ensure_plan(h) || !ensure_window_phase(h)) {
+  if ((h->stream == nullptr) || !ensure_buffers(h) || !ensure_dft(h) || !ensure_window_phase(h)) {
     h->active_nof_symbols = saved_active_nof_symbols;
     h->stream             = saved_stream;
     return false;
@@ -1526,7 +1760,7 @@ static bool prime_current_config(ocudu_lowphy_puxch_rx_handle* h, float input_sc
   int          saved_active_nof_symbols = h->active_nof_symbols;
   h->active_nof_symbols                 = 1;
   h->stream = (stream != nullptr) ? stream : ((h->owned_stream != nullptr) ? h->owned_stream : h->stream);
-  if ((h->stream == nullptr) || !ensure_buffers(h) || !ensure_plan(h) || !ensure_window_phase(h)) {
+  if ((h->stream == nullptr) || !ensure_buffers(h) || !ensure_dft(h) || !ensure_window_phase(h)) {
     h->active_nof_symbols = saved_active_nof_symbols;
     h->stream             = saved_stream;
     return false;
@@ -1562,7 +1796,7 @@ int ocudu_lowphy_puxch_rx_create(const ocudu_lowphy_puxch_rx_config_t* config, o
   }
   h->stream = h->owned_stream;
 
-  if (!ensure_buffers(h) || !ensure_plan(h) || !ensure_window_phase(h) || !warmup_handle(h)) {
+  if (!ensure_buffers(h) || !ensure_dft(h) || !ensure_window_phase(h) || !warmup_handle(h)) {
     ocudu_lowphy_puxch_rx_destroy(h);
     return 0;
   }
@@ -1608,7 +1842,7 @@ int ocudu_lowphy_puxch_rx_update_config(ocudu_lowphy_puxch_rx_handle_t*       ha
   if (plan_changed) {
     destroy_fft_plan(handle);
   }
-  if (!ensure_buffers(handle) || !ensure_plan(handle) || !ensure_window_phase(handle)) {
+  if (!ensure_buffers(handle) || !ensure_dft(handle) || !ensure_window_phase(handle)) {
     return 0;
   }
   return !plan_changed || warmup_handle(handle);
@@ -1628,7 +1862,7 @@ int ocudu_lowphy_puxch_rx_prime_config(ocudu_lowphy_puxch_rx_handle_t*       han
   if (plan_changed) {
     destroy_fft_plan(handle);
   }
-  if (!ensure_buffers(handle) || !ensure_plan(handle) || !ensure_window_phase(handle)) {
+  if (!ensure_buffers(handle) || !ensure_dft(handle) || !ensure_window_phase(handle)) {
     return 0;
   }
 
@@ -1647,7 +1881,7 @@ int ocudu_lowphy_puxch_rx_process_ci16(ocudu_lowphy_puxch_rx_handle_t* handle,
   const bool record_completion_event = (external_stream == nullptr);
   handle->active_nof_symbols         = 1;
   handle->stream = (external_stream != nullptr) ? static_cast<cudaStream_t>(external_stream) : handle->owned_stream;
-  if (!ensure_buffers(handle) || !ensure_plan(handle) || !ensure_window_phase(handle)) {
+  if (!ensure_buffers(handle) || !ensure_dft(handle) || !ensure_window_phase(handle)) {
     return 0;
   }
 
@@ -1714,7 +1948,7 @@ int ocudu_lowphy_puxch_rx_process_ci16_ports(ocudu_lowphy_puxch_rx_handle_t* han
   const bool record_completion_event = (external_stream == nullptr);
   handle->active_nof_symbols         = 1;
   handle->stream = (external_stream != nullptr) ? static_cast<cudaStream_t>(external_stream) : handle->owned_stream;
-  if (!ensure_buffers(handle) || !ensure_plan(handle) || !ensure_window_phase(handle)) {
+  if (!ensure_buffers(handle) || !ensure_dft(handle) || !ensure_window_phase(handle)) {
     return 0;
   }
 
@@ -1791,7 +2025,7 @@ int ocudu_lowphy_puxch_rx_process_ci16_symbol_batch_ports(ocudu_lowphy_puxch_rx_
   const bool record_completion_event = (external_stream == nullptr);
   handle->active_nof_symbols         = nof_symbols;
   handle->stream = (external_stream != nullptr) ? static_cast<cudaStream_t>(external_stream) : handle->owned_stream;
-  if (!ensure_buffers(handle) || !ensure_plan(handle) || !ensure_window_phase(handle)) {
+  if (!ensure_buffers(handle) || !ensure_dft(handle) || !ensure_window_phase(handle)) {
     return 0;
   }
   handle->done_event_recorded = false;
