@@ -145,7 +145,7 @@ Two facts found while building it, both documented in
 - APER writes one presence bit per *declared* extension addition, so a PDU that
   carries an addition changes bytes when the grammar declares more additions.
   That is why patch 0001 regenerates some of libe3's pins, and why OCUDU's codec
-  writes three of libe3 0.6.0's twenty golden messages with a longer bitmap.
+  writes four of libe3 0.6.0's twenty golden messages with a longer bitmap.
 - asn1c's APER decoder skips only the first unknown extension addition of a
   SEQUENCE. OCUDU's asn1c build carries the fix
   (`cmake/modules/asn1c-patches/0001-aper-skip-every-unknown-extension-addition.patch`);

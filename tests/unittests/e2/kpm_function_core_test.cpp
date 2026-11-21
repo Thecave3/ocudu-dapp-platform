@@ -13,6 +13,7 @@
 #include "ocudu/e2/e2_du_factory.h"
 #include "ocudu/e2/e2sm/kpm_function_core.h"
 #include "ocudu/f1u/cu_up/f1u_bearer.h"
+#include "ocudu/instrumentation/seams/seam_drain_worker.h"
 #include "ocudu/ran_functions/e3_core_function.h"
 #include "fmt/format.h"
 #include <gtest/gtest.h>
@@ -528,6 +529,48 @@ TEST_F(kpm_function_core_test, a_du_without_rlc_metrics_does_not_offer_the_drb_m
     ASSERT_TRUE(pack_octet_pair(request.subscription_data, trigger_of(10), style1_action({"RRU.PrbAvailDl"})));
     EXPECT_NE(function->admit(e3_context, request).subscription, nullptr);
     du_core->set_ue_id_translator(nullptr);
+  }
+}
+
+// A DU that runs with its CU-UP offers the PDCP measurements. The PDCP seams are armed while a stream measures
+// them; every way a subscription ends (removal by the E2 agent on Delete, Modification, Delete Required or Reset, or
+// by E3) and the end of the core release them.
+TEST_F(kpm_function_core_test, the_pdcp_seams_are_armed_while_a_stream_measures_them)
+{
+  auto worker = std::make_shared<seams::seam_drain_worker>();
+  for (bool core_ends_first : {false, true}) {
+    kpm_function_core_config config{factory, nullptr};
+    config.pdcp_seams = worker;
+    auto du_core      = create_du_kpm_function_core(std::move(config));
+    du_core->set_ue_id_translator(&f1ap_ue_id_mapper);
+    auto function = create_e3_core_function({.ran_function_id = 14, .ran_function_name = "E3SM-KPM", .core = du_core});
+    ASSERT_NE(function, nullptr);
+    EXPECT_TRUE(seams::armed(seams::seam_id::bearer_identity));
+    EXPECT_FALSE(seams::armed(seams::seam_id::pdcp_dl));
+
+    e3ap_subscription_request request;
+    request.telemetry_identifiers = {1};
+    ASSERT_TRUE(pack_octet_pair(request.subscription_data, trigger_of(10), style1_action({"DRB.PdcpSduVolumeDL"})));
+    auto admitted = function->admit(e3_context, request);
+    ASSERT_NE(admitted.subscription, nullptr) << admitted.detail;
+    EXPECT_TRUE(seams::armed(seams::seam_id::pdcp_dl));
+    EXPECT_TRUE(seams::armed(seams::seam_id::pdcp_ul));
+    tick(30);
+    EXPECT_EQ(du_core->stats().nof_collections, 3U);
+
+    if (core_ends_first) {
+      function.reset();
+      du_core->set_ue_id_translator(nullptr);
+      du_core.reset();
+      EXPECT_FALSE(seams::armed(seams::seam_id::pdcp_dl));
+      EXPECT_FALSE(seams::armed(seams::seam_id::bearer_identity));
+      admitted.subscription.reset();
+    } else {
+      admitted.subscription.reset();
+      EXPECT_FALSE(seams::armed(seams::seam_id::pdcp_dl));
+      EXPECT_FALSE(seams::armed(seams::seam_id::pdcp_ul));
+      du_core->set_ue_id_translator(nullptr);
+    }
   }
 }
 
