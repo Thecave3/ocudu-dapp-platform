@@ -52,6 +52,17 @@ with E3Client("127.0.0.1", 36423, dapp_name="my-observer") as client:
 0.4.0 follows the agent of the bulk-data plane (`docs/dapp/e3_data_channel.md`). The by-reference API is
 unchanged for a caller: `subscribe(..., by_reference=True)`, records with their bulk field filled, `torn_reads`.
 
+- **A by-reference object that is read too late is lost to the client, and only the client can count it.** The
+  RAN sent the indication and keeps the row for a while (rows of the region times the interval between two
+  objects); a client that copies the row after that finds a later object in it, drops the indication and counts
+  it. `client.by_reference_reads` (a `ReadCounters`: `copied`, `overwritten`, `torn`, `unmapped`, `lost`,
+  `oldest_copied_ns`) counts the session, `client.by_reference_reads_of[subscription_id]` one subscription,
+  `SharedRegionReader.counters` one region; `client.torn_reads` stays the number of lost objects of all kinds.
+  The RAN's `dropped` does not move for them, and each is a gap in `indication_sequence`. The client copies a row
+  when the indication arrives from the socket, not when the application takes it, so what matters is how long
+  the application stays away from `next_indication()`. `oldest_copied_ns` approaching the lifetime of a row is
+  the warning.
+
 - **Shared regions arrive as file descriptors.** The default capabilities gain `dataChannel`. At setup the
   client connects the RAN's data channel (a local socket) with the one-time token of the setup response
   (`data_channel.py`, `DataChannelClient`); the RAN passes it the descriptor of every region its subscriptions
@@ -69,25 +80,6 @@ unchanged for a caller: `subscribe(..., by_reference=True)`, records with their 
 - **RAN events by reference**: `slot.snapshot` with `by_reference=True` returns the complete record (with
   its UE list) read from the region; `indication.by_reference` holds the descriptor.
 
-## Changes in 0.3.0
-
-The package keeps no separate changelog; this section is it. 0.3.0 follows the agent of
-`wg2_e3_convergence` and changes the API in these places (each is described further down):
-
-- **RAN functions are found by name.** `client.ran_function("E3SM-RC")` and
-  `setup_result.ran_function(...)`; the numbers 10, 11, 15 and 17 are the agent's defaults and its
-  configuration may change them. The `RAN_FUNCTION_*` constants remain as those defaults.
-- **xApp control handlers return their answer.** `on_xapp_control` returns `None`, `bytes` or an
-  `XAppControlAnswer` (`accept(outcome)` / `refuse(cause, detail, outcome)`). A handler that raises
-  no longer stops the receive loop; the control is answered negatively.
-- **Indication `sequence` is the agent's**, per (subscription, telemetry), from 1, and continues
-  through a modification. For function 10 it used to be the producer's publication number.
-- **An indication is decoded when the dApp takes it** (`next_indication()`), not while a procedure
-  waits for its answer.
-- **New service models:** `E3SM-RC` (slot-targeted slice quota, `radioTime` capability) and
-  `E3SM-OCUDU-RAN-EVENTS` (seam streams and `slot.snapshot`). Both refuse a cell they do not serve.
-- **A fragmented control that is refused is answered once.**
-
 ## One wire, capabilities instead of profiles
 
 There is one E3AP grammar and no profile to choose. A dApp states the optional features it
@@ -100,8 +92,39 @@ connection only when it is in both sets.
 | a subset, or `()` | that set (an empty set is still sent: it says "I know the shared grammar") | only what was granted; the rest behaves as below |
 | `None` | libe3 0.6.0's setup request, bit for bit (no set, no `dAppInstance` unless one is given) | the root grammar and the additions libe3 itself declares: no fragments (an object above 32 KiB is not delivered), no by-reference, no modification, functions without name / version / OID; refusal causes, the granted interval and `E3-ControlResponse` still work |
 
-`radioTime`, `dataChannel` and `serviceUpdate` are declared in the grammar but not implemented by
-this client, so it refuses to ask for them (`ValueError`).
+`radioTime` is implemented and asked for on request: `E3Client(capabilities=E3AP_SUPPORTED_CAPABILITIES)`. A RAN
+with a slot clock grants it. Indications then carry `radio_time`, `subscribe(..., time_alignment=TimeAlignment(N,
+phase))` puts a slot-aligned stream on the slot grid, and `control(..., target_time=, validity_slots=)` names the
+slot at which the RAN applies a control; the response carries `applied_time`, and a late control raises
+`E3ProtocolError` with cause `targetTimeMissed` and the slot the RAN saw.
+
+`dataChannel` and `serviceUpdate` are declared in the grammar but not implemented by this client, so it refuses
+to ask for them (`ValueError`).
+
+## RAN functions 15 and 17
+
+```python
+from ocudu_e3 import (E3Client, E3AP_SUPPORTED_CAPABILITIES, TimeAlignment, PolicyMember, PolicyRatioGroup,
+                      ran_events)
+
+with E3Client("127.0.0.1", 36423, capabilities=E3AP_SUPPORTED_CAPABILITIES) as client:
+    client.setup()
+    # Function 17, E3SM-OCUDU-RAN-EVENTS: RAN seams as typed records, and the slot snapshot on the slot grid.
+    client.subscribe(["slice.allocation", "fapi.crc"], ran_function_id=17, periodicity_us=20_000,
+                     subscription_data=ran_events.subscription_data(client.codec, rnti_filter=[0x4601]))
+    client.subscribe(["slot.snapshot"], ran_function_id=17, time_alignment=TimeAlignment(every_n_slots=20))
+    indication = client.next_indication()             # RanEventsIndication
+    for record in indication.records:                 # RanEvent: stream, cell, radio_time, sequence, dropped, fields
+        print(record.stream, record.radio_time, record.fields)
+    # Function 15, E3SM-RC (when the RAN enables it): slice PRB quota at a target slot, for 100 slots.
+    target = indication.records[-1].radio_time.advanced(200)
+    result = client.slice_prb_quota([PolicyRatioGroup([PolicyMember("00101", sst=1, sd=1)], min_ratio=20, max_ratio=60)],
+                                    target_time=target, validity_slots=100)
+    assert result.applied_time.same_slot(target)
+```
+
+The functions, their streams and parameters are described in `docs/dapp/e3_ran_functions.md`.
+`e3ap_test_server --synthetic-ran 1` serves both without a gNB, over a synthetic cell.
 
 ## Procedures on the shared grammar
 
@@ -181,6 +204,9 @@ for indication in client.indications(timeout=1.0):    # keeps running across a g
 | `ocudu_e3/e3ap.py` | `E3Client`: capabilities, procedures, fragment reassembly, indication iteration, control and management, reconnect |
 | `ocudu_e3/libe3.py` | libe3's own (vendored) grammar, for interoperability tests |
 | `ocudu_e3/telemetry.py` | Record dataclasses, `decode_indication`, `decode_store_publication` |
+| `ocudu_e3/radio_time.py` | `RadioTime`, `TimeAlignment`, time targets (E3AP `radioTime` capability) |
+| `ocudu_e3/ran_events.py` | RAN function 17: subscription parameters, `RanEvent` records, `RanEventsIndication` |
+| `ocudu_e3/rc.py` | RAN function 15: `PolicyMember`, `PolicyRatioGroup`, the control message and its outcome |
 | `ocudu_e3/management.py` | `ManagementRequest` builders and response normalization |
 | `ocudu_e3/cli.py` | `python3 -m ocudu_e3` |
 | `tests/test_e3ap_client.py` | Offline codec, negotiation and reconnect tests, plus live runs against `e3ap_test_server`, restarted under the client too (`ctest -R dapp_e3ap_python`) |

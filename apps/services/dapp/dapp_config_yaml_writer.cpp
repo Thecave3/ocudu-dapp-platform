@@ -156,6 +156,12 @@ void ocudu::app_services::fill_dapp_service_config_in_yaml_schema(YAML::Node&   
     e3ap["setup_timeout_ms"]               = config->e3ap_sctp->setup_timeout.count();
     e3ap["maximum_subscriptions_per_dapp"] = config->e3ap_sctp->maximum_subscriptions_per_dapp;
     e3ap["ran_identifier"]                 = config->e3ap_sctp->ran_identifier;
+    e3ap["ran_events"]                     = config->e3ap_sctp->ran_events;
+    e3ap["seam_poll_period_us"]            = config->e3ap_sctp->seam_poll_period.count();
+    e3ap["rc_control"]                     = config->e3ap_sctp->rc_control;
+    e3ap["rc_minimum_lead_slots"]          = config->e3ap_sctp->rc_minimum_lead_slots;
+    e3ap["rc_reports"]                     = config->e3ap_sctp->rc_reports;
+    e3ap["message_copy"]                   = config->e3ap_sctp->message_copy;
     if (!config->e3ap_sctp->allowed_peers.empty()) {
       YAML::Node peers = e3ap["allowed_peers"];
       for (const auto& peer : config->e3ap_sctp->allowed_peers) {

@@ -192,7 +192,7 @@ TEST(dapp_telemetry_publisher, publishes_crc_srs_dmrs_and_json_records)
   ASSERT_TRUE(store->subscribe(subscribe_request(5, telemetry_stream_pusch_dmrs_channel)));
   ASSERT_TRUE(store->subscribe(subscribe_request(6, telemetry_stream_gnb_metrics_json)));
 
-  publisher.on_pusch_crc({0x4601, slot_point{1, 3, 4}, false});
+  publisher.on_pusch_crc({0x4601, slot_point{1, 3, 4}, false, 5});
   std::vector<std::complex<float>> coefficients(2, {1.0F, 0.5F});
   srs_channel_diagnostic           srs;
   srs.rnti            = 0x4601;
@@ -222,6 +222,8 @@ TEST(dapp_telemetry_publisher, publishes_crc_srs_dmrs_and_json_records)
   auto crc = e3ap_codec::from_publication(first.interface_id, 0, 1, first.route_epoch, 0, metadata, tensor);
   ASSERT_TRUE(crc) << crc.detail;
   EXPECT_FALSE(std::get<pusch_crc_record>(crc.value->object).crc_ok);
+  ASSERT_TRUE(std::get<pusch_crc_record>(crc.value->object).nof_codeblocks);
+  EXPECT_EQ(*std::get<pusch_crc_record>(crc.value->object).nof_codeblocks, 5U);
 
   ASSERT_TRUE(drain_one(*store, make_id(4), metadata, tensor, first));
   auto channel = e3ap_codec::from_publication(first.interface_id, 0, 1, first.route_epoch, 0, metadata, tensor);

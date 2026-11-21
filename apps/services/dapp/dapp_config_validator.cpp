@@ -118,6 +118,13 @@ bool validate_sctp_carriers(const dapp_service_config& config)
       fmt::print("E3AP SCTP setup timeout, subscription bound, or RAN identifier is invalid.\n");
       return false;
     }
+    if (e3ap.seam_poll_period < std::chrono::microseconds(100) ||
+        e3ap.seam_poll_period > std::chrono::milliseconds(100) || e3ap.rc_minimum_lead_slots == 0 ||
+        e3ap.rc_minimum_lead_slots > 20480) {
+      fmt::print("E3AP SCTP seam poll period (100 us to 100 ms) or minimum lead of the RC controls (1 to 20480 slots) "
+                 "is invalid.\n");
+      return false;
+    }
     if (!config.portable_e3_data) {
       fmt::print("E3AP SCTP requires the portable_e3_data store.\n");
       return false;

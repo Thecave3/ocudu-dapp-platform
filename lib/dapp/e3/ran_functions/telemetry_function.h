@@ -8,6 +8,10 @@
 #include <memory>
 #include <vector>
 
+namespace ocudu {
+class slot_control_plane;
+} // namespace ocudu
+
 namespace ocudu::dapp::e3 {
 
 /// Parameters of the PHY data RAN function.
@@ -24,6 +28,8 @@ struct telemetry_function_config {
   uint32_t queue_depth_chunks{};
   /// Store lease requested for each stream.
   uint64_t lease_us{};
+  /// Slot control plane, to state the time of the slot of a record. May be null.
+  std::shared_ptr<slot_control_plane> slot_control;
 };
 
 /// Creates RAN function 10: subscriptions to the streams of the portable data store.

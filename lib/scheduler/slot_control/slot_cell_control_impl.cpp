@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: BSD-3-Clause-Open-MPI
 
 #include "slot_cell_control_impl.h"
+#include "host_time_sync.h"
 #include "ocudu/instrumentation/seams/seam_records.h"
 #include <algorithm>
 #include <cstddef>
@@ -69,9 +70,19 @@ __attribute__((no_sanitize("thread"))) void copy_snapshot(slot_snapshot& dst, co
   racy_copy(dst.ues, src.ues, dst.nof_ues * sizeof(slot_snapshot_ue));
 }
 
+/// Copies the slot clock of a snapshot that the scheduler may be overwriting. The caller validates the copy.
+__attribute__((no_sanitize("thread"))) void copy_snapshot_clock(slot_clock_reading&  dst,
+                                                                const slot_snapshot& src) noexcept
+{
+  racy_copy(&dst, &src.clock, sizeof(dst));
+}
+
 } // namespace
 
-slot_cell_control_impl::slot_cell_control_impl(du_cell_index_t cell_index_) : cell_idx(cell_index_) {}
+slot_cell_control_impl::slot_cell_control_impl(du_cell_index_t cell_index_) :
+  cell_idx(cell_index_), snapshots(std::make_unique<slot_snapshot[]>(snapshot_ring_size))
+{
+}
 
 bool slot_cell_control_impl::read_clock_without_realtime(slot_clock_reading& reading) const noexcept
 {
@@ -103,8 +114,24 @@ bool slot_cell_control_impl::read_clock(slot_clock_reading& reading) const noexc
   if (not read_clock_without_realtime(reading)) {
     return false;
   }
-  reading.realtime_ns = to_realtime_ns(reading.monotonic_ns);
+  // The callers of this method are not real-time threads: the kernel is asked at most once a second.
+  host_time_sync::refresh_if_stale(monotonic_now_ns());
+  fill_time_reference(reading);
   return true;
+}
+
+void slot_cell_control_impl::fill_time_reference(slot_clock_reading& reading) const noexcept
+{
+  reading.realtime_ns                 = to_realtime_ns(reading.monotonic_ns);
+  const host_time_sync_state sync     = host_time_sync::load();
+  reading.timing_source               = static_cast<slot_timing_source>(timing_source.load(std::memory_order_relaxed));
+  reading.max_error_us                = sync.max_error_us;
+  reading.sync_flags                  = (sync.synchronised ? slot_clock_sync::synchronised : 0U) |
+                         (sync.tai_known ? slot_clock_sync::tai_known : 0U);
+  reading.tai_ns = 0;
+  if (sync.synchronised and sync.tai_known) {
+    reading.tai_ns = reading.realtime_ns + static_cast<uint64_t>(sync.tai_offset_s) * 1'000'000'000ULL;
+  }
 }
 
 void slot_cell_control_impl::subscribe_snapshot() noexcept
@@ -122,23 +149,45 @@ void slot_cell_control_impl::unsubscribe_snapshot() noexcept
 bool slot_cell_control_impl::read_snapshot(slot_snapshot& snapshot) const noexcept
 {
   for (unsigned attempt = 0; attempt != max_read_attempts; ++attempt) {
-    const uint32_t seq = snapshot_seq.load();
+    const uint64_t seq = snapshot_seq.load();
     if (seq == 0) {
       return false;
     }
-    copy_snapshot(snapshot, snapshots[seq & 1U]);
-    // The check below must not run ahead of the copy.
-    std::atomic_thread_fence(std::memory_order_seq_cst);
-    if (snapshot_seq.load() == seq) {
+    if (read_snapshot(seq, snapshot)) {
       return true;
     }
   }
   return false;
 }
 
+bool slot_cell_control_impl::read_snapshot(uint64_t number, slot_snapshot& snapshot) const noexcept
+{
+  const uint64_t seq = snapshot_seq.load();
+  if (number == 0 or number > seq or seq - number >= SLOT_SNAPSHOT_HISTORY) {
+    return false;
+  }
+  copy_snapshot(snapshot, snapshots[number & snapshot_ring_mask]);
+  // The check below must not run ahead of the copy.
+  std::atomic_thread_fence(std::memory_order_seq_cst);
+  // The scheduler writes the entry of this snapshot once it has published SLOT_SNAPSHOT_HISTORY newer ones.
+  return snapshot_seq.load() - number < SLOT_SNAPSHOT_HISTORY;
+}
+
+bool slot_cell_control_impl::read_snapshot_clock(uint64_t number, slot_clock_reading& reading) const noexcept
+{
+  const uint64_t seq = snapshot_seq.load();
+  if (number == 0 or number > seq or seq - number >= SLOT_SNAPSHOT_HISTORY) {
+    return false;
+  }
+  copy_snapshot_clock(reading, snapshots[number & snapshot_ring_mask]);
+  // The check below must not run ahead of the copy.
+  std::atomic_thread_fence(std::memory_order_seq_cst);
+  return snapshot_seq.load() - number < SLOT_SNAPSHOT_HISTORY;
+}
+
 slot_snapshot& slot_cell_control_impl::begin_snapshot() noexcept
 {
-  slot_snapshot& entry = snapshots[(snapshot_seq.load(std::memory_order_relaxed) + 1) & 1U];
+  slot_snapshot& entry = snapshots[(snapshot_seq.load(std::memory_order_relaxed) + 1) & snapshot_ring_mask];
   std::memset(static_cast<void*>(&entry), 0, offsetof(slot_snapshot, slices));
   return entry;
 }
@@ -152,15 +201,24 @@ void slot_cell_control_impl::commit_snapshot() noexcept
 
 void slot_cell_control_impl::emit_clock_record(uint64_t slot_count, uint64_t monotonic_ns) const noexcept
 {
-  const slot_time          slot = to_slot_time(current_slot());
+  const slot_time    slot = to_slot_time(current_slot());
+  slot_clock_reading reading;
+  reading.monotonic_ns = monotonic_ns;
+  // The synchronisation state is the cached one: the scheduler thread does not ask the kernel.
+  fill_time_reference(reading);
+
   seams::slot_clock_record record{};
-  record.slot_count   = slot_count;
-  record.monotonic_ns = monotonic_ns;
-  record.realtime_ns  = to_realtime_ns(monotonic_ns);
-  record.hyper_sfn    = slot.hyper_sfn;
-  record.sfn          = slot.sfn;
-  record.slot         = slot.slot;
-  record.numerology   = slot.numerology;
+  record.slot_count    = slot_count;
+  record.monotonic_ns  = monotonic_ns;
+  record.realtime_ns   = reading.realtime_ns;
+  record.hyper_sfn     = slot.hyper_sfn;
+  record.sfn           = slot.sfn;
+  record.slot          = slot.slot;
+  record.numerology    = slot.numerology;
+  record.sync_flags    = reading.sync_flags;
+  record.tai_ns        = reading.tai_ns;
+  record.max_error_us  = reading.max_error_us;
+  record.timing_source = static_cast<uint8_t>(reading.timing_source);
 
   seams::seam_point where;
   where.cell       = static_cast<uint16_t>(cell_idx);

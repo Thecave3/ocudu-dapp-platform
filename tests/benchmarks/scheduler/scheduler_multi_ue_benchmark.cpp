@@ -6,6 +6,7 @@
 #include "scheduler_test_doubles.h"
 #include "tests/test_doubles/scheduler/cell_config_builder_profiles.h"
 #include "tests/test_doubles/scheduler/sched_result_copy.h"
+#include "tests/benchmarks/instrumentation/bench_observation.h"
 #include "tests/test_doubles/scheduler/scheduler_config_helper.h"
 #include "ocudu/adt/circular_vector.h"
 #include "ocudu/ocudulog/ocudulog.h"
@@ -159,7 +160,7 @@ public:
     builder_params(builder_params_),
     logger(ocudulog::fetch_basic_logger("SCHED")),
     pucch_res_mng(expert_cfg_.ue.max_pucchs_per_slot),
-    sch(create_scheduler(scheduler_config{expert_cfg, cfg_notif})),
+    sch(create_scheduler(scheduler_config{expert_cfg, cfg_notif, nullptr, observation.plane})),
     next_sl_tx(builder_params.scs_common, 0)
   {
     sched_cell_configuration_request_message cell_cfg_msg =
@@ -422,6 +423,8 @@ private:
 
   std::vector<sched_ue_creation_request_message> pending_splits;
 
+  /// Seams and slot control plane as an E3 agent would hold them, see \c bench_observation.
+  bench_observation            observation;
   sched_cfg_dummy_notifier     cfg_notif;
   sched_dummy_metric_notifier  metric_notif;
   scheduler_expert_config      expert_cfg;

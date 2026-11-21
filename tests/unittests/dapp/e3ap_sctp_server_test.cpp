@@ -2750,6 +2750,83 @@ TEST(dapp_e3ap_sctp_server, modification_delivers_objects_published_before_it_un
   EXPECT_EQ(server.server->metrics().indications_dropped, 0U);
 }
 
+TEST(dapp_e3ap_sctp_server, indication_sequence_and_dropped_objects_go_on_across_a_modification)
+{
+  fixture f;
+  auto    server = e3ap_sctp_server::create(&f.service, f.store, full_rate_config());
+  ASSERT_TRUE(server);
+  test_client peer(server.server->port());
+  ASSERT_TRUE(peer.setup());
+  // Every record, and the oldest dropped when the store queue of the stream (sixteen objects) is full.
+  telemetry_subscription_config stream;
+  stream.telemetry_id        = telemetry_id_pusch_crc;
+  stream.minimum_interval_ms = 0;
+  stream.drop_policy         = telemetry_drop_policy::drop_oldest;
+  telemetry_subscription_data data;
+  data.configs.push_back(stream);
+  auto request              = peer.crc_request();
+  request.subscription_data = *e3ap_codec::encode(data).value;
+  auto granted              = peer.subscribe(request);
+  ASSERT_TRUE(granted && granted->subscription_id);
+
+  struct stream_view {
+    uint64_t indications      = 0;
+    uint64_t dropped          = 0;
+    uint64_t last_publication = 0;
+  } view;
+  // Reads the indications up to the record of the given frame, and checks that they are numbered without a gap.
+  const auto read_until_frame = [&](uint16_t last_frame) {
+    while (true) {
+      auto indication = peer.receive_as<e3ap_indication_message>();
+      ASSERT_TRUE(indication) << "the record of frame " << last_frame << " did not arrive";
+      EXPECT_EQ(indication->sequence, std::optional<uint64_t>(++view.indications));
+      auto record = e3ap_codec::decode_telemetry(indication->protocol_data);
+      ASSERT_TRUE(record) << record.detail;
+      EXPECT_GE(record.value->dropped_objects, view.dropped) << "the loss count never goes back";
+      EXPECT_GT(record.value->sequence, view.last_publication);
+      view.dropped          = record.value->dropped_objects;
+      view.last_publication = record.value->sequence;
+      if (std::get<pusch_crc_record>(record.value->object).radio_slot.sfn == last_frame) {
+        return;
+      }
+    }
+  };
+  // A burst that the agent cannot drain in time: the store drops most of it.
+  const auto burst = [&f](uint16_t frame) {
+    for (unsigned slot = 0; slot != 200; ++slot) {
+      f.publisher->on_pusch_crc({0x4601, slot_point{1, frame, slot % 20}, true});
+    }
+  };
+  burst(1);
+  publish_crc(*f.publisher, {0x4601, slot_point{1, 2, 0}, true});
+  read_until_frame(2);
+  const uint64_t dropped_before = view.dropped;
+  ASSERT_GT(dropped_before, 0U) << "the burst did not overflow the store queue";
+  EXPECT_LT(view.indications, 201U);
+  // The indications are numbered without a gap although the store lost objects: the service model states that loss
+  // in the record, and the sequence of the record is the number that the producer gave the object.
+  EXPECT_GT(view.last_publication, view.indications);
+
+  e3ap_subscription_modification modification;
+  modification.dapp_identifier = peer.dapp_id;
+  modification.subscription_id = *granted->subscription_id;
+  modification.periodicity     = std::chrono::microseconds(500);
+  const uint32_t request_id    = peer.post(modification);
+  ASSERT_NE(request_id, 0U);
+  ASSERT_TRUE(wait_until([&] { return server.server->metrics().subscriptions_modified == 1; }));
+
+  // The store subscription behind the stream is a new one, and the store counts its drops from zero. The stream
+  // does not: its next record states the losses so far, and its indication is the next of the stream.
+  publish_crc(*f.publisher, {0x4601, slot_point{1, 3, 0}, true});
+  read_until_frame(3);
+  EXPECT_EQ(view.dropped, dropped_before);
+  burst(4);
+  publish_crc(*f.publisher, {0x4601, slot_point{1, 5, 0}, true});
+  read_until_frame(5);
+  EXPECT_GT(view.dropped, dropped_before);
+  EXPECT_EQ(server.server->metrics().indications_dropped, 0U);
+}
+
 TEST(dapp_e3ap_sctp_server, no_object_is_lost_or_doubled_while_a_subscription_is_modified_under_a_running_publisher)
 {
   fixture f;
@@ -3831,7 +3908,10 @@ TEST(dapp_e3ap_sctp_server, streams_fragmented_telemetry_indications_to_subscrib
       auto decoded = e3ap_codec::decode_telemetry(item.bytes);
       ASSERT_TRUE(decoded) << decoded.detail;
       EXPECT_EQ(decoded.value->telemetry_id, *indication->telemetry_identifier);
-      EXPECT_EQ(decoded.value->sequence, *indication->sequence);
+      // The agent numbers the indications of each telemetry of the subscription from one. The sequence of the
+      // record is the number that the producer gave the object, over all its streams.
+      EXPECT_EQ(*indication->sequence, 1U);
+      EXPECT_GE(decoded.value->sequence, 1U);
       decoded_by_id[decoded.value->telemetry_id]   = *decoded.value;
       fragments_by_id[decoded.value->telemetry_id] = indication->fragment_count;
       assemblies.erase(*indication->telemetry_identifier);

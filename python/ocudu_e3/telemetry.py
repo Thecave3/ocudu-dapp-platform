@@ -142,6 +142,7 @@ class PuschCrcRecord:
     rnti: int
     radio_slot: RadioSlot
     crc_ok: bool
+    nof_codeblocks: Optional[int] = None
 
 
 @dataclass
@@ -267,6 +268,15 @@ class TelemetryIndication:
     # fills the bulk field from the shared region, and keeps the descriptor
     # for callers that want a zero-copy view instead.
     by_reference: Optional[object] = None
+    #: ``E3-IndicationMessage.radioTime``: the slot of the record, when ``radioTime`` was granted.
+    radio_time: Optional[object] = None
+    subscription_id: Optional[int] = None
+    #: ``E3-IndicationMessage.sequence``: the number of the indication in this stream of its
+    #: subscription, counted by the RAN from one and through modifications. A gap is an indication
+    #: that was lost on the way. ``sequence`` above is the producer's number of the object, and
+    #: ``dropped_objects`` what the RAN lost before the indication was made. ``None`` from a
+    #: root-grammar RAN.
+    indication_sequence: Optional[int] = None
 
     @property
     def stream(self) -> str:
@@ -315,7 +325,12 @@ def _record_from_asn(kind: str, body: dict) -> TelemetryRecord:
             resource_elements=body["resourceElements"],
         )
     if kind == "puschCrc":
-        return PuschCrcRecord(rnti=body["rnti"], radio_slot=_slot(body["radioSlot"]), crc_ok=bool(body["crcOk"]))
+        return PuschCrcRecord(
+            rnti=body["rnti"],
+            radio_slot=_slot(body["radioSlot"]),
+            crc_ok=bool(body["crcOk"]),
+            nof_codeblocks=body.get("nofCodeblocks"),
+        )
     if kind == "srsChannel":
         return SrsChannelRecord(
             rnti=body["rnti"],
@@ -459,7 +474,7 @@ _HEADER = struct.Struct("<IHHQ")  # magic, version, kind, monotonic_ns
 _MAGIC = 0x3345544F
 _SLOT = struct.Struct("<HBB")
 _PUSCH_SYMBOLS = struct.Struct("<H" + "HBB" + "HBBBB" + "7f")
-_PUSCH_CRC = struct.Struct("<H" + "HBB" + "B3x")
+_PUSCH_CRC = struct.Struct("<H" + "HBB" + "BxH")
 _SRS = struct.Struct("<H" + "HBB" + "H" + "12B" + "7H" + "4f")
 #: srs_channel_metadata_v2 tail: pilot length, pilot symbols, reserved.
 _SRS_PILOTS = struct.Struct("<HBB")
@@ -559,7 +574,12 @@ def decode_store_publication(interface_id: int, metadata: bytes, tensor: bytes) 
         )
     if kind == 2:
         fields = _PUSCH_CRC.unpack(body)
-        return PuschCrcRecord(rnti=fields[0], radio_slot=RadioSlot(*fields[1:4]), crc_ok=bool(fields[4]))
+        return PuschCrcRecord(
+            rnti=fields[0],
+            radio_slot=RadioSlot(*fields[1:4]),
+            crc_ok=bool(fields[4]),
+            nof_codeblocks=fields[5] or None,
+        )
     if kind == 3:
         f = _SRS.unpack_from(body, 0)
         coefficients, pilots, reference = tensor, b"", b""

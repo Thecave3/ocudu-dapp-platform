@@ -44,8 +44,15 @@ TYPE_BYE = 5
 STATUS_ACCEPTED = 0
 
 
+BYE_OVERLOADED = 3
+
+
 class DataChannelError(RuntimeError):
     pass
+
+
+class DataChannelBusy(DataChannelError):
+    """The RAN had too many unauthenticated connections; the token was not spent."""
 
 
 def _address(path: str) -> str:
@@ -95,18 +102,31 @@ class DataChannelClient:
             channel.settimeout(timeout)
             channel.connect(_address(path))
             body = HELLO.pack(token, dapp_id, 0)
-            channel.send(HEADER.pack(MAGIC, VERSION, TYPE_HELLO, len(body)) + body)
             self._socket = channel
-            received = self._receive(timeout)
+            try:
+                channel.send(HEADER.pack(MAGIC, VERSION, TYPE_HELLO, len(body)) + body)
+            except OSError:
+                # A channel that is overloaded says so and closes at once: read its answer all the same.
+                received = self._receive(0.1)
+                if received is None:
+                    raise
+            else:
+                received = self._receive(timeout)
+        except DataChannelBusy:
+            raise
         except (OSError, DataChannelError) as error:
             self._socket = None
             channel.close()
             raise DataChannelError(f"cannot connect the data channel {path}: {error}") from error
+        if received is not None and received[2] >= 0:
+            os.close(received[2])
+        if received is not None and received[0] == TYPE_BYE and received[1][:1] == bytes([BYE_OVERLOADED]):
+            # Nothing was spent: the same token is good for another attempt.
+            self.disconnect()
+            raise DataChannelBusy("the data channel of the RAN is overloaded")
         if received is None or received[0] != TYPE_HELLO_ACK or len(received[1]) != HELLO_ACK.size:
             self.disconnect()
             raise DataChannelError("the RAN did not acknowledge the data channel hello")
-        if received[2] >= 0:
-            os.close(received[2])
         status, resume = HELLO_ACK.unpack(received[1])
         if status != STATUS_ACCEPTED:
             self.disconnect()

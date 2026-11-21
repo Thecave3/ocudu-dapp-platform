@@ -225,6 +225,58 @@ TEST(dapp_e3_shared_region, a_consumer_can_neither_write_nor_map_writable_nor_re
   ::munmap(mapped, bytes);
 }
 
+TEST(dapp_e3_shared_region, a_reader_counts_every_read_by_what_became_of_it)
+{
+  auto region = make_region("counted-1", 4096, 4);
+  ASSERT_NE(region, nullptr);
+  ocudu_e3_data_channel_region geometry{};
+  const auto                   descriptor = region->descriptor();
+  geometry.region_bytes                   = descriptor.region_bytes;
+  geometry.row_bytes                      = descriptor.row_bytes;
+  geometry.header_bytes                   = descriptor.header_bytes;
+  geometry.row_header_bytes               = 64;
+  geometry.nof_rows                       = descriptor.nof_rows;
+  geometry.layout_version                 = descriptor.layout_version;
+  e3_region_mapping mapping;
+  ASSERT_EQ(mapping.map(region->consumer_descriptor(), geometry), "");
+  EXPECT_EQ(mapping.counters().copied + mapping.counters().lost() + mapping.counters().invalid, 0U);
+
+  // Six objects into four rows: the first two rows hold the fifth and the sixth when the reader comes.
+  std::vector<e3_shared_region_write> written;
+  for (uint8_t i = 0; i != 6; ++i) {
+    const std::array<uint8_t, 8> tensor{i, i, i, i, i, i, i, i};
+    auto                         result = region->write(i, 1, 1, 0, tensor);
+    ASSERT_TRUE(result.has_value());
+    written.push_back(*result);
+  }
+  std::this_thread::sleep_for(std::chrono::milliseconds(2));
+  std::array<uint8_t, 8> copy{};
+  for (unsigned i = 0; i != 6; ++i) {
+    const auto result = mapping.read_checked(
+        written[i].row_index, written[i].byte_offset, written[i].byte_length, written[i].generation, copy.data());
+    EXPECT_EQ(result, i < 2 ? e3_region_read_result::overwritten : e3_region_read_result::copied) << "object " << i;
+    if (i >= 2) {
+      EXPECT_EQ(copy[0], i);
+    }
+  }
+  // A row that the writer is filling reads as taken, and a descriptor that names no row of the region as invalid.
+  ASSERT_TRUE(region->begin(7, 1, 1, 0, 8));
+  EXPECT_FALSE(
+      mapping.read(written[2].row_index, written[2].byte_offset, written[2].byte_length, written[2].generation, copy.data()));
+  region->abort();
+  EXPECT_EQ(mapping.read_checked(9, written[3].byte_offset, 8, written[3].generation, copy.data()),
+            e3_region_read_result::invalid);
+  const e3_region_read_counters& counters = mapping.counters();
+  EXPECT_EQ(counters.copied, 4U);
+  EXPECT_EQ(counters.overwritten, 3U);
+  EXPECT_EQ(counters.torn, 0U);
+  EXPECT_EQ(counters.invalid, 1U);
+  EXPECT_EQ(counters.lost(), 3U);
+  // The oldest row copied was committed two milliseconds before the copy, and not seconds.
+  EXPECT_GE(counters.oldest_copied_ns, 2'000'000U);
+  EXPECT_LT(counters.oldest_copied_ns, 5'000'000'000U);
+}
+
 TEST(dapp_e3_shared_region, a_retired_region_fails_every_reader_and_takes_no_write)
 {
   auto region = make_region("retired-1");
@@ -517,6 +569,32 @@ TEST(dapp_e3_data_channel, a_peer_that_does_not_read_or_does_not_speak_is_droppe
   ASSERT_TRUE(server.wait_connected(62));
   ::close(dead);
   EXPECT_TRUE(server.wait_connected(62, false));
+}
+
+TEST(dapp_e3_data_channel, connections_beyond_the_bound_are_told_to_try_again_and_keep_their_token)
+{
+  e3_data_channel_config config;
+  config.maximum_pending_connections = 2;
+  config.hello_timeout               = std::chrono::milliseconds(300);
+  served_channel server(config);
+  const auto     token = server.token(65, 4);
+  // Two connections that say nothing fill the bound.
+  const int first  = raw_connect(server.path());
+  const int second = raw_connect(server.path());
+  ASSERT_GE(first, 0);
+  ASSERT_GE(second, 0);
+  for (unsigned attempt = 0; attempt != 2000 && server.metrics().live_connections != 2; ++attempt) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  e3_data_channel_client client;
+  EXPECT_EQ(client.connect(server.path(), token, 4), "data channel overloaded");
+  EXPECT_GE(server.metrics().connections_refused, 1U);
+  // The silent ones time out; the token was not spent.
+  EXPECT_TRUE(closed_by_peer(first));
+  EXPECT_TRUE(closed_by_peer(second));
+  EXPECT_EQ(client.connect(server.path(), token, 4), "");
+  ::close(first);
+  ::close(second);
 }
 
 TEST(dapp_e3_data_channel, a_peer_of_another_user_is_refused_when_the_user_is_enforced)

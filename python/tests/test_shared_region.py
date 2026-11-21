@@ -38,6 +38,38 @@ class SharedRegionTests(unittest.TestCase):
                 self.assertIsNone(reader.read(self.desc))
             self.assertIsNone(reader.read(dataclasses.replace(self.desc, generation=4)))
 
+    def test_every_read_is_counted_by_what_became_of_it(self):
+        import time
+        from ocudu_e3.shared_region import READ_COPIED, READ_OVERWRITTEN, READ_TORN, READ_UNMAPPED, ReadCounters
+
+        with self.reader() as reader:
+            self.assertEqual(reader.counters, ReadCounters())
+            self.assertEqual(reader.read_checked(self.desc), (b"data", READ_COPIED))
+            # The writer took the row during the copy.
+            with patch.object(reader, "_row_generation", side_effect=[2, 4]):
+                self.assertEqual(reader.read_checked(self.desc), (None, READ_TORN))
+            # The writer published a later object in the row, 5 ms ago: the descriptor of the first one comes too
+            # late, the descriptor of the new one is good and states the age of its row.
+            with open(self.path, "r+b") as backing:
+                header = bytearray(ROW_HEADER.size)
+                ROW_HEADER.pack_into(header, 0, 4, 2, 4, 1, 0, 0, time.time_ns() - 5_000_000, 1)
+                backing.seek(64)
+                backing.write(header)
+                backing.seek(128)
+                backing.write(b"next")
+            self.assertEqual(reader.read_checked(self.desc), (None, READ_OVERWRITTEN))
+            self.assertIsNone(reader.read(self.desc))
+            self.assertEqual(reader.read_checked(dataclasses.replace(self.desc, generation=4)), (b"next", READ_COPIED))
+            counters = reader.counters
+            self.assertEqual((counters.copied, counters.overwritten, counters.torn, counters.unmapped), (2, 2, 1, 0))
+            self.assertEqual(counters.lost, 3)
+            self.assertGreaterEqual(counters.oldest_copied_ns, 5_000_000)
+            self.assertLess(counters.oldest_copied_ns, 5_000_000_000)
+            self.assertEqual(reader.last_read_age_ns, counters.oldest_copied_ns)
+        # A reader whose region is gone counts what it is still asked to read.
+        self.assertEqual(reader.read_checked(self.desc), (None, READ_UNMAPPED))
+        self.assertEqual((reader.counters.unmapped, reader.counters.lost), (1, 4))
+
     def test_rejects_odd_zero_and_overflow_generation(self):
         with self.reader() as reader:
             for generation in (0, 1, 3, -2, 2**64):

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: BSD-3-Clause-Clear
 
 #include "telemetry_function.h"
+#include "radio_clock.h"
 #include "ocudu/dapp/e3/e3ap_codec.h"
 #include "ocudu/dapp/e3/e3ap_sctp_server.h"
 #include "ocudu/dapp/e3/shared_region.h"
@@ -76,6 +77,11 @@ struct stream_binding {
   /// Route epoch and sequence up to which the binding this one replaced took objects: the store
   /// handed them to both while the subscription was modified, and this one passes them over.
   std::optional<std::pair<uint64_t, uint64_t>> taken_by_predecessor;
+  /// Drop counter of the store subscription at the last poll. The store counts from zero for each subscription.
+  uint64_t store_dropped{};
+  /// Objects lost by the store subscriptions that this one continues: those of the bindings that a modification
+  /// replaced, and its own before a lapse of its lease.
+  uint64_t dropped_before{};
 
   /// True for an object the replaced binding took. The queue is in publication order, so the
   /// first object after those ends the overlap.
@@ -547,12 +553,25 @@ portable_drop_policy to_store_policy(telemetry_drop_policy policy) noexcept
   return portable_drop_policy::coalesce_latest;
 }
 
+/// Reads the slot of a telemetry record, when its kind has one.
+struct radio_slot_reader {
+  template <typename Record>
+  auto operator()(const Record& record) const -> decltype(std::optional<telemetry_radio_slot_value>(record.radio_slot))
+  {
+    return record.radio_slot;
+  }
+  std::optional<telemetry_radio_slot_value> operator()(const gnb_metrics_json_record&) const { return std::nullopt; }
+  std::optional<telemetry_radio_slot_value> operator()(const class_c_portable_record&) const { return std::nullopt; }
+};
+
 /// Streams of the portable data store that one subscription holds.
 class telemetry_subscription final : public e3_subscription, private ring_reader
 {
 public:
-  telemetry_subscription(std::shared_ptr<portable_data_store> store_, uint32_t maximum_payload_bytes_) :
-    store(std::move(store_)), maximum_payload_bytes(maximum_payload_bytes_)
+  telemetry_subscription(std::shared_ptr<portable_data_store> store_,
+                         uint32_t                             maximum_payload_bytes_,
+                         const radio_clock&                   clock_) :
+    store(std::move(store_)), maximum_payload_bytes(maximum_payload_bytes_), clock(clock_)
   {
   }
 
@@ -597,11 +616,17 @@ public:
         auto polled = store->poll(binding.store_id, 8);
         if (!polled) {
           if (polled.code == portable_subscription_code::not_found) {
-            // The lease lapsed (for example while the association was stalled); renew.
+            // The lease lapsed (for example while the association was stalled); renew. The store counts the drops of
+            // the renewed subscription from zero: the count of the stream goes on.
             static_cast<void>(store->subscribe(binding.store_request));
             binding.assembly.reset();
+            binding.dropped_before += binding.store_dropped;
+            binding.store_dropped = 0;
           }
           break;
+        }
+        if (polled.subscription) {
+          binding.store_dropped = polled.subscription->dropped_objects;
         }
         if (polled.chunks.empty()) {
           break;
@@ -892,7 +917,7 @@ class telemetry_function final : public e3_ran_function
 {
 public:
   telemetry_function(std::shared_ptr<portable_data_store> store_, telemetry_function_config config_) :
-    store(std::move(store_)), config(std::move(config_))
+    store(std::move(store_)), config(std::move(config_)), clock(config.slot_control)
   {
     telemetry_ran_function_data data;
     data.streams               = config.streams;
@@ -921,6 +946,11 @@ public:
   e3_subscription_admission admit(const e3_subscription_context&   context,
                                   const e3ap_subscription_request& request) override
   {
+    if (request.time_alignment) {
+      return e3_subscription_admission::refuse(e3ap_cause::invalid_request,
+                                               "the streams of this RAN function follow the events of the PHY and "
+                                               "cannot be slot aligned");
+    }
     telemetry_subscription_data data;
     if (!request.subscription_data.empty()) {
       auto decoded = e3ap_codec::decode_subscription(request.subscription_data);
@@ -932,7 +962,7 @@ public:
     }
 
     // The destructor of a subscription that is refused half way returns its streams to the store.
-    auto     created    = std::make_unique<telemetry_subscription>(store, config.maximum_payload_bytes);
+    auto     created    = std::make_unique<telemetry_subscription>(store, config.maximum_payload_bytes, clock);
     uint64_t granted_us = 0;
     if (context.regions != nullptr) {
       // Every subscription by reference follows the one ring of the function, whose region the agent lends.
@@ -1053,6 +1083,7 @@ private:
 
   std::shared_ptr<portable_data_store> store;
   telemetry_function_config            config;
+  radio_clock                          clock;
   e3ap_ran_function_definition         function;
   /// Ring of the subscriptions by reference. It lives while one of them does.
   std::weak_ptr<bulk_ring> ring;

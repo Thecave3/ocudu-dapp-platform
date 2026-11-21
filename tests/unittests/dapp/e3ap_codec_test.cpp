@@ -422,6 +422,19 @@ TEST(dapp_e3ap_codec, telemetry_indications_round_trip_every_record_kind)
   decoded = e3ap_codec::decode_telemetry(*encoded.value);
   ASSERT_TRUE(decoded) << decoded.detail;
   EXPECT_TRUE(std::get<pusch_crc_record>(decoded.value->object).crc_ok);
+  // The code block count is an extension addition: absent unless the decoder reported it.
+  EXPECT_FALSE(std::get<pusch_crc_record>(decoded.value->object).nof_codeblocks);
+  const std::size_t bytes_without_count = encoded.value->size();
+  crc.nof_codeblocks                    = 37;
+  indication.object                     = crc;
+  encoded                               = e3ap_codec::encode(indication);
+  ASSERT_TRUE(encoded) << encoded.detail;
+  EXPECT_GT(encoded.value->size(), bytes_without_count);
+  decoded = e3ap_codec::decode_telemetry(*encoded.value);
+  ASSERT_TRUE(decoded) << decoded.detail;
+  ASSERT_TRUE(std::get<pusch_crc_record>(decoded.value->object).nof_codeblocks);
+  EXPECT_EQ(*std::get<pusch_crc_record>(decoded.value->object).nof_codeblocks, 37U);
+  EXPECT_TRUE(std::get<pusch_crc_record>(decoded.value->object).crc_ok);
 
   srs_channel_record srs;
   srs.rnti                = 0x4601;

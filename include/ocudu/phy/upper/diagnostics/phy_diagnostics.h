@@ -30,6 +30,8 @@ struct pusch_crc_diagnostic {
   uint16_t   rnti   = 0;
   slot_point slot   = {};
   bool       crc_ok = false;
+  /// Code blocks of the transport block, as the decoder reports them with the CRC. Zero when it reports none.
+  uint16_t nof_codeblocks = 0;
 };
 
 /// Everything an offline receiver needs to regenerate the DM-RS, descramble,
@@ -37,29 +39,39 @@ struct pusch_crc_diagnostic {
 /// the PUSCH processor PDU at capture time; MCS index/table are optional
 /// because the PHY PDU only carries them when the FAPI producer supplies them.
 struct pusch_grant_diagnostic {
-  uint8_t                 harq_id             = 0;
-  uint16_t                n_id                = 0; ///< Data scrambling identity (c_init = RNTI * 2^15 + n_id).
-  uint32_t                tbs_bytes           = 0; ///< Transport block size.
-  uint8_t                 rv                  = 0;
-  bool                    new_data            = true;
-  uint8_t                 ldpc_base_graph     = 1; ///< 1 or 2.
-  uint32_t                tbs_lbrm_bytes      = 0; ///< Limited-buffer rate-matching TB size.
-  bool                    mcs_known           = false;
-  uint8_t                 mcs_index           = 0;
-  uint8_t                 mcs_table           = 0; ///< 0 qam64, 1 qam256, 2 qam64LowSe (TS 38.214 tables 5.1.3.1-1..3).
-  bool                    transform_precoding = false;
-  uint16_t                n_rs_id             = 0; ///< DM-RS identity when transform precoding is enabled.
-  uint8_t                 cyclic_prefix       = 0; ///< 0 normal, 1 extended.
-  uint8_t                 start_symbol        = 0;
-  uint8_t                 nof_symbols         = 0;
-  uint16_t                dmrs_symbol_mask    = 0; ///< Bit l set when OFDM symbol l carries DM-RS.
-  uint8_t                 dmrs_type           = 1; ///< 1 or 2.
-  uint8_t                 nof_cdm_groups_without_data = 2;
-  uint16_t                dmrs_scrambling_id          = 0;
-  bool                    n_scid                      = false;
-  uint16_t                bwp_start_rb                = 0;
-  uint16_t                bwp_size_rb                 = 0;
-  std::array<uint8_t, 35> prb_mask{}; ///< CRB allocation mask, 275 bits, LSB-first per byte.
+  uint8_t harq_id = 0;
+  /// Data scrambling identity (c_init = RNTI * 2^15 + n_id).
+  uint16_t n_id = 0;
+  /// Transport block size.
+  uint32_t tbs_bytes = 0;
+  uint8_t  rv        = 0;
+  bool     new_data  = true;
+  /// 1 or 2.
+  uint8_t ldpc_base_graph = 1;
+  /// Limited-buffer rate-matching TB size.
+  uint32_t tbs_lbrm_bytes = 0;
+  bool     mcs_known      = false;
+  uint8_t  mcs_index      = 0;
+  /// 0 qam64, 1 qam256, 2 qam64LowSe (TS 38.214 tables 5.1.3.1-1..3).
+  uint8_t mcs_table           = 0;
+  bool    transform_precoding = false;
+  /// DM-RS identity when transform precoding is enabled.
+  uint16_t n_rs_id = 0;
+  /// 0 normal, 1 extended.
+  uint8_t cyclic_prefix = 0;
+  uint8_t start_symbol  = 0;
+  uint8_t nof_symbols   = 0;
+  /// Bit l set when OFDM symbol l carries DM-RS.
+  uint16_t dmrs_symbol_mask = 0;
+  /// 1 or 2.
+  uint8_t  dmrs_type                   = 1;
+  uint8_t  nof_cdm_groups_without_data = 2;
+  uint16_t dmrs_scrambling_id          = 0;
+  bool     n_scid                      = false;
+  uint16_t bwp_start_rb                = 0;
+  uint16_t bwp_size_rb                 = 0;
+  /// CRB allocation mask, 275 bits, LSB-first per byte.
+  std::array<uint8_t, 35> prb_mask{};
   uint8_t                 nof_rx_ports          = 0;
   uint8_t                 nof_layers            = 0;
   bool                    dc_present            = false;

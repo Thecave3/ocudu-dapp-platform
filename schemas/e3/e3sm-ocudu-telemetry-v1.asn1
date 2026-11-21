@@ -153,7 +153,10 @@ PuschCrcRecord ::= SEQUENCE {
   rnti      Rnti,
   radioSlot RadioSlot,
   crcOk     BOOLEAN,
-  ...
+  ...,
+  -- Code blocks of the transport block (TS 38.212 5.2.2), from the decoder with the CRC. Absent when the
+  -- decoder reports none. Added for the L1-KPM row cb_count (docs/dapp/nvidia_l1kpm_alignment.md).
+  nofCodeblocks INTEGER (1..65535) OPTIONAL
 }
 
 SrsChannelRecord ::= SEQUENCE {

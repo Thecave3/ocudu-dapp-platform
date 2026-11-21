@@ -46,6 +46,7 @@ set(SOURCES
 # Slot clock, slot snapshots and slot mailbox. A library of its own so that the consumers of the slot control plane
 # do not link the scheduler.
 add_library(ocudu_slot_control STATIC
+        slot_control/host_time_sync.cpp
         slot_control/slot_cell_control_impl.cpp
         slot_control/slot_mailbox.cpp
         slot_control/slot_control_plane_impl.cpp)

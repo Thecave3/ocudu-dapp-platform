@@ -90,6 +90,40 @@ void configure_e3ap_sctp(CLI::App& app, std::optional<dapp_e3ap_sctp_config>& co
       ->check(CLI::Range(1U, 1024U));
   add_option(app, "--ran_identifier", config->ran_identifier, "RAN identifier returned in E3 setup responses")
       ->capture_default_str();
+  add_option(app,
+             "--ran_events",
+             config->ran_events,
+             "Serve RAN function 17 (E3SM-OCUDU-RAN-EVENTS): RAN seams and slot snapshots for subscribed dApps")
+      ->capture_default_str();
+  app.add_option_function<uint32_t>(
+         "--seam_poll_period_us",
+         [&config](uint32_t value) { config->seam_poll_period = std::chrono::microseconds(value); },
+         "Period at which the records of the armed seams are handed to RAN function 17")
+      ->default_str(std::to_string(config->seam_poll_period.count()))
+      ->check(CLI::Range(100U, 100000U));
+  add_option(app,
+             "--rc_control",
+             config->rc_control,
+             "Serve RAN function 15 (E3SM-RC): dApps may set the PRB quota of slices at a target slot")
+      ->capture_default_str();
+  add_option(app,
+             "--rc_reports",
+             config->rc_reports,
+             "Serve the E2SM-RC REPORT services of the node (styles 2, 4 and 5; style 1 with message_copy) through RAN "
+             "function 15")
+      ->capture_default_str();
+  add_option(app,
+             "--message_copy",
+             config->message_copy,
+             "Offer copies of the RRC, F1AP, NGAP, E1AP and XnAP messages of the CU-CP (RAN function 17 stream "
+             "msg.copy, E2SM-RC REPORT style 1). The copies carry UE identities and NAS messages")
+      ->capture_default_str();
+  add_option(app,
+             "--rc_minimum_lead_slots",
+             config->rc_minimum_lead_slots,
+             "Smallest distance in slots between the arrival of a control of RAN function 15 and its target slot")
+      ->capture_default_str()
+      ->check(CLI::Range(1U, 20480U));
 }
 
 void configure_sensing_slots(CLI::App& app, std::optional<dapp_sensing_slots_config>& config)

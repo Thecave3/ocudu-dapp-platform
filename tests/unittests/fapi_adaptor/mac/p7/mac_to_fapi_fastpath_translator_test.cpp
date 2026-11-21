@@ -255,6 +255,7 @@ TEST_F(mac_to_fapi_translator_fixture, ul_tti_seam_emits_one_record_per_pdu_of_t
   ASSERT_EQ(seam.drain(), msg.pdus.size());
   unsigned nof_pusch = 0;
   unsigned nof_pucch = 0;
+  unsigned nof_srs   = 0;
   for (unsigned i = 0; i != msg.pdus.size(); ++i) {
     const seams::fapi_ul_tti_record& record = seam.records[i];
     EXPECT_EQ(seam.headers[i].cell, sector_id);
@@ -291,10 +292,21 @@ TEST_F(mac_to_fapi_translator_fixture, ul_tti_seam_emits_one_record_per_pdu_of_t
     } else if (const auto* srs = std::get_if<fapi::ul_srs_pdu>(&msg.pdus[i].pdu)) {
       EXPECT_EQ(record.rnti, static_cast<uint16_t>(srs->rnti));
       EXPECT_EQ(record.nof_symbols, srs->ofdm_symbols.length());
+      EXPECT_EQ(record.srs_nof_repetitions, static_cast<uint8_t>(srs->num_repetitions));
+      EXPECT_EQ(record.srs_resource_type, static_cast<uint8_t>(srs->resource_type));
+      EXPECT_EQ(record.srs_periodicity_slots, static_cast<uint16_t>(srs->t_srs));
+      EXPECT_EQ(record.srs_slot_offset, srs->t_offset);
+      EXPECT_GT(record.srs_nof_repetitions, 0U);
+      ++nof_srs;
+    }
+    if (record.pdu_type != seams::fapi_ul_tti_record::pdu_srs) {
+      EXPECT_EQ(record.srs_nof_repetitions, 0U) << "Only an SRS PDU states the SRS resource parameters";
+      EXPECT_EQ(record.srs_periodicity_slots, 0U);
     }
   }
   EXPECT_GT(nof_pusch, 0U);
   EXPECT_GT(nof_pucch, 0U);
+  EXPECT_GT(nof_srs, 0U);
 }
 
 TEST_F(mac_to_fapi_translator_fixture, tx_data_seam_emits_the_size_of_every_transport_block)

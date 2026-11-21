@@ -664,3 +664,48 @@ TEST_F(slot_mailbox_test, concurrent_submitters_get_exactly_one_outcome_per_queu
 }
 
 } // namespace
+
+// Every kind of actuation reaches seam slot.control_applied with its kind, the slot of its application and its target:
+// a sensing task of E3SM-ISAC (a quiet window) as much as a slice allocation.
+TEST_F(slot_mailbox_test, control_applied_seam_states_the_kind_of_a_sensing_actuation)
+{
+  struct collector final : seams::seam_record_visitor {
+    void on_record(const seams::seam_record_header& header, span<const uint8_t> payload) noexcept override
+    {
+      seams::slot_control_applied_record record;
+      ASSERT_EQ(payload.size(), sizeof(record));
+      std::memcpy(&record, payload.data(), sizeof(record));
+      headers.push_back(header);
+      records.push_back(record);
+    }
+    std::vector<seams::seam_record_header>          headers;
+    std::vector<seams::slot_control_applied_record> records;
+  } records;
+  seams::seam_registry& registry = seams::seam_registry::instance();
+  registry.drain(seams::seam_id::slot_control_applied, records);
+  records.headers.clear();
+  records.records.clear();
+  ASSERT_TRUE(registry.arm(seams::seam_id::slot_control_applied));
+
+  run_slot();
+  const uint64_t base = now_count();
+  ASSERT_EQ(control.submit(client, make_quiet_window(31, 10, 6, slot_target::after(3), 2, 0)).status,
+            slot_submit_status::queued);
+  for (unsigned i = 0; i != 6; ++i) {
+    run_slot();
+  }
+  registry.disarm(seams::seam_id::slot_control_applied);
+  registry.drain(seams::seam_id::slot_control_applied, records);
+
+  ASSERT_EQ(records.records.size(), 2U);
+  EXPECT_EQ(records.records[0].request_id, 31U);
+  EXPECT_EQ(records.records[0].kind, static_cast<uint8_t>(slot_actuation_kind::quiet_window));
+  EXPECT_EQ(records.records[0].result, static_cast<uint8_t>(slot_actuation_result::applied));
+  EXPECT_EQ(records.records[0].slot_count, base + 3);
+  EXPECT_EQ(records.records[0].target_slot_count, base + 3);
+  EXPECT_EQ(records.headers[0].cell, 1U);
+  // The validity of two slots ends with a revert of the same kind.
+  EXPECT_EQ(records.records[1].kind, static_cast<uint8_t>(slot_actuation_kind::quiet_window));
+  EXPECT_EQ(records.records[1].result, static_cast<uint8_t>(slot_actuation_result::reverted));
+  EXPECT_EQ(records.records[1].slot_count, base + 5);
+}

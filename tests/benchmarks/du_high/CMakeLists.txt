@@ -11,6 +11,8 @@ include_directories(../../..)
 add_executable(du_high_benchmark du_high_benchmark.cpp)
 target_link_libraries(du_high_benchmark
   ocudu_du_high
+  ocudu_slot_control
+  ocudu_seams
   f1ap_du_test_helpers
   pdcp_test_doubles
   sched_test_doubles

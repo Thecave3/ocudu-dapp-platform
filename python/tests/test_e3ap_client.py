@@ -848,6 +848,19 @@ class OfflineCodecTests(unittest.TestCase):
         self.assertAlmostEqual(complex(samples[0]).real, 1.0)
         self.assertAlmostEqual(complex(samples[1]).imag, 0.25)
 
+    def test_pusch_crc_record_carries_the_code_block_count_when_the_decoder_reports_it(self):
+        base = {"telemetryId": 2, "cellId": 0, "sequence": u64(1), "routeEpoch": u64(1), "monotonicNs": u64(1),
+                "droppedObjects": u64(0)}
+        body = {"rnti": 0x4601, "radioSlot": {"sfn": 1, "slot": 2, "numerology": 1}, "crcOk": False}
+        without = self.codec.encode("Telemetry-IndicationData", {**base, "object": ("puschCrc", body)})
+        self.assertIsNone(ocudu_e3.decode_indication(self.codec, without).record.nof_codeblocks)
+        with_count = self.codec.encode(
+            "Telemetry-IndicationData", {**base, "object": ("puschCrc", {**body, "nofCodeblocks": 37})})
+        record = ocudu_e3.decode_indication(self.codec, with_count).record
+        self.assertIsInstance(record, PuschCrcRecord)
+        self.assertEqual(record.nof_codeblocks, 37)
+        self.assertFalse(record.crc_ok)
+
     def test_store_metadata_layout_matches_the_host_records(self):
         header = struct.pack("<IHHQ", 0x3345544F, 1, 2, 123)
         body = struct.pack("<HHBBB3x", 0x4601, 10, 5, 1, 1)
@@ -1218,6 +1231,14 @@ class LiveAgentTests(LiveCase):
             self.assertEqual(row["byte_length"], seen.by_reference.byte_length)
             self.assertEqual(row["sequence"], seen.sequence)
             self.assertEqual(client.torn_reads, 0)
+            # Every read is counted, for the client and for the subscription, with the age of the oldest row copied.
+            reads = client.by_reference_reads
+            self.assertGreaterEqual(reads.copied, 1)
+            self.assertEqual((reads.overwritten, reads.torn, reads.unmapped, reads.lost), (0, 0, 0, 0))
+            self.assertGreater(reads.oldest_copied_ns, 0)
+            self.assertLess(reads.oldest_copied_ns, 5_000_000_000)
+            self.assertEqual(client.by_reference_reads_of[subscription.subscription_id].copied, reads.copied)
+            self.assertEqual(subscription.region_reader.counters.copied, reads.copied)
             self.assertIsNotNone(seen.by_reference.lease_expiry_ns)
             reader = subscription.region_reader
             client.unsubscribe(subscription)
@@ -1225,6 +1246,50 @@ class LiveAgentTests(LiveCase):
             self.assertIsNone(subscription.region_reader)
             self.assertTrue(reader.closed)
             self.assertEqual(client._data_channel.regions, {})
+
+    def test_a_by_reference_object_read_too_late_is_counted_by_the_client_and_shows_as_a_gap(self):
+        with self.client() as client:
+            client.setup()
+            subscription = client.subscribe(
+                ["pusch.symbols"], configs=[SubscriptionConfig("pusch.symbols", minimum_interval_ms=0)],
+                by_reference=True, minimum_by_reference_bytes=256,
+            )
+            rows = subscription.shared_region.nof_rows
+            # Read a few objects in time, then stop reading: the indications wait in the socket while the RAN
+            # goes round the rows of the region, several times.
+            sequences = []
+            dropped_by_ran = 0
+
+            def take(count, seconds):
+                nonlocal dropped_by_ran
+                deadline = time.monotonic() + seconds
+                taken = 0
+                while taken < count and time.monotonic() < deadline:
+                    indication = client.next_indication(timeout=0.2)
+                    if indication is None or not isinstance(indication.record, PuschSymbolsRecord):
+                        continue
+                    sequences.append(indication.indication_sequence)
+                    dropped_by_ran = max(dropped_by_ran, indication.dropped_objects)
+                    taken += 1
+                return taken
+
+            self.assertEqual(take(5, 10.0), 5)
+            self.assertEqual(client.torn_reads, 0)
+            time.sleep(0.4)
+            self.assertGreater(take(4 * rows, 10.0), 0)
+            reads = client.by_reference_reads
+            self.assertGreater(reads.overwritten, 0, "the client fell behind by more than the rows of the region")
+            # What the client could not read is counted by the client, by kind, and nowhere else.
+            self.assertEqual(client.torn_reads, reads.lost)
+            self.assertEqual(reads.lost, reads.overwritten + reads.torn + reads.unmapped)
+            self.assertEqual(client.by_reference_reads_of[subscription.subscription_id].lost, reads.lost)
+            self.assertEqual(subscription.region_reader.counters.overwritten, reads.overwritten)
+            # No object is delivered from a row that changed: every delivered one was copied whole.
+            self.assertEqual(reads.copied, len(sequences))
+            # Each object lost that way is a gap in the indication sequence of the stream. The RAN numbered and
+            # sent it, so it is not among the objects that the RAN states as dropped.
+            gaps = sum(later - earlier - 1 for earlier, later in zip(sequences, sequences[1:]))
+            self.assertEqual(gaps, reads.lost, f"sequence gaps {gaps}, lost by the reader {reads.lost}, dropped by the RAN {dropped_by_ran}")
 
     # -- data channel ------------------------------------------------------
     def by_reference(self, client, **kwargs):

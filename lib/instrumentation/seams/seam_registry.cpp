@@ -30,7 +30,7 @@ constexpr seam_descriptor seam_table[] = {
      seam_layer::scheduler,
      seam_trigger::slot,
      seam_cost::medium,
-     1,
+     2,
      sizeof(slot_clock_record),
      1024},
     {seam_id::slot_control_applied,

@@ -19,3 +19,24 @@ target_link_libraries(scheduler_slot_control_test
         gtest
         ocudu_gtest_main)
 gtest_discover_tests(scheduler_slot_control_test)
+
+# The scheduler of the test bench behind the E3 agent: slot-aligned snapshots and slot-targeted slice control, seen
+# from a dApp on SCTP.
+if (TARGET ocudu_dapp_e3_sctp)
+  add_executable(scheduler_e3_slot_control_test scheduler_e3_slot_control_test.cpp)
+  target_link_libraries(scheduler_e3_slot_control_test
+          ocudu_dapp_e3_sctp
+          ocudu_dapp_runtime
+          ocudu_sched
+          ocudu_slot_control
+          ocudu_seams
+          sched_config
+          scheduler_test_suite
+          scheduler_test_utils
+          sched_test_doubles
+          sched_rrm
+          ocudu_du_config_validators
+          gtest
+          ocudu_gtest_main)
+  gtest_discover_tests(scheduler_e3_slot_control_test PROPERTIES LABELS "sched;dapp;e3")
+endif ()

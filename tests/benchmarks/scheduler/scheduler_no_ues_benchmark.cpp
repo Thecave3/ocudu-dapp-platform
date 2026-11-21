@@ -5,6 +5,7 @@
 
 #include "lib/scheduler/config/cell_configuration.h"
 #include "scheduler_test_doubles.h"
+#include "tests/benchmarks/instrumentation/bench_observation.h"
 #include "tests/test_doubles/scheduler/scheduler_config_helper.h"
 #include "tests/unittests/scheduler/test_utils/config_generators.h"
 #include "tests/unittests/scheduler/test_utils/indication_generators.h"
@@ -45,12 +46,17 @@ static void parse_args(int argc, char** argv, bench_params& params)
 
 static std::unique_ptr<benchmarker> bm;
 
+/// Seams and slot control plane as an E3 agent would hold them, see \c bench_observation. Created in \c main(): the
+/// seam registry is not ready during the static initialization of another translation unit.
+static std::unique_ptr<bench_observation> observation;
+
 void benchmark_sib_scheduling()
 {
   sched_cfg_dummy_notifier       cfg_notif;
   sched_dummy_metric_notifier    metric_notif;
   std::unique_ptr<mac_scheduler> sch =
-      create_scheduler(scheduler_config{config_helpers::make_default_scheduler_expert_config(), cfg_notif});
+      create_scheduler(scheduler_config{
+          config_helpers::make_default_scheduler_expert_config(), cfg_notif, nullptr, observation->plane});
 
   // Add Cell.
   scheduler_expert_config                  sched_cfg = config_helpers::make_default_scheduler_expert_config();
@@ -76,7 +82,8 @@ void benchmark_rach_scheduling()
   sched_cfg_dummy_notifier       cfg_notif;
   sched_dummy_metric_notifier    metric_notif;
   std::unique_ptr<mac_scheduler> sch =
-      create_scheduler(scheduler_config{config_helpers::make_default_scheduler_expert_config(), cfg_notif});
+      create_scheduler(scheduler_config{
+          config_helpers::make_default_scheduler_expert_config(), cfg_notif, nullptr, observation->plane});
 
   // Add Cell.
   scheduler_expert_config                  sched_cfg = config_helpers::make_default_scheduler_expert_config();
@@ -131,7 +138,8 @@ int main(int argc, char** argv)
   bench_params params{};
   parse_args(argc, argv, params);
 
-  bm = std::make_unique<benchmarker>("scheduler", params.nof_repetitions);
+  bm          = std::make_unique<benchmarker>("scheduler", params.nof_repetitions);
+  observation = std::make_unique<bench_observation>();
 
   benchmark_sib_scheduling();
   const uint64_t sib_ns = bm->get_total_meas_time_ns();
@@ -144,4 +152,5 @@ int main(int argc, char** argv)
   fmt::print("mean ssb_sib {:.1f} ns\nmean ssb_sib_rach {:.1f} ns\n",
              static_cast<double>(sib_ns) / static_cast<double>(params.nof_repetitions),
              static_cast<double>(rach_ns) / static_cast<double>(params.nof_repetitions));
+  observation.reset();
 }

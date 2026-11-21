@@ -15,11 +15,48 @@ MANAGEMENT_SCHEMA = "e3sm-ocudu-dapp-mgmt-v1.asn1"
 E3AP_SCHEMA = "e3ap-shared-1.0.0.asn1"
 TELEMETRY_SCHEMA = "e3sm-ocudu-telemetry-v1.asn1"
 MANAGEMENT_CARRIER_SCHEMA = "e3sm-ocudu-dapp-mgmt-carrier-v1.asn1"
-ALL_SCHEMAS = (E3AP_SCHEMA, TELEMETRY_SCHEMA, MANAGEMENT_CARRIER_SCHEMA, MANAGEMENT_SCHEMA)
+RAN_EVENTS_SCHEMA = "e3sm-ocudu-ran-events-v1.asn1"
+ALL_SCHEMAS = (E3AP_SCHEMA, TELEMETRY_SCHEMA, MANAGEMENT_CARRIER_SCHEMA, MANAGEMENT_SCHEMA, RAN_EVENTS_SCHEMA)
 
 RAN_FUNCTION_TELEMETRY = 10
 RAN_FUNCTION_MANAGEMENT = 11
 MANAGEMENT_CONTROL_REQUEST = 1
+#: E3SM-OCUDU-RAN-EVENTS: the RAN seams and the slot snapshot.
+RAN_FUNCTION_RAN_EVENTS = 17
+
+#: Telemetry identifiers of RAN function 17.
+RAN_EVENTS_IDS = {
+    "ue.identity": 1,
+    "fapi.dl_tti": 2,
+    "fapi.ul_tti": 3,
+    "fapi.ul_dci": 4,
+    "fapi.tx_data": 5,
+    "fapi.crc": 6,
+    "fapi.uci": 7,
+    "fapi.srs": 8,
+    "fapi.rach": 9,
+    "fapi.rx_data": 10,
+    "slice.allocation": 11,
+    "seam.stats": 12,
+    "slot.snapshot": 13,
+    "sched.input": 14,
+    "sched.harq": 15,
+    "ue.lifecycle": 16,
+    "rrc.procedure": 17,
+    "ngap.procedure": 18,
+    "e1ap.bearer": 19,
+    "msg.copy": 20,
+    "pdcp.dl": 20,
+    "pdcp.ul": 21,
+    "rlc.dl": 22,
+    "rlc.ul": 23,
+    "pdcp.event": 24,
+    "rlc.event": 25,
+    "bearer.identity": 26,
+    "slot.clock": 28,
+    "slot.control_applied": 29,
+}
+RAN_EVENTS_NAMES = {value: key for key, value in RAN_EVENTS_IDS.items()}
 
 TELEMETRY_IDS = {
     "pusch.symbols": 1,
@@ -130,7 +167,7 @@ def _candidate_directories(explicit: str | os.PathLike[str] | None) -> Iterable[
 
 
 def locate_schemas(explicit_dir: str | os.PathLike[str] | None = None) -> list[Path]:
-    """Return the four E3 ASN.1 module paths, searching the usual locations.
+    """Return the E3 ASN.1 module paths, searching the usual locations.
 
     The search order is: the explicit directory, ``OCUDU_E3_SCHEMA_DIR``, the
     directory of ``OCUDU_DAPP_E3_SCHEMA``, the source tree relative to this

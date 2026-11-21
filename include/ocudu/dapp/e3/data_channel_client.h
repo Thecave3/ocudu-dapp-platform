@@ -15,6 +15,7 @@
 #include <cerrno>
 #include <cstddef>
 #include <cstring>
+#include <ctime>
 #include <map>
 #include <optional>
 #include <poll.h>
@@ -27,6 +28,38 @@
 #include <vector>
 
 namespace ocudu::dapp::e3 {
+
+/// What became of the attempt to copy the tensor that a descriptor names.
+enum class e3_region_read_result : uint8_t {
+  /// The tensor was copied whole.
+  copied,
+  /// The row held another object, or was being written, when the reader came to it: the reader was too late.
+  overwritten,
+  /// The writer took the row while the reader copied it. The copy is discarded.
+  torn,
+  /// The descriptor does not fit the region, or the region is not mapped.
+  invalid
+};
+
+/// \brief Counts of the reads of one region mapping.
+///
+/// An object that a reader could not copy is lost to that reader, and to nobody else: the RAN wrote and announced it,
+/// and counts no loss (its \c dropped and \c droppedObjects fields state what it could not make or send). The reader
+/// is the only place where such a loss can be counted. \c overwritten and \c torn are objects lost that way; each
+/// also shows as a gap in the sequence of the indications that the dApp delivers to its application.
+struct e3_region_read_counters {
+  uint64_t copied{0};
+  uint64_t overwritten{0};
+  uint64_t torn{0};
+  uint64_t invalid{0};
+  /// Largest age of a row at the time it was copied, in nanoseconds of the realtime clock: the time between the
+  /// commit of the row by the RAN and the copy. A reader whose value approaches the time after which the RAN takes a
+  /// row again (rows of the region x interval between two objects) is about to lose objects.
+  uint64_t oldest_copied_ns{0};
+
+  /// Objects that the RAN delivered by reference and this reader did not get.
+  uint64_t lost() const noexcept { return overwritten + torn; }
+};
 
 /// Read-only mapping of one shared region received on the data channel.
 class e3_region_mapping
@@ -43,6 +76,7 @@ public:
       reset();
       base       = other.base;
       geometry   = other.geometry;
+      counts     = other.counts;
       other.base = nullptr;
     }
     return *this;
@@ -55,6 +89,7 @@ public:
   std::string map(int descriptor, const ocudu_e3_data_channel_region& announced)
   {
     reset();
+    counts = {};
     struct stat info {};
     if (announced.layout_version != OCUDU_E3_SHARED_REGION_VERSION_V1 ||
         announced.header_bytes != OCUDU_E3_SHARED_REGION_HEADER_BYTES_V1 ||
@@ -93,27 +128,61 @@ public:
   /// \brief Copies the tensor that a descriptor names.
   ///
   /// \param row_index, byte_offset, byte_length, generation Fields of the E3-TensorDescriptor.
-  /// \return False when the descriptor does not fit the region or the row was rewritten (a torn read); \p out is
-  /// then unspecified.
+  /// \return False when the descriptor does not fit the region or the row was rewritten; \p out is then unspecified.
+  /// The object is lost to this reader, and \c counters() says how.
   bool read(uint32_t row_index, uint64_t byte_offset, uint64_t byte_length, uint64_t generation, uint8_t* out) const
   {
+    return read_checked(row_index, byte_offset, byte_length, generation, out) == e3_region_read_result::copied;
+  }
+
+  /// \brief Copies the tensor that a descriptor names and says what became of the attempt.
+  ///
+  /// The attempt is counted in \c counters(). It takes no lock and never waits for the writer.
+  e3_region_read_result read_checked(uint32_t row_index,
+                                     uint64_t byte_offset,
+                                     uint64_t byte_length,
+                                     uint64_t generation,
+                                     uint8_t* out) const
+  {
     if (base == nullptr || row_index >= geometry.nof_rows || generation == 0 || generation % 2 != 0) {
-      return false;
+      ++counts.invalid;
+      return e3_region_read_result::invalid;
     }
     const uint64_t row = geometry.header_bytes + geometry.row_bytes * row_index;
     if (byte_offset != row + geometry.row_header_bytes ||
         byte_length > geometry.row_bytes - geometry.row_header_bytes) {
-      return false;
+      ++counts.invalid;
+      return e3_region_read_result::invalid;
     }
     const auto* row_generation = reinterpret_cast<const uint64_t*>(base + row);
     if (__atomic_load_n(row_generation, __ATOMIC_ACQUIRE) != generation) {
-      return false;
+      // The writer has been here since the descriptor was made: a later object, or the end of the region.
+      ++counts.overwritten;
+      return e3_region_read_result::overwritten;
     }
+    ocudu_e3_shared_row_header_v1 row_header;
+    std::memcpy(&row_header, base + row, sizeof(row_header));
     std::memcpy(out, base + byte_offset, byte_length);
     // The copy counts only if the writer did not touch the row meanwhile.
     __atomic_thread_fence(__ATOMIC_SEQ_CST);
-    return __atomic_load_n(row_generation, __ATOMIC_ACQUIRE) == generation;
+    if (__atomic_load_n(row_generation, __ATOMIC_ACQUIRE) != generation) {
+      ++counts.torn;
+      return e3_region_read_result::torn;
+    }
+    ++counts.copied;
+    timespec now{};
+    if (::clock_gettime(CLOCK_REALTIME, &now) == 0) {
+      const uint64_t now_ns = static_cast<uint64_t>(now.tv_sec) * 1000000000ULL + static_cast<uint64_t>(now.tv_nsec);
+      if (row_header.realtime_ns != 0 && now_ns > row_header.realtime_ns &&
+          now_ns - row_header.realtime_ns > counts.oldest_copied_ns) {
+        counts.oldest_copied_ns = now_ns - row_header.realtime_ns;
+      }
+    }
+    return e3_region_read_result::copied;
   }
+
+  /// Returns the counts of the reads of this mapping since it was mapped.
+  const e3_region_read_counters& counters() const noexcept { return counts; }
 
 private:
   static constexpr uint64_t maximum_region_bytes = 256ULL * 1024 * 1024;
@@ -128,6 +197,8 @@ private:
 
   const uint8_t*               base{nullptr};
   ocudu_e3_data_channel_region geometry{};
+  /// Counts of the reads. A read does not change the mapping, so the counts are the mutable part of a const reader.
+  mutable e3_region_read_counters counts;
 };
 
 /// \brief dApp side of the E3 data channel.
@@ -204,8 +275,7 @@ public:
       disconnect();
       return send_error;
     }
-    received message;
-    if (!receive(message, timeout_ms) || message.header.type != OCUDU_E3_DATA_CHANNEL_HELLO_ACK ||
+    if (!answered || message.header.type != OCUDU_E3_DATA_CHANNEL_HELLO_ACK ||
         message.header.body_bytes != sizeof(ocudu_e3_data_channel_hello_ack)) {
       disconnect();
       return "no answer to the hello";
@@ -250,6 +320,7 @@ public:
         last_error = mapping.map(message.descriptor, region);
         ::close(message.descriptor);
         if (last_error.empty()) {
+          retire_counters(name);
           regions[name] = std::move(mapping);
         }
       } else if (message.header.type == OCUDU_E3_DATA_CHANNEL_REVOKE &&
@@ -257,8 +328,10 @@ public:
         ocudu_e3_data_channel_revoke revoke{};
         std::memcpy(&revoke, message.body.data(), sizeof(revoke));
         if (message.header.body_bytes == sizeof(revoke) + revoke.name_bytes) {
-          regions.erase(
-              std::string(reinterpret_cast<const char*>(message.body.data()) + sizeof(revoke), revoke.name_bytes));
+          const std::string name(
+              reinterpret_cast<const char*>(message.body.data()) + sizeof(revoke), revoke.name_bytes);
+          retire_counters(name);
+          regions.erase(name);
         }
       } else {
         // A bye, or a message that the protocol does not have.
@@ -281,6 +354,19 @@ public:
   std::size_t        nof_regions() const noexcept { return regions.size(); }
   const std::string& error() const noexcept { return last_error; }
 
+  /// \brief Returns the counts of the reads of every region of this session, the revoked ones included.
+  ///
+  /// \c lost() is the number of objects that the RAN delivered by reference and that this dApp did not copy in time.
+  /// The RAN cannot count them; a dApp reports or exports this value.
+  e3_region_read_counters read_counters() const noexcept
+  {
+    e3_region_read_counters total = retired;
+    for (const auto& item : regions) {
+      add(total, item.second.counters());
+    }
+    return total;
+  }
+
   /// Closes the connection and keeps the mappings.
   void disconnect() noexcept
   {
@@ -294,10 +380,32 @@ public:
   void close() noexcept
   {
     disconnect();
+    for (const auto& item : regions) {
+      add(retired, item.second.counters());
+    }
     regions.clear();
   }
 
 private:
+  static void add(e3_region_read_counters& total, const e3_region_read_counters& part) noexcept
+  {
+    total.copied += part.copied;
+    total.overwritten += part.overwritten;
+    total.torn += part.torn;
+    total.invalid += part.invalid;
+    total.oldest_copied_ns = part.oldest_copied_ns > total.oldest_copied_ns ? part.oldest_copied_ns
+                                                                             : total.oldest_copied_ns;
+  }
+
+  /// Keeps the counts of a mapping that is about to go.
+  void retire_counters(const std::string& name) noexcept
+  {
+    const auto found = regions.find(name);
+    if (found != regions.end()) {
+      add(retired, found->second.counters());
+    }
+  }
+
   struct received {
     ocudu_e3_data_channel_header                                    header{};
     std::array<uint8_t, OCUDU_E3_DATA_CHANNEL_MAXIMUM_PACKET_BYTES> body{};
@@ -368,6 +476,8 @@ private:
   int                                                    socket{-1};
   std::array<uint8_t, OCUDU_E3_DATA_CHANNEL_TOKEN_BYTES> resume{};
   std::map<std::string, e3_region_mapping>               regions;
+  /// Counts of the mappings that were unmapped.
+  e3_region_read_counters retired;
   std::string                                            last_error;
 };
 

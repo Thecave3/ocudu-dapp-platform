@@ -25,6 +25,7 @@ class phy_diagnostic_sink;
 class scheduler_dapp_hook_provider;
 class scheduler_dapp_interference_cache;
 class quiet_reservation_manager;
+class slot_control_plane;
 class upper_phy_dapp_hook_provider;
 
 namespace dapp {
@@ -61,6 +62,8 @@ struct dapp_service_cell_config {
   /// Uplink carrier center reported on E3 subscription records; zero when unknown.
   uint64_t rf_center_frequency_hz{};
   int64_t  cell_frequency_offset_hz{};
+  /// RBs of the downlink carrier, to which the PRB ratios of the slice policies apply.
+  uint16_t nof_dl_prbs{};
 };
 
 struct dapp_local_e3_config {
@@ -80,6 +83,20 @@ struct dapp_e3ap_sctp_config {
   uint32_t                  maximum_subscriptions_per_dapp{16};
   /// RAN identifier returned in setup responses; defaults to the gNB name.
   std::string ran_identifier{"ocudu-gnb"};
+  /// Serve RAN function 17 (E3SM-OCUDU-RAN-EVENTS): the RAN seams and the slot snapshot.
+  bool ran_events{true};
+  /// Period at which the seam drain worker hands the records of the armed seams to RAN function 17.
+  std::chrono::microseconds seam_poll_period{1000};
+  /// Serve RAN function 15 (E3SM-RC): dApps may set the PRB quota of slices. It is the authority of the function.
+  bool rc_control{false};
+  /// Serve the E2SM-RC REPORT services of the node through RAN function 15: call process outcome, UE information and
+  /// on-demand report, and message copy with \c message_copy.
+  bool rc_reports{false};
+  /// Offer the copies of the RRC, F1AP, NGAP, E1AP and XnAP messages of the CU-CP as encoded: stream msg.copy of RAN
+  /// function 17 and E2SM-RC REPORT style 1 of RAN function 15. The copies carry UE identities and NAS messages.
+  bool message_copy{false};
+  /// Smallest distance in slots between the arrival of a control of RAN function 15 and its target slot.
+  unsigned rc_minimum_lead_slots{2};
 };
 
 /// Uplink slots kept for spectrum sensing (dapp.sensing_slots): a repeating slot pattern on which the scheduler puts
@@ -201,6 +218,9 @@ struct dapp_service_config {
   /// Optional gNB-wide mutation authority. It must enqueue work onto the
   /// owning component's control executor.
   std::shared_ptr<dapp::e3::ran_control_handler> ran_control;
+  /// Slot control plane of the DU scheduler, shared with the E3AP endpoint. Set by the application when
+  /// \c e3ap_sctp is configured.
+  std::shared_ptr<slot_control_plane>            slot_control;
   dapp_class_c_process_config                    class_c_process;
   std::optional<dapp_portable_e3_data_config>    portable_e3_data;
   dapp_quiet_reservation_config                  quiet_reservation;
@@ -237,6 +257,8 @@ public:
   bool                                               has_embedded_e3() const noexcept;
   bool                                               has_local_e3() const noexcept;
   bool                                               has_e3ap_sctp() const noexcept;
+  /// Returns the SCTP port of the E3AP endpoint, or zero when the endpoint is not configured.
+  uint16_t e3ap_sctp_port() const noexcept;
 
   /// Upper-PHY diagnostic sink feeding the E3 telemetry streams; null when the
   /// portable E3 data store is not configured.

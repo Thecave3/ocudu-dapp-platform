@@ -605,6 +605,8 @@ struct pusch_crc_record {
   uint16_t                   rnti{};
   telemetry_radio_slot_value radio_slot{};
   bool                       crc_ok{};
+  /// Code blocks of the transport block (TS 38.212 5.2.2). Absent when the decoder reports none.
+  std::optional<uint16_t> nof_codeblocks;
 };
 
 struct srs_channel_record {

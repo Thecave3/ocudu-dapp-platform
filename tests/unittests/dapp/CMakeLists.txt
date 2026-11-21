@@ -88,7 +88,11 @@ if (ENABLE_E3)
       e3ap_asn1_codec_test.cpp
       telemetry_publisher_test.cpp
       e3ap_sctp_server_test.cpp
-      e3_data_channel_test.cpp)
+      e3_data_channel_test.cpp
+      e3_ran_function_test.cpp
+      e3_ran_events_codec_test.cpp
+      e3_ran_events_function_test.cpp
+      dapp_service_e3_wiring_test.cpp)
     target_link_libraries(dapp_runtime_test
       ocudu_dapp_e3_codec ocudu_dapp_e3_client ocudu_dapp_e3_local ocudu_dapp_e3ap_codec ocudu_dapp_e3_sctp)
     target_compile_definitions(dapp_runtime_test PRIVATE OCUDU_DAPP_TEST_LOCAL_E3=1)
@@ -130,6 +134,15 @@ if (ENABLE_E3)
           COMMAND ${DAPP_TEST_PYTHON_EXECUTABLE} ${PROJECT_SOURCE_DIR}/python/tests/test_e3ap_client.py
             --server $<TARGET_FILE:e3ap_test_server>)
         set_tests_properties(dapp_e3ap_python.cross_language PROPERTIES
+          ENVIRONMENT "OCUDU_E3_SCHEMA_DIR=${PROJECT_SOURCE_DIR}/schemas/e3"
+          TIMEOUT 120
+          LABELS "dapp;e3;python")
+        # RAN functions 15 and 17 in the Python client: codec vectors shared with the C++ tests, and the slot-aligned
+        # loop against the loopback agent.
+        add_test(NAME dapp_e3ap_python.ran_functions
+          COMMAND ${DAPP_TEST_PYTHON_EXECUTABLE} ${PROJECT_SOURCE_DIR}/python/tests/test_ran_events.py
+            --server $<TARGET_FILE:e3ap_test_server>)
+        set_tests_properties(dapp_e3ap_python.ran_functions PROPERTIES
           ENVIRONMENT "OCUDU_E3_SCHEMA_DIR=${PROJECT_SOURCE_DIR}/schemas/e3"
           TIMEOUT 120
           LABELS "dapp;e3;python")

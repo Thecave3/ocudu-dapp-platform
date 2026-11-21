@@ -36,8 +36,9 @@ struct e3_data_channel_config {
   std::chrono::milliseconds send_timeout{2000};
   /// Connections served at once.
   uint32_t maximum_connections{64};
-  /// Connections that have not presented a token yet.
-  uint32_t maximum_pending_connections{8};
+  /// Connections that have not presented a token yet. A connection beyond the bound is told that the channel is
+  /// overloaded and may try again.
+  uint32_t maximum_pending_connections{32};
 };
 
 /// Counters of the E3 data channel.

@@ -31,9 +31,11 @@ generate_ru_config(const std::variant<ru_sdr_unit_config, ru_ofh_unit_parsed_con
   }
 
   if (const auto* ru = std::get_if<ru_ofh_unit_parsed_config>(&ru_cfg)) {
+    // The real-time timing worker of the fronthaul counts the slots of the wall clock from the GPS epoch.
     return flexible_o_du_unit_config::ru_config{.config            = ru->config.metrics_cfg.metrics_cfg,
                                                 .enable_ru_metrics = ru->config.metrics_cfg.enable_ru_metrics,
-                                                .rx_gain_dB        = 0.F};
+                                                .rx_gain_dB        = 0.F,
+                                                .slot_timing       = slot_timing_source::host_clock_gps_epoch};
   }
 
   return {};

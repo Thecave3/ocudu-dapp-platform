@@ -9,11 +9,11 @@ set_directory_properties(PROPERTIES LABELS "sched|rtsan")
 include_directories(../../..)
 
 add_executable(scheduler_no_ues_benchmark scheduler_no_ues_benchmark.cpp)
-target_link_libraries(scheduler_no_ues_benchmark ocudu_sched scheduler_test_utils ocudulog sched_config)
+target_link_libraries(scheduler_no_ues_benchmark ocudu_sched ocudu_slot_control ocudu_seams scheduler_test_utils ocudulog sched_config)
 add_test(scheduler_no_ues_benchmark scheduler_no_ues_benchmark)
 
 add_executable(scheduler_multi_ue_benchmark scheduler_multi_ue_benchmark.cpp)
-target_link_libraries(scheduler_multi_ue_benchmark ocudu_sched sched_test_doubles sched_rrm ocudulog sched_config)
+target_link_libraries(scheduler_multi_ue_benchmark ocudu_sched ocudu_slot_control ocudu_seams sched_test_doubles sched_rrm ocudulog sched_config)
 add_test(scheduler_multi_ue_benchmark scheduler_multi_ue_benchmark)
 
 add_executable(slot_control_benchmark slot_control_benchmark.cpp)

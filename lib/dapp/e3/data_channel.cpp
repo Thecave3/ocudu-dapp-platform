@@ -238,6 +238,20 @@ struct e3_data_channel::implementation {
     return sent;
   }
 
+  /// Tells a peer why its connection ends, if it takes the packet at once.
+  static void say_bye(int socket, uint8_t reason) noexcept
+  {
+    static_cast<void>(send_now(socket, make_bye(reason)));
+    // A socket that is closed with input unread resets the peer, which then loses the packet above. What the peer
+    // sent so far is taken off the socket first.
+    std::array<uint8_t, OCUDU_E3_DATA_CHANNEL_MAXIMUM_PACKET_BYTES> discarded{};
+    for (unsigned round = 0; round != 4; ++round) {
+      if (::recv(socket, discarded.data(), discarded.size(), MSG_DONTWAIT) <= 0) {
+        break;
+      }
+    }
+  }
+
   /// Closes a connection. With \p reason the peer is told first, if it takes the packet at once.
   void close_connection(int socket, std::optional<uint8_t> reason = std::nullopt) noexcept
   {
@@ -246,7 +260,7 @@ struct e3_data_channel::implementation {
       return;
     }
     if (reason) {
-      static_cast<void>(send_now(socket, make_bye(*reason)));
+      say_bye(socket, *reason);
     }
     if (found->second.authenticated) {
       const auto peer = peers.find(found->second.association_id);
@@ -342,7 +356,7 @@ struct e3_data_channel::implementation {
       if (peers.empty() || connections.size() >= config.maximum_connections ||
           pending >= config.maximum_pending_connections) {
         connections_refused.fetch_add(1, std::memory_order_relaxed);
-        static_cast<void>(send_now(socket.value(), make_bye(OCUDU_E3_DATA_CHANNEL_BYE_OVERLOADED)));
+        say_bye(socket.value(), OCUDU_E3_DATA_CHANNEL_BYE_OVERLOADED);
         continue;
       }
       epoll_event event{};

@@ -391,6 +391,10 @@ void set_object(Telemetry_Object_t& destination, const pusch_crc_record& source)
   set_u64(record.rnti, source.rnti);
   set_radio_slot(record.radioSlot, source.radio_slot);
   record.crcOk = source.crc_ok ? 1 : 0;
+  if (source.nof_codeblocks && *source.nof_codeblocks != 0) {
+    record.nofCodeblocks  = make_asn<long>();
+    *record.nofCodeblocks = *source.nof_codeblocks;
+  }
 }
 
 pusch_crc_record read_object(const PuschCrcRecord_t& source)
@@ -402,6 +406,9 @@ pusch_crc_record read_object(const PuschCrcRecord_t& source)
   result.rnti       = read_u16(source.rnti, "RNTI");
   result.radio_slot = read_radio_slot(source.radioSlot);
   result.crc_ok     = source.crcOk != 0;
+  if (source.nofCodeblocks != nullptr) {
+    result.nof_codeblocks = read_u16(*source.nofCodeblocks, "code block count");
+  }
   return result;
 }
 
@@ -1073,7 +1080,10 @@ codec_result<telemetry_indication> e3ap_codec::from_publication(uint32_t        
         record.rnti       = source.rnti;
         record.radio_slot = radio(source.radio_slot);
         record.crc_ok     = source.crc_ok != 0;
-        result.object     = record;
+        if (source.nof_codeblocks != 0) {
+          record.nof_codeblocks = source.nof_codeblocks;
+        }
+        result.object = record;
         break;
       }
       case telemetry_kind::srs_channel: {

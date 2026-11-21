@@ -89,7 +89,16 @@ struct slot_clock_record {
   uint16_t sfn;
   uint16_t slot;
   uint8_t  numerology;
-  uint8_t  reserved;
+  /// Synchronisation of the wall clock of the host: bit 0 synchronised, bit 1 TAI offset known.
+  uint8_t sync_flags;
+  /// TAI at the start of the decision, in nanoseconds since 1970-01-01T00:00:00 TAI, or 0 unless both bits of
+  /// \c sync_flags are set.
+  uint64_t tai_ns;
+  /// Estimated maximum error of the wall clock as the kernel states it, in microseconds, or 0.
+  uint32_t max_error_us;
+  /// Source of the slot boundaries: 0 the radio, 1 the wall clock of the host counted from the GPS epoch.
+  uint8_t timing_source;
+  uint8_t reserved[3];
 };
 
 /// \brief Record of seam \c slot.control_applied: the scheduler of a cell acted on a slot-targeted control.
@@ -108,7 +117,8 @@ struct slot_control_applied_record {
   uint64_t monotonic_ns;
   /// Result: 0 applied, 1 applied partially, 2 target slot missed, 3 reverted, 4 superseded, 5 discarded.
   uint8_t result;
-  /// Kind of the control: 1 slice allocation.
+  /// Kind of the control: 1 slice allocation, 2 quiet window, 3 sensing schedule, 4 logical channel delegation, 5 DL
+  /// grant set.
   uint8_t kind;
   /// Handle of the submitter, or 0xff.
   uint8_t  client;
@@ -265,7 +275,13 @@ struct fapi_ul_tti_record {
   uint8_t  prach_fd_index;
   uint8_t  prach_preamble_start;
   uint8_t  prach_nof_preambles;
-  uint16_t reserved;
+  /// SRS: repetition factor (1, 2 or 4) and time-domain behaviour of the resource (0 aperiodic, 1 semi-persistent,
+  /// 2 periodic), as the FAPI SRS PDU states them. Zero for the other PDU types.
+  uint8_t srs_nof_repetitions;
+  uint8_t srs_resource_type;
+  /// SRS: periodicity and slot offset of the resource, in slots. Meaningful for a resource that is not aperiodic.
+  uint16_t srs_periodicity_slots;
+  uint16_t srs_slot_offset;
 };
 
 /// \brief Record of seam \c fapi.ul_dci: one PDCCH PDU of an UL_DCI.request message.
@@ -788,8 +804,7 @@ struct msg_copy_record {
   static constexpr uint16_t valid_ran_ue_ngap_id       = 1U << 5U;
   static constexpr uint16_t valid_gnb_cu_cp_ue_e1ap_id = 1U << 6U;
   static constexpr uint16_t valid_gnb_cu_up_ue_e1ap_id = 1U << 7U;
-  static constexpr uint16_t valid_peer                 = 1U << 8U;
-  static constexpr uint16_t valid_srb                  = 1U << 9U;
+  static constexpr uint16_t valid_srb                  = 1U << 8U;
   /// Size of the fixed part.
   static constexpr size_t fixed_bytes = 64;
   /// [Implementation-defined] Largest number of octets of a message that a record holds.
@@ -805,11 +820,10 @@ struct msg_copy_record {
   uint16_t procedure_code;
   uint16_t valid;
   uint16_t crnti;
-  /// Index of the peer node in the CU-CP: DU index for F1AP and RRC, CU-UP index for E1AP, AMF index for NGAP.
-  uint16_t peer;
+  uint16_t reserved0;
   /// SRB of an RRC message.
   uint8_t srb;
-  uint8_t reserved0[3];
+  uint8_t reserved1[3];
   /// Length of the message in octets.
   uint32_t message_bytes;
   /// Octets of the message in \c message.
@@ -826,7 +840,7 @@ struct msg_copy_record {
   uint32_t gnb_cu_cp_ue_e1ap_id;
   /// gNB-CU-UP UE E1AP ID, as per TS 37.483.
   uint32_t gnb_cu_up_ue_e1ap_id;
-  uint32_t reserved1;
+  uint32_t reserved2;
   uint8_t  message[max_message_bytes];
 };
 static_assert(offsetof(msg_copy_record, message) == msg_copy_record::fixed_bytes, "Unexpected message copy layout");
