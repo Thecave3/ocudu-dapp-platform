@@ -128,6 +128,8 @@ void ocudu::fapi_adaptor::convert_pusch_fapi_to_phy(uplink_pdu_slot_repository::
   ue.mcs_descr.modulation       = fapi_pdu.qam_mod_order;
   ue.mcs_descr.target_code_rate = fapi_pdu.target_code_rate;
   ue.n_id                       = fapi_pdu.nid_pusch;
+  ue.mcs_index                  = fapi_pdu.mcs_index;
+  ue.mcs_table                  = fapi_pdu.mcs_table;
   ue.tbs_lbrm                   = fapi_pdu.tb_size_lbrm_bytes;
   ue.dmrs_ports                 = fapi_pdu.dmrs_ports;
 

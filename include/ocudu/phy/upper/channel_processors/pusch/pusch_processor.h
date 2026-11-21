@@ -16,6 +16,7 @@
 #include "ocudu/ran/dmrs/dmrs.h"
 #include "ocudu/ran/harq_id.h"
 #include "ocudu/ran/pusch/pusch_constants.h"
+#include "ocudu/ran/pusch/pusch_mcs.h"
 #include "ocudu/ran/rnti.h"
 #include "ocudu/ran/sch/ldpc_base_graph.h"
 #include "ocudu/ran/sch/sch_mcs.h"
@@ -152,6 +153,11 @@ public:
     ///
     /// The number of transmission layers is equal to the number of selected ports.
     dmrs_port_mask dmrs_ports;
+    /// MCS index and table as signalled by the scheduler. Informational only:
+    /// the PHY derives everything it needs from \c mcs_descr. Carried so
+    /// telemetry consumers can name the MCS without inferring it.
+    std::optional<uint8_t>         mcs_index;
+    std::optional<pusch_mcs_table> mcs_table;
   };
 
   /// \brief Collects the parameters of a single UE and its buffers.
@@ -169,6 +175,8 @@ public:
   /// The DM-RS sequence and the time-frequency allocation are common to all the UEs. Each UE has its own grant, given
   /// by \ref ue_specific_parameters.
   struct common_parameters {
+    /// DU-local cell identifier used for runtime attribution.
+    uint32_t cell_id = 0;
     /// Indicates the slot and numerology.
     slot_point slot;
     /// \brief Slot delay with which the message is processed.

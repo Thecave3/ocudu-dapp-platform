@@ -64,6 +64,47 @@
         "flags": {"type": "integer", "minimum": 0, "maximum": 3}
       }
     },
+    "srs_profile": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["max_rx_ports", "max_tx_ports", "max_sequence_length", "comb_mask"],
+      "properties": {
+        "max_rx_ports": {"type": "integer", "minimum": 1, "maximum": 8},
+        "max_tx_ports": {"type": "integer", "minimum": 1, "maximum": 4},
+        "max_sequence_length": {"type": "integer", "minimum": 1, "maximum": 1632},
+        "comb_mask": {"type": "integer", "minimum": 1, "maximum": 3}
+      }
+    },
+    "prach_profile": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["max_rx_ports", "format_mask", "restricted_set_mask"],
+      "properties": {
+        "max_rx_ports": {"type": "integer", "minimum": 1, "maximum": 8},
+        "format_mask": {"type": "integer", "minimum": 1, "maximum": 2047},
+        "restricted_set_mask": {"type": "integer", "minimum": 1, "maximum": 7}
+      }
+    },
+    "channel_emulator_profile": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["max_ports", "max_subcarriers", "direction_mask"],
+      "properties": {
+        "max_ports": {"type": "integer", "minimum": 1, "maximum": 8},
+        "max_subcarriers": {"type": "integer", "minimum": 1, "maximum": 3300},
+        "direction_mask": {"type": "integer", "minimum": 1, "maximum": 7}
+      }
+    },
+    "pucch_profile": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["max_rx_ports", "format_mask", "max_prb"],
+      "properties": {
+        "max_rx_ports": {"type": "integer", "minimum": 1, "maximum": 8},
+        "format_mask": {"type": "integer", "minimum": 1, "maximum": 31},
+        "max_prb": {"type": "integer", "minimum": 1, "maximum": 16}
+      }
+    },
     "interface": {
       "type": "object",
       "additionalProperties": false,
@@ -80,7 +121,11 @@
         "threading": {"enum": ["per_worker", "reentrant_shared", "serialized"]},
         "binding": {"enum": ["required", "optional"]},
         "capabilities": {"type": "integer", "minimum": 0},
-        "pusch_profile": {"$ref": "#/$defs/pusch_profile"}
+        "pusch_profile": {"$ref": "#/$defs/pusch_profile"},
+        "srs_profile": {"$ref": "#/$defs/srs_profile"},
+        "prach_profile": {"$ref": "#/$defs/prach_profile"},
+        "channel_emulator_profile": {"$ref": "#/$defs/channel_emulator_profile"},
+        "pucch_profile": {"$ref": "#/$defs/pucch_profile"}
       }
     }
   }

@@ -20,7 +20,9 @@ public:
     /// \brief SINR measured by the DM-RS channel estimator, in dB.
     ///
     /// Set only by demodulators that estimate the channel themselves, so that the estimator SINR can be reported
-    /// when no separate DM-RS channel estimator ran.
+    /// when no separate DM-RS channel estimator ran. It is independent of the post-equalization SINR and does not
+    /// include any decoding gain; it is left empty when the receiver bypasses the estimator without a qualified
+    /// replacement.
     std::optional<float> channel_estimator_sinr_dB;
     /// Measured EVM.
     std::optional<float> evm;

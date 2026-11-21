@@ -1559,7 +1559,6 @@ private:
   mutable bool                  host_shadow_valid{false};
   mutable bool                  host_pinned_valid{false};
   mutable unsigned              host_pinned_index{~0u};
-  mutable unsigned              host_shadow_from_index{~0u};
   mutable std::vector<cbf16_t>  host_shadow;
 
   static constexpr unsigned owned_snapshot_ring = 3;

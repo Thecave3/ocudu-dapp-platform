@@ -4,7 +4,7 @@
 # Portions of this file may implement 3GPP specifications, which may be subject to additional licensing requirements.
 
 
-add_library(ocudu_pucch_processor STATIC factories.cpp pucch_processor_impl.cpp)
+add_library(ocudu_pucch_processor STATIC factories.cpp pucch_processor_impl.cpp pucch_uci_decoding.cpp)
 
 add_library(ocudu_pucch_detector STATIC
         factories.cpp

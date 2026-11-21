@@ -24,8 +24,10 @@ class uplink_pdu_slot_repository_impl : private unique_uplink_pdu_slot_repositor
 public:
   /// Creates an uplink PDU slot repository.
   uplink_pdu_slot_repository_impl(uplink_resource_grid_controller& grid_controller_,
-                                  uplink_processor_fsm_notifier&   fsm_) :
-    grid_controller(grid_controller_), fsm_notifier(fsm_)
+                                  uplink_processor_fsm_notifier&   fsm_,
+                                  uint32_t                         cell_id_,
+                                  uint32_t                         producer_shard_) :
+    cell_id(cell_id_), producer_shard(producer_shard_), grid_controller(grid_controller_), fsm_notifier(fsm_)
   {
   }
 
@@ -59,7 +61,9 @@ public:
     unsigned end_symbol_index = pdu.common.start_symbol_index + pdu.common.nof_symbols - 1;
     ocudu_assert(end_symbol_index < MAX_NSYMB_PER_SLOT, "Invalid end symbol index {}.", end_symbol_index);
 
-    pusch_repository[end_symbol_index].push_back(pdu);
+    pusch_pdu attributed_pdu   = pdu;
+    attributed_pdu.pdu.cell_id = cell_id;
+    pusch_repository[end_symbol_index].push_back(std::move(attributed_pdu));
     fsm_notifier.increment_pending_pdu_count();
   }
 
@@ -119,7 +123,10 @@ public:
     unsigned end_symbol_index =
         pdu.config.resource.start_symbol.value() + static_cast<unsigned>(pdu.config.resource.nof_symbols) - 1;
     ocudu_assert(end_symbol_index < MAX_NSYMB_PER_SLOT, "Invalid end symbol index {}.", end_symbol_index);
-    srs_repository[end_symbol_index].push_back(pdu);
+    srs_pdu attributed_pdu               = pdu;
+    attributed_pdu.config.cell_id        = cell_id;
+    attributed_pdu.config.producer_shard = producer_shard;
+    srs_repository[end_symbol_index].push_back(std::move(attributed_pdu));
     fsm_notifier.increment_pending_pdu_count();
   }
 
@@ -178,6 +185,10 @@ public:
   }
 
 private:
+  /// DU-local cell identifier.
+  const uint32_t cell_id;
+  /// Producer shard identifier within the cell.
+  const uint32_t producer_shard;
   /// Repository that contains PUSCH PDUs.
   std::array<static_vector<pusch_pdu, MAX_PUSCH_PDUS_PER_SLOT>, MAX_NSYMB_PER_SLOT> pusch_repository;
   /// Repository that contains PUCCH PDUs.

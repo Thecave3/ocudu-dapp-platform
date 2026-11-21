@@ -83,6 +83,7 @@ option(ENABLE_SCHEDTRACE      "Enable the scheduler event tracer"            OFF
 option(ENABLE_DAPP           "Enable the stable OCUDU dApp SDK and runtime"  ON)
 option(ENABLE_E3             "Enable the embedded E3 dApp management agent" ON)
 option(ENABLE_E3_ASN1_CODEC  "Generate the E3 dApp management APER codec"    ON)
+option(OCUDU_DAPP_PRACH_PROFILE "Time the phases of the Class-A PRACH dApp path (prach_dapp_detector_benchmark)" OFF)
 option(OCUDU_DAPP_LIBE3_INTEROP "Build upstream libe3 and the OCUDU <-> libe3 end-to-end interoperability tests" OFF)
 option(DISABLE_MBEDTLS       "Disable MBEDTLS library and related apps"     OFF)
 option(DISABLE_SCTP          "Disable SCTP library and related apps"        OFF)

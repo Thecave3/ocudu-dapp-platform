@@ -9,9 +9,21 @@
 #include "ocudu/phy/upper/channel_processors/pusch/factories.h"
 #include "ocudu/phy/upper/equalization/channel_equalizer_algorithm_type.h"
 #include "ocudu/phy/upper/signal_processors/channel_estimator/port_channel_estimator_parameters.h"
+#include "ocudu/phy/upper/dapp/upper_phy_dapp_hook_provider.h"
+#include "ocudu/ran/pusch/pusch_constants.h"
 
 namespace ocudu {
 class task_executor;
+
+namespace test_support {
+class pusch_cold_trace;
+}
+
+/// Optional real host adapters for isolated full-PUSCH dApp qualification.
+struct pxsch_test_dapp_config {
+  std::shared_ptr<upper_phy_dapp_hook_provider> hooks;
+  upper_phy_dapp_pusch_factory_config           limits{};
+};
 
 /// \brief Creates a PDSCH processor factory.
 /// \param[in] executor        Asynchronous executor.
@@ -43,6 +55,11 @@ create_sw_pusch_processor_factory(task_executor&                                
                                   port_channel_estimator_fd_smoothing_strategy     fd_smoothing_strategy,
                                   channel_equalizer_algorithm_type                 equalizer_algorithm_type,
                                   channel_state_information::sinr_type             csi_sinr_calc_method =
-                                      channel_state_information::sinr_type::post_equalization);
+                                      channel_state_information::sinr_type::post_equalization,
+                                  const pxsch_test_dapp_config&   dapps              = {},
+                                  unsigned                        decoder_max_prb    = MAX_NOF_PRBS,
+                                  unsigned                        decoder_max_layers = pusch_constants::MAX_NOF_LAYERS,
+                                  unsigned                        receiver_max_ports = pusch_constants::MAX_NOF_RX_PORTS,
+                                  test_support::pusch_cold_trace* cold_trace         = nullptr);
 
 } // namespace ocudu

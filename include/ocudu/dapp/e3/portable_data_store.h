@@ -39,6 +39,14 @@ struct portable_publication_source {
   ocudu::span<const uint8_t> tensor;
 };
 
+/// The subscriptions that take one publication, decided before the producer reads its data (portable_data_store::claim).
+struct portable_publication_claim {
+  /// One bit per subscription slot of the store.
+  uint64_t subscriptions{};
+
+  bool empty() const noexcept { return subscriptions == 0; }
+};
+
 enum class portable_publish_result : uint8_t {
   published,
   no_subscription,
@@ -76,6 +84,18 @@ public:
 
   /// Copies one already-encoded metadata/tensor snapshot into each admitted subscriber queue.
   portable_publish_result publish(const portable_publication_source& source) noexcept;
+
+  /// \brief Advances the sampling of every live subscription to \p interface_id and \p cell_id by one publication
+  /// and returns the subscriptions that take it.
+  ///
+  /// For a producer whose data is expensive to read, such as a resource grid in GPU memory: it claims first, reads
+  /// and encodes the object only when the claim is not empty, then publishes it with the claim. A subscription that
+  /// samples every Nth object then costs the producer one read in N, not one per object. Never allocates or waits.
+  portable_publication_claim claim(uint32_t interface_id, uint32_t cell_id) noexcept;
+
+  /// Copies a claimed publication into the claimed subscriptions only, without sampling it again.
+  portable_publish_result publish(const portable_publication_source& source,
+                                  const portable_publication_claim&  claim) noexcept;
 
 private:
   struct implementation;

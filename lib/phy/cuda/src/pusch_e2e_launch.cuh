@@ -15,12 +15,22 @@
  */
 
 #pragma once
-#include "pusch_e2e.h"            // nr_ldpc_status_t, EQUALIZER_*
-#include "pusch_e2e_internal.cuh" // MAX_SYMBOLS
+// nr_ldpc_status_t, EQUALIZER_*
+#include "pusch_e2e.h"
+// MAX_SYMBOLS
+#include "pusch_e2e_internal.cuh"
 #include <cstdint>
 #include <cuComplex.h>
 #include <cuda_fp16.h>
 #include <cuda_runtime.h>
+
+void launch_kernel_prepare_pilot_metrics(cudaStream_t stream,
+                                         int*         indices,
+                                         uint32_t*    c_inits,
+                                         int          first_symbol,
+                                         int          second_symbol,
+                                         uint32_t     first_init,
+                                         uint32_t     second_init);
 
 void launch_kernel_average_lse_estimates(dim3         grid,
                                          dim3         block,
@@ -122,7 +132,8 @@ void launch_kernel_cross_validation_noise_variance(dim3         grid,
                                                    const float* __restrict__ d_epre_accum,
                                                    float* __restrict__ d_sinr_epre_result,
                                                    int noise_mode,
-                                                   int dmrs_type);
+                                                   int dmrs_type,
+                                                   int erased_sc = -1);
 void launch_kernel_dmrs_lse_type1(dim3         grid,
                                   dim3         block,
                                   size_t       shmem,
@@ -161,7 +172,8 @@ void launch_kernel_fd_smoothing_fp16(dim3         grid,
                                      int nof_prb,
                                      int nof_ports,
                                      int nof_dmrs_symbols,
-                                     int dmrs_type);
+                                     int dmrs_type,
+                                     int erased_sc = -1);
 void launch_kernel_fd_mean_smoothing_fp16(cudaStream_t stream,
                                           __half2* __restrict__ d_estimates,
                                           int nof_prb,
@@ -226,7 +238,8 @@ void launch_kernel_fused_lse_freq_interp_noise_fp16(dim3         grid,
                                                     int   symbol_stride,
                                                     int   start_prb,
                                                     float dmrs_scaling,
-                                                    int   dmrs_type);
+                                                    int   dmrs_type,
+                                                    int   erased_sc = -1);
 void launch_kernel_gather_dmrs_pilot_bits(dim3         grid,
                                           dim3         block,
                                           size_t       shmem,
@@ -521,7 +534,8 @@ nr_ldpc_status_t launch_kernel_pusch_e2e_with_estimates(dim3         grid,
                                                         int   est_stride,
                                                         int   start_symbol,
                                                         int   start_subcarrier,
-                                                        float tx_scaling);
+                                                        float tx_scaling,
+                                                        bool  estimates_match_grid);
 nr_ldpc_status_t launch_kernel_pusch_e2e_deprecode_equalize_gather(dim3         grid,
                                                                    dim3         block,
                                                                    size_t       shmem,

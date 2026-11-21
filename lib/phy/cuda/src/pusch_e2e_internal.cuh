@@ -11,13 +11,12 @@
 
 #pragma once
 #include "pusch_e2e.h"
+#include "pusch_transform_deprecoder_selection.h"
 #include "scrambling.h"
 #include <cuComplex.h>
+#include <cuda.h>
 #include <cuda_fp16.h>
 #include <cuda_runtime.h>
-#ifdef OCUDU_PHY_CUDA_ENABLE_VKFFT
-#include "vkFFT.h"
-#endif
 
 /* Transform-deprecoder (DFT-s-OFDM) bounds */
 #define PUSCH_DEPRECODE_MAX_DFT_SIZE 3240
@@ -35,20 +34,9 @@
 #define MIMO_CFO_PHASOR_COUNT (MIMO_CFO_DATA_PHASOR_COUNT + MIMO_CFO_RESIDUAL_PHASOR_COUNT)
 #define MIMO_CFO_RESIDUAL_PHASOR_OFFSET MIMO_CFO_DATA_PHASOR_COUNT
 
-enum pusch_transform_deprecoder_backend {
-  PUSCH_DEPRECODER_CUSTOM = 0,
-  PUSCH_DEPRECODER_VKFFT  = 1,
-  PUSCH_DEPRECODER_AUTO   = 2
-};
-
-#ifdef OCUDU_PHY_CUDA_ENABLE_VKFFT
-struct pusch_vkfft_deprecoder_plan {
-  VkFFTApplication app;
-  pfUINT           buffer_size;
-  int              dft_size;
-  bool             initialized;
-};
-#endif
+// Keep the context layout independent of private backend compile definitions.
+// Only the host API translation unit owns or dereferences these opaque plans.
+struct pusch_vkfft_deprecoder_plan;
 
 /* Jump-table init lives in the kernels TU (writes module-local __constant__);
  * exposed so the host API TU (create) can trigger it. */
@@ -124,21 +112,21 @@ struct pusch_e2e_ctx {
   unsigned int* h_evm_symbol_count;   /* Alias: h_sinr_eq_block + 12 */
 
   /* DMRS-based RSRP accumulation (per port, for SINR matching CPU ch.est) */
-  float* d_rsrp_accum; /* [nof_ports] — sum of |H|² at DMRS positions */
+  float* d_rsrp_accum; /* [nof_ports]: sum of |H|² at DMRS positions */
 
   /* DMRS-based EPRE accumulation (per port) */
-  float* d_epre_accum; /* [nof_ports] — sum of |y|² at DMRS positions */
+  float* d_epre_accum; /* [nof_ports]: sum of |y|² at DMRS positions */
 
   /* Residual SINR accumulators (per port, for fused CV+SINR kernel) */
-  float* d_sinr_noise_accum; /* [8] — per-port residual noise accumulator */
-  float* d_sinr_rsrp_accum;  /* [8] — per-port signal power accumulator */
+  float* d_sinr_noise_accum; /* [8]: per-port residual noise accumulator */
+  float* d_sinr_rsrp_accum;  /* [8]: per-port signal power accumulator */
 
   /* DMRS c_init values for inline gold sequence generation (per DMRS symbol) */
   uint32_t* d_dmrs_c_inits; /* [MAX_DMRS_SYMBOLS] */
 
   /* Results: DMRS-based SINR and EPRE computed on GPU */
-  float* d_sinr_epre_result; /* [5] — {sinr_db, epre_db, rsrp_db, ta_seconds, cfo_hz} */
-  float* h_sinr_epre_result; /* [5] — pinned host for async D2H */
+  float* d_sinr_epre_result; /* [5]: {sinr_db, epre_db, rsrp_db, ta_seconds, cfo_hz} */
+  float* h_sinr_epre_result; /* [5]: pinned host for async D2H */
 
   /* Pre-allocated buffers to avoid per-slot malloc (HUGE efficiency win!) */
   int*            d_dmrs_indices;
@@ -161,7 +149,7 @@ struct pusch_e2e_ctx {
   /* Buffer for fused LSE+noise variance kernel (atomic counter) */
   unsigned int* d_noise_count;
 
-  /* Consolidated per-iteration accumulator block — single memset zeros all.
+  /* Consolidated per-iteration accumulator block: single memset zeros all.
    * Layout: [noise_count(4) | rsrp(32) | epre(32) | sinr_noise(32) | sinr_rsrp(32) |
    *          eq_sum(4) | eq_count(4) | evm_sum(4) | evm_count(4) |
    *          ta_cfo_accum(24) | cv_noise_accum(32) | cv_done_counter(4)]
@@ -170,14 +158,14 @@ struct pusch_e2e_ctx {
   size_t accum_block_size;
 
   /* TA/CFO/RSRP/EPRE accumulator (alias into d_accum_block, auto-zeroed).
-   * Layout: [ta_r, ta_i, cfo_r, cfo_i, rsrp_sum, epre_sum] — 6 floats. */
+   * Layout: [ta_r, ta_i, cfo_r, cfo_i, rsrp_sum, epre_sum]: 6 floats. */
   float* d_ta_cfo_accum;
 
   /* CV noise accumulator + done counter (aliases into d_accum_block, auto-zeroed).
    * Used by fused CV+finalize kernel. Separate from d_noise_vars so no mid-processing
-   * re-zero is needed — the initial d_accum_block memset covers it. */
-  float*        d_cv_noise_accum;  /* [8] — per-port CV noise accumulator */
-  unsigned int* d_cv_done_counter; /* [1] — last-block atomic counter */
+   * re-zero is needed: the initial d_accum_block memset covers it. */
+  float*        d_cv_noise_accum;  /* [8]: per-port CV noise accumulator */
+  unsigned int* d_cv_done_counter; /* [1]: last-block atomic counter */
 
   /* Pre-computed data scrambling sequence (packed bits, 32 bits per word): the current buffer of the ring below. */
   uint32_t*             d_scrambling_seq;
@@ -213,21 +201,19 @@ struct pusch_e2e_ctx {
 
   /* Bounded transform-deprecoding plans for all valid 5G NR DFT sizes.
    * Index by dft_size; invalid entries have nof_factors == 0. */
-  uint64_t        deprecoding_fft_factors[PUSCH_DEPRECODE_MAX_DFT_SIZE + 1];
-  int             deprecoding_fft_nof_factors[PUSCH_DEPRECODE_MAX_DFT_SIZE + 1];
-  int             transform_deprecoder_backend;
-  int             vkfft_auto_min_dft_size;
-  cuFloatComplex* d_deprecode_symbols;
-  float*          d_deprecode_noise_vars;
-  size_t          deprecode_symbols_capacity;
-  size_t          deprecode_noise_capacity;
-#ifdef OCUDU_PHY_CUDA_ENABLE_VKFFT
+  uint64_t                     deprecoding_fft_factors[PUSCH_DEPRECODE_MAX_DFT_SIZE + 1];
+  int                          deprecoding_fft_nof_factors[PUSCH_DEPRECODE_MAX_DFT_SIZE + 1];
+  int                          transform_deprecoder_backend;
+  int                          vkfft_auto_min_dft_size;
+  cuFloatComplex*              d_deprecode_symbols;
+  float*                       d_deprecode_noise_vars;
+  size_t                       deprecode_symbols_capacity;
+  size_t                       deprecode_noise_capacity;
   pusch_vkfft_deprecoder_plan* vkfft_plans[PUSCH_DEPRECODE_MAX_DFT_SIZE + 1];
   void*                        vkfft_buffer_ptr;
   CUdevice                     vkfft_device;
   cudaStream_t                 vkfft_stream;
   bool                         vkfft_preplanned;
-#endif
 
   /* Precomputed OFDM symbol start times (seconds from slot start) */
   float*  d_symbol_start_times;     /* Device memory [14] */
@@ -240,7 +226,7 @@ struct pusch_e2e_ctx {
   int cached_dmrs_symbol_mask; /* Mask used for last d_dmrs_indices upload */
   int cached_nof_dmrs_symbols; /* Number of DMRS symbols in cached indices */
 
-  /* Cached DMRS pilot precompute parameters — skip 280-kernel precompute
+  /* Cached DMRS pilot precompute parameters: skip 280-kernel precompute
    * when only RNTI/n_id changes (DMRS c_init depends only on scrambling_id + n_scid). */
   uint32_t cached_dmrs_scrambling_id;
   int      cached_dmrs_n_scid;

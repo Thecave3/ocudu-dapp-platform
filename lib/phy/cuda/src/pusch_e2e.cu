@@ -11,6 +11,8 @@
 
 #include "ocudu_phy_cuda_mimo_math.cuh"
 #include "pusch_e2e.h"
+#include "pusch_equalized_metrics.h"
+#include "pusch_pilot_mask.h"
 #include "scrambling.h"
 #include <algorithm>
 #include <cmath>
@@ -403,39 +405,9 @@ __device__ __forceinline__ void sinr_accumulate_warp(float* d_sum, unsigned int*
   warp_accumulate_sum_count(d_sum, d_count, valid_count ? eq_noise_var : 0.0f, valid_count);
 }
 
-__device__ __forceinline__ float nearest_qam_axis(float value, int max_abs_level, float scale)
-{
-  float clipped = fminf((float)max_abs_level, fmaxf((float)-max_abs_level, value / scale));
-  int   idx     = (int)floorf((clipped + (float)max_abs_level) * 0.5f + 0.5f);
-  idx           = max(0, min(max_abs_level, idx));
-  return ((float)(-max_abs_level + 2 * idx)) * scale;
-}
-
 __device__ __forceinline__ float evm_error_power(cuFloatComplex eq, int mod_order)
 {
-  float ref_re;
-  float ref_im;
-  if (mod_order == 2) {
-    constexpr float scale = 0.7071067811865475f;
-    ref_re                = (eq.x >= 0.0f) ? scale : -scale;
-    ref_im                = (eq.y >= 0.0f) ? scale : -scale;
-  } else if (mod_order == 4) {
-    constexpr float scale = 0.31622776601683794f;
-    ref_re                = nearest_qam_axis(eq.x, 3, scale);
-    ref_im                = nearest_qam_axis(eq.y, 3, scale);
-  } else if (mod_order == 6) {
-    constexpr float scale = 0.1543033499620919f;
-    ref_re                = nearest_qam_axis(eq.x, 7, scale);
-    ref_im                = nearest_qam_axis(eq.y, 7, scale);
-  } else {
-    constexpr float scale = 0.07669649888473704f;
-    ref_re                = nearest_qam_axis(eq.x, 15, scale);
-    ref_im                = nearest_qam_axis(eq.y, 15, scale);
-  }
-
-  float err_re = eq.x - ref_re;
-  float err_im = eq.y - ref_im;
-  return err_re * err_re + err_im * err_im;
+  return ocudu::detail::pusch_qam_error_power(eq.x, eq.y, mod_order);
 }
 
 __device__ __forceinline__ void evm_accumulate(float* d_sum, unsigned int* d_count, cuFloatComplex eq, int mod_order)
@@ -1327,6 +1299,7 @@ __global__ void kernel_gather_dmrs_pilot_bits_reset(uint32_t* __restrict__ d_dst
  * Grid: (nof_prb, nof_dmrs_symbols), Threads: nof_ports
  * Output: FP16 estimates + atomically accumulated noise variance
  */
+template <bool MASK_DC>
 __global__ void kernel_fused_lse_freq_interp_noise_fp16(
     const unsigned int* __restrict__ d_grid_cbf16,
     const uint32_t* __restrict__ d_dmrs_c_inits, /* Per-DMRS-symbol c_init array */
@@ -1343,7 +1316,8 @@ __global__ void kernel_fused_lse_freq_interp_noise_fp16(
     int   symbol_stride,
     int   start_prb,
     float dmrs_scaling,
-    int   dmrs_type)
+    int   dmrs_type,
+    int   erased_sc)
 {
   int prb_idx      = blockIdx.x;
   int dmrs_sym_idx = blockIdx.y;
@@ -1360,8 +1334,9 @@ __global__ void kernel_fused_lse_freq_interp_noise_fp16(
    * TX sends pilots with amplitude = dmrs_scaling * 1/sqrt(2).
    * For LSE: h = y × conj(p) / |p|^2 where |p|^2 = (dmrs_scaling * 0.707)^2 * 2 = dmrs_scaling^2.
    * Note: This matches the original code behavior when dmrs_scaling=1. */
-  float pilot_amp    = dmrs_scaling * 0.70710678118f;
-  float pilot_pwr    = dmrs_scaling * dmrs_scaling; // |p|^2
+  float pilot_amp = dmrs_scaling * 0.70710678118f;
+  // |p|^2
+  float pilot_pwr    = dmrs_scaling * dmrs_scaling;
   float h_normalizer = 1.0f / pilot_pwr;
 
   /* Compute LSE at all 6 DMRS positions, also accumulate noise, RSRP, EPRE */
@@ -1378,10 +1353,7 @@ __global__ void kernel_fused_lse_freq_interp_noise_fp16(
 
 #pragma unroll
   for (int d = 0; d < nof_pilots; d++) {
-    int            sc       = prb_start_sc + pusch_dmrs_sc_offset(dmrs_type, 0, d);
-    int            grid_idx = port * grid_stride + dmrs_symbol * symbol_stride + sc;
-    cuFloatComplex y        = cbf16_to_fp32(d_grid_cbf16[grid_idx]);
-
+    int sc = prb_start_sc + pusch_dmrs_sc_offset(dmrs_type, 0, d);
     /* Generate DMRS pilot bits inline from LFSR */
     int c_real = (x1 ^ x2) & 1;
     x1         = step_x1_local(x1);
@@ -1389,6 +1361,16 @@ __global__ void kernel_fused_lse_freq_interp_noise_fp16(
     int c_imag = (x1 ^ x2) & 1;
     x1         = step_x1_local(x1);
     x2         = step_x2_local(x2);
+
+    if constexpr (MASK_DC) {
+      if (!ocudu::cuda::pilot_mask::observed(sc - start_prb * 12, erased_sc)) {
+        // Still advance Gold bits, but never read a known erased RE.
+        h_dmrs[d] = __floats2half2_rn(0.F, 0.F);
+        continue;
+      }
+    }
+    int            grid_idx = port * grid_stride + dmrs_symbol * symbol_stride + sc;
+    cuFloatComplex y        = cbf16_to_fp32(d_grid_cbf16[grid_idx]);
 
     float p_real = (1 - 2 * c_real) * pilot_amp;
     float p_imag = (1 - 2 * c_imag) * pilot_amp;
@@ -1408,7 +1390,7 @@ __global__ void kernel_fused_lse_freq_interp_noise_fp16(
     /* Compute noise residual: |y - h * pilot|^2
      * Since h = y × conj(p) / |p|^2, we have h × p = y (ideally).
      * For noise estimation with multiple DMRS, use cross-symbol averaging.
-     * For now, compute the residual which will be near-zero for pure LSE. */
+     * The residual computed here is near zero for a pure LSE. */
     float y_ideal_real = h_real * p_real - h_imag * p_imag;
     float y_ideal_imag = h_real * p_imag + h_imag * p_real;
     float res_real     = y.x - y_ideal_real;
@@ -1436,7 +1418,8 @@ __global__ void kernel_fused_lse_freq_interp_noise_fp16(
 
   /* Count total DMRS REs (only one thread per port needs to do this) */
   if (prb_idx == 0 && dmrs_sym_idx == 0) {
-    atomicAdd(d_noise_count, nof_prb * nof_dmrs_symbols * nof_pilots);
+    const int observed_pilots = nof_prb * nof_pilots - (MASK_DC ? 1 : 0);
+    atomicAdd(d_noise_count, observed_pilots * nof_dmrs_symbols);
   }
 }
 
@@ -1493,6 +1476,7 @@ __global__ void kernel_finalize_noise_variance(float* __restrict__ d_noise_var_a
  * Grid: (nof_prb, 1), Threads: 12 * nof_ports
  * Each thread handles one (prb, port, sc) triplet, sums over DMRS symbols.
  */
+template <bool MASK_DC>
 __global__ void
 kernel_cross_validation_noise_variance(const __half2* __restrict__ d_estimates_fp16,
                                        float* __restrict__ d_noise_var_accum,
@@ -1518,7 +1502,8 @@ kernel_cross_validation_noise_variance(const __half2* __restrict__ d_estimates_f
                                        const float* __restrict__ d_epre_accum,
                                        float* __restrict__ d_sinr_epre_result,
                                        int noise_mode, /* 0=cross-validation (default), 1=pilot-residual */
-                                       int dmrs_type)
+                                       int dmrs_type,
+                                       int erased_sc)
 {
   int prb_idx   = blockIdx.x;
   int local_idx = threadIdx.x; /* 0..12*nof_ports-1 */
@@ -1570,7 +1555,7 @@ kernel_cross_validation_noise_variance(const __half2* __restrict__ d_estimates_f
   float my_sinr_rsrp  = 0.0f;
 
   /* FAST PATH: 2 DMRS symbols (most common case) */
-  if (nof_dmrs_symbols == 2) {
+  if (nof_dmrs_symbols == 2 && (!MASK_DC || ocudu::cuda::pilot_mask::observed(prb_idx * 12 + sc, erased_sc))) {
     __half2 h0 = d_estimates_fp16[0 * re_per_dmrs_sym + base_idx];
     __half2 h1 = d_estimates_fp16[1 * re_per_dmrs_sym + base_idx];
 
@@ -1586,7 +1571,7 @@ kernel_cross_validation_noise_variance(const __half2* __restrict__ d_estimates_f
     float h1r_d = h1_real * s_derot_cos[1] - h1_imag * s_derot_sin[1];
     float h1i_d = h1_real * s_derot_sin[1] + h1_imag * s_derot_cos[1];
 
-    /* Compute |h0_derot - h1_derot|² — CFO component removed */
+    /* Compute |h0_derot - h1_derot|²: CFO component removed */
     float diff_real = h0r_d - h1r_d;
     float diff_imag = h0i_d - h1i_d;
     float diff_sq   = diff_real * diff_real + diff_imag * diff_imag;
@@ -1653,7 +1638,7 @@ kernel_cross_validation_noise_variance(const __half2* __restrict__ d_estimates_f
     }
   }
   /* GENERAL PATH: N DMRS symbols */
-  else if (nof_dmrs_symbols > 2) {
+  else if (nof_dmrs_symbols > 2 && (!MASK_DC || ocudu::cuda::pilot_mask::observed(prb_idx * 12 + sc, erased_sc))) {
     /* First pass: compute de-rotated mean */
     float sum_real = 0.0f, sum_imag = 0.0f;
     for (int d = 0; d < nof_dmrs_symbols; d++) {
@@ -1761,10 +1746,10 @@ kernel_cross_validation_noise_variance(const __half2* __restrict__ d_estimates_f
     if (done == (unsigned int)nof_prb) {
       /* Last block: all CV accumulations are globally visible.
        * Normalize per-port noise variance and write to output. */
-      int nof_sc               = nof_prb * 12;
+      int nof_sc               = nof_prb * 12 - (MASK_DC ? 1 : 0);
       int nof_pilots           = pusch_dmrs_pilots_per_cdm(dmrs_type);
-      int nof_pilot_positions  = nof_prb * nof_pilots;
-      int nof_dmrs_re_per_port = nof_prb * nof_dmrs_symbols * nof_pilots;
+      int nof_pilot_positions  = nof_prb * nof_pilots - (MASK_DC ? 1 : 0);
+      int nof_dmrs_re_per_port = nof_pilot_positions * nof_dmrs_symbols;
 
       if (noise_mode == 1 && d_sinr_noise_accum != nullptr && nof_dmrs_re_per_port > 1) {
         /* Pilot-residual noise: σ² = Σ|y - H_avg*pilot|² / (N-1)
@@ -2016,7 +2001,7 @@ __global__ void kernel_mimo_dmrs_residual_noise_variance(
  * Wide-block variant of kernel_mimo_dmrs_residual_noise_variance
  * (OCUDU_MIMO_NOISE_VAR_OPT). The baseline launches (prb, port) blocks of only
  * pilots*cdm (<=12) threads; this variant folds all ports into one block per
- * PRB — (pilots*cdm, ports) threads — so warps are full. Per-thread residual
+ * PRB, (pilots*cdm, ports) threads, so warps are full. Per-thread residual
  * arithmetic is shared with the baseline via mimo_dmrs_residual_pilot_sum.
  *
  * Grid:  (nof_prb)
@@ -2119,7 +2104,7 @@ __global__ void kernel_mimo_dmrs_residual_noise_variance_wide(
  * Multi-block residual-based SINR/EPRE kernel (v3).
  *
  * Same algorithm as v2 but parallelized across PRBs:
- * - Launch <<<nof_prb, nof_ports * 6>>> — one block per PRB
+ * - Launch <<<nof_prb, nof_ports * 6>>>: one block per PRB
  * - Each thread handles one (port, pilot) pair
  * - Global atomics to per-port accumulators (max 8 ports, fine granularity)
  *
@@ -2203,7 +2188,7 @@ __global__ void kernel_compute_residual_sinr_epre_v3(const unsigned int* __restr
 
 /**
  * Finalize SINR/EPRE/RSRP from accumulated residual noise and signal power.
- * Launched <<<1, 1>>> — single thread doing dB conversion.
+ * Launched <<<1, 1>>>: single thread doing dB conversion.
  */
 __global__ void kernel_finalize_sinr_epre(const float* __restrict__ d_sinr_noise_accum,
                                           const float* __restrict__ d_sinr_rsrp_accum,
@@ -2374,14 +2359,14 @@ __device__ void pusch_fill_cfo_phasor_table(float cfo_hz,
  * 3. cfo_hz = atan2f(imag, real) / (2 * PI * delta_t_s)
  *
  * Shared memory: 3 arrays × nof_pilots × 2 floats (avg, sym0, sym_last).
- * Launched <<<nof_ports, 256, smem>>> — one block per port for parallel execution.
+ * Launched <<<nof_ports, 256, smem>>>: one block per port for parallel execution.
  * Uses atomicAdd to accumulate cross-port results, last block computes atan2.
  */
 __global__ void
 kernel_compute_ta_and_cfo(const __half2* __restrict__ d_estimates_fp16,
                           float* __restrict__ d_ta_result,
                           float* __restrict__ d_cfo_result,
-                          float* __restrict__ d_accum, /* [ta_r, ta_i, cfo_r, cfo_i, done_counter] — pre-zeroed */
+                          float* __restrict__ d_accum, /* [ta_r, ta_i, cfo_r, cfo_i, done_counter]: pre-zeroed */
                           int   nof_prb,
                           int   nof_ports,
                           int   nof_dmrs_symbols,
@@ -2435,7 +2420,7 @@ kernel_compute_ta_and_cfo(const __half2* __restrict__ d_estimates_fp16,
   }
   __syncthreads();
 
-  /* Phase 2a: TA — adjacent-frequency cross-correlation on averaged estimates. */
+  /* Phase 2a: TA: adjacent-frequency cross-correlation on averaged estimates. */
   float ta_lr = 0.0f, ta_li = 0.0f;
   for (int k = 1 + tid; k < nof_pilots; k += nthreads) {
     float cr = s_avg[k * 2], ci = s_avg[k * 2 + 1];
@@ -2444,7 +2429,7 @@ kernel_compute_ta_and_cfo(const __half2* __restrict__ d_estimates_fp16,
     ta_li += ci * pr - cr * pi; /* Im{H[k] · conj(H[k-1])} */
   }
 
-  /* Phase 2b: CFO — all-pilot time cross-correlation (sym_last vs sym0). */
+  /* Phase 2b: CFO: all-pilot time cross-correlation (sym_last vs sym0). */
   float cfo_lr = 0.0f, cfo_li = 0.0f;
   if (d_cfo_result) {
     for (int k = tid; k < nof_pilots; k += nthreads) {
@@ -2843,7 +2828,8 @@ kernel_generate_scrambling_sequence(uint32_t* __restrict__ d_scrambling_seq, uin
  */
 __device__ __forceinline__ void soft_demod_256qam_optimized(cuFloatComplex eq, float inv_noise, float llr_vals[8])
 {
-  const float s      = 0.07669650f; // 1/sqrt(170)
+  // 1/sqrt(170)
+  const float s      = 0.07669650f;
   float       abs_re = fabsf(eq.x);
   float       abs_im = fabsf(eq.y);
   float       scale  = inv_noise * s * 2.0f;
@@ -2938,8 +2924,9 @@ __global__ void __launch_bounds__(256, 4)
                                            float2* __restrict__ d_eq_symbols_out,
                                            float* __restrict__ d_eq_noise_var_out)
 {
-  const int     WARP_SIZE       = 32;
-  const int     WARPS_PER_BLOCK = 8; // 256 threads / 32
+  const int WARP_SIZE = 32;
+  // 256 threads / 32
+  const int     WARPS_PER_BLOCK = 8;
   constexpr int mod_order       = MOD_ORDER;
 
   int tid              = threadIdx.x;
@@ -4533,12 +4520,14 @@ __global__ void kernel_dmrs_lse_type1(const unsigned int* __restrict__ d_grid_cb
     int bit_idx_imag = 2 * pilot_idx + 1;
 
     int word_idx_real = bit_idx_real / 32;
-    int bit_pos_real  = 31 - (bit_idx_real % 32); // MSB-first to match gold_sequence_generate_kernel
-    int c_real        = (d_dmrs_seq[word_idx_real] >> bit_pos_real) & 1;
+    // MSB-first to match gold_sequence_generate_kernel
+    int bit_pos_real = 31 - (bit_idx_real % 32);
+    int c_real       = (d_dmrs_seq[word_idx_real] >> bit_pos_real) & 1;
 
     int word_idx_imag = bit_idx_imag / 32;
-    int bit_pos_imag  = 31 - (bit_idx_imag % 32); // MSB-first to match gold_sequence_generate_kernel
-    int c_imag        = (d_dmrs_seq[word_idx_imag] >> bit_pos_imag) & 1;
+    // MSB-first to match gold_sequence_generate_kernel
+    int bit_pos_imag = 31 - (bit_idx_imag % 32);
+    int c_imag       = (d_dmrs_seq[word_idx_imag] >> bit_pos_imag) & 1;
 
     /* QPSK mapping: (1-2c) / sqrt(2) - unit amplitude like CPU */
     float          p_real = (1 - 2 * c_real) * inv_sqrt2;
@@ -4757,12 +4746,14 @@ __global__ void kernel_noise_variance_from_dmrs(
     int bit_idx_imag = 2 * pilot_idx + 1;
 
     int word_idx_real = bit_idx_real / 32;
-    int bit_pos_real  = 31 - (bit_idx_real % 32); // MSB-first to match gold_sequence_generate_kernel
-    int c_real        = (d_dmrs_seq[word_idx_real] >> bit_pos_real) & 1;
+    // MSB-first to match gold_sequence_generate_kernel
+    int bit_pos_real = 31 - (bit_idx_real % 32);
+    int c_real       = (d_dmrs_seq[word_idx_real] >> bit_pos_real) & 1;
 
     int word_idx_imag = bit_idx_imag / 32;
-    int bit_pos_imag  = 31 - (bit_idx_imag % 32); // MSB-first to match gold_sequence_generate_kernel
-    int c_imag        = (d_dmrs_seq[word_idx_imag] >> bit_pos_imag) & 1;
+    // MSB-first to match gold_sequence_generate_kernel
+    int bit_pos_imag = 31 - (bit_idx_imag % 32);
+    int c_imag       = (d_dmrs_seq[word_idx_imag] >> bit_pos_imag) & 1;
 
     /* QPSK with pilot_scale to reconstruct transmitted pilot amplitude */
     float          p_real = (1 - 2 * c_real) * inv_sqrt2 * pilot_scale;
@@ -5053,300 +5044,128 @@ __global__ void kernel_freq_interpolate_type1(const cuFloatComplex* __restrict__
 }
 
 /**
- * Frequency-domain smoothing kernel (FP16 in-place).
+ * Snapshot-safe frequency smoothing. Each block owns one complete
+ * (DMRS symbol, port, layer) frequency row. All pilot reads finish before any
+ * in-place global writes, so no block can read another block's filtered data.
  *
- * Applies a 15-tap raised cosine FIR filter to denoise LSE channel estimates
- * across frequency, matching the CPU port_channel_estimator_helpers filter.
- *
- * The filter operates on DMRS pilot positions (6 per PRB for Type 1), then
- * re-interpolates to all 12 subcarriers per PRB.
- *
- * Grid:  (nof_prb, nof_dmrs_symbols)
- * Block: (nof_ports)
- *
- * Each thread handles one (prb, port) pair for one DMRS symbol, applying
- * the filter across 6 pilot positions and writing 12 smoothed subcarriers.
+ * This preserves the existing FIR, edge normalization and output rounding:
+ * SISO interpolates in FP32; MIMO rounds pilots and interpolates in FP16;
+ * the separate FP32 path keeps its port-major layout and Type-1 interpolation.
+ * No workspace allocation, extra kernel launch or device-wide barrier is needed.
  */
-__global__ void kernel_fd_smoothing_fp16(__half2* __restrict__ d_estimates, /* [dmrs_sym, prb, port, 12] in-place */
-                                         int nof_prb,
-                                         int nof_ports,
-                                         int nof_dmrs_symbols,
-                                         int dmrs_type)
+template <bool FP32, bool MIMO, bool MASK_DC = false>
+__global__ void kernel_fd_smoothing_snapshot(void* estimates,
+                                             int   nof_prb,
+                                             int   nof_ports,
+                                             int   nof_layers,
+                                             int   dmrs_type,
+                                             int   erased_sc = -1)
 {
-  int prb_idx      = blockIdx.x;
-  int dmrs_sym_idx = blockIdx.y;
-  int sc           = threadIdx.x;
-  int port         = threadIdx.y;
+  const int                port         = blockIdx.x;
+  const int                dmrs_symbol  = blockIdx.y;
+  const int                layer        = blockIdx.z;
+  const int                nof_pilots   = pusch_dmrs_pilots_per_cdm(dmrs_type);
+  const int                total_pilots = nof_prb * nof_pilots;
+  const int                cdm_offset   = layer / 2;
+  const int                re_per_prb   = nof_ports * nof_layers * 12;
+  const int                row_base     = FP32 ? (dmrs_symbol * nof_ports + port) * nof_prb * 12
+                                               : dmrs_symbol * nof_prb * re_per_prb + port * nof_layers * 12 + layer * 12;
+  const int                prb_stride   = FP32 ? 12 : re_per_prb;
+  extern __shared__ float2 snapshot[];
 
-  if (prb_idx >= nof_prb || dmrs_sym_idx >= nof_dmrs_symbols || sc >= 12 || port >= nof_ports)
-    return;
-
-  const int HALF_FILTER     = FD_SMOOTH_FILTER_LEN / 2; /* 7 */
-  int       re_per_prb      = nof_ports * 12;
-  int       re_per_dmrs_sym = nof_prb * re_per_prb;
-  int       row_base        = dmrs_sym_idx * re_per_dmrs_sym + port * 12;
-  int       base            = row_base + prb_idx * re_per_prb;
-  int       nof_pilots      = pusch_dmrs_pilots_per_cdm(dmrs_type);
-  int       total_pilots    = nof_prb * nof_pilots;
-  int       pilot_base      = prb_idx * nof_pilots;
-
-  extern __shared__ float2 s_smoothed_siso[]; /* [port][6] in FP32 to preserve pilot precision before interpolation */
-  float2*                  s_pilots = s_smoothed_siso + port * 6;
-
-  if (sc < nof_pilots) {
-    int   p            = sc;
-    float sum_re       = 0.0f;
-    float sum_im       = 0.0f;
-    float coef_sum     = 0.0f;
-    int   global_pilot = pilot_base + p;
-
-    int src_prb = prb_idx;
-    int src_pos = p - HALF_FILTER;
-    while (src_pos < 0) {
-      src_pos += nof_pilots;
-      src_prb--;
-    }
-#pragma unroll
-    for (int t = 0; t < FD_SMOOTH_FILTER_LEN; t++) {
-      int src_pilot = global_pilot + (t - HALF_FILTER);
-      if (src_pilot >= 0 && src_pilot < total_pilots) {
-        int     src_idx = row_base + src_prb * re_per_prb + pusch_dmrs_sc_offset(dmrs_type, 0, src_pos);
-        __half2 h_src   = d_estimates[src_idx];
-        sum_re += d_rc_filter[t] * __half2float(__low2half(h_src));
-        sum_im += d_rc_filter[t] * __half2float(__high2half(h_src));
-        coef_sum += d_rc_filter[t];
-      }
-      src_pos++;
-      if (src_pos == nof_pilots) {
-        src_pos = 0;
-        src_prb++;
-      }
-    }
-
-    if (coef_sum > 1e-6f) {
-      float inv_coef = 1.0f / coef_sum;
-      sum_re *= inv_coef;
-      sum_im *= inv_coef;
-    }
-    s_pilots[p] = make_float2(sum_re, sum_im);
-  }
-
-  __syncthreads();
-
-  float r, i_val;
-  int   left     = 0;
-  int   right    = 0;
-  int   left_sc  = pusch_dmrs_sc_offset(dmrs_type, 0, 0);
-  int   right_sc = left_sc;
-  bool  exact    = false;
-  for (int p = 0; p < nof_pilots; ++p) {
-    int pilot_sc = pusch_dmrs_sc_offset(dmrs_type, 0, p);
-    if (pilot_sc == sc) {
-      left = right = p;
-      exact        = true;
-      break;
-    }
-    if (pilot_sc < sc) {
-      left    = p;
-      left_sc = pilot_sc;
+  for (int p = threadIdx.x; p < total_pilots; p += blockDim.x) {
+    const int at =
+        row_base + (p / nof_pilots) * prb_stride + pusch_dmrs_sc_offset(dmrs_type, cdm_offset, p % nof_pilots);
+    if constexpr (FP32) {
+      snapshot[p] = static_cast<const float2*>(estimates)[at];
     } else {
-      right    = p;
-      right_sc = pilot_sc;
-      break;
+      snapshot[p] = __half22float2(static_cast<const __half2*>(estimates)[at]);
     }
   }
-  if (exact || sc <= left_sc || right_sc <= left_sc) {
-    r     = s_pilots[left].x;
-    i_val = s_pilots[left].y;
-  } else {
-    float alpha = (float)(sc - left_sc) / (float)(right_sc - left_sc);
-    r           = (1.0f - alpha) * s_pilots[left].x + alpha * s_pilots[right].x;
-    i_val       = (1.0f - alpha) * s_pilots[left].y + alpha * s_pilots[right].y;
-  }
-  d_estimates[base + sc] = __halves2half2(__float2half(r), __float2half(i_val));
-}
-
-__global__ void
-kernel_mimo_fd_smoothing_fp16(__half2* __restrict__ d_estimates, /* [dmrs_sym, prb, port, layer, 12] in-place */
-                              int nof_prb,
-                              int nof_ports,
-                              int nof_layers,
-                              int nof_dmrs_symbols,
-                              int dmrs_type)
-{
-  int prb_idx      = blockIdx.x;
-  int dmrs_sym_idx = blockIdx.y;
-  int layer        = blockIdx.z;
-  int port         = threadIdx.x;
-
-  if (prb_idx >= nof_prb || dmrs_sym_idx >= nof_dmrs_symbols || port >= nof_ports || layer >= nof_layers)
-    return;
-
-  const int HALF_FILTER     = FD_SMOOTH_FILTER_LEN / 2;
-  int       re_per_layer    = 12;
-  int       re_per_port     = nof_layers * re_per_layer;
-  int       re_per_prb      = nof_ports * re_per_port;
-  int       re_per_dmrs_sym = nof_prb * re_per_prb;
-  int       base = dmrs_sym_idx * re_per_dmrs_sym + prb_idx * re_per_prb + port * re_per_port + layer * re_per_layer;
-  int       nof_pilots   = pusch_dmrs_pilots_per_cdm(dmrs_type);
-  int       total_pilots = nof_prb * nof_pilots;
-  int       pilot_base   = prb_idx * nof_pilots;
-  int       cdm_offset   = layer / 2;
-
-  float smoothed_re[6], smoothed_im[6];
-
-#pragma unroll
-  for (int p = 0; p < 6; p++) {
-    if (p >= nof_pilots)
-      break;
-    float sum_re       = 0.0f;
-    float sum_im       = 0.0f;
-    float coef_sum     = 0.0f;
-    int   global_pilot = pilot_base + p;
-
-    /* Walk the filter taps with an incremental (PRB, pilot-in-PRB) position: no runtime divisions. */
-    int src_prb = prb_idx;
-    int src_pos = p - HALF_FILTER;
-    while (src_pos < 0) {
-      src_pos += nof_pilots;
-      src_prb--;
-    }
-    const int row_base = dmrs_sym_idx * re_per_dmrs_sym + port * re_per_port + layer * re_per_layer;
-#pragma unroll
-    for (int t = 0; t < FD_SMOOTH_FILTER_LEN; t++) {
-      int src_pilot = global_pilot + (t - HALF_FILTER);
-      if (src_pilot >= 0 && src_pilot < total_pilots) {
-        int src_sc  = pusch_dmrs_sc_offset(dmrs_type, cdm_offset, src_pos);
-        int src_idx = row_base + src_prb * re_per_prb + src_sc;
-
-        __half2 h_src = d_estimates[src_idx];
-        sum_re += d_rc_filter[t] * __half2float(__low2half(h_src));
-        sum_im += d_rc_filter[t] * __half2float(__high2half(h_src));
-        coef_sum += d_rc_filter[t];
-      }
-      src_pos++;
-      if (src_pos == nof_pilots) {
-        src_pos = 0;
-        src_prb++;
-      }
-    }
-
-    if (coef_sum > 1e-6f) {
-      float inv_coef = 1.0f / coef_sum;
-      sum_re *= inv_coef;
-      sum_im *= inv_coef;
-    }
-
-    smoothed_re[p] = sum_re;
-    smoothed_im[p] = sum_im;
-  }
-
-  __half2 smoothed_pilots[6];
-#pragma unroll
-  for (int p = 0; p < 6; p++) {
-    if (p >= nof_pilots)
-      break;
-    smoothed_pilots[p] = __halves2half2(__float2half(smoothed_re[p]), __float2half(smoothed_im[p]));
-  }
-
-#pragma unroll
-  for (int sc = 0; sc < 12; sc++) {
-    d_estimates[base + sc] = interpolate_dmrs_pilots_half2(smoothed_pilots, nof_pilots, dmrs_type, cdm_offset, sc);
-  }
-}
-
-/**
- * Wide-block variant of kernel_mimo_fd_smoothing_fp16 (OCUDU_MIMO_FD_SMOOTH_OPT).
- *
- * The baseline launches (prb, dmrs_sym, layer) blocks of only nof_ports (<=8)
- * threads, wasting most of every warp and serializing 6 pilot smoothings plus
- * 12 interpolations per thread. This variant covers one (prb, dmrs_sym) per
- * block with (12, ports, layers) threads: pilot smoothing is computed once per
- * (pilot, port, layer) by the sc<nof_pilots threads into shared memory, then
- * every thread interpolates exactly one output RE. Arithmetic per pilot/RE is
- * identical to the baseline; only the thread mapping changes.
- *
- * Grid:  (nof_prb, nof_dmrs_symbols)
- * Block: (12, nof_ports, nof_layers)
- * Shmem: nof_layers * nof_ports * 6 * sizeof(__half2)
- */
-__global__ void
-kernel_mimo_fd_smoothing_fp16_wide(__half2* __restrict__ d_estimates, /* [dmrs_sym, prb, port, layer, 12] in-place */
-                                   int nof_prb,
-                                   int nof_ports,
-                                   int nof_layers,
-                                   int nof_dmrs_symbols,
-                                   int dmrs_type)
-{
-  int prb_idx      = blockIdx.x;
-  int dmrs_sym_idx = blockIdx.y;
-  int sc           = threadIdx.x;
-  int port         = threadIdx.y;
-  int layer        = threadIdx.z;
-
-  if (prb_idx >= nof_prb || dmrs_sym_idx >= nof_dmrs_symbols)
-    return;
-
-  const int HALF_FILTER     = FD_SMOOTH_FILTER_LEN / 2;
-  int       re_per_layer    = 12;
-  int       re_per_port     = nof_layers * re_per_layer;
-  int       re_per_prb      = nof_ports * re_per_port;
-  int       re_per_dmrs_sym = nof_prb * re_per_prb;
-  int       base = dmrs_sym_idx * re_per_dmrs_sym + prb_idx * re_per_prb + port * re_per_port + layer * re_per_layer;
-  int       nof_pilots   = pusch_dmrs_pilots_per_cdm(dmrs_type);
-  int       total_pilots = nof_prb * nof_pilots;
-  int       pilot_base   = prb_idx * nof_pilots;
-  int       cdm_offset   = layer / 2;
-
-  extern __shared__ __half2 s_smoothed[]; /* [layer][port][6] */
-  __half2*                  s_pilots = s_smoothed + (layer * nof_ports + port) * 6;
-
-  if (sc < nof_pilots) {
-    int   p            = sc;
-    float sum_re       = 0.0f;
-    float sum_im       = 0.0f;
-    float coef_sum     = 0.0f;
-    int   global_pilot = pilot_base + p;
-
-    /* Walk the filter taps with an incremental (PRB, pilot-in-PRB) position: no runtime divisions. */
-    int src_prb = prb_idx;
-    int src_pos = p - HALF_FILTER;
-    while (src_pos < 0) {
-      src_pos += nof_pilots;
-      src_prb--;
-    }
-    const int row_base = dmrs_sym_idx * re_per_dmrs_sym + port * re_per_port + layer * re_per_layer;
-#pragma unroll
-    for (int t = 0; t < FD_SMOOTH_FILTER_LEN; t++) {
-      int src_pilot = global_pilot + (t - HALF_FILTER);
-      if (src_pilot >= 0 && src_pilot < total_pilots) {
-        int src_sc  = pusch_dmrs_sc_offset(dmrs_type, cdm_offset, src_pos);
-        int src_idx = row_base + src_prb * re_per_prb + src_sc;
-
-        __half2 h_src = d_estimates[src_idx];
-        sum_re += d_rc_filter[t] * __half2float(__low2half(h_src));
-        sum_im += d_rc_filter[t] * __half2float(__high2half(h_src));
-        coef_sum += d_rc_filter[t];
-      }
-      src_pos++;
-      if (src_pos == nof_pilots) {
-        src_pos = 0;
-        src_prb++;
-      }
-    }
-
-    if (coef_sum > 1e-6f) {
-      float inv_coef = 1.0f / coef_sum;
-      sum_re *= inv_coef;
-      sum_im *= inv_coef;
-    }
-
-    s_pilots[p] = __halves2half2(__float2half(sum_re), __float2half(sum_im));
-  }
-
   __syncthreads();
 
-  d_estimates[base + sc] = interpolate_dmrs_pilots_half2(s_pilots, nof_pilots, dmrs_type, cdm_offset, sc);
+  for (int prb = threadIdx.x; prb < nof_prb; prb += blockDim.x) {
+    float smoothed_re[6], smoothed_im[6];
+    for (int p = 0; p < nof_pilots; ++p) {
+      if constexpr (MASK_DC) {
+        if (!ocudu::cuda::pilot_mask::observed(2 * (prb * nof_pilots + p), erased_sc)) {
+          // TA/CFO correlations must not treat an imputed pilot as observed.
+          smoothed_re[p] = smoothed_im[p] = 0.F;
+          continue;
+        }
+      }
+      float sum_re = 0.F, sum_im = 0.F, coefficient_sum = 0.F;
+      for (int t = 0; t < FD_SMOOTH_FILTER_LEN; ++t) {
+        const int source = prb * nof_pilots + p + t - FD_SMOOTH_FILTER_LEN / 2;
+        if (source < 0 || source >= total_pilots)
+          continue;
+        if constexpr (MASK_DC) {
+          if (!ocudu::cuda::pilot_mask::observed(2 * source, erased_sc))
+            continue;
+        }
+        const float2 value = snapshot[source];
+        sum_re += d_rc_filter[t] * value.x;
+        sum_im += d_rc_filter[t] * value.y;
+        coefficient_sum += d_rc_filter[t];
+      }
+      if (coefficient_sum > 1e-6F) {
+        const float inverse = 1.F / coefficient_sum;
+        sum_re *= inverse;
+        sum_im *= inverse;
+      }
+      smoothed_re[p] = sum_re;
+      smoothed_im[p] = sum_im;
+    }
+
+    const int base = row_base + prb * prb_stride;
+    if constexpr (MIMO) {
+      __half2 pilots[6];
+      for (int p = 0; p < nof_pilots; ++p)
+        pilots[p] = __floats2half2_rn(smoothed_re[p], smoothed_im[p]);
+      for (int sc = 0; sc < 12; ++sc)
+        static_cast<__half2*>(estimates)[base + sc] =
+            interpolate_dmrs_pilots_half2(pilots, nof_pilots, dmrs_type, cdm_offset, sc);
+    } else if constexpr (FP32) {
+      for (int sc = 0; sc < 12; ++sc) {
+        const int left                             = sc / 2;
+        const int right                            = min(left + 1, 5);
+        static_cast<float2*>(estimates)[base + sc] = (sc % 2 == 0)
+                                                         ? make_float2(smoothed_re[left], smoothed_im[left])
+                                                         : make_float2(.5F * (smoothed_re[left] + smoothed_re[right]),
+                                                                       .5F * (smoothed_im[left] + smoothed_im[right]));
+      }
+    } else {
+      for (int sc = 0; sc < 12; ++sc) {
+        int  left = 0, right = 0;
+        int  left_sc  = pusch_dmrs_sc_offset(dmrs_type, 0, 0);
+        int  right_sc = left_sc;
+        bool exact    = false;
+        for (int p = 0; p < nof_pilots; ++p) {
+          const int pilot_sc = pusch_dmrs_sc_offset(dmrs_type, 0, p);
+          if (pilot_sc == sc) {
+            left = right = p;
+            exact        = true;
+            break;
+          }
+          if (pilot_sc < sc) {
+            left    = p;
+            left_sc = pilot_sc;
+          } else {
+            right    = p;
+            right_sc = pilot_sc;
+            break;
+          }
+        }
+        float re = smoothed_re[left], im = smoothed_im[left];
+        if (!exact && sc > left_sc && right_sc > left_sc) {
+          const float alpha = float(sc - left_sc) / float(right_sc - left_sc);
+          re                = (1.F - alpha) * smoothed_re[left] + alpha * smoothed_re[right];
+          im                = (1.F - alpha) * smoothed_im[left] + alpha * smoothed_im[right];
+        }
+        static_cast<__half2*>(estimates)[base + sc] = __floats2half2_rn(re, im);
+      }
+    }
+  }
 }
 
 /* Frequency-domain mean smoothing (SISO): average all pilot estimates per (dmrs_sym, port)
@@ -5484,89 +5303,6 @@ kernel_mimo_fd_mean_smoothing_fp16(__half2* __restrict__ d_estimates, /* [dmrs_s
 }
 
 /**
- * Frequency-domain smoothing kernel (FP32 cuFloatComplex, in-place).
- *
- * Same algorithm as kernel_fd_smoothing_fp16 but for the separate-kernel path
- * which uses cuFloatComplex with layout [dmrs_sym][port][prb * 12].
- *
- * Grid:  (nof_prb, nof_dmrs_symbols)
- * Block: (nof_ports)
- */
-__global__ void
-kernel_fd_smoothing_fp32(cuFloatComplex* __restrict__ d_estimates, /* [dmrs_sym][port][nof_prb * 12] in-place */
-                         int nof_prb,
-                         int nof_ports,
-                         int nof_dmrs_symbols)
-{
-  int prb_idx      = blockIdx.x;
-  int dmrs_sym_idx = blockIdx.y;
-  int port         = threadIdx.x;
-
-  if (prb_idx >= nof_prb || dmrs_sym_idx >= nof_dmrs_symbols || port >= nof_ports)
-    return;
-
-  const int HALF_FILTER  = FD_SMOOTH_FILTER_LEN / 2; /* 7 */
-  int       re_per_sym   = nof_ports * nof_prb * 12;
-  int       port_base    = dmrs_sym_idx * re_per_sym + port * (nof_prb * 12) + prb_idx * 12;
-  int       total_pilots = nof_prb * 6;
-  int       pilot_base   = prb_idx * 6;
-
-  /* Apply FIR filter to each of the 6 pilot positions */
-  float smoothed_re[6], smoothed_im[6];
-
-#pragma unroll
-  for (int p = 0; p < 6; p++) {
-    float sum_re       = 0.0f;
-    float sum_im       = 0.0f;
-    float coef_sum     = 0.0f;
-    int   global_pilot = pilot_base + p;
-
-    for (int t = 0; t < FD_SMOOTH_FILTER_LEN; t++) {
-      int src_pilot = global_pilot + (t - HALF_FILTER);
-
-      /* Skip out-of-range taps (don't clamp) */
-      if (src_pilot < 0 || src_pilot >= total_pilots)
-        continue;
-
-      int src_prb = src_pilot / 6;
-      int src_pos = src_pilot % 6;
-      int src_idx = dmrs_sym_idx * re_per_sym + port * (nof_prb * 12) + src_prb * 12 + src_pos * 2;
-
-      cuFloatComplex h_src = d_estimates[src_idx];
-      sum_re += d_rc_filter[t] * h_src.x;
-      sum_im += d_rc_filter[t] * h_src.y;
-      coef_sum += d_rc_filter[t];
-    }
-
-    /* Renormalize to compensate for truncated taps at band edges */
-    if (coef_sum > 1e-6f) {
-      float inv_coef = 1.0f / coef_sum;
-      sum_re *= inv_coef;
-      sum_im *= inv_coef;
-    }
-
-    smoothed_re[p] = sum_re;
-    smoothed_im[p] = sum_im;
-  }
-
-/* Write back smoothed estimates for all 12 subcarriers */
-#pragma unroll
-  for (int sc = 0; sc < 12; sc++) {
-    float r, i_val;
-    if (sc % 2 == 0) {
-      r     = smoothed_re[sc / 2];
-      i_val = smoothed_im[sc / 2];
-    } else {
-      int left  = sc / 2;
-      int right = (left + 1 < 6) ? left + 1 : 5;
-      r         = 0.5f * (smoothed_re[left] + smoothed_re[right]);
-      i_val     = 0.5f * (smoothed_im[left] + smoothed_im[right]);
-    }
-    d_estimates[port_base + sc] = make_cuFloatComplex(r, i_val);
-  }
-}
-
-/**
  * Time interpolation: interpolate estimates from DMRS symbols to data symbols.
  *
  * For symbols between two DMRS symbols: linear interpolation
@@ -5650,7 +5386,8 @@ kernel_pusch_e2e_with_estimates(const unsigned int* __restrict__ d_grid_cbf16,
                                 int   est_stride,       /* nof_re_per_symbol for estimates */
                                 int   start_symbol,     /* allocation start symbol */
                                 int   start_subcarrier, /* allocation start subcarrier (start_prb * 12) */
-                                float tx_scaling)
+                                float tx_scaling,
+                                bool  estimates_match_grid)
 {
   int re_idx = blockIdx.x * blockDim.x + threadIdx.x;
   if (re_idx >= nof_re)
@@ -5681,7 +5418,7 @@ kernel_pusch_e2e_with_estimates(const unsigned int* __restrict__ d_grid_cbf16,
   cuFloatComplex y[8], h[8];
 
   /* Validate estimate indexing bounds */
-  if (re_in_symbol < 0 || re_in_symbol >= est_stride || symbol_rel < 0) {
+  if (!estimates_match_grid && (re_in_symbol < 0 || re_in_symbol >= est_stride || symbol_rel < 0)) {
 /* Out of bounds - use identity channel to prevent crash */
 #pragma unroll
     for (int p = 0; p < NOF_PORTS; p++) {
@@ -5696,7 +5433,8 @@ kernel_pusch_e2e_with_estimates(const unsigned int* __restrict__ d_grid_cbf16,
 
       /* Load estimate from GPU-computed buffer */
       /* Estimate layout: [symbol_rel, port, re_in_symbol] */
-      int est_idx = symbol_rel * (NOF_PORTS * est_stride) + p * est_stride + re_in_symbol;
+      int est_idx = estimates_match_grid ? p * grid_stride + src_re
+                                         : symbol_rel * (NOF_PORTS * est_stride) + p * est_stride + re_in_symbol;
       h[p]        = d_estimates[est_idx];
     }
   }
@@ -6329,7 +6067,7 @@ __global__ void kernel_pusch_e2e_deprecode_demod_descramble(const cuFloatComplex
  * ============================================================================ */
 
 /* ============================================================================
- * KERNEL LAUNCH WRAPPERS (definitions) — see pusch_e2e_launch.cuh.
+ * KERNEL LAUNCH WRAPPERS (definitions): see pusch_e2e_launch.cuh.
  * These exist so the host API TU can trigger kernel launches without the
  * kernel definitions/template instantiations leaving this TU.
  * ============================================================================ */
@@ -6498,32 +6236,62 @@ void launch_kernel_cross_validation_noise_variance(dim3         grid,
                                                    const float* __restrict__ d_epre_accum,
                                                    float* __restrict__ d_sinr_epre_result,
                                                    int noise_mode,
-                                                   int dmrs_type)
+                                                   int dmrs_type,
+                                                   int erased_sc)
 {
-  kernel_cross_validation_noise_variance<<<grid, block, shmem, stream>>>(d_estimates_fp16,
-                                                                         d_noise_var_accum,
-                                                                         d_grid_cbf16,
-                                                                         d_dmrs_pilot_bits,
-                                                                         d_dmrs_symbol_indices,
-                                                                         d_sinr_noise_accum,
-                                                                         d_sinr_rsrp_accum,
-                                                                         nof_prb,
-                                                                         nof_ports,
-                                                                         nof_dmrs_symbols,
-                                                                         grid_stride,
-                                                                         symbol_stride,
-                                                                         start_prb,
-                                                                         dmrs_scaling,
-                                                                         words_per_dmrs_sym,
-                                                                         d_cfo_hz_ptr,
-                                                                         d_symbol_start_times,
-                                                                         d_cfo_phasors,
-                                                                         d_noise_vars_out,
-                                                                         d_cv_done_counter,
-                                                                         d_epre_accum,
-                                                                         d_sinr_epre_result,
-                                                                         noise_mode,
-                                                                         dmrs_type);
+  if (erased_sc >= 0) {
+    kernel_cross_validation_noise_variance<true><<<grid, block, shmem, stream>>>(d_estimates_fp16,
+                                                                                 d_noise_var_accum,
+                                                                                 d_grid_cbf16,
+                                                                                 d_dmrs_pilot_bits,
+                                                                                 d_dmrs_symbol_indices,
+                                                                                 d_sinr_noise_accum,
+                                                                                 d_sinr_rsrp_accum,
+                                                                                 nof_prb,
+                                                                                 nof_ports,
+                                                                                 nof_dmrs_symbols,
+                                                                                 grid_stride,
+                                                                                 symbol_stride,
+                                                                                 start_prb,
+                                                                                 dmrs_scaling,
+                                                                                 words_per_dmrs_sym,
+                                                                                 d_cfo_hz_ptr,
+                                                                                 d_symbol_start_times,
+                                                                                 d_cfo_phasors,
+                                                                                 d_noise_vars_out,
+                                                                                 d_cv_done_counter,
+                                                                                 d_epre_accum,
+                                                                                 d_sinr_epre_result,
+                                                                                 noise_mode,
+                                                                                 dmrs_type,
+                                                                                 erased_sc);
+  } else {
+    kernel_cross_validation_noise_variance<false><<<grid, block, shmem, stream>>>(d_estimates_fp16,
+                                                                                  d_noise_var_accum,
+                                                                                  d_grid_cbf16,
+                                                                                  d_dmrs_pilot_bits,
+                                                                                  d_dmrs_symbol_indices,
+                                                                                  d_sinr_noise_accum,
+                                                                                  d_sinr_rsrp_accum,
+                                                                                  nof_prb,
+                                                                                  nof_ports,
+                                                                                  nof_dmrs_symbols,
+                                                                                  grid_stride,
+                                                                                  symbol_stride,
+                                                                                  start_prb,
+                                                                                  dmrs_scaling,
+                                                                                  words_per_dmrs_sym,
+                                                                                  d_cfo_hz_ptr,
+                                                                                  d_symbol_start_times,
+                                                                                  d_cfo_phasors,
+                                                                                  d_noise_vars_out,
+                                                                                  d_cv_done_counter,
+                                                                                  d_epre_accum,
+                                                                                  d_sinr_epre_result,
+                                                                                  noise_mode,
+                                                                                  dmrs_type,
+                                                                                  -1);
+  }
 }
 
 void launch_kernel_dmrs_lse_type1(dim3         grid,
@@ -6584,22 +6352,25 @@ void launch_kernel_dmrs_lse_type1_low_papr(dim3         grid,
                                                                  dmrs_scaling);
 }
 
-void launch_kernel_fd_smoothing_fp16(dim3         grid,
-                                     dim3         block,
-                                     size_t       shmem,
+void launch_kernel_fd_smoothing_fp16(dim3,
+                                     dim3,
+                                     size_t,
                                      cudaStream_t stream,
                                      __half2* __restrict__ d_estimates,
                                      int nof_prb,
                                      int nof_ports,
                                      int nof_dmrs_symbols,
-                                     int dmrs_type)
+                                     int dmrs_type,
+                                     int erased_sc)
 {
-  (void)block;
-  (void)shmem;
-  dim3   wide_block(12, nof_ports);
-  size_t wide_shmem = static_cast<size_t>(nof_ports) * 6 * sizeof(float2);
-  kernel_fd_smoothing_fp16<<<grid, wide_block, wide_shmem, stream>>>(
-      d_estimates, nof_prb, nof_ports, nof_dmrs_symbols, dmrs_type);
+  const size_t shared_bytes = size_t(nof_prb) * pusch_dmrs_pilots_per_cdm(dmrs_type) * sizeof(float2);
+  if (erased_sc >= 0) {
+    kernel_fd_smoothing_snapshot<false, false, true><<<dim3(nof_ports, nof_dmrs_symbols), 128, shared_bytes, stream>>>(
+        d_estimates, nof_prb, nof_ports, 1, dmrs_type, erased_sc);
+    return;
+  }
+  kernel_fd_smoothing_snapshot<false, false>
+      <<<dim3(nof_ports, nof_dmrs_symbols), 128, shared_bytes, stream>>>(d_estimates, nof_prb, nof_ports, 1, dmrs_type);
 }
 
 void launch_kernel_fd_mean_smoothing_fp16(cudaStream_t stream,
@@ -6613,16 +6384,18 @@ void launch_kernel_fd_mean_smoothing_fp16(cudaStream_t stream,
   kernel_fd_mean_smoothing_fp16<<<grid, 256, 0, stream>>>(d_estimates, nof_prb, nof_ports, nof_dmrs_symbols, dmrs_type);
 }
 
-void launch_kernel_fd_smoothing_fp32(dim3         grid,
-                                     dim3         block,
-                                     size_t       shmem,
+void launch_kernel_fd_smoothing_fp32(dim3,
+                                     dim3,
+                                     size_t,
                                      cudaStream_t stream,
                                      cuFloatComplex* __restrict__ d_estimates,
                                      int nof_prb,
                                      int nof_ports,
                                      int nof_dmrs_symbols)
 {
-  kernel_fd_smoothing_fp32<<<grid, block, shmem, stream>>>(d_estimates, nof_prb, nof_ports, nof_dmrs_symbols);
+  const size_t shared_bytes = size_t(nof_prb) * 6 * sizeof(float2);
+  kernel_fd_smoothing_snapshot<true, false><<<dim3(nof_ports, nof_dmrs_symbols), 128, shared_bytes, stream>>>(
+      d_estimates, nof_prb, nof_ports, 1, DMRS_TYPE_1);
 }
 
 void launch_kernel_finalize_noise_variance(dim3         grid,
@@ -6697,24 +6470,46 @@ void launch_kernel_fused_lse_freq_interp_noise_fp16(dim3         grid,
                                                     int   symbol_stride,
                                                     int   start_prb,
                                                     float dmrs_scaling,
-                                                    int   dmrs_type)
+                                                    int   dmrs_type,
+                                                    int   erased_sc)
 {
-  kernel_fused_lse_freq_interp_noise_fp16<<<grid, block, shmem, stream>>>(d_grid_cbf16,
-                                                                          d_dmrs_c_inits,
-                                                                          dmrs_symbol_indices,
-                                                                          d_estimates_fp16,
-                                                                          d_noise_var_accum,
-                                                                          d_noise_count,
-                                                                          d_rsrp_accum,
-                                                                          d_epre_accum,
-                                                                          nof_prb,
-                                                                          nof_ports,
-                                                                          nof_dmrs_symbols,
-                                                                          grid_stride,
-                                                                          symbol_stride,
-                                                                          start_prb,
-                                                                          dmrs_scaling,
-                                                                          dmrs_type);
+  if (erased_sc >= 0) {
+    kernel_fused_lse_freq_interp_noise_fp16<true><<<grid, block, shmem, stream>>>(d_grid_cbf16,
+                                                                                  d_dmrs_c_inits,
+                                                                                  dmrs_symbol_indices,
+                                                                                  d_estimates_fp16,
+                                                                                  d_noise_var_accum,
+                                                                                  d_noise_count,
+                                                                                  d_rsrp_accum,
+                                                                                  d_epre_accum,
+                                                                                  nof_prb,
+                                                                                  nof_ports,
+                                                                                  nof_dmrs_symbols,
+                                                                                  grid_stride,
+                                                                                  symbol_stride,
+                                                                                  start_prb,
+                                                                                  dmrs_scaling,
+                                                                                  dmrs_type,
+                                                                                  erased_sc);
+  } else {
+    kernel_fused_lse_freq_interp_noise_fp16<false><<<grid, block, shmem, stream>>>(d_grid_cbf16,
+                                                                                   d_dmrs_c_inits,
+                                                                                   dmrs_symbol_indices,
+                                                                                   d_estimates_fp16,
+                                                                                   d_noise_var_accum,
+                                                                                   d_noise_count,
+                                                                                   d_rsrp_accum,
+                                                                                   d_epre_accum,
+                                                                                   nof_prb,
+                                                                                   nof_ports,
+                                                                                   nof_dmrs_symbols,
+                                                                                   grid_stride,
+                                                                                   symbol_stride,
+                                                                                   start_prb,
+                                                                                   dmrs_scaling,
+                                                                                   dmrs_type,
+                                                                                   -1);
+  }
 }
 
 void launch_kernel_gather_dmrs_pilot_bits(dim3         grid,
@@ -6900,9 +6695,9 @@ void launch_kernel_mimo_dmrs_residual_noise_variance_wide(cudaStream_t stream,
                                                                             d_sinr_epre_result);
 }
 
-void launch_kernel_mimo_fd_smoothing_fp16(dim3         grid,
-                                          dim3         block,
-                                          size_t       shmem,
+void launch_kernel_mimo_fd_smoothing_fp16(dim3,
+                                          dim3,
+                                          size_t,
                                           cudaStream_t stream,
                                           __half2* __restrict__ d_estimates,
                                           int nof_prb,
@@ -6911,8 +6706,10 @@ void launch_kernel_mimo_fd_smoothing_fp16(dim3         grid,
                                           int nof_dmrs_symbols,
                                           int dmrs_type)
 {
-  kernel_mimo_fd_smoothing_fp16<<<grid, block, shmem, stream>>>(
-      d_estimates, nof_prb, nof_ports, nof_layers, nof_dmrs_symbols, dmrs_type);
+  const size_t shared_bytes = size_t(nof_prb) * pusch_dmrs_pilots_per_cdm(dmrs_type) * sizeof(float2);
+  kernel_fd_smoothing_snapshot<false, true>
+      <<<dim3(nof_ports, nof_dmrs_symbols, nof_layers), 128, shared_bytes, stream>>>(
+          d_estimates, nof_prb, nof_ports, nof_layers, dmrs_type);
 }
 
 void launch_kernel_mimo_fd_smoothing_fp16_wide(cudaStream_t stream,
@@ -6923,11 +6720,10 @@ void launch_kernel_mimo_fd_smoothing_fp16_wide(cudaStream_t stream,
                                                int nof_dmrs_symbols,
                                                int dmrs_type)
 {
-  dim3   grid(nof_prb, nof_dmrs_symbols);
-  dim3   block(12, nof_ports, nof_layers);
-  size_t shmem = static_cast<size_t>(nof_layers) * nof_ports * 6 * sizeof(__half2);
-  kernel_mimo_fd_smoothing_fp16_wide<<<grid, block, shmem, stream>>>(
-      d_estimates, nof_prb, nof_ports, nof_layers, nof_dmrs_symbols, dmrs_type);
+  // Selector kept for its callers; both routes use the same cooperative
+  // frequency-row snapshot rather than racing across PRB blocks.
+  launch_kernel_mimo_fd_smoothing_fp16(
+      dim3{}, dim3{}, 0, stream, d_estimates, nof_prb, nof_ports, nof_layers, nof_dmrs_symbols, dmrs_type);
 }
 
 void launch_kernel_mimo_fd_mean_smoothing_fp16(cudaStream_t stream,
@@ -7282,7 +7078,8 @@ nr_ldpc_status_t launch_kernel_pusch_e2e_with_estimates(dim3         grid,
                                                         int   est_stride,
                                                         int   start_symbol,
                                                         int   start_subcarrier,
-                                                        float tx_scaling)
+                                                        float tx_scaling,
+                                                        bool  estimates_match_grid)
 {
 #define LX_kernel_pusch_e2e_with_estimates(PORTS, ALG)                                                                 \
   kernel_pusch_e2e_with_estimates<PORTS, ALG><<<grid, block, shmem, stream>>>(d_grid_cbf16,                            \
@@ -7300,7 +7097,8 @@ nr_ldpc_status_t launch_kernel_pusch_e2e_with_estimates(dim3         grid,
                                                                               est_stride,                              \
                                                                               start_symbol,                            \
                                                                               start_subcarrier,                        \
-                                                                              tx_scaling)
+                                                                              tx_scaling,                              \
+                                                                              estimates_match_grid)
 #define DA_kernel_pusch_e2e_with_estimates(PORTS)                                                                      \
   switch (equalizer_algorithm) {                                                                                       \
     case EQUALIZER_ZF:                                                                                                 \

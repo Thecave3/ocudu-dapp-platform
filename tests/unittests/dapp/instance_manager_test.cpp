@@ -5,7 +5,10 @@
 #include "ocudu/dapp/abi/v1/metric_catalog.h"
 #include "ocudu/dapp/runtime/instance_manager.h"
 #include "ocudu/dapp/use_cases/v1/channel_estimator.h"
+#include "ocudu/dapp/use_cases/v1/prach_detector.h"
+#include "ocudu/dapp/use_cases/v1/pucch_detector.h"
 #include "ocudu/dapp/use_cases/v1/scheduler.h"
+#include "ocudu/dapp/use_cases/v1/srs_channel_estimator.h"
 #include <algorithm>
 #include <cstring>
 #include <gtest/gtest.h>
@@ -85,6 +88,85 @@ package_record class_a_package()
                                                 /*modulation_mask*/ OCUDU_DAPP_PUSCH_MODULATION_QPSK_V1,
                                                 /*dmrs_type_mask*/ OCUDU_DAPP_PUSCH_DMRS_TYPE1_V1,
                                                 /*flags*/ 0};
+  package.interfaces.push_back(iface);
+  return package;
+}
+
+package_record class_a_srs_package()
+{
+  artifact_verifier verifier(DAPP_TEST_CATALOG);
+  auto              inspected = verifier.inspect(DAPP_CLASS_A_SRS_FIXTURE);
+  EXPECT_TRUE(inspected) << inspected.detail;
+  package_record package;
+  package.package_id              = id(4);
+  package.global_name             = "org.ocudu.test.class-a-srs";
+  package.vendor                  = "OCUDU";
+  package.version                 = "1.0.0";
+  package.canonical_artifact_path = DAPP_CLASS_A_SRS_FIXTURE;
+  package.content_digest          = inspected.digest;
+  package.backends                = {backend::cpu};
+  // Must match fixtures/class_a_srs.cpp (including the SRS profile).
+  interface_record iface{};
+  iface.interface_id    = OCUDU_DAPP_INTERFACE_SRS_CHANNEL_ESTIMATOR_V1;
+  iface.interface_major = 1;
+  iface.dapp_class      = OCUDU_DAPP_CLASS_A_INLINE_V1;
+  iface.placement_mask  = 1U << (OCUDU_DAPP_PLACEMENT_IN_PROCESS_V1 - 1);
+  iface.threading       = OCUDU_DAPP_THREADING_PER_WORKER_V1;
+  iface.srs = interface_record::srs_profile{2, 1, OCUDU_DAPP_SRS_MAX_SEQUENCE_LENGTH_V1, OCUDU_DAPP_SRS_COMB_4_V1};
+  package.interfaces.push_back(iface);
+  return package;
+}
+
+package_record class_a_prach_package()
+{
+  artifact_verifier verifier(DAPP_TEST_CATALOG);
+  auto              inspected = verifier.inspect(DAPP_CLASS_A_PRACH_FIXTURE);
+  EXPECT_TRUE(inspected) << inspected.detail;
+  package_record package;
+  package.package_id              = id(5);
+  package.global_name             = "org.ocudu.test.class-a-prach";
+  package.vendor                  = "OCUDU";
+  package.version                 = "1.0.0";
+  package.canonical_artifact_path = DAPP_CLASS_A_PRACH_FIXTURE;
+  package.content_digest          = inspected.digest;
+  package.backends                = {backend::cpu};
+  // Must match fixtures/class_a_prach.cpp (including the PRACH profile).
+  interface_record iface{};
+  iface.interface_id    = OCUDU_DAPP_INTERFACE_PRACH_DETECTOR_V1;
+  iface.interface_major = 1;
+  iface.dapp_class      = OCUDU_DAPP_CLASS_A_INLINE_V1;
+  iface.placement_mask  = 1U << (OCUDU_DAPP_PLACEMENT_IN_PROCESS_V1 - 1);
+  iface.threading       = OCUDU_DAPP_THREADING_PER_WORKER_V1;
+  iface.prach =
+      interface_record::prach_profile{2,
+                                      (1U << OCUDU_DAPP_PRACH_FORMAT_0_V1) | (1U << OCUDU_DAPP_PRACH_FORMAT_B4_V1),
+                                      1U << OCUDU_DAPP_PRACH_UNRESTRICTED_V1};
+  package.interfaces.push_back(iface);
+  return package;
+}
+
+package_record class_a_pucch_package()
+{
+  artifact_verifier verifier(DAPP_TEST_CATALOG);
+  auto              inspected = verifier.inspect(DAPP_CLASS_A_PUCCH_FIXTURE);
+  EXPECT_TRUE(inspected) << inspected.detail;
+  package_record package;
+  package.package_id              = id(6);
+  package.global_name             = "org.ocudu.test.class-a-pucch";
+  package.vendor                  = "OCUDU";
+  package.version                 = "1.0.0";
+  package.canonical_artifact_path = DAPP_CLASS_A_PUCCH_FIXTURE;
+  package.content_digest          = inspected.digest;
+  package.backends                = {backend::cpu};
+  // Must match fixtures/class_a_pucch.cpp (including the PUCCH profile).
+  interface_record iface{};
+  iface.interface_id    = OCUDU_DAPP_INTERFACE_PUCCH_DETECTOR_V1;
+  iface.interface_major = 1;
+  iface.dapp_class      = OCUDU_DAPP_CLASS_A_INLINE_V1;
+  iface.placement_mask  = 1U << (OCUDU_DAPP_PLACEMENT_IN_PROCESS_V1 - 1);
+  iface.threading       = OCUDU_DAPP_THREADING_PER_WORKER_V1;
+  iface.pucch           = interface_record::pucch_profile{
+      2, (1U << OCUDU_DAPP_PUCCH_FORMAT_1_V1) | (1U << OCUDU_DAPP_PUCCH_FORMAT_2_V1), 4};
   package.interfaces.push_back(iface);
   return package;
 }
@@ -262,6 +344,111 @@ TEST(dapp_instance_manager, load_rejects_class_a_cpu_when_accelerated_l1_path_is
   EXPECT_NE(result.detail.find("accelerated L1 path"), std::string::npos) << result.detail;
 }
 
+TEST(dapp_instance_manager, the_srs_channel_estimator_follows_the_class_a_l1_path_rule)
+{
+  // Host L1: the CPU package loads. Accelerated L1: only CUDA packages are served, so it is incompatible.
+  const std::pair<uint64_t, result_code> cases[] = {
+      {uint64_t{1} << OCUDU_DAPP_BACKEND_HOST_V1, result_code::dry_run_ok},
+      {(uint64_t{1} << OCUDU_DAPP_BACKEND_HOST_V1) | (uint64_t{1} << OCUDU_DAPP_BACKEND_CUDA_V1),
+       result_code::incompatible}};
+  uint8_t transaction = 20;
+  for (const auto& [mask, expected] : cases) {
+    auto host         = host_info();
+    host.backend_mask = mask;
+    instance_manager manager(DAPP_TEST_CATALOG, host, host_api(), 32);
+    ASSERT_TRUE(manager.register_package(class_a_srs_package()));
+    load_request request;
+    request.transaction_id   = id(transaction++);
+    request.package_id       = id(4);
+    request.selected_backend = backend::cpu;
+    request.dry_run          = true;
+    const auto result        = manager.load(request);
+    EXPECT_EQ(result.code, expected) << result.detail;
+  }
+}
+
+TEST(dapp_instance_manager, the_prach_detector_follows_the_class_a_l1_path_rule)
+{
+  // Host L1: the CPU package loads. Accelerated L1: only CUDA packages are served, so it is incompatible.
+  const std::pair<uint64_t, result_code> cases[] = {
+      {uint64_t{1} << OCUDU_DAPP_BACKEND_HOST_V1, result_code::dry_run_ok},
+      {(uint64_t{1} << OCUDU_DAPP_BACKEND_HOST_V1) | (uint64_t{1} << OCUDU_DAPP_BACKEND_CUDA_V1),
+       result_code::incompatible}};
+  uint8_t transaction = 40;
+  for (const auto& [mask, expected] : cases) {
+    auto host         = host_info();
+    host.backend_mask = mask;
+    instance_manager manager(DAPP_TEST_CATALOG, host, host_api(), 32);
+    ASSERT_TRUE(manager.register_package(class_a_prach_package()));
+    load_request request;
+    request.transaction_id   = id(transaction++);
+    request.package_id       = id(5);
+    request.selected_backend = backend::cpu;
+    request.dry_run          = true;
+    const auto result        = manager.load(request);
+    EXPECT_EQ(result.code, expected) << result.detail;
+  }
+}
+
+TEST(dapp_instance_manager, the_prach_detector_profile_must_match_the_module)
+{
+  auto host         = host_info();
+  host.backend_mask = uint64_t{1} << OCUDU_DAPP_BACKEND_HOST_V1;
+  instance_manager manager(DAPP_TEST_CATALOG, host, host_api(), 32);
+  auto             package                      = class_a_prach_package();
+  package.interfaces[0].prach->max_nof_rx_ports = 8;
+  ASSERT_TRUE(manager.register_package(package));
+  fixture_control control;
+  load_request    request;
+  request.transaction_id   = id(45);
+  request.package_id       = id(5);
+  request.selected_backend = backend::cpu;
+  request.create_args      = &control;
+  const auto result        = manager.load(request);
+  EXPECT_EQ(result.code, result_code::incompatible) << result.detail;
+}
+
+TEST(dapp_instance_manager, the_pucch_detector_follows_the_class_a_l1_path_rule)
+{
+  // Host L1: the CPU package loads. Accelerated L1: only CUDA packages are served, so it is incompatible.
+  const std::pair<uint64_t, result_code> cases[] = {
+      {uint64_t{1} << OCUDU_DAPP_BACKEND_HOST_V1, result_code::dry_run_ok},
+      {(uint64_t{1} << OCUDU_DAPP_BACKEND_HOST_V1) | (uint64_t{1} << OCUDU_DAPP_BACKEND_CUDA_V1),
+       result_code::incompatible}};
+  uint8_t transaction = 50;
+  for (const auto& [mask, expected] : cases) {
+    auto host         = host_info();
+    host.backend_mask = mask;
+    instance_manager manager(DAPP_TEST_CATALOG, host, host_api(), 32);
+    ASSERT_TRUE(manager.register_package(class_a_pucch_package()));
+    load_request request;
+    request.transaction_id   = id(transaction++);
+    request.package_id       = id(6);
+    request.selected_backend = backend::cpu;
+    request.dry_run          = true;
+    const auto result        = manager.load(request);
+    EXPECT_EQ(result.code, expected) << result.detail;
+  }
+}
+
+TEST(dapp_instance_manager, the_pucch_detector_profile_must_match_the_module)
+{
+  auto host         = host_info();
+  host.backend_mask = uint64_t{1} << OCUDU_DAPP_BACKEND_HOST_V1;
+  instance_manager manager(DAPP_TEST_CATALOG, host, host_api(), 32);
+  auto             package                 = class_a_pucch_package();
+  package.interfaces[0].pucch->max_nof_prb = 16;
+  ASSERT_TRUE(manager.register_package(package));
+  fixture_control control;
+  load_request    request;
+  request.transaction_id   = id(55);
+  request.package_id       = id(6);
+  request.selected_backend = backend::cpu;
+  request.create_args      = &control;
+  const auto result        = manager.load(request);
+  EXPECT_EQ(result.code, result_code::incompatible) << result.detail;
+}
+
 TEST(dapp_instance_manager, load_rejects_class_a_cuda_when_only_host_l1_path_is_active)
 {
   auto host         = host_info();
@@ -278,7 +465,7 @@ TEST(dapp_instance_manager, load_rejects_class_a_cuda_when_only_host_l1_path_is_
   request.dry_run          = true;
   const auto result        = manager.load(request);
   EXPECT_EQ(result.code, result_code::incompatible);
-  // Either backend_mask gate or Class-A L1 path gate — both are correct.
+  // Either backend_mask gate or Class-A L1 path gate: both are correct.
   EXPECT_FALSE(result.detail.empty()) << result.detail;
 }
 

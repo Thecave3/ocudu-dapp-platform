@@ -19,6 +19,7 @@ public:
                span<ue_specific_parameters>     ues) override
   {
     processed_method_been_called = true;
+    last_cell_id                 = pdu.cell_id;
 
     // Notify the results of each UE.
     for (const ue_specific_parameters& ue_params : ues) {
@@ -58,10 +59,12 @@ public:
     }
   }
 
-  bool has_process_method_been_called() const { return processed_method_been_called; }
+  bool     has_process_method_been_called() const { return processed_method_been_called; }
+  uint32_t get_last_cell_id() const { return last_cell_id; }
 
 private:
-  bool processed_method_been_called = false;
+  bool     processed_method_been_called = false;
+  uint32_t last_cell_id{};
 };
 
 } // namespace ocudu

@@ -34,10 +34,12 @@ namespace detail {
 /// It collects the Channel State Information (CSI), control and data decoding information from a PUSCH processor object
 /// and notifies them through the upper PHY notification interface.
 ///
-/// \remark The order of the calls matters. Method on_csi() must be called before on_uci() or on_sch(). Otherwise, an
-/// assertion is triggered.
+/// \remark UCI must be delivered before terminal SCH. Results are forwarded immediately; the completion callback
+/// runs only after terminal SCH and the final processing activity release. Activity retention is not a GPU fence.
 class pusch_processor_result_notifier_adaptor : private pusch_processor_result_notifier
 {
+  static_assert(std::atomic<unsigned>::is_always_lock_free, "Slot activity must not introduce a hidden lock.");
+
 public:
   /// Callback function type.
   using callback_func = unique_function<void(), default_unique_task_buffer_size, true>;
@@ -56,18 +58,45 @@ public:
                                              span<const pusch_processor::ue_specific_parameters> ues_,
                                              callback_func                                       callback_)
   {
+    ocudu_assert(activities.load(std::memory_order_relaxed) == 0 && notifier == nullptr,
+                 "PUSCH slot notifier is still in use.");
     notifier        = &notifier_;
     slot            = slot_;
     ues             = ues_;
     nof_pending_sch = ues.size();
     callback        = std::move(callback_);
+    // The terminal SCH closes this reference; processing tasks and consumers may hold additional loans.
+    activities.store(1, std::memory_order_relaxed);
     return *this;
   }
 
 private:
+  pusch_processing_activity acquire_processing_activity() noexcept override
+  {
+    const unsigned previous = activities.fetch_add(1, std::memory_order_relaxed);
+    ocudu_assert(previous != 0 && previous != std::numeric_limits<unsigned>::max(), "Invalid slot activity count.");
+    return {this, &release_activity};
+  }
+
+  static void release_activity(void* context) noexcept
+  {
+    auto& owner = *static_cast<pusch_processor_result_notifier_adaptor*>(context);
+    const unsigned previous = owner.activities.fetch_sub(1, std::memory_order_acq_rel);
+    ocudu_assert(previous != 0, "Unbalanced slot activity release.");
+    if (previous == 1) {
+      // Move before calling: the callback can make this slot/adaptor available for immediate reuse.
+      auto completion = std::move(owner.callback);
+      if (!completion.is_empty()) {
+        completion();
+      }
+      // Do not access owner after the completion callback.
+    }
+  }
+
   // See interface for documentation.
   void on_uci(const pusch_processor_result_control& uci) override
   {
+    auto activity = acquire_processing_activity();
     ocudu_assert(notifier != nullptr, "Invalid notifier.");
 
     ul_pusch_results_control result;
@@ -95,6 +124,7 @@ private:
   // See interface for documentation.
   void on_sch(const pusch_processor_result_data& sch) override
   {
+    auto activity = acquire_processing_activity();
     ocudu_assert(notifier != nullptr, "Invalid notifier.");
     ocudu_assert(nof_pending_sch != 0, "All the UEs have already notified their data.");
 
@@ -126,9 +156,7 @@ private:
     // Invalidate the notifier. It makes sure the notifier is no longer available after the completion.
     notifier = nullptr;
 
-    if (!callback.is_empty()) {
-      callback();
-    }
+    release_activity(this);
   }
 
   upper_phy_rx_results_notifier*                      notifier = nullptr;
@@ -136,6 +164,7 @@ private:
   span<const pusch_processor::ue_specific_parameters> ues;
   std::atomic<unsigned>                               nof_pending_sch = 0;
   callback_func                                       callback;
+  std::atomic<unsigned>                               activities{};
 };
 
 } // namespace detail
@@ -191,7 +220,9 @@ public:
                         rx_buffer_pool&                  rm_buffer_pool_,
                         upper_phy_rx_results_notifier&   notifier_,
                         unsigned                         max_nof_prb,
-                        unsigned                         max_nof_layers);
+                        unsigned                         max_nof_layers,
+                        uint32_t                         cell_id,
+                        uint32_t                         producer_shard);
 
   // See uplink_processor interface for documentation.
   unique_uplink_pdu_slot_repository get_pdu_slot_repository(slot_point slot) override;

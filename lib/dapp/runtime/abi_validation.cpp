@@ -2,12 +2,16 @@
 // SPDX-License-Identifier: BSD-3-Clause-Clear
 
 #include "ocudu/dapp/runtime/abi_validation.h"
+#include "ocudu/dapp/use_cases/v1/channel_emulator.h"
 #include "ocudu/dapp/use_cases/v1/channel_estimator.h"
 #include "ocudu/dapp/use_cases/v1/equalizer.h"
+#include "ocudu/dapp/use_cases/v1/prach_detector.h"
+#include "ocudu/dapp/use_cases/v1/pucch_detector.h"
 #include "ocudu/dapp/use_cases/v1/pusch_metadata.h"
 #include "ocudu/dapp/use_cases/v1/receiver.h"
 #include "ocudu/dapp/use_cases/v1/scheduler.h"
 #include "ocudu/dapp/use_cases/v1/spectrum.h"
+#include "ocudu/dapp/use_cases/v1/srs_channel_estimator.h"
 #include "ocudu/dapp/use_cases/v1/srs_isac.h"
 #include <cstddef>
 #include <limits>
@@ -34,6 +38,83 @@ bool valid_pusch_profile(const ocudu_dapp_pusch_profile_v1& profile) noexcept
          profile.dmrs_type_mask != 0 && (profile.dmrs_type_mask & ~dmrs) == 0 &&
          (profile.flags &
           ~(OCUDU_DAPP_PUSCH_PROFILE_TRANSFORM_PRECODING_V1 | OCUDU_DAPP_PUSCH_PROFILE_DC_OVERLAP_V1)) == 0;
+}
+
+bool valid_srs_profile(const ocudu_dapp_srs_profile_v1& profile) noexcept
+{
+  constexpr uint32_t minimum = offsetof(ocudu_dapp_srs_profile_v1, reserved);
+  constexpr uint32_t combs   = OCUDU_DAPP_SRS_COMB_2_V1 | OCUDU_DAPP_SRS_COMB_4_V1;
+  return valid_abi(profile.struct_size, profile.abi_major, minimum) &&
+         profile.profile_id == OCUDU_DAPP_SRS_PROFILE_V1 && profile.max_nof_rx_ports != 0 &&
+         profile.max_nof_rx_ports <= OCUDU_DAPP_SRS_MAX_RX_PORTS_V1 && profile.max_nof_tx_ports != 0 &&
+         profile.max_nof_tx_ports <= OCUDU_DAPP_SRS_MAX_TX_PORTS_V1 && profile.max_sequence_length != 0 &&
+         profile.max_sequence_length <= OCUDU_DAPP_SRS_MAX_SEQUENCE_LENGTH_V1 && profile.comb_mask != 0 &&
+         (profile.comb_mask & ~combs) == 0 && profile.flags == 0;
+}
+
+bool valid_prach_profile(const ocudu_dapp_prach_profile_v1& profile) noexcept
+{
+  constexpr uint32_t minimum   = offsetof(ocudu_dapp_prach_profile_v1, reserved);
+  constexpr uint32_t formats   = (1U << OCUDU_DAPP_PRACH_FORMAT_COUNT_V1) - 1U;
+  constexpr uint32_t set_types = (1U << OCUDU_DAPP_PRACH_UNRESTRICTED_V1) |
+                                 (1U << OCUDU_DAPP_PRACH_RESTRICTED_TYPE_A_V1) |
+                                 (1U << OCUDU_DAPP_PRACH_RESTRICTED_TYPE_B_V1);
+  return valid_abi(profile.struct_size, profile.abi_major, minimum) &&
+         profile.profile_id == OCUDU_DAPP_PRACH_PROFILE_V1 && profile.max_nof_rx_ports != 0 &&
+         profile.max_nof_rx_ports <= OCUDU_DAPP_PRACH_MAX_RX_PORTS_V1 && profile.format_mask != 0 &&
+         (profile.format_mask & ~formats) == 0 && profile.restricted_set_mask != 0 &&
+         (profile.restricted_set_mask & ~set_types) == 0 &&
+         (profile.flags & ~OCUDU_DAPP_PRACH_PROFILE_CBF16_RX_V1) == 0;
+}
+
+bool valid_channel_emulator_profile(const ocudu_dapp_channel_emulator_profile_v1& profile) noexcept
+{
+  constexpr uint32_t minimum    = offsetof(ocudu_dapp_channel_emulator_profile_v1, reserved);
+  constexpr uint32_t directions = (1U << OCUDU_DAPP_CHANNEL_EMULATOR_DIRECTION_COUNT_V1) - 1U;
+  return valid_abi(profile.struct_size, profile.abi_major, minimum) &&
+         profile.profile_id == OCUDU_DAPP_CHANNEL_EMULATOR_PROFILE_V1 && profile.max_nof_ports != 0 &&
+         profile.max_nof_ports <= OCUDU_DAPP_CHANNEL_EMULATOR_MAX_PORTS_V1 && profile.max_nof_subcarriers != 0 &&
+         profile.max_nof_subcarriers <= OCUDU_DAPP_CHANNEL_EMULATOR_MAX_SUBCARRIERS_V1 && profile.direction_mask != 0 &&
+         (profile.direction_mask & ~directions) == 0 && profile.flags == 0;
+}
+
+bool valid_pucch_profile(const ocudu_dapp_pucch_profile_v1& profile) noexcept
+{
+  constexpr uint32_t minimum = offsetof(ocudu_dapp_pucch_profile_v1, reserved);
+  constexpr uint32_t formats = (1U << OCUDU_DAPP_PUCCH_FORMAT_COUNT_V1) - 1U;
+  return valid_abi(profile.struct_size, profile.abi_major, minimum) &&
+         profile.profile_id == OCUDU_DAPP_PUCCH_PROFILE_V1 && profile.max_nof_rx_ports != 0 &&
+         profile.max_nof_rx_ports <= OCUDU_DAPP_PUCCH_MAX_RX_PORTS_V1 && profile.format_mask != 0 &&
+         (profile.format_mask & ~formats) == 0 && profile.max_nof_prb != 0 &&
+         profile.max_nof_prb <= OCUDU_DAPP_PUCCH_MAX_PRBS_V1 && profile.flags == 0;
+}
+
+/// A Class-A interface carries the profile of its use case; the SRS estimator's, the PRACH and PUCCH detectors' and
+/// the channel emulator's are mandatory.
+bool valid_use_case_profile(const ocudu_dapp_interface_descriptor_v1& interface) noexcept
+{
+  const bool srs     = interface.interface_id == OCUDU_DAPP_INTERFACE_SRS_CHANNEL_ESTIMATOR_V1;
+  const bool prach   = interface.interface_id == OCUDU_DAPP_INTERFACE_PRACH_DETECTOR_V1;
+  const bool channel = interface.interface_id == OCUDU_DAPP_INTERFACE_CHANNEL_EMULATOR_V1;
+  const bool pucch   = interface.interface_id == OCUDU_DAPP_INTERFACE_PUCCH_DETECTOR_V1;
+  if (interface.use_case_profile == nullptr) {
+    return !srs && !prach && !channel && !pucch;
+  }
+  if (interface.dapp_class != OCUDU_DAPP_CLASS_A_INLINE_V1) {
+    return false;
+  }
+  if (pucch) {
+    return valid_pucch_profile(*static_cast<const ocudu_dapp_pucch_profile_v1*>(interface.use_case_profile));
+  }
+  if (channel) {
+    return valid_channel_emulator_profile(
+        *static_cast<const ocudu_dapp_channel_emulator_profile_v1*>(interface.use_case_profile));
+  }
+  if (prach) {
+    return valid_prach_profile(*static_cast<const ocudu_dapp_prach_profile_v1*>(interface.use_case_profile));
+  }
+  return srs ? valid_srs_profile(*static_cast<const ocudu_dapp_srs_profile_v1*>(interface.use_case_profile))
+             : valid_pusch_profile(*static_cast<const ocudu_dapp_pusch_profile_v1*>(interface.use_case_profile));
 }
 
 validation_error validate_worker_api(const ocudu_dapp_worker_api_v1& worker) noexcept
@@ -73,6 +154,22 @@ validation_error validate_known_interface_api(const ocudu_dapp_interface_descrip
     }
     case OCUDU_DAPP_INTERFACE_CHANNEL_ESTIMATOR_V1: {
       const auto& api = *static_cast<const ocudu_dapp_channel_estimator_interface_v1*>(descriptor.interface_vtable);
+      return validate_interface_api(api, descriptor.interface_major, api.invoke != nullptr);
+    }
+    case OCUDU_DAPP_INTERFACE_SRS_CHANNEL_ESTIMATOR_V1: {
+      const auto& api = *static_cast<const ocudu_dapp_srs_channel_estimator_interface_v1*>(descriptor.interface_vtable);
+      return validate_interface_api(api, descriptor.interface_major, api.invoke != nullptr);
+    }
+    case OCUDU_DAPP_INTERFACE_PRACH_DETECTOR_V1: {
+      const auto& api = *static_cast<const ocudu_dapp_prach_detector_interface_v1*>(descriptor.interface_vtable);
+      return validate_interface_api(api, descriptor.interface_major, api.invoke != nullptr);
+    }
+    case OCUDU_DAPP_INTERFACE_CHANNEL_EMULATOR_V1: {
+      const auto& api = *static_cast<const ocudu_dapp_channel_emulator_interface_v1*>(descriptor.interface_vtable);
+      return validate_interface_api(api, descriptor.interface_major, api.invoke != nullptr);
+    }
+    case OCUDU_DAPP_INTERFACE_PUCCH_DETECTOR_V1: {
+      const auto& api = *static_cast<const ocudu_dapp_pucch_detector_interface_v1*>(descriptor.interface_vtable);
       return validate_interface_api(api, descriptor.interface_major, api.invoke != nullptr);
     }
     case OCUDU_DAPP_INTERFACE_EQUALIZER_V1: {
@@ -270,10 +367,7 @@ validation_error ocudu::dapp::validate_module_descriptor(const ocudu_dapp_module
     if (interface_api != validation_error::none) {
       return interface_api;
     }
-    const bool class_a = interface.dapp_class == OCUDU_DAPP_CLASS_A_INLINE_V1;
-    if (interface.use_case_profile != nullptr &&
-        (!class_a ||
-         !valid_pusch_profile(*static_cast<const ocudu_dapp_pusch_profile_v1*>(interface.use_case_profile)))) {
+    if (!valid_use_case_profile(interface)) {
       return validation_error::invalid_dimensions;
     }
     for (uint32_t j = 0; j != i; ++j) {
@@ -294,6 +388,16 @@ validation_error ocudu::dapp::validate_module_descriptor(const ocudu_dapp_module
     }
   }
   return validation_error::none;
+}
+
+bool ocudu::dapp::is_class_a_interface(uint32_t interface_id) noexcept
+{
+  return interface_id == OCUDU_DAPP_INTERFACE_CHANNEL_ESTIMATOR_V1 ||
+         interface_id == OCUDU_DAPP_INTERFACE_SRS_CHANNEL_ESTIMATOR_V1 ||
+         interface_id == OCUDU_DAPP_INTERFACE_PRACH_DETECTOR_V1 ||
+         interface_id == OCUDU_DAPP_INTERFACE_CHANNEL_EMULATOR_V1 ||
+         interface_id == OCUDU_DAPP_INTERFACE_PUCCH_DETECTOR_V1 || interface_id == OCUDU_DAPP_INTERFACE_EQUALIZER_V1 ||
+         interface_id == OCUDU_DAPP_INTERFACE_RECEIVER_V1;
 }
 
 const char* ocudu::dapp::to_string(validation_error error) noexcept
