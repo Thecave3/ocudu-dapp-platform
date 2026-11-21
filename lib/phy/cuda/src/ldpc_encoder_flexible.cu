@@ -42,7 +42,8 @@
 #define BG2_ROWS 42
 #define BG2_COLS 52
 #define BG2_KB 10
-#define BG2_NNZ 197  // Actual NNZ for encoding (first 4 rows + extension)
+// Actual NNZ for encoding (first 4 rows + extension)
+#define BG2_NNZ 197
 
 // BG1 encoding structure (row pointers, column indices, and shift values for Z_ref=384)
 // Only first 4 rows needed for core parity, rest for extension
@@ -461,7 +462,8 @@ static inline int compute_shift(int shift_ref, int Z, int Z_ref) {
     // No scaling is needed - the shifts are stored per lifting set and we just take modulo.
     (void)Z_ref;
     if (shift_ref == 0) return 0;
-    if (shift_ref < 0) return -1;  // No connection
+    // No connection
+    if (shift_ref < 0) return -1;
     return shift_ref % Z;
 }
 
@@ -543,15 +545,20 @@ struct FlexibleLdpcEncoder {
     int nnz;
 
     // Platform-specific configuration (queried at creation)
-    int sm_count;            // Number of SMs on current GPU
-    int max_blocks_per_sm;   // Based on launch bounds
+    // Number of SMs on current GPU
+    int sm_count;
+    // Based on launch bounds
+    int max_blocks_per_sm;
 
     // OPTIMIZATION: Cache last config to avoid per-slot malloc/free/memcpy
     // The graph structure depends on base_graph, lifting_set_idx, AND Z
     // (shifts are scaled by Z % original_shift, so different Z values need different shifts)
-    int cached_base_graph;      // -1 = not cached
-    int cached_lifting_set_idx; // -1 = not cached
-    int cached_Z;               // -1 = not cached (need to also cache Z since shifts depend on it)
+    // -1 = not cached
+    int cached_base_graph;
+    // -1 = not cached
+    int cached_lifting_set_idx;
+    // -1 = not cached (need to also cache Z since shifts depend on it)
+    int cached_Z;
 
     // Stream that last consumed the mutable device graph tables. Reconfiguration
     // queues replacements behind that consumer so a resident encoder can change
@@ -647,7 +654,8 @@ __global__ void ldpc_encode_flexible_kernel(
             // Convert to MSB-first bit position within the word
             int bit_in_word = input_bit_idx % 32;
             int byte_in_word = bit_in_word / 8;
-            int bit_in_byte = 7 - (bit_in_word % 8);  // MSB-first within each byte
+            // MSB-first within each byte
+            int bit_in_byte = 7 - (bit_in_word % 8);
             int input_bit_pos = byte_in_word * 8 + bit_in_byte;
 
             if (input_word_idx < input_stride) {
@@ -671,7 +679,8 @@ __global__ void ldpc_encode_flexible_kernel(
         int syn_bit = 0;
         for (int e = row_start; e < row_end; e++) {
             int col = d_col_idx[e];
-            if (col >= Kb) continue;  // Only systematic columns
+            // Only systematic columns
+            if (col >= Kb) continue;
 
             int shift = d_shifts[e];
             if (shift < 0) continue;
@@ -734,7 +743,8 @@ __global__ void ldpc_encode_flexible_kernel(
         __syncthreads();
 
         // Read p0 at shifted position for p1/p3
-        int p0_shift = is_i6 ? 0 : 1;  // i6: no shift, other: +1
+        // i6: no shift, other: +1
+        int p0_shift = is_i6 ? 0 : 1;
         int p0_src_z = (z + p0_shift) % Z;
         int p0_word = Kb * words_per_Z + p0_src_z / 32;
         int p0_pos = p0_src_z % 32;
@@ -796,7 +806,8 @@ __global__ void ldpc_encode_flexible_kernel(
         __syncthreads();
 
         // Read p0 at appropriate position for p1/p3
-        int p0_src_z = is_i3_i7 ? ((z + 1) % Z) : z;  // i3/i7: +1 shift, other: no shift
+        // i3/i7: +1 shift, other: no shift
+        int p0_src_z = is_i3_i7 ? ((z + 1) % Z) : z;
         int p0_word = Kb * words_per_Z + p0_src_z / 32;
         int p0_pos = p0_src_z % 32;
         int p0_shifted = (code_buf[p0_word] >> p0_pos) & 1;
@@ -877,7 +888,8 @@ __global__ void ldpc_encode_flexible_kernel(
         // Convert to MSB-first bit position within each byte
         int bit_in_word = dst_idx % 32;
         int byte_in_word = bit_in_word / 8;
-        int bit_in_byte = 7 - (bit_in_word % 8);  // MSB-first within byte
+        // MSB-first within byte
+        int bit_in_byte = 7 - (bit_in_word % 8);
         int dst_bit = byte_in_word * 8 + bit_in_byte;
 
         if (dst_word < output_stride && bit) {
@@ -1612,7 +1624,8 @@ ldpc_encode_warp_coop_z384_kernel(
     int lifting_set_idx
 ) {
     constexpr int Z = 384;
-    constexpr int words_per_Z = 12;  // 384 / 32 = 12
+    // 384 / 32 = 12
+    constexpr int words_per_Z = 12;
 
     extern __shared__ uint32_t smem[];
 
@@ -1691,7 +1704,8 @@ ldpc_encode_warp_coop_z384_kernel(
 
         int p0_bit = 0;
         if (is_i6) {
-            int p0_syn_shift = 105 % Z;  // 105 for BG1 i_LS=6
+            // 105 for BG1 i_LS=6
+            int p0_syn_shift = 105 % Z;
             int src_z = cyclic_sub_384(z, p0_syn_shift);
             for (int row = 0; row < 4 && row < M; row++) {
                 int syn_word = row * words_per_Z + src_z / 32;
@@ -2442,9 +2456,12 @@ ldpc_encode_persistent_kernel(
  */
 template<int NUM_WORDS>
 __device__ __forceinline__ uint32_t funnel_rotated_word(
-    const uint32_t* col_data,  // Pointer to column's words
-    int warp_id,               // Which word we want (0 to NUM_WORDS-1)
-    int shift                  // Bit shift amount (0 to Z-1)
+    // Pointer to column's words
+    const uint32_t* col_data,
+    // Which word we want (0 to NUM_WORDS-1)
+    int warp_id,
+    // Bit shift amount (0 to Z-1)
+    int shift
 ) {
     int word_shift = shift / 32;
     int bit_shift = shift % 32;
@@ -2527,7 +2544,7 @@ nr_ldpc_status_t ldpc_encoder_create(ldpc_encoder_handle_t* handle) {
     enc->max_blocks_per_sm = 3;
 
     // Preallocate graph device tables to BG1 max (largest). Configure only updates
-    // contents via H2D — never free/malloc on the slot path when Z/BG changes.
+    // contents via H2D: never free/malloc on the slot path when Z/BG changes.
     constexpr int max_rows = BG1_ROWS + 1;
     constexpr int max_nnz  = BG1_NNZ;
     if (cudaMalloc(&enc->d_row_ptr, max_rows * sizeof(int)) != cudaSuccess ||
@@ -2561,7 +2578,9 @@ nr_ldpc_status_t ldpc_encoder_configure(ldpc_encoder_handle_t handle, const nr_l
     // Validate Z and store lifting set index
     enc->lifting_set_idx = get_lifting_set_idx(enc->Z);
     if (enc->lifting_set_idx < 0) {
+#ifdef OCUDU_PHY_CUDA_DIAGNOSTICS
         fprintf(stderr, "ERROR: Invalid lifting size Z=%d\n", enc->Z);
+#endif
         return NR_LDPC_ERROR_INVALID_Z;
     }
     int lifting_set_idx = enc->lifting_set_idx;
@@ -2576,9 +2595,12 @@ nr_ldpc_status_t ldpc_encoder_configure(ldpc_encoder_handle_t handle, const nr_l
         enc->Kb = BG2_KB;
         enc->N = BG2_COLS;
         enc->M = BG2_ROWS;
-        enc->nnz = 197;  // Reduced for BG2 encoding
+        // Reduced for BG2 encoding
+        enc->nnz = 197;
     } else {
+#ifdef OCUDU_PHY_CUDA_DIAGNOSTICS
         fprintf(stderr, "ERROR: Invalid base graph %d\n", enc->base_graph);
+#endif
         return NR_LDPC_ERROR_INVALID_BG;
     }
 
@@ -2602,13 +2624,17 @@ nr_ldpc_status_t ldpc_encoder_configure(ldpc_encoder_handle_t handle, const nr_l
     const int16_t* shifts_ref;
     if (enc->base_graph == 1) {
         if (lifting_set_idx < 0 || lifting_set_idx >= BG1_NUM_LIFTING_SETS) {
+#ifdef OCUDU_PHY_CUDA_DIAGNOSTICS
             fprintf(stderr, "ERROR: Invalid lifting set index %d for BG1 encoder\n", lifting_set_idx);
+#endif
             return NR_LDPC_ERROR_INVALID_CONFIG;
         }
         shifts_ref = bg1_shifts[lifting_set_idx];
     } else {
         if (lifting_set_idx < 0 || lifting_set_idx >= BG2_NUM_LIFTING_SETS) {
+#ifdef OCUDU_PHY_CUDA_DIAGNOSTICS
             fprintf(stderr, "ERROR: Invalid lifting set index %d for BG2 encoder\n", lifting_set_idx);
+#endif
             return NR_LDPC_ERROR_INVALID_CONFIG;
         }
         shifts_ref = bg2_shifts[lifting_set_idx];
@@ -2616,7 +2642,9 @@ nr_ldpc_status_t ldpc_encoder_configure(ldpc_encoder_handle_t handle, const nr_l
 
     int num_rows = enc->M + 1;
     if (enc->d_row_ptr == nullptr || enc->d_col_idx == nullptr || enc->d_shifts == nullptr) {
+#ifdef OCUDU_PHY_CUDA_DIAGNOSTICS
         fprintf(stderr, "ERROR: LDPC encoder graph tables not preallocated\n");
+#endif
         return NR_LDPC_ERROR_ALLOC_FAILED;
     }
     if (enc->nnz > BG1_NNZ) {
@@ -2867,7 +2895,7 @@ ldpc_encode_multi_cb_kernel(
     __syncthreads();
 
     // =========================================================================
-    // Step 2 & 3: Compute parity bits p0-p3 (BG1 only for now, most common case)
+    // Step 2 & 3: Compute parity bits p0-p3, several CBs at a time for BG1 and one CB at a time for BG2
     // =========================================================================
     if (base_graph == 1) {
         bool is_i6 = (lifting_set_idx == 6);
@@ -3614,7 +3642,7 @@ nr_ldpc_status_t ldpc_encoder_encode_batch(
     // PHASE 2 OPTIMIZATION: Avoid LDPC output buffer memset
     // =========================================================================
     // Warp-aligned Z values directly write whole output words with warp ballots.
-    // Non-aligned Z values now pack one flat output word per thread from shared
+    // Non-aligned Z values pack one flat output word per thread from shared
     // memory instead of using per-bit atomicOr. Both paths fully overwrite the
     // encoded output, including partial tail words, so no memset is needed.
     // =========================================================================

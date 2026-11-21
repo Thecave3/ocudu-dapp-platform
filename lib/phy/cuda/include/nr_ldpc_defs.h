@@ -41,25 +41,35 @@
 #define NR_LDPC_BG2_UNPUNCTURED_VARS (NR_LDPC_BG2_VAR_NODES - NR_LDPC_NUM_PUNCTURED_NODES)
 
 // Maximum code block sizes
-#define NR_LDPC_MAX_CB_INFO_BITS 8448     // K_cb max for BG1
-#define NR_LDPC_MAX_CB_INFO_BITS_BG2 3840 // K_cb max for BG2
-#define NR_LDPC_MAX_ENCODED_BITS 26112    // Maximum encoded bits per CB
+// K_cb max for BG1
+#define NR_LDPC_MAX_CB_INFO_BITS 8448
+// K_cb max for BG2
+#define NR_LDPC_MAX_CB_INFO_BITS_BG2 3840
+// Maximum encoded bits per CB
+#define NR_LDPC_MAX_ENCODED_BITS 26112
 
 // Transport Block parameters
 // Maximum TBS per TS 38.214 Section 5.1.3.2 for 273 PRB, 156 RE/PRB, 4 layers and the 1024QAM MCS table
 // (Table 5.1.3.1-4, MCS 26: Qm = 10, R = 948/1024): N_info = 1577091.75 -> TBS = 1573768 bits in C = 187 codeblocks.
 // (The 256QAM bound, Table 5.1.3.1-2 MCS 27, is 1277992 bits in 152 codeblocks.)
-#define NR_MAX_TBS_BITS 1573768   // ~197KB max TBS (1024QAM)
-#define NR_MAX_NUM_CBS_PER_TB 187 // Maximum code blocks per TB (1024QAM)
-#define NR_TB_CRC24A_BITS 24      // CRC-24A for large TBs
-#define NR_TB_CRC16_BITS 16       // CRC-16 for small TBs
-#define NR_CB_CRC24B_BITS 24      // CRC-24B for code blocks
+// ~197KB max TBS (1024QAM)
+#define NR_MAX_TBS_BITS 1573768
+// Maximum code blocks per TB (1024QAM)
+#define NR_MAX_NUM_CBS_PER_TB 187
+// CRC-24A for large TBs
+#define NR_TB_CRC24A_BITS 24
+// CRC-16 for small TBs
+#define NR_TB_CRC16_BITS 16
+// CRC-24B for code blocks
+#define NR_CB_CRC24B_BITS 24
 
 // CRC Polynomials (from 3GPP TS 38.212)
 #define NR_CRC24A_POLY                                                                                                 \
   0x1864cfb // g_CRC24A(D) = D^24 + D^23 + D^18 + D^17 + D^14 + D^11 + D^10 + D^7 + D^6 + D^5 + D^4 + D^3 + D + 1
-#define NR_CRC24B_POLY 0x1800063 // g_CRC24B(D) = D^24 + D^23 + D^6 + D^5 + D + 1
-#define NR_CRC16_POLY 0x11021    // g_CRC16(D) = D^16 + D^12 + D^5 + 1
+// g_CRC24B(D) = D^24 + D^23 + D^6 + D^5 + D + 1
+#define NR_CRC24B_POLY 0x1800063
+// g_CRC16(D) = D^16 + D^12 + D^5 + 1
+#define NR_CRC16_POLY 0x11021
 
 // Rate matching parameters
 #define NR_MAX_REDUNDANCY_VERSIONS 4
@@ -85,37 +95,59 @@ typedef enum {
 
 // LDPC Configuration structure
 typedef struct {
-  int  base_graph;         // 1 or 2
-  int  lifting_size;       // Z value
-  int  lifting_set_index;  // iLS (0-7)
-  int  num_info_bits;      // K (information bits including CRC)
-  int  num_parity_bits;    // N - K
-  int  num_filler_bits;    // F (filler bits)
-  int  num_codeword_bits;  // N (total codeword bits)
-  bool puncture;           // Whether to puncture first 2*Z bits
-  int  max_parity_nodes;   // Number of parity check rows
-  int  redundancy_version; // rv (0-3)
+  // 1 or 2
+  int  base_graph;
+  // Z value
+  int  lifting_size;
+  // iLS (0-7)
+  int  lifting_set_index;
+  // K (information bits including CRC)
+  int  num_info_bits;
+  // N - K
+  int  num_parity_bits;
+  // F (filler bits)
+  int  num_filler_bits;
+  // N (total codeword bits)
+  int  num_codeword_bits;
+  // Whether to puncture first 2*Z bits
+  bool puncture;
+  // Number of parity check rows
+  int  max_parity_nodes;
+  // rv (0-3)
+  int  redundancy_version;
 } nr_ldpc_config_t;
 
 // Transport Block Configuration
 typedef struct {
-  int              tb_size_bits;    // A (transport block size in bits)
-  int              num_code_blocks; // C (number of code blocks)
-  int              cb_size_bits;    // K (code block size including CRC)
-  int              filler_bits;     // F (filler bits per CB)
-  int              tb_crc_bits;     // L (16 or 24)
-  int              cb_crc_bits;     // Always 24 for multiple CBs
+  // A (transport block size in bits)
+  int              tb_size_bits;
+  // C (number of code blocks)
+  int              num_code_blocks;
+  // K (code block size including CRC)
+  int              cb_size_bits;
+  // F (filler bits per CB)
+  int              filler_bits;
+  // L (16 or 24)
+  int              tb_crc_bits;
+  // Always 24 for multiple CBs
+  int              cb_crc_bits;
   nr_ldpc_config_t ldpc_cfg;
 } nr_tb_config_t;
 
 // Rate Matching Configuration
 typedef struct {
-  int  E;              // Rate matched output length
-  int  Q_m;            // Modulation order (bits per symbol)
-  int  rv;             // Redundancy version (0-3)
-  int  N_cb;           // Circular buffer size
-  int  k0;             // Starting position in circular buffer
-  bool limited_buffer; // Limited buffer rate matching
+  // Rate matched output length
+  int  E;
+  // Modulation order (bits per symbol)
+  int  Q_m;
+  // Redundancy version (0-3)
+  int  rv;
+  // Circular buffer size
+  int  N_cb;
+  // Starting position in circular buffer
+  int  k0;
+  // Limited buffer rate matching
+  bool limited_buffer;
 } nr_rate_match_config_t;
 
 // Error codes
@@ -127,7 +159,8 @@ typedef enum {
   NR_LDPC_ERROR_CUDA_FAILED    = 4,
   NR_LDPC_ERROR_ALLOC_FAILED   = 5,
   NR_LDPC_ERROR_SIZE_MISMATCH  = 6,
-  NR_LDPC_ERROR_TIMEOUT        = 7 ///< A wait for GPU work gave up after the GPU wait timeout.
+  /// A wait for GPU work gave up after the GPU wait timeout.
+  NR_LDPC_ERROR_TIMEOUT        = 7
 } nr_ldpc_status_t;
 
 // Helper function declarations

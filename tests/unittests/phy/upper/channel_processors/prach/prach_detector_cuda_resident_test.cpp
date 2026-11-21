@@ -138,7 +138,7 @@ TEST_P(prach_detector_cuda_fixture, matches_cpu_detection_for_known_preamble)
   std::unique_ptr<prach_buffer> buffer = create_test_buffer(test);
   fill_detectable_preamble(*buffer, test);
 
-  std::shared_ptr<dft_processor_factory> dft_factory = create_dft_processor_factory_fftw_fast();
+  std::shared_ptr<dft_processor_factory> dft_factory = create_dft_processor_factory();
   ASSERT_NE(dft_factory, nullptr);
   std::shared_ptr<prach_generator_factory> generator_factory = create_prach_generator_factory_sw();
   ASSERT_NE(generator_factory, nullptr);
@@ -188,7 +188,7 @@ TEST(prach_detector_cuda, device_visible_buffer_matches_cpu_detection_and_metric
   fill_detectable_preamble(*cpu_buffer, test);
   fill_detectable_preamble(*gpu_buffer, test);
 
-  std::shared_ptr<dft_processor_factory> dft_factory = create_dft_processor_factory_fftw_fast();
+  std::shared_ptr<dft_processor_factory> dft_factory = create_dft_processor_factory();
   ASSERT_NE(dft_factory, nullptr);
   std::shared_ptr<prach_generator_factory> generator_factory = create_prach_generator_factory_sw();
   ASSERT_NE(generator_factory, nullptr);
@@ -223,7 +223,7 @@ TEST(prach_detector_cuda, awgn_false_alarm_rate_matches_cpu_format0_zcz0)
   }
 
   test_case                              test{prach_format_type::zero, prach_subcarrier_spacing::kHz1_25, 0, 1, 0};
-  std::shared_ptr<dft_processor_factory> dft_factory = create_dft_processor_factory_fftw_fast();
+  std::shared_ptr<dft_processor_factory> dft_factory = create_dft_processor_factory();
   ASSERT_NE(dft_factory, nullptr);
   std::shared_ptr<prach_generator_factory> generator_factory = create_prach_generator_factory_sw();
   ASSERT_NE(generator_factory, nullptr);
@@ -275,7 +275,7 @@ TEST(prach_detector_cuda, zero_input_does_not_create_false_preamble)
   std::unique_ptr<prach_buffer> buffer = create_test_buffer(test);
   ASSERT_NE(buffer, nullptr);
 
-  std::shared_ptr<dft_processor_factory> dft_factory = create_dft_processor_factory_fftw_fast();
+  std::shared_ptr<dft_processor_factory> dft_factory = create_dft_processor_factory();
   ASSERT_NE(dft_factory, nullptr);
   std::shared_ptr<prach_generator_factory> generator_factory = create_prach_generator_factory_sw();
   ASSERT_NE(generator_factory, nullptr);
@@ -307,7 +307,7 @@ struct detector_pair {
 
 detector_pair make_detectors()
 {
-  std::shared_ptr<dft_processor_factory> dft_factory = create_dft_processor_factory_fftw_fast();
+  std::shared_ptr<dft_processor_factory> dft_factory = create_dft_processor_factory();
   EXPECT_NE(dft_factory, nullptr);
   std::shared_ptr<prach_generator_factory> generator_factory = create_prach_generator_factory_sw();
   EXPECT_NE(generator_factory, nullptr);
@@ -488,7 +488,7 @@ TEST(prach_detector_cuda_warmup, warm_up_can_be_turned_off)
 INSTANTIATE_TEST_SUITE_P(cpu_gpu_parity,
                          prach_detector_cuda_fixture,
                          ::testing::Values(
-                             // Format 0 / ZCZ 0 — OTA long-preamble profile.
+                             // Format 0 / ZCZ 0: OTA long-preamble profile.
                              test_case{prach_format_type::zero, prach_subcarrier_spacing::kHz1_25, 0, 1, 0},
                              test_case{prach_format_type::zero, prach_subcarrier_spacing::kHz1_25, 0, 1, 46},
                              test_case{prach_format_type::zero, prach_subcarrier_spacing::kHz1_25, 0, 1, 12, 8},

@@ -148,12 +148,52 @@ struct cuda_visible_managed_access_policy {
   bool allow_concurrent_downlink_writes    = false;
 };
 
+/// \brief Memory model of the CPU-GPU platform, which decides where the CUDA-visible buffers live.
+///
+/// - unified: one physical memory shared by the CPU and an integrated GPU (DGX Spark GB10, Jetson Thor, Jetson
+///   Orin). Managed memory stays in that memory; the managed access policy above decides how each part reaches it.
+/// - coherent: separate CPU and GPU memories joined by a cache-coherent link (GH200, GB200 NVLink-C2C). Managed memory
+///   is preferred on the device, and the CPU accesses it over the link.
+/// - discrete: a GPU on PCIe without coherent access to host memory. Buffers are pinned host memory, which the GPU
+///   reads and writes through mapped pointers or copies.
+enum class cuda_visible_memory_model { unified, coherent, discrete };
+
+/// Returns the name of a memory model.
+inline const char* to_string(cuda_visible_memory_model model)
+{
+  switch (model) {
+    case cuda_visible_memory_model::unified:
+      return "unified";
+    case cuda_visible_memory_model::coherent:
+      return "coherent";
+    case cuda_visible_memory_model::discrete:
+    default:
+      return "discrete";
+  }
+}
+
 /// True when CPU and GPU can touch the same managed pages with no migration.
 inline bool cuda_visible_managed_access_is_fully_coherent(bool concurrent_managed_access,
                                                           bool host_uses_host_page_tables,
                                                           bool direct_managed_access_from_host)
 {
   return concurrent_managed_access && host_uses_host_page_tables && direct_managed_access_from_host;
+}
+
+/// Returns the memory model of a device from its CUDA attributes.
+inline cuda_visible_memory_model cuda_visible_memory_model_of(bool integrated,
+                                                              bool concurrent_managed_access,
+                                                              bool host_uses_host_page_tables,
+                                                              bool direct_managed_access_from_host)
+{
+  if (integrated) {
+    return cuda_visible_memory_model::unified;
+  }
+  if (cuda_visible_managed_access_is_fully_coherent(
+          concurrent_managed_access, host_uses_host_page_tables, direct_managed_access_from_host)) {
+    return cuda_visible_memory_model::coherent;
+  }
+  return cuda_visible_memory_model::discrete;
 }
 
 /// \brief Automatic placement of a CUDA-visible resource grid: true for managed memory, false for pinned host memory.

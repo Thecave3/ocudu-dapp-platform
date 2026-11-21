@@ -38,52 +38,82 @@ typedef struct tb_decoder_ctx* tb_decoder_handle_t;
  * @brief TB Encoder configuration
  */
 typedef struct {
-  int   tb_size_bits;       // Transport block size A
-  int   num_layers;         // Number of layers (for rate matching)
-  int   modulation_order;   // Q_m (2,4,6,8)
-  int   num_allocated_res;  // G - number of coded bits
-  int   redundancy_version; // rv (0-3)
-  float code_rate;          // Target code rate
+  // Transport block size A
+  int   tb_size_bits;
+  // Number of layers (for rate matching)
+  int   num_layers;
+  // Q_m (2,4,6,8)
+  int   modulation_order;
+  // G - number of coded bits
+  int   num_allocated_res;
+  // rv (0-3)
+  int   redundancy_version;
+  // Target code rate
+  float code_rate;
 
   // Scrambling parameters (per 3GPP TS 38.211)
-  uint16_t n_RNTI;            // Radio Network Temporary Identifier
-  uint16_t n_ID;              // Scrambling identity (0-1023)
-  uint8_t  q;                 // Codeword index (0 or 1)
-  bool     enable_scrambling; // Enable scrambling (default: true for 5G NR)
+  // Radio Network Temporary Identifier
+  uint16_t n_RNTI;
+  // Scrambling identity (0-1023)
+  uint16_t n_ID;
+  // Codeword index (0 or 1)
+  uint8_t  q;
+  // Enable scrambling (default: true for 5G NR)
+  bool     enable_scrambling;
 
   // LDPC parameters (from CPU segmenter for consistency)
-  int base_graph;      // LDPC base graph (1 or 2, 0 = compute internally)
-  int num_code_blocks; // Number of codeblocks C (0 = compute internally)
-  int lifting_size;    // Z - LDPC lifting size (0 = compute internally)
-  int nof_filler_bits; // F - Number of filler bits (used as given, zero included, when lifting_size is set)
+  // LDPC base graph (1 or 2, 0 = compute internally)
+  int base_graph;
+  // Number of codeblocks C (0 = compute internally)
+  int num_code_blocks;
+  // Z - LDPC lifting size (0 = compute internally)
+  int lifting_size;
+  // F - Number of filler bits (used as given, zero included, when lifting_size is set)
+  int nof_filler_bits;
 
   // Rate matching parameters (from CPU segmenter for multi-CB consistency)
-  int nof_short_segments; // Number of CBs with E_short (0 = compute internally)
-  int E_short;            // Rate-matched bits for short CBs (0 = compute internally)
-  int E_long;             // Rate-matched bits for long CBs (0 = compute internally)
+  // Number of CBs with E_short (0 = compute internally)
+  int nof_short_segments;
+  // Rate-matched bits for short CBs (0 = compute internally)
+  int E_short;
+  // Rate-matched bits for long CBs (0 = compute internally)
+  int E_long;
 
   // Limited-buffer rate matching (TS 38.212 Section 5.4.2.1)
-  int N_ref; // N_ref when it is shorter than the codeblock length (0 = full circular buffer)
+  // N_ref when it is shorter than the codeblock length (0 = full circular buffer)
+  int N_ref;
 } tb_encoder_config_t;
 
 /**
  * @brief TB Decoder configuration
  */
 typedef struct {
-  int   tb_size_bits;       // Expected transport block size
-  int   num_layers;         // Number of layers
-  int   modulation_order;   // Q_m
-  int   num_received_bits;  // E - number of received LLRs
-  int   redundancy_version; // rv
-  float code_rate;          // Code rate
-  int   max_iterations;     // LDPC decoder iterations
-  float llr_clamp;          // LLR clipping value
+  // Expected transport block size
+  int   tb_size_bits;
+  // Number of layers
+  int   num_layers;
+  // Q_m
+  int   modulation_order;
+  // E - number of received LLRs
+  int   num_received_bits;
+  // rv
+  int   redundancy_version;
+  // Code rate
+  float code_rate;
+  // LDPC decoder iterations
+  int   max_iterations;
+  // LLR clipping value
+  float llr_clamp;
 
   // Scrambling parameters (must match encoder)
-  uint16_t n_RNTI;            // Radio Network Temporary Identifier
-  uint16_t n_ID;              // Scrambling identity (0-1023)
-  uint8_t  q;                 // Codeword index (0 or 1)
-  bool     enable_scrambling; // Enable descrambling (default: true for 5G NR)
+  // Radio Network Temporary Identifier
+  uint16_t n_RNTI;
+  // Scrambling identity (0-1023)
+  uint16_t n_ID;
+  // Codeword index (0 or 1)
+  uint8_t  q;
+  // Enable descrambling (default: true for 5G NR)
+  bool     enable_scrambling;
 
   // Offset min-sum for high erasure ratio decoding (default: false)
   // Enable when using perfect LLRs with low code rates (>35% erasure columns)
@@ -100,10 +130,14 @@ typedef struct {
  * @brief TB decode result
  */
 typedef struct {
-  int   crc_pass;        // 1 if TB CRC passed, 0 otherwise
-  int   num_cb_crc_pass; // Number of CBs with passing CRC
-  int   num_code_blocks; // Total number of code blocks
-  float avg_iterations;  // Average LDPC iterations
+  // 1 if TB CRC passed, 0 otherwise
+  int   crc_pass;
+  // Number of CBs with passing CRC
+  int   num_cb_crc_pass;
+  // Total number of code blocks
+  int   num_code_blocks;
+  // Average LDPC iterations
+  float avg_iterations;
 } tb_decode_result_t;
 
 // ============================================================================
@@ -145,7 +179,7 @@ void tb_encoder_lock_rt(tb_encoder_handle_t handle);
  *
  * Use when LDPC/RM/mod shape is unchanged (same TBS, Z, F, G, RV, layers, Qm) but the
  * grant RNTI or cell scrambling ID changed. Avoids destroy/recreate of graph caches,
- * LDPC reconfigure, and buffer realloc — the dominant cost of a full tb_encoder_configure
+ * LDPC reconfigure, and buffer realloc: the dominant cost of a full tb_encoder_configure
  * on the OTA RAR path (every RA-RNTI / C-RNTI).
  *
  * @param handle Encoder handle (must already be configured for the desired encode shape)
@@ -371,8 +405,10 @@ typedef struct tb_batch_encoder_ctx* tb_batch_encoder_handle_t;
  * @brief Batch TB Encoder configuration
  */
 typedef struct {
-  tb_encoder_config_t tb_cfg;         // Per-TB config (all TBs in batch use same config)
-  int                 max_batch_size; // Maximum number of TBs to process in one batch
+  // Per-TB config (all TBs in batch use same config)
+  tb_encoder_config_t tb_cfg;
+  // Maximum number of TBs to process in one batch
+  int                 max_batch_size;
 } tb_batch_encoder_config_t;
 
 /**
@@ -713,20 +749,28 @@ bool crc_init_tables(void);
  * @brief TB desegmentation configuration
  */
 typedef struct {
-  int num_code_blocks; // Number of code blocks (C)
-  int tb_size_bits;    // Transport block size in bits (A)
-  int cb_info_bits;    // Information bits per CB (K - filler - CRC bits)
-  int cb_stride_words; // Stride between CBs in uint32_t words
-  int tb_crc_bits;     // TB CRC size: 24 for CRC-24A (A > 3824), 16 for CRC-16
-  int cb_crc_bits;     // CB CRC size: 24 for multi-CB, 0 for single CB
-  int nof_filler_bits; // Filler bits per CB (F) — skipped at start of each CB
+  // Number of code blocks (C)
+  int num_code_blocks;
+  // Transport block size in bits (A)
+  int tb_size_bits;
+  // Information bits per CB (K - filler - CRC bits)
+  int cb_info_bits;
+  // Stride between CBs in uint32_t words
+  int cb_stride_words;
+  // TB CRC size: 24 for CRC-24A (A > 3824), 16 for CRC-16
+  int tb_crc_bits;
+  // CB CRC size: 24 for multi-CB, 0 for single CB
+  int cb_crc_bits;
+  // Filler bits per CB (F): skipped at start of each CB
+  int nof_filler_bits;
 } tb_desegment_config_t;
 
 /**
  * @brief TB desegmentation result
  */
 typedef struct {
-  int tb_crc_pass; // 1 if TB CRC passed, 0 otherwise
+  // 1 if TB CRC passed, 0 otherwise
+  int tb_crc_pass;
 } tb_desegment_result_t;
 
 /**

@@ -85,7 +85,8 @@ void crc_calculator_cuda::ensure_capacity(size_t size) const
 
   // Allocate new buffer with some extra capacity.
   size_t new_capacity = std::max(size, d_data_capacity_ * 2);
-  new_capacity        = std::max(new_capacity, static_cast<size_t>(4096)); // Minimum 4KB
+  // Minimum 4KB
+  new_capacity = std::max(new_capacity, static_cast<size_t>(4096));
 
   cudaError_t status = cudaMalloc(&d_data_, new_capacity);
   if (status != cudaSuccess) {
@@ -144,7 +145,7 @@ crc_calculator_checksum_t crc_calculator_cuda::compute_gpu(span<const uint8_t> d
   }
 
   // Synchronize to get result.
-  cudaStreamSynchronizeYielding(stream_);
+  cuda_stream_wait_unbounded(stream_);
 
   // Mask to appropriate size.
   if (poly_ == crc_generator_poly::CRC16) {

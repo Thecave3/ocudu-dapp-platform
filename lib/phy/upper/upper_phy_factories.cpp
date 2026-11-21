@@ -591,7 +591,8 @@ public:
                                                       factory_config.nvcuda_device_id,
                                                       dl_grid_memory_mode);
     ocudulog::fetch_basic_logger("APP").info(
-        "Downlink CUDA-visible resource-grid manifest: requested={} placement={}",
+        "Downlink CUDA-visible resource-grid manifest: memory_model={} requested={} placement={}",
+        phy_acceleration_cuda_memory_model_name(factory_config.nvcuda_device_id),
         factory_config.dl_cuda_visible_grid_mode,
         !use_accelerated_dl_grid ? "host"
         : phy_acceleration_resource_grid_uses_managed_memory(
@@ -1188,7 +1189,8 @@ create_ul_processor_factory(const upper_phy_factory_configuration& config,
                                                     config.nvcuda_device_id,
                                                     ul_grid_memory_mode);
   ocudulog::fetch_basic_logger("APP").info(
-      "Uplink CUDA-visible resource-grid manifest: requested={} placement={}",
+      "Uplink CUDA-visible resource-grid manifest: memory_model={} requested={} placement={}",
+      phy_acceleration_cuda_memory_model_name(config.nvcuda_device_id),
       config.ul_cuda_visible_grid_mode,
       !enable_cuda_visible_ul_grid ? "host"
       : phy_acceleration_resource_grid_uses_managed_memory(

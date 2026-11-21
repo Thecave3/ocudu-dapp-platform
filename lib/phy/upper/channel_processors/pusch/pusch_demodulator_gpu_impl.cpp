@@ -1015,7 +1015,7 @@ pusch_demodulator_gpu_impl::pusch_demodulator_gpu_impl(
       ocudulog::fetch_basic_logger("PHY").debug("E2E Msg3 transform warmup complete");
     }
   } else if (gpu_available_) {
-    cudaStreamSynchronizeYielding(stream_);
+    cuda_stream_wait_unbounded(stream_);
   }
 }
 

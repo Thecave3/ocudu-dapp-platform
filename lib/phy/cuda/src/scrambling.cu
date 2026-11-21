@@ -40,9 +40,12 @@
 // Constants
 // ============================================================================
 
-#define NC_SKIP 1600  // Pre-skip cycles for Gold sequence
-#define LFSR_BITS 31  // LFSR state size
-#define MAX_JUMP_POWER 24  // Supports up to 2^24 = 16M bit advancement
+// Pre-skip cycles for Gold sequence
+#define NC_SKIP 1600
+// LFSR state size
+#define LFSR_BITS 31
+// Supports up to 2^24 = 16M bit advancement
+#define MAX_JUMP_POWER 24
 
 // ============================================================================
 // LFSR Jump Tables (Matrix Exponentiation)
@@ -175,7 +178,8 @@ static cudaError_t initialize_jump_tables() {
         std::fprintf(stderr,
                      "[OCUDU PHY CUDA] LFSR jump-table upload failed (%s); using host-generated scrambling sequences\n",
                      cudaGetErrorString(err));
-        return cudaSuccess; // return success to enable the host fallback
+        // return success to enable the host fallback
+        return cudaSuccess;
     }
 
     err = cudaMemcpyToSymbol(d_x2_jump, h_x2_jump, sizeof(h_x2_jump));
@@ -186,7 +190,8 @@ static cudaError_t initialize_jump_tables() {
         std::fprintf(stderr,
                      "[OCUDU PHY CUDA] LFSR jump-table upload failed (%s); using host-generated scrambling sequences\n",
                      cudaGetErrorString(err));
-        return cudaSuccess; // return success to enable the host fallback
+        // return success to enable the host fallback
+        return cudaSuccess;
     }
 
     g_jump_tables_available = true;
@@ -259,9 +264,11 @@ __device__ uint32_t advance_x1_fast(uint32_t x1, int n) {
     // Apply jump matrices for each set bit in n
     // Only check up to highest set bit (saves iterations for small n)
     while (n) {
-        int p = __ffs(n) - 1;  // Find lowest set bit (0-indexed)
+        // Find lowest set bit (0-indexed)
+        int p = __ffs(n) - 1;
         x1 = apply_jump_matrix(x1, d_x1_jump[p]);
-        n &= (n - 1);  // Clear lowest set bit
+        // Clear lowest set bit
+        n &= (n - 1);
     }
     return x1;
 }
@@ -273,9 +280,11 @@ __device__ uint32_t advance_x2_fast(uint32_t x2, int n) {
     // Apply jump matrices for each set bit in n
     // Only check up to highest set bit (saves iterations for small n)
     while (n) {
-        int p = __ffs(n) - 1;  // Find lowest set bit (0-indexed)
+        // Find lowest set bit (0-indexed)
+        int p = __ffs(n) - 1;
         x2 = apply_jump_matrix(x2, d_x2_jump[p]);
-        n &= (n - 1);  // Clear lowest set bit
+        // Clear lowest set bit
+        n &= (n - 1);
     }
     return x2;
 }
@@ -485,7 +494,8 @@ struct scrambler_ctx {
     uint32_t* d_sequence;
     size_t sequence_alloc_words;
     int sequence_length_bits;
-    int sequence_offset;      // Offset at which sequence was generated
+    // Offset at which sequence was generated
+    int sequence_offset;
 
     // Current bit offset (for advance/set_offset)
     int current_offset;
@@ -500,6 +510,11 @@ struct scrambler_ctx {
 // Process-wide gold-sequence cache (device buffers live for process lifetime).
 // Hot paths re-request the same (c_init, offset) keys across slots/handles; caching
 // avoids repeated Gold-sequence kernel launches and device reallocations.
+//
+// Every slot owns a buffer and a ready event from the creation of the first scrambler, and
+// a miss generates the sequence over the whole buffer, so a key costs one generation and
+// one slot however its requested length varies. A slot changes its buffer only when a
+// request exceeds the buffer or the slot is evicted for a new key.
 namespace {
 
 constexpr int    GOLD_SEQ_CACHE_ENTRIES = 128;
@@ -509,12 +524,14 @@ constexpr size_t GOLD_SEQ_DEFAULT_WORDS = 65536 + 1;
 struct gold_seq_cache_entry {
     uint32_t     c_init      = 0;
     int          offset      = 0;
-    int          num_words   = 0; // valid generated words
+    // valid generated words
+    int          num_words   = 0;
     uint32_t*    d_sequence  = nullptr;
     size_t       alloc_words = 0;
     uint64_t     last_use    = 0;
     bool         valid       = false;
-    cudaEvent_t  ready_event = nullptr; // recorded after generation completes
+    // recorded after generation completes
+    cudaEvent_t  ready_event = nullptr;
 };
 
 std::mutex                                               g_gold_seq_cache_mutex;
@@ -576,9 +593,12 @@ void gold_seq_reclaim_loop(gold_seq_reclaimer* reclaimer, int device)
         // completed, so no retired buffer can still be read.
         if (cudaDeviceSynchronize() != cudaSuccess) {
             (void)cudaGetLastError();
-            // Leave the buffers parked and retry later rather than spinning.
-            std::lock_guard<std::mutex> lock(reclaimer->mutex);
-            reclaimer->parked.insert(reclaimer->parked.end(), batch.begin(), batch.end());
+            // Leave the buffers parked and retry later rather than spinning. The pause runs without the lock, so a
+            // thread that parks a buffer never waits for it.
+            {
+                std::lock_guard<std::mutex> lock(reclaimer->mutex);
+                reclaimer->parked.insert(reclaimer->parked.end(), batch.begin(), batch.end());
+            }
             std::this_thread::sleep_for(std::chrono::milliseconds(10));
             continue;
         }
@@ -661,24 +681,48 @@ gold_seq_cache_entry* find_gold_seq_cache_entry(uint32_t c_init, int offset, int
     return nullptr;
 }
 
+// Gives every cache slot its buffer and ready event, so that the miss path allocates
+// neither. Caller must hold the mutex.
+bool prepare_gold_seq_cache()
+{
+    static bool prepared = false;
+    if (prepared) {
+        return true;
+    }
+    for (auto& entry : g_gold_seq_cache) {
+        if (!ensure_cache_entry_capacity(entry, static_cast<int>(GOLD_SEQ_DEFAULT_WORDS))) {
+            return false;
+        }
+        if ((entry.ready_event == nullptr) &&
+            (cudaEventCreateWithFlags(&entry.ready_event, cudaEventDisableTiming) != cudaSuccess)) {
+            return false;
+        }
+    }
+    prepared = true;
+    return true;
+}
+
 // Reserve an entry for (c_init, offset). Caller must hold the mutex.
 gold_seq_cache_entry* reserve_gold_seq_cache_entry(uint32_t c_init, int offset)
 {
-    // Prefer empty/invalid slot.
+    // The slot that holds the key, with a sequence too short for the request: the generation
+    // that follows rewrites its prefix with the same values, so a consumer still reading the
+    // buffer reads the same sequence.
+    for (auto& entry : g_gold_seq_cache) {
+        if (entry.valid && entry.c_init == c_init && entry.offset == offset) {
+            // becomes true after generation
+            entry.valid    = false;
+            entry.last_use = ++g_gold_seq_cache_use_counter;
+            return &entry;
+        }
+    }
+    // A slot that holds no sequence.
     for (auto& entry : g_gold_seq_cache) {
         if (!entry.valid) {
             entry.c_init      = c_init;
             entry.offset      = offset;
             entry.num_words   = 0;
-            entry.valid       = false; // becomes true after generation
             entry.last_use    = ++g_gold_seq_cache_use_counter;
-            return &entry;
-        }
-    }
-    // Prefer exact key match to grow in place.
-    for (auto& entry : g_gold_seq_cache) {
-        if (entry.c_init == c_init && entry.offset == offset) {
-            entry.last_use = ++g_gold_seq_cache_use_counter;
             return &entry;
         }
     }
@@ -718,6 +762,7 @@ nr_ldpc_status_t gold_seq_get_or_generate(scrambler_ctx* ctx,
 
     uint32_t*   d_seq       = nullptr;
     size_t      alloc_words = 0;
+    int         valid_words = 0;
     cudaEvent_t ready       = nullptr;
 
     {
@@ -741,10 +786,12 @@ nr_ldpc_status_t gold_seq_get_or_generate(scrambler_ctx* ctx,
                 }
             }
             if (g_jump_tables_available) {
+                // The whole buffer, so that any later request for the key up to its size hits.
+                const int gen_words  = static_cast<int>(entry->alloc_words);
                 const int block_size = 256;
-                const int num_blocks = (num_words + block_size - 1) / block_size;
+                const int num_blocks = (gen_words + block_size - 1) / block_size;
                 gold_sequence_generate_kernel<<<num_blocks, block_size, 0, stream>>>(
-                    entry->d_sequence, c_init, num_words, offset);
+                    entry->d_sequence, c_init, gen_words, offset);
                 if (cudaGetLastError() != cudaSuccess)
                 {
                     return NR_LDPC_ERROR_CUDA_FAILED;
@@ -753,6 +800,7 @@ nr_ldpc_status_t gold_seq_get_or_generate(scrambler_ctx* ctx,
                 {
                     return NR_LDPC_ERROR_CUDA_FAILED;
                 }
+                entry->num_words = gen_words;
             }
             else
             {
@@ -767,15 +815,16 @@ nr_ldpc_status_t gold_seq_get_or_generate(scrambler_ctx* ctx,
                 if (cudaEventRecord(entry->ready_event, 0) != cudaSuccess) {
                     return NR_LDPC_ERROR_CUDA_FAILED;
                 }
+                entry->num_words = num_words;
             }
             entry->c_init    = c_init;
             entry->offset    = offset;
-            entry->num_words = num_words;
             entry->valid     = true;
         }
 
         d_seq       = entry->d_sequence;
         alloc_words = entry->alloc_words;
+        valid_words = entry->num_words;
         ready       = entry->ready_event;
     }
 
@@ -800,7 +849,8 @@ nr_ldpc_status_t gold_seq_get_or_generate(scrambler_ctx* ctx,
 
     ctx->d_sequence           = d_seq;
     ctx->sequence_alloc_words = alloc_words;
-    ctx->sequence_length_bits = num_words * 32;
+    // The last word is the padding of the consumers' word_idx + 1 reads.
+    ctx->sequence_length_bits = (valid_words - 1) * 32;
     ctx->sequence_offset      = offset;
     ctx->sequence_generated   = true;
     ctx->sequence_from_cache  = true;
@@ -843,16 +893,13 @@ nr_ldpc_status_t scrambler_create(scrambler_handle_t* handle) {
     ctx->sequence_generated = false;
     ctx->sequence_from_cache = false;
 
-    // Opportunistically pre-touch the gold-sequence cache with a default-sized entry so
-    // the first multi-sector encode avoids a cold cudaMalloc on the critical path.
-    // Actual sequence generation is still deferred until c_init is known.
+    // The cache buffers and events are allocated here, outside the slot processing; the
+    // sequences are generated when c_init is known.
     {
         std::lock_guard<std::mutex> lock(g_gold_seq_cache_mutex);
-        for (auto& entry : g_gold_seq_cache) {
-            if (entry.d_sequence == nullptr) {
-                (void)ensure_cache_entry_capacity(entry, static_cast<int>(GOLD_SEQ_DEFAULT_WORDS));
-                break;
-            }
+        if (!prepare_gold_seq_cache()) {
+            delete ctx;
+            return NR_LDPC_ERROR_ALLOC_FAILED;
         }
     }
 
@@ -882,13 +929,15 @@ nr_ldpc_status_t scrambler_configure(scrambler_handle_t handle,
     // Per 3GPP TS 38.211 section 6.3.1.1
     uint32_t new_c_init = ((uint32_t)cfg->n_RNTI << 15) |
                           ((uint32_t)(cfg->q & 1) << 14) |
-                          ((uint32_t)(cfg->n_s & 0x1F) << 4) |  // CRITICAL FIX: Include slot number!
+                          // CRITICAL FIX: Include slot number!
+                          ((uint32_t)(cfg->n_s & 0x1F) << 4) |
                           (cfg->n_ID & 0x3FF);
 
     // Only regenerate sequence if c_init actually changed (allows caching)
     if (!ctx->configured || ctx->c_init != new_c_init) {
         ctx->c_init = new_c_init;
-        ctx->sequence_generated = false;  // Need to regenerate sequence
+        // Need to regenerate sequence
+        ctx->sequence_generated = false;
     }
 
     // ALWAYS reset offset on configure - TX and RX both start from offset 0
@@ -908,7 +957,8 @@ nr_ldpc_status_t scrambler_configure_c_init(scrambler_handle_t handle,
     // Only regenerate sequence if c_init actually changed (allows caching)
     if (!ctx->configured || ctx->c_init != c_init) {
         ctx->c_init = c_init;
-        ctx->sequence_generated = false;  // Need to regenerate sequence
+        // Need to regenerate sequence
+        ctx->sequence_generated = false;
     }
 
     // ALWAYS reset offset on configure - TX and RX both start from offset 0

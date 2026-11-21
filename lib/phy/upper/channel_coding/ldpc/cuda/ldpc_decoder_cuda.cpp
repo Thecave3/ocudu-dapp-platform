@@ -122,29 +122,34 @@ void ldpc_decoder_cuda::configure_decoder(const configuration& cfg)
   // CUDA convention: num_info_bits = Kd = K - F (excluding filler bits).
   int F = static_cast<int>(cfg.nof_filler_bits);
   if (bg == 1) {
-    ldpc_cfg.num_info_bits    = 22 * ldpc_cfg.lifting_size - F; // Kd = K - F
+    // Kd = K - F
+    ldpc_cfg.num_info_bits    = 22 * ldpc_cfg.lifting_size - F;
     ldpc_cfg.num_parity_bits  = 46 * ldpc_cfg.lifting_size;
     ldpc_cfg.max_parity_nodes = 46;
   } else {
-    ldpc_cfg.num_info_bits    = 10 * ldpc_cfg.lifting_size - F; // Kd = K - F
+    // Kd = K - F
+    ldpc_cfg.num_info_bits    = 10 * ldpc_cfg.lifting_size - F;
     ldpc_cfg.num_parity_bits  = 42 * ldpc_cfg.lifting_size;
     ldpc_cfg.max_parity_nodes = 42;
   }
-  int K                       = ldpc_cfg.num_info_bits + F;
-  ldpc_cfg.num_codeword_bits  = K + ldpc_cfg.num_parity_bits;
-  ldpc_cfg.num_filler_bits    = F;
-  ldpc_cfg.puncture           = true;
-  ldpc_cfg.redundancy_version = 0; // RV handled elsewhere in ocudu-foss
+  int K                      = ldpc_cfg.num_info_bits + F;
+  ldpc_cfg.num_codeword_bits = K + ldpc_cfg.num_parity_bits;
+  ldpc_cfg.num_filler_bits   = F;
+  ldpc_cfg.puncture          = true;
+  // RV handled elsewhere in ocudu-foss
+  ldpc_cfg.redundancy_version = 0;
 
   // Configure decoder parameters.
   ldpc_decoder_params_t dec_params;
   ldpc_decoder_params_init(&dec_params);
   dec_params.max_iterations = static_cast<int>(cfg.max_iterations);
   // Release default for CUDA min-sum decoding. Keep this fixed unless a public config knob is added.
-  dec_params.min_sum_scale            = 0.8f;
-  dec_params.early_termination        = true;
-  dec_params.auto_scale               = true; // Use CUDA's rate-adaptive scaling tables.
-  dec_params.deferred_iteration_stats = true; // Enable async iteration tracking
+  dec_params.min_sum_scale     = 0.8f;
+  dec_params.early_termination = true;
+  // Use CUDA's rate-adaptive scaling tables.
+  dec_params.auto_scale = true;
+  // Enable async iteration tracking
+  dec_params.deferred_iteration_stats = true;
 
   // Configure the CUDA decoder.
   nr_ldpc_status_t status = ldpc_decoder_configure(decoder_handle_, &ldpc_cfg, &dec_params);
@@ -180,7 +185,7 @@ void ldpc_decoder_cuda::extract_decoded_bits(bit_buffer& output, unsigned nof_bi
   ocudu_assert(status == cudaSuccess, "Failed to copy decoded bits from device: {}", cudaGetErrorString(status));
 
   // Synchronize to ensure transfer is complete.
-  cudaStreamSynchronizeYielding(stream_);
+  cuda_stream_wait_unbounded(stream_);
 
   // Extract bits into the output bit_buffer. CUDA writes hard decisions in MSB-first-per-byte order.
   unsigned nof_full_bytes = nof_bits / 8;
@@ -279,7 +284,7 @@ std::optional<unsigned> ldpc_decoder_cuda::decode(bit_buffer&                   
   ocudu_assert(status == NR_LDPC_SUCCESS, "CUDA decode failed: {}", nr_ldpc_get_error_string(status));
 
   // Synchronize stream.
-  cudaStreamSynchronizeYielding(stream_);
+  cuda_stream_wait_unbounded(stream_);
 
   // Extract decoded bits.
   // CUDA outputs K*Z information bits (including the punctured 2*Z systematic bits).

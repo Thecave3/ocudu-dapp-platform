@@ -12,6 +12,7 @@
 #include "ocudu_phy_cuda.h"
 #include <cuda_runtime.h>
 #include <cstdio>
+#include <cstdlib>
 #include <cmath>
 #include <algorithm>
 
@@ -157,7 +158,8 @@ __host__ __device__ int get_lifting_set_index(int Z) {
             }
         }
     }
-    return -1; // Invalid Z
+    // Invalid Z
+    return -1;
 }
 
 // ============================================================================
@@ -174,6 +176,18 @@ const char* ocudu_phy_cuda_version(void) {
              OCUDU_PHY_CUDA_VERSION_PATCH);
     return version;
 }
+
+namespace {
+
+/// \brief Loads every CUDA module when the CUDA driver initializes instead of on the first launch of each kernel.
+///
+/// Loading a module synchronizes the device. With lazy loading, the first launch of a kernel that the warm-ups do not
+/// reach, such as a fallback path, stalls every stream of the device in the middle of the traffic, and blocks for as
+/// long as any stream is stuck. The driver reads CUDA_MODULE_LOADING when it initializes, so it is set before main();
+/// a value set by the user is kept.
+const bool cuda_module_loading_eager = []() { return ::setenv("CUDA_MODULE_LOADING", "EAGER", 0) == 0; }();
+
+} // namespace
 
 nr_ldpc_status_t ocudu_phy_cuda_init(void) {
     // Initialize CUDA
@@ -224,12 +238,11 @@ int nr_ldpc_get_lifting_set_index(int Z) {
 
 int nr_ldpc_get_Kb(int tbs, int bg) {
     if (bg == 1) {
-        return NR_LDPC_BG1_INFO_NODES; // 22
+        // BG1: 22 information columns.
+        return NR_LDPC_BG1_INFO_NODES;
     } else {
-        // BG2: Per 3GPP TS 38.212, K_b is always 10 for BG2
-        // The old implementation had incorrect TBS-dependent logic that caused
-        // wrong lifting sizes for TBS values like 280 (would select Z=40 instead of Z=30)
-        return NR_LDPC_BG2_INFO_NODES; // 10
+        // BG2: 10 information columns at every TBS.
+        return NR_LDPC_BG2_INFO_NODES;
     }
 }
 
@@ -309,7 +322,8 @@ nr_ldpc_status_t nr_ldpc_init_config(nr_ldpc_config_t* cfg, int cb_info_bits, fl
     cfg->num_parity_bits = N - K_prime;
 
     // Default settings
-    cfg->puncture = true;  // Always puncture first 2*Z bits
+    // Always puncture first 2*Z bits
+    cfg->puncture = true;
     cfg->max_parity_nodes = (cfg->base_graph == 1) ?
                             NR_LDPC_BG1_PARITY_NODES : NR_LDPC_BG2_PARITY_NODES;
     cfg->redundancy_version = 0;
@@ -336,12 +350,14 @@ nr_ldpc_status_t nr_tb_init_config(nr_tb_config_t* tb_cfg, int tbs, float rate) 
     if (B <= K_cb_max) {
         // Single code block
         tb_cfg->num_code_blocks = 1;
-        tb_cfg->cb_crc_bits = 0;  // No CB CRC for single block
+        // No CB CRC for single block
+        tb_cfg->cb_crc_bits = 0;
         tb_cfg->cb_size_bits = B;
     } else {
         // Multiple code blocks with CB CRC
         tb_cfg->cb_crc_bits = NR_CB_CRC24B_BITS;
-        int B_prime = B + 24;  // Add segment-level CRC
+        // Add segment-level CRC
+        int B_prime = B + 24;
 
         // Number of code blocks
         tb_cfg->num_code_blocks = (B_prime + K_cb_max - 1 - 24) / (K_cb_max - 24);

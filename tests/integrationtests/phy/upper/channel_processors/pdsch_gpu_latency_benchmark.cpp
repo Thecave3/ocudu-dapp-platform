@@ -721,7 +721,7 @@ int main(int argc, char** argv)
       throw_on_ldpc(tb_batch_encoder_encode_to_symbols_int8(
                         batch_encoder, d_batch_input, d_batch_symbols, static_cast<int>(nof_pdus), stream),
                     "tb_batch_encoder_encode_to_symbols_int8");
-      throw_on_cuda(cudaStreamSynchronizeYielding(stream), "cudaStreamSynchronizeYielding(batch verify)");
+      throw_on_cuda(cuda_stream_wait_unbounded(stream), "cuda_stream_wait_unbounded(batch verify)");
 
       std::vector<int8_t> batch_symbols(batch_symbol_bytes);
       throw_on_cuda(cudaMemcpy(batch_symbols.data(), d_batch_symbols, batch_symbol_bytes, cudaMemcpyDeviceToHost),
@@ -737,7 +737,7 @@ int main(int argc, char** argv)
             cudaMemcpyAsync(
                 single_symbols.data(), d_single_symbols, single_symbols.size(), cudaMemcpyDeviceToHost, stream),
             "cudaMemcpyAsync(single symbols verify)");
-        throw_on_cuda(cudaStreamSynchronizeYielding(stream), "cudaStreamSynchronizeYielding(single verify)");
+        throw_on_cuda(cuda_stream_wait_unbounded(stream), "cuda_stream_wait_unbounded(single verify)");
         if (std::memcmp(batch_symbols.data() + i_pdu * single_symbols.size(),
                         single_symbols.data(),
                         single_symbols.size()) != 0) {
@@ -858,7 +858,7 @@ int main(int argc, char** argv)
               throw std::runtime_error("Failed to synchronize CUDA device grid after encoder-batch PDSCH mapping.");
             }
           } else {
-            throw_on_cuda(cudaStreamSynchronizeYielding(stream), "cudaStreamSynchronizeYielding(batch encode)");
+            throw_on_cuda(cuda_stream_wait_unbounded(stream), "cuda_stream_wait_unbounded(batch encode)");
           }
           auto stop = std::chrono::steady_clock::now();
 

@@ -196,7 +196,8 @@ struct extract_kernel_params {
   int   symbol_index;
   int   use_symbol_phases;
   int   port_indices[OCUDU_LOWPHY_PUXCH_RX_MAX_PORTS];
-  float phase_scale_re; // phase_re * dft_scale
+  // phase_re * dft_scale
+  float phase_scale_re;
   float phase_scale_im;
   float symbol_phase_scale_re[OCUDU_LOWPHY_PUXCH_RX_MAX_SYMBOLS];
   float symbol_phase_scale_im[OCUDU_LOWPHY_PUXCH_RX_MAX_SYMBOLS];
@@ -388,8 +389,10 @@ __global__ void __launch_bounds__(THREADS)
 /// Where a batch's FFT window comes from: contiguous windows (base, stride, offset) or one mapped pointer per batch.
 struct fused_demod_input {
   const int16_t*       base;
-  int                  stride; // complex samples between consecutive batches
-  int                  offset; // complex samples from a batch's start to its window
+  // complex samples between consecutive batches
+  int                  stride;
+  // complex samples from a batch's start to its window
+  int                  offset;
   int                  use_bases;
   scattered_ci16_bases bases;
   int                  nof_batches;
@@ -476,7 +479,8 @@ struct ocudu_lowphy_puxch_rx_handle {
   int16_t*        d_input_ci16        = nullptr;
   cuFloatComplex* d_freq              = nullptr;
   cuFloatComplex* d_window_phase      = nullptr;
-  shared_fft::twiddle_table twiddle; // fused demodulation
+  // fused demodulation
+  shared_fft::twiddle_table twiddle;
   size_t          input_ci16_count    = 0;
   size_t          input_ci16_capacity = 0;
   size_t          window_ci16_count   = 0;
@@ -485,7 +489,8 @@ struct ocudu_lowphy_puxch_rx_handle {
   int             window_phase_offset = -1;
 
   int16_t*    h_input_ci16_staging[HOST_STAGING_SLOTS]        = {};
-  int16_t*    d_input_ci16_mapped[HOST_STAGING_SLOTS]         = {}; // device ptr for mapped staging (or null)
+  // device ptr for mapped staging (or null)
+  int16_t*    d_input_ci16_mapped[HOST_STAGING_SLOTS]         = {};
   cudaEvent_t h_input_ci16_ready_events[HOST_STAGING_SLOTS]   = {};
   bool        h_input_ci16_event_recorded[HOST_STAGING_SLOTS] = {};
   size_t      h_input_ci16_staging_count                      = 0;
@@ -523,7 +528,8 @@ struct ocudu_lowphy_puxch_rx_handle {
     const void*    ptr                   = nullptr;
     size_t         bytes                 = 0;
     bool           unregister_on_destroy = false;
-    const int16_t* device_ptr            = nullptr; // mapped device view, if available
+    // mapped device view, if available
+    const int16_t* device_ptr            = nullptr;
   };
   std::vector<host_registration> registered_hosts;
   std::vector<host_registration> unregistered_hosts;
@@ -795,22 +801,26 @@ static bool validate_config(const ocudu_lowphy_puxch_rx_config_t& cfg)
   return true;
 }
 
+/* Sizes the buffers for a batch of the largest number of symbols, so that the single-symbol paths (warm-up, priming,
+ * per-symbol demodulation) and symbol batches of any size share them without reallocating; the counts follow the
+ * active number of symbols. */
 static bool ensure_buffers(ocudu_lowphy_puxch_rx_handle* h)
 {
   const int    nof_active_symbols = active_nof_symbols(h->active_nof_symbols);
   const size_t nof_batches        = static_cast<size_t>(h->cfg.nof_ports) * nof_active_symbols;
+  const size_t max_nof_batches    = static_cast<size_t>(h->cfg.nof_ports) * OCUDU_LOWPHY_PUXCH_RX_MAX_SYMBOLS;
   size_t       input_ci16_count   = nof_batches * h->cfg.input_nof_samples * 2U;
   size_t       window_ci16_count  = nof_batches * h->cfg.dft_size * 2U;
   size_t       input_samples_capacity =
       static_cast<size_t>(h->cfg.dft_size) +
       std::max(static_cast<size_t>(h->cfg.cyclic_prefix_length), static_cast<size_t>(std::max(1, h->cfg.dft_size / 4)));
-  size_t input_ci16_capacity = nof_batches * input_samples_capacity * 2U;
-  input_ci16_capacity        = std::max(input_ci16_capacity, window_ci16_count);
-  size_t       freq_count    = nof_batches * h->cfg.dft_size;
+  size_t input_ci16_capacity = max_nof_batches * input_samples_capacity * 2U;
+  input_ci16_capacity        = std::max(input_ci16_capacity, max_nof_batches * h->cfg.dft_size * 2U);
+  size_t       freq_count    = max_nof_batches * h->cfg.dft_size;
   const size_t warmup_words  = warmup_output_words(h->cfg);
 
-  if ((h->input_ci16_capacity >= window_ci16_count) && (h->freq_count == freq_count) && (h->d_input_ci16 != nullptr) &&
-      (h->d_freq != nullptr) && (h->h_input_ci16_staging_count >= window_ci16_count) &&
+  if ((h->input_ci16_capacity >= input_ci16_capacity) && (h->freq_count >= freq_count) && (h->d_input_ci16 != nullptr) &&
+      (h->d_freq != nullptr) && (h->h_input_ci16_staging_count >= input_ci16_capacity) &&
       (h->h_input_ci16_staging[0] != nullptr) && (h->d_warmup_output != nullptr) &&
       (h->warmup_output_count >= warmup_words)) {
     h->input_ci16_count  = input_ci16_count;
@@ -2031,7 +2041,7 @@ int ocudu_lowphy_puxch_rx_process_ci16_symbol_batch_ports(ocudu_lowphy_puxch_rx_
   handle->done_event_recorded = false;
 
   // Primary fast path on integrated GPUs: map each symbol×port window and load
-  // straight into the FFT buffer — avoids ~0.5–1 MB of host packing per slot batch.
+  // straight into the FFT buffer: avoids ~0.5–1 MB of host packing per slot batch.
   if (scattered_zero_copy_worthwhile(handle, nof_symbols)) {
     scattered_ci16_bases bases{};
     if (resolve_scattered_symbol_batch_bases(handle, input_symbols_ports_ci16, nof_symbols, &bases)) {

@@ -194,7 +194,7 @@ void demodulation_mapper_cuda::demodulate_gpu(span<log_likelihood_ratio> llrs,
 
   if (result != 0) {
     // GPU operation failed, fall back to CPU.
-    cudaStreamSynchronizeYielding(stream_);
+    cuda_stream_wait_unbounded(stream_);
     fallback_->demodulate_soft(llrs, symbols, noise_vars, mod);
     return;
   }
@@ -203,7 +203,7 @@ void demodulation_mapper_cuda::demodulate_gpu(span<log_likelihood_ratio> llrs,
   cudaMemcpyAsync(h_llrs_float_.data(), d_llrs_float_, num_llrs * sizeof(float), cudaMemcpyDeviceToHost, stream_);
 
   // Wait for all operations to complete.
-  cudaStreamSynchronizeYielding(stream_);
+  cuda_stream_wait_unbounded(stream_);
 
   // Quantize float LLRs to int8_t log_likelihood_ratio.
   for (size_t i = 0; i < num_llrs; ++i) {
@@ -278,7 +278,7 @@ bool demodulation_mapper_cuda::demodulate_soft_gpu_resident(span<const cf_t>  sy
 
   if (result != 0) {
     // GPU operation failed.
-    cudaStreamSynchronizeYielding(stream_);
+    cuda_stream_wait_unbounded(stream_);
     return false;
   }
 
@@ -338,7 +338,7 @@ bool demodulation_mapper_cuda::demodulate_soft_gpu_resident_half(span<const cf_t
 
   if (result != 0) {
     // GPU operation failed.
-    cudaStreamSynchronizeYielding(stream_);
+    cuda_stream_wait_unbounded(stream_);
     return false;
   }
 
