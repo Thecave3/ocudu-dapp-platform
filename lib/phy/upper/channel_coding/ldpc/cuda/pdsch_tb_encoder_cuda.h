@@ -37,21 +37,36 @@ class pdsch_tb_encoder_gpu
 public:
   /// Configuration for TB encoding.
   struct config {
-    unsigned tb_size_bits;       ///< A - Transport block size in bits.
-    unsigned num_layers;         ///< Number of MIMO layers.
-    unsigned modulation_order;   ///< Q_m - Bits per symbol (2,4,6,8).
-    unsigned num_coded_bits;     ///< G - Total number of coded bits.
-    unsigned rv;                 ///< Redundancy version (0-3).
-    uint16_t n_rnti;             ///< RNTI for scrambling.
-    uint16_t n_id;               ///< Scrambling identity (0-1023).
-    uint8_t  cw_index;           ///< Codeword index (0 or 1).
-    unsigned base_graph;         ///< LDPC base graph (1 or 2) from segmenter.
-    unsigned nof_codeblocks;     ///< Number of codeblocks from segmenter.
-    unsigned lifting_size;       ///< Z - LDPC lifting size from segmenter.
-    unsigned nof_filler_bits;    ///< F - Number of filler bits from segmenter.
-    unsigned nof_short_segments; ///< Number of CBs with E_short from segmenter.
-    unsigned E_short;            ///< Rate-matched bits for short CBs from segmenter.
-    unsigned E_long;             ///< Rate-matched bits for long CBs from segmenter.
+    /// A - Transport block size in bits.
+    unsigned tb_size_bits;
+    /// Number of MIMO layers.
+    unsigned num_layers;
+    /// Q_m - Bits per symbol (2,4,6,8).
+    unsigned modulation_order;
+    /// G - Total number of coded bits.
+    unsigned num_coded_bits;
+    /// Redundancy version (0-3).
+    unsigned rv;
+    /// RNTI for scrambling.
+    uint16_t n_rnti;
+    /// Scrambling identity (0-1023).
+    uint16_t n_id;
+    /// Codeword index (0 or 1).
+    uint8_t cw_index;
+    /// LDPC base graph (1 or 2) from segmenter.
+    unsigned base_graph;
+    /// Number of codeblocks from segmenter.
+    unsigned nof_codeblocks;
+    /// Z - LDPC lifting size from segmenter.
+    unsigned lifting_size;
+    /// F - Number of filler bits from segmenter.
+    unsigned nof_filler_bits;
+    /// Number of CBs with E_short from segmenter.
+    unsigned nof_short_segments;
+    /// Rate-matched bits for short CBs from segmenter.
+    unsigned E_short;
+    /// Rate-matched bits for long CBs from segmenter.
+    unsigned E_long;
     /// \f$N_{ref}\f$ when it is shorter than the codeblock length, 0 when the full circular buffer is used.
     unsigned n_ref;
 

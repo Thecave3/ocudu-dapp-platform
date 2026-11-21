@@ -267,7 +267,7 @@ protected:
     ASSERT_NE(eq_factory, nullptr) << "Failed to create equalizer factory.";
 
     // Create DFT factory for transform precoding.
-    std::shared_ptr<dft_processor_factory> dft_factory = create_dft_processor_factory_fftw_fast();
+    std::shared_ptr<dft_processor_factory> dft_factory = create_dft_processor_factory();
     if (!dft_factory) {
       dft_factory = create_dft_processor_factory_generic();
     }
@@ -428,7 +428,8 @@ TEST_F(PuschSinrComparisonTest, CompareGpuVsCpuSinr)
     return;
   }
 
-  std::mt19937 rgen(42); // Fixed seed for reproducibility.
+  // Fixed seed for reproducibility.
+  std::mt19937 rgen(42);
 
   // Statistics tracking.
   float    max_delta        = 0.0f;

@@ -27,17 +27,28 @@ struct rate_matcher_ctx {
     nr_ldpc_config_t ldpc_cfg;
     nr_rate_match_config_t rm_cfg;
 
-    int N;              // Circular buffer size (after puncturing: 50*Z for BG2, 66*Z for BG1)
-    int N_full;         // Full codeword size (52*Z for BG2, 68*Z for BG1)
-    int N_cols;         // Number of columns (52 for BG2, 68 for BG1)
-    int E;              // Rate matched output length
-    int k0;             // Starting position in circular buffer
-    int Z;              // Lifting size
-    int Kb;             // Information columns
-    int Kd;             // Actual info bits (excluding filler)
-    int F;              // Filler bits
-    int puncture_offset; // Offset for punctured bits (2*Z)
-    bool is_tx;         // TX (encoding) or RX (decoding) direction
+    // Circular buffer size (after puncturing: 50*Z for BG2, 66*Z for BG1)
+    int N;
+    // Full codeword size (52*Z for BG2, 68*Z for BG1)
+    int N_full;
+    // Number of columns (52 for BG2, 68 for BG1)
+    int N_cols;
+    // Rate matched output length
+    int E;
+    // Starting position in circular buffer
+    int k0;
+    // Lifting size
+    int Z;
+    // Information columns
+    int Kb;
+    // Actual info bits (excluding filler)
+    int Kd;
+    // Filler bits
+    int F;
+    // Offset for punctured bits (2*Z)
+    int puncture_offset;
+    // TX (encoding) or RX (decoding) direction
+    bool is_tx;
 };
 
 // ============================================================================
@@ -101,7 +112,7 @@ __device__ __forceinline__ void atomicAddSaturatingHalf(__half* address, __half 
         old_val = *address_as_ushort;
         float old_float = __half2float(*(__half*)&old_val);
         float sum = old_float + __half2float(val);
-        // Clamp to safe FP16 range — large enough to preserve LLR magnitudes
+        // Clamp to safe FP16 range: large enough to preserve LLR magnitudes
         // at high SNR, while preventing FP16 overflow during accumulation.
         sum = fmaxf(-2000.0f, fminf(2000.0f, sum));
         __half sum_half = __float2half(sum);
@@ -147,10 +158,12 @@ __device__ __forceinline__ int derate_match_calc_index(int inIdx, int Kd, int F,
     if (k0 < Kd) {
         k0_eff = k0;
     } else if (k0 >= Kd + F) {
-        k0_eff = k0 - F;  // Convert parity position to effective coordinates
+        // Convert parity position to effective coordinates
+        k0_eff = k0 - F;
     } else {
         // Starting in filler hole - shouldn't happen, but handle it
-        k0_eff = Kd;  // Jump to end of filler
+        // Jump to end of filler
+        k0_eff = Kd;
     }
 
     // Compute position in effective (filler-excluded) circular buffer
@@ -176,7 +189,7 @@ __device__ __forceinline__ int derate_match_calc_index(int inIdx, int Kd, int F,
  * @brief Calculate rate match input index with filler bit handling (TX direction)
  *
  * Per 3GPP TS 38.212, filler bits are "known" values that should be skipped
- * during rate matching. This function maps output index to input position,
+ * during rate matching. Maps output index to input position,
  * skipping the filler bit "hole".
  *
  * @param outIdx Output index (0 to E-1)
@@ -209,17 +222,27 @@ __device__ __forceinline__ int rate_match_calc_index(int outIdx, int Kd, int F, 
 __global__ void rate_match_tx_kernel(
     const uint32_t* __restrict__ d_encoded,
     uint32_t* __restrict__ d_output,
-    int N_cb,           // Circular buffer size (after puncturing: 50*Z for BG2)
-    int N_full,         // Full codeword size (52*Z for BG2)
-    int k0,             // Starting position in circular buffer
-    int E,              // Number of output bits
-    int Z,              // Lifting size (needed for column-major addressing)
-    int N_cols,         // Number of columns (52 for BG2, 68 for BG1)
-    int puncture_offset, // Offset for punctured bits (2*Z)
-    int Kd,             // Actual info bits in CB coordinates (for filler skipping)
-    int F,              // Filler bits (for filler skipping)
+    // Circular buffer size (after puncturing: 50*Z for BG2)
+    int N_cb,
+    // Full codeword size (52*Z for BG2)
+    int N_full,
+    // Starting position in circular buffer
+    int k0,
+    // Number of output bits
+    int E,
+    // Lifting size (needed for column-major addressing)
+    int Z,
+    // Number of columns (52 for BG2, 68 for BG1)
+    int N_cols,
+    // Offset for punctured bits (2*Z)
+    int puncture_offset,
+    // Actual info bits in CB coordinates (for filler skipping)
+    int Kd,
+    // Filler bits (for filler skipping)
+    int F,
     int num_cbs,
-    int output_word_stride  // Output stride per CB in words (0 = use E_words)
+    // Output stride per CB in words (0 = use E_words)
+    int output_word_stride
 ) {
     int cb_idx = blockIdx.y;
     if (cb_idx >= num_cbs) return;
@@ -241,10 +264,12 @@ __global__ void rate_match_tx_kernel(
     int in_word = enc_pos / 32;
     int bit_in_word = enc_pos % 32;
     int byte_in_word = bit_in_word / 8;
-    int bit_in_byte = 7 - (bit_in_word % 8);  // MSB-first within byte
+    // MSB-first within byte
+    int bit_in_byte = 7 - (bit_in_word % 8);
     int in_bit = byte_in_word * 8 + bit_in_byte;
 
-    int input_stride = (N_full + 31) / 32;  // Flat word count for input
+    // Flat word count for input
+    int input_stride = (N_full + 31) / 32;
     uint32_t encoded_word = d_encoded[cb_idx * input_stride + in_word];
     uint32_t bit = (encoded_word >> in_bit) & 1u;
 
@@ -252,7 +277,8 @@ __global__ void rate_match_tx_kernel(
     int out_word = out_idx / 32;
     int out_bit_in_word = out_idx % 32;
     int out_byte = out_bit_in_word / 8;
-    int out_bit_in_byte = 7 - (out_bit_in_word % 8);  // MSB-first within byte
+    // MSB-first within byte
+    int out_bit_in_byte = 7 - (out_bit_in_word % 8);
     int out_bit = out_byte * 8 + out_bit_in_byte;
 
     // Use configurable output stride (for uniform per-CB layout with variable E)
@@ -282,15 +308,24 @@ __global__ void rate_match_tx_kernel(
 __global__ void rate_match_rx_kernel(
     const float* __restrict__ d_received_llrs,
     float* __restrict__ d_output_llrs,
-    int N_cb,           // Circular buffer size (after puncturing: 50*Z for BG2)
-    int N_full,         // Full LLR buffer size (52*Z for BG2)
-    int k0,             // Starting position in circular buffer
-    int E,              // Number of received LLRs
-    int Z,              // Lifting size (needed for column-major addressing)
-    int N_cols,         // Number of columns (52 for BG2, 68 for BG1)
-    int puncture_offset, // Offset for punctured bits (2*Z)
-    int Kd,             // Actual info bits (excluding filler) - for filler skipping
-    int F,              // Filler bits - for filler skipping
+    // Circular buffer size (after puncturing: 50*Z for BG2)
+    int N_cb,
+    // Full LLR buffer size (52*Z for BG2)
+    int N_full,
+    // Starting position in circular buffer
+    int k0,
+    // Number of received LLRs
+    int E,
+    // Lifting size (needed for column-major addressing)
+    int Z,
+    // Number of columns (52 for BG2, 68 for BG1)
+    int N_cols,
+    // Offset for punctured bits (2*Z)
+    int puncture_offset,
+    // Actual info bits (excluding filler) - for filler skipping
+    int Kd,
+    // Filler bits - for filler skipping
+    int F,
     int num_cbs
 ) {
     int cb_idx = blockIdx.y;
@@ -340,12 +375,18 @@ __global__ void rate_match_rx_kernel(
  */
 __global__ void set_filler_llrs_kernel(
     float* __restrict__ d_llrs,
-    int Kd,             // Number of actual info bits (filler starts at position Kd in CB coords)
-    int F,              // Number of filler bits
-    int Z,              // Lifting size (unused but kept for consistency)
-    int N_cols,         // Number of columns (52 for BG2, 68 for BG1)
-    int puncture_offset, // Offset for punctured bits (2*Z), needed to convert to encoder coords
-    float filler_llr,   // LLR value for filler bits (positive = bit=0)
+    // Number of actual info bits (filler starts at position Kd in CB coords)
+    int Kd,
+    // Number of filler bits
+    int F,
+    // Lifting size (unused but kept for consistency)
+    int Z,
+    // Number of columns (52 for BG2, 68 for BG1)
+    int N_cols,
+    // Offset for punctured bits (2*Z), needed to convert to encoder coords
+    int puncture_offset,
+    // LLR value for filler bits (positive = bit=0)
+    float filler_llr,
     int num_cbs
 ) {
     int cb_idx = blockIdx.y;
@@ -382,8 +423,10 @@ __global__ void set_filler_llrs_kernel(
  */
 __global__ void set_punctured_llrs_kernel(
     float* __restrict__ d_llrs,
-    int puncture_count,    // Number of positions to check
-    int stride,            // Stride per codeblock
+    // Number of positions to check
+    int puncture_count,
+    // Stride per codeblock
+    int stride,
     int num_cbs
 ) {
     int cb_idx = blockIdx.y;
@@ -397,7 +440,8 @@ __global__ void set_punctured_llrs_kernel(
     // These are systematic bits that are not transmitted but must be decoded.
     // Set to 0 (erasure) - the decoder excludes punctured columns from min computation
     int pos = cb_idx * stride + idx;
-    d_llrs[pos] = 0.0f;  // Erasure - decoder learns from parity checks
+    // Erasure - decoder learns from parity checks
+    d_llrs[pos] = 0.0f;
 }
 
 /**
@@ -414,7 +458,8 @@ __global__ void bit_interleave_kernel(
     const uint32_t* __restrict__ d_input,
     uint32_t* __restrict__ d_output,
     int E,
-    int Q_m,            // Modulation order (bits per symbol)
+    // Modulation order (bits per symbol)
+    int Q_m,
     int num_cbs
 ) {
     int cb_idx = blockIdx.y;
@@ -426,9 +471,12 @@ __global__ void bit_interleave_kernel(
     // Per 3GPP TS 38.212 Section 5.4.2.2:
     // Output position out_idx = j*Qm + i maps to input position i*K + j
     // where j = symbol index, i = bit within symbol, K = E/Qm
-    int K = E / Q_m;  // Number of symbols
-    int j = out_idx / Q_m;   // Symbol index
-    int i = out_idx % Q_m;   // Bit index within symbol
+    // Number of symbols
+    int K = E / Q_m;
+    // Symbol index
+    int j = out_idx / Q_m;
+    // Bit index within symbol
+    int i = out_idx % Q_m;
 
     // Calculate input position: i*K + j
     int in_idx = i * K + j;
@@ -474,9 +522,12 @@ __global__ void bit_deinterleave_llr_kernel(
     // Per 3GPP TS 38.212 Section 5.4.2.2 (inverse of interleaving):
     // Output position out_idx = i*K + j maps to input position j*Qm + i
     // where i = row index (0..Qm-1), j = column index (0..K-1), K = E/Qm
-    int K = E / Q_m;  // Number of symbols
-    int i = out_idx / K;   // Row index in de-interleaved matrix
-    int j = out_idx % K;   // Column index in de-interleaved matrix
+    // Number of symbols
+    int K = E / Q_m;
+    // Row index in de-interleaved matrix
+    int i = out_idx / K;
+    // Column index in de-interleaved matrix
+    int j = out_idx % K;
 
     // Calculate input position: j*Qm + i
     int in_idx = j * Q_m + i;
@@ -522,7 +573,8 @@ int rate_matcher_compute_k0(int bg, int Z, int rv, int N_cb) {
         k0 = (bg == 1) ?
              (33 * N_cb) / (66 * Z) * Z :
              (25 * N_cb) / (50 * Z) * Z;
-    } else {  // rv == 3
+    } else {
+        // rv == 3
         k0 = (bg == 1) ?
              (56 * N_cb) / (66 * Z) * Z :
              (43 * N_cb) / (50 * Z) * Z;
@@ -546,13 +598,18 @@ nr_ldpc_status_t rate_matcher_configure_tx(rate_matcher_handle_t handle,
     // Circular buffer size (after puncturing first 2*Z bits)
     // Per 3GPP TS 38.212: N_cb = N - 2*Z where N is the full codeword
     int full_var_nodes = (ldpc_cfg->base_graph == 1) ? 68 : 52;
-    int punctured_nodes = 2;  // First 2*Z bits are always punctured
+    // First 2*Z bits are always punctured
+    int punctured_nodes = 2;
     int cb_var_nodes = full_var_nodes - punctured_nodes;
 
-    handle->N_cols = full_var_nodes;              // Number of columns (for column-major addressing)
-    handle->N_full = full_var_nodes * handle->Z;  // Full codeword (encoder output)
-    handle->N = cb_var_nodes * handle->Z;         // Circular buffer (after puncturing)
-    handle->puncture_offset = punctured_nodes * handle->Z;  // 2*Z
+    // Number of columns (for column-major addressing)
+    handle->N_cols = full_var_nodes;
+    // Full codeword (encoder output)
+    handle->N_full = full_var_nodes * handle->Z;
+    // Circular buffer (after puncturing)
+    handle->N = cb_var_nodes * handle->Z;
+    // 2*Z
+    handle->puncture_offset = punctured_nodes * handle->Z;
 
     // Filler bit handling per 3GPP TS 38.212
     // Kd = actual info bits (excluding filler)
@@ -612,7 +669,8 @@ nr_ldpc_status_t rate_matcher_match(rate_matcher_handle_t handle,
     // Kd is in ENCODER coordinates (includes punctured region).
     // Convert to CIRCULAR BUFFER coordinates for the rate_match algorithm.
     // The filler hole is at CB positions [Kd_cb, Kd_cb + F), not encoder positions.
-    int Kd_cb = Kd - puncture_offset;  // Convert Kd from encoder to CB coordinates
+    // Convert Kd from encoder to CB coordinates
+    int Kd_cb = Kd - puncture_offset;
 
     // Clear output
     int E_words = (E + 31) / 32;
@@ -740,7 +798,8 @@ nr_ldpc_status_t rate_matcher_dematch(rate_matcher_handle_t handle,
     // The kernel adds puncture_offset internally to convert to encoder coords.
     if (F > 0) {
         dim3 filler_grid((F + block_size - 1) / block_size, 1);
-        float filler_llr = 10000.0f;  // High positive value = bit is definitely 0
+        // High positive value = bit is definitely 0
+        float filler_llr = 10000.0f;
         set_filler_llrs_kernel<<<filler_grid, block_size, 0, stream>>>(
             d_output_llrs, Kd_cb, F, Z, N_cols, puncture_offset, filler_llr, 1);
     }
@@ -1031,7 +1090,7 @@ nr_ldpc_status_t rate_matcher_dematch_batch_half(rate_matcher_handle_t handle,
 }
 
 // ============================================================================
-// Fused Deinterleave + Rate Dematch (FP16) — eliminates intermediate buffer
+// Fused Deinterleave + Rate Dematch (FP16): eliminates intermediate buffer
 // ============================================================================
 
 /**
@@ -1042,8 +1101,10 @@ nr_ldpc_status_t rate_matcher_dematch_batch_half(rate_matcher_handle_t handle,
  * the output codeword position via derate_match_calc_index.
  */
 __global__ void rate_dematch_deinterleave_half_kernel(
-    const __half* __restrict__ d_received_llrs,  // Interleaved input [num_cbs * E]
-    __half* __restrict__ d_output_llrs,           // Rate-dematched output [num_cbs * N_full]
+    // Interleaved input [num_cbs * E]
+    const __half* __restrict__ d_received_llrs,
+    // Rate-dematched output [num_cbs * N_full]
+    __half* __restrict__ d_output_llrs,
     int N_cb,
     int N_full,
     int k0,
@@ -1054,7 +1115,8 @@ __global__ void rate_dematch_deinterleave_half_kernel(
     int Kd,
     int F,
     int Q_m,
-    int K,            // = E / Q_m
+    // = E / Q_m
+    int K,
     int num_cbs,
     bool no_repetition
 ) {
@@ -1064,7 +1126,7 @@ __global__ void rate_dematch_deinterleave_half_kernel(
     int recv_idx = blockIdx.x * blockDim.x + threadIdx.x;
     if (recv_idx >= E) return;
 
-    // Step 1: Deinterleave — compute source position in interleaved buffer
+    // Step 1: Deinterleave: compute source position in interleaved buffer
     // Deinterleave: for deinterleaved position recv_idx,
     //   j = recv_idx / K, i = recv_idx % K
     //   source in interleaved buffer = i * Q_m + j
@@ -1072,7 +1134,7 @@ __global__ void rate_dematch_deinterleave_half_kernel(
     int i = recv_idx % K;
     int src_pos = i * Q_m + j;
 
-    // Step 2: Rate dematch — compute output position in codeword buffer
+    // Step 2: Rate dematch: compute output position in codeword buffer
     int cb_pos = derate_match_calc_index(recv_idx, Kd, F, k0, N_cb);
     int dec_pos = cb_pos + puncture_offset;
     int column = dec_pos / Z;
@@ -1098,10 +1160,14 @@ __global__ void rate_dematch_deinterleave_half_kernel(
  * descramble kernel launch and saving one full read+write pass over the input.
  */
 __global__ void descramble_rate_dematch_deinterleave_half_kernel(
-    const __half* __restrict__ d_received_llrs,  // Scrambled interleaved input [num_cbs * E]
-    __half* __restrict__ d_output_llrs,           // Rate-dematched output [num_cbs * N_full]
-    const uint32_t* __restrict__ d_scramble_seq,  // Packed scrambling sequence
-    int scramble_offset,                          // Bit offset into scramble sequence
+    // Scrambled interleaved input [num_cbs * E]
+    const __half* __restrict__ d_received_llrs,
+    // Rate-dematched output [num_cbs * N_full]
+    __half* __restrict__ d_output_llrs,
+    // Packed scrambling sequence
+    const uint32_t* __restrict__ d_scramble_seq,
+    // Bit offset into scramble sequence
+    int scramble_offset,
     int N_cb,
     int N_full,
     int k0,
@@ -1112,7 +1178,8 @@ __global__ void descramble_rate_dematch_deinterleave_half_kernel(
     int Kd,
     int F,
     int Q_m,
-    int K,            // = E / Q_m
+    // = E / Q_m
+    int K,
     int num_cbs,
     bool no_repetition
 ) {
@@ -1122,7 +1189,7 @@ __global__ void descramble_rate_dematch_deinterleave_half_kernel(
     int recv_idx = blockIdx.x * blockDim.x + threadIdx.x;
     if (recv_idx >= E) return;
 
-    // Step 1: Deinterleave — compute source position in interleaved buffer
+    // Step 1: Deinterleave: compute source position in interleaved buffer
     int j = recv_idx / K;
     int i = recv_idx % K;
     int src_pos = i * Q_m + j;
@@ -1132,7 +1199,8 @@ __global__ void descramble_rate_dematch_deinterleave_half_kernel(
     // interleaved domain (cb_idx * E + src_pos), offset by scramble_offset.
     int global_pos = scramble_offset + cb_idx * E + src_pos;
     int word_idx = global_pos / 32;
-    int bit_pos = 31 - (global_pos % 32);  // MSB-first to match gold sequence generator
+    // MSB-first to match gold sequence generator
+    int bit_pos = 31 - (global_pos % 32);
     uint32_t seq_bit = (d_scramble_seq[word_idx] >> bit_pos) & 1;
 
     __half llr = d_received_llrs[cb_idx * E + src_pos];
@@ -1141,7 +1209,7 @@ __global__ void descramble_rate_dematch_deinterleave_half_kernel(
         llr = __ushort_as_half(__half_as_ushort(llr) ^ 0x8000u);
     }
 
-    // Step 3: Rate dematch — compute output position in codeword buffer
+    // Step 3: Rate dematch: compute output position in codeword buffer
     int cb_pos = derate_match_calc_index(recv_idx, Kd, F, k0, N_cb);
     int dec_pos = cb_pos + puncture_offset;
     int column = dec_pos / Z;
@@ -1264,7 +1332,7 @@ nr_ldpc_status_t rate_matcher_deinterleave_and_dematch_batch_half(rate_matcher_h
                 Q_m, K, num_cbs, no_repetition);
         }
     } else {
-        // No descrambling — use original kernels
+        // No descrambling: use original kernels
         dim3 grid((E + block_size - 1) / block_size, num_cbs);
         if (Q_m <= 1) {
             rate_match_rx_half_kernel<<<grid, block_size, 0, stream>>>(

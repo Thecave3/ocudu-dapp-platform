@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include "../cuda/include/cuda_gpu_wait_timeout.h"
 #include "../support/resource_grid_allocation_info.h"
 #include "../support/resource_grid_reader_impl.h"
 #include "../support/resource_grid_writer_impl.h"
@@ -957,7 +958,7 @@ private:
       return true;
     }
     for (void* event : pending_grid_ready_events) {
-      const cudaError_t status = cuda_event_synchronize_yielding(static_cast<cudaEvent_t>(event));
+      const cudaError_t status = ocudu_cuda_event_wait_bounded(static_cast<cudaEvent_t>(event));
       if (status != cudaSuccess) {
         record_host_access_error(status, "cudaEventQuery on grid-ready event");
         return false;
@@ -1087,7 +1088,7 @@ private:
         if (host_pinned_valid && host_pinned_index == i) {
           return true;
         }
-        const cudaError_t st = cuda_event_synchronize_yielding(static_cast<cudaEvent_t>(host_pinned_ready[i]));
+        const cudaError_t st = ocudu_cuda_event_wait_bounded(static_cast<cudaEvent_t>(host_pinned_ready[i]));
         if (st == cudaSuccess) {
           host_pinned_index = i;
           host_pinned_valid = true;
@@ -1180,13 +1181,19 @@ private:
     return "no reason was recorded";
   }
 
+  /// \brief Gets an event that is not pending, for the caller to record. Requires \c grid_ready_mutex.
+  ///
+  /// The pool grows only while every event is pending on unfinished work. Readers append to the pending events on
+  /// every access and a grid that is not cleared between slots never drops them, so the completed ones are released
+  /// first: a completed event orders nothing.
   void* get_next_grid_ready_event() const
   {
-    for (void* event : grid_ready_events) {
-      if (std::find(pending_grid_ready_events.begin(), pending_grid_ready_events.end(), event) ==
-          pending_grid_ready_events.end()) {
-        return event;
-      }
+    if (void* event = find_free_grid_ready_event()) {
+      return event;
+    }
+    release_completed_grid_ready_events();
+    if (void* event = find_free_grid_ready_event()) {
+      return event;
     }
 
     cudaEvent_t event = nullptr;
@@ -1195,6 +1202,28 @@ private:
     }
     grid_ready_events.push_back(event);
     return event;
+  }
+
+  void* find_free_grid_ready_event() const
+  {
+    for (void* event : grid_ready_events) {
+      if (std::find(pending_grid_ready_events.begin(), pending_grid_ready_events.end(), event) ==
+          pending_grid_ready_events.end()) {
+        return event;
+      }
+    }
+    return nullptr;
+  }
+
+  /// Removes the pending events whose work has completed. Requires \c grid_ready_mutex.
+  void release_completed_grid_ready_events() const
+  {
+    pending_grid_ready_events.erase(
+        std::remove_if(pending_grid_ready_events.begin(),
+                       pending_grid_ready_events.end(),
+                       [](void* event) { return cudaEventQuery(static_cast<cudaEvent_t>(event)) == cudaSuccess; }),
+        pending_grid_ready_events.end());
+    grid_ready_recorded = !pending_grid_ready_events.empty();
   }
 
   bool clear_on_device()
@@ -1235,8 +1264,7 @@ private:
     mapping_mirrored       = false;
     last_producer_event    = event;
     producer_event_pending = true;
-    if (concurrent_downlink_writes &&
-        (cuda_event_synchronize_yielding(static_cast<cudaEvent_t>(event)) != cudaSuccess)) {
+    if (concurrent_downlink_writes && (ocudu_cuda_event_wait_bounded(static_cast<cudaEvent_t>(event)) != cudaSuccess)) {
       return false;
     }
     pending_grid_ready_events.clear();
@@ -1372,7 +1400,7 @@ private:
         // gets re-recorded in the meantime only belongs to later work in the same producer chain.
         void* event = last_producer_event;
         lock.unlock();
-        const cudaError_t status = cuda_event_synchronize_yielding(static_cast<cudaEvent_t>(event));
+        const cudaError_t status = ocudu_cuda_event_wait_bounded(static_cast<cudaEvent_t>(event));
         lock.lock();
         if (status == cudaErrorTimeout) {
           host_access_refusal = "a grid producer had not finished after the GPU wait timeout";
@@ -1635,12 +1663,12 @@ private:
       return false;
     }
     if (host_pinned_ready[next] != nullptr &&
-        cuda_event_synchronize_yielding(static_cast<cudaEvent_t>(host_pinned_ready[next])) != cudaSuccess) {
+        ocudu_cuda_event_wait_bounded(static_cast<cudaEvent_t>(host_pinned_ready[next])) != cudaSuccess) {
       return false;
     }
     // The pinned buffer is overwritten below, so the snapshot copy must be finished; a stuck one fails the staging.
     if ((owned_snapshot_ready[next] != nullptr) &&
-        (cuda_event_synchronize_yielding(static_cast<cudaEvent_t>(owned_snapshot_ready[next])) != cudaSuccess)) {
+        (ocudu_cuda_event_wait_bounded(static_cast<cudaEvent_t>(owned_snapshot_ready[next])) != cudaSuccess)) {
       return false;
     }
     std::memcpy(host_pinned[next], managed_data, managed_bytes);
@@ -1690,7 +1718,7 @@ private:
       return nullptr;
     }
     if ((host_pinned_ready[next] != nullptr &&
-         cuda_event_synchronize_yielding(static_cast<cudaEvent_t>(host_pinned_ready[next])) != cudaSuccess) ||
+         ocudu_cuda_event_wait_bounded(static_cast<cudaEvent_t>(host_pinned_ready[next])) != cudaSuccess) ||
         !synchronize_owned_snapshot_overwrite_locked(next)) {
       return nullptr;
     }
@@ -1822,7 +1850,7 @@ private:
         ++it;
         continue;
       }
-      if (cuda_event_synchronize_yielding(static_cast<cudaEvent_t>(it->event)) != cudaSuccess) {
+      if (ocudu_cuda_event_wait_bounded(static_cast<cudaEvent_t>(it->event)) != cudaSuccess) {
         return false;
       }
       it = pending_owned_snapshot_reads.erase(it);
@@ -1895,19 +1923,6 @@ private:
   /// home first. Queried per device so one binary stays correct on all four.
   bool host_reads_device_memory_directly{false};
 
-  /// Waits for \c event while yielding, for at most the GPU wait timeout; returns cudaErrorTimeout if it expires.
-  static cudaError_t cuda_event_synchronize_yielding(cudaEvent_t event)
-  {
-    const auto  deadline = std::chrono::steady_clock::now() + phy_acceleration_gpu_wait_timeout();
-    cudaError_t status;
-    while ((status = cudaEventQuery(event)) == cudaErrorNotReady) {
-      if (std::chrono::steady_clock::now() >= deadline) {
-        return cudaErrorTimeout;
-      }
-      sched_yield();
-    }
-    return status;
-  }
 
   static cudaError_t create_realtime_stream(cudaStream_t* stream)
   {

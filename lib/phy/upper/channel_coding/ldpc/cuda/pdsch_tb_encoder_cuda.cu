@@ -118,16 +118,15 @@ tb_encoder_config_t make_tb_encoder_config(const pdsch_tb_encoder_gpu::config& c
 
 bool are_pdsch_cuda_graphs_enabled()
 {
-  // Match transport_block.cu: default OFF. (Previously this defaulted ON when unset,
-  // which disagreed with the multi-sector gold default and with OTA launchers that
-  // omit the env var.)
+  // Off by default, as in transport_block.cu, the multi-sector default and the OTA launchers that omit the
+  // environment variable.
   static const bool enabled = []() {
     const char* value = std::getenv("OCUDU_PDSCH_CUDA_GRAPHS");
     if (value == nullptr || value[0] == '\0') {
       return false;
     }
-    return (std::strcmp(value, "0") != 0) && (std::strcmp(value, "false") != 0) &&
-           (std::strcmp(value, "off") != 0) && (std::strcmp(value, "no") != 0);
+    return (std::strcmp(value, "0") != 0) && (std::strcmp(value, "false") != 0) && (std::strcmp(value, "off") != 0) &&
+           (std::strcmp(value, "no") != 0);
   }();
   return enabled;
 }
@@ -380,7 +379,7 @@ public:
 
     ocudulog::fetch_basic_logger("PHY").info("CUDA: Warming up PDSCH GPU encoder for real-time operation...");
 
-    // 1. Resident TB encoder for this lane (one create at startup — never on the slot path).
+    // 1. Resident TB encoder for this lane (one create at startup: never on the slot path).
     if (tb_encoder_create(&resident_tb_encoder_) != NR_LDPC_SUCCESS) {
       ocudulog::fetch_basic_logger("PHY").error(
           "CUDA: Failed to create resident PDSCH TB encoder - GPU PDSCH disabled for this lane");
@@ -396,7 +395,8 @@ public:
     //    Max G for 100MHz 273 PRB = 273 * 12 * 13 * 8 (256QAM) = 340704 bits
     //    Note: PDSCH uses symbols 1-13 (13 symbols), symbol 0 is reserved for PDCCH
     //    Use representative config for warmup
-    constexpr int      WARMUP_N_CODED_BITS = 340704; // 273 PRB * 12 * 13 * 8
+    // 273 PRB * 12 * 13 * 8
+    constexpr int      WARMUP_N_CODED_BITS = 340704;
     constexpr unsigned WARMUP_N_RNTI       = 0x4601;
     constexpr unsigned WARMUP_N_ID         = 1;
     constexpr unsigned WARMUP_CW_INDEX     = 0;
@@ -469,18 +469,21 @@ public:
         // (A=72 → CRC16 → B=88 → BG2 Z=15, F=62), so first live RAR still created a new
         // encoder (~700 us). Use the same sch_segmentation helpers as the segmenter.
         //
-        // Also warm encode_to_device_grid (the OTA path under DIRECT_DEVICE_GRID) — plain
+        // Also warm encode_to_device_grid (the OTA path under DIRECT_DEVICE_GRID): plain
         // encode() only exercises the int8 symbol path, not the bf16 grid kernel chain.
         {
           using namespace units::literals;
-          constexpr units::bits rar_tbs_bits{72}; // 9-byte MAC RAR
+          // 9-byte MAC RAR
+          constexpr units::bits rar_tbs_bits{72};
           // Live OTA RAR on this profile maps ~324 data REs after DMRS exclusion
           // (prb=[0,3) symb=[2,14)), not the naive 3*12*12=432. Warming G=864 caused a
           // same_encode_shape miss → tb_encoder_create on every first RAR (~250-600 us).
           // Measured: first live encode_enqueue ~618 us create; second same G ~20 us hit.
-          constexpr unsigned rar_G      = 648; // 324 RE * Qm=2
-          constexpr unsigned rar_Qm     = 2;
-          constexpr unsigned rar_nof_re = rar_G / rar_Qm; // 324
+          // 324 RE * Qm=2
+          constexpr unsigned rar_G  = 648;
+          constexpr unsigned rar_Qm = 2;
+          // 324
+          constexpr unsigned rar_nof_re = rar_G / rar_Qm;
 
           const unsigned rar_nof_cb =
               compute_nof_codeblocks(rar_tbs_bits, ldpc_base_graph_type::BG2);
@@ -492,21 +495,23 @@ public:
           const unsigned rar_filler =
               (rar_K.value() > rar_B.value()) ? static_cast<unsigned>(rar_K.value() - rar_B.value()) : 0U;
 
-          config rar_warm             = {};
-          rar_warm.tb_size_bits       = static_cast<unsigned>(rar_tbs_bits.value());
-          rar_warm.num_layers         = 1;
-          rar_warm.modulation_order   = rar_Qm;
-          rar_warm.num_coded_bits     = rar_G;
-          rar_warm.rv                 = 0;
-          rar_warm.n_rnti             = 0x007f; // common RA-RNTI for this lab profile
+          config rar_warm           = {};
+          rar_warm.tb_size_bits     = static_cast<unsigned>(rar_tbs_bits.value());
+          rar_warm.num_layers       = 1;
+          rar_warm.modulation_order = rar_Qm;
+          rar_warm.num_coded_bits   = rar_G;
+          rar_warm.rv               = 0;
+          // common RA-RNTI for this lab profile
+          rar_warm.n_rnti = 0x007f;
           // Warm the cell scrambling ID used by this lab profile (PCI=2 → n_id often 2).
           // Wrong n_id left the first live RAR on the shape+scramble path and forced a
           // cold gold-sequence generate. Override with OCUDU_PDSCH_RAR_WARM_N_ID.
           {
             const char* n_id_env = std::getenv("OCUDU_PDSCH_RAR_WARM_N_ID");
-            unsigned    warm_nid = 2; // matches pci=2 OTA lab default
+            // matches pci=2 OTA lab default
+            unsigned warm_nid = 2;
             if (n_id_env != nullptr && n_id_env[0] != '\0') {
-              char* end = nullptr;
+              char*               end    = nullptr;
               const unsigned long parsed = std::strtoul(n_id_env, &end, 0);
               if (end != n_id_env && *end == '\0' && parsed <= 1023UL) {
                 warm_nid = static_cast<unsigned>(parsed);
@@ -514,15 +519,16 @@ public:
             }
             rar_warm.n_id = static_cast<uint16_t>(warm_nid);
           }
-          rar_warm.cw_index           = 0;
-          rar_warm.base_graph         = 2;
-          rar_warm.nof_codeblocks     = rar_nof_cb;
+          rar_warm.cw_index        = 0;
+          rar_warm.base_graph      = 2;
+          rar_warm.nof_codeblocks  = rar_nof_cb;
           rar_warm.lifting_size    = rar_Z;
           rar_warm.nof_filler_bits = rar_filler;
           // CPU segmenter for C=1 sets nof_short_segments = C - (N_symb % C) = 1.
           // Warming with 0 made same_encode_shape() miss and forced tb_encoder_create
           // on every live RAR (~400-650 us), even when Z/F/G matched.
-          rar_warm.nof_short_segments = rar_nof_cb; // 1 for single-CB RAR
+          // 1 for single-CB RAR
+          rar_warm.nof_short_segments = rar_nof_cb;
           rar_warm.E_short            = rar_G;
           rar_warm.E_long             = rar_G;
 
@@ -631,8 +637,8 @@ public:
       return 0;
     }
 
-    // NOTE: Context switch removed - context is set once at construction.
-    // The calling thread inherits the context, which is thread-safe for primary context.
+    // The context is set once at construction. The calling thread inherits it, which is thread-safe for the primary
+    // context.
 
     // Save modulation order for later use in get_symbols() scaling.
     last_modulation_order_ = cfg.modulation_order;
@@ -691,7 +697,8 @@ public:
       // Copy all symbols to pinned memory in one transfer.
       cudaMemcpyAsync(h_symbols_pinned_,
                       d_symbols_int8_,
-                      num_symbols * 2, // 2 bytes per symbol (I + Q)
+                      // 2 bytes per symbol (I + Q)
+                      num_symbols * 2,
                       cudaMemcpyDeviceToHost,
                       stream_);
       symbols_pinned_valid_ = true;
@@ -844,7 +851,7 @@ public:
       return true;
     }
 
-    // NOTE: Context switch removed - using inherited context.
+    // The calling thread inherits the context that the constructor set.
 
     // Wait for GPU completion using event with yielding (RT-friendly).
     // Event was recorded at end of encode() after the optional full D2H copy.
@@ -857,7 +864,8 @@ public:
       // Data is already in pinned memory from the async D2H in encode().
       // Just copy the requested slice to output buffer.
       std::memcpy(symbols.data(),
-                  h_symbols_pinned_ + offset * 2, // 2 bytes per symbol
+                  // 2 bytes per symbol
+                  h_symbols_pinned_ + offset * 2,
                   count * sizeof(ci8_t));
       return true;
     }
@@ -898,7 +906,7 @@ public:
       return;
     }
 
-    // NOTE: Context switch removed - using inherited context.
+    // The calling thread inherits the context that the constructor set.
 
     // Copy directly - cuFloatComplex is layout-compatible with cf_t.
     static_assert(sizeof(cf_t) == sizeof(cuFloatComplex), "cf_t and cuFloatComplex must have same size");
@@ -1208,7 +1216,7 @@ private:
     resident_cfg_valid_ = false;
   }
 
-  /// Resident lane: reconfigure in place only — never create/destroy on the hot path.
+  /// Resident lane: reconfigure in place only: never create/destroy on the hot path.
   tb_encoder_handle_t get_tb_encoder_for_config(const config& cfg, const tb_encoder_config_t& tb_cfg)
   {
     if (resident_tb_encoder_ == nullptr) {
@@ -1326,14 +1334,14 @@ private:
     last_timing_stats_.nof_cbs     = pending_timing_nof_cbs_;
     last_timing_stats_.nof_symbols = num_symbols_;
 
-    std::fprintf(stderr,
-                 "CUDA PDSCH timing: cbs=%u symbols=%u h2d=%.1fus encode=%.1fus d2h=%.1fus total=%.1fus\n",
-                 last_timing_stats_.nof_cbs,
-                 last_timing_stats_.nof_symbols,
-                 last_timing_stats_.h2d_us,
-                 last_timing_stats_.encode_us,
-                 last_timing_stats_.d2h_us,
-                 last_timing_stats_.total_us);
+    ocudulog::fetch_basic_logger("PHY").info(
+        "CUDA PDSCH timing: cbs={} symbols={} h2d={:.1f}us encode={:.1f}us d2h={:.1f}us total={:.1f}us",
+        last_timing_stats_.nof_cbs,
+        last_timing_stats_.nof_symbols,
+        last_timing_stats_.h2d_us,
+        last_timing_stats_.encode_us,
+        last_timing_stats_.d2h_us,
+        last_timing_stats_.total_us);
   }
 
   void cleanup()
@@ -1444,22 +1452,24 @@ public:
 
 private:
   // CUDA context and stream.
-  CUdevice     device_              = 0;
-  CUcontext    context_             = nullptr;
-  cudaStream_t stream_              = nullptr;
-  cudaEvent_t  completion_event_    = nullptr; // Event for async completion tracking
-  cudaEvent_t  tb_input_copied_event_ = nullptr;
-  cudaEvent_t  timing_start_event_  = nullptr;
-  cudaEvent_t  timing_h2d_event_    = nullptr;
-  cudaEvent_t  timing_encode_event_ = nullptr;
-  cudaEvent_t  timing_d2h_event_    = nullptr;
+  CUdevice     device_  = 0;
+  CUcontext    context_ = nullptr;
+  cudaStream_t stream_  = nullptr;
+  // Event for async completion tracking
+  cudaEvent_t completion_event_      = nullptr;
+  cudaEvent_t tb_input_copied_event_ = nullptr;
+  cudaEvent_t timing_start_event_    = nullptr;
+  cudaEvent_t timing_h2d_event_      = nullptr;
+  cudaEvent_t timing_encode_event_   = nullptr;
+  cudaEvent_t timing_d2h_event_      = nullptr;
 
   // Device memory.
-  uint8_t*  d_tb_input_     = nullptr;
-  uint32_t* d_tb_crc_       = nullptr;
-  uint8_t*  d_coded_bits_   = nullptr;
-  void*     d_symbols_      = nullptr;
-  int8_t*   d_symbols_int8_ = nullptr; // GPU buffer for int8 symbols
+  uint8_t*  d_tb_input_   = nullptr;
+  uint32_t* d_tb_crc_     = nullptr;
+  uint8_t*  d_coded_bits_ = nullptr;
+  void*     d_symbols_    = nullptr;
+  // GPU buffer for int8 symbols
+  int8_t* d_symbols_int8_ = nullptr;
 
   // Pinned host memory for fast D2H transfer.
   int8_t*   h_symbols_pinned_  = nullptr;
@@ -1481,8 +1491,9 @@ private:
   scrambler_handle_t              scrambler_                      = nullptr;
 
   // Output info.
-  unsigned     num_symbols_            = 0;
-  unsigned     last_modulation_order_  = 2; // Default to QPSK
+  unsigned num_symbols_ = 0;
+  // Default to QPSK
+  unsigned     last_modulation_order_  = 2;
   bool         symbols_pinned_valid_   = false;
   bool         defer_symbol_download_  = false;
   bool         timing_enabled_         = false;

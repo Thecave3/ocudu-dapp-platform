@@ -6,6 +6,7 @@
 #include <chrono>
 #include <cuda.h>
 #include <gtest/gtest.h>
+#include <sys/prctl.h>
 #include <thread>
 
 using namespace ocudu;
@@ -179,4 +180,48 @@ TEST(cuda_gpu_wait_test, failure_counts_are_logged_on_the_first_and_every_doubli
   EXPECT_TRUE(is_gpu_failure_count_logged(4));
   EXPECT_FALSE(is_gpu_failure_count_logged(6));
   EXPECT_TRUE(is_gpu_failure_count_logged(1024));
+}
+
+TEST(cuda_gpu_wait_test, poll_sleep_values_outside_the_range_select_the_default)
+{
+  using std::chrono::microseconds;
+  const microseconds default_sleep(10);
+  EXPECT_EQ(ocudu_cuda_parse_poll_sleep(nullptr, default_sleep), default_sleep);
+  EXPECT_EQ(ocudu_cuda_parse_poll_sleep("", default_sleep), default_sleep);
+  EXPECT_EQ(ocudu_cuda_parse_poll_sleep("-1", default_sleep), default_sleep);
+  EXPECT_EQ(ocudu_cuda_parse_poll_sleep("abc", default_sleep), default_sleep);
+  EXPECT_EQ(ocudu_cuda_parse_poll_sleep("5us", default_sleep), default_sleep);
+  EXPECT_EQ(ocudu_cuda_parse_poll_sleep("1001", default_sleep), default_sleep);
+  EXPECT_EQ(ocudu_cuda_parse_poll_sleep("0", default_sleep), microseconds(0));
+  EXPECT_EQ(ocudu_cuda_parse_poll_sleep("25", default_sleep), microseconds(25));
+  EXPECT_EQ(ocudu_cuda_parse_poll_sleep("1000", default_sleep), microseconds(1000));
+}
+
+// A wait polls continuously at first, then sleeps between polls with the minimum timer slack, which it gives back.
+TEST(cuda_gpu_wait_test, poll_pacer_sleeps_after_the_continuous_phase_and_restores_the_timer_slack)
+{
+  using namespace std::chrono;
+  const microseconds sleep(2000);
+  const int          initial_slack = prctl(PR_GET_TIMERSLACK, 0UL, 0UL, 0UL, 0UL);
+  ASSERT_GT(initial_slack, 1);
+  {
+    ocudu_cuda_poll_pacer pacer(sleep);
+    auto                  start = steady_clock::now();
+    pacer.pause();
+    EXPECT_LT(steady_clock::now() - start, sleep);
+    EXPECT_EQ(prctl(PR_GET_TIMERSLACK, 0UL, 0UL, 0UL, 0UL), initial_slack);
+
+    std::this_thread::sleep_for(ocudu_cuda_poll_pacer::continuous_poll_duration);
+    start = steady_clock::now();
+    pacer.pause();
+    EXPECT_GE(steady_clock::now() - start, sleep);
+    EXPECT_EQ(prctl(PR_GET_TIMERSLACK, 0UL, 0UL, 0UL, 0UL), 1);
+  }
+  EXPECT_EQ(prctl(PR_GET_TIMERSLACK, 0UL, 0UL, 0UL, 0UL), initial_slack);
+
+  // A zero sleep only yields.
+  ocudu_cuda_poll_pacer yielding(microseconds(0));
+  std::this_thread::sleep_for(ocudu_cuda_poll_pacer::continuous_poll_duration);
+  yielding.pause();
+  EXPECT_EQ(prctl(PR_GET_TIMERSLACK, 0UL, 0UL, 0UL, 0UL), initial_slack);
 }

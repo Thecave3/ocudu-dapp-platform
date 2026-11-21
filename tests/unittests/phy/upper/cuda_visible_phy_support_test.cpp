@@ -275,6 +275,74 @@ TEST(cuda_visible_phy_support_test, coherent_managed_resource_grid_uses_direct_h
   EXPECT_NE(std::find(accessed_by.begin(), accessed_by.end(), cudaCpuDeviceId), accessed_by.end());
 }
 
+TEST(cuda_visible_phy_support_test, completed_device_reads_reuse_their_events)
+{
+  testing::AssertionResult cuda_available = cuda_managed_memory_available();
+  if (!cuda_available) {
+    GTEST_SKIP() << cuda_available.message();
+  }
+
+  // The device read gate must follow the platform policy, not an override left in the environment.
+  scoped_env_var force_device_read("OCUDU_CUDA_VISIBLE_GRID_FORCE_DEVICE_READ");
+  ASSERT_TRUE(force_device_read.unset());
+
+  static constexpr unsigned nof_ports   = 2;
+  static constexpr unsigned nof_symbols = 14;
+  static constexpr unsigned nof_subc    = 24;
+
+  std::shared_ptr<resource_grid_factory> factory =
+      create_phy_acceleration_resource_grid_factory(create_resource_grid_factory(),
+                                                    phy_acceleration_resource_grid_direction::uplink,
+                                                    true,
+                                                    0,
+                                                    phy_acceleration_resource_grid_memory_mode::managed);
+  ASSERT_NE(factory, nullptr);
+  std::unique_ptr<resource_grid> grid = factory->create(nof_ports, nof_symbols, nof_subc);
+  ASSERT_NE(grid, nullptr);
+  resource_grid_writer&       writer = grid->get_writer();
+  const resource_grid_reader& reader = grid->get_reader();
+  ASSERT_TRUE(writer.supports_device_grid_mapping());
+  ASSERT_TRUE(reader.supports_device_grid_reading());
+
+  cuda_stream_guard stream;
+  ASSERT_TRUE(stream.create());
+
+  // Without direct host access to device-resident managed memory (GB10, Jetson, PCIe GPUs), the device may only read
+  // the grid after a GPU producer has written it. A grid that only the host has written must refuse device reads.
+  if (!cuda_direct_managed_host_access_available()) {
+    EXPECT_FALSE(reader.prepare_device_grid_reading(stream.get()));
+  }
+
+  // A GPU producer writes the grid, as the OFDM demodulator does before the uplink channel processors read it. This
+  // makes the device reads legal on every platform.
+  std::vector<cbf16_t> payload = generate_grid_payload(nof_ports, nof_symbols, nof_subc);
+  ASSERT_TRUE(writer.prepare_device_grid_mapping(stream.get()));
+  ASSERT_EQ(cudaMemcpyAsync(writer.get_device_grid_bf16(),
+                            payload.data(),
+                            payload.size() * sizeof(cbf16_t),
+                            cudaMemcpyHostToDevice,
+                            stream.get()),
+            cudaSuccess);
+  ASSERT_TRUE(writer.on_device_grid_mapping_enqueued(stream.get()));
+
+  // Every device read records an event, and a grid that is not cleared between reads keeps them pending. Reads that
+  // have completed must reuse the pooled events instead of creating one per read.
+  static constexpr unsigned nof_reads           = 200;
+  static constexpr unsigned initial_pool_events = 32;
+  std::vector<void*>        events;
+  for (unsigned i_read = 0; i_read != nof_reads; ++i_read) {
+    ASSERT_TRUE(reader.prepare_device_grid_reading(stream.get())) << "read " << i_read;
+    ASSERT_TRUE(reader.on_device_grid_reading_enqueued(stream.get())) << "read " << i_read;
+    ASSERT_EQ(cudaStreamSynchronize(stream.get()), cudaSuccess);
+    void* event = reader.get_device_grid_ready_event();
+    ASSERT_NE(event, nullptr) << "read " << i_read;
+    if (std::find(events.begin(), events.end(), event) == events.end()) {
+      events.push_back(event);
+    }
+  }
+  EXPECT_LE(events.size(), initial_pool_events);
+}
+
 TEST(cuda_visible_phy_support_test, explicit_managed_mode_overrides_pinned_environment_policy)
 {
   testing::AssertionResult cuda_available = cuda_managed_memory_available();

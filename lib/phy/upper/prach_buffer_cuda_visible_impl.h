@@ -8,11 +8,12 @@
 
 #pragma once
 
+#include "../cuda/include/cuda_gpu_wait_timeout.h"
 #include "phy_acceleration_runtime_options.h"
 #include "ocudu/adt/tensor.h"
+#include "ocudu/ocudulog/ocudulog.h"
 #include "ocudu/phy/support/prach_buffer.h"
 #include "ocudu/support/error_handling.h"
-#include "fmt/format.h"
 #include <atomic>
 #include <chrono>
 #include <cstdlib>
@@ -351,7 +352,7 @@ private:
       return true;
     }
     for (void* event : pending_buffer_ready_events) {
-      if (cuda_event_synchronize_yielding(static_cast<cudaEvent_t>(event)) != cudaSuccess) {
+      if (ocudu_cuda_event_wait_bounded(static_cast<cudaEvent_t>(event)) != cudaSuccess) {
         return false;
       }
     }
@@ -402,13 +403,12 @@ private:
     if ((count & (count - 1)) != 0) {
       return;
     }
-    fmt::print(stderr,
-               "OCUDU WARNING: Failed to synchronize the CUDA-visible PRACH buffer for a host {} ({} failures so far): "
-               "a device mapping did not finish within the GPU wait timeout, or a CUDA operation failed. The symbol "
-               "is {}.\n",
-               what,
-               count,
-               (std::strcmp(what, "read") == 0) ? "read as zeros" : "discarded");
+    ocudulog::fetch_basic_logger("PHY").warning(
+        "Failed to synchronize the CUDA-visible PRACH buffer for a host {} ({} failures so far): a device mapping did "
+        "not finish within the GPU wait timeout, or a CUDA operation failed. The symbol is {}.",
+        what,
+        count,
+        (std::strcmp(what, "read") == 0) ? "read as zeros" : "discarded");
   }
 
   void* get_next_buffer_ready_event()
@@ -425,19 +425,6 @@ private:
     return event;
   }
 
-  /// Waits for \c event while yielding, for at most the GPU wait timeout; returns cudaErrorTimeout if it expires.
-  static cudaError_t cuda_event_synchronize_yielding(cudaEvent_t event)
-  {
-    const auto  deadline = std::chrono::steady_clock::now() + phy_acceleration_gpu_wait_timeout();
-    cudaError_t status;
-    while ((status = cudaEventQuery(event)) == cudaErrorNotReady) {
-      if (std::chrono::steady_clock::now() >= deadline) {
-        return cudaErrorTimeout;
-      }
-      sched_yield();
-    }
-    return status;
-  }
 
   void advise_managed_memory() const
   {

@@ -129,3 +129,37 @@ TEST(gold_sequence_cache_cuda_test, eviction_does_not_wait_for_a_stuck_gpu)
   EXPECT_EQ(cudaStreamDestroy(stuck_stream), cudaSuccess);
   EXPECT_EQ(cudaFreeHost(host_word), cudaSuccess);
 }
+
+// A key is generated once over its whole cache buffer: a longer request for the key, up to the largest transport block,
+// is served from the same buffer, and its prefix is the sequence of the shorter request.
+TEST(gold_sequence_cache_cuda_test, longer_request_for_a_key_reuses_its_sequence)
+{
+  if (!is_cuda_device_available()) {
+    GTEST_SKIP() << "No CUDA device.";
+  }
+
+  cudaStream_t stream = nullptr;
+  ASSERT_EQ(cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking), cudaSuccess);
+
+  scrambler_handle_t scrambler = nullptr;
+  ASSERT_EQ(scrambler_create(&scrambler), NR_LDPC_SUCCESS);
+
+  static constexpr int      short_nof_bits = 4096;
+  static constexpr int      long_nof_bits  = 65536 * 32;
+  static constexpr unsigned short_words    = short_nof_bits / 32;
+  static constexpr uint32_t key            = 0x2345678;
+
+  ASSERT_EQ(scrambler_configure_c_init(scrambler, key), NR_LDPC_SUCCESS);
+  ASSERT_EQ(scrambler_generate_sequence(scrambler, short_nof_bits, stream), NR_LDPC_SUCCESS);
+  const unsigned int*         short_ptr      = scrambler_get_sequence_ptr(scrambler);
+  const std::vector<uint32_t> short_sequence = read_sequence(scrambler, short_words, stream);
+  ASSERT_EQ(short_sequence.size(), short_words);
+
+  ASSERT_EQ(scrambler_configure_c_init(scrambler, key), NR_LDPC_SUCCESS);
+  ASSERT_EQ(scrambler_generate_sequence(scrambler, long_nof_bits, stream), NR_LDPC_SUCCESS);
+  EXPECT_EQ(scrambler_get_sequence_ptr(scrambler), short_ptr);
+  EXPECT_EQ(read_sequence(scrambler, short_words, stream), short_sequence);
+
+  scrambler_destroy(scrambler);
+  EXPECT_EQ(cudaStreamDestroy(stream), cudaSuccess);
+}

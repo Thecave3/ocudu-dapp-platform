@@ -200,6 +200,28 @@ TEST(phy_acceleration_runtime_options_test, managed_access_policy_matches_platfo
   }
 }
 
+TEST(phy_acceleration_runtime_options_test, memory_model_matches_platform_capability_matrix)
+{
+  // Arguments: integrated, concurrent managed access, host page tables, direct managed access from the host.
+
+  // Integrated GPUs share one physical memory: DGX Spark GB10 and Jetson Thor (concurrent managed access, host page
+  // tables), Jetson Orin (neither).
+  EXPECT_EQ(cuda_visible_memory_model_of(true, true, true, false), cuda_visible_memory_model::unified);
+  EXPECT_EQ(cuda_visible_memory_model_of(true, false, false, false), cuda_visible_memory_model::unified);
+
+  // Fully coherent CPU-GPU link (GH200 / GB200 NVLink-C2C).
+  EXPECT_EQ(cuda_visible_memory_model_of(false, true, true, true), cuda_visible_memory_model::coherent);
+
+  // Discrete PCIe GPUs, with or without HMM, and partial ATS.
+  EXPECT_EQ(cuda_visible_memory_model_of(false, true, false, false), cuda_visible_memory_model::discrete);
+  EXPECT_EQ(cuda_visible_memory_model_of(false, false, false, false), cuda_visible_memory_model::discrete);
+  EXPECT_EQ(cuda_visible_memory_model_of(false, true, true, false), cuda_visible_memory_model::discrete);
+
+  EXPECT_STREQ(to_string(cuda_visible_memory_model::unified), "unified");
+  EXPECT_STREQ(to_string(cuda_visible_memory_model::coherent), "coherent");
+  EXPECT_STREQ(to_string(cuda_visible_memory_model::discrete), "discrete");
+}
+
 TEST(phy_acceleration_runtime_options_test, auto_grid_placement_follows_the_memory_model)
 {
   // Arguments: integrated, concurrent managed access, host page tables, direct managed access from the host.

@@ -416,26 +416,37 @@ struct tb_encoder_ctx {
     scrambler_handle_t scrambler;
 
     // Device buffers
-    uint8_t* d_tb_with_crc;        // TB + CRC
-    uint32_t* d_cb_bits;           // Segmented code blocks
-    uint32_t* d_encoded_bits;      // LDPC encoded
-    uint32_t* d_rate_matched;      // Rate matched output
-    uint32_t* d_interleaved;       // Bit interleaved (before scrambling)
-    uint32_t* d_scrambled;         // Scrambled output
-    uint32_t* d_crc;               // Pre-allocated CRC buffer (avoids malloc in hot path)
-    uint32_t* d_crc_chunk_crcs;    // Scratch for multi-CTA TB CRC
-    int* d_crc_chunk_sizes;        // Scratch for multi-CTA TB CRC
+    // TB + CRC
+    uint8_t* d_tb_with_crc;
+    // Segmented code blocks
+    uint32_t* d_cb_bits;
+    // LDPC encoded
+    uint32_t* d_encoded_bits;
+    // Rate matched output
+    uint32_t* d_rate_matched;
+    // Bit interleaved (before scrambling)
+    uint32_t* d_interleaved;
+    // Scrambled output
+    uint32_t* d_scrambled;
+    // Pre-allocated CRC buffer (avoids malloc in hot path)
+    uint32_t* d_crc;
+    // Scratch for multi-CTA TB CRC
+    uint32_t* d_crc_chunk_crcs;
+    // Scratch for multi-CTA TB CRC
+    int* d_crc_chunk_sizes;
 
     // Secondary stream for parallel scrambler execution (Phase 2 optimization)
     cudaStream_t scrambler_stream;
-    cudaEvent_t scrambler_done;    // Event to sync scrambler completion
+    // Event to sync scrambler completion
+    cudaEvent_t scrambler_done;
 
     // Required buffer sizes for current config
     size_t tb_with_crc_size;
     size_t cb_bits_size;
     size_t encoded_bits_size;
     size_t rate_matched_size;
-    size_t output_words;           // Total output words
+    // Total output words
+    size_t output_words;
 
     // Allocated buffer sizes (for reuse without malloc when size fits)
     size_t alloc_tb_with_crc_size;
@@ -446,9 +457,12 @@ struct tb_encoder_ctx {
     int alloc_crc_chunks;
 
     // Per-CB rate matching (for variable CB lengths per 3GPP TS 38.212 Section 5.4.2.1)
-    int nof_short_segments;        // Number of CBs with short E
-    int E_short;                   // Rate-matched length for short CBs (floor)
-    int E_long;                    // Rate-matched length for long CBs (ceil)
+    // Number of CBs with short E
+    int nof_short_segments;
+    // Rate-matched length for short CBs (floor)
+    int E_short;
+    // Rate-matched length for long CBs (ceil)
+    int E_long;
 
     std::mutex graph_mutex;
     std::vector<tb_symbol_graph_entry> symbol_graphs;
@@ -544,31 +558,46 @@ struct tb_decoder_ctx {
     scrambler_handle_t scrambler;
 
     // Device buffers (FP32 path - legacy)
-    float* d_descrambled_llrs;     // Descrambled LLRs (after scrambler)
-    float* d_deinterleaved_llrs;   // De-interleaved LLRs
-    float* d_derate_llrs;          // De-rate matched LLRs
-    uint32_t* d_decoded_bits;      // LDPC decoded
-    uint8_t* d_tb_output;          // Assembled TB
+    // Descrambled LLRs (after scrambler)
+    float* d_descrambled_llrs;
+    // De-interleaved LLRs
+    float* d_deinterleaved_llrs;
+    // De-rate matched LLRs
+    float* d_derate_llrs;
+    // LDPC decoded
+    uint32_t* d_decoded_bits;
+    // Assembled TB
+    uint8_t* d_tb_output;
 
     // FP16 buffers (optimized path - avoids FP32 overhead)
-    __half* d_llrs_half;           // FP16 working buffer for deinterleave
-    __half* d_derate_llrs_half;    // FP16 de-rate matched LLRs
+    // FP16 working buffer for deinterleave
+    __half* d_llrs_half;
+    // FP16 de-rate matched LLRs
+    __half* d_derate_llrs_half;
 
     // Pre-allocated CRC buffers (avoid cudaMalloc in hot path!)
-    uint32_t* d_computed_crc;      // For CRC computation
-    uint32_t* d_received_crc;      // For CRC extraction
-    int* d_crc_pass;               // GPU-side CRC comparison result
-    int* h_crc_pass;               // Pinned host memory for async copy (avoids sync!)
+    // For CRC computation
+    uint32_t* d_computed_crc;
+    // For CRC extraction
+    uint32_t* d_received_crc;
+    // GPU-side CRC comparison result
+    int* d_crc_pass;
+    // Pinned host memory for async copy (avoids sync!)
+    int* h_crc_pass;
 
-    size_t input_llrs_size;        // Size of input LLR buffer
+    // Size of input LLR buffer
+    size_t input_llrs_size;
     size_t derate_llrs_size;
     size_t decoded_bits_size;
     size_t tb_output_size;
 
     // Per-CB rate matching (for variable CB lengths per 3GPP TS 38.212 Section 5.4.2.1)
-    int nof_short_segments;        // Number of CBs with short E
-    int E_short;                   // Rate-matched length for short CBs (floor)
-    int E_long;                    // Rate-matched length for long CBs (ceil)
+    // Number of CBs with short E
+    int nof_short_segments;
+    // Rate-matched length for short CBs (floor)
+    int E_short;
+    // Rate-matched length for long CBs (ceil)
+    int E_long;
 };
 
 // ============================================================================
@@ -610,7 +639,8 @@ __global__ void __launch_bounds__(256, 4) fused_tb_segment_crc_kernel(
     int cb_crc_bits,
     int num_cbs,
     int cb_stride_words,
-    int num_filler_bits  // F - filler bits per CB from LDPC config
+    // F - filler bits per CB from LDPC config
+    int num_filler_bits
 ) {
     int cb_idx = blockIdx.x;
     if (cb_idx >= num_cbs) return;
@@ -627,7 +657,8 @@ __global__ void __launch_bounds__(256, 4) fused_tb_segment_crc_kernel(
             s_tb_crc[0] = (crc_val >> 16) & 0xFF;
             s_tb_crc[1] = (crc_val >> 8) & 0xFF;
             s_tb_crc[2] = crc_val & 0xFF;
-        } else {  // 16 bits
+        } else {
+            // 16 bits
             s_tb_crc[0] = (crc_val >> 8) & 0xFF;
             s_tb_crc[1] = crc_val & 0xFF;
         }
@@ -642,8 +673,10 @@ __global__ void __launch_bounds__(256, 4) fused_tb_segment_crc_kernel(
     //
     // For multi-CB last CB: cb_info_bits_last = cb_info_bits - TB_CRC (TB CRC handled separately)
     // For single-CB (cb_crc_bits == 0): include TB CRC in CB data (no subtraction)
-    int K_prime = cb_size_bits - num_filler_bits;  // Actual info bits per CB (incl CB CRC)
-    int cb_info_bits = K_prime - cb_crc_bits;       // Data bits from TB per CB
+    // Actual info bits per CB (incl CB CRC)
+    int K_prime = cb_size_bits - num_filler_bits;
+    // Data bits from TB per CB
+    int cb_info_bits = K_prime - cb_crc_bits;
 
     // All CBs (including last) copy cb_info_bits of data
     // The data comes from the combined TB+TB_CRC stream
@@ -697,7 +730,8 @@ __global__ void __launch_bounds__(256, 4) fused_tb_segment_crc_kernel(
             int base_bit = word_idx * 32;
             for (int b = 0; b < 32; b++) {
                 int bit_idx = base_bit + b;
-                if (bit_idx >= cb_size_bits) break;  // Past CB size = filler region
+                // Past CB size = filler region
+                if (bit_idx >= cb_size_bits) break;
 
                 // Only copy data for data region (0 to this_cb_data_bits-1)
                 // CB CRC goes at position this_cb_data_bits
@@ -813,7 +847,8 @@ __global__ void desegment_cb_kernel(
     int cb_size_bits,
     int num_cbs,
     int cb_stride_words,
-    int cb_crc_bits  // CB CRC bits (0 for single CB, 24 for multiple CBs)
+    // CB CRC bits (0 for single CB, 24 for multiple CBs)
+    int cb_crc_bits
 ) {
     int cb_idx = blockIdx.x;
     if (cb_idx >= num_cbs) return;
@@ -838,7 +873,8 @@ __global__ void desegment_cb_kernel(
 
         // Write to TB output (byte-packed, MSB-first internal representation)
         int byte_idx = tb_bit_idx / 8;
-        int byte_bit = 7 - (tb_bit_idx % 8);  // MSB-first: bit 0 goes to position 7
+        // MSB-first: bit 0 goes to position 7
+        int byte_bit = 7 - (tb_bit_idx % 8);
 
         atomicOr((uint32_t*)&d_tb_output[byte_idx & ~3],
                  (uint32_t)bit << (byte_bit + 8 * (byte_idx & 3)));
@@ -882,35 +918,6 @@ __global__ void clear_unused_bits_kernel(
 }
 
 /**
- * @brief Reorder LLRs from modulator bit order to output bit order
- *
- * The modulator reads bits from uint32_t* with FLAT indexing, but the encoder
- * packs output bytes with MSB-first bit ordering. This creates a bit reversal
- * within each byte:
- *   - Modulator bit m corresponds to encoder output bit (m/8)*8 + 7 - (m%8)
- *
- * This kernel reorders LLRs so that output LLR i represents encoder output bit i.
- * This is needed before de-interleaving which expects LLRs in output bit order.
- *
- * Formula: output[i] = input[(i/8)*8 + 7 - (i%8)]
- */
-__global__ void reorder_llrs_byte_bit_reverse_kernel(
-    const float* __restrict__ d_input_llrs,
-    float* __restrict__ d_output_llrs,
-    int num_llrs
-) {
-    int idx = blockIdx.x * blockDim.x + threadIdx.x;
-    if (idx >= num_llrs) return;
-
-    // Map output index to input index (reverse bits within each byte)
-    int byte_idx = idx / 8;
-    int bit_in_byte = idx % 8;
-    int src_idx = byte_idx * 8 + (7 - bit_in_byte);
-
-    d_output_llrs[idx] = d_input_llrs[src_idx];
-}
-
-/**
  * @brief FP16 bit de-interleaving kernel for TB decoder
  *
  * Same as rate_matching deinterleave but for __half type.
@@ -930,9 +937,12 @@ __global__ void bit_deinterleave_llr_half_kernel(
     int out_idx = blockIdx.x * blockDim.x + threadIdx.x;
     if (out_idx >= E) return;
 
-    int K = E / Q_m;  // Number of symbols
-    int i = out_idx / K;   // Row index
-    int j = out_idx % K;   // Column index
+    // Number of symbols
+    int K = E / Q_m;
+    // Row index
+    int i = out_idx / K;
+    // Column index
+    int j = out_idx % K;
     int in_idx = j * Q_m + i;
 
     d_output_llrs[cb_idx * E + out_idx] = d_input_llrs[cb_idx * E + in_idx];
@@ -992,7 +1002,8 @@ __global__ void pdsch_cb_boundary_diagnostics_kernel(
 
         // Scrambling bit (MSB-first to match gold_sequence_generate_kernel)
         int scr_word_idx = out_bit_idx / 32;
-        int scr_bit_pos = 31 - (out_bit_idx % 32);  // MSB-first: bit 0 at position 31
+        // MSB-first: bit 0 at position 31
+        int scr_bit_pos = 31 - (out_bit_idx % 32);
         uint32_t scr_bit = (d_scramble_seq[scr_word_idx] >> scr_bit_pos) & 1u;
 
         printf("  out[%d]: cb=%d, bit_in_cb=%d, K=%d, in_bit=%d, in_word=%d, rm=%d, scr=%d, final=%d\n",
@@ -1015,17 +1026,27 @@ __global__ void pdsch_cb_boundary_diagnostics_kernel(
  *   - CBs nof_short to num_cbs-1 have E_long bits
  */
 __global__ void interleave_scramble_pack_kernel(
-    const uint32_t* __restrict__ d_rate_matched,  // Input: rate matched bits (per-CB layout)
-    const uint32_t* __restrict__ d_scramble_seq,  // Scrambling sequence
-    uint8_t* __restrict__ d_output_bytes,         // Output: packed bytes
-    int nof_short,      // Number of CBs with E_short
-    int E_short,        // Rate-matched length for short CBs
-    int E_long,         // Rate-matched length for long CBs
-    int words_per_cb,   // Words per CB in input (based on E_long for uniform stride)
+    // Input: rate matched bits (per-CB layout)
+    const uint32_t* __restrict__ d_rate_matched,
+    // Scrambling sequence
+    const uint32_t* __restrict__ d_scramble_seq,
+    // Output: packed bytes
+    uint8_t* __restrict__ d_output_bytes,
+    // Number of CBs with E_short
+    int nof_short,
+    // Rate-matched length for short CBs
+    int E_short,
+    // Rate-matched length for long CBs
+    int E_long,
+    // Words per CB in input (based on E_long for uniform stride)
+    int words_per_cb,
     int num_cbs,
-    int Q_m,            // Modulation order (for interleaving)
-    int total_bits,     // Total output bits
-    int num_bytes       // Total output bytes
+    // Modulation order (for interleaving)
+    int Q_m,
+    // Total output bits
+    int total_bits,
+    // Total output bytes
+    int num_bytes
 ) {
     // Each thread processes 4 bytes (32 bits) for better efficiency
     int word_idx = blockIdx.x * blockDim.x + threadIdx.x;
@@ -1065,7 +1086,8 @@ __global__ void interleave_scramble_pack_kernel(
             }
 
             // Apply bit interleaving per 3GPP TS 38.212 Section 5.4.2.2
-            int K = bits_per_cb / Q_m;  // Number of symbols for this CB
+            // Number of symbols for this CB
+            int K = bits_per_cb / Q_m;
             int j = bit_in_cb / Q_m;
             int i = bit_in_cb % Q_m;
             int in_bit_in_cb = i * K + j;
@@ -1074,7 +1096,8 @@ __global__ void interleave_scramble_pack_kernel(
             int in_word = cb_idx * words_per_cb + in_bit_in_cb / 32;
             int in_bit_in_word = in_bit_in_cb % 32;
             int in_byte_in_word = in_bit_in_word / 8;
-            int in_bit_in_byte = 7 - (in_bit_in_word % 8);  // MSB-first within byte
+            // MSB-first within byte
+            int in_bit_in_byte = 7 - (in_bit_in_word % 8);
             int in_bit_pos = in_byte_in_word * 8 + in_bit_in_byte;
             uint32_t bit = (d_rate_matched[in_word] >> in_bit_pos) & 1u;
 
@@ -1083,7 +1106,8 @@ __global__ void interleave_scramble_pack_kernel(
             // The scrambling sequence is continuous across all CBs.
             // Read scrambling bit (MSB-first to match gold_sequence_generate_kernel)
             int scr_word_idx = out_bit_idx / 32;
-            int scr_bit_pos = 31 - (out_bit_idx % 32);  // MSB-first: bit 0 at position 31
+            // MSB-first: bit 0 at position 31
+            int scr_bit_pos = 31 - (out_bit_idx % 32);
             uint32_t scr_bit = (d_scramble_seq[scr_word_idx] >> scr_bit_pos) & 1u;
             bit ^= scr_bit;
 
@@ -1135,12 +1159,17 @@ __global__ void interleave_scramble_pack_kernel(
 __global__ void compact_cb_bits_kernel(
     const uint32_t* __restrict__ d_input,
     uint32_t* __restrict__ d_output,
-    int nof_short,      // Number of CBs with E_short
-    int E_short,        // Rate-matched length for short CBs
-    int E_long,         // Rate-matched length for long CBs
-    int words_per_cb,   // Words per CB in input (includes padding)
+    // Number of CBs with E_short
+    int nof_short,
+    // Rate-matched length for short CBs
+    int E_short,
+    // Rate-matched length for long CBs
+    int E_long,
+    // Words per CB in input (includes padding)
+    int words_per_cb,
     int num_cbs,
-    int total_bits      // Total output bits
+    // Total output bits
+    int total_bits
 ) {
     int out_bit_idx = blockIdx.x * blockDim.x + threadIdx.x;
     if (out_bit_idx >= total_bits) return;
@@ -1169,7 +1198,8 @@ __global__ void compact_cb_bits_kernel(
     int in_word = cb_idx * words_per_cb + bit_in_cb / 32;
     int in_bit_in_word = bit_in_cb % 32;
     int in_byte_in_word = in_bit_in_word / 8;
-    int in_bit_in_byte = 7 - (in_bit_in_word % 8);  // MSB-first within byte
+    // MSB-first within byte
+    int in_bit_in_byte = 7 - (in_bit_in_word % 8);
     int in_bit = in_byte_in_word * 8 + in_bit_in_byte;
     uint32_t bit = (d_input[in_word] >> in_bit) & 1u;
 
@@ -1177,7 +1207,8 @@ __global__ void compact_cb_bits_kernel(
     int out_word = out_bit_idx / 32;
     int out_bit_in_word = out_bit_idx % 32;
     int out_byte_in_word = out_bit_in_word / 8;
-    int out_bit_in_byte = 7 - (out_bit_in_word % 8);  // MSB-first within byte
+    // MSB-first within byte
+    int out_bit_in_byte = 7 - (out_bit_in_word % 8);
     int out_bit = out_byte_in_word * 8 + out_bit_in_byte;
     atomicOr(&d_output[out_word], bit << out_bit);
 }
@@ -1200,13 +1231,19 @@ __global__ void compact_cb_bits_kernel(
 __global__ void interleave_and_compact_kernel(
     const uint32_t* __restrict__ d_input,
     uint32_t* __restrict__ d_output,
-    int nof_short,      // Number of CBs with E_short
-    int E_short,        // Rate-matched length for short CBs
-    int E_long,         // Rate-matched length for long CBs
-    int words_per_cb,   // Words per CB in input (includes padding)
+    // Number of CBs with E_short
+    int nof_short,
+    // Rate-matched length for short CBs
+    int E_short,
+    // Rate-matched length for long CBs
+    int E_long,
+    // Words per CB in input (includes padding)
+    int words_per_cb,
     int num_cbs,
-    int Q_m,            // Modulation order
-    int total_bits      // Total output bits
+    // Modulation order
+    int Q_m,
+    // Total output bits
+    int total_bits
 ) {
     int out_bit_idx = blockIdx.x * blockDim.x + threadIdx.x;
     if (out_bit_idx >= total_bits) return;
@@ -1236,16 +1273,21 @@ __global__ void interleave_and_compact_kernel(
 
     // Per 3GPP TS 38.212 Section 5.4.2.2:
     // Output position j*Qm + i reads from input position i*K + j
-    int K = bits_per_cb / Q_m;  // Number of symbols per CB
-    int j = bit_in_cb / Q_m;    // Symbol index
-    int i = bit_in_cb % Q_m;    // Bit index within symbol
-    int in_bit_in_cb = i * K + j;  // Input position within CB
+    // Number of symbols per CB
+    int K = bits_per_cb / Q_m;
+    // Symbol index
+    int j = bit_in_cb / Q_m;
+    // Bit index within symbol
+    int i = bit_in_cb % Q_m;
+    // Input position within CB
+    int in_bit_in_cb = i * K + j;
 
     // Read from input (word-aligned per CB, MSB-first within each byte)
     int in_word = cb_idx * words_per_cb + in_bit_in_cb / 32;
     int in_bit_in_word = in_bit_in_cb % 32;
     int in_byte_in_word = in_bit_in_word / 8;
-    int in_bit_in_byte = 7 - (in_bit_in_word % 8);  // MSB-first within byte
+    // MSB-first within byte
+    int in_bit_in_byte = 7 - (in_bit_in_word % 8);
     int in_bit = in_byte_in_word * 8 + in_bit_in_byte;
     uint32_t bit = (d_input[in_word] >> in_bit) & 1u;
 
@@ -1253,7 +1295,8 @@ __global__ void interleave_and_compact_kernel(
     int out_word = out_bit_idx / 32;
     int out_bit_in_word = out_bit_idx % 32;
     int out_byte_in_word = out_bit_in_word / 8;
-    int out_bit_in_byte = 7 - (out_bit_in_word % 8);  // MSB-first within byte
+    // MSB-first within byte
+    int out_bit_in_byte = 7 - (out_bit_in_word % 8);
     int out_bit = out_byte_in_word * 8 + out_bit_in_byte;
     atomicOr(&d_output[out_word], bit << out_bit);
 }
@@ -1269,7 +1312,8 @@ __global__ void clear_unused_bits_kernel(
     int num_bits
 ) {
     int remaining_bits = num_bits % 8;
-    if (remaining_bits == 0) return;  // Byte-aligned, nothing to do
+    // Byte-aligned, nothing to do
+    if (remaining_bits == 0) return;
 
     int last_byte_idx = num_bits / 8;
     // Keep only the valid bits (MSB-first): mask = 0xFF << (8 - remaining_bits)
@@ -1300,7 +1344,8 @@ __global__ void extract_crc_kernel(
     for (int i = 0; i < crc_bits; i++) {
         int bit_pos = crc_start_bit + i;
         int byte_idx = bit_pos / 8;
-        int bit_in_byte = 7 - (bit_pos % 8);  // MSB-first
+        // MSB-first
+        int bit_in_byte = 7 - (bit_pos % 8);
         uint8_t bit = (d_data[byte_idx] >> bit_in_byte) & 1;
         crc = (crc << 1) | bit;
     }
@@ -1351,7 +1396,8 @@ extern "C" {
     static constexpr size_t MAX_PDSCH_CODEBLOCKS =
         (NR_MAX_TBS_BITS + NR_TB_CRC24A_BITS + (NR_LDPC_MAX_CB_INFO_BITS - NR_CB_CRC24B_BITS) - 1) /
         (NR_LDPC_MAX_CB_INFO_BITS - NR_CB_CRC24B_BITS);
-    static constexpr size_t MAX_OUTPUT_WORDS      = 65536; // ~256KB (2M bits / 32)
+    // ~256KB (2M bits / 32)
+    static constexpr size_t MAX_OUTPUT_WORDS      = 65536;
     static constexpr size_t MAX_CB_BITS_SIZE      = MAX_PDSCH_CODEBLOCKS * 264 * sizeof(uint32_t);
     static constexpr size_t MAX_ENCODED_BITS_SIZE = MAX_PDSCH_CODEBLOCKS * 792 * sizeof(uint32_t);
     static constexpr size_t MAX_RATE_MATCHED_SIZE =
@@ -1626,7 +1672,8 @@ nr_ldpc_status_t tb_encoder_configure(tb_encoder_handle_t handle,
         // Short CBs use floor, remaining use ceiling
         handle->nof_short_segments = C - (symbols_per_layer % C);
         int symbols_short = symbols_per_layer / C;
-        int symbols_long = (symbols_per_layer + C - 1) / C;  // ceiling
+        // ceiling
+        int symbols_long = (symbols_per_layer + C - 1) / C;
         handle->E_short = symbols_short * nof_layers * Q_m;
         handle->E_long = symbols_long * nof_layers * Q_m;
     }
@@ -1634,10 +1681,12 @@ nr_ldpc_status_t tb_encoder_configure(tb_encoder_handle_t handle,
     // Configure rate matcher with the longer E (all CBs must fit in this buffer)
     // We'll handle variable lengths in rate matching and interleaving
     nr_rate_match_config_t rm_cfg = {
-        .E = handle->E_long,  // Use max E for buffer sizing
+        // Use max E for buffer sizing
+        .E = handle->E_long,
         .Q_m = cfg->modulation_order,
         .rv = cfg->redundancy_version,
-        .N_cb = 0,  // Will be set automatically
+        // Will be set automatically
+        .N_cb = 0,
         .k0 = 0,
         .limited_buffer = false
     };
@@ -1655,7 +1704,7 @@ nr_ldpc_status_t tb_encoder_configure(tb_encoder_handle_t handle,
         if (status != NR_LDPC_SUCCESS) return status;
     }
 
-    // Validate sizes fit the max preallocation from tb_encoder_create(). Never grow here —
+    // Validate sizes fit the max preallocation from tb_encoder_create(). Never grow here:
     // resident RT lanes must not cudaMalloc on the slot path.
     int tb_crc_bits       = handle->tb_cfg.tb_crc_bits;
     int tb_with_crc_bytes = (cfg->tb_size_bits + tb_crc_bits + 7) / 8;
@@ -1769,7 +1818,8 @@ nr_ldpc_status_t tb_encoder_encode(tb_encoder_handle_t handle,
         handle->d_cb_bits,
         handle->config.tb_size_bits,
         handle->tb_cfg.tb_crc_bits,
-        ldpc_input_bits,  // K = Kb * Z (LDPC block size)
+        // K = Kb * Z (LDPC block size)
+        ldpc_input_bits,
         handle->tb_cfg.cb_crc_bits,
         handle->tb_cfg.num_code_blocks,
         cb_words,
@@ -1833,7 +1883,8 @@ nr_ldpc_status_t tb_encoder_encode(tb_encoder_handle_t handle,
     int nof_short = handle->nof_short_segments;
     int E_short = handle->E_short;
     int E_long = handle->E_long;
-    int rm_words = (E_long + 31) / 32;  // Uniform stride based on max E
+    // Uniform stride based on max E
+    int rm_words = (E_long + 31) / 32;
 
 #ifdef OCUDU_PHY_CUDA_PDSCH_DIAGNOSTICS
     fprintf(stderr, "[GPU PDSCH] RM: num_cbs=%d, nof_short=%d, E_short=%d, E_long=%d, rm_words=%d\n",
@@ -1885,7 +1936,8 @@ nr_ldpc_status_t tb_encoder_encode(tb_encoder_handle_t handle,
                                          handle->d_encoded_bits,
                                          handle->d_rate_matched,
                                          nof_short,
-                                         rm_words,  // Use uniform stride for short CBs
+                                         // Use uniform stride for short CBs
+                                         rm_words,
                                          stream);
 
         // Configure for long CBs
@@ -1902,7 +1954,8 @@ nr_ldpc_status_t tb_encoder_encode(tb_encoder_handle_t handle,
                                          handle->d_encoded_bits + nof_short * encoded_words,
                                          handle->d_rate_matched + nof_short * rm_words,
                                          num_cbs - nof_short,
-                                         rm_words,  // Use uniform stride for long CBs
+                                         // Use uniform stride for long CBs
+                                         rm_words,
                                          stream);
     }
 
@@ -1950,10 +2003,14 @@ nr_ldpc_status_t tb_encoder_encode(tb_encoder_handle_t handle,
             handle->d_rate_matched,
             d_scramble_seq,
             d_output,
-            nof_short,    // Number of short CBs
-            E_short,      // Bits per short CB
-            E_long,       // Bits per long CB
-            rm_words,     // words per CB in input (uniform stride)
+            // Number of short CBs
+            nof_short,
+            // Bits per short CB
+            E_short,
+            // Bits per long CB
+            E_long,
+            // words per CB in input (uniform stride)
+            rm_words,
             num_cbs,
             Q_m,
             total_bits,
@@ -1990,7 +2047,8 @@ nr_ldpc_status_t tb_encoder_encode(tb_encoder_handle_t handle,
 
             // For multi-CB, also print bytes around the CB boundary
             if (num_cbs > 1 && E_short > 0) {
-                int cb_boundary_byte = E_short / 8;  // First byte of CB1 region
+                // First byte of CB1 region
+                int cb_boundary_byte = E_short / 8;
                 if (cb_boundary_byte + 8 <= output_bytes) {
                     std::vector<uint8_t> boundary_diagnostics(16);
                     cudaMemcpy(boundary_diagnostics.data(), d_output + cb_boundary_byte - 8, 16 * sizeof(uint8_t), cudaMemcpyDeviceToHost);
@@ -2095,7 +2153,8 @@ nr_ldpc_status_t tb_encoder_encode_bits(tb_encoder_handle_t handle,
         handle->d_cb_bits,
         handle->config.tb_size_bits,
         handle->tb_cfg.tb_crc_bits,
-        ldpc_input_bits,  // K = Kb * Z (LDPC block size)
+        // K = Kb * Z (LDPC block size)
+        ldpc_input_bits,
         handle->tb_cfg.cb_crc_bits,
         handle->tb_cfg.num_code_blocks,
         cb_words,
@@ -2271,26 +2330,33 @@ __global__ void interleave_scramble_to_unpacked_bits_kernel(
     // So for output position p = j*Q_m+i, input is at i*K+j
     int in_bit_in_cb;
     if (enable_interleaving && Q_m > 1) {
-        int K = bits_per_cb / Q_m;  // Number of symbols
-        int i = bit_in_cb % Q_m;     // Bit position within symbol (0 to Q_m-1)
-        int j = bit_in_cb / Q_m;     // Symbol index (0 to K-1)
-        in_bit_in_cb = i * K + j;    // Correct interleaved position (same as interleave_scramble_pack_kernel)
+        // Number of symbols
+        int K = bits_per_cb / Q_m;
+        // Bit position within symbol (0 to Q_m-1)
+        int i = bit_in_cb % Q_m;
+        // Symbol index (0 to K-1)
+        int j = bit_in_cb / Q_m;
+        // Correct interleaved position (same as interleave_scramble_pack_kernel)
+        in_bit_in_cb = i * K + j;
     } else {
-        in_bit_in_cb = bit_in_cb;    // No interleaving
+        // No interleaving
+        in_bit_in_cb = bit_in_cb;
     }
 
     // Step 3: Read from rate matched buffer (MSB-first within each uint32_t word)
     int in_word = cb_idx * words_per_cb + in_bit_in_cb / 32;
     int in_bit_in_word = in_bit_in_cb % 32;
     int in_byte_in_word = in_bit_in_word / 8;
-    int in_bit_in_byte = 7 - (in_bit_in_word % 8);  // MSB-first within byte
+    // MSB-first within byte
+    int in_bit_in_byte = 7 - (in_bit_in_word % 8);
     int in_bit_pos = in_byte_in_word * 8 + in_bit_in_byte;
     uint32_t bit = (d_rate_matched[in_word] >> in_bit_pos) & 1u;
 
     // Step 4: Apply scrambling (MSB-first to match gold_sequence_generate_kernel)
     if (d_scramble_seq != nullptr) {
         int scr_word_idx = out_bit_idx / 32;
-        int scr_bit_pos = 31 - (out_bit_idx % 32);  // MSB-first: bit 0 at position 31
+        // MSB-first: bit 0 at position 31
+        int scr_bit_pos = 31 - (out_bit_idx % 32);
         uint32_t scr_bit = (d_scramble_seq[scr_word_idx] >> scr_bit_pos) & 1u;
         bit ^= scr_bit;
     }
@@ -2351,7 +2417,8 @@ nr_ldpc_status_t tb_encoder_encode_to_unpacked_bits(tb_encoder_handle_t handle,
         handle->d_cb_bits,
         handle->config.tb_size_bits,
         handle->tb_cfg.tb_crc_bits,
-        ldpc_input_bits,  // K = Kb * Z (LDPC block size)
+        // K = Kb * Z (LDPC block size)
+        ldpc_input_bits,
         handle->tb_cfg.cb_crc_bits,
         handle->tb_cfg.num_code_blocks,
         cb_words,
@@ -3139,7 +3206,8 @@ static nr_ldpc_status_t tb_encoder_encode_uncaptured(tb_encoder_handle_t handle,
             handle->d_cb_bits,
             handle->config.tb_size_bits,
             handle->tb_cfg.tb_crc_bits,
-            ldpc_input_bits,  // K = Kb * Z (LDPC block size)
+            // K = Kb * Z (LDPC block size)
+            ldpc_input_bits,
             handle->tb_cfg.cb_crc_bits,
             num_cbs,
             cb_words,
@@ -3204,7 +3272,8 @@ static nr_ldpc_status_t tb_encoder_encode_uncaptured(tb_encoder_handle_t handle,
     pdsch_fused_tx_config_t fused_cfg = {};
     fused_cfg.N_cb = N_cb;
     fused_cfg.N_full = N_full;
-    fused_cfg.k0 = k0;  // RV-dependent start position
+    // RV-dependent start position
+    fused_cfg.k0 = k0;
     fused_cfg.Kd = Kd;
     fused_cfg.F = F;
     fused_cfg.puncture_offset = puncture_offset;
@@ -3557,10 +3626,13 @@ nr_ldpc_status_t tb_encoder_warmup(tb_encoder_handle_t handle, cudaStream_t stre
     // Use a minimal TB configuration to trigger all kernel JIT compilation.
     // This uses a small TB (1024 bits) with single code block and BG2.
     tb_encoder_config_t warmup_cfg = {};
-    warmup_cfg.tb_size_bits = 1024;       // Small TB for fast warmup
+    // Small TB for fast warmup
+    warmup_cfg.tb_size_bits = 1024;
     warmup_cfg.num_layers = 1;
-    warmup_cfg.modulation_order = 2;      // QPSK
-    warmup_cfg.num_allocated_res = 2048;  // G (coded bits)
+    // QPSK
+    warmup_cfg.modulation_order = 2;
+    // G (coded bits)
+    warmup_cfg.num_allocated_res = 2048;
     warmup_cfg.redundancy_version = 0;
     warmup_cfg.code_rate = 0.5f;
     warmup_cfg.n_RNTI = 0x1234;
@@ -3835,14 +3907,22 @@ __global__ void __launch_bounds__(256, 4) batch_fused_tb_segment_crc_kernel(
  * Each block processes one CB from any TB.
  */
 __global__ void batch_segment_tb_kernel(
-    const uint8_t* __restrict__ d_tbs_with_crc,  // All TBs contiguous
-    uint32_t* __restrict__ d_cb_bits,             // All CBs contiguous
-    int tb_bits,             // Bits per TB (including CRC)
-    int tb_stride_bytes,     // Bytes per TB in input
-    int cb_size_bits,        // Bits per CB (before CB CRC)
-    int cbs_per_tb,          // CBs per TB
-    int cb_stride_words,     // LDPC input words per CB
-    int cb_crc_bits          // CB CRC bits (0 or 24)
+    // All TBs contiguous
+    const uint8_t* __restrict__ d_tbs_with_crc,
+    // All CBs contiguous
+    uint32_t* __restrict__ d_cb_bits,
+    // Bits per TB (including CRC)
+    int tb_bits,
+    // Bytes per TB in input
+    int tb_stride_bytes,
+    // Bits per CB (before CB CRC)
+    int cb_size_bits,
+    // CBs per TB
+    int cbs_per_tb,
+    // LDPC input words per CB
+    int cb_stride_words,
+    // CB CRC bits (0 or 24)
+    int cb_crc_bits
 ) {
     int global_cb_idx = blockIdx.x;
     int tb_idx = global_cb_idx / cbs_per_tb;
@@ -3885,9 +3965,11 @@ __global__ void batch_segment_tb_kernel(
  * Same as single-TB version but handles multiple TBs worth of output.
  */
 __global__ void batch_interleave_scramble_pack_kernel(
-    const uint32_t* __restrict__ d_rate_matched,  // All CBs from all TBs
+    // All CBs from all TBs
+    const uint32_t* __restrict__ d_rate_matched,
     const uint32_t* __restrict__ d_scramble_seq,
-    uint8_t* __restrict__ d_output,               // All TBs output
+    // All TBs output
+    uint8_t* __restrict__ d_output,
     int bits_per_cb,
     int words_per_cb,
     int total_cbs,
@@ -3917,7 +3999,8 @@ __global__ void batch_interleave_scramble_pack_kernel(
         int word_in_cb = interleaved_idx / 32;
         int bit_in_word = interleaved_idx % 32;
         int byte_in_word = bit_in_word / 8;
-        int bit_in_byte = 7 - (bit_in_word % 8);  // MSB-first within byte
+        // MSB-first within byte
+        int bit_in_byte = 7 - (bit_in_word % 8);
         int rm_bit_pos = byte_in_word * 8 + bit_in_byte;
         uint32_t rm_word = d_rate_matched[cb_idx * words_per_cb + word_in_cb];
         uint8_t bit = (rm_word >> rm_bit_pos) & 1;
@@ -3925,7 +4008,8 @@ __global__ void batch_interleave_scramble_pack_kernel(
         // Scramble based on OUTPUT position (after interleaving)
         // MSB-first to match gold_sequence_generate_kernel
         int scr_word_idx = global_bit / 32;
-        int scr_bit_pos = 31 - (global_bit % 32);  // MSB-first: bit 0 at position 31
+        // MSB-first: bit 0 at position 31
+        int scr_bit_pos = 31 - (global_bit % 32);
         uint8_t scr_bit = (d_scramble_seq[scr_word_idx] >> scr_bit_pos) & 1;
         bit ^= scr_bit;
 
@@ -3997,11 +4081,16 @@ struct tb_batch_encoder_ctx {
     scrambler_handle_t scrambler;
 
     // Device buffers for batch processing
-    uint8_t* d_tbs_with_crc;    // All TBs with CRC space
-    uint32_t* d_cb_bits;         // All CBs segmented
-    uint32_t* d_encoded_bits;    // All CBs encoded
-    uint32_t* d_rate_matched;    // All CBs rate matched
-    uint32_t* d_crc_results;     // One TB CRC result per batched TB
+    // All TBs with CRC space
+    uint8_t* d_tbs_with_crc;
+    // All CBs segmented
+    uint32_t* d_cb_bits;
+    // All CBs encoded
+    uint32_t* d_encoded_bits;
+    // All CBs rate matched
+    uint32_t* d_rate_matched;
+    // One TB CRC result per batched TB
+    uint32_t* d_crc_results;
 
     int max_batch_size;
     int cbs_per_tb;
@@ -4163,7 +4252,8 @@ nr_ldpc_status_t tb_batch_encoder_configure(tb_batch_encoder_handle_t handle,
         .E = rm_bits_uniform,
         .Q_m = cfg->tb_cfg.modulation_order,
         .rv = cfg->tb_cfg.redundancy_version,
-        .N_cb = 0,  // Will be set automatically
+        // Will be set automatically
+        .N_cb = 0,
         .k0 = 0,
         .limited_buffer = false
     };
@@ -4241,12 +4331,18 @@ nr_ldpc_status_t tb_batch_encoder_encode(tb_batch_encoder_handle_t handle,
         cudaMemsetAsync(handle->d_tbs_with_crc, 0,
                         num_tbs * handle->tb_with_crc_bytes, stream);
         // Then copy TBs with 2D memcpy
-        cudaMemcpy2DAsync(handle->d_tbs_with_crc,              // dst
-                          handle->tb_with_crc_bytes,           // dpitch
-                          d_tb_inputs,                         // src
-                          handle->tb_input_bytes,              // spitch
-                          handle->tb_input_bytes,              // width
-                          num_tbs,                             // height
+        // dst
+        cudaMemcpy2DAsync(handle->d_tbs_with_crc,
+                          // dpitch
+                          handle->tb_with_crc_bytes,
+                          // src
+                          d_tb_inputs,
+                          // spitch
+                          handle->tb_input_bytes,
+                          // width
+                          handle->tb_input_bytes,
+                          // height
+                          num_tbs,
                           cudaMemcpyDeviceToDevice, stream);
     }
 
@@ -4815,7 +4911,8 @@ nr_ldpc_status_t tb_decoder_configure(tb_decoder_handle_t handle,
     // Short CBs use floor, remaining use ceiling
     handle->nof_short_segments = C - (symbols_per_layer % C);
     int symbols_short = symbols_per_layer / C;
-    int symbols_long = (symbols_per_layer + C - 1) / C;  // ceiling
+    // ceiling
+    int symbols_long = (symbols_per_layer + C - 1) / C;
     handle->E_short = symbols_short * nof_layers * Q_m;
     handle->E_long = symbols_long * nof_layers * Q_m;
 
@@ -4824,7 +4921,8 @@ nr_ldpc_status_t tb_decoder_configure(tb_decoder_handle_t handle,
     ldpc_decoder_params_init(&dec_params);
     dec_params.max_iterations = cfg->max_iterations;
     dec_params.llr_clamp = cfg->llr_clamp;
-    dec_params.skip_iteration_stats = false;  // Enable iteration stats for diagnostics.
+    // Enable iteration stats for diagnostics.
+    dec_params.skip_iteration_stats = false;
 
     // Set CRC type based on TB segmentation for early termination
     // Default is CRC24B (multi-CB), but single-CB uses TB CRC (24A or 16)
@@ -4873,7 +4971,8 @@ nr_ldpc_status_t tb_decoder_configure(tb_decoder_handle_t handle,
 
     // Configure rate matcher with E_long (will reconfigure per-CB in decode)
     nr_rate_match_config_t rm_cfg = {
-        .E = handle->E_long,  // Use max E for buffer sizing
+        // Use max E for buffer sizing
+        .E = handle->E_long,
         .Q_m = cfg->modulation_order,
         .rv = cfg->redundancy_version,
         .N_cb = 0,
@@ -5010,22 +5109,6 @@ nr_ldpc_status_t tb_decoder_decode(tb_decoder_handle_t handle,
         d_current_llrs = handle->d_descrambled_llrs;
     }
 
-    // Step 1.5: Byte-bit reorder - DISABLED
-    // Analysis shows encoder paths have inconsistent bit ordering:
-    // - Fast path (interleave_scramble_pack): MSB-first within bytes
-    // - Fallback path (interleave_and_compact + bits_to_bytes): LSB-first within bytes
-    // The reorder kernel was designed for MSB-first, but the fallback test passes.
-    // Disabling to test if the issue is elsewhere.
-#if 0
-    {
-        int block_size = 256;
-        int num_blocks = (total_llrs + block_size - 1) / block_size;
-        reorder_llrs_byte_bit_reverse_kernel<<<num_blocks, block_size, 0, stream>>>(
-            d_current_llrs, handle->d_deinterleaved_llrs, total_llrs);
-        d_current_llrs = handle->d_deinterleaved_llrs;
-    }
-#endif
-
     // Step 2: De-interleaving (for Q_m >= 2, per 3GPP TS 38.212 Section 5.4.2.2)
     // Interleaving applies to ALL modulation orders >= QPSK (Q_m >= 2)
     // OPTIMIZED: Use batch API (1-2 kernel launches instead of num_cbs launches)
@@ -5078,7 +5161,8 @@ nr_ldpc_status_t tb_decoder_decode(tb_decoder_handle_t handle,
     int rv = handle->config.redundancy_version;
     int Z = handle->tb_cfg.ldpc_cfg.lifting_size;
     int N_cols = (bg == 1) ? 68 : 52;
-    int N_cb = (N_cols - 2) * Z;  // Circular buffer size
+    // Circular buffer size
+    int N_cb = (N_cols - 2) * Z;
 
     // Compute k0 using rate matcher helper (handles all rv cases per 3GPP TS 38.212)
     int k0 = rate_matcher_compute_k0(bg, Z, rv, N_cb);
@@ -5093,8 +5177,8 @@ nr_ldpc_status_t tb_decoder_decode(tb_decoder_handle_t handle,
             .E = E_uniform,
             .Q_m = Q_m,
             .rv = rv,
-            .N_cb = N_cb,      // FIXED: Proper circular buffer size for repetition support
-            .k0 = k0,          // FIXED: Proper starting position for this rv
+            .N_cb = N_cb,
+            .k0 = k0,
             .limited_buffer = false
         };
         rate_matcher_configure_rx(handle->rate_matcher, &handle->tb_cfg.ldpc_cfg, &rm_cfg);
@@ -5112,8 +5196,8 @@ nr_ldpc_status_t tb_decoder_decode(tb_decoder_handle_t handle,
                 .E = E_short,
                 .Q_m = Q_m,
                 .rv = rv,
-                .N_cb = N_cb,  // FIXED: Proper circular buffer size for repetition support
-                .k0 = k0,      // FIXED: Proper starting position for this rv
+                .N_cb = N_cb,
+                .k0 = k0,
                 .limited_buffer = false
             };
             rate_matcher_configure_rx(handle->rate_matcher, &handle->tb_cfg.ldpc_cfg, &rm_cfg_short);
@@ -5131,8 +5215,8 @@ nr_ldpc_status_t tb_decoder_decode(tb_decoder_handle_t handle,
                 .E = E_long,
                 .Q_m = Q_m,
                 .rv = rv,
-                .N_cb = N_cb,  // FIXED: Proper circular buffer size for repetition support
-                .k0 = k0,      // FIXED: Proper starting position for this rv
+                .N_cb = N_cb,
+                .k0 = k0,
                 .limited_buffer = false
             };
             rate_matcher_configure_rx(handle->rate_matcher, &handle->tb_cfg.ldpc_cfg, &rm_cfg_long);
@@ -5143,9 +5227,9 @@ nr_ldpc_status_t tb_decoder_decode(tb_decoder_handle_t handle,
         }
     }
 
-    // NOTE: Previous LLR magnitude normalization was removed because it destroys
-    // soft information and causes ~13 dB sensitivity loss. The LDPC decoder needs
-    // relative LLR magnitudes for proper soft decoding. LLR clamping (via dec_cfg.llr_clamp)
+    // The LLR magnitudes are not normalized: normalization destroys soft information
+    // and costs about 13 dB of sensitivity. The LDPC decoder needs relative LLR
+    // magnitudes for proper soft decoding. LLR clamping (via dec_cfg.llr_clamp)
     // handles extreme values without destroying relative magnitudes.
 
     // Step 4: LDPC decoding
@@ -5237,7 +5321,8 @@ nr_ldpc_status_t tb_decoder_decode(tb_decoder_handle_t handle,
         } else {
             // Fast path: return previous result (valid for pipelined decoding)
             // Current result will be available after caller's stream sync
-            result->crc_pass = *(handle->h_crc_pass);  // Previous value
+            // Previous value
+            result->crc_pass = *(handle->h_crc_pass);
         }
 
 #ifdef OCUDU_PHY_CUDA_PDSCH_DIAGNOSTICS
@@ -5485,20 +5570,29 @@ __global__ void gather_llr_segments_kernel(
  * the appropriate position in the TB output buffer.
  */
 __global__ void desegment_packed_kernel(
-    const uint32_t* __restrict__ d_packed_cbs,  // Packed CB decoder output
-    uint8_t* __restrict__ d_tb_output,          // Output TB bytes
-    int tb_bits,                                // Total TB bits (A + TB_CRC)
-    int cb_info_bits,                           // Info bits per CB (K - filler - CB_CRC)
-    int num_cbs,                                // Number of code blocks
-    int cb_stride_words,                        // Stride between CBs in words
-    int cb_crc_bits,                            // CB CRC bits (24 for multi-CB, 0 for single)
-    int nof_filler_bits                         // Filler bits (reserved, decoder output already excludes filler)
+    // Packed CB decoder output
+    const uint32_t* __restrict__ d_packed_cbs,
+    // Output TB bytes
+    uint8_t* __restrict__ d_tb_output,
+    // Total TB bits (A + TB_CRC)
+    int tb_bits,
+    // Info bits per CB (K - filler - CB_CRC)
+    int cb_info_bits,
+    // Number of code blocks
+    int num_cbs,
+    // Stride between CBs in words
+    int cb_stride_words,
+    // CB CRC bits (24 for multi-CB, 0 for single)
+    int cb_crc_bits,
+    // Filler bits (reserved, decoder output already excludes filler)
+    int nof_filler_bits
 ) {
     int cb_idx = blockIdx.x;
     if (cb_idx >= num_cbs) return;
 
     int data_bits_per_cb = cb_info_bits;
-    int tb_offset = cb_idx * data_bits_per_cb;  // Bit offset in TB
+    // Bit offset in TB
+    int tb_offset = cb_idx * data_bits_per_cb;
 
     const uint32_t* cb_data = d_packed_cbs + cb_idx * cb_stride_words;
     int bits_to_copy = min(data_bits_per_cb, tb_bits - tb_offset);
@@ -5523,7 +5617,7 @@ __global__ void desegment_packed_kernel(
             d_tb_output[start_byte + full_bytes] = src[full_bytes] & mask;
         }
     } else {
-        // SLOW PATH: non-byte-aligned — per-bit atomicOr (original code)
+        // SLOW PATH: non-byte-aligned: per-bit atomicOr (original code)
         for (int bit_idx = threadIdx.x; bit_idx < data_bits_per_cb; bit_idx += blockDim.x) {
             int tb_bit_idx = tb_offset + bit_idx;
             if (tb_bit_idx >= tb_bits) continue;
@@ -5548,8 +5642,10 @@ __global__ void desegment_packed_kernel(
  */
 __global__ void check_tb_crc_kernel(
     const uint8_t* __restrict__ d_tb_data,
-    int total_bytes,  // Including CRC
-    int crc_bits,     // 24 for CRC-24A, 16 for CRC-16
+    // Including CRC
+    int total_bytes,
+    // 24 for CRC-24A, 16 for CRC-16
+    int crc_bits,
     int* __restrict__ d_result
 ) {
     if (threadIdx.x != 0 || blockIdx.x != 0) return;
@@ -5633,7 +5729,8 @@ __global__ void check_tb_crc_kernel(
  */
 __global__ void __launch_bounds__(128, 1) check_tb_crc_warp_kernel(
     const uint8_t* __restrict__ d_tb_data,
-    int total_bytes,  // Including CRC
+    // Including CRC
+    int total_bytes,
     int* __restrict__ d_result
 ) {
     // ---- Stage CRC-24A slicing tables into static shared memory ----
@@ -5642,9 +5739,12 @@ __global__ void __launch_bounds__(128, 1) check_tb_crc_warp_kernel(
     __shared__ uint32_t s_warp_crcs[4];
     __shared__ int      s_warp_bytes[4];
 
-    const int tid     = threadIdx.x;           // 0..127
-    const int warp_id = tid / 32;              // 0..3
-    const int lane_id = tid & 31;              // 0..31
+    // 0..127
+    const int tid     = threadIdx.x;
+    // 0..3
+    const int warp_id = tid / 32;
+    // 0..31
+    const int lane_id = tid & 31;
 
     #pragma unroll
     for (int i = tid; i < 256; i += 128) {
@@ -5772,8 +5872,10 @@ __global__ void __launch_bounds__(256, 4) desegment_and_crc_fused_kernel(
     int cb_stride_words,
     int cb_crc_bits,
     int nof_filler_bits,
-    int tb_bytes,           // Total TB bytes including CRC (for CRC check)
-    int* __restrict__ d_crc_result  // Output: 1=pass, 0=fail
+    // Total TB bytes including CRC (for CRC check)
+    int tb_bytes,
+    // Output: 1=pass, 0=fail
+    int* __restrict__ d_crc_result
 ) {
     // ---- Phase 1: Desegmentation ----
     int cb_idx = blockIdx.x;
@@ -5802,7 +5904,7 @@ __global__ void __launch_bounds__(256, 4) desegment_and_crc_fused_kernel(
                 d_tb_output[start_byte + full_bytes] = src[full_bytes] & mask;
             }
         } else if (bits_to_copy > 0) {
-            // SLOW PATH: non-byte-aligned — per-bit atomicOr (original code)
+            // SLOW PATH: non-byte-aligned: per-bit atomicOr (original code)
             for (int bit_idx = threadIdx.x; bit_idx < bits_to_copy; bit_idx += blockDim.x) {
                 int tb_bit_idx = tb_offset + bit_idx;
                 if (tb_bit_idx >= tb_bits) continue;
@@ -5855,7 +5957,8 @@ __global__ void __launch_bounds__(256, 4) desegment_and_crc_fused_kernel(
     __syncthreads();
 
     // Per-thread CRC over contiguous byte range from d_tb_output (global, L2-cached)
-    int bytes_per_thread = ((tb_bytes + 255) / 256 + 3) & ~3;  // Round up to 4
+    // Round up to 4
+    int bytes_per_thread = ((tb_bytes + 255) / 256 + 3) & ~3;
     int my_start = tid * bytes_per_thread;
     int my_end   = min(my_start + bytes_per_thread, tb_bytes);
     int my_bytes = max(my_end - my_start, 0);
@@ -6263,7 +6366,7 @@ nr_ldpc_status_t tb_desegment_and_check_crc_async(
         if (! crc_init_tables())
             return NR_LDPC_ERROR_CUDA_FAILED;
 
-        // Zero the CRC result — fused kernel uses it as completion counter,
+        // Zero the CRC result: fused kernel uses it as completion counter,
         // then last block overwrites with CRC pass/fail.
         cudaMemsetAsync(d_crc_result, 0, sizeof(int), stream);
 

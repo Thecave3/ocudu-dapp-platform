@@ -538,16 +538,16 @@ bool pdsch_block_processor_gpu_impl::map_ports_in_order(span<const uint32_t>    
           std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t_enc0).count();
       const double us_tot =
           std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t_map0).count();
-      std::fprintf(stderr,
-                   "CUDA PDSCH map_to_device_grid small-TB: tbs=%zu re=%zu offs_cached=%d offs_us=%.1f "
-                   "encode_enqueue_us=%.1f total_us=%.1f writer_grid=%d\n",
-                   transport_block.size(),
-                   re_offsets.size(),
-                   re_offsets_on_device ? 1 : 0,
-                   us_offs,
-                   us_enc,
-                   us_tot,
-                   use_writer_grid ? 1 : 0);
+      ocudulog::fetch_basic_logger("PHY").info(
+          "CUDA PDSCH map_to_device_grid small-TB: tbs={} re={} offs_cached={} offs_us={:.1f} encode_enqueue_us={:.1f} "
+          "total_us={:.1f} writer_grid={}",
+          transport_block.size(),
+          re_offsets.size(),
+          re_offsets_on_device ? 1 : 0,
+          us_offs,
+          us_enc,
+          us_tot,
+          use_writer_grid ? 1 : 0);
     }
 
     current_slice_symbol_offset     = first_symbol_offset;
@@ -621,12 +621,12 @@ bool pdsch_block_processor_gpu_impl::map_ports_in_order(span<const uint32_t>    
     float elapsed_ms = 0.0F;
     cudaEventElapsedTime(
         &elapsed_ms, static_cast<cudaEvent_t>(gpu_mapper_start_event), static_cast<cudaEvent_t>(gpu_mapper_stop_event));
-    std::fprintf(stderr,
-                 "CUDA PDSCH GPU real-grid map: symbols=%zu ports=%u grid_bf16_bytes=%zu kernel=%.3fus\n",
-                 re_offsets.size() * nof_layers,
-                 nof_ports,
-                 grid_bytes,
-                 elapsed_ms * 1000.0F);
+    ocudulog::fetch_basic_logger("PHY").info(
+        "CUDA PDSCH GPU real-grid map: symbols={} ports={} grid_bf16_bytes={} kernel={:.3f}us",
+        re_offsets.size() * nof_layers,
+        nof_ports,
+        grid_bytes,
+        elapsed_ms * 1000.0F);
   }
 
   return true;

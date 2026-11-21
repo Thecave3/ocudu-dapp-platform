@@ -355,7 +355,7 @@ inline std::shared_ptr<srs_estimator_factory> make_srs_estimator_factory(const s
       create_low_papr_sequence_generator_sw_factory();
   report_fatal_error_if_not(low_papr_seq_gen_factory, "Invalid low_papr_seq_gen_factory.");
 
-  std::shared_ptr<dft_processor_factory> dft_factory = create_dft_processor_factory_fftw_slow();
+  std::shared_ptr<dft_processor_factory> dft_factory = create_dft_processor_factory();
   if (!dft_factory) {
     dft_factory = create_dft_processor_factory_generic();
   }

@@ -38,6 +38,10 @@ bool phy_acceleration_resource_grid_uses_managed_memory(phy_acceleration_resourc
                                                         phy_acceleration_resource_grid_memory_mode memory_mode,
                                                         int nvcuda_device_id = 0);
 
+/// Returns the name of the CPU-GPU memory model of the given NVIDIA CUDA device (unified, coherent or discrete), or
+/// "none" in builds without an accelerated implementation and for unknown devices.
+const char* phy_acceleration_cuda_memory_model_name(int nvcuda_device_id = 0);
+
 /// Returns true when the given NVIDIA CUDA device is known to be discrete. Unknown devices return false.
 bool phy_acceleration_cuda_current_device_is_discrete(int nvcuda_device_id = 0);
 
