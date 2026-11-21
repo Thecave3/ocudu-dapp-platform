@@ -6,7 +6,7 @@
 /// \file
 /// \brief Batched GPU PUSCH codeblock decoder using CUDA.
 ///
-/// This class provides efficient batch processing of multiple codeblocks
+/// Batch processing of multiple codeblocks
 /// on GPU with single H2D transfer, single kernel launch, and single D2H transfer.
 
 #pragma once
@@ -33,7 +33,7 @@ namespace ocudu {
 
 /// \brief Batched GPU PUSCH codeblock decoder using CUDA.
 ///
-/// This class processes all codeblocks from a transport block in a single batch:
+/// Processes all codeblocks from a transport block in a single batch:
 /// - Single async H2D transfer for all codeblock LLRs
 /// - Single GPU kernel call for all LDPC decodes
 /// - Single async D2H transfer for all decoded bits
@@ -73,12 +73,13 @@ public:
   /// \param[in] max_nof_prb Configured carrier capacity, not the current grant width.
   /// \param[in] max_nof_layers Maximum supported PUSCH layers for this decoder instance.
   /// \param[in] gpu_wait_quarantine_ Quarantine shared with the other decoders of a pool, or nullptr for an own one.
-  pusch_codeblock_decoder_cuda_batch(std::unique_ptr<ldpc_rate_dematcher>      rate_dematcher,
-                                     sch_crc                                   crcs,
-                                     int                                       nvcuda_device_id     = 0,
-                                     unsigned                                  max_nof_prb          = MAX_NOF_PRBS,
-                                     unsigned                                  max_nof_layers       = pusch_constants::MAX_NOF_LAYERS,
-                                     std::shared_ptr<cuda_gpu_wait_quarantine> gpu_wait_quarantine_ = nullptr);
+  pusch_codeblock_decoder_cuda_batch(std::unique_ptr<ldpc_rate_dematcher> rate_dematcher,
+                                     sch_crc                              crcs,
+                                     int                                  nvcuda_device_id = 0,
+                                     unsigned                             max_nof_prb      = MAX_NOF_PRBS,
+                                     unsigned max_nof_layers = pusch_constants::MAX_NOF_LAYERS,
+                                     std::shared_ptr<cuda_gpu_wait_quarantine> gpu_wait_quarantine_ = nullptr,
+                                     modulation_scheme max_modulation = modulation_scheme::QAM256);
 
   /// \brief Tells, without waiting, whether the decoder can use the GPU.
   ///
@@ -99,7 +100,7 @@ public:
 
   /// \brief Decode all codeblocks in batch.
   ///
-  /// This method:
+  /// Steps:
   /// 1. Rate-dematches each codeblock's LLRs (CPU)
   /// 2. Batches all rate-dematched LLRs to GPU
   /// 3. Decodes all codeblocks in single kernel
@@ -157,7 +158,7 @@ public:
 
   /// \brief Decode with full GPU TB reassembly and CRC check.
   ///
-  /// This method performs all decode + TB reassembly on GPU:
+  /// Performs all decode + TB reassembly on GPU:
   /// 1. GPU descrambling (fp16 in-place, if scrambling_cfg provided)
   /// 2. GPU rate dematching (fp16)
   /// 3. GPU LDPC decoding
@@ -169,7 +170,8 @@ public:
   /// This eliminates per-CB D2H transfer and CPU-side TB concatenation,
   /// providing optimal performance for large transport blocks.
   ///
-  /// \param[in] d_llrs_half Device pointer to fp16 LLRs.
+  /// \param[in] d_llrs_half Device pointer to fp16 LLRs, 16-byte aligned and readable up to the 16-byte boundary after
+  ///                        the last LLR.
   /// \param[in] num_llrs Total number of LLRs.
   /// \param[in] scrambling_cfg Scrambling config (nullptr to skip descrambling).
   /// \param[in] tb_common Common TB metadata.
@@ -269,7 +271,8 @@ private:
   /// Device memory for dematched LLRs in fp16 (triple-buffered for GPU-resident pipeline).
   static constexpr int NUM_DECODE_BUFFERS                    = 3;
   void*                d_llr_batch_half_[NUM_DECODE_BUFFERS] = {nullptr, nullptr, nullptr};
-  int                  current_decode_buf_                   = 0; ///< Rotating buffer index for triple-buffering
+  /// Rotating buffer index for triple-buffering
+  int current_decode_buf_ = 0;
 
   /// Bookkeeping of the last resident decode for export_resident_softbits().
   struct resident_export_state {

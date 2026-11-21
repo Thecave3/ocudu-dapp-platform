@@ -55,9 +55,9 @@ static constexpr unsigned                            nof_ofdm_symbols           
 [[maybe_unused]] static constexpr unsigned           n_id                        = 0;
 [[maybe_unused]] static constexpr unsigned           scrambling_id               = 0;
 [[maybe_unused]] static constexpr bool               n_scid                      = false;
-static constexpr dmrs_config_type                    dmrs                        = dmrs_config_type::type1;
+static dmrs_config_type                              dmrs                        = dmrs_config_type::type1;
 static constexpr unsigned                            nof_cdm_groups_without_data = 2;
-static const symbol_slot_mask                        dmrs_symbols_mask   = {0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0};
+static symbol_slot_mask                              dmrs_symbols_mask   = {0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0};
 [[maybe_unused]] static constexpr unsigned           nof_prb             = 24;
 static unsigned                                      test_nof_layers     = 2;
 static unsigned                                      nof_rx_ports        = 2;
@@ -441,6 +441,23 @@ int main(int argc, char** argv)
       } else {
         report_fatal_error("Invalid --equalizer value '{}'. Expected zf or mmse.", value);
       }
+    } else if (arg == "--dmrs-type") {
+      report_fatal_error_if_not(i_arg + 1 < argc, "Missing value for --dmrs-type.");
+      std::string_view value(argv[++i_arg]);
+      report_fatal_error_if_not(value == "type1" || value == "type2", "Invalid --dmrs-type '{}'.", value);
+      dmrs = (value == "type1") ? dmrs_config_type::type1 : dmrs_config_type::type2;
+    } else if (arg == "--dmrs-symbols") {
+      // Comma-separated OFDM symbol indices of the single-symbol DM-RS, e.g. 2,7,11.
+      report_fatal_error_if_not(i_arg + 1 < argc, "Missing value for --dmrs-symbols.");
+      dmrs_symbols_mask = symbol_slot_mask(nof_ofdm_symbols);
+      std::string list(argv[++i_arg]);
+      for (std::size_t start = 0; start <= list.size();) {
+        std::size_t end    = std::min(list.find(',', start), list.size());
+        unsigned    symbol = static_cast<unsigned>(std::stoul(list.substr(start, end - start)));
+        report_fatal_error_if_not(symbol < nof_ofdm_symbols, "Invalid DM-RS symbol {}.", symbol);
+        dmrs_symbols_mask.set(symbol);
+        start = end + 1;
+      }
     } else if (arg == "--disable-cpu-fd-smoothing") {
       disable_cpu_fd_smoothing = true;
     } else if (arg == "--disable-cpu-cfo") {
@@ -523,6 +540,9 @@ int main(int argc, char** argv)
                             "uniform-phase",
                             channel_sinr_dB,
                             0.0F,
+                            0.0F, // No Doppler
+                            // No MIMO correlation
+                            "low",
                             0,
                             test_nof_layers,
                             nof_rx_ports,
@@ -531,7 +551,7 @@ int main(int argc, char** argv)
                             max_nof_threads,
                             scs,
                             executor);
-  emulator.run(rx_grid->get_writer(), tx_grid->get_reader());
+  emulator.run(rx_grid->get_writer(), tx_grid->get_reader(), 0);
 
   auto prg_factory       = create_pseudo_random_generator_sw_factory();
   auto low_papr_factory  = create_low_papr_sequence_generator_sw_factory();
@@ -621,7 +641,7 @@ int main(int argc, char** argv)
   cfg.nof_tx_layers               = test_nof_layers;
   cfg.grid_nof_subcarriers        = MAX_NOF_SUBCARRIERS;
   cfg.grid_nof_symbols            = MAX_NSYMB_PER_SLOT;
-  cfg.dmrs_type                   = DMRS_TYPE_1;
+  cfg.dmrs_type                   = (dmrs == dmrs_config_type::type1) ? DMRS_TYPE_1 : DMRS_TYPE_2;
   cfg.dmrs_symbol_mask            = static_cast<int>(dmrs_symbols_mask.to_uint64());
   cfg.nof_cdm_groups_without_data = nof_cdm_groups_without_data;
   cfg.scrambling_id               = scrambling_id;
@@ -1010,6 +1030,16 @@ int main(int argc, char** argv)
   cudaFree(d_eq_noise);
   worker_pool.stop();
 
-  return (ce_rms < 0.15 && ce_max_abs < 1.0 && rms < 0.15 && max_abs < 1.0) ? 0 : 1;
+  // The GPU estimates are FP16: a few 1e-3 of RMS error against the CPU is expected (2 layers: CE 0.0013, EQ 0.002,
+  // EQ max 0.007, noise ratio 1.01). The limits leave about five times that margin.
+  const double noise_ratio = cpu_noise_mean > 0.0 ? gpu_noise_mean / cpu_noise_mean : 0.0;
+  const bool   ce_ok       = (ce_rms < 0.01) && (ce_max_abs < 0.05);
+  const bool   eq_ok       = (rms < 0.01) && (max_abs < 0.05);
+  const bool   noise_ok    = (noise_ratio > 0.9) && (noise_ratio < 1.1);
+  fmt::print("Parity: CE {}, EQ {}, EQ noise {}\n",
+             ce_ok ? "PASS" : "FAIL",
+             eq_ok ? "PASS" : "FAIL",
+             noise_ok ? "PASS" : "FAIL");
+  return (ce_ok && eq_ok && noise_ok) ? 0 : 1;
 #endif
 }

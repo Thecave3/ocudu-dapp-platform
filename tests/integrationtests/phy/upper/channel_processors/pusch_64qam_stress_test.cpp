@@ -138,12 +138,13 @@ struct latency_stats {
 
 /// Accumulates optional float CSI metrics across iterations.
 struct csi_metric_stats {
-  double   sum       = 0.0;
-  double   sum_sq    = 0.0;
-  double   min_val   = 1e30;
-  double   max_val   = -1e30;
-  unsigned count     = 0;
-  unsigned populated = 0; ///< Number of iterations where value was present.
+  double   sum     = 0.0;
+  double   sum_sq  = 0.0;
+  double   min_val = 1e30;
+  double   max_val = -1e30;
+  unsigned count   = 0;
+  /// Number of iterations where value was present.
+  unsigned populated = 0;
 
   void add(std::optional<float> val)
   {
@@ -222,18 +223,30 @@ struct csi_delta_stats {
 };
 
 /// Tolerance thresholds for CPU/GPU CSI metric parity.
-static constexpr double kTolSinrMean = 1.0;  // dB
-static constexpr double kTolSinrMax  = 5.0;  // dB
-static constexpr double kTolEpreMean = 0.25; // dB
-static constexpr double kTolEpreMax  = 0.5;  // dB
-static constexpr double kTolRsrpMean = 0.5;  // dB
-static constexpr double kTolRsrpMax  = 1.0;  // dB
-static constexpr double kTolTaMean   = 0.05; // us
-static constexpr double kTolTaMax    = 0.10; // us
-static constexpr double kTolCfoMean  = 1.0;  // Hz
-static constexpr double kTolCfoMax   = 5.0;  // Hz
-static constexpr double kTolEvmMean  = 10.0; // percentage points
-static constexpr double kTolEvmMax   = 50.0; // percentage points, reported but not hard-gated in broad sweeps
+// dB
+static constexpr double kTolSinrMean = 1.0;
+// dB
+static constexpr double kTolSinrMax = 5.0;
+// dB
+static constexpr double kTolEpreMean = 0.25;
+// dB
+static constexpr double kTolEpreMax = 0.5;
+// dB
+static constexpr double kTolRsrpMean = 0.5;
+// dB
+static constexpr double kTolRsrpMax = 1.0;
+// us
+static constexpr double kTolTaMean = 0.05;
+// us
+static constexpr double kTolTaMax = 0.10;
+// Hz
+static constexpr double kTolCfoMean = 1.0;
+// Hz
+static constexpr double kTolCfoMax = 5.0;
+// percentage points
+static constexpr double kTolEvmMean = 10.0;
+// percentage points, reported but not hard-gated in broad sweeps
+static constexpr double kTolEvmMax = 50.0;
 
 struct test_results {
   unsigned      cpu_pass      = 0;
@@ -375,6 +388,9 @@ void run_stress_test(unsigned nof_prb, float sinr_dB, sch_mcs_index mcs_idx)
                             fading_dist,
                             sinr_dB,
                             0.0f,
+                            0.0F, // No Doppler
+                            // No MIMO correlation
+                            "low",
                             0,
                             test_nof_layers,
                             1,
@@ -418,8 +434,9 @@ void run_stress_test(unsigned nof_prb, float sinr_dB, sch_mcs_index mcs_idx)
 
     // PDSCH PDU
     pdsch_processor::pdu_t pdsch_pdu;
-    pdsch_pdu.context                     = std::nullopt;
-    pdsch_pdu.slot                        = slot_point(to_numerology_value(scs), iter); // Use iter as slot index
+    pdsch_pdu.context = std::nullopt;
+    // Use iter as slot index
+    pdsch_pdu.slot                        = slot_point(to_numerology_value(scs), iter);
     pdsch_pdu.rnti                        = to_rnti(rnti);
     pdsch_pdu.bwp_size_rb                 = nof_prb;
     pdsch_pdu.bwp_start_rb                = bwp_start_rb;
@@ -450,7 +467,7 @@ void run_stress_test(unsigned nof_prb, float sinr_dB, sch_mcs_index mcs_idx)
     tx_notifier.wait_for_completion();
 
     // Apply channel
-    emulator.run(rx_grid->get_writer(), tx_grid->get_reader());
+    emulator.run(rx_grid->get_writer(), tx_grid->get_reader(), iter);
 
     // Apply random timing offset as frequency-domain phase slope.
     float injected_ta_us = 0.0f;
@@ -505,27 +522,28 @@ void run_stress_test(unsigned nof_prb, float sinr_dB, sch_mcs_index mcs_idx)
     std::iota(rx_ports.begin(), rx_ports.end(), 0U);
 
     pusch_processor::pdu_t pusch_pdu = {};
-    pusch_pdu.slot                   = slot_point(to_numerology_value(scs), iter); // Use iter as slot index
-    pusch_pdu.rnti                   = to_rnti(rnti);
-    pusch_pdu.bwp_size_rb            = nof_prb;
-    pusch_pdu.bwp_start_rb           = bwp_start_rb;
-    pusch_pdu.cp                     = cy_prefix;
-    pusch_pdu.mcs_descr              = mcs_descr;
-    pusch_pdu.codeword               = {rv, ldpc_base_graph, true, true};
-    pusch_pdu.uci                    = {};
-    pusch_pdu.n_id                   = n_id;
-    pusch_pdu.nof_tx_layers          = test_nof_layers;
-    pusch_pdu.rx_ports               = rx_ports;
-    pusch_pdu.dmrs_symbol_mask       = dmrs_symbols_mask;
-    pusch_pdu.dmrs                   = pusch_processor::dmrs_configuration{.dmrs                        = dmrs,
-                                                                           .scrambling_id               = scrambling_id,
-                                                                           .n_scid                      = n_scid,
-                                                                           .nof_cdm_groups_without_data = nof_cdm_groups_without_data};
-    pusch_pdu.tbs_lbrm               = tbs_lbrm_default;
-    pusch_pdu.freq_alloc             = freq_alloc;
-    pusch_pdu.start_symbol_index     = 0;
-    pusch_pdu.nof_symbols            = nof_ofdm_symbols;
-    pusch_pdu.dc_position            = std::nullopt;
+    // Use iter as slot index
+    pusch_pdu.slot               = slot_point(to_numerology_value(scs), iter);
+    pusch_pdu.rnti               = to_rnti(rnti);
+    pusch_pdu.bwp_size_rb        = nof_prb;
+    pusch_pdu.bwp_start_rb       = bwp_start_rb;
+    pusch_pdu.cp                 = cy_prefix;
+    pusch_pdu.mcs_descr          = mcs_descr;
+    pusch_pdu.codeword           = {rv, ldpc_base_graph, true, true};
+    pusch_pdu.uci                = {};
+    pusch_pdu.n_id               = n_id;
+    pusch_pdu.nof_tx_layers      = test_nof_layers;
+    pusch_pdu.rx_ports           = rx_ports;
+    pusch_pdu.dmrs_symbol_mask   = dmrs_symbols_mask;
+    pusch_pdu.dmrs               = pusch_processor::dmrs_configuration{.dmrs                        = dmrs,
+                                                                       .scrambling_id               = scrambling_id,
+                                                                       .n_scid                      = n_scid,
+                                                                       .nof_cdm_groups_without_data = nof_cdm_groups_without_data};
+    pusch_pdu.tbs_lbrm           = tbs_lbrm_default;
+    pusch_pdu.freq_alloc         = freq_alloc;
+    pusch_pdu.start_symbol_index = 0;
+    pusch_pdu.nof_symbols        = nof_ofdm_symbols;
+    pusch_pdu.dc_position        = std::nullopt;
 
     // CPU decode
     unique_rx_buffer cpu_buffer =
@@ -1185,6 +1203,9 @@ bool run_csi_sweep()
                                     ch.fading,
                                     snr,
                                     0.0f,
+                                    0.0F, // No Doppler
+                                    // No MIMO correlation
+                                    "low",
                                     0,
                                     test_nof_layers,
                                     1,
@@ -1239,7 +1260,7 @@ bool run_csi_sweep()
             tx_notifier.wait_for_completion();
 
             // Channel.
-            emulator.run(rx_grid->get_writer(), tx_grid->get_reader());
+            emulator.run(rx_grid->get_writer(), tx_grid->get_reader(), iter);
 
             // PUSCH PDU.
             static_vector<uint8_t, MAX_PORTS> rx_ports(1);

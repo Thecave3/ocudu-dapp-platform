@@ -10,6 +10,8 @@
 #include "ocudu/phy/upper/channel_processors/pusch/pusch_decoder_buffer.h"
 #include "ocudu/phy/upper/channel_processors/uci/uci_decoder.h"
 #include "ocudu/ran/uci/uci_constants.h"
+#include <algorithm>
+#include <cstdlib>
 
 namespace ocudu {
 
@@ -36,11 +38,15 @@ public:
   /// \param[in] message_length UCI message number of bits.
   /// \param[in] modulation     PUSCH modulation.
   /// \param[in] notifier_      Decoder result notifier.
+  /// \param[in] softbit_gain_  Saturating gain applied to the soft bits before decoding (1: none).
   /// \return A reference to a PUSCH decoder buffer.
-  pusch_decoder_buffer&
-  new_transmission(unsigned message_length, modulation_scheme modulation, pusch_uci_decoder_notifier& notifier_)
+  pusch_decoder_buffer& new_transmission(unsigned                    message_length,
+                                         modulation_scheme           modulation,
+                                         pusch_uci_decoder_notifier& notifier_,
+                                         int                         softbit_gain_ = 1)
   {
     notifier                  = &notifier_;
+    softbit_gain              = softbit_gain_;
     softbits_count            = 0;
     message                   = span<uint8_t>(temp_message).first(message_length);
     decoder_config.modulation = modulation;
@@ -62,6 +68,8 @@ private:
   span<uint8_t> message;
   /// Current UCI decoder configuration.
   uci_decoder::configuration decoder_config;
+  /// Saturating gain applied to the soft bits before decoding.
+  int softbit_gain = 1;
 
   // See interface for documentation.
   span<log_likelihood_ratio> get_next_block_view(unsigned block_size) override
@@ -93,6 +101,17 @@ private:
   // See interface for documentation.
   void on_end_softbits() override
   {
+    // Apply the gain, saturated to the LLR range. Fixed bits (+/-LLR_INFTY) keep their value.
+    if (softbit_gain != 1) {
+      const int llr_max = log_likelihood_ratio::max().to_int();
+      for (log_likelihood_ratio& llr : span<log_likelihood_ratio>(softbits_buffer).first(softbits_count)) {
+        const int value = llr.to_int();
+        if (std::abs(value) <= llr_max) {
+          llr = log_likelihood_ratio(std::clamp(value * softbit_gain, -llr_max, llr_max));
+        }
+      }
+    }
+
     // Select codeword from the soft bit buffer.
     span<const log_likelihood_ratio> codeword = span<const log_likelihood_ratio>(softbits_buffer).first(softbits_count);
 

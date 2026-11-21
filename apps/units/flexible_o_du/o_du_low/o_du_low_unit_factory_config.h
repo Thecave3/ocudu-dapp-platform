@@ -8,6 +8,7 @@
 #include "du_low_hal_factory.h"
 #include "ocudu/du/du_low/du_low_executor_mapper.h"
 #include "ocudu/du/du_low/o_du_low_config.h"
+#include "ocudu/ran/sch/modulation_scheme.h"
 #include "ocudu/ran/tdd/tdd_ul_dl_config.h"
 #include <chrono>
 
@@ -27,6 +28,8 @@ struct o_du_low_unit_config {
     std::optional<tdd_ul_dl_config_common> tdd_pattern;
     unsigned                               prach_config_index;
     unsigned                               pusch_max_nof_layers;
+    /// Highest modulation of the PUSCH MCS table.
+    modulation_scheme                      pusch_max_modulation = modulation_scheme::QAM256;
     unsigned                               nof_rx_antennas;
     unsigned                               nof_tx_antennas;
     antenna_topology                       tx_ant_topology = antenna_topology::one_port;

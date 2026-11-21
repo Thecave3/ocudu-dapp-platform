@@ -18,6 +18,7 @@
 #include "ocudu/phy/upper/equalization/equalization_factories.h"
 #include "ocudu/phy/upper/signal_processors/channel_estimator/port_channel_estimator_parameters.h"
 #include "ocudu/phy/upper/signal_processors/pusch/factories.h"
+#include "ocudu/ran/sch/modulation_scheme.h"
 #include <memory>
 
 namespace ocudu {
@@ -53,6 +54,8 @@ struct pusch_decoder_factory_sw_configuration {
   task_executor*                               executor                  = nullptr;
   unsigned                                     nof_prb;
   unsigned                                     nof_layers;
+  /// Highest modulation of the PUSCH MCS table.
+  modulation_scheme max_modulation = modulation_scheme::QAM256;
   /// Enable resident accelerated decoding for efficient multi-codeblock processing.
   bool enable_resident_acceleration_decoder = false;
   /// Maximum number of resident accelerated decoders in the shared pool. Decoders are created lazily.

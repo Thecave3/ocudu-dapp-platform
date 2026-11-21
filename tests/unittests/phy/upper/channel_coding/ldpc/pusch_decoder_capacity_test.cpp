@@ -1,28 +1,58 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 // SPDX-License-Identifier: BSD-3-Clause-Open-MPI
 #include "pusch_decoder_capacity.h"
+#include "ocudu/ran/pusch/pusch_mcs.h"
+#include "ocudu/ran/sch/ldpc_base_graph.h"
 #include <gtest/gtest.h>
 #include <limits>
 
 using namespace ocudu;
 
+namespace {
+
+/// Highest modulation of a PUSCH MCS table.
+modulation_scheme max_modulation_of(pusch_mcs_table table)
+{
+  return (table == pusch_mcs_table::qam256) ? modulation_scheme::QAM256 : modulation_scheme::QAM64;
+}
+
+} // namespace
+
 TEST(pusch_decoder_capacity, configured_geometry_not_independent_maximum_cross_product)
 {
   auto small = make_pusch_decoder_capacity(4, 1);
   ASSERT_TRUE(small.has_value());
-  EXPECT_EQ(small->codeword_llrs, 5248U);
-  EXPECT_EQ(small->codeblocks, 2U);
-  EXPECT_EQ(small->tb_bytes, 659U);
-  EXPECT_EQ(small->codeword_llrs * sizeof(float), 20992U);
+  EXPECT_EQ(small->codeword_llrs, 4U * 164U * 8U);
+  EXPECT_EQ(small->codeblocks, 1U);
+
   auto sector = make_pusch_decoder_capacity(51, 1);
   ASSERT_TRUE(sector.has_value());
   EXPECT_EQ(sector->codeword_llrs, 66912U);
-  EXPECT_EQ(sector->codeblocks, 18U);
+  EXPECT_LT(sector->codeblocks, 18U);
+
   auto largest = make_pusch_decoder_capacity(MAX_NOF_PRBS, 4);
   ASSERT_TRUE(largest.has_value());
   EXPECT_EQ(largest->codeword_llrs, MAX_NOF_PRBS * 164U * 4U * 8U);
-  EXPECT_LT(largest->codeword_llrs, MAX_NOF_SEGMENTS * 156000U);
   EXPECT_LE(largest->codeblocks, MAX_NOF_SEGMENTS);
+}
+
+TEST(pusch_decoder_capacity, codeblocks_follow_the_cell_modulation)
+{
+  // 100 MHz at 30 kHz, 4 layers: the 64-QAM table needs less than a third of the codeblocks of the standard maximum.
+  auto qam64 = make_pusch_decoder_capacity(273, 4, modulation_scheme::QAM64);
+  ASSERT_TRUE(qam64.has_value());
+  EXPECT_LE(qam64->codeblocks, 120U);
+  EXPECT_EQ(qam64->codeword_llrs, 273U * 164U * 4U * 6U);
+
+  auto qam256 = make_pusch_decoder_capacity(273, 4, modulation_scheme::QAM256);
+  ASSERT_TRUE(qam256.has_value());
+  EXPECT_GT(qam256->codeblocks, qam64->codeblocks);
+  EXPECT_LT(qam256->codeblocks, MAX_NOF_SEGMENTS / 2);
+  EXPECT_GT(qam256->tb_bytes, qam64->tb_bytes);
+
+  auto one_layer = make_pusch_decoder_capacity(273, 1, modulation_scheme::QAM256);
+  ASSERT_TRUE(one_layer.has_value());
+  EXPECT_LT(one_layer->codeblocks, qam256->codeblocks);
 }
 
 TEST(pusch_decoder_capacity, invalid_dimensions_reject_before_multiplication)
@@ -35,43 +65,57 @@ TEST(pusch_decoder_capacity, invalid_dimensions_reject_before_multiplication)
   }
 }
 
-TEST(pusch_decoder_capacity, every_prb_and_layer_covers_both_segmentation_graphs)
+TEST(pusch_decoder_capacity, every_schedulable_transport_block_fits)
 {
-  for (unsigned layers = 1; layers <= 4; ++layers) {
-    unsigned previous_bits = 0;
-    unsigned previous_cbs  = 0;
-    for (unsigned prb = 1; prb <= MAX_NOF_PRBS; ++prb) {
-      auto capacity = make_pusch_decoder_capacity(prb, layers);
-      ASSERT_TRUE(capacity);
-      EXPECT_GT(capacity->codeword_llrs, previous_bits);
-      EXPECT_GE(capacity->codeblocks, previous_cbs);
-      EXPECT_EQ(capacity->codeword_llrs, prb * 164U * layers * 8U);
-      // Independent conservative segment-payload inequality, including TB CRC.
-      EXPECT_GE(capacity->codeblocks * (3840U - 24U), capacity->codeword_llrs + 24U);
-      EXPECT_GE(capacity->tb_bytes * 8U, capacity->codeword_llrs + 24U);
-      for (auto bg : {ldpc_base_graph_type::BG1, ldpc_base_graph_type::BG2}) {
-        for (unsigned tbs :
-             {24U, 256U, 3824U, 3840U, 8424U, 8448U, capacity->codeword_llrs - 24, capacity->codeword_llrs}) {
-          if (tbs <= capacity->codeword_llrs) {
-            EXPECT_LE(compute_nof_codeblocks(units::bits(tbs), bg), capacity->codeblocks);
+  for (pusch_mcs_table table : {pusch_mcs_table::qam64, pusch_mcs_table::qam256, pusch_mcs_table::qam64LowSe}) {
+    for (unsigned cell_prb : {1U, 4U, 24U, 51U, 106U, 273U, static_cast<unsigned>(MAX_NOF_PRBS)}) {
+      for (unsigned cell_layers = 1; cell_layers <= pusch_constants::MAX_NOF_LAYERS; ++cell_layers) {
+        auto capacity = make_pusch_decoder_capacity(cell_prb, cell_layers, max_modulation_of(table));
+        ASSERT_TRUE(capacity);
+        for (unsigned prb = 1; prb <= cell_prb; ++prb) {
+          for (unsigned mcs = 0; mcs != 29; ++mcs) {
+            sch_mcs_description mcs_descr = pusch_mcs_get_config(table, mcs, false, false);
+            if (mcs_descr.target_code_rate == 0.0F) {
+              continue;
+            }
+            unsigned qm = get_bits_per_symbol(mcs_descr.modulation);
+            for (unsigned nof_symb = 1; nof_symb <= MAX_NSYMB_PER_SLOT; ++nof_symb) {
+              for (unsigned nof_dmrs_prb : {6U, 12U, 24U}) {
+                if (nof_dmrs_prb >= nof_symb * NOF_SUBCARRIERS_PER_RB) {
+                  continue;
+                }
+                units::bits tbs = tbs_calculator_calculate({.nof_symb_sh      = nof_symb,
+                                                            .nof_dmrs_prb     = nof_dmrs_prb,
+                                                            .nof_oh_prb       = 0,
+                                                            .mcs_descr        = mcs_descr,
+                                                            .nof_layers       = cell_layers,
+                                                            .tb_scaling_field = 0,
+                                                            .n_prb            = prb})
+                                      .to_bits();
+                if (tbs.value() == 0) {
+                  continue;
+                }
+                ldpc_base_graph_type bg = get_ldpc_base_graph(mcs_descr.get_normalised_target_code_rate(), tbs);
+                unsigned nof_llrs       = prb * (nof_symb * NOF_SUBCARRIERS_PER_RB - nof_dmrs_prb) * qm * cell_layers;
+                ASSERT_LE(compute_nof_codeblocks(tbs, bg), capacity->codeblocks)
+                    << "table " << static_cast<unsigned>(table) << ", cell " << cell_prb << " PRB x " << cell_layers
+                    << " layers, grant " << prb << " PRB, MCS " << mcs << ", " << nof_symb << " symbols, TBS "
+                    << tbs.value();
+                ASSERT_LE(nof_llrs, capacity->codeword_llrs);
+                ASSERT_LE(tbs.value() / 8 + 3, capacity->tb_bytes);
+              }
+            }
           }
         }
       }
-      previous_bits = capacity->codeword_llrs;
-      previous_cbs  = capacity->codeblocks;
     }
   }
 }
 
-TEST(pusch_decoder_capacity, changing_grants_fit_and_out_of_capacity_totals_reject)
+TEST(pusch_decoder_capacity, out_of_capacity_totals_reject)
 {
   auto capacity = *make_pusch_decoder_capacity(51, 1);
-  for (unsigned prb = 1; prb <= 51; ++prb) {
-    for (unsigned qm : {2U, 4U, 6U, 8U}) {
-      unsigned bits = prb * 164U * qm;
-      EXPECT_TRUE(capacity.accepts(compute_nof_codeblocks(units::bits(bits), ldpc_base_graph_type::BG2), bits));
-    }
-  }
+  EXPECT_TRUE(capacity.accepts(capacity.codeblocks, capacity.codeword_llrs, capacity.tb_bytes));
   EXPECT_FALSE(capacity.accepts(0, 100));
   EXPECT_FALSE(capacity.accepts(1, 0));
   EXPECT_FALSE(capacity.accepts(capacity.codeblocks + 1, 100));

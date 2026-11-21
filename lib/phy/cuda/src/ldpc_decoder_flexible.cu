@@ -782,33 +782,49 @@ static float get_optimal_norm(int base_graph, int num_parity_nodes) {
 
 // CRC type enum (matches ldpc_crc_type_t in header)
 enum LdpcCrcType {
-    LDPC_CRC_NONE_INTERNAL = 0,   // No CRC check (confidence-only)
-    LDPC_CRC_16_INTERNAL = 1,     // CRC16 (single-CB, small TB)
-    LDPC_CRC_24A_INTERNAL = 2,    // CRC24A (single-CB, large TB)
-    LDPC_CRC_24B_INTERNAL = 3     // CRC24B (multi-CB)
+    // No CRC check (confidence-only)
+    LDPC_CRC_NONE_INTERNAL = 0,
+    // CRC16 (single-CB, small TB)
+    LDPC_CRC_16_INTERNAL = 1,
+    // CRC24A (single-CB, large TB)
+    LDPC_CRC_24A_INTERNAL = 2,
+    // CRC24B (multi-CB)
+    LDPC_CRC_24B_INTERNAL = 3
 };
 
 // CRC Polynomials per 3GPP TS 38.212
 // Standard (MSB-first) polynomials - NOT USED for early termination
-#define CRC16_POLY_LDPC  0x1021    // D^16 + D^12 + D^5 + 1
-#define CRC24A_POLY_LDPC 0x864CFB  // D^24 + D^23 + D^18 + D^17 + D^14 + D^11 + D^10 + D^7 + D^6 + D^5 + D^4 + D^3 + D + 1
-#define CRC24B_POLY_LDPC 0x800063  // D^24 + D^23 + D^6 + D^5 + D + 1
+// D^16 + D^12 + D^5 + 1
+#define CRC16_POLY_LDPC  0x1021
+// D^24 + D^23 + D^18 + D^17 + D^14 + D^11 + D^10 + D^7 + D^6 + D^5 + D^4 + D^3 + D + 1
+#define CRC24A_POLY_LDPC 0x864CFB
+// D^24 + D^23 + D^6 + D^5 + D + 1
+#define CRC24B_POLY_LDPC 0x800063
 
 // Reflected (LSB-first) polynomials - USED for early termination
 // These match the batch CRC check in crc.cu which works on LSB-first packed data
-#define RCRC16_POLY_LDPC  0x8408    // Reflection of 0x1021
-#define RCRC24A_POLY_LDPC 0xDF3261  // Reflection of 0x864CFB
-#define RCRC24B_POLY_LDPC 0xC60001  // Reflection of 0x800063
+// Reflection of 0x1021
+#define RCRC16_POLY_LDPC  0x8408
+// Reflection of 0x864CFB
+#define RCRC24A_POLY_LDPC 0xDF3261
+// Reflection of 0x800063
+#define RCRC24B_POLY_LDPC 0xC60001
 
 // Reflected CRC lookup tables in constant memory (for early termination)
-__device__ __constant__ uint16_t d_rcrc16_table_ldpc[256];   // 512 bytes
-__device__ __constant__ uint32_t d_rcrc24a_table_ldpc[256];  // 1KB
-__device__ __constant__ uint32_t d_rcrc24b_table_ldpc[256];  // 1KB
+// 512 bytes
+__device__ __constant__ uint16_t d_rcrc16_table_ldpc[256];
+// 1KB
+__device__ __constant__ uint32_t d_rcrc24a_table_ldpc[256];
+// 1KB
+__device__ __constant__ uint32_t d_rcrc24b_table_ldpc[256];
 
 // Legacy non-reflected tables (kept for compatibility but not used for early term)
-__device__ uint16_t d_crc16_table_ldpc[256];   // __device__ (L1): data-indexed, constant cache would serialize
-__device__ uint32_t d_crc24a_table_ldpc[256];  // __device__ (L1): data-indexed
-__device__ uint32_t d_crc24b_table_ldpc[256];  // __device__ (L1): data-indexed
+// __device__ (L1): data-indexed, constant cache would serialize
+__device__ uint16_t d_crc16_table_ldpc[256];
+// __device__ (L1): data-indexed
+__device__ uint32_t d_crc24a_table_ldpc[256];
+// __device__ (L1): data-indexed
+__device__ uint32_t d_crc24b_table_ldpc[256];
 
 // Host-side tables for initialization
 static uint16_t h_rcrc16_table_ldpc[256];
@@ -856,7 +872,7 @@ __device__ __forceinline__ uint32_t gf24_multiply_crc24a_ldpc(uint32_t a, uint32
     return result;
 }
 
-// Shift CRC24B by n_bytes using precomputed x^(8*2^i) powers — O(log n)
+// Shift CRC24B by n_bytes using precomputed x^(8*2^i) powers: O(log n)
 __device__ __forceinline__ uint32_t crc24b_shift_bytes(uint32_t crc, int n_bytes) {
     if (n_bytes == 0 || crc == 0) return crc;
     uint32_t x_power = 0;
@@ -876,7 +892,7 @@ __device__ __forceinline__ uint32_t crc24b_shift_bytes(uint32_t crc, int n_bytes
     return gf24_multiply_crc24b(crc, x_power);
 }
 
-// Shift CRC24A by n_bytes using precomputed x^(8*2^i) powers — O(log n)
+// Shift CRC24A by n_bytes using precomputed x^(8*2^i) powers: O(log n)
 __device__ __forceinline__ uint32_t crc24a_shift_bytes_ldpc(uint32_t crc, int n_bytes) {
     if (n_bytes == 0 || crc == 0) return crc;
     uint32_t x_power = 0;
@@ -910,7 +926,7 @@ __device__ __forceinline__ uint32_t gf16_multiply_crc16(uint32_t a, uint32_t b) 
     return result;
 }
 
-// Shift CRC16 by n_bytes using precomputed x^(8*2^i) powers — O(log n)
+// Shift CRC16 by n_bytes using precomputed x^(8*2^i) powers: O(log n)
 __device__ __forceinline__ uint32_t crc16_shift_bytes_ldpc(uint32_t crc, int n_bytes) {
     if (n_bytes == 0 || crc == 0) return crc;
     uint32_t x_power = 0;
@@ -1057,7 +1073,7 @@ static void init_crc_tables_ldpc() {
         }
         cudaMemcpyToSymbol(d_crc24a_x_powers_ldpc, h_crc24a_x_powers_ldpc, sizeof(h_crc24a_x_powers_ldpc));
 
-        // CRC16: x^8 mod G_16(x) — GF(2^16) with poly 0x1021
+        // CRC16: x^8 mod G_16(x): GF(2^16) with poly 0x1021
         uint32_t x8c = 1;
         for (int i = 0; i < 8; i++) {
             if (x8c & 0x8000) x8c = ((x8c << 1) ^ CRC16_POLY_LDPC) & 0xFFFF;
@@ -1100,11 +1116,15 @@ static void init_crc24b_table_ldpc() {
 
 #define PHI_LUT_SIZE 512
 #define PHI_LUT_MAX_X 12.0f
-#define PHI_LUT_STEP (PHI_LUT_MAX_X / PHI_LUT_SIZE)   // 0.0234375
-#define PHI_LUT_INV_STEP (PHI_LUT_SIZE / PHI_LUT_MAX_X) // 42.6667
-#define PHI_CLAMP_MAX 16.0f  // Φ(x→0) → ∞; clamp to finite value
+// 0.0234375
+#define PHI_LUT_STEP (PHI_LUT_MAX_X / PHI_LUT_SIZE)
+// 42.6667
+#define PHI_LUT_INV_STEP (PHI_LUT_SIZE / PHI_LUT_MAX_X)
+// Φ(x→0) → ∞; clamp to finite value
+#define PHI_CLAMP_MAX 16.0f
 
-__device__ __constant__ __half d_phi_lut[PHI_LUT_SIZE + 1];  // +1 for interpolation
+// +1 for interpolation
+__device__ __constant__ __half d_phi_lut[PHI_LUT_SIZE + 1];
 static bool phi_lut_initialized = false;
 
 static void init_phi_lut() {
@@ -1142,7 +1162,8 @@ __device__ __forceinline__ __half phi_lookup(__half x) {
     __half frac = __float2half(idx_f - (float)idx);
     __half v0 = d_phi_lut[idx];
     __half v1 = d_phi_lut[idx + 1];
-    return __hfma(frac, __hsub(v1, v0), v0);  // v0 + frac*(v1-v0)
+    // v0 + frac*(v1-v0)
+    return __hfma(frac, __hsub(v1, v0), v0);
 }
 
 /**
@@ -1183,9 +1204,12 @@ __device__ uint32_t compute_crc24b_from_app(
     // Extract hard decisions and store in shared memory
     // Use atomic OR since multiple threads write to same byte
     for (int col = 0; col < Kb; col++) {
-        int bit_idx = col * Z + tid;  // Linear bit index
-        int byte_idx = bit_idx >> 3;  // Divide by 8 (bitwise optimization)
-        int bit_in_byte = 7 - (bit_idx & 7);  // Modulo 8, MSB-first ordering
+        // Linear bit index
+        int bit_idx = col * Z + tid;
+        // Divide by 8 (bitwise optimization)
+        int byte_idx = bit_idx >> 3;
+        // Modulo 8, MSB-first ordering
+        int bit_in_byte = 7 - (bit_idx & 7);
 
         __half app_val = app[col * Z + tid];
         int bit = __hlt(app_val, __float2half(0.0f)) ? 1 : 0;
@@ -1242,8 +1266,10 @@ __device__ uint32_t compute_crc24b_warp(
     // Each thread extracts hard decision for each column and writes to shared mem
     for (int col = 0; col < Kb; col++) {
         int bit_idx = col * Z + tid;
-        int byte_idx = bit_idx >> 3;  // Divide by 8 (bitwise optimization)
-        int bit_in_byte = 7 - (bit_idx & 7);  // Modulo 8, MSB-first
+        // Divide by 8 (bitwise optimization)
+        int byte_idx = bit_idx >> 3;
+        // Modulo 8, MSB-first
+        int bit_in_byte = 7 - (bit_idx & 7);
 
         __half app_val = app[col * Z + tid];
         uint8_t bit = __hlt(app_val, __float2half(0.0f)) ? 1 : 0;
@@ -1280,7 +1306,7 @@ __device__ __forceinline__ int fast_mod(int val, int Z) {
 /**
  * @brief Convert linear bit index to MSB-first byte-ordered bit position
  *
- * 5G NR uses MSB-first bit ordering within each byte. This function converts
+ * 5G NR uses MSB-first bit ordering within each byte. Converts
  * a linear bit index (0, 1, 2, ...) to the corresponding bit position in a
  * 32-bit word where bits are ordered MSB-first within each byte.
  *
@@ -1363,9 +1389,12 @@ __device__ __forceinline__ half2 hmax2_scalar(half2 a, __half b) {
 // ============================================================================
 
 struct __align__(8) c2v_compressed_half {
-    __half   min1;          // NMS-scaled smallest |new_c2v| (2 bytes)
-    __half   min2;          // NMS-scaled second smallest    (2 bytes)
-    uint32_t meta;          // bits 0-18: signs, 19-23: min1_idx, 24: parity
+    // NMS-scaled smallest |new_c2v| (2 bytes)
+    __half   min1;
+    // NMS-scaled second smallest    (2 bytes)
+    __half   min2;
+    // bits 0-18: signs, 19-23: min1_idx, 24: parity
+    uint32_t meta;
 };  // 8 bytes total, vs 38 bytes (degree 19 x 2) = 4.75x reduction
 
 static_assert(sizeof(c2v_compressed_half) == 8, "compressed FP16 C2V summary must stay 8 bytes");
@@ -1399,11 +1428,16 @@ __device__ __forceinline__ int c2v_meta_sign_parity(uint32_t meta) {
 // ============================================================================
 
 struct __align__(8) c2v_compressed_i8 {
-    int8_t   min1;          // NMS-scaled smallest |V2C|
-    int8_t   min2;          // NMS-scaled second smallest |V2C|
-    uint8_t  min1_idx;      // which edge has min1 (0-18)
-    uint8_t  sign_parity;   // XOR of all edge signs (0 or 1)
-    uint32_t sign_bits;     // per-edge sign bits (19 bits used for BG1)
+    // NMS-scaled smallest |V2C|
+    int8_t   min1;
+    // NMS-scaled second smallest |V2C|
+    int8_t   min2;
+    // which edge has min1 (0-18)
+    uint8_t  min1_idx;
+    // XOR of all edge signs (0 or 1)
+    uint8_t  sign_parity;
+    // per-edge sign bits (19 bits used for BG1)
+    uint32_t sign_bits;
 };
 
 // ============================================================================
@@ -1428,7 +1462,8 @@ __device__ __forceinline__ uint32_t box_plus_half2(uint32_t a, uint32_t b) {
     __half2 out_mag = __hmin2(__habs2(ha), __habs2(hb));
 
     // Compute XOR of signs and apply to output
-    uint32_t sign_xor = (a ^ b) & 0x80008000;  // Extract sign bits XOR
+    // Extract sign bits XOR
+    uint32_t sign_xor = (a ^ b) & 0x80008000;
     uint32_t result = *reinterpret_cast<uint32_t*>(&out_mag);
     return result | sign_xor;
 #endif
@@ -1481,35 +1516,56 @@ __device__ __forceinline__ uint32_t bp_pack(uint16_t lo, uint16_t hi) {
 
 // Degree 3: 2 box_plus_half2 ops (was 5 scalar ops)
 __device__ __forceinline__ void bp_tree_3(const uint16_t* v2c, uint16_t* excl) {
-    uint32_t a0 = bp_pack(v2c[0], v2c[1]);    // [v1 | v0]
-    uint32_t a1 = bp_dup_low(v2c[2]);          // [v2 | v2]
-    uint32_t v0_1 = bp_swap_hl(a0);            // [v0 | v1]
-    uint32_t s0 = box_plus_half2(a1, v0_1);    // [bp(2,0) | bp(2,1)]  = [excl(1) | excl(0)]
-    uint32_t s1 = box_plus_half2(a0, v0_1);    // [bp(1,0) | bp(0,1)]  = [excl(2) | excl(2)] (low)
-    excl[0] = (uint16_t)(s0);          // bp(2,1)  = excl(0)
-    excl[1] = (uint16_t)(s0 >> 16);    // bp(2,0)  = excl(1)
-    excl[2] = (uint16_t)(s1);          // bp(0,1)  = excl(2)
+    // [v1 | v0]
+    uint32_t a0 = bp_pack(v2c[0], v2c[1]);
+    // [v2 | v2]
+    uint32_t a1 = bp_dup_low(v2c[2]);
+    // [v0 | v1]
+    uint32_t v0_1 = bp_swap_hl(a0);
+    // [bp(2,0) | bp(2,1)]  = [excl(1) | excl(0)]
+    uint32_t s0 = box_plus_half2(a1, v0_1);
+    // [bp(1,0) | bp(0,1)]  = [excl(2) | excl(2)] (low)
+    uint32_t s1 = box_plus_half2(a0, v0_1);
+    // bp(2,1)  = excl(0)
+    excl[0] = (uint16_t)(s0);
+    // bp(2,0)  = excl(1)
+    excl[1] = (uint16_t)(s0 >> 16);
+    // bp(0,1)  = excl(2)
+    excl[2] = (uint16_t)(s1);
 }
 
 // Degree 4: 3 box_plus_half2 ops (was 8 scalar ops)
 __device__ __forceinline__ void bp_tree_4(const uint16_t* v2c, uint16_t* excl) {
-    uint32_t a0 = bp_pack(v2c[0], v2c[1]);     // [v1 | v0]
-    uint32_t a1 = bp_pack(v2c[2], v2c[3]);     // [v3 | v2]
-    uint32_t BP_13_02 = box_plus_half2(a1, a0);          // [bp(1,3) | bp(0,2)]
-    uint32_t BP_02_13 = bp_swap_hl(BP_13_02);            // [bp(0,2) | bp(1,3)]
-    uint32_t BP_023_123 = box_plus_half2(BP_02_13, a1);  // [bp(0,2,3) | bp(1,2,3)]
-    uint32_t BP_012_013 = box_plus_half2(BP_02_13, a0);  // [bp(0,1,2) | bp(0,1,3)]
-    excl[0] = (uint16_t)(BP_023_123);          // bp(1,2,3)
-    excl[1] = (uint16_t)(BP_023_123 >> 16);    // bp(0,2,3)
-    excl[2] = (uint16_t)(BP_012_013);          // bp(0,1,3)
-    excl[3] = (uint16_t)(BP_012_013 >> 16);    // bp(0,1,2)
+    // [v1 | v0]
+    uint32_t a0 = bp_pack(v2c[0], v2c[1]);
+    // [v3 | v2]
+    uint32_t a1 = bp_pack(v2c[2], v2c[3]);
+    // [bp(1,3) | bp(0,2)]
+    uint32_t BP_13_02 = box_plus_half2(a1, a0);
+    // [bp(0,2) | bp(1,3)]
+    uint32_t BP_02_13 = bp_swap_hl(BP_13_02);
+    // [bp(0,2,3) | bp(1,2,3)]
+    uint32_t BP_023_123 = box_plus_half2(BP_02_13, a1);
+    // [bp(0,1,2) | bp(0,1,3)]
+    uint32_t BP_012_013 = box_plus_half2(BP_02_13, a0);
+    // bp(1,2,3)
+    excl[0] = (uint16_t)(BP_023_123);
+    // bp(0,2,3)
+    excl[1] = (uint16_t)(BP_023_123 >> 16);
+    // bp(0,1,3)
+    excl[2] = (uint16_t)(BP_012_013);
+    // bp(0,1,2)
+    excl[3] = (uint16_t)(BP_012_013 >> 16);
 }
 
 // Degree 5: 5 box_plus_half2 ops (was 11 scalar ops)
 __device__ __forceinline__ void bp_tree_5(const uint16_t* v2c, uint16_t* excl) {
-    uint32_t a0 = bp_pack(v2c[0], v2c[1]);     // [v1 | v0]
-    uint32_t a1 = bp_pack(v2c[2], v2c[3]);     // [v3 | v2]
-    uint32_t a2 = bp_dup_low(v2c[4]);           // [v4 | v4]
+    // [v1 | v0]
+    uint32_t a0 = bp_pack(v2c[0], v2c[1]);
+    // [v3 | v2]
+    uint32_t a1 = bp_pack(v2c[2], v2c[3]);
+    // [v4 | v4]
+    uint32_t a2 = bp_dup_low(v2c[4]);
     uint32_t BP_13_02     = box_plus_half2(a1, a0);
     uint32_t BP_02_13     = bp_swap_hl(BP_13_02);
     uint32_t BP_024_134   = box_plus_half2(BP_02_13, a2);
@@ -1781,10 +1837,14 @@ __device__ __forceinline__ void bp_tree_4_h2(const uint32_t* v2c, uint32_t* excl
     // Use forward/backward prefix for efficiency
     uint32_t s02 = box_plus_half2(v2c[0], v2c[2]);
     uint32_t s13 = box_plus_half2(v2c[1], v2c[3]);
-    excl[0] = box_plus_half2(s13, v2c[2]);    // bp(1,2,3)
-    excl[1] = box_plus_half2(s02, v2c[3]);    // bp(0,2,3)
-    excl[2] = box_plus_half2(s13, v2c[0]);    // bp(0,1,3)
-    excl[3] = box_plus_half2(s02, v2c[1]);    // bp(0,1,2)
+    // bp(1,2,3)
+    excl[0] = box_plus_half2(s13, v2c[2]);
+    // bp(0,2,3)
+    excl[1] = box_plus_half2(s02, v2c[3]);
+    // bp(0,1,3)
+    excl[2] = box_plus_half2(s13, v2c[0]);
+    // bp(0,1,2)
+    excl[3] = box_plus_half2(s02, v2c[1]);
 }
 
 __device__ __forceinline__ void bp_tree_5_h2(const uint32_t* v2c, uint32_t* excl) {
@@ -1793,11 +1853,16 @@ __device__ __forceinline__ void bp_tree_5_h2(const uint32_t* v2c, uint32_t* excl
     uint32_t s0123 = box_plus_half2(s01, s23);
     uint32_t s014 = box_plus_half2(s01, v2c[4]);
     uint32_t s234 = box_plus_half2(s23, v2c[4]);
-    excl[0] = box_plus_half2(s234, v2c[1]);    // bp(1,2,3,4)
-    excl[1] = box_plus_half2(s234, v2c[0]);    // bp(0,2,3,4)
-    excl[2] = box_plus_half2(s014, v2c[3]);    // bp(0,1,3,4)
-    excl[3] = box_plus_half2(s014, v2c[2]);    // bp(0,1,2,4)
-    excl[4] = s0123;                            // bp(0,1,2,3)
+    // bp(1,2,3,4)
+    excl[0] = box_plus_half2(s234, v2c[1]);
+    // bp(0,2,3,4)
+    excl[1] = box_plus_half2(s234, v2c[0]);
+    // bp(0,1,3,4)
+    excl[2] = box_plus_half2(s014, v2c[3]);
+    // bp(0,1,2,4)
+    excl[3] = box_plus_half2(s014, v2c[2]);
+    // bp(0,1,2,3)
+    excl[4] = s0123;
 }
 
 __device__ __forceinline__ void bp_tree_6_h2(const uint32_t* v2c, uint32_t* excl) {
@@ -2004,7 +2069,8 @@ static int get_lifting_set_idx(int Z) {
             }
         }
     }
-    return 1;  // Default to set 1 (Z_ref=384)
+    // Default to set 1 (Z_ref=384)
+    return 1;
 }
 
 // ============================================================================
@@ -2013,22 +2079,32 @@ static int get_lifting_set_idx(int Z) {
 
 // Platform detection for adaptive kernel selection
 enum class DecoderPlatform {
-    GH200,          // 132 SMs, high compute, HBM3
-    DGX_SPARK,      // 48 SMs, Grace Blackwell
-    RTX_4090,       // 128 SMs, consumer
-    RTX_3090,       // 82 SMs, consumer
-    DRIVE_THOR,     // 20 SMs, automotive
-    DRIVE_ORIN,     // 16 SMs, automotive
+    // 132 SMs, high compute, HBM3
+    GH200,
+    // 48 SMs, Grace Blackwell
+    DGX_SPARK,
+    // 128 SMs, consumer
+    RTX_4090,
+    // 82 SMs, consumer
+    RTX_3090,
+    // 20 SMs, automotive
+    DRIVE_THOR,
+    // 16 SMs, automotive
+    DRIVE_ORIN,
     OTHER
 };
 
 struct PlatformConfig {
     DecoderPlatform platform;
     int sm_count;
-    int max_shmem_per_block;  // Max dynamic shared memory per block (bytes, opt-in)
-    int optimal_batch;       // Optimal batch size for this platform
-    int kernel_variant;      // 0=x1, 1=x2
-    int default_max_iter;    // Platform-aware iteration limit
+    // Max dynamic shared memory per block (bytes, opt-in)
+    int max_shmem_per_block;
+    // Optimal batch size for this platform
+    int optimal_batch;
+    // 0=x1, 1=x2
+    int kernel_variant;
+    // Platform-aware iteration limit
+    int default_max_iter;
 };
 
 static PlatformConfig detect_platform() {
@@ -2050,15 +2126,18 @@ static PlatformConfig detect_platform() {
     if (cfg.sm_count >= 100) {
         // GH200 or similar high-end
         cfg.platform = DecoderPlatform::GH200;
-        cfg.optimal_batch = 240;  // 4 CBs/block * 60 blocks
-        cfg.kernel_variant = 1;   // half2 x2
+        // 4 CBs/block * 60 blocks
+        cfg.optimal_batch = 240;
+        // half2 x2
+        cfg.kernel_variant = 1;
         cfg.default_max_iter = 6;
     } else if (cfg.sm_count >= 80) {
         // RTX 3090/4090 class or DGX Spark
         if (prop.major >= 9) {
             cfg.platform = DecoderPlatform::DGX_SPARK;
             cfg.optimal_batch = 48;
-            cfg.kernel_variant = 1;  // half2 x2
+            // half2 x2
+            cfg.kernel_variant = 1;
             cfg.default_max_iter = 6;
         } else {
             cfg.platform = DecoderPlatform::RTX_4090;
@@ -2077,17 +2156,26 @@ static PlatformConfig detect_platform() {
         cfg.platform = DecoderPlatform::DRIVE_THOR;
         cfg.optimal_batch = 8;
         cfg.kernel_variant = 1;
-        cfg.default_max_iter = 4;  // Power-constrained
+        // Power-constrained
+        cfg.default_max_iter = 4;
     } else {
         // DRIVE Orin or smaller
         cfg.platform = DecoderPlatform::DRIVE_ORIN;
         cfg.optimal_batch = 4;
-        cfg.kernel_variant = 0;   // x1 for lowest latency
-        cfg.default_max_iter = 3; // Aggressive early termination
+        // x1 for lowest latency
+        cfg.kernel_variant = 0;
+        // Aggressive early termination
+        cfg.default_max_iter = 3;
     }
 
     return cfg;
 }
+
+// Packed edge entries {col * Z + shift, Z - shift} of one base graph and lifting size for the split decode kernel,
+// which receives the table by value in its kernel parameters.
+struct ldpc_split_edge_table {
+    uint32_t entries[BG1_NNZ];
+};
 
 struct FlexibleLdpcDecoder {
     nr_ldpc_config_t config;
@@ -2095,16 +2183,19 @@ struct FlexibleLdpcDecoder {
 
     int base_graph;
     int Z;
-    int Z_ref;  // Reference Z for shift scaling
+    // Reference Z for shift scaling
+    int Z_ref;
     int Kb;
     int N;
-    int M;          // Number of parity rows (used for rate-adaptive norm)
+    // Number of parity rows (used for rate-adaptive norm)
+    int M;
     int nnz;
     int max_deg;
     int K_bits;
     int K_words;
     int N_llrs;
-    float effective_scale;  // Actual scale factor used (may be rate-adaptive)
+    // Actual scale factor used (may be rate-adaptive)
+    float effective_scale;
 
     // Platform-specific configuration (queried at creation)
     PlatformConfig platform_cfg;
@@ -2112,11 +2203,14 @@ struct FlexibleLdpcDecoder {
     // Pre-scaled shifts for current Z (stored on device).
     // Preallocated at create to BG1_NNZ (largest graph); configure only H2D-updates.
     int16_t* d_scaled_shifts;
-    int      scaled_shifts_capacity; // elements, fixed at BG1_NNZ after create
+    // elements, fixed at BG1_NNZ after create
+    int      scaled_shifts_capacity;
 
     // Working memory (FP32 decoder - single buffer for non-E2E path)
-    __half* d_app;      // APP LLRs: N * Z per codeword
-    __half* d_c2v;      // C2V messages: M * max_deg * Z per codeword
+    // APP LLRs: N * Z per codeword
+    __half* d_app;
+    // C2V messages: M * max_deg * Z per codeword
+    __half* d_c2v;
     // Capacities are tracked per buffer: a total-size gate can under-allocate one buffer when the
     // app/c2v proportions change (e.g. BG1 vs BG2) while the sum still fits, and it forces
     // needless realloc churn in the hot decode path.
@@ -2126,35 +2220,53 @@ struct FlexibleLdpcDecoder {
     // Working memory (FP16 decoder - TRIPLE-BUFFERED for E2E GPU-resident path)
     // This prevents race conditions where decode N+1 clears workspace while decode N is still running
     static constexpr int NUM_WORKSPACE_BUFFERS = 3;
-    __half* d_app_half[NUM_WORKSPACE_BUFFERS];      // APP LLRs for FP16 E2E decoder
-    __half* d_c2v_half[NUM_WORKSPACE_BUFFERS];      // C2V messages for FP16 E2E decoder
+    // APP LLRs for FP16 E2E decoder
+    __half* d_app_half[NUM_WORKSPACE_BUFFERS];
+    // C2V messages for FP16 E2E decoder
+    __half* d_c2v_half[NUM_WORKSPACE_BUFFERS];
     size_t app_half_capacity;
     size_t c2v_half_capacity;
-    int current_workspace_buf;  // Rotating buffer index (0, 1, 2)
-    cudaEvent_t workspace_complete[NUM_WORKSPACE_BUFFERS];  // Completion events for each buffer
+    // Rotating buffer index (0, 1, 2)
+    int current_workspace_buf;
+    // Completion events for each buffer
+    cudaEvent_t workspace_complete[NUM_WORKSPACE_BUFFERS];
 
     // Iteration tracking (shared across all decode modes)
-    int* d_iterations;          // Device buffer for per-CB iteration counts
-    int* h_iterations;          // Host buffer for per-CB iteration counts
-    int iterations_buffer_size; // Current buffer size in elements
-    float last_avg_iterations;  // Last computed average iterations
+    // Device buffer for per-CB iteration counts
+    int* d_iterations;
+    // Host buffer for per-CB iteration counts
+    int* h_iterations;
+    // Current buffer size in elements
+    int iterations_buffer_size;
+    // Last computed average iterations
+    float last_avg_iterations;
 
     // CRC results tracking (reuse kernel CRC computation)
-    int* d_crc_results;         // Device buffer for per-CB CRC results
-    int* h_crc_results;         // Host buffer for per-CB CRC results
-    int crc_results_buffer_size; // Current buffer size in elements
+    // Device buffer for per-CB CRC results
+    int* d_crc_results;
+    // Host buffer for per-CB CRC results
+    int* h_crc_results;
+    // Current buffer size in elements
+    int crc_results_buffer_size;
 
     // Deferred iteration stats (async D2H without blocking decode)
-    cudaEvent_t iteration_stats_event;  // Event to sync on for deferred stats
-    bool iteration_stats_pending;       // True if D2H copy issued but not yet read
-    int iteration_stats_count;          // Number of codewords in pending stats
-    bool deferred_stats_enabled;        // Whether deferred mode is active
-    int iteration_stats_flush_count;    // >0: stats D2H postponed; ldpc_decoder_flush_iteration_stats enqueues it
+    // Event to sync on for deferred stats
+    cudaEvent_t iteration_stats_event;
+    // True if D2H copy issued but not yet read
+    bool iteration_stats_pending;
+    // Number of codewords in pending stats
+    int iteration_stats_count;
+    // Whether deferred mode is active
+    bool deferred_stats_enabled;
+    // >0: stats D2H postponed; ldpc_decoder_flush_iteration_stats enqueues it
+    int iteration_stats_flush_count;
 
     // OPTIMIZATION: Cache last config to avoid per-slot malloc/free/memcpy
     // The shift table only depends on base_graph and Z
-    int cached_base_graph;      // -1 = not cached
-    int cached_Z;               // -1 = not cached
+    // -1 = not cached
+    int cached_base_graph;
+    // -1 = not cached
+    int cached_Z;
 
     // Versioned shift tables: a ring of immutable snapshots, one per
     // configuration change, plus pinned staging for the uploads.
@@ -2186,10 +2298,9 @@ struct FlexibleLdpcDecoder {
     int          shift_slot_current;
     cudaStream_t last_decode_stream;
     int16_t*     h_shifts_staging;
-    // Packed per-Z edge table of the split kernel ({col*Z+shift, Z-shift}): pinned staging per shift slot, uploaded
-    // into the constant-memory snapshot ring d_split_edge_slots[slot]. split_edge_slot < 0: no table uploaded.
-    uint32_t* h_split_edges_staging;
-    int       split_edge_slot;
+    // Packed edge table of the split kernel for the current base graph and lifting size, passed to each launch.
+    ldpc_split_edge_table split_edges;
+    bool                  split_edges_valid;
     // Recorded after each slot upload; decode streams wait on it device-side so
     // a decode issued on a different stream than the upload cannot launch ahead
     // of the table it captured. Waiting is a no-op once the copy has completed.
@@ -2197,20 +2308,34 @@ struct FlexibleLdpcDecoder {
     bool         shift_ready_recorded;
 
     // Cache for layered shmem probes (avoid per-batch cudaFuncSetAttribute)
-    bool layered_half2_shmem_ok;      // true if 2-CB FULL_SHMEM kernel fits
-    bool layered_half_shmem_ok;       // true if 1-CB FULL_SHMEM kernel fits
-    bool boxplus_half2_shmem_ok;      // true if 2-CB boxplus FULL_SHMEM kernel fits
-    bool boxplus_half_shmem_ok;       // true if 1-CB boxplus FULL_SHMEM kernel fits
-    bool last_direct_split;           // last direct decode used the two-CB split kernel
-    int  last_direct_ws_buf;          // its workspace buffer index
-    const int* last_direct_rm_lengths; // its per-codeblock rate-matched lengths (device)
-    int  last_direct_N_cb;            // its circular-buffer length
-    int  last_direct_k0;              // its starting position
-    bool layered_half2_shmem_probed;  // true if we've already probed
-    int shmem_mode;                   // -1=auto, 0=force low-shmem, 1=prefer full-shmem
-    int one_cb_max_cbs;               // >=0 overrides 1-CB/2-CB switch threshold
-    int c2v_mode;                     // -1=auto, 0=force per-edge C2V, 1=force compressed C2V
-    int app_cache_cols;               // 0=auto, otherwise cache this many APP columns in 1-CB kernels
+    // true if 2-CB FULL_SHMEM kernel fits
+    bool layered_half2_shmem_ok;
+    // true if 1-CB FULL_SHMEM kernel fits
+    bool layered_half_shmem_ok;
+    // true if 2-CB boxplus FULL_SHMEM kernel fits
+    bool boxplus_half2_shmem_ok;
+    // true if 1-CB boxplus FULL_SHMEM kernel fits
+    bool boxplus_half_shmem_ok;
+    // last direct decode used the two-CB split kernel
+    bool last_direct_split;
+    // its workspace buffer index
+    int  last_direct_ws_buf;
+    // its per-codeblock rate-matched lengths (device)
+    const int* last_direct_rm_lengths;
+    // its circular-buffer length
+    int  last_direct_N_cb;
+    // its starting position
+    int  last_direct_k0;
+    // true if we've already probed
+    bool layered_half2_shmem_probed;
+    // -1=auto, 0=force low-shmem, 1=prefer full-shmem
+    int shmem_mode;
+    // >=0 overrides 1-CB/2-CB switch threshold
+    int one_cb_max_cbs;
+    // -1=auto, 0=force per-edge C2V, 1=force compressed C2V
+    int c2v_mode;
+    // 0=auto, otherwise cache this many APP columns in 1-CB kernels
+    int app_cache_cols;
 
 };
 
@@ -2218,14 +2343,16 @@ struct FlexibleLdpcDecoder {
 // Optimized Layered Decoding Kernel (processes 2 codewords per block)
 // ============================================================================
 
-template<int BG>  // 1 or 2
+// 1 or 2
+template<int BG>
 __global__ void __launch_bounds__(384, 2)
 ldpc_decode_layered_x2_kernel(
     const float* __restrict__ d_channel_llrs,
     __half* __restrict__ d_app,
     __half* __restrict__ d_c2v,
     uint32_t* __restrict__ d_output,
-    const int16_t* __restrict__ d_scaled_shifts,  // Pre-scaled shifts for current Z
+    // Pre-scaled shifts for current Z
+    const int16_t* __restrict__ d_scaled_shifts,
     int Z,
     int N,
     int M,
@@ -2236,19 +2363,26 @@ ldpc_decode_layered_x2_kernel(
     int output_stride,
     int max_iterations,
     __half scale,
-    __half offset,  // Offset min-sum parameter
+    // Offset min-sum parameter
+    __half offset,
     __half clamp,
     int num_cbs,
-    int* __restrict__ d_iterations = nullptr,  // Optional: output iterations per CB
-    bool crc_early_termination = true,         // Enable CRC-based early termination
-    __half confidence_threshold = __float2half(0.25f),  // Confidence threshold for CRC check
-    int crc_check_bits = 0,  // Number of bits to CRC check (K - filler bits). 0 = use Kb*Z
-    int crc_type = 3  // CRC type: 0=none, 1=CRC16, 2=CRC24A, 3=CRC24B (LDPC_CRC_24B_INTERNAL)
+    // Optional: output iterations per CB
+    int* __restrict__ d_iterations = nullptr,
+    // Enable CRC-based early termination
+    bool crc_early_termination = true,
+    // Confidence threshold for CRC check
+    __half confidence_threshold = __float2half(0.25f),
+    // Number of bits to CRC check (K - filler bits). 0 = use Kb*Z
+    int crc_check_bits = 0,
+    // CRC type: 0=none, 1=CRC16, 2=CRC24A, 3=CRC24B (LDPC_CRC_24B_INTERNAL)
+    int crc_type = 3
 ) {
     // Shared memory for confidence-based early termination
     // s_uncertain[i] = 1 if codeword i has any info bit with |APP| < threshold
     __shared__ uint32_t s_uncertain[2];
-    __shared__ int s_final_iter;  // Track when convergence happens
+    // Track when convergence happens
+    __shared__ int s_final_iter;
     // CRC results for both codewords (set by thread 0 during CRC computation)
     __shared__ uint32_t s_crc_result[2];
 
@@ -2296,7 +2430,7 @@ ldpc_decode_layered_x2_kernel(
         }
     }
 
-    // Skip C2V zero-initialization — iteration 0 never reads C2V (see below).
+    // Skip C2V zero-initialization: iteration 0 never reads C2V (see below).
 
     // Initialize final iteration counter
     if (tid == 0) {
@@ -2597,7 +2731,7 @@ ldpc_decode_layered_x2_kernel(
 // 1-CB Scalar Kernel: Higher occupancy for small batch sizes
 // Processes 1 codeword per block with scalar __half arithmetic.
 // Half the shared memory of the 2-CB kernel → more blocks per SM.
-// No index caches — recomputes from __constant__ memory.
+// No index caches: recomputes from __constant__ memory.
 // ============================================================================
 
 template<int BG, bool FULL_SHMEM = true>
@@ -2708,7 +2842,8 @@ ldpc_decode_layered_half_kernel(
 
             // PASS 1: Compute V2C and find min1/min2/sign
             constexpr int H_MAX_DEG = (BG == 1) ? 19 : 10;
-            uint32_t v2c_cache_raw[H_MAX_DEG];  // Store __half as uint16_t in low bits
+            // Store __half as uint16_t in low bits
+            uint32_t v2c_cache_raw[H_MAX_DEG];
 
             uint32_t sign_bits = 0;
             __half min1 = large, min2 = large;
@@ -2966,22 +3101,30 @@ ldpc_decode_layered_half2_kernel(
     __half offset,
     __half clamp,
     int num_cbs,
-    int* __restrict__ d_iterations = nullptr,  // Optional: output iterations per CB
-    bool crc_early_termination = true,         // Enable CRC-based early termination
-    __half confidence_threshold = __float2half(0.25f),  // Confidence threshold for CRC check
-    int crc_check_bits = 0,  // Number of bits to CRC check (K - filler bits). 0 = use Kb*Z
-    int crc_type = 3,  // CRC type: 0=none, 1=CRC16, 2=CRC24A, 3=CRC24B (LDPC_CRC_24B_INTERNAL)
-    int* __restrict__ d_crc_results = nullptr,  // Optional: output CRC results per CB
-    int filler_start = 0,  // Start position of filler bits in buffer (= num_info_bits = K)
-    int filler_count = 0   // Number of filler bits (= F = Kb*Z - K). 0 = no filler
+    // Optional: output iterations per CB
+    int* __restrict__ d_iterations = nullptr,
+    // Enable CRC-based early termination
+    bool crc_early_termination = true,
+    // Confidence threshold for CRC check
+    __half confidence_threshold = __float2half(0.25f),
+    // Number of bits to CRC check (K - filler bits). 0 = use Kb*Z
+    int crc_check_bits = 0,
+    // CRC type: 0=none, 1=CRC16, 2=CRC24A, 3=CRC24B (LDPC_CRC_24B_INTERNAL)
+    int crc_type = 3,
+    // Optional: output CRC results per CB
+    int* __restrict__ d_crc_results = nullptr,
+    // Start position of filler bits in buffer (= num_info_bits = K)
+    int filler_start = 0,
+    // Number of filler bits (= F = Kb*Z - K). 0 = no filler
+    int filler_count = 0
 ) {
     // Shared memory for CRC early termination
     __shared__ int s_final_iter;
     __shared__ uint32_t s_crc_result[2];
 
     // Dynamic shared memory for APP values.
-    // FULL_SHMEM=true:  ALL columns (N * Z) — no global APP access during iteration
-    // FULL_SHMEM=false: Info columns only (Kb * Z) — parity columns use global d_app
+    // FULL_SHMEM=true:  ALL columns (N * Z): no global APP access during iteration
+    // FULL_SHMEM=false: Info columns only (Kb * Z): parity columns use global d_app
     extern __shared__ char s_dynamic[];
     const int shmem_cols = FULL_SHMEM ? N : Kb;
     __half* s_app_0 = reinterpret_cast<__half*>(s_dynamic);
@@ -3059,7 +3202,7 @@ ldpc_decode_layered_half2_kernel(
     // Sync to ensure all threads see shared memory APP initialization
     __syncthreads();
 
-    // Skip C2V zero-initialization — iteration 0 never reads C2V (see below).
+    // Skip C2V zero-initialization: iteration 0 never reads C2V (see below).
 
     // Initialize final iteration counter
     if (tid == 0) {
@@ -3098,7 +3241,8 @@ ldpc_decode_layered_half2_kernel(
             // On iter 0, C2V is zero so V2C = APP directly (skip global reads)
             // Cache V2C values in registers to avoid reloading in pass 2
             constexpr int H2_MAX_DEG = (BG == 1) ? 19 : 10;
-            uint32_t v2c_cache[H2_MAX_DEG];  // Packed half2 V2C values
+            // Packed half2 V2C values
+            uint32_t v2c_cache[H2_MAX_DEG];
 
             uint32_t sign_bits0 = 0, sign_bits1 = 0;
             __half min1_0 = large, min2_0 = large, min1_1 = large, min2_1 = large;
@@ -3209,7 +3353,7 @@ ldpc_decode_layered_half2_kernel(
                 c2v0[c2v_idx] = new_c2v0;
 
                 if (FULL_SHMEM) {
-                    // All columns in shared memory — no global writes during iteration
+                    // All columns in shared memory: no global writes during iteration
                     s_app_0[app_idx] = new_app0;
                     if (cb1_valid) s_app_1[app_idx] = new_app1;
                 } else {
@@ -3555,7 +3699,8 @@ ldpc_decode_boxplus_half_kernel(
 
     // V2C cache arrays for compressed C2V min-sum
     constexpr int BP_MAX_DEG = (BG == 1) ? 19 : 10;
-    uint16_t v2c_cache_raw[BP_MAX_DEG]; // Cached V2C as raw uint16_t bits
+    // Cached V2C as raw uint16_t bits
+    uint16_t v2c_cache_raw[BP_MAX_DEG];
 
     // Layered box-plus (min.xorsign.abs) decoding iterations
     int final_iter = max_iterations;
@@ -3573,7 +3718,7 @@ ldpc_decode_boxplus_half_kernel(
                 old_summary = c2v_comp[row * Z + tid];
             }
 
-            // PASS 1: Compute V2C, cache it, track min1/min2/sign — all fused
+            // PASS 1: Compute V2C, cache it, track min1/min2/sign: all fused
             __half v2c_min1_abs = __float2half(65504.0f);
             __half v2c_min2_abs = __float2half(65504.0f);
             int v2c_min1_idx = 0;
@@ -3959,418 +4104,6 @@ static void init_split_host_graph_tables()
     cudaMemcpyFromSymbol(h_bg1_col_host, d_bg1_col, sizeof(h_bg1_col_host));
     cudaMemcpyFromSymbol(h_bg2_col_host, d_bg2_col, sizeof(h_bg2_col_host));
     done = true;
-}
-
-// BG1/Z384 direct-rate-match 1-CB compressed-C2V kernel.
-// Fuses APP initialization with no-repetition deinterleave/descramble/rate-dematch.
-// ROW_PREFETCH: prefetch the next row's C2V summary during the current row's edge
-// processing so the global-memory latency overlaps compute (C2V slots are strictly
-// per-thread, so the early load is hazard-free), and drop the redundant
-// __threadfence_block (subsumed by __syncthreads). Selected via OCUDU_LDPC_DIRECT_OPT.
-template<bool OFFSET_ZERO = true, bool ROW_PREFETCH = false>
-__global__ void __launch_bounds__(384, 2)
-ldpc_decode_boxplus_bg1_z384_direct_kernel(
-    const __half* __restrict__ d_rate_matched_llrs,
-    __half* __restrict__ d_app,
-    __half* __restrict__ d_c2v,
-    uint32_t* __restrict__ d_output,
-    int output_stride,
-    int max_iterations,
-    __half scale,
-    __half offset,
-    __half clamp,
-    int num_cbs,
-    int Q_m,
-    int N_cb,
-    int k0,
-    const int* __restrict__ d_rm_lengths,
-    const unsigned int* __restrict__ d_rm_offsets,
-    const unsigned int* __restrict__ d_scramble_seq,
-    int scramble_offset,
-    int* __restrict__ d_iterations,
-    bool crc_early_termination,
-    int crc_check_bits,
-    int crc_type,
-    int* __restrict__ d_crc_results,
-    int filler_start,
-    int filler_count,
-    int app_cache_cols,
-    uint8_t* __restrict__ d_tb_output = nullptr,
-    int tb_bits = 0,
-    int tb_cb_info_bits = 0)
-{
-    constexpr int Z = 384;
-    constexpr int N = BG1_N;
-    constexpr int M = BG1_M;
-    constexpr int Kb = BG1_KB;
-
-    __shared__ int s_final_iter;
-    __shared__ uint32_t s_crc_result;
-
-    extern __shared__ char s_dynamic[];
-    int shmem_cols = app_cache_cols;
-    if (shmem_cols < Kb) shmem_cols = Kb;
-    if (shmem_cols > N) shmem_cols = N;
-    __half* s_app = reinterpret_cast<__half*>(s_dynamic);
-
-    int cb_idx = blockIdx.x;
-    if (cb_idx >= num_cbs) return;
-
-    int tid = threadIdx.x;
-    if (tid >= Z) return;
-
-    c2v_compressed_half* c2v_comp = reinterpret_cast<c2v_compressed_half*>(d_c2v) + cb_idx * M * Z;
-    uint32_t* output = d_output + cb_idx * output_stride;
-    __half* app_global = d_app + cb_idx * N * Z;
-
-    __half zero = __float2half(0.0f);
-    __half large = __float2half(1e4f);
-
-    for (int col = 0; col < N; col++) {
-        int idx = col * Z + tid;
-        __half llr = load_direct_rm_llr_bg1_z384(d_rate_matched_llrs,
-                                                 d_rm_lengths,
-                                                 d_rm_offsets,
-                                                 d_scramble_seq,
-                                                 scramble_offset,
-                                                 cb_idx,
-                                                 idx,
-                                                 Q_m,
-                                                 N_cb,
-                                                 k0,
-                                                 filler_start,
-                                                 filler_count,
-                                                 zero,
-                                                 large,
-                                                 clamp);
-
-        if (col < shmem_cols) {
-            s_app[idx] = llr;
-        } else {
-            app_global[idx] = llr;
-        }
-    }
-
-    __syncthreads();
-
-    if (tid == 0) {
-        s_final_iter = max_iterations;
-    }
-
-    constexpr int BP_MAX_DEG = BG1_MAX_DEG;
-    uint16_t v2c_cache_raw[BP_MAX_DEG];
-
-    int final_iter = max_iterations;
-    for (int iter = 0; iter < max_iterations; iter++) {
-        c2v_compressed_half prefetched_summary;
-        if (ROW_PREFETCH && iter > 0) {
-            prefetched_summary = c2v_comp[tid];
-        }
-        for (int row = 0; row < M; row++) {
-            int row_start = d_bg1_row_ptr[row];
-            int row_end = d_bg1_row_ptr[row + 1];
-            int degree = row_end - row_start;
-
-            c2v_compressed_half old_summary;
-            if (iter > 0) {
-                if constexpr (ROW_PREFETCH) {
-                    old_summary = prefetched_summary;
-                    if (row + 1 < M) {
-                        prefetched_summary = c2v_comp[(row + 1) * Z + tid];
-                    }
-                } else {
-                    old_summary = c2v_comp[row * Z + tid];
-                }
-            }
-
-            __half v2c_min1_abs = __float2half(65504.0f);
-            __half v2c_min2_abs = __float2half(65504.0f);
-            int v2c_min1_idx = 0;
-            uint32_t v2c_sign_bits = 0;
-
-            // ROW_PREFETCH variant fully unrolls over the compile-time max degree with
-            // predication so v2c_cache_raw indices are compile-time constants and the
-            // cache is register-allocated instead of spilled to local memory (stack).
-            auto v2c_edge_body = [&](int e) {
-                int col = d_bg1_col[row_start + e];
-                int shift = d_bg1_shifts_z384[row_start + e];
-                int shifted_z = tid + shift;
-                if (shifted_z >= Z) shifted_z -= Z;
-                int llr_pos = col * Z + shifted_z;
-
-                __half app_val = (col < shmem_cols) ? s_app[llr_pos] : app_global[llr_pos];
-                __half v2c_val;
-                if (iter == 0) {
-                    v2c_val = app_val;
-                } else {
-                    uint32_t old_meta = old_summary.meta;
-                    uint32_t old_sign_bits = c2v_meta_sign_bits(old_meta);
-                    int old_min1_idx = c2v_meta_min1_idx(old_meta);
-                    int old_sign_parity = c2v_meta_sign_parity(old_meta);
-                    __half old_mag = (e == old_min1_idx) ? old_summary.min2 : old_summary.min1;
-                    int old_sign = old_sign_parity ^ ((old_sign_bits >> e) & 1);
-                    uint16_t mag_raw = *reinterpret_cast<uint16_t*>(&old_mag);
-                    uint16_t old_c2v_raw = old_sign ? (mag_raw | 0x8000) : mag_raw;
-                    __half old_c2v = *reinterpret_cast<__half*>(&old_c2v_raw);
-                    v2c_val = __hsub(app_val, old_c2v);
-                }
-
-                uint16_t raw = *reinterpret_cast<uint16_t*>(&v2c_val);
-                v2c_cache_raw[e] = raw;
-                v2c_sign_bits |= ((raw >> 15) << e);
-                __half v2c_abs = __habs(v2c_val);
-                if (__hlt(v2c_abs, v2c_min1_abs)) {
-                    v2c_min2_abs = v2c_min1_abs;
-                    v2c_min1_abs = v2c_abs;
-                    v2c_min1_idx = e;
-                } else if (__hlt(v2c_abs, v2c_min2_abs)) {
-                    v2c_min2_abs = v2c_abs;
-                }
-            };
-            if constexpr (ROW_PREFETCH) {
-                #pragma unroll
-                for (int e = 0; e < BP_MAX_DEG; e++) {
-                    if (e >= degree) {
-                        break;
-                    }
-                    v2c_edge_body(e);
-                }
-            } else {
-                #pragma unroll 8
-                for (int e = 0; e < degree; e++) {
-                    v2c_edge_body(e);
-                }
-            }
-            if (__heq(v2c_min2_abs, __float2half(65504.0f))) v2c_min2_abs = v2c_min1_abs;
-            int v2c_sign_parity = __popc(v2c_sign_bits) & 1;
-
-            __half scaled_min1, scaled_min2;
-            if constexpr (OFFSET_ZERO) {
-                scaled_min1 = __hmul(scale, v2c_min1_abs);
-                scaled_min2 = __hmul(scale, v2c_min2_abs);
-            } else {
-                scaled_min1 = __hmax(__hsub(__hmul(scale, v2c_min1_abs), offset), zero);
-                scaled_min2 = __hmax(__hsub(__hmul(scale, v2c_min2_abs), offset), zero);
-                scaled_min1 = __hmin(scaled_min1, clamp);
-                scaled_min2 = __hmin(scaled_min2, clamp);
-            }
-
-            c2v_compressed_half new_summary;
-            new_summary.min1 = scaled_min1;
-            new_summary.min2 = scaled_min2;
-            new_summary.meta = c2v_pack_meta(v2c_sign_bits, v2c_min1_idx, v2c_sign_parity);
-            c2v_comp[row * Z + tid] = new_summary;
-
-            auto app_edge_body = [&](int e) {
-                int col = d_bg1_col[row_start + e];
-                int shift = d_bg1_shifts_z384[row_start + e];
-                int shifted_z = tid + shift;
-                if (shifted_z >= Z) shifted_z -= Z;
-                int app_idx = col * Z + shifted_z;
-
-                __half v2c_val = *reinterpret_cast<__half*>(&v2c_cache_raw[e]);
-                __half new_c2v;
-                if (degree == 1) {
-                    new_c2v = zero;
-                } else {
-                    __half mag = (e == v2c_min1_idx) ? scaled_min2 : scaled_min1;
-                    int result_sign = v2c_sign_parity ^ ((v2c_sign_bits >> e) & 1);
-                    uint16_t mag_raw = *reinterpret_cast<uint16_t*>(&mag);
-                    uint16_t c2v_raw = result_sign ? (mag_raw | 0x8000) : mag_raw;
-                    new_c2v = *reinterpret_cast<__half*>(&c2v_raw);
-                }
-
-                __half new_app = __hadd(v2c_val, new_c2v);
-                if (col < shmem_cols) {
-                    s_app[app_idx] = new_app;
-                } else {
-                    app_global[app_idx] = new_app;
-                }
-            };
-            if constexpr (ROW_PREFETCH) {
-                #pragma unroll
-                for (int e = 0; e < BP_MAX_DEG; e++) {
-                    if (e >= degree) {
-                        break;
-                    }
-                    app_edge_body(e);
-                }
-            } else {
-                #pragma unroll 8
-                for (int e = 0; e < degree; e++) {
-                    app_edge_body(e);
-                }
-            }
-
-            if constexpr (!ROW_PREFETCH) {
-                __threadfence_block();
-            }
-            __syncthreads();
-        }
-
-        if (crc_early_termination && crc_type != LDPC_CRC_NONE_INTERNAL) {
-            if (tid == 0) {
-                s_crc_result = 0xFFFFFFFF;
-            }
-            __syncthreads();
-
-            const int total_bits = (crc_check_bits > 0) ? crc_check_bits : (Kb * Z);
-            uint32_t polynomial;
-            uint32_t crc_highbit;
-            uint32_t crc_mask;
-            int crc_order;
-            if (crc_type == LDPC_CRC_16_INTERNAL) {
-                polynomial = 0x11021u;
-                crc_highbit = 1u << 16;
-                crc_mask = 0xFFFFu;
-                crc_order = 16;
-            } else if (crc_type == LDPC_CRC_24A_INTERNAL) {
-                polynomial = 0x1864CFBu;
-                crc_highbit = 1u << 24;
-                crc_mask = 0xFFFFFFu;
-                crc_order = 24;
-            } else {
-                polynomial = 0x1800063u;
-                crc_highbit = 1u << 24;
-                crc_mask = 0xFFFFFFu;
-                crc_order = 24;
-            }
-
-            constexpr int WARP_CRC_THRESHOLD = 4096;
-            if (total_bits < WARP_CRC_THRESHOLD) {
-                if (tid == 0) {
-                    uint32_t crc = 0;
-                    int col = 0, row = 0;
-                    for (int i = 0; i < total_bits; i++) {
-                        uint32_t bit = __hlt(s_app[col * Z + row], zero) ? 1u : 0u;
-                        crc = (crc << 1) | bit;
-                        if (crc & crc_highbit) crc ^= polynomial;
-                        if (++row >= Z) { row = 0; col++; }
-                    }
-                    s_crc_result = crc & crc_mask;
-                }
-            } else {
-                if (tid < 32) {
-                    const int lane_id = tid;
-                    int bits_per_lane = ((total_bits + 31) / 32 + 7) & ~7;
-                    int my_start = lane_id * bits_per_lane;
-                    int my_end = min(my_start + bits_per_lane, total_bits);
-                    int my_bits = max(my_end - my_start, 0);
-                    int my_bytes = (my_bits + 7) / 8;
-
-                    uint32_t my_crc = 0;
-                    int bit_pos = my_start;
-                    int bits_left = my_bits;
-                    while (bits_left >= 8) {
-                        uint8_t byte_val = 0;
-                        #pragma unroll
-                        for (int b = 0; b < 8; b++) {
-                            int col = bit_pos / Z;
-                            int row = bit_pos % Z;
-                            uint32_t bit = __hlt(s_app[col * Z + row], zero) ? 1u : 0u;
-                            byte_val = (byte_val << 1) | bit;
-                            bit_pos++;
-                        }
-                        if (crc_type == LDPC_CRC_24B_INTERNAL) {
-                            my_crc = (my_crc << 8) ^ d_crc24b_table_ldpc[((my_crc >> 16) ^ byte_val) & 0xFF];
-                        } else if (crc_type == LDPC_CRC_24A_INTERNAL) {
-                            my_crc = (my_crc << 8) ^ d_crc24a_table_ldpc[((my_crc >> 16) ^ byte_val) & 0xFF];
-                        } else {
-                            my_crc = (my_crc << 8) ^ d_crc16_table_ldpc[((my_crc >> 8) ^ byte_val) & 0xFF];
-                        }
-                        bits_left -= 8;
-                    }
-                    while (bits_left > 0) {
-                        int col = bit_pos / Z;
-                        int row = bit_pos % Z;
-                        uint32_t bit = __hlt(s_app[col * Z + row], zero) ? 1u : 0u;
-                        my_crc = (my_crc << 1) | bit;
-                        if (my_crc & crc_highbit) my_crc ^= polynomial;
-                        bit_pos++;
-                        bits_left--;
-                    }
-                    my_crc &= crc_mask;
-
-                    #pragma unroll
-                    for (int offset_lane = 1; offset_lane < 32; offset_lane *= 2) {
-                        uint32_t right_crc = __shfl_down_sync(0xFFFFFFFF, my_crc, offset_lane);
-                        int right_bytes = __shfl_down_sync(0xFFFFFFFF, my_bytes, offset_lane);
-                        if ((lane_id & (2 * offset_lane - 1)) == 0) {
-                            if (crc_type == LDPC_CRC_24B_INTERNAL) {
-                                my_crc = crc24b_shift_bytes(my_crc, right_bytes) ^ right_crc;
-                            } else if (crc_type == LDPC_CRC_24A_INTERNAL) {
-                                my_crc = crc24a_shift_bytes_ldpc(my_crc, right_bytes) ^ right_crc;
-                            } else {
-                                my_crc = crc16_shift_bytes_ldpc(my_crc, right_bytes) ^ right_crc;
-                            }
-                            my_bytes += right_bytes;
-                        }
-                    }
-
-                    if (lane_id == 0) s_crc_result = my_crc & crc_mask;
-                }
-            }
-            __syncthreads();
-
-            if (s_crc_result == 0) {
-                final_iter = iter + 1;
-                if (tid == 0) {
-                    s_final_iter = final_iter;
-                }
-                break;
-            }
-        }
-    }
-
-    __syncthreads();
-    final_iter = s_final_iter;
-
-    int lane_id = tid & 31;
-    for (int col = 0; col < Kb; col++) {
-        int flat_bit = col * Z + tid;
-        int word_idx = flat_bit / 32;
-        if (word_idx < output_stride) {
-            int bit = __hlt(s_app[col * Z + tid], zero) ? 1 : 0;
-            unsigned int ballot = __ballot_sync(0xFFFFFFFF, bit);
-            if (lane_id == 0) {
-                output[word_idx] = reverse_bits_within_bytes_u32(ballot);
-            }
-        }
-    }
-
-    if (d_iterations != nullptr && tid == 0) {
-        d_iterations[cb_idx] = final_iter;
-    }
-
-    if (d_crc_results != nullptr && tid == 0) {
-        d_crc_results[cb_idx] = s_crc_result;
-    }
-
-    // ---- Fused TB output (OCUDU_LDPC_FUSED_TB) ----
-    // Write this CB's info bits directly into the TB byte stream, replacing the
-    // desegment pass of desegment_and_crc_fused_kernel. The TB CRC runs as a tiny
-    // standalone kernel afterwards: the kernel boundary provides the global sync,
-    // so no per-block __threadfence/counter is needed here (a device fence after
-    // the decode's large write footprint measured ~50 us on GB10). Host only
-    // enables this when cb_info_bits and tb_bits are byte-aligned, so the
-    // byte-copy fast path applies. Byte semantics are identical to the deseg
-    // kernel's fast path: the packed output words are MSB-first byte streams.
-    if (d_tb_output != nullptr) {
-        // The packed output words were written by each warp's lane 0; make them
-        // visible block-wide before re-reading them as a byte stream.
-        __syncthreads();
-
-        int tb_offset_bits = cb_idx * tb_cb_info_bits;
-        int bits_to_copy = min(tb_cb_info_bits, tb_bits - tb_offset_bits);
-        if (bits_to_copy > 0) {
-            const uint8_t* src = (const uint8_t*)output;
-            int start_byte = tb_offset_bits >> 3;
-            int nof_bytes = bits_to_copy >> 3;
-            for (int b = tid; b < nof_bytes; b += Z) {
-                d_tb_output[start_byte + b] = src[b];
-            }
-        }
-    }
 }
 
 // ============================================================================
@@ -4905,18 +4638,21 @@ ldpc_decode_boxplus_half2_kernel(
     bool crc_early_termination = true,
     __half confidence_threshold = __float2half(0.25f),
     int crc_check_bits = 0,
-    int crc_type = 3,  // CRC type: 0=none, 1=CRC16, 2=CRC24A, 3=CRC24B (LDPC_CRC_24B_INTERNAL)
+    // CRC type: 0=none, 1=CRC16, 2=CRC24A, 3=CRC24B (LDPC_CRC_24B_INTERNAL)
+    int crc_type = 3,
     int* __restrict__ d_crc_results = nullptr,
-    int filler_start = 0,  // Start position of filler bits in buffer (= num_info_bits = K)
-    int filler_count = 0   // Number of filler bits (= F = Kb*Z - K). 0 = no filler
+    // Start position of filler bits in buffer (= num_info_bits = K)
+    int filler_start = 0,
+    // Number of filler bits (= F = Kb*Z - K). 0 = no filler
+    int filler_count = 0
 ) {
     // Shared memory for CRC early termination
     __shared__ uint32_t s_crc_result[2];
     __shared__ int s_final_iter;
 
     // Dynamic shared memory for APP values.
-    // FULL_SHMEM=true:  ALL columns (N * Z) — no global APP access during iteration
-    // FULL_SHMEM=false: Info columns only (Kb * Z) — parity columns use global d_app
+    // FULL_SHMEM=true:  ALL columns (N * Z): no global APP access during iteration
+    // FULL_SHMEM=false: Info columns only (Kb * Z): parity columns use global d_app
     extern __shared__ char s_dynamic[];
     const int shmem_cols = FULL_SHMEM ? N : Kb;
     __half* s_app_0 = reinterpret_cast<__half*>(s_dynamic);
@@ -5007,10 +4743,14 @@ ldpc_decode_boxplus_half2_kernel(
 
     // V2C cache (packed half2: CB0 in low, CB1 in high) and exclusion product
     constexpr int BP_MAX_DEG = (BG == 1) ? 19 : 10;
-    uint32_t v2c_cache[BP_MAX_DEG];   // packed V2C as half2
-    uint32_t excl_h2[BP_MAX_DEG];     // exclusion products from binary tree as half2
-    int8_t cached_col[BP_MAX_DEG];        // Cached column indices from pass 1
-    int16_t cached_shifted_z[BP_MAX_DEG]; // Cached shifted Z indices from pass 1
+    // packed V2C as half2
+    uint32_t v2c_cache[BP_MAX_DEG];
+    // exclusion products from binary tree as half2
+    uint32_t excl_h2[BP_MAX_DEG];
+    // Cached column indices from pass 1
+    int8_t cached_col[BP_MAX_DEG];
+    // Cached shifted Z indices from pass 1
+    int16_t cached_shifted_z[BP_MAX_DEG];
 
     // Layered box-plus (min.xorsign.abs) decoding iterations
     int final_iter = max_iterations;
@@ -5095,7 +4835,7 @@ ldpc_decode_boxplus_half2_kernel(
                     c2v_packed = excl_h2[e];
                 }
 
-                // Apply NMS — fast path: single multiply, skip clamp (scale ≤ 1.0)
+                // Apply NMS: fast path: single multiply, skip clamp (scale ≤ 1.0)
                 __half2 new_c2v_h2;
                 if (nms_mul_only) {
                     __half2 c2v_h2 = *reinterpret_cast<__half2*>(&c2v_packed);
@@ -5352,17 +5092,27 @@ void ldpc_decoder_params_init(ldpc_decoder_params_t* params) {
     params->max_iterations = 10;
     params->early_termination = true;
     params->llr_clamp = 32.0f;
-    params->min_sum_scale = 0.75f;   // Fallback if auto_scale=false
-    params->min_sum_offset = 0.0f;   // No offset
-    params->auto_scale = true;       // Use rate-adaptive scaling (per cuPHY)
+    // Fallback if auto_scale=false
+    params->min_sum_scale = 0.75f;
+    // No offset
+    params->min_sum_offset = 0.0f;
+    // Use rate-adaptive scaling (per cuPHY)
+    params->auto_scale = true;
     params->output_soft = false;
-    params->skip_iteration_stats = true;   // DEPRECATED: skip by default for compat
-    params->deferred_iteration_stats = false;  // Async iteration tracking disabled by default
-    params->syndrome_tolerance = 0;  // Strict parity check by default
-    params->crc_early_termination = true;    // Enable CRC-based early termination
-    params->crc_type = LDPC_CRC_24B;         // Default to CRC24B (multi-CB case)
-    params->confidence_threshold = 0.25f;    // Low threshold for fast filter before CRC
-    params->use_boxplus = false;             // Default to min-sum (well-tested)
+    // DEPRECATED: skip by default for compat
+    params->skip_iteration_stats = true;
+    // Async iteration tracking disabled by default
+    params->deferred_iteration_stats = false;
+    // Strict parity check by default
+    params->syndrome_tolerance = 0;
+    // Enable CRC-based early termination
+    params->crc_early_termination = true;
+    // Default to CRC24B (multi-CB case)
+    params->crc_type = LDPC_CRC_24B;
+    // Low threshold for fast filter before CRC
+    params->confidence_threshold = 0.25f;
+    // Default to min-sum (well-tested)
+    params->use_boxplus = false;
 }
 
 nr_ldpc_status_t ldpc_decoder_create(ldpc_decoder_handle_t* handle) {
@@ -5393,12 +5143,8 @@ nr_ldpc_status_t ldpc_decoder_create(ldpc_decoder_handle_t* handle) {
                       cudaHostAllocDefault) != cudaSuccess) {
         dec->h_shifts_staging = nullptr;
     }
-    if (cudaHostAlloc(reinterpret_cast<void**>(&dec->h_split_edges_staging),
-                      (size_t)FlexibleLdpcDecoder::NUM_SHIFT_SLOTS * BG1_NNZ * sizeof(uint32_t),
-                      cudaHostAllocDefault) != cudaSuccess) {
-        dec->h_split_edges_staging = nullptr;
-    }
-    dec->split_edge_slot = -1;
+    dec->split_edges       = {};
+    dec->split_edges_valid = false;
     init_split_host_graph_tables();
 
     // Detect platform for adaptive kernel selection
@@ -5438,11 +5184,13 @@ nr_ldpc_status_t ldpc_decoder_create(ldpc_decoder_handle_t* handle) {
     dec->app_cache_cols = 0;
     if (const char* env = std::getenv("OCUDU_LDPC_APP_CACHE_COLS")) {
         if (std::strcmp(env, "low") == 0 || std::strcmp(env, "kb") == 0) {
-            dec->app_cache_cols = 1; // Clamped to Kb after configuration is known.
+            // Clamped to Kb after configuration is known.
+            dec->app_cache_cols = 1;
         } else if (std::strcmp(env, "mid") == 0) {
             dec->app_cache_cols = 48;
         } else if (std::strcmp(env, "full") == 0) {
-            dec->app_cache_cols = 1000000; // Clamped to N after configuration is known.
+            // Clamped to N after configuration is known.
+            dec->app_cache_cols = 1000000;
         } else {
             char* end = nullptr;
             long value = std::strtol(env, &end, 10);
@@ -5539,7 +5287,9 @@ nr_ldpc_status_t ldpc_decoder_configure(
         dec->nnz = BG2_NNZ;
         dec->max_deg = BG2_MAX_DEG;
     } else {
+#ifdef OCUDU_PHY_CUDA_DIAGNOSTICS
         fprintf(stderr, "ERROR: Invalid base graph %d\n", dec->base_graph);
+#endif
         return NR_LDPC_ERROR_INVALID_BG;
     }
 
@@ -5581,7 +5331,9 @@ nr_ldpc_status_t ldpc_decoder_configure(
 
     // Graph parameters changed: update preallocated shift table in place (no free/malloc).
     if (dec->d_scaled_shifts == nullptr || dec->scaled_shifts_capacity < BG1_NNZ) {
+#ifdef OCUDU_PHY_CUDA_DIAGNOSTICS
         fprintf(stderr, "ERROR: LDPC decoder shift table not preallocated\n");
+#endif
         return NR_LDPC_ERROR_ALLOC_FAILED;
     }
     if (dec->nnz > BG1_NNZ) {
@@ -5591,7 +5343,9 @@ nr_ldpc_status_t ldpc_decoder_configure(
     // Compute lifting set index from Z (like encoder does for consistency)
     int iLS = get_lifting_set_idx(dec->Z);
     if (iLS < 0) {
+#ifdef OCUDU_PHY_CUDA_DIAGNOSTICS
         fprintf(stderr, "ERROR: Invalid lifting size Z=%d\n", dec->Z);
+#endif
         return NR_LDPC_ERROR_INVALID_Z;
     }
 
@@ -5638,14 +5392,12 @@ nr_ldpc_status_t ldpc_decoder_configure(
     for (int i = 0; i < dec->nnz; i++) {
         h_scaled_shifts[i] = (int16_t)compute_shift(h_shifts_ref[i], dec->Z, dec->Z_ref);
     }
-    // Packed edge entries of the split kernel for this Z (same slot discipline as the shifts).
-    uint32_t* h_split_edges = (dec->h_split_edges_staging != nullptr)
-                                  ? dec->h_split_edges_staging + (size_t)next * BG1_NNZ
-                                  : nullptr;
-    if (h_split_edges != nullptr) {
+    // Packed edge entries of the split kernel for this Z, published with the shift table below.
+    ldpc_split_edge_table split_edges = {};
+    {
         const int8_t* h_col = (dec->base_graph == 1) ? h_bg1_col_host : h_bg2_col_host;
         for (int i = 0; i < dec->nnz; i++) {
-            h_split_edges[i] = split_pack_edge(dec->base_graph, dec->Z, h_col[i], h_scaled_shifts[i]);
+            split_edges.entries[i] = split_pack_edge(dec->base_graph, dec->Z, h_col[i], h_scaled_shifts[i]);
         }
     }
 
@@ -5653,12 +5405,6 @@ nr_ldpc_status_t ldpc_decoder_configure(
         CHECK_NVFAILURE_LDPC(cudaMemcpyAsync(dec->d_shift_slots[next], h_scaled_shifts,
                                              dec->nnz * sizeof(int16_t), cudaMemcpyHostToDevice,
                                              dec->last_decode_stream));
-        if (h_split_edges != nullptr) {
-            CHECK_NVFAILURE_LDPC(cudaMemcpyToSymbolAsync(d_split_edge_slots, h_split_edges,
-                                                         dec->nnz * sizeof(uint32_t),
-                                                         (size_t)next * BG1_NNZ * sizeof(uint32_t),
-                                                         cudaMemcpyHostToDevice, dec->last_decode_stream));
-        }
         if (dec->shift_ready != nullptr) {
             CHECK_NVFAILURE_LDPC(cudaEventRecord(dec->shift_ready, dec->last_decode_stream));
             dec->shift_ready_recorded = true;
@@ -5668,16 +5414,13 @@ nr_ldpc_status_t ldpc_decoder_configure(
     } else {
         CHECK_NVFAILURE_LDPC(cudaMemcpy(dec->d_shift_slots[next], h_scaled_shifts,
                                         dec->nnz * sizeof(int16_t), cudaMemcpyHostToDevice));
-        if (h_split_edges != nullptr) {
-            CHECK_NVFAILURE_LDPC(cudaMemcpyToSymbol(d_split_edge_slots, h_split_edges, dec->nnz * sizeof(uint32_t),
-                                                    (size_t)next * BG1_NNZ * sizeof(uint32_t), cudaMemcpyHostToDevice));
-        }
     }
 
     // Publish the snapshot. Every launch from here on captures this pointer by
     // value; nothing ever rewrites the buffer behind a captured pointer.
     dec->d_scaled_shifts    = dec->d_shift_slots[next];
-    dec->split_edge_slot    = (h_split_edges != nullptr) ? next : -1;
+    dec->split_edges        = split_edges;
+    dec->split_edges_valid  = true;
     dec->shift_slot_current = next;
 
     // Update cache
@@ -5732,7 +5475,8 @@ nr_ldpc_status_t ldpc_decoder_decode_batch(
     // Clear output
     CHECK_NVFAILURE_LDPC (cudaMemsetAsync(d_output, 0, num_codewords * dec->K_words * sizeof(uint32_t), stream));
 
-    __half scale = __float2half(dec->effective_scale);  // Use rate-adaptive or user-specified scale
+    // Use rate-adaptive or user-specified scale
+    __half scale = __float2half(dec->effective_scale);
     __half offset = __float2half(dec->params.min_sum_offset);
     __half clamp = __float2half(dec->params.llr_clamp);
 
@@ -5752,7 +5496,8 @@ nr_ldpc_status_t ldpc_decoder_decode_batch(
             dec->d_app,
             dec->d_c2v,
             d_output,
-            dec->d_scaled_shifts,  // Pre-scaled shifts
+            // Pre-scaled shifts
+            dec->d_scaled_shifts,
             dec->Z,
             dec->N,
             dec->M,
@@ -5766,11 +5511,16 @@ nr_ldpc_status_t ldpc_decoder_decode_batch(
             offset,
             clamp,
             num_codewords,
-            dec->d_iterations,  // Pass iteration tracking buffer
-            crc_et,             // CRC-based early termination
-            conf_thresh,        // Confidence threshold for CRC check
-            crc_bits,           // Actual info bits (excludes filler)
-            crc_type            // CRC type (16, 24A, 24B)
+            // Pass iteration tracking buffer
+            dec->d_iterations,
+            // CRC-based early termination
+            crc_et,
+            // Confidence threshold for CRC check
+            conf_thresh,
+            // Actual info bits (excludes filler)
+            crc_bits,
+            // CRC type (16, 24A, 24B)
+            crc_type
         );
     } else {
         ldpc_decode_layered_x2_kernel<2><<<num_pairs, dec->Z, 0, stream>>>(
@@ -5778,7 +5528,8 @@ nr_ldpc_status_t ldpc_decoder_decode_batch(
             dec->d_app,
             dec->d_c2v,
             d_output,
-            dec->d_scaled_shifts,  // Pre-scaled shifts
+            // Pre-scaled shifts
+            dec->d_scaled_shifts,
             dec->Z,
             dec->N,
             dec->M,
@@ -5792,11 +5543,16 @@ nr_ldpc_status_t ldpc_decoder_decode_batch(
             offset,
             clamp,
             num_codewords,
-            dec->d_iterations,  // Pass iteration tracking buffer
-            crc_et,             // CRC-based early termination
-            conf_thresh,        // Confidence threshold for CRC check
-            crc_bits,           // Actual info bits (excludes filler)
-            crc_type            // CRC type (16, 24A, 24B)
+            // Pass iteration tracking buffer
+            dec->d_iterations,
+            // CRC-based early termination
+            crc_et,
+            // Confidence threshold for CRC check
+            conf_thresh,
+            // Actual info bits (excludes filler)
+            crc_bits,
+            // CRC type (16, 24A, 24B)
+            crc_type
         );
     }
 
@@ -5942,7 +5698,7 @@ nr_ldpc_status_t ldpc_decoder_decode_batch_half(
     bool use_boxplus = dec->params.use_boxplus;
 
     // Both min-sum and box-plus kernels use the same NMS (normalized min-sum) correction.
-    // Box-plus uses forward/backward prefix scan of min.xorsign.abs — mathematically
+    // Box-plus uses forward/backward prefix scan of min.xorsign.abs: mathematically
     // equivalent to min-sum, so the same scale/offset correction applies.
     __half scale = __float2half(dec->effective_scale);
     __half offset = __float2half(dec->params.min_sum_offset);
@@ -5953,11 +5709,14 @@ nr_ldpc_status_t ldpc_decoder_decode_batch_half(
     bool crc_et = dec->params.crc_early_termination;
     int crc_bits = dec->config.num_info_bits;
     int crc_type = static_cast<int>(dec->params.crc_type);
-    int filler_start = dec->config.num_info_bits;  // K = actual info bits (filler starts here)
-    int filler_count = dec->config.num_filler_bits; // F = Kb*Z - K
+    // K = actual info bits (filler starts here)
+    int filler_start = dec->config.num_info_bits;
+    // F = Kb*Z - K
+    int filler_count = dec->config.num_filler_bits;
     bool offset_zero_nms = (dec->params.min_sum_offset == 0.0f);
 
-    { // FP16 dispatch scope (braces needed for goto to skip over local declarations)
+    // FP16 dispatch scope (braces needed for goto to skip over local declarations)
+    {
 
     // Dynamic shared memory sizes
     // 2-CB kernel: 2 APP buffers (one per CB)
@@ -6011,6 +5770,7 @@ nr_ldpc_status_t ldpc_decoder_decode_batch_half(
 
         dec->layered_half2_shmem_probed = true;
 
+#ifdef OCUDU_PHY_CUDA_DIAGNOSTICS
         if (!dec->layered_half2_shmem_ok && !dec->layered_half_shmem_ok) {
             fprintf(stderr, "OCUDU PHY CUDA: GPU max shared memory (%d KB) < full-shmem needs "
                     "(%.1f KB / %.1f KB). Using low-shmem (%.1f KB) for BG%d Z=%d.\n",
@@ -6019,6 +5779,7 @@ nr_ldpc_status_t ldpc_decoder_decode_batch_half(
                     shmem_kb_2cb / 1024.0,
                     dec->base_graph, dec->Z);
         }
+#endif
     }
 
     auto use_full_shmem = [&](bool full_shmem_ok) {
@@ -6227,7 +5988,7 @@ nr_ldpc_status_t ldpc_decoder_decode_batch_half(
         }
         #undef LAUNCH_2CB_BP
     } else if (use_full_shmem(dec->layered_half2_shmem_ok)) {
-        // 2-CB half2 with FULL shared memory (all N columns) — best throughput
+        // 2-CB half2 with FULL shared memory (all N columns): best throughput
         if (dec->base_graph == 1) {
             ldpc_decode_layered_half2_kernel<1, true><<<num_pairs, dec->Z, shmem_all_2cb, stream>>>(
             d_llr_half,
@@ -6462,7 +6223,6 @@ nr_ldpc_status_t ldpc_decoder_decode_batch_half_from_rate_matched(
     if (!dec->params.use_boxplus) {
         return NR_LDPC_ERROR_INVALID_CONFIG;
     }
-    const bool legacy_direct_ok = (dec->base_graph == 1) && (dec->Z == 384);
 
     const __half* d_rm_half = static_cast<const __half*>(d_rate_matched_llrs_half);
 
@@ -6544,15 +6304,14 @@ nr_ldpc_status_t ldpc_decoder_decode_batch_half_from_rate_matched(
     }
 
     // Split kernel (default): two codeblocks per 384-thread block packed as half2, one thread per lifting
-    // lane (see ldpc_decoder_split_bg1.cuh). OCUDU_LDPC_DIRECT_SPLIT=0 falls back to the 1-CB kernel.
+    // lane (see ldpc_decoder_split_bg1.cuh). OCUDU_LDPC_DIRECT_SPLIT=0 makes the caller dematch first.
     static const bool direct_split = []() {
         const char* v = std::getenv("OCUDU_LDPC_DIRECT_SPLIT");
         return (v == nullptr) || (v[0] != '0');
     }();
     dec->last_direct_split = false;
     dec->last_direct_ws_buf = ws_buf_idx;
-    static_assert(FlexibleLdpcDecoder::NUM_SHIFT_SLOTS == LDPC_SPLIT_EDGE_SLOTS, "edge snapshot ring must match the shift slots");
-    if (direct_split && dec->split_edge_slot >= 0) {
+    if (direct_split && dec->split_edges_valid) {
         const int nof_pairs = (num_codewords + 1) / 2;
         const int bg = dec->base_graph;
         const int Z = dec->Z;
@@ -6610,7 +6369,7 @@ nr_ldpc_status_t ldpc_decoder_decode_batch_half_from_rate_matched(
 #define LAUNCH_SPLIT(BG_VAL, OFFSET_ZERO_VAL, ZT_VAL) \
     ldpc_decode_direct_split_kernel<BG_VAL, OFFSET_ZERO_VAL, ZT_VAL><<<nof_pairs, threads, split_shmem, stream>>>( \
         d_rm_half, dec->d_app_half[ws_buf_idx], dec->d_c2v_half[ws_buf_idx], d_output, dec->K_words, \
-        dec->params.max_iterations, scale, offset, clamp, num_codewords, Z, dec->split_edge_slot, Q_m, N_cb, k0, \
+        dec->params.max_iterations, scale, offset, clamp, num_codewords, Z, dec->split_edges, Q_m, N_cb, k0, \
         d_rm_lengths, d_rm_offsets, d_scramble_sequence, scramble_offset, dec->d_iterations, \
         dec->params.crc_early_termination, crc_bits, crc_type, dec->d_crc_results, filler_start, filler_count, \
         tb_out_ptr, tb_out_bits, tb_out_cb_bits, split_results)
@@ -6641,76 +6400,10 @@ nr_ldpc_status_t ldpc_decoder_decode_batch_half_from_rate_matched(
             }
         }
     }
-    if (!legacy_direct_ok) {
-        return NR_LDPC_ERROR_INVALID_CONFIG;
-    }
-
-    int cache_cols = 65;
-    if (dec->app_cache_cols > 0) {
-        cache_cols = dec->app_cache_cols;
-    }
-    if (cache_cols < dec->Kb) cache_cols = dec->Kb;
-    if (cache_cols > dec->N) cache_cols = dec->N;
-
-    size_t shmem_bytes = static_cast<size_t>(cache_cols) * dec->Z * sizeof(__half);
-    // Row-prefetch/register-cache variant, enabled by default; OCUDU_LDPC_DIRECT_OPT=0 falls back for A/B.
-    static const bool direct_opt = []() {
-        const char* v = std::getenv("OCUDU_LDPC_DIRECT_OPT");
-        return (v == nullptr) || (v[0] != '0');
-    }();
-    const void* kernel_ptr;
-    if (offset_zero_nms) {
-        kernel_ptr = direct_opt ? (const void*)ldpc_decode_boxplus_bg1_z384_direct_kernel<true, true>
-                                : (const void*)ldpc_decode_boxplus_bg1_z384_direct_kernel<true, false>;
-    } else {
-        kernel_ptr = direct_opt ? (const void*)ldpc_decode_boxplus_bg1_z384_direct_kernel<false, true>
-                                : (const void*)ldpc_decode_boxplus_bg1_z384_direct_kernel<false, false>;
-    }
-    if (shmem_bytes >= 48 * 1024) {
-        if ((int)shmem_bytes > dec->platform_cfg.max_shmem_per_block) {
-            return NR_LDPC_ERROR_INVALID_CONFIG;
-        }
-        cudaError_t attr_err =
-            cudaFuncSetAttribute(kernel_ptr, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)shmem_bytes);
-        if (attr_err != cudaSuccess) {
-            cudaGetLastError();
-            return NR_LDPC_ERROR_CUDA_FAILED;
-        }
-    }
-
-    if ((tb_out_ptr != nullptr) && (fused_tb_engaged != nullptr)) {
-        *fused_tb_engaged = true;
-    }
-
-#define LAUNCH_DIRECT(OFFSET_ZERO_VAL, ROW_PREFETCH_VAL) \
-    ldpc_decode_boxplus_bg1_z384_direct_kernel<OFFSET_ZERO_VAL, ROW_PREFETCH_VAL><<<num_codewords, dec->Z, shmem_bytes, stream>>>( \
-        d_rm_half, dec->d_app_half[ws_buf_idx], dec->d_c2v_half[ws_buf_idx], d_output, dec->K_words, \
-        dec->params.max_iterations, scale, offset, clamp, num_codewords, Q_m, N_cb, k0, d_rm_lengths, \
-        d_rm_offsets, d_scramble_sequence, scramble_offset, dec->d_iterations, dec->params.crc_early_termination, \
-        crc_bits, crc_type, dec->d_crc_results, filler_start, filler_count, cache_cols, \
-        tb_out_ptr, tb_out_bits, tb_out_cb_bits)
-
-    if (offset_zero_nms) {
-        if (direct_opt) {
-            LAUNCH_DIRECT(true, true);
-        } else {
-            LAUNCH_DIRECT(true, false);
-        }
-    } else {
-        if (direct_opt) {
-            LAUNCH_DIRECT(false, true);
-        } else {
-            LAUNCH_DIRECT(false, false);
-        }
-    }
-#undef LAUNCH_DIRECT
-
-    cudaError_t launch_err = cudaGetLastError();
-    if (launch_err != cudaSuccess) {
-        return NR_LDPC_ERROR_CUDA_FAILED;
-    }
-
-    return ldpc_direct_decode_epilogue(dec, num_codewords, stream, ws_buf_idx);
+    // No other kernel decodes from the rate-matched LLRs: the one-codeblock kernel that used to take over here decoded
+    // BG1 Z=384 wrongly. The caller then dematches into the codeblock buffers and decodes from those, which is what
+    // a GPU whose blocks cannot hold the shared memory of the split kernel (64 kB on a T4) ends up doing.
+    return NR_LDPC_ERROR_INVALID_CONFIG;
 }
 
 int ldpc_decoder_get_last_direct_split_export(ldpc_decoder_handle_t handle, const void** d_region)
@@ -6892,7 +6585,6 @@ void ldpc_decoder_destroy(ldpc_decoder_handle_t handle) {
         }
         if (dec->shift_ready) cudaEventDestroy(dec->shift_ready);
         if (dec->h_shifts_staging) cudaFreeHost(dec->h_shifts_staging);
-        if (dec->h_split_edges_staging) cudaFreeHost(dec->h_split_edges_staging);
         // Free FP32 single-buffer workspace
         if (dec->d_app) cudaFree(dec->d_app);
         if (dec->d_c2v) cudaFree(dec->d_c2v);
@@ -7059,7 +6751,8 @@ nr_ldpc_status_t ldpc_decoder_reformat_output_bits(
     if (words_per_cb <= 0) return NR_LDPC_ERROR_INVALID_CONFIG;
 
     // Launch with one block per CB, threads per block = words_per_cb (max 264 for BG1 Z=384)
-    int threads = (words_per_cb + 31) / 32 * 32;  // Round up to warp multiple
+    // Round up to warp multiple
+    int threads = (words_per_cb + 31) / 32 * 32;
     if (threads > 1024) threads = 1024;
     reformat_bits_kernel<<<nof_cbs, threads, 0, stream>>>(d_output, words_per_cb, nof_cbs);
 
