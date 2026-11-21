@@ -66,7 +66,8 @@ constexpr std::optional<telemetry_kind> telemetry_kind_of(uint32_t interface_id)
 /// or UTF-8 JSON for the gNB metrics report.
 #pragma pack(push, 1)
 struct telemetry_metadata_header {
-  static constexpr uint32_t expected_magic   = 0x3345544FU; // "OTE3"
+  // "OTE3"
+  static constexpr uint32_t expected_magic   = 0x3345544FU;
   static constexpr uint16_t expected_version = 1;
 
   uint32_t magic{expected_magic};
@@ -93,15 +94,23 @@ struct pusch_symbols_metadata_v1 {
   uint16_t                  nof_prb{};
   uint8_t                   nof_data_symbols{};
   uint8_t                   nof_layers{};
-  uint8_t                   modulation_bits{}; ///< Bits per modulation symbol (2 = QPSK .. 8 = 256QAM).
-  uint8_t                   reserved{};
-  float                     sinr_db{}; ///< Post-equalization SINR in dB.
-  float                     epre_db{}; ///< Energy per resource element in dB (relative to full scale).
-  float                     rsrp_db{}; ///< Reference-signal received power in dB (same scale as EPRE).
-  float                     evm{};     ///< RMS error vector magnitude as a linear fraction (not percent).
-  float                     time_alignment_us{}; ///< Measured time alignment in microseconds.
-  float                     cfo_hz{};            ///< Carrier frequency offset in Hz.
-  float                     target_code_rate{};  ///< Normalized target code rate R (0..1).
+  /// Bits per modulation symbol (2 = QPSK .. 8 = 256QAM).
+  uint8_t modulation_bits{};
+  uint8_t reserved{};
+  /// Post-equalization SINR in dB.
+  float sinr_db{};
+  /// Energy per resource element in dB (relative to full scale).
+  float epre_db{};
+  /// Reference-signal received power in dB (same scale as EPRE).
+  float rsrp_db{};
+  /// RMS error vector magnitude as a linear fraction (not percent).
+  float evm{};
+  /// Measured time alignment in microseconds.
+  float time_alignment_us{};
+  /// Carrier frequency offset in Hz.
+  float cfo_hz{};
+  /// Normalized target code rate R (0..1).
+  float target_code_rate{};
 };
 
 /// Grant parameters shared by the PUSCH symbols (v2) and PUSCH grid records.
@@ -175,7 +184,10 @@ struct pusch_crc_metadata_v1 {
   uint16_t                  rnti{};
   telemetry_radio_slot      radio_slot{};
   uint8_t                   crc_ok{};
-  uint8_t                   reserved[3]{};
+  uint8_t                   reserved{};
+  /// Code blocks of the transport block; zero when the decoder reports none. These two octets were reserved
+  /// (zero) before, so the size and the offsets of the record are unchanged.
+  uint16_t nof_codeblocks{};
 };
 
 struct srs_channel_metadata_v1 {
@@ -205,10 +217,14 @@ struct srs_channel_metadata_v1 {
   uint16_t                  cyclic_shift_index{};
   uint16_t                  cyclic_shift_maximum{};
   uint16_t                  frequency_shift{};
-  float                     rsrp_db{};          ///< SRS RSRP in dB.
-  float                     epre_db{};          ///< Energy per resource element in dB.
-  float                     noise_variance{};   ///< Linear noise variance (sigma^2), not dB.
-  float                     time_alignment_ns{}; ///< Measured time alignment in nanoseconds (note: ns, not us).
+  /// SRS RSRP in dB.
+  float rsrp_db{};
+  /// Energy per resource element in dB.
+  float epre_db{};
+  /// Linear noise variance (sigma^2), not dB.
+  float noise_variance{};
+  /// Measured time alignment in nanoseconds (note: ns, not us).
+  float time_alignment_ns{};
 };
 
 /// SRS channel metadata with the SRS channel-estimator dApp input. The tensor holds the least-squares estimate
@@ -244,13 +260,20 @@ struct pusch_dmrs_channel_metadata_v1 {
   uint8_t                   n_scid{};
   uint8_t                   reserved{};
   uint16_t                  scrambling_id{};
-  float                     sinr_db{};           ///< DM-RS based SINR in dB.
-  float                     epre_db{};           ///< Energy per resource element in dB.
-  float                     rsrp_db{};           ///< RSRP in dB (same scale as EPRE).
-  float                     noise_variance{};    ///< Linear noise variance (sigma^2), not dB.
-  float                     time_alignment_us{}; ///< Measured time alignment in microseconds (note: us, not ns).
-  float                     cfo_hz{};            ///< Carrier frequency offset in Hz.
-  float                     target_code_rate{};  ///< Normalized target code rate R (0..1).
+  /// DM-RS based SINR in dB.
+  float sinr_db{};
+  /// Energy per resource element in dB.
+  float epre_db{};
+  /// RSRP in dB (same scale as EPRE).
+  float rsrp_db{};
+  /// Linear noise variance (sigma^2), not dB.
+  float noise_variance{};
+  /// Measured time alignment in microseconds (note: us, not ns).
+  float time_alignment_us{};
+  /// Carrier frequency offset in Hz.
+  float cfo_hz{};
+  /// Normalized target code rate R (0..1).
+  float target_code_rate{};
 };
 
 struct gnb_metrics_json_metadata_v1 {

@@ -1,0 +1,1014 @@
+-- SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
+-- SPDX-License-Identifier: BSD-3-Clause-Clear
+--
+-- OCUDU RAN Events Service Model for E3AP (E3SM-OCUDU-RAN-EVENTS, version 1).
+--
+-- Usage with the E3 protocol:
+--   RanEvents-RanFunctionData  is encoded into E3-RanFunctionDefinition.ranFunctionData
+--   RanEvents-SubscriptionData is encoded into E3-SubscriptionRequest.subscriptionData
+--   RanEvents-IndicationData   is the reassembled E3-IndicationMessage payload
+--
+-- RAN function identifier: 17. The function has no control.
+-- Telemetry identifiers (E3-SubscriptionRequest.telemetryIdentifierList):
+--    1 ue.identity        creation, update and removal of a UE context in the DU and the CU-CP
+--    2 fapi.dl_tti        PDUs of the DL_TTI.request messages
+--    3 fapi.ul_tti        PDUs of the UL_TTI.request messages
+--    4 fapi.ul_dci        PDCCH PDUs of the UL_DCI.request messages
+--    5 fapi.tx_data       sizes of the PDUs of the Tx_Data.request messages
+--    6 fapi.crc           CRC.indication messages
+--    7 fapi.uci           UCI.indication messages, with the raw CSI bits
+--    8 fapi.srs           SRS.indication messages, without the channel matrix
+--    9 fapi.rach          preambles of the RACH.indication messages
+--   10 fapi.rx_data       sizes of the transport blocks of the Rx_Data.indication messages
+--   11 slice.allocation   RB limits and usage of every slice of a cell in a slot
+--   12 seam.stats         counters of the observation points themselves
+--   13 slot.snapshot      state of a cell at the end of the decision of a slot
+--   14 sched.input        indications that the MAC hands to the scheduler: UL BSR, PHR, MAC CEs, DL buffer states
+--   15 sched.harq         transmissions, retransmissions, feedback and timeouts of the HARQ processes
+--   16 ue.lifecycle       creation, reconfiguration, applied configuration and removal of a UE in the MAC scheduler
+--   17 rrc.procedure      start and completion of the RRC procedures of a UE in the CU-CP
+--   18 ngap.procedure     start and completion of the NGAP procedures of a UE in the CU-CP
+--   19 e1ap.bearer        start and completion of the E1AP bearer context procedures in the CU-CP
+--   20 msg.copy           RRC, F1AP, NGAP, E1AP and XnAP messages of the CU-CP as encoded on the wire. Offered only
+--                         when the node is configured to (dapp.e3ap_sctp.message_copy): the copies carry UE identities
+--                         and NAS messages.
+--   21 pdcp.dl            summary of a transmitting PDCP entity of the CU-UP over a window of 10 ms
+--   22 pdcp.ul            summary of a receiving PDCP entity of the CU-UP over a window of 10 ms
+--   23 rlc.dl             summary of one side of a transmitting RLC entity of the DU over a window of 10 ms
+--   24 rlc.ul             summary of a receiving RLC entity of the DU over a window of 10 ms
+--   25 pdcp.event         events of the PDCP entities, one record per SDU, PDU or burst of discards
+--   26 rlc.event          events of the RLC entities, one record per SDU, PDU or discard request
+--   27 bearer.identity    setup, F1-U tunnel change and removal of a DRB in the CU-UP and in the DU
+--   28 slot.clock         start of the decision of a slot by the scheduler of a cell, with the wall-clock and TAI time
+--                         of that start: one record per slot per cell
+--   29 slot.control_applied  outcome of a slot-targeted control of a cell: the slot at which the scheduler applied,
+--                         reverted or refused it
+--
+-- Streams 1 to 12 and the streams from 14 on are event streams: every record of an armed observation point
+-- that passes the filters of the subscription is delivered, in batches. An
+-- observation point is armed only while a subscription names it.
+-- E3-SubscriptionRequest.periodicity is the minimum interval between two
+-- indications of a stream (the batching interval); zero or absent sends at
+-- every turn of the agent.
+--
+-- Stream 13 is slot aligned: it requires E3-SubscriptionRequest.timeAlignment
+-- (the radioTime capability) and delivers one record at every slot whose count
+-- (hyperFrame * 1024 + frame) * slotsPerFrame + slot equals phase modulo
+-- everyNSlots. A subscription with timeAlignment names stream 13 only.
+--
+-- Field names and units follow the SCF 5G FAPI PHY API (SCF 222) where a record
+-- mirrors a FAPI message, and the 3GPP and O-RAN E2SM information elements for
+-- identities (PLMN Identity, S-NSSAI, NR Cell Identity). Powers and ratios that
+-- FAPI carries as scaled integers are carried here as REAL in dB or dBFS.
+-- Slots are slots of the scheduler timeline for streams 11 and 13 and slots of
+-- the FAPI messages for streams 2 to 10.
+
+E3SM-OCUDU-RAN-EVENTS DEFINITIONS AUTOMATIC TAGS ::= BEGIN
+
+maxRanEventsRecords     INTEGER ::= 256
+maxRanEventsRntiFilter  INTEGER ::= 32
+maxRanEventsStreams     INTEGER ::= 64
+maxRanEventsSlices      INTEGER ::= 16
+maxRanEventsGrants      INTEGER ::= 64
+maxRanEventsUes         INTEGER ::= 1024
+
+RanEvents-Unsigned64 ::= OCTET STRING (SIZE (8))
+RanEvents-U8  ::= INTEGER (0..255)
+RanEvents-U16 ::= INTEGER (0..65535)
+RanEvents-U32 ::= INTEGER (0..4294967295)
+RanEvents-I32 ::= INTEGER (-2147483648..2147483647)
+
+-- PLMN Identity as in TS 38.473, Section 9.3.1.14.
+RanEvents-PlmnIdentity ::= OCTET STRING (SIZE (3))
+
+-- S-NSSAI as in the E2SM common information elements (TS 38.473, Section 9.3.1.38).
+RanEvents-SNSSAI ::= SEQUENCE {
+  sST OCTET STRING (SIZE (1)),
+  sD  OCTET STRING (SIZE (3)) OPTIONAL
+}
+
+-- ==========================================================================
+-- RAN function data and subscription parameters
+-- ==========================================================================
+
+RanEvents-Trigger ::= ENUMERATED { event(0), slot(1), periodic(2), ... }
+
+RanEvents-StreamDescriptor ::= SEQUENCE {
+  telemetryId   INTEGER (1..65535),
+  name          OCTET STRING (SIZE (1..64)),
+  trigger       RanEvents-Trigger,
+  -- Version of the record of the stream. It increases when the record changes.
+  recordVersion RanEvents-U16,
+  -- The records carry an RNTI, so the RNTI filter of a subscription applies.
+  hasRnti       BOOLEAN,
+  -- The stream is delivered on the slot grid and requires timeAlignment.
+  slotAligned   BOOLEAN,
+  ...
+}
+
+RanEvents-RanFunctionData ::= SEQUENCE {
+  streams                     SEQUENCE (SIZE (1..maxRanEventsStreams)) OF RanEvents-StreamDescriptor,
+  cells                       SEQUENCE (SIZE (0..32)) OF RanEvents-U16,
+  -- Largest number of records in one indication.
+  maximumRecordsPerIndication INTEGER (1..maxRanEventsRecords),
+  -- Records that a subscription holds per stream between two indications.
+  queueRecords                INTEGER (1..65536),
+  ...
+}
+
+RanEvents-DropPolicy ::= ENUMERATED {
+  -- A full queue refuses the new record.
+  dropNewest(0),
+  -- A full queue gives up its oldest record.
+  dropOldest(1),
+  -- Only the latest record of each stream is kept between two indications.
+  coalesceLatest(2),
+  ...
+}
+
+-- Every parameter applies to all streams of the subscription. Absent: all
+-- cells, all UEs, every record, dropOldest, no rate cap, no per-UE list.
+RanEvents-SubscriptionData ::= SEQUENCE {
+  cell                    RanEvents-U16 OPTIONAL,
+  -- Applies to the records that carry an RNTI; the other records pass. In a
+  -- slot snapshot it selects the grants and the UEs.
+  rntiFilter              SEQUENCE (SIZE (1..maxRanEventsRntiFilter)) OF RanEvents-U16 OPTIONAL,
+  -- Keeps one record out of this many, per stream.
+  sampleEveryN            INTEGER (1..65535) OPTIONAL,
+  dropPolicy              RanEvents-DropPolicy OPTIONAL,
+  -- Rate cap of the subscription, over all its streams. Records above it are
+  -- dropped and counted.
+  maximumRecordsPerSecond INTEGER (1..1000000) OPTIONAL,
+  -- Slot snapshot: include the per-UE scheduler state.
+  snapshotUes             BOOLEAN OPTIONAL,
+  ...
+}
+
+-- ==========================================================================
+-- Indication
+-- ==========================================================================
+
+-- Same fields as E3-RadioTime.
+RanEvents-RadioTime ::= SEQUENCE {
+  frame         INTEGER (0..1023),
+  slot          INTEGER (0..639),
+  slotsPerFrame INTEGER (1..640),
+  hyperFrame    INTEGER (0..1023) OPTIONAL,
+  -- Time at which the scheduler started to decide the slot, in nanoseconds since the Unix epoch.
+  utc           RanEvents-Unsigned64 OPTIONAL,
+  ...
+}
+
+RanEvents-RecordHeader ::= SEQUENCE {
+  -- DU cell index for streams 1, 11, 13, 28 and 29, FAPI sector for streams 2 to 10.
+  cell        RanEvents-U16 OPTIONAL,
+  radioTime   RanEvents-RadioTime OPTIONAL,
+  -- Monotonic clock of the RAN host when the record was taken.
+  monotonicNs RanEvents-Unsigned64,
+  -- Position of the record in its observation point. A gap is what the filters
+  -- of the subscription, or a loss, removed.
+  sequence    RanEvents-U32,
+  -- Records of the stream lost for this subscription before this record: the
+  -- observation point overran, the queue of the subscription was full, or the
+  -- rate cap applied.
+  dropped     RanEvents-Unsigned64,
+  ...
+}
+
+RanEvents-Record ::= SEQUENCE {
+  header RanEvents-RecordHeader,
+  body   RanEvents-Body,
+  ...
+}
+
+RanEvents-Body ::= CHOICE {
+  ueIdentity      RanEvents-UeIdentity,
+  fapiDlTti       RanEvents-FapiDlTtiPdu,
+  fapiUlTti       RanEvents-FapiUlTtiPdu,
+  fapiUlDci       RanEvents-FapiUlDciPdu,
+  fapiTxData      RanEvents-FapiTxDataPdu,
+  fapiCrc         RanEvents-FapiCrc,
+  fapiUci         RanEvents-FapiUci,
+  fapiSrs         RanEvents-FapiSrs,
+  fapiRach        RanEvents-FapiRachPreamble,
+  fapiRxData      RanEvents-FapiRxData,
+  sliceAllocation RanEvents-SliceAllocation,
+  seamStats       RanEvents-SeamStats,
+  slotSnapshot    RanEvents-SlotSnapshot,
+  ...,
+  schedInput      RanEvents-SchedInput,
+  schedHarq       RanEvents-SchedHarq,
+  ueLifecycle     RanEvents-UeLifecycle,
+  rrcProcedure    RanEvents-RrcProcedure,
+  ngapProcedure   RanEvents-NgapProcedure,
+  e1apBearer      RanEvents-E1apBearer,
+  msgCopy         RanEvents-MsgCopy,
+  pdcpDl          RanEvents-PdcpDl,
+  pdcpUl          RanEvents-PdcpUl,
+  rlcDl           RanEvents-RlcDl,
+  rlcUl           RanEvents-RlcUl,
+  pdcpEvent       RanEvents-PdcpEvent,
+  rlcEvent        RanEvents-RlcEvent,
+  bearerIdentity  RanEvents-BearerIdentity,
+  slotClock       RanEvents-SlotClock,
+  slotControlApplied RanEvents-SlotControlApplied
+}
+
+RanEvents-IndicationData ::= SEQUENCE {
+  records SEQUENCE (SIZE (1..maxRanEventsRecords)) OF RanEvents-Record,
+  ...
+}
+
+-- ==========================================================================
+-- 1 ue.identity
+-- ==========================================================================
+
+RanEvents-UeIdentity ::= SEQUENCE {
+  source         ENUMERATED { du(0), cuCp(1), ... },
+  event          ENUMERATED { add(0), update(1), remove(2), ... },
+  -- A field is present when the layer knows it at the time of the event. The
+  -- records of the DU and of the CU-CP of one UE join on nrPci and cRnti.
+  duUeIndex      RanEvents-U32 OPTIONAL,
+  cuCpUeIndex    RanEvents-Unsigned64 OPTIONAL,
+  cRnti          RanEvents-U16 OPTIONAL,
+  nrPci          RanEvents-U16 OPTIONAL,
+  plmnIdentity   RanEvents-PlmnIdentity OPTIONAL,
+  -- NR Cell Identity, 36 bits, as a number.
+  nrCellIdentity RanEvents-Unsigned64 OPTIONAL,
+  tac            INTEGER (0..16777215) OPTIONAL,
+  gnbDuId        RanEvents-Unsigned64 OPTIONAL,
+  gnbDuUeF1apId  RanEvents-U32 OPTIONAL,
+  -- Index of the primary cell within its DU.
+  pCellIndex     RanEvents-U16 OPTIONAL,
+  -- Index of the DU within the CU-CP.
+  cuCpDuIndex    RanEvents-U16 OPTIONAL,
+  ...
+}
+
+-- ==========================================================================
+-- 2 to 5: FAPI requests (SCF 222, Sections 3.4.2 to 3.4.6)
+-- ==========================================================================
+
+RanEvents-FapiDlTtiPdu ::= SEQUENCE {
+  pduType           ENUMERATED { pdcch(0), pdsch(1), csiRs(2), ssb(3), prs(4), ... },
+  -- Position of the PDU in the message.
+  pduIndex          RanEvents-U8,
+  rnti              RanEvents-U16,
+  bwpStart          RanEvents-U16,
+  bwpSize           RanEvents-U16,
+  -- PDSCH: virtual RBs of the allocation. With rbBitmap, the first RB and the RB count of a bitmap.
+  rbStart           RanEvents-U16,
+  rbSize            RanEvents-U16,
+  rbBitmap          BOOLEAN,
+  startSymbolIndex  RanEvents-U8,
+  nrOfSymbols       RanEvents-U8,
+  -- PDSCH: layers, codewords and the parameters of the first codeword.
+  nrOfLayers        RanEvents-U8,
+  nrOfCodewords     RanEvents-U8,
+  mcsIndex          RanEvents-U8,
+  mcsTable          RanEvents-U8,
+  qamModOrder       RanEvents-U8,
+  rvIndex           RanEvents-U8,
+  -- Transport block size in bytes.
+  tbSize            RanEvents-U32,
+  -- Precoding matrix index of the first PRG.
+  pmIdx             RanEvents-U16 OPTIONAL,
+  prgSize           RanEvents-U16,
+  -- PDCCH: first CCE, aggregation level and DCI payload size.
+  cceIndex          RanEvents-U8,
+  aggregationLevel  RanEvents-U8,
+  payloadSizeBits   RanEvents-U16,
+  ...
+}
+
+RanEvents-FapiUlTtiPdu ::= SEQUENCE {
+  pduType           ENUMERATED { prach(0), pusch(1), pucch(2), srs(3), ... },
+  pduIndex          RanEvents-U8,
+  rnti              RanEvents-U16,
+  -- Handle that the indications of the PDU carry back.
+  handle            RanEvents-U32,
+  bwpStart          RanEvents-U16,
+  bwpSize           RanEvents-U16,
+  -- PUSCH: virtual RBs. PUCCH: physical RBs.
+  rbStart           RanEvents-U16,
+  rbSize            RanEvents-U16,
+  startSymbolIndex  RanEvents-U8,
+  nrOfSymbols       RanEvents-U8,
+  -- PUSCH parameters.
+  nrOfLayers        RanEvents-U8,
+  mcsIndex          RanEvents-U8,
+  mcsTable          RanEvents-U8,
+  qamModOrder       RanEvents-U8,
+  rvIndex           RanEvents-U8,
+  harqProcessId     RanEvents-U8,
+  newData           BOOLEAN,
+  puschData         BOOLEAN,
+  puschUci          BOOLEAN,
+  tbSize            RanEvents-U32,
+  -- PUCCH format 0 to 4. PRACH: format as in TS 38.211, Tables 6.3.3.1-1 and 6.3.3.1-2.
+  formatType        RanEvents-U8,
+  srFlag            BOOLEAN,
+  -- PUCCH and PUSCH UCI: expected HARQ-ACK and CSI part 1 bits.
+  bitLenHarq        RanEvents-U16,
+  csiPart1BitLength RanEvents-U16,
+  -- PRACH: occasions, frequency index and range of preambles.
+  numPrachOcas      RanEvents-U8,
+  indexFdRa         RanEvents-U8,
+  prachStartPreamble RanEvents-U8,
+  numPreambleIndices RanEvents-U8,
+  ...,
+  -- SRS PDUs only: repetition factor (1, 2, 4), resource type (0 aperiodic, 1 semi-persistent, 2 periodic),
+  -- periodicity and slot offset in slots, as the FAPI SRS PDU states them. L1-KPM rows srs_n_repetitions,
+  -- srs_resource_type, srs_t_srs, srs_t_offset (docs/dapp/nvidia_l1kpm_alignment.md).
+  srsRepetitions      RanEvents-U8 OPTIONAL,
+  srsResourceType     RanEvents-U8 OPTIONAL,
+  srsPeriodicitySlots RanEvents-U16 OPTIONAL,
+  srsSlotOffset       RanEvents-U16 OPTIONAL
+}
+
+RanEvents-FapiUlDciPdu ::= SEQUENCE {
+  pduIndex          RanEvents-U8,
+  rnti              RanEvents-U16,
+  -- CORESET bandwidth part in common RBs.
+  bwpStart          RanEvents-U16,
+  bwpSize           RanEvents-U16,
+  startSymbolIndex  RanEvents-U8,
+  nrOfSymbols       RanEvents-U8,
+  cceIndex          RanEvents-U8,
+  aggregationLevel  RanEvents-U8,
+  payloadSizeBits   RanEvents-U16,
+  pmIdx             RanEvents-U16 OPTIONAL,
+  ...
+}
+
+RanEvents-FapiTxDataPdu ::= SEQUENCE {
+  -- Index of the PDSCH PDU of the DL_TTI.request that the transport block belongs to.
+  pduIndex RanEvents-U16,
+  cwIndex  RanEvents-U8,
+  -- Transport block size in bytes. The payload is not carried.
+  tbSize   RanEvents-U32,
+  ...
+}
+
+-- ==========================================================================
+-- 6 to 10: FAPI indications (SCF 222, Sections 3.4.7 to 3.4.11)
+-- ==========================================================================
+
+RanEvents-FapiCrc ::= SEQUENCE {
+  handle               RanEvents-U32,
+  rnti                 RanEvents-U16,
+  harqId               RanEvents-U8,
+  -- True when the CRC of the transport block passed.
+  tbCrcStatus          BOOLEAN,
+  -- RAPID of a Msg3.
+  rapId                RanEvents-U8 OPTIONAL,
+  -- dB.
+  ulSinrMetric         REAL OPTIONAL,
+  -- Nanoseconds.
+  timingAdvanceOffsetNs RanEvents-I32 OPTIONAL,
+  -- dBFS.
+  rssi                 REAL OPTIONAL,
+  rsrp                 REAL OPTIONAL,
+  ...
+}
+
+RanEvents-FapiUci ::= SEQUENCE {
+  handle               RanEvents-U32,
+  rnti                 RanEvents-U16,
+  pduType              ENUMERATED { pusch(0), pucchFormat01(1), pucchFormat234(2), ... },
+  pucchFormat          RanEvents-U8,
+  ulSinrMetric         REAL OPTIONAL,
+  timingAdvanceOffsetNs RanEvents-I32 OPTIONAL,
+  rssi                 REAL OPTIONAL,
+  rsrp                 REAL OPTIONAL,
+  -- PUCCH formats 0 and 1: a scheduling request was detected.
+  srIndication         BOOLEAN OPTIONAL,
+  -- PUCCH formats 2 to 4: SR payload and its size in bits.
+  srBitLen             RanEvents-U8,
+  srPayload            RanEvents-U8,
+  harq                 RanEvents-UciPayload OPTIONAL,
+  csiPart1             RanEvents-UciPayload OPTIONAL,
+  csiPart2             RanEvents-UciPayload OPTIONAL,
+  ...
+}
+
+-- One UCI payload as decoded, not interpreted. Bit i of the payload is bit
+-- 7 - i mod 8 of octet i / 8. PUCCH formats 0 and 1 report HARQ-ACK as one
+-- octet per bit: 0 NACK, 1 ACK, 2 DTX.
+RanEvents-UciPayload ::= SEQUENCE {
+  -- Detection status as in FAPI: CRC pass, CRC failure, DTX, no DTX, DTX not checked.
+  status    RanEvents-U8,
+  -- Number of bits that the PHY reported.
+  bitLen    RanEvents-U16,
+  payload   OCTET STRING (SIZE (0..96)),
+  -- The payload holds fewer octets than bitLen needs.
+  truncated BOOLEAN,
+  ...
+}
+
+RanEvents-FapiSrs ::= SEQUENCE {
+  handle               RanEvents-U32,
+  rnti                 RanEvents-U16,
+  timingAdvanceOffsetNs RanEvents-I32 OPTIONAL,
+  -- Dimensions of the channel matrix of the indication. The matrix itself is
+  -- stream srs.channel of the PHY data function.
+  channelMatrix        BOOLEAN,
+  numGnbAntennaElements RanEvents-U8,
+  numUeSrsPorts        RanEvents-U8,
+  -- Positioning report: RSRP in dBFS.
+  positioningRsrp      REAL OPTIONAL,
+  ...
+}
+
+RanEvents-FapiRachPreamble ::= SEQUENCE {
+  handle        RanEvents-U32,
+  symbolIndex   RanEvents-U8,
+  slotIndex     RanEvents-U8,
+  raIndex       RanEvents-U8,
+  preambleIndex RanEvents-U8,
+  timingAdvanceOffsetNs RanEvents-I32 OPTIONAL,
+  -- dBFS.
+  preamblePwr   REAL OPTIONAL,
+  -- dB.
+  preambleSnr   REAL OPTIONAL,
+  -- Average RSSI of the occasion in dBFS.
+  avgRssi       REAL OPTIONAL,
+  ...
+}
+
+RanEvents-FapiRxData ::= SEQUENCE {
+  handle  RanEvents-U32,
+  rnti    RanEvents-U16,
+  harqId  RanEvents-U8,
+  rapId   RanEvents-U8 OPTIONAL,
+  -- Transport block size in bytes. The payload is not carried.
+  pduLength RanEvents-U32,
+  ...
+}
+
+-- ==========================================================================
+-- 11 slice.allocation: the read side of O-RRMPolicyRatio (TS 28.541)
+-- ==========================================================================
+
+RanEvents-SliceAllocation ::= SEQUENCE {
+  plmnIdentity RanEvents-PlmnIdentity,
+  sNSSAI       RanEvents-SNSSAI,
+  -- Identifier of the slice in the scheduler of the cell. Slices 0 and 1 are the default SRB and DRB slices.
+  sliceId      RanEvents-U8,
+  priority     RanEvents-U8,
+  nofSlices    RanEvents-U8,
+  -- Dedicated, dedicated plus prioritized, and dedicated plus prioritized plus shared RBs:
+  -- rRMPolicyDedicatedRatio, rRMPolicyMinRatio and rRMPolicyMaxRatio times cellNofRbs / 100.
+  dedicatedRbs RanEvents-U16,
+  minRbs       RanEvents-U16,
+  maxRbs       RanEvents-U16,
+  -- RBs of the PDSCHs and PUSCHs that the slice holds in the slot.
+  pdschRbs     RanEvents-U16,
+  puschRbs     RanEvents-U16,
+  -- RBs of the downlink bandwidth of the cell.
+  cellNofRbs   RanEvents-U16,
+  ...
+}
+
+-- ==========================================================================
+-- 12 seam.stats
+-- ==========================================================================
+
+RanEvents-SeamStats ::= SEQUENCE {
+  -- Name of the observation point that the counters belong to.
+  name           OCTET STRING (SIZE (1..64)),
+  nofSubscribers RanEvents-U16,
+  -- Since the process started: records offered while armed, rejected by the
+  -- host filter, copied, and lost because the ring was full.
+  hits           RanEvents-Unsigned64,
+  filtered       RanEvents-Unsigned64,
+  emitted        RanEvents-Unsigned64,
+  dropped        RanEvents-Unsigned64,
+  -- Sampled copy durations: count, sum and maximum in nanoseconds, and a
+  -- histogram with upper bounds 32, 64, 128, 256, 512, 1024, 4096 ns and above.
+  copySamples    RanEvents-Unsigned64,
+  copySumNs      RanEvents-Unsigned64,
+  copyMaxNs      RanEvents-U32,
+  copyHistogram  SEQUENCE (SIZE (8)) OF RanEvents-U32,
+  ...
+}
+
+-- ==========================================================================
+-- 13 slot.snapshot
+-- ==========================================================================
+
+RanEvents-SnapshotSlice ::= SEQUENCE {
+  plmnIdentity RanEvents-PlmnIdentity,
+  sNSSAI       RanEvents-SNSSAI,
+  sliceId      RanEvents-U8,
+  priority     RanEvents-U8,
+  dedicatedRbs RanEvents-U16,
+  minRbs       RanEvents-U16,
+  maxRbs       RanEvents-U16,
+  pdschRbs     RanEvents-U16,
+  puschRbs     RanEvents-U16,
+  ...
+}
+
+RanEvents-SnapshotGrant ::= SEQUENCE {
+  rnti             RanEvents-U16,
+  ueIndex          RanEvents-U16,
+  -- First virtual RB and RB count. With rbBitmap the allocation is not contiguous.
+  rbStart          RanEvents-U16,
+  rbSize           RanEvents-U16,
+  rbBitmap         BOOLEAN,
+  startSymbolIndex RanEvents-U8,
+  nrOfSymbols      RanEvents-U8,
+  mcsIndex         RanEvents-U8,
+  mcsTable         RanEvents-U8,
+  nrOfLayers       RanEvents-U8,
+  harqProcessId    RanEvents-U8,
+  rvIndex          RanEvents-U8,
+  newData          BOOLEAN,
+  nofRetxs         RanEvents-U8,
+  -- k1 of a PDSCH or k2 of a PUSCH.
+  k                RanEvents-U8,
+  -- Transport block size in bytes.
+  tbSize           RanEvents-U32,
+  ...
+}
+
+RanEvents-SnapshotUe ::= SEQUENCE {
+  ueIndex        RanEvents-U16,
+  rnti           RanEvents-U16,
+  -- Bytes pending for new transmissions.
+  dlPendingBytes RanEvents-U32,
+  ulPendingBytes RanEvents-U32,
+  widebandCqi    RanEvents-U8,
+  dlNofLayers    RanEvents-U8,
+  ulNofLayers    RanEvents-U8,
+  pendingSr      BOOLEAN,
+  fallback       BOOLEAN,
+  dlRetxPending  BOOLEAN,
+  ulRetxPending  BOOLEAN,
+  -- MCS that the link adaptation recommends.
+  dlMcs          RanEvents-U8 OPTIONAL,
+  ulMcs          RanEvents-U8 OPTIONAL,
+  -- dB.
+  puschSnr       REAL OPTIONAL,
+  dlOlla         REAL OPTIONAL,
+  ulOlla         REAL OPTIONAL,
+  powerHeadroom  REAL OPTIONAL,
+  ...
+}
+
+RanEvents-SlotSnapshot ::= SEQUENCE {
+  -- Number of slots that the scheduler ran or skipped for the cell before this one.
+  slotCount       RanEvents-Unsigned64,
+  -- Duration of the decision in nanoseconds.
+  decisionNs      RanEvents-U32,
+  cellNofDlRbs    RanEvents-U16,
+  cellNofUlRbs    RanEvents-U16,
+  -- RBs of the UE data grants of the slot.
+  dlRbsUsed       RanEvents-U16,
+  ulRbsUsed       RanEvents-U16,
+  grantsTruncated BOOLEAN,
+  uesTruncated    BOOLEAN,
+  slices          SEQUENCE (SIZE (0..maxRanEventsSlices)) OF RanEvents-SnapshotSlice,
+  dlGrants        SEQUENCE (SIZE (0..maxRanEventsGrants)) OF RanEvents-SnapshotGrant,
+  ulGrants        SEQUENCE (SIZE (0..maxRanEventsGrants)) OF RanEvents-SnapshotGrant,
+  -- Present when the subscription asked for snapshotUes.
+  ues             SEQUENCE (SIZE (0..maxRanEventsUes)) OF RanEvents-SnapshotUe OPTIONAL,
+  ...
+}
+
+-- ==========================================================================
+-- 14 sched.input: what the MAC hands to the scheduler (TS 38.321, Section 6.1.3)
+-- ==========================================================================
+
+RanEvents-LcgBufferSize ::= SEQUENCE {
+  -- LCG ID and Buffer Size of the BSR MAC CE (TS 38.321, Section 6.1.3.1), the size in bytes.
+  lcgId      INTEGER (0..7),
+  bufferSize RanEvents-U32,
+  ...
+}
+
+RanEvents-SchedInput ::= SEQUENCE {
+  kind            ENUMERATED { ulBsr(0), ulPhr(1), dlMacCe(2), dlBufferState(3), ulTaReport(4), cRntiCe(5), ... },
+  duUeIndex       RanEvents-U16,
+  -- Absent when the indication does not state the RNTI (dlMacCe, dlBufferState, cRntiCe).
+  rnti            RanEvents-U16 OPTIONAL,
+  -- ulBsr: format and one entry per reported LCG.
+  bsrFormat       ENUMERATED { shortBsr(0), longBsr(1), shortTruncatedBsr(2), longTruncatedBsr(3), ... } OPTIONAL,
+  lcgBufferSizes  SEQUENCE (SIZE (0..8)) OF RanEvents-LcgBufferSize,
+  -- ulPhr: the first entry of the report (the only one of a Single Entry PHR, TS 38.321, Section 6.1.3.8).
+  -- phEntries is the number of entries of the report; phTruncated tells that it has more than this one.
+  phType          ENUMERATED { type1(0), type2(1), type3(2), ... } OPTIONAL,
+  servCellIndex   RanEvents-U8 OPTIONAL,
+  phEntries       RanEvents-U8 OPTIONAL,
+  phTruncated     BOOLEAN,
+  -- Power headroom interval in dB (TS 38.133, Table 10.1.17.1-1).
+  phMin           INTEGER (-128..127) OPTIONAL,
+  phMax           INTEGER (-128..127) OPTIONAL,
+  -- P_CMAX,f,c interval in dBm (TS 38.133, Table 10.1.18.1-1).
+  pCmaxMin        INTEGER (-128..127) OPTIONAL,
+  pCmaxMax        INTEGER (-128..127) OPTIONAL,
+  -- dlBufferState: LCID of the bearer. dlMacCe: LCID of the DL-SCH (TS 38.321, Table 6.2.1-1).
+  lcid            RanEvents-U8 OPTIONAL,
+  -- dlBufferState: bytes pending in the RLC entity of the bearer.
+  dlBufferBytes   RanEvents-U32 OPTIONAL,
+  -- ulTaReport: T_TA of the Timing Advance Report MAC CE in microseconds.
+  ulTaUs          RanEvents-U32 OPTIONAL,
+  ...
+}
+
+-- ==========================================================================
+-- 15 sched.harq: one event of a HARQ process of the scheduler
+-- ==========================================================================
+
+RanEvents-SchedHarq ::= SEQUENCE {
+  direction        ENUMERATED { dl(0), ul(1), ... },
+  event            ENUMERATED { newTx(0), retx(1), feedback(2), timeout(3), ... },
+  duUeIndex        RanEvents-U16,
+  rnti             RanEvents-U16,
+  -- Field names of the PDSCH and PUSCH PDUs of SCF 222.
+  harqProcessId    RanEvents-U8,
+  newDataIndicator BOOLEAN,
+  -- Present for newTx and retx.
+  rvIndex          RanEvents-U8 OPTIONAL,
+  -- Parameters of the last transmission of the transport block.
+  mcsIndex         RanEvents-U8,
+  mcsTable         RanEvents-U8,
+  nrOfLayers       RanEvents-U8,
+  -- Transport block size in bytes.
+  tbSize           RanEvents-U32,
+  -- Retransmissions of the transport block so far, and the number after which it is discarded.
+  nofRetxs         RanEvents-U8,
+  maxNofRetxs      RanEvents-U8,
+  -- feedback: the HARQ-ACK of a DL process (nack, ack, dtx) or the CRC of an UL process (nack, ack).
+  -- timeout: noFeedback when no HARQ-ACK or CRC arrived, notRescheduled when no retransmission was scheduled in time.
+  harqFeedback     ENUMERATED { nack(0), ack(1), dtx(2), noFeedback(3), notRescheduled(4), ... } OPTIONAL,
+  -- The transport block leaves the process without having been acknowledged.
+  tbDiscarded      BOOLEAN,
+  ...
+}
+
+-- ==========================================================================
+-- 16 ue.lifecycle: a UE in the MAC scheduler
+-- ==========================================================================
+
+RanEvents-UeLifecycle ::= SEQUENCE {
+  event            ENUMERATED { creation(0), reconfiguration(1), configApplied(2), removal(3), ... },
+  duUeIndex        RanEvents-U16,
+  -- Present for creation and reconfiguration.
+  cRnti            RanEvents-U16 OPTIONAL,
+  -- Index of the primary cell within its DU.
+  pCellIndex       RanEvents-U16,
+  -- creation: the UE starts without its dedicated configuration; the UE expects a contention-free random access.
+  startsInFallback BOOLEAN,
+  cfra             BOOLEAN,
+  ...
+}
+
+-- ==========================================================================
+-- 17 rrc.procedure: an RRC procedure of a UE in the CU-CP (TS 38.331, Section 5.3)
+-- ==========================================================================
+
+RanEvents-RrcProcedure ::= SEQUENCE {
+  -- rrcRelease has one record, when the RRCRelease message is made: the UE does not answer it.
+  procedure   ENUMERATED { rrcSetup(0), rrcReconfiguration(1), rrcReestablishment(2), rrcRelease(3), ... },
+  event       ENUMERATED { started(0), completed(1), ... },
+  cuCpUeIndex RanEvents-Unsigned64,
+  cRnti       RanEvents-U16,
+  nrPci       RanEvents-U16,
+  -- Present for completed.
+  outcome     ENUMERATED { success(0), failure(1), ... } OPTIONAL,
+  -- completed: time since the start of the procedure in microseconds.
+  durationUs  RanEvents-U32 OPTIONAL,
+  ...
+}
+
+-- ==========================================================================
+-- 18 ngap.procedure: an NGAP procedure of a UE in the CU-CP (TS 38.413, Sections 8.2 and 8.3)
+-- ==========================================================================
+
+RanEvents-NgapProcedure ::= SEQUENCE {
+  procedure   ENUMERATED { initialContextSetup(0), ueContextRelease(1), pduSessionResourceSetup(2),
+                           pduSessionResourceModify(3), pduSessionResourceRelease(4), ... },
+  event       ENUMERATED { started(0), completed(1), ... },
+  cuCpUeIndex RanEvents-Unsigned64,
+  -- AMF UE NGAP ID and RAN UE NGAP ID (TS 38.413, Sections 9.3.3.1 and 9.3.3.2).
+  amfUeNgapId RanEvents-Unsigned64,
+  ranUeNgapId RanEvents-U32,
+  -- Present for completed. success: the procedure sent its successful outcome to the AMF.
+  outcome     ENUMERATED { success(0), failure(1), ... } OPTIONAL,
+  -- completed: time since the start of the procedure in microseconds.
+  durationUs  RanEvents-U32 OPTIONAL,
+  ...
+}
+
+-- ==========================================================================
+-- 19 e1ap.bearer: an E1AP bearer context procedure in the CU-CP (TS 37.483, Section 8.3)
+-- ==========================================================================
+
+RanEvents-E1apBearer ::= SEQUENCE {
+  procedure       ENUMERATED { bearerContextSetup(0), bearerContextModification(1), bearerContextRelease(2), ... },
+  event           ENUMERATED { started(0), completed(1), ... },
+  cuCpUeIndex     RanEvents-Unsigned64,
+  -- gNB-CU-CP UE E1AP ID and gNB-CU-UP UE E1AP ID (TS 37.483, Sections 9.3.1.4 and 9.3.1.5). The second is absent
+  -- when the CU-UP had not assigned it at the start of the procedure, which is the case of a setup.
+  gnbCuCpUeE1apId RanEvents-U32,
+  gnbCuUpUeE1apId RanEvents-U32 OPTIONAL,
+  -- Present for completed.
+  outcome         ENUMERATED { success(0), failure(1), ... } OPTIONAL,
+  -- completed: time since the start of the procedure in microseconds.
+  durationUs      RanEvents-U32 OPTIONAL,
+  ...
+}
+
+-- ==========================================================================
+-- 20 msg.copy: a message that the CU-CP sent or received, as encoded on the wire
+-- ==========================================================================
+
+maxRanEventsMessageBytes INTEGER ::= 8128
+
+RanEvents-MsgCopy ::= SEQUENCE {
+  interface       ENUMERATED { rrc(0), f1ap(1), ngap(2), e1ap(3), xnap(4), ... },
+  -- As seen from the CU-CP.
+  direction       ENUMERATED { incoming(0), outgoing(1), ... },
+  -- F1AP, NGAP, E1AP, XnAP: the type of the PDU, 0 initiatingMessage, 1 successfulOutcome, 2 unsuccessfulOutcome.
+  -- RRC: the logical channel, numbered as RRCclass-NR of O-RAN E2SM (2 DL-CCCH, 3 DL-DCCH, 5 UL-CCCH, 7 UL-DCCH).
+  messageType     RanEvents-U8,
+  -- F1AP, NGAP, E1AP, XnAP: the procedure code. RRC: the position of the message in the CHOICE of its class,
+  -- counted from zero, as messageID of RRC-MessageID of O-RAN E2SM; 65535 for a message of an extension.
+  procedureCode   RanEvents-U16,
+  -- Length of the message. When it exceeds maxRanEventsMessageBytes, message holds its first octets only.
+  messageBytes    RanEvents-U32,
+  truncated       BOOLEAN,
+  -- The identifiers that the message or the layer state.
+  cuCpUeIndex     RanEvents-Unsigned64 OPTIONAL,
+  cRnti           RanEvents-U16 OPTIONAL,
+  -- gNB-CU UE F1AP ID and gNB-DU UE F1AP ID (TS 38.473, Sections 9.3.1.4 and 9.3.1.5).
+  gnbCuUeF1apId   RanEvents-U32 OPTIONAL,
+  gnbDuUeF1apId   RanEvents-U32 OPTIONAL,
+  -- AMF UE NGAP ID and RAN UE NGAP ID (TS 38.413, Sections 9.3.3.1 and 9.3.3.2).
+  amfUeNgapId     RanEvents-Unsigned64 OPTIONAL,
+  ranUeNgapId     RanEvents-U32 OPTIONAL,
+  -- gNB-CU-CP UE E1AP ID and gNB-CU-UP UE E1AP ID (TS 37.483, Sections 9.3.1.4 and 9.3.1.5).
+  gnbCuCpUeE1apId RanEvents-U32 OPTIONAL,
+  gnbCuUpUeE1apId RanEvents-U32 OPTIONAL,
+  -- SRB of an RRC message.
+  srb             RanEvents-U8 OPTIONAL,
+  -- The encoded message: the RRC PDU before PDCP, or the PDU of the application protocol.
+  message         OCTET STRING (SIZE (0..maxRanEventsMessageBytes)),
+  ...
+}
+
+-- ==========================================================================
+-- 21 to 26: PDCP and RLC (TS 38.323, TS 38.322)
+--
+-- The summary streams 21 to 24 are the default view: an entity emits one
+-- record per window of 10 ms in which it was active, closed by a timer of the
+-- entity, and nothing while it is idle. The event streams 25 and 26 cost one
+-- record per SDU or PDU and are meant for short captures; a discard burst
+-- (one expiry of the PDCP discard timer, one status report, one discard
+-- request of the PDCP to the RLC) is one record. A delay histogram counts SDUs
+-- with upper bounds 100, 250, 500, 1000, 2000, 5000, 10000 microseconds and above.
+-- ==========================================================================
+
+RanEvents-L2RbType ::= ENUMERATED { srb(0), drb(1), ... }
+
+RanEvents-L2Mode ::= ENUMERATED { tm(0), um(1), am(2), ... }
+
+RanEvents-L2Direction ::= ENUMERATED { dl(0), ul(1), ... }
+
+-- 21 pdcp.dl. The delay of an SDU runs from its arrival to the submission of
+-- its first PDU to the lower layer (TS 28.552, 5.1.3.3.1). The TX window holds
+-- the SDUs not yet reported transmitted (RLC UM) or delivered (RLC AM).
+RanEvents-PdcpDl ::= SEQUENCE {
+  -- UE index in the CU-UP for a DRB, in the CU-CP for an SRB.
+  ueIndex          RanEvents-U32,
+  rbType           RanEvents-L2RbType,
+  rbId             RanEvents-U8,
+  rlcMode          RanEvents-L2Mode,
+  -- Duration of the window in microseconds.
+  windowUs         RanEvents-U32,
+  -- Absent when the bearer has no finite discard timer.
+  discardTimerMs   RanEvents-U16 OPTIONAL,
+  reestablished    BOOLEAN,
+  -- Last record of an entity that stopped.
+  stopped          BOOLEAN,
+  nofSdus          RanEvents-U32,
+  sduBytes         RanEvents-Unsigned64,
+  -- SDUs dropped before any part of them reached the lower layer.
+  nofDroppedSdus   RanEvents-U32,
+  nofPdus          RanEvents-U32,
+  nofRetxPdus      RanEvents-U32,
+  pduBytes         RanEvents-Unsigned64,
+  nofControlPdus   RanEvents-U32,
+  -- SDUs discarded on expiry of their discard timer or on a status report.
+  nofDiscardedSdus RanEvents-U32,
+  discardedBytes   RanEvents-Unsigned64,
+  delayMaxUs       RanEvents-U32,
+  delaySumNs       RanEvents-Unsigned64,
+  delayHistogram   SEQUENCE (SIZE (8)) OF RanEvents-U32,
+  -- TX window at the end of the window, and the monotonic arrival time of its
+  -- oldest SDU in nanoseconds, on the clock of the record headers.
+  bufferSdus       RanEvents-U32,
+  bufferBytes      RanEvents-U32,
+  holArrivalNs     RanEvents-Unsigned64 OPTIONAL,
+  ...
+}
+
+-- 22 pdcp.ul. The delay of an SDU runs from the arrival of its PDU to its
+-- delivery to the upper layer, reordering included.
+RanEvents-PdcpUl ::= SEQUENCE {
+  -- UE index in the CU-UP for a DRB, in the CU-CP for an SRB.
+  ueIndex               RanEvents-U32,
+  rbType                RanEvents-L2RbType,
+  rbId                  RanEvents-U8,
+  rlcMode               RanEvents-L2Mode,
+  windowUs              RanEvents-U32,
+  reestablished         BOOLEAN,
+  stopped               BOOLEAN,
+  nofPdus               RanEvents-U32,
+  nofControlPdus        RanEvents-U32,
+  pduBytes              RanEvents-Unsigned64,
+  nofSdus               RanEvents-U32,
+  sduBytes              RanEvents-Unsigned64,
+  nofDroppedPdus        RanEvents-U32,
+  nofIntegrityFailures  RanEvents-U32,
+  -- COUNTs that the expiry of t-Reordering skipped without having received them.
+  nofLostPdus           RanEvents-U32,
+  nofReorderingTimeouts RanEvents-U32,
+  delayMaxUs            RanEvents-U32,
+  delaySumNs            RanEvents-Unsigned64,
+  delayHistogram        SEQUENCE (SIZE (8)) OF RanEvents-U32,
+  ...
+}
+
+-- 23 rlc.dl. The upper side (SDUs from the F1-U, PDCP discards) and the lower
+-- side (PDUs to the MAC, status reports) of an entity emit separate records.
+-- The delay of an SDU runs from its arrival to the transmission of its last
+-- byte to the MAC (TS 28.552, 5.1.3.3.3).
+RanEvents-RlcDl ::= SEQUENCE {
+  duUeIndex          RanEvents-U16,
+  rbType             RanEvents-L2RbType,
+  rbId               RanEvents-U8,
+  rlcMode            RanEvents-L2Mode,
+  part               ENUMERATED { upper(0), lower(1), ... },
+  windowUs           RanEvents-U32,
+  stopped            BOOLEAN,
+  nofSdus            RanEvents-U32,
+  nofDroppedSdus     RanEvents-U32,
+  sduBytes           RanEvents-Unsigned64,
+  nofDiscardedSdus   RanEvents-U32,
+  nofDiscardFailures RanEvents-U32,
+  nofPdus            RanEvents-U32,
+  nofRetxPdus        RanEvents-U32,
+  pduBytes           RanEvents-Unsigned64,
+  retxBytes          RanEvents-Unsigned64,
+  nofStatusTx        RanEvents-U32,
+  nofStatusRx        RanEvents-U32,
+  nofSdusSent        RanEvents-U32,
+  nofMaxRetx         RanEvents-U32,
+  delayMaxUs         RanEvents-U32,
+  delaySumNs         RanEvents-Unsigned64,
+  delayHistogram     SEQUENCE (SIZE (8)) OF RanEvents-U32,
+  ...
+}
+
+-- 24 rlc.ul. The delay of an SDU runs from the reception of its first byte to
+-- its delivery to the upper layer.
+RanEvents-RlcUl ::= SEQUENCE {
+  duUeIndex        RanEvents-U16,
+  rbType           RanEvents-L2RbType,
+  rbId             RanEvents-U8,
+  rlcMode          RanEvents-L2Mode,
+  windowUs         RanEvents-U32,
+  stopped          BOOLEAN,
+  nofPdus          RanEvents-U32,
+  nofControlPdus   RanEvents-U32,
+  pduBytes         RanEvents-Unsigned64,
+  nofSdus          RanEvents-U32,
+  sduBytes         RanEvents-Unsigned64,
+  nofLostPdus      RanEvents-U32,
+  nofMalformedPdus RanEvents-U32,
+  delayMaxUs       RanEvents-U32,
+  delaySumNs       RanEvents-Unsigned64,
+  delayHistogram   SEQUENCE (SIZE (8)) OF RanEvents-U32,
+  ...
+}
+
+-- 25 pdcp.event.
+RanEvents-PdcpEvent ::= SEQUENCE {
+  -- UE index in the CU-UP for a DRB, in the CU-CP for an SRB.
+  ueIndex     RanEvents-U32,
+  rbType      RanEvents-L2RbType,
+  rbId        RanEvents-U8,
+  direction   RanEvents-L2Direction,
+  event       ENUMERATED { sdu(0), pduTx(1), pduRetx(2), controlPduTx(3), txNotified(4), delivered(5), discard(6),
+                           sduDropped(7), reestablished(8), pduRx(16), controlPduRx(17), sduDelivered(18),
+                           pduDropped(19), integrityFailed(20), reorderingTimeout(21), ... },
+  -- COUNT of the SDU or PDU; the notified SN of a notification; the COUNT of
+  -- the first SDU of a discard; RX_DELIV after a t-Reordering expiry.
+  count       RanEvents-U32,
+  bytes       RanEvents-U32,
+  -- Delay of the SDU, or age of the oldest discarded SDU, in microseconds.
+  delayUs     RanEvents-U32,
+  -- Discard: number of SDUs. Drop: cause, 0 other, 1 entity stopped, 2 too
+  -- large, 3 buffer full, 4 desired buffer size or window exceeded, 5 maximum
+  -- COUNT, 6 queue full, 7 duplicate, 8 outside the window. t-Reordering
+  -- expiry: COUNTs skipped without reception.
+  value       RanEvents-U32,
+  ...
+}
+
+-- 26 rlc.event.
+RanEvents-RlcEvent ::= SEQUENCE {
+  duUeIndex    RanEvents-U16,
+  rbType       RanEvents-L2RbType,
+  rbId         RanEvents-U8,
+  rlcMode      RanEvents-L2Mode,
+  direction    RanEvents-L2Direction,
+  event        ENUMERATED { sdu(0), sduDropped(1), discard(2), pduTx(3), pduRetx(4), sduSent(5), statusRx(6),
+                            maxRetx(7), delivered(8), pduRx(16), sduDelivered(17), pduLost(18), malformed(19), ... },
+  -- The PDU carries the first or the last byte of an SDU.
+  firstSegment BOOLEAN,
+  lastSegment  BOOLEAN,
+  -- RLC SN, or PDCP SN for an SDU arrival, a discard or a delivery; ACK_SN
+  -- of a status report.
+  sn           RanEvents-U32,
+  bytes        RanEvents-U32,
+  delayUs      RanEvents-U32,
+  -- Discard: SDUs discarded. Status: NACKs. Retransmission: count so far.
+  value        RanEvents-U32,
+  ...
+}
+
+-- ==========================================================================
+-- 27 bearer.identity. The F1-U UL GTP-TEID joins the records of the CU-UP
+-- (CU-UP UE index, DRB) with those of the DU (DU UE index, LCID).
+-- ==========================================================================
+
+RanEvents-BearerIdentity ::= SEQUENCE {
+  source    ENUMERATED { cuUp(0), du(1), ... },
+  event     ENUMERATED { setup(0), tunnelMoved(1), removal(2), ... },
+  -- CU-UP UE index or DU UE index, according to the source.
+  ueIndex   RanEvents-U32,
+  drbId     RanEvents-U8,
+  -- Present in the records of the DU.
+  lcid      RanEvents-U8 OPTIONAL,
+  f1uUlTeid RanEvents-U32,
+  f1uDlTeid RanEvents-U32 OPTIONAL,
+  fiveQi    RanEvents-U16,
+  sNSSAI    RanEvents-SNSSAI,
+  ...
+}
+
+-- ==========================================================================
+-- 28 slot.clock: the scheduler of a cell started the decision of a slot. The
+-- header carries the cell, the slot (radioTime, with its hyper frame) and the
+-- monotonic time of the start of the decision. A remote peer computes the start
+-- of slot S of the cell as utc + (S - slot) * slot duration.
+-- ==========================================================================
+
+RanEvents-SlotClock ::= SEQUENCE {
+  -- Number of slots that the scheduler ran or skipped for the cell before this one. It never wraps.
+  slotCount     RanEvents-Unsigned64,
+  hyperFrame    INTEGER (0..1023),
+  -- Wall-clock time of the start of the decision, in nanoseconds since the Unix epoch.
+  utc           RanEvents-Unsigned64,
+  -- TAI of the start of the decision, in nanoseconds since 1970-01-01T00:00:00 TAI. Present only when the host clock
+  -- is synchronised and the kernel knows the offset between TAI and UTC. GPS time since the GPS epoch is
+  -- tai - (315964800 + 19) s.
+  tai           RanEvents-Unsigned64 OPTIONAL,
+  -- The kernel states that the wall clock of the host is synchronised (NTP or PTP discipline, no clock error).
+  synchronised  BOOLEAN,
+  -- Estimated maximum error of the wall clock, in microseconds, as the kernel states it.
+  maxErrorUs    RanEvents-U32 OPTIONAL,
+  -- Source of the slot boundaries: the radio, or the wall clock of the host counted from the GPS epoch plus the
+  -- offset of the fronthaul (O-RAN.WG4.CUS, gpsAlpha and gpsBeta).
+  timingSource  ENUMERATED { radio(0), hostClockGpsEpoch(1), ... },
+  ...
+}
+
+-- ==========================================================================
+-- 29 slot.control_applied: the scheduler of a cell acted on a slot-targeted
+-- control. The header carries the cell, the slot at which it acted (radioTime)
+-- and the monotonic time of the start of the decision of that slot.
+-- ==========================================================================
+
+RanEvents-SlotControlApplied ::= SEQUENCE {
+  -- Identifier that the submitter gave the control.
+  requestId       RanEvents-Unsigned64,
+  result          ENUMERATED { applied(0), appliedPartially(1), targetSlotMissed(2), reverted(3), superseded(4),
+                               discarded(5), ... },
+  kind            ENUMERATED { sliceAllocation(1), quietWindow(2), sensingSchedule(3), lcDelegation(4),
+                               dlGrantSet(5), ... },
+  -- Count of the slot at which the scheduler acted, as slotCount of slot.clock.
+  slotCount       RanEvents-Unsigned64,
+  -- Count of the slot that the control targeted. slotCount - targetSlotCount is the lateness of a missed control.
+  targetSlotCount RanEvents-Unsigned64,
+  hyperFrame      INTEGER (0..1023),
+  -- Mailbox client of the submitter (the E3 agent, the slice policy core, the LLC control executor), when known.
+  client          RanEvents-U8 OPTIONAL,
+  ...
+}
+
+END

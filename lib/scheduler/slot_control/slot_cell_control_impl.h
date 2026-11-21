@@ -9,6 +9,7 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <memory>
 #include <mutex>
 
 namespace ocudu {
@@ -77,9 +78,16 @@ public:
 
   // See interface for documentation.
   bool read_clock(slot_clock_reading& reading) const noexcept override;
+  void set_timing_source(slot_timing_source source) noexcept override
+  {
+    timing_source.store(static_cast<uint8_t>(source), std::memory_order_relaxed);
+  }
   void subscribe_snapshot() noexcept override;
   void unsubscribe_snapshot() noexcept override;
-  bool read_snapshot(slot_snapshot& snapshot) const noexcept override;
+  bool                   read_snapshot(slot_snapshot& snapshot) const noexcept override;
+  uint64_t               nof_snapshots() const noexcept override { return snapshot_seq.load(); }
+  bool                   read_snapshot(uint64_t number, slot_snapshot& snapshot) const noexcept override;
+  bool                   read_snapshot_clock(uint64_t number, slot_clock_reading& reading) const noexcept override;
   unsigned               minimum_lead_slots() const noexcept override;
   void                   set_minimum_lead_slots(unsigned nof_slots) noexcept override;
   slot_mailbox_client_id open_mailbox_client() noexcept override;
@@ -128,8 +136,8 @@ public:
   /// Returns the last published snapshot, or nullptr if there is none. For the scheduler thread only.
   const slot_snapshot* last_snapshot() const noexcept
   {
-    const uint32_t seq = snapshot_seq.load(std::memory_order_relaxed);
-    return seq != 0 ? &snapshots[seq & 1U] : nullptr;
+    const uint64_t seq = snapshot_seq.load(std::memory_order_relaxed);
+    return seq != 0 ? &snapshots[seq & snapshot_ring_mask] : nullptr;
   }
 
   /// Returns the slot that the scheduler last started. For the scheduler thread, after the first slot.
@@ -243,6 +251,8 @@ private:
   void emit_clock_record(uint64_t slot_count, uint64_t monotonic_ns) const noexcept;
   /// Reads the slot clock without the wall-clock time, which costs two clock reads.
   bool read_clock_without_realtime(slot_clock_reading& reading) const noexcept;
+  /// Fills the wall-clock and TAI times of a reading from its monotonic time, and its synchronisation state.
+  void fill_time_reference(slot_clock_reading& reading) const noexcept;
 
   static uint64_t pack_slot(slot_point_extended slot) noexcept
   {
@@ -256,6 +266,8 @@ private:
   }
 
   const du_cell_index_t cell_idx;
+  /// Source of the slot boundaries, a value of \c slot_timing_source.
+  std::atomic<uint8_t> timing_source{0};
 
   /// \brief Slot clock: number of published readings and the two entries that hold the last two of them.
   ///
@@ -271,9 +283,18 @@ private:
   /// Reasons for the scheduler to run the mailbox at the start of a slot.
   std::atomic<uint32_t> attention{0};
 
-  /// Number of published snapshots and the double buffer that holds the last two, with the protocol of the clock.
-  alignas(64) std::atomic<uint32_t> snapshot_seq{0};
-  alignas(64) slot_snapshot snapshots[2]{};
+  /// Entries of the snapshot ring: the snapshots that a reader can copy and the one that the scheduler writes.
+  static constexpr uint64_t snapshot_ring_size = SLOT_SNAPSHOT_HISTORY + 1;
+  static constexpr uint64_t snapshot_ring_mask = snapshot_ring_size - 1;
+  static_assert((snapshot_ring_size & snapshot_ring_mask) == 0, "The size of the snapshot ring is a power of two");
+
+  /// \brief Number of published snapshots and the ring that holds the last of them.
+  ///
+  /// Snapshot \c n lives in entry \c n modulo the size of the ring. The scheduler writes the entry after the one that
+  /// it published last, thus a reader holds a consistent copy of snapshot \c n if the count is less than
+  /// \c SLOT_SNAPSHOT_HISTORY ahead of \c n after the copy.
+  alignas(64) std::atomic<uint64_t> snapshot_seq{0};
+  const std::unique_ptr<slot_snapshot[]> snapshots;
 
   /// Mailbox state shared with the submitters.
   std::atomic<uint32_t> min_lead_slots{1};

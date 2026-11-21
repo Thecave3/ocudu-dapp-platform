@@ -10,6 +10,7 @@
 #include "apps/units/flexible_o_du/o_du_low/du_low_config.h"
 #include "ocudu/ran/cyclic_prefix.h"
 #include "ocudu/ran/tdd/tdd_ul_dl_config.h"
+#include "ocudu/scheduler/slot_control/slot_time.h"
 
 namespace ocudu {
 
@@ -30,6 +31,8 @@ struct flexible_o_du_unit_config {
     float                       rx_gain_dB;
     /// Radio sampling rate in MHz; present only for radios that expose one.
     std::optional<double> srate_MHz;
+    /// Source of the slot boundaries of the cells.
+    slot_timing_source slot_timing = slot_timing_source::radio;
   };
 
   /// O-RAN DU high configuration.

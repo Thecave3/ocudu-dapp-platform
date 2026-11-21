@@ -928,6 +928,7 @@ if(ENABLE_DAPP)
       ${PROJECT_SOURCE_DIR}/schemas/e3/e3ap-shared-1.0.0.asn1
       ${PROJECT_SOURCE_DIR}/schemas/e3/e3sm-ocudu-telemetry-v1.asn1
       ${PROJECT_SOURCE_DIR}/schemas/e3/e3sm-ocudu-dapp-mgmt-carrier-v1.asn1
+      ${PROJECT_SOURCE_DIR}/schemas/e3/e3sm-ocudu-ran-events-v1.asn1
       DESTINATION ${OCUDU_DAPP_SCHEMA_DIR}
       COMPONENT dapp_sdk)
     install(FILES ${PROJECT_SOURCE_DIR}/schemas/e3/interop/libe3/e3ap-1.0.0.asn1

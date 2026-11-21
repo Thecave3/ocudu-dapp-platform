@@ -23,6 +23,7 @@ import os
 import re
 import stat
 import struct
+import time
 from dataclasses import dataclass, field
 from typing import List, Optional, Union
 
@@ -128,6 +129,57 @@ class TensorDescriptor:
         )
 
 
+#: Outcomes of :meth:`SharedRegionReader.read_checked`.
+READ_COPIED = "copied"
+#: The row held another object, or was being written, when the reader came to it: the reader was too late.
+READ_OVERWRITTEN = "overwritten"
+#: The writer took the row while the reader copied it; the copy was discarded.
+READ_TORN = "torn"
+#: The region is unmapped (closed, revoked): nothing can be read from it.
+READ_UNMAPPED = "unmapped"
+
+
+@dataclass
+class ReadCounters:
+    """Counts of the by-reference reads of a region, a subscription or a client.
+
+    An object that a reader could not copy is lost to that reader and to nobody else. The RAN wrote
+    it and announced it, so its own loss counts (``dropped``, ``droppedObjects``) do not move: the
+    reader is the only place where the loss can be counted. :attr:`lost` objects also show as gaps
+    in the indication sequence of their stream.
+    """
+
+    #: Tensors copied whole.
+    copied: int = 0
+    #: Rows that held a later object when the reader came to them: read too late.
+    overwritten: int = 0
+    #: Rows that the writer took during the copy.
+    torn: int = 0
+    #: Descriptors whose region was not mapped (never received, revoked, session over).
+    unmapped: int = 0
+    #: Largest age of a row when it was copied, in nanoseconds: the time between the commit of the
+    #: row by the RAN and the copy, on the realtime clock of the host. A value that approaches the
+    #: time after which the RAN takes a row again (rows of the region times the interval between
+    #: two objects) says that the reader is about to lose objects.
+    oldest_copied_ns: int = 0
+
+    @property
+    def lost(self) -> int:
+        """Objects that the RAN delivered by reference and the reader did not get."""
+        return self.overwritten + self.torn + self.unmapped
+
+    def count(self, outcome: str, age_ns: int = 0) -> None:
+        if outcome == READ_COPIED:
+            self.copied += 1
+            self.oldest_copied_ns = max(self.oldest_copied_ns, age_ns)
+        elif outcome == READ_OVERWRITTEN:
+            self.overwritten += 1
+        elif outcome == READ_TORN:
+            self.torn += 1
+        else:
+            self.unmapped += 1
+
+
 class SharedRegionReader:
     """Read-only mapping of one agent-owned shared region.
 
@@ -137,6 +189,10 @@ class SharedRegionReader:
 
     def __init__(self, region: SharedRegion, fd: int, *, maximum_bytes: int = 256 * 1024 * 1024):
         self.region = region
+        #: Counts of the reads of this mapping (:meth:`read`, :meth:`read_checked`).
+        self.counters = ReadCounters()
+        #: Age in nanoseconds of the row of the last successful read, see :attr:`ReadCounters.oldest_copied_ns`.
+        self.last_read_age_ns = 0
         self._map = None
         self._fd = fd
         try:
@@ -276,17 +332,33 @@ class SharedRegionReader:
         return memoryview(self._map)[location.byte_offset : end]
 
     def read(self, descriptor: TensorDescriptor) -> Optional[bytes]:
-        """Copy the tensor; returns None when the row was overwritten meanwhile (torn read), and
-        when the region was revoked or retired by the agent."""
+        """Copy the tensor; returns None when the row was overwritten before or during the copy,
+        and when the region was revoked or retired by the agent. The object is then lost to this
+        reader; :attr:`counters` says how many were, and how."""
+        return self.read_checked(descriptor)[0]
+
+    def read_checked(self, descriptor: TensorDescriptor) -> "tuple[Optional[bytes], str]":
+        """Copy the tensor and say what became of the attempt: ``(bytes, READ_COPIED)``, or
+        ``(None, reason)`` with :data:`READ_OVERWRITTEN` (the reader came too late),
+        :data:`READ_TORN` (the writer took the row during the copy) or :data:`READ_UNMAPPED`.
+        The attempt is counted in :attr:`counters`. Never waits for the writer."""
         if self._map is None:
-            return None
+            self.counters.count(READ_UNMAPPED)
+            return None, READ_UNMAPPED
         location = self._validate_descriptor(descriptor)
-        if self._row_generation(location.row_index) != descriptor.generation:
-            return None
-        # A changing row may expose a new length: discard, do not misinterpret it.
-        if self.row_header(location.row_index)["byte_length"] != descriptor.byte_length:
-            return None
+        # A row that the writer has taken since the descriptor was made: a later object, a write in
+        # progress (odd generation), or the end of the region. A changing row may also expose a new
+        # length: discard, do not misinterpret it.
+        if (self._row_generation(location.row_index) != descriptor.generation
+                or self.row_header(location.row_index)["byte_length"] != descriptor.byte_length):
+            self.counters.count(READ_OVERWRITTEN)
+            return None, READ_OVERWRITTEN
+        published_ns = self.row_header(location.row_index)["realtime_ns"]
         data = bytes(self._map[location.byte_offset : location.byte_offset + descriptor.byte_length])
         if self._row_generation(location.row_index) != descriptor.generation:
-            return None
-        return data
+            self.counters.count(READ_TORN)
+            return None, READ_TORN
+        age_ns = max(0, time.time_ns() - published_ns) if published_ns else 0
+        self.last_read_age_ns = age_ns
+        self.counters.count(READ_COPIED, age_ns)
+        return data, READ_COPIED

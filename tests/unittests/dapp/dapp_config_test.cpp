@@ -54,6 +54,58 @@ TEST(dapp_config, enabled_sections_require_their_identity_paths)
                CLI::RequiredError);
 }
 
+TEST(dapp_config, e3ap_ran_function_keys_default_to_observation_only_and_are_bounded)
+{
+  const std::string head = "dapp:\n"
+                           "  catalog_root: /tmp\n"
+                           "  native_preflight_helper: /bin/true\n"
+                           "  e3ap_sctp:\n";
+  // Without the block nothing of it exists.
+  auto absent = parse_config("dapp:\n  catalog_root: /tmp\n  native_preflight_helper: /bin/true\n");
+  ASSERT_TRUE(absent);
+  EXPECT_FALSE(absent->e3ap_sctp);
+
+  // The RAN events function is served, the RAN control function is not, unless the operator says so.
+  auto defaults = parse_config(head + "    port: 36423\n");
+  ASSERT_TRUE(defaults);
+  ASSERT_TRUE(defaults->e3ap_sctp);
+  EXPECT_TRUE(defaults->e3ap_sctp->ran_events);
+  EXPECT_EQ(defaults->e3ap_sctp->seam_poll_period, std::chrono::microseconds(1000));
+  EXPECT_FALSE(defaults->e3ap_sctp->rc_control);
+  EXPECT_EQ(defaults->e3ap_sctp->rc_minimum_lead_slots, 2U);
+
+  auto chosen = parse_config(head + "    ran_events: false\n"
+                                    "    seam_poll_period_us: 250\n"
+                                    "    rc_control: true\n"
+                                    "    rc_minimum_lead_slots: 4\n");
+  ASSERT_TRUE(chosen);
+  ASSERT_TRUE(chosen->e3ap_sctp);
+  EXPECT_FALSE(chosen->e3ap_sctp->ran_events);
+  EXPECT_EQ(chosen->e3ap_sctp->seam_poll_period, std::chrono::microseconds(250));
+  EXPECT_TRUE(chosen->e3ap_sctp->rc_control);
+  EXPECT_EQ(chosen->e3ap_sctp->rc_minimum_lead_slots, 4U);
+
+  EXPECT_THROW(parse_config(head + "    seam_poll_period_us: 50\n"), CLI::ValidationError);
+  EXPECT_THROW(parse_config(head + "    seam_poll_period_us: 200000\n"), CLI::ValidationError);
+  EXPECT_THROW(parse_config(head + "    rc_minimum_lead_slots: 0\n"), CLI::ValidationError);
+  EXPECT_THROW(parse_config(head + "    rc_minimum_lead_slots: 20481\n"), CLI::ValidationError);
+
+  // The keys survive the YAML writer.
+  YAML::Node output;
+  fill_dapp_service_config_in_yaml_schema(output, *chosen);
+  const YAML::Node e3ap = output["dapp"]["e3ap_sctp"];
+  ASSERT_TRUE(e3ap);
+  EXPECT_FALSE(e3ap["ran_events"].as<bool>());
+  EXPECT_EQ(e3ap["seam_poll_period_us"].as<unsigned>(), 250U);
+  EXPECT_TRUE(e3ap["rc_control"].as<bool>());
+  EXPECT_EQ(e3ap["rc_minimum_lead_slots"].as<unsigned>(), 4U);
+  auto reparsed = parse_config(YAML::Dump(output));
+  ASSERT_TRUE(reparsed && reparsed->e3ap_sctp);
+  EXPECT_FALSE(reparsed->e3ap_sctp->ran_events);
+  EXPECT_TRUE(reparsed->e3ap_sctp->rc_control);
+  EXPECT_EQ(reparsed->e3ap_sctp->rc_minimum_lead_slots, 4U);
+}
+
 TEST(dapp_config, yaml_roundtrip_preserves_only_operator_controlled_fields)
 {
   auto config                                                  = valid_config();

@@ -26,6 +26,11 @@ public:
   /// \return False if the scheduler has not run a slot of the cell yet.
   virtual bool read_clock(slot_clock_reading& reading) const noexcept = 0;
 
+  /// \brief States the source of the slot boundaries of the cell, which the readings and seam \c slot.clock carry.
+  ///
+  /// The application sets it from the radio unit before the cell runs. The default is \c slot_timing_source::radio.
+  virtual void set_timing_source(slot_timing_source source) noexcept {}
+
   /// \brief Adds one reader of the slot snapshots.
   ///
   /// The scheduler writes the snapshot of a slot only while the cell has a reader.
@@ -37,6 +42,22 @@ public:
   /// \brief Copies the snapshot of the last slot that the scheduler completed.
   /// \return False if no snapshot is available, or if the scheduler overwrote it during every attempt to copy it.
   virtual bool read_snapshot(slot_snapshot& snapshot) const noexcept = 0;
+
+  /// \brief Returns the number of snapshots that the scheduler published for the cell.
+  ///
+  /// The snapshots are numbered from one in the order of their publication. The number never wraps.
+  virtual uint64_t nof_snapshots() const noexcept = 0;
+
+  /// \brief Copies the snapshot with the given number.
+  ///
+  /// The cell keeps its last \c SLOT_SNAPSHOT_HISTORY snapshots, so a reader that runs late, or a scheduler that
+  /// decides several slots in a row, does not cost the reader a snapshot.
+  /// \return False if the cell has not published the snapshot yet or does not keep it any more.
+  virtual bool read_snapshot(uint64_t number, slot_snapshot& snapshot) const noexcept = 0;
+
+  /// \brief Copies the slot clock of the snapshot with the given number, without the rest of the snapshot.
+  /// \return False if the cell has not published the snapshot yet or does not keep it any more.
+  virtual bool read_snapshot_clock(uint64_t number, slot_clock_reading& clock) const noexcept = 0;
 
   /// \brief Returns the smallest distance in slots between the slot that the scheduler last started and the target of
   /// an actuation submitted from outside the scheduler thread.

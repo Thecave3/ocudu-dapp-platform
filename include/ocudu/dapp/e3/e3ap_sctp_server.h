@@ -16,10 +16,18 @@
 #include <sys/types.h>
 #include <vector>
 
+namespace ocudu {
+class slot_control_plane;
+namespace seams {
+class seam_drain_worker;
+} // namespace seams
+} // namespace ocudu
+
 namespace ocudu::dapp::e3 {
 
 class management_service;
 class e3_connection_registry;
+class e3_ran_function;
 
 struct e3ap_sctp_server_config {
   /// Transport policy. Port zero binds an ephemeral port (tests); production
@@ -77,6 +85,20 @@ struct e3ap_sctp_server_config {
   /// Time a dApp that vanished without a release keeps its identifier and its subscription
   /// identifiers, for the same \c dAppInstance to take up again. Zero forgets it at once.
   std::chrono::seconds restore_grace{10};
+  /// Slot control plane of the scheduler. With it the agent grants the radioTime capability: indications state
+  /// the slot of their data, and RAN functions may serve slot-aligned streams and slot-targeted controls.
+  std::shared_ptr<slot_control_plane> slot_control;
+  /// Worker that drains the seams of the process, started by its owner. With it or with \c slot_control, and with
+  /// \c ran_events, the agent serves RAN function 17 (E3SM-OCUDU-RAN-EVENTS): the seams as event streams and the slot
+  /// snapshot as a slot-aligned stream. A seam is armed only while a subscription names it.
+  std::shared_ptr<seams::seam_drain_worker> seams;
+  bool                                      ran_events{true};
+  /// Whether RAN function 17 offers stream \c msg.copy: the RRC, F1AP, NGAP, E1AP and XnAP messages of the CU-CP as
+  /// encoded. The copies carry UE identities and NAS messages, so it is off unless the operator enables it.
+  bool ran_events_message_copy{false};
+  /// RAN functions served in addition to the built-in ones. Their identifiers differ from each other and from the
+  /// built-in ones. The agent calls them from its worker thread only.
+  std::vector<std::shared_ptr<e3_ran_function>> ran_functions;
   /// When set, serve libe3 peers over libe3's own ZMQ link layer instead of SCTP
   /// (\ref transport is then unused), in the encoding \c zmq->encoding names.
   std::optional<zmq_carrier_config> zmq;

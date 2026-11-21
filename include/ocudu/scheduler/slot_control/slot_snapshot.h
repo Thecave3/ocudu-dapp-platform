@@ -14,6 +14,8 @@ constexpr unsigned MAX_SLOT_SNAPSHOT_GRANTS = 64;
 constexpr unsigned MAX_SLOT_SNAPSHOT_SLICES = 16;
 /// [Implementation-defined] Largest number of UEs that a slot snapshot holds.
 constexpr unsigned MAX_SLOT_SNAPSHOT_UES = 1024;
+/// [Implementation-defined] Number of the most recent slot snapshots of a cell that a reader can copy.
+constexpr unsigned SLOT_SNAPSHOT_HISTORY = 15;
 
 /// UE data grant of a slot snapshot.
 struct slot_snapshot_grant {

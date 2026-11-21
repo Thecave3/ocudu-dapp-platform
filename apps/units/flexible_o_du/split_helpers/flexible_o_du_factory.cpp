@@ -13,6 +13,7 @@
 #include "ocudu/ran/band_helper.h"
 #include "ocudu/ran/bs_channel_bandwidth.h"
 #include "ocudu/ran/subcarrier_spacing.h"
+#include "ocudu/scheduler/slot_control/slot_control.h"
 #endif
 #include "apps/helpers/e2/e2_metric_connector_manager.h"
 #include "apps/helpers/ntn/ntn_config_update_remote_command.h"
@@ -61,6 +62,11 @@ derive_dapp_service_config(app_services::dapp_service_config               confi
     cell.nof_uplink_producer_shards = nof_slots_per_frame + 1;
     cell.nof_ul_prbs =
         static_cast<uint16_t>(high_cells[cell_id].ran.ul_cfg_common.init_ul_bwp.generic_params.crbs.length());
+    // The RBs that the DU applies the PRB ratios of the slice policies to.
+    cell.nof_dl_prbs = static_cast<uint16_t>(
+        band_helper::get_n_rbs_from_bw(high_cells[cell_id].ran.dl_carrier.carrier_bw,
+                                       high_cells[cell_id].ran.dl_cfg_common.init_dl_bwp.generic_params.scs,
+                                       band_helper::get_freq_range(high_cells[cell_id].ran.dl_carrier.band)));
     // The uplink carrier center is the RF placement reported on E3 subscription
     // records; a single-cell RU window is centered on the cell, so the offset is zero.
     cell.rf_center_frequency_hz =
@@ -248,6 +254,7 @@ o_du_unit flexible_o_du_factory::create_flexible_o_du(const o_du_unit_dependenci
       generate_o_du_low_config(du_lo, config.ru_cfg.rx_gain_dB, du_cells, du_hi.cells_cfg);
 #ifdef OCUDU_FLEXIBLE_DU_DAPP
   std::unique_ptr<app_services::dapp_service> dapp_service;
+  std::shared_ptr<slot_control_plane>         slot_control;
   if (config.dapp) {
     auto dapp_config =
         derive_dapp_service_config(*config.dapp,
@@ -256,6 +263,12 @@ o_du_unit flexible_o_du_factory::create_flexible_o_du(const o_du_unit_dependenci
                                    dependencies.workers->get_du_low_executor_mapper().get_upper_phy_execution_config(),
                                    du_lo.expert_phy_cfg.pusch_acceleration_mode != "disabled");
     dapp_config.ran_control = dependencies.dapp_ran_control;
+    // The E3AP endpoint shares the slot control plane of the DU scheduler: slot clock, slot snapshots and the slot
+    // mailbox. Without the endpoint the scheduler keeps a private plane and nothing else is created.
+    if (dapp_config.e3ap_sctp) {
+      slot_control             = create_slot_control_plane();
+      dapp_config.slot_control = slot_control;
+    }
     auto created            = app_services::dapp_service::create(std::move(dapp_config));
     report_fatal_error_if_not(created, "Unable to create dApp service: {}", created.detail);
     dapp_service = std::move(created.service);
@@ -298,8 +311,17 @@ o_du_unit flexible_o_du_factory::create_flexible_o_du(const o_du_unit_dependenci
 #ifdef OCUDU_FLEXIBLE_DU_DAPP
   if (dapp_service) {
     odu_hi_unit_dependencies.o_du_hi_dependencies.du_hi.dapp_hooks = dapp_service->scheduler_hooks();
+    odu_hi_unit_dependencies.o_du_hi_dependencies.du_hi.slot_control = slot_control;
   }
 #endif
+  // The readings of the slot clock state where the slot boundaries come from.
+  if (slot_control != nullptr) {
+    for (unsigned i = 0, e = du_cells.size(); i != e; ++i) {
+      if (slot_cell_control* cell = slot_control->cell(to_du_cell_index(i))) {
+        cell->set_timing_source(config.ru_cfg.slot_timing);
+      }
+    }
+  }
 
   // Bridge the NTN configuration manager of the DU-high to the RU, which is created further below. The adapter is
   // owned by the flexible O-DU, so it outlives both.

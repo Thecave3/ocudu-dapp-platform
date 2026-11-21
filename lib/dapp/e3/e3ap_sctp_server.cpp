@@ -11,6 +11,7 @@
 #include "ocudu/dapp/e3/e3_ran_function.h"
 #include "ocudu/dapp/e3/management_service.h"
 #include "ran_functions/management_function.h"
+#include "ran_functions/ran_events_function.h"
 #include "ran_functions/telemetry_function.h"
 #include "ocudu/dapp/e3/shared_region.h"
 #include <algorithm>
@@ -313,9 +314,16 @@ struct e3ap_sctp_server::implementation {
 
     std::shared_ptr<e3_shared_region> create_region(uint64_t row_payload_bytes, std::string& detail) noexcept override
     {
+      return create_region(row_payload_bytes, 0, detail);
+    }
+
+    std::shared_ptr<e3_shared_region>
+    create_region(uint64_t row_payload_bytes, uint16_t minimum_rows, std::string& detail) noexcept override
+    {
       try {
+        const uint16_t nof_rows  = std::max<uint16_t>(config.shared_region_rows, minimum_rows);
         const uint64_t row_bytes = (64ULL + row_payload_bytes + 63) / 64 * 64;
-        const uint64_t required  = 64 + row_bytes * config.shared_region_rows;
+        const uint64_t required  = 64 + row_bytes * nof_rows;
         const uint64_t used      = account->bytes.load(std::memory_order_relaxed);
         if (used > config.maximum_shared_region_bytes || required > config.maximum_shared_region_bytes - used) {
           detail = "shared region admission budget exhausted";
@@ -324,7 +332,7 @@ struct e3ap_sctp_server::implementation {
         e3_shared_region_config region_config;
         region_config.name              = "e3r-" + std::to_string(++created);
         region_config.row_payload_bytes = row_payload_bytes;
-        region_config.nof_rows          = config.shared_region_rows;
+        region_config.nof_rows          = nof_rows;
         region_config.row_retention     = config.shared_region_row_retention;
         auto region                     = e3_shared_region::create(region_config);
         if (!region.first) {
@@ -886,7 +894,7 @@ struct e3ap_sctp_server::implementation {
         return refused(e3ap_cause::unsupported_identifier, "unknown telemetry identifier " + std::to_string(telemetry_id));
       }
     }
-    if (request.time_alignment) {
+    if (request.time_alignment && !session.grants(e3ap_capability::radio_time)) {
       return refused(e3ap_cause::invalid_request, "slot-aligned subscriptions need the radioTime capability");
     }
     const bool by_reference = request.delivery_mode == e3ap_delivery_mode::by_reference;
@@ -927,6 +935,10 @@ struct e3ap_sctp_server::implementation {
     created.request_key     = request_key(request);
     created.generation      = generation;
     created.handle          = std::move(admitted.subscription);
+    created.sequences.reserve(request.telemetry_identifiers.size());
+    for (const uint16_t telemetry_id : request.telemetry_identifiers) {
+      created.sequences.emplace_back(telemetry_id, 0);
+    }
     if (by_reference) {
       created.regions = created.handle->regions();
       auto failure    = hold_regions(session, created.regions);
@@ -1211,7 +1223,12 @@ struct e3ap_sctp_server::implementation {
     }
     const auto traits = function->traits();
     if (action.target_time || action.validity_slots) {
-      return refuse_control(e3ap_cause::invalid_request, "this control cannot be applied at a target slot");
+      if (!session.grants(e3ap_capability::radio_time)) {
+        return refuse_control(e3ap_cause::invalid_request, "a target slot needs the radioTime capability");
+      }
+      if (!traits.timed_controls) {
+        return refuse_control(e3ap_cause::invalid_request, "this control cannot be applied at a target slot");
+      }
     }
     if (action.fragment_count != 1 && !session.grants(e3ap_capability::fragmentation)) {
       session.control.reset();
@@ -1332,6 +1349,9 @@ struct e3ap_sctp_server::implementation {
     if (!accepted) {
       outcome.cause  = result.cause;
       outcome.detail = bounded_detail(std::move(result.detail));
+    }
+    if (session.grants(e3ap_capability::radio_time)) {
+      outcome.applied_time = result.applied_time;
     }
     const auto fail = [&](e3ap_cause cause, const char* detail) {
       if (accepted) {
@@ -1478,11 +1498,19 @@ struct e3ap_sctp_server::implementation {
   }
 
   /// Sends one encoded service-model payload as an indication, in fragments when the peer takes them.
-  bool send_indication(sctp_association&         association,
-                       dapp_session&             session,
-                       const subscription_state& subscription,
-                       const e3_indication&      indication) noexcept
+  bool send_indication(sctp_association&    association,
+                       dapp_session&        session,
+                       subscription_state&  subscription,
+                       const e3_indication& indication) noexcept
   {
+    // Numbered before anything can drop it: a number that the dApp does not see is an indication that it lost.
+    uint64_t sequence = 0;
+    try {
+      sequence = subscription.take_sequence(indication.telemetry_id);
+    } catch (...) {
+      indications_dropped.fetch_add(1, std::memory_order_relaxed);
+      return false;
+    }
     if (indication.payload.size() > config.maximum_payload_bytes) {
       indications_dropped.fetch_add(1, std::memory_order_relaxed);
       return false;
@@ -1505,11 +1533,14 @@ struct e3ap_sctp_server::implementation {
     if (session.shared_grammar()) {
       message.subscription_id      = subscription.subscription_id;
       message.telemetry_identifier = indication.telemetry_id;
-      message.sequence             = indication.sequence;
+      message.sequence             = sequence;
     }
     message.fragment_count = static_cast<uint32_t>(fragments.size());
     message.payload_bytes  = static_cast<uint32_t>(indication.payload.size());
     message.by_reference   = indication.by_reference;
+    if (session.grants(e3ap_capability::radio_time)) {
+      message.radio_time = indication.radio_time;
+    }
     if (message.by_reference) {
       indications_by_reference.fetch_add(1, std::memory_order_relaxed);
     }
@@ -1530,7 +1561,9 @@ struct e3ap_sctp_server::implementation {
   management::identifier                   ran_instance;
   /// The RAN functions served, fixed at creation. Declared before the transports, whose sessions
   /// hold subscriptions of these functions.
-  std::vector<std::unique_ptr<e3_ran_function>> functions;
+  std::vector<std::shared_ptr<e3_ran_function>> functions;
+  /// Features of the shared grammar this agent implements.
+  e3ap_capabilities supported_capabilities{base_capabilities};
   /// dAppInstance of each association that presented one.
   std::map<uint64_t, std::array<uint8_t, 16>> live_instances;
   /// Set by stop(): the next timer tick releases every dApp.
@@ -1862,7 +1895,7 @@ e3ap_sctp_server_create_result e3ap_sctp_server::create(management_service*     
       config.maximum_shared_region_bytes > 1024ULL * 1024 * 1024 || config.shared_region_row_retention.count() < 0 ||
       config.shared_region_row_retention > std::chrono::seconds(1) || config.maximum_shared_regions_per_dapp == 0 ||
       config.maximum_shared_region_bytes_per_dapp == 0 || config.identifier_quarantine.count() < 0 ||
-      config.restore_grace.count() < 0 || config.control_assembly_timeout.count() <= 0) {
+      config.restore_grace.count() < 0) {
     return {nullptr, "invalid E3AP SCTP server bounds"};
   }
   try {
@@ -1886,10 +1919,29 @@ e3ap_sctp_server_create_result e3ap_sctp_server::create(management_service*     
       telemetry.maximum_subscriptions = state->config.maximum_subscriptions_per_dapp;
       telemetry.queue_depth_chunks    = state->config.queue_depth_chunks;
       telemetry.lease_us              = state->config.lease_us;
+      telemetry.slot_control          = state->config.slot_control;
       state->functions.push_back(create_telemetry_function(std::move(store), std::move(telemetry)));
     }
     if (management != nullptr) {
       state->functions.push_back(create_management_function(*management));
+    }
+    if (state->config.ran_events && (state->config.seams || state->config.slot_control)) {
+      ran_events_function_config events;
+      events.seams        = state->config.seams;
+      events.slot_control = state->config.slot_control;
+      events.cell_ids     = state->config.cell_ids;
+      events.message_copy    = state->config.ran_events_message_copy;
+      state->functions.push_back(create_ran_events_function(std::move(events)));
+    }
+    for (const auto& function : state->config.ran_functions) {
+      if (function == nullptr || function->definition().ran_function_identifier == 0 ||
+          state->function_of(function->definition().ran_function_identifier) != nullptr) {
+        return {nullptr, "an additional RAN function is missing or repeats an identifier"};
+      }
+      state->functions.push_back(function);
+    }
+    if (state->config.slot_control) {
+      state->supported_capabilities.set(e3ap_capability::radio_time);
     }
     if (state->config.data_channel_enabled) {
       auto channel = e3_data_channel::create(state->config.data_channel);

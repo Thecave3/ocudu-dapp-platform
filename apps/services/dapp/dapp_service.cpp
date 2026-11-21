@@ -55,6 +55,8 @@
 #include "ocudu/phy/upper/dapp/upper_phy_dapp_portable_e3_target.h"
 #ifdef OCUDU_DAPP_APP_SERVICE_SCTP_E3
 #include "ocudu/dapp/e3/e3ap_sctp_server.h"
+#include "ocudu/instrumentation/seams/seam_drain_worker.h"
+#include "ocudu/scheduler/slot_control/slot_control.h"
 #include "ocudu/dapp/e3/telemetry_publisher.h"
 #endif
 #endif
@@ -1063,6 +1065,8 @@ struct dapp_service::implementation {
 #ifdef OCUDU_DAPP_APP_SERVICE_SCTP_E3
   std::shared_ptr<dapp::e3::telemetry_publisher> telemetry;
   std::shared_ptr<dapp_metrics_json_sink>        telemetry_json;
+  /// Drains the seams for RAN function 17. Declared before the endpoint, whose subscriptions hold its taps.
+  std::shared_ptr<seams::seam_drain_worker>      seam_worker;
   std::unique_ptr<dapp::e3::e3ap_sctp_server>    e3ap_server;
 #endif
   std::atomic<bool> stopped{};
@@ -1757,6 +1761,26 @@ dapp_service_create_result dapp_service::create(dapp_service_config config) noex
           set(config.telemetry.pusch_grid_minimum_interval, config.telemetry.pusch_grid_hard_floor);
         }
       }
+      // Slot timing and RAN functions 15 and 17. Without a subscription no seam is armed and no slot snapshot is
+      // written: the radio threads pay the unarmed hooks only.
+      e3ap.slot_control = config.slot_control;
+      e3ap.ran_events   = config.e3ap_sctp->ran_events;
+      e3ap.ran_events_message_copy = config.e3ap_sctp->message_copy;
+      if (config.e3ap_sctp->ran_events) {
+        service->seam_worker = std::make_shared<seams::seam_drain_worker>();
+        service->seam_worker->start(config.e3ap_sctp->seam_poll_period);
+        e3ap.seams = service->seam_worker;
+      }
+      if (config.e3ap_sctp->rc_control) {
+        if (!config.slot_control) {
+          return {{}, "e3ap_sctp.rc_control needs the slot control plane of the DU scheduler"};
+        }
+        e3ap.rc_control.enabled            = true;
+        e3ap.rc_control.minimum_lead_slots = config.e3ap_sctp->rc_minimum_lead_slots;
+        for (const auto& cell : config.cells) {
+          e3ap.rc_control.cells.push_back({static_cast<uint16_t>(cell.cell_id), cell.nof_dl_prbs});
+        }
+      }
       auto endpoint = dapp::e3::e3ap_sctp_server::create(
           service->management.get(), service->portable_data, e3ap, service->connections);
       if (!endpoint) {
@@ -1837,6 +1861,15 @@ bool dapp_service::has_e3ap_sctp() const noexcept
 #endif
 }
 
+uint16_t dapp_service::e3ap_sctp_port() const noexcept
+{
+#ifdef OCUDU_DAPP_APP_SERVICE_SCTP_E3
+  return state->e3ap_server != nullptr ? state->e3ap_server->port() : uint16_t{0};
+#else
+  return 0;
+#endif
+}
+
 std::shared_ptr<phy_diagnostic_sink> dapp_service::phy_diagnostics() const noexcept
 {
 #ifdef OCUDU_DAPP_APP_SERVICE_SCTP_E3
@@ -1873,6 +1906,10 @@ void dapp_service::stop() noexcept
 #ifdef OCUDU_DAPP_APP_SERVICE_SCTP_E3
   if (state->e3ap_server) {
     state->e3ap_server->stop();
+  }
+  // The endpoint has released its dApps, and with them the seams they had armed.
+  if (state->seam_worker) {
+    state->seam_worker->stop();
   }
 #endif
 #ifdef OCUDU_DAPP_APP_SERVICE_LOCAL_E3

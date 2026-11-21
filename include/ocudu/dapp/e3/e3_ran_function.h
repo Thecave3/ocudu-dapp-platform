@@ -41,6 +41,18 @@ public:
   /// The agent sets the number of rows and their retention. The region lives until its last holder releases it.
   /// \return The region, or nullptr with the reason in \c detail when the budget of the agent is exhausted.
   virtual std::shared_ptr<e3_shared_region> create_region(uint64_t row_payload_bytes, std::string& detail) noexcept = 0;
+
+  /// \brief Creates a region with at least \c minimum_rows rows.
+  ///
+  /// For a function whose objects come faster than a reader can be expected to copy them: a row keeps its object
+  /// until the writer has gone round the region, thus for the number of rows times the interval between two objects.
+  /// A pool that sets the number of rows itself ignores the request.
+  virtual std::shared_ptr<e3_shared_region>
+  create_region(uint64_t row_payload_bytes, uint16_t minimum_rows, std::string& detail) noexcept
+  {
+    static_cast<void>(minimum_rows);
+    return create_region(row_payload_bytes, detail);
+  }
 };
 
 /// Subscription that the agent asks a RAN function to admit.
@@ -56,11 +68,12 @@ struct e3_subscription_context {
   uint32_t minimum_by_reference_bytes{};
 };
 
-/// One indication of a subscription, as the service model encodes it.
+/// \brief One indication of a subscription, as the service model encodes it.
+///
+/// The agent numbers the indications of each telemetry of a subscription from one, in the order in which the
+/// function hands them over. The numbering continues across the modifications of the subscription.
 struct e3_indication {
   uint16_t telemetry_id{};
-  /// Position of the indication in its stream.
-  uint64_t sequence{};
   /// Encoded service-model payload. Valid during the call only.
   span<const uint8_t> payload;
   /// Location of the bulk part of the payload when it sits in a row of a region of the subscription.
@@ -114,7 +127,8 @@ public:
 
   /// \brief Takes over from the subscription that this one replaces in a modification.
   ///
-  /// The agent drains \c predecessor first. Both subscriptions were admitted by the same function.
+  /// The agent drains \c predecessor first. Both subscriptions were admitted by the same function. The loss counters
+  /// that the service model reports continue from those of the predecessor.
   virtual void succeed(const e3_subscription& predecessor) noexcept { static_cast<void>(predecessor); }
 
   /// \brief Returns the regions whose rows the indications of the subscription name.

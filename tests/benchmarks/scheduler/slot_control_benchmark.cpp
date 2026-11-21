@@ -74,6 +74,48 @@ double measure(uint64_t nof_slots, unsigned per_slot)
   return best;
 }
 
+/// Writes \c nof_slots snapshots with \c nof_ues UEs and as many grants as fit, and returns the best time per
+/// snapshot in nanoseconds over a few runs. The scheduler does this work at the end of a slot while the cell has a
+/// snapshot reader, and none of it otherwise.
+double measure_snapshot(uint64_t nof_slots, unsigned nof_ues)
+{
+  double best = 1e30;
+  for (unsigned run = 0; run != 5; ++run) {
+    auto           control    = std::make_unique<slot_cell_control_impl>(to_du_cell_index(0));
+    const unsigned nof_grants = std::min<unsigned>(nof_ues, MAX_SLOT_SNAPSHOT_GRANTS);
+    uint64_t       sum        = 0;
+    const auto     start      = std::chrono::steady_clock::now();
+    for (uint64_t n = 0; n != nof_slots; ++n) {
+      slot_snapshot& snapshot   = control->begin_snapshot();
+      snapshot.clock.slot_count = n;
+      snapshot.nof_slices       = 2;
+      snapshot.slices[0]        = {};
+      snapshot.slices[1]        = {};
+      snapshot.nof_dl_grants    = static_cast<uint16_t>(nof_grants);
+      snapshot.nof_ul_grants    = static_cast<uint16_t>(nof_grants);
+      snapshot.nof_ues          = static_cast<uint16_t>(nof_ues);
+      for (unsigned i = 0; i != nof_grants; ++i) {
+        snapshot.dl_grants[i]           = {};
+        snapshot.dl_grants[i].tbs_bytes = static_cast<uint32_t>(n + i);
+        snapshot.ul_grants[i]           = {};
+      }
+      for (unsigned i = 0; i != nof_ues; ++i) {
+        snapshot.ues[i]                  = {};
+        snapshot.ues[i].dl_pending_bytes = static_cast<uint32_t>(n + i);
+      }
+      control->commit_snapshot();
+      sum += control->last_snapshot()->clock.slot_count;
+    }
+    const auto elapsed = std::chrono::steady_clock::now() - start;
+    if (sum != nof_slots * (nof_slots - 1) / 2) {
+      std::printf("Unexpected snapshots\n");
+      std::exit(1);
+    }
+    best = std::min(best, std::chrono::duration<double, std::nano>(elapsed).count() / static_cast<double>(nof_slots));
+  }
+  return best;
+}
+
 } // namespace
 
 int main(int argc, char** argv)
@@ -98,5 +140,8 @@ int main(int argc, char** argv)
   std::printf("Slot control memory of one cell: %zu bytes, of which two slot snapshots of %zu bytes each\n",
               sizeof(slot_cell_control_impl),
               sizeof(slot_snapshot));
+  std::printf("  snapshot of a slot, 1 UE                          : %8.1f\n", measure_snapshot(nof_slots, 1));
+  std::printf("  snapshot of a slot, 64 UEs                        : %8.1f\n", measure_snapshot(nof_slots, 64));
+  std::printf("  snapshot of a slot, 1024 UEs                      : %8.1f\n", measure_snapshot(nof_slots / 16, 1024));
   return 0;
 }

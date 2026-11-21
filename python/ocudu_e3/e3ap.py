@@ -34,6 +34,8 @@ from dataclasses import dataclass, field
 from typing import Callable, Dict, Iterable, Iterator, List, Optional, Sequence, Tuple, Union
 
 from . import management as mgmt
+from . import ran_events
+from .radio_time import RadioTime, TimeAlignment, TimeTarget, encode_time_target
 from .schema import (
     E3AP_DEFAULT_CAPABILITIES,
     E3AP_DEFAULT_PORT,
@@ -43,7 +45,9 @@ from .schema import (
     E3AP_MAX_SUBSCRIPTION_TIME_S,
     E3AP_SUPPORTED_CAPABILITIES,
     MANAGEMENT_CONTROL_REQUEST,
+    RAN_EVENTS_IDS,
     RAN_FUNCTION_MANAGEMENT,
+    RAN_FUNCTION_RAN_EVENTS,
     RAN_FUNCTION_TELEMETRY,
     TELEMETRY_IDS,
     E3Codec,
@@ -53,8 +57,8 @@ from .schema import (
     read_u64,
 )
 from .sctp import SctpAssociation, SctpTransportError
-from .data_channel import DataChannelClient, DataChannelError
-from .shared_region import SharedRegion, SharedRegionReader, TensorDescriptor
+from .data_channel import DataChannelBusy, DataChannelClient, DataChannelError
+from .shared_region import READ_UNMAPPED, ReadCounters, SharedRegion, SharedRegionReader, TensorDescriptor
 from .telemetry import TelemetryIndication, attach_bulk, decode_indication
 
 #: The E3AP version this client states. The RAN accepts any version of major 1 and so does the
@@ -78,13 +82,15 @@ class E3ProtocolError(E3Error):
     """The agent refused a procedure or violated the protocol."""
 
     def __init__(self, message: str, cause: Optional[str] = None, detail: Optional[str] = None,
-                 outcome: Optional[bytes] = None):
+                 outcome: Optional[bytes] = None, applied_time: Optional[RadioTime] = None):
         super().__init__(message if not detail else f"{message}: {detail}")
         self.cause = cause
         self.detail = detail
         #: Service-model content of a negative ``E3-ControlResponse`` (reassembled), when the RAN
         #: sent any: what the service model itself says about the failure.
         self.outcome = outcome
+        #: With cause ``targetTimeMissed``: the slot the RAN was in when it found the target passed.
+        self.applied_time = applied_time
 
 
 @dataclass
@@ -120,6 +126,9 @@ class RanFunction:
     maximum_subscriptions: Optional[int] = None
     #: Object identifier of the service model in dotted form, as E2AP's RANfunctionOID.
     oid: Optional[str] = None
+    #: Decoded ``ranFunctionData`` of the functions whose service model this client knows beyond
+    #: functions 10 and 11 (17: ``RanEvents-RanFunctionData``, 15: ``E3RC-RanFunctionData``).
+    data: Optional[dict] = None
 
 
 @dataclass
@@ -203,6 +212,7 @@ class _SubscriptionParameters:
     periodicity_us: Optional[int] = None
     by_reference: bool = False
     minimum_by_reference_bytes: Optional[int] = None
+    time_alignment: Optional[TimeAlignment] = None
 
     def to_asn(self, dapp_id: int, subscription_time_s: Optional[int]) -> dict:
         body = {
@@ -221,6 +231,8 @@ class _SubscriptionParameters:
             body["deliveryMode"] = "byReference"
             if self.minimum_by_reference_bytes is not None:
                 body["minimumByReferenceBytes"] = self.minimum_by_reference_bytes
+        if self.time_alignment is not None:
+            body["timeAlignment"] = self.time_alignment.to_asn()
         return body
 
 
@@ -324,6 +336,8 @@ class ControlResult:
     outcome: Optional[bytes] = None
     cause: Optional[str] = None
     detail: str = ""
+    #: The slot at which the control took effect (``radioTime`` capability, slot-targeted controls).
+    applied_time: Optional[RadioTime] = None
 
 
 @dataclass
@@ -347,13 +361,14 @@ def _text(value) -> str:
     return str(value)
 
 
-def _telemetry_id(value: Union[int, str]) -> int:
+def _telemetry_id(value: Union[int, str], ran_function_id: int = RAN_FUNCTION_TELEMETRY) -> int:
     if isinstance(value, int):
         return value
+    names = RAN_EVENTS_IDS if ran_function_id == RAN_FUNCTION_RAN_EVENTS else TELEMETRY_IDS
     try:
-        return TELEMETRY_IDS[value]
+        return names[value]
     except KeyError as error:
-        raise ValueError(f"unknown telemetry stream {value!r}; known: {sorted(TELEMETRY_IDS)}") from error
+        raise ValueError(f"unknown telemetry stream {value!r}; known: {sorted(names)}") from error
 
 
 def _bounded(name: str, value: Optional[int], maximum: int) -> Optional[int]:
@@ -365,7 +380,7 @@ def _bounded(name: str, value: Optional[int], maximum: int) -> Optional[int]:
 
 
 class _FragmentAssembly:
-    """Reassembles fragments keyed by (subscription, sequence) or by PDU id."""
+    """Reassembles fragments keyed by (subscription, telemetry, sequence) or by PDU id."""
 
     def __init__(self, maximum_bytes: int):
         self.maximum_bytes = maximum_bytes
@@ -521,8 +536,14 @@ class E3Client:
         self._next_sequence = 0
         # Realtime timestamp of the last PDU received from the agent, when present.
         self.last_agent_timestamp_ns: Optional[int] = None
-        # Indications whose by-reference row was overwritten before it was read.
+        #: By-reference indications that this client could not read from their row and dropped: the row
+        #: held a later object already (the client was too late), it changed during the copy, or its
+        #: region was not mapped. The RAN does not count them; :attr:`by_reference_reads` says which kind.
         self.torn_reads = 0
+        #: Counts of the by-reference reads of the session, all subscriptions together.
+        self.by_reference_reads = ReadCounters()
+        #: The same per subscription identifier. An entry stays after its subscription ends.
+        self.by_reference_reads_of: Dict[int, ReadCounters] = {}
         # Session loss: the reason while the session is down, None while it is up.
         self._lost: Optional[str] = None
         self._closed = False
@@ -585,12 +606,20 @@ class E3Client:
         if channel is None:
             return
         client = DataChannelClient()
-        try:
-            client.connect(_text(channel["path"]), bytes(channel["token"]), body["dAppIdentifier"], self.timeout)
-        except DataChannelError as error:
-            self.data_channel_error = str(error)
+        for attempt in range(4):
+            try:
+                client.connect(_text(channel["path"]), bytes(channel["token"]), body["dAppIdentifier"], self.timeout)
+            except DataChannelBusy as error:
+                # Many dApps started at once. The token is still good.
+                self.data_channel_error = str(error)
+                self._sleep(0.05 * (attempt + 1))
+                continue
+            except DataChannelError as error:
+                self.data_channel_error = str(error)
+                return
+            self.data_channel_error = None
+            self._data_channel = client
             return
-        self._data_channel = client
 
     def _region_reader(self, name: str, wait: bool = False) -> Optional[SharedRegionReader]:
         """The mapping of a region the RAN sent on the data channel."""
@@ -843,7 +872,8 @@ class E3Client:
     def _dispatch_indication(self, body: dict) -> None:
         subscription_id = body.get("subscriptionId")
         sequence = read_u64(body["sequence"]) if "sequence" in body else None
-        key = (subscription_id, sequence)
+        # The indications of each telemetry of a subscription are numbered on their own.
+        key = (subscription_id, body.get("telemetryIdentifier"), sequence)
         payload = self._indication_assembly.add(
             key,
             body["protocolData"],
@@ -852,7 +882,15 @@ class E3Client:
             body.get("payloadBytes"),
         )
         if payload is not None:
-            indication = decode_indication(self.codec, payload)
+            if body.get("ranFunctionIdentifier") == RAN_FUNCTION_RAN_EVENTS:
+                indication = ran_events.decode_indication(self.codec, payload, body.get("telemetryIdentifier"))
+                indication.sequence = sequence
+            else:
+                indication = decode_indication(self.codec, payload)
+                indication.indication_sequence = sequence
+            indication.subscription_id = subscription_id
+            if "radioTime" in body:
+                indication.radio_time = RadioTime.from_asn(body["radioTime"])
             if "byReference" in body:
                 descriptor = TensorDescriptor.from_asn(body["byReference"])
                 indication.by_reference = descriptor
@@ -890,10 +928,24 @@ class E3Client:
             # The descriptor names its region; the mapping came on the data channel.
             name = getattr(descriptor.location, "region_name", None)
             reader = self._region_reader(name) if name is not None else None
-            data = reader.read(descriptor) if reader is not None else None
+            data, outcome = reader.read_checked(descriptor) if reader is not None else (None, READ_UNMAPPED)
+            age_ns = reader.last_read_age_ns if data is not None else 0
+            self.by_reference_reads.count(outcome, age_ns)
+            if subscription_id is not None:
+                self.by_reference_reads_of.setdefault(subscription_id, ReadCounters()).count(outcome, age_ns)
             if data is None:
+                # The object is lost to this client and to nobody else: it is counted here, and it
+                # shows as a gap in the indication sequence of its stream.
                 self.torn_reads += 1
                 return None
+            if self._service_model_of(function_id) == SERVICE_MODEL_RAN_EVENTS:
+                # The row holds the complete indication; the payload was the same without its UE list.
+                complete = ran_events.decode_indication(self.codec, data, body.get("telemetryIdentifier"))
+                complete.sequence = sequence
+                complete.subscription_id = subscription_id
+                complete.radio_time = indication.radio_time
+                complete.by_reference = descriptor
+                return complete
             attach_bulk(indication.record, data)
         return indication
 
@@ -911,6 +963,7 @@ class E3Client:
             outcome=outcome,
             cause=body.get("cause"),
             detail=_text(body.get("detail")),
+            applied_time=RadioTime.from_asn(body["appliedTime"]) if "appliedTime" in body else None,
         )
 
     def _dispatch(self, pdu_id: int, name: str, body: dict) -> None:
@@ -996,6 +1049,8 @@ class E3Client:
             decoded = self.codec.decode("Mgmt-RanFunctionData", data)
             function.schema_module = decoded.get("schemaModule", b"").decode("utf-8", "replace")
             function.maximum_object_bytes = decoded.get("maximumBytes")
+        elif function.ran_function_id == RAN_FUNCTION_RAN_EVENTS and data:
+            function.data = ran_events.decode_function_data(self.codec, data)
         return function
 
     def _setup_once(self) -> SetupResult:
@@ -1055,6 +1110,10 @@ class E3Client:
         if configs:
             return self.codec.encode("Telemetry-SubscriptionData", {"configs": [config.to_asn() for config in configs]})
         return bytes(subscription_data) if subscription_data is not None else None
+
+    def _require_radio_time(self, what: str) -> None:
+        if not self.granted("radioTime"):
+            raise E3ProtocolError(f"{what} is not available", "invalidRequest", "the radioTime capability was not granted at setup")
 
     def _require_by_reference(self) -> None:
         if not self.granted("byReference"):
@@ -1122,9 +1181,14 @@ class E3Client:
         subscription_time_s: Optional[int] = None,
         by_reference: bool = False,
         minimum_by_reference_bytes: Optional[int] = None,
+        time_alignment: Optional[TimeAlignment] = None,
     ) -> E3Subscription:
         """Subscribe to telemetry of one RAN function (function 10, OCUDU telemetry, by default)
         and name the controls of that function the dApp intends to send.
+
+        ``time_alignment`` (needs the granted ``radioTime`` capability) asks for indications on
+        the RAN's slot grid instead of at a period: every N slots, at a phase. Only slot-aligned
+        streams take it (``slot.snapshot`` of RAN function 17); the RAN refuses it for the others.
 
         ``periodicity_us`` is the requested interval between indications in **microseconds**
         (0..60 000 000; ``0`` asks for every event, ``None`` keeps each stream's default). The RAN
@@ -1149,13 +1213,16 @@ class E3Client:
         self._require_session()
         parameters = _SubscriptionParameters(
             ran_function_id=int(ran_function_id),
-            telemetry_ids=[_telemetry_id(item) for item in telemetries],
+            telemetry_ids=[_telemetry_id(item, int(ran_function_id)) for item in telemetries],
             control_ids=[int(item) for item in controls],
             subscription_data=self._subscription_data(configs, subscription_data),
             periodicity_us=_bounded("periodicity_us", periodicity_us, E3AP_MAX_PERIODICITY_US),
             by_reference=bool(by_reference),
             minimum_by_reference_bytes=_bounded("minimum_by_reference_bytes", minimum_by_reference_bytes, E3AP_MAX_PAYLOAD_BYTES),
+            time_alignment=time_alignment,
         )
+        if time_alignment is not None:
+            self._require_radio_time("a slot-aligned subscription")
         if not parameters.telemetry_ids and not parameters.control_ids:
             raise ValueError("at least one telemetry or control identifier is required")
         subscription_time_s = _bounded("subscription_time_s", subscription_time_s, E3AP_MAX_SUBSCRIPTION_TIME_S)
@@ -1191,6 +1258,7 @@ class E3Client:
         subscription_time_s: Optional[int] = None,
         by_reference: Optional[bool] = None,
         minimum_by_reference_bytes: Optional[int] = None,
+        time_alignment: Optional[TimeAlignment] = None,
     ) -> E3Subscription:
         """Change a subscription in place (``E3-SubscriptionModification``).
 
@@ -1227,6 +1295,9 @@ class E3Client:
             body["deliveryMode"] = "byReference" if by_reference else "inBand"
         if minimum_by_reference_bytes is not None:
             body["minimumByReferenceBytes"] = minimum_by_reference_bytes
+        if time_alignment is not None:
+            self._require_radio_time("a slot-aligned subscription")
+            body["timeAlignment"] = time_alignment.to_asn()
         if len(body) == 2:
             raise ValueError("a modification must change at least one parameter")
         pdu_id = self._take_id()
@@ -1242,6 +1313,8 @@ class E3Client:
             parameters.by_reference = by_reference
         if minimum_by_reference_bytes is not None:
             parameters.minimum_by_reference_bytes = minimum_by_reference_bytes
+        if time_alignment is not None:
+            parameters.time_alignment = time_alignment
         if subscription_time_s is not None:
             held._expires_at = time.monotonic() + subscription_time_s if subscription_time_s else None
         self._apply_subscription_response(held, response)
@@ -1373,6 +1446,8 @@ class E3Client:
         sequence_id: Optional[int] = None,
         timeout: Optional[float] = None,
         refusal_grace_s: float = 0.0,
+        target_time: Optional[TimeTarget] = None,
+        validity_slots: Optional[int] = None,
     ) -> Optional[ControlResult]:
         """Send one ``E3-DAppControlAction``.
 
@@ -1389,6 +1464,14 @@ class E3Client:
 
         ``sequence_id`` is set only when re-issuing a control received as an xApp control action.
         A payload above one message travels in fragments when fragmentation was granted.
+
+        ``target_time`` and ``validity_slots`` (granted ``radioTime`` capability, and a RAN function
+        whose controls are slot targeted, such as function 15) say at which slot the RAN applies
+        the control and after how many slots it reverts it: ``"next"``, a number of slots after
+        the slot in which the control reaches the RAN, or a :class:`RadioTime`. The response then
+        arrives once the scheduler acted and carries ``applied_time``. A control that reaches the
+        RAN after its slot is refused with cause ``targetTimeMissed``; the error's ``applied_time``
+        is the slot the RAN saw.
         """
         dapp_id = self._require_session()
         if not data:
@@ -1403,6 +1486,12 @@ class E3Client:
         if request_ack:
             # Absent reads as false, and a control that does not ask is encoded as it always was.
             body["requestAck"] = True
+        if target_time is not None or validity_slots is not None:
+            self._require_radio_time("a slot-targeted control")
+            if target_time is not None:
+                body["targetTime"] = encode_time_target(target_time)
+            if validity_slots is not None:
+                body["validitySlots"] = int(validity_slots)
         pdu_id = self._take_id()
         self._send_payload(pdu_id, "dAppControlAction", body, "actionData", bytes(data))
         if not request_ack and refusal_grace_s <= 0:
@@ -1429,7 +1518,10 @@ class E3Client:
                     continue  # more fragments of this outcome follow
             if response.get("responseCode") != "positive":
                 # A refusal may carry the service model's own account of it; hand it on.
-                raise E3ProtocolError("control refused", response.get("cause"), _text(response.get("detail")), outcome)
+                raise E3ProtocolError(
+                    "control refused", response.get("cause"), _text(response.get("detail")), outcome,
+                    RadioTime.from_asn(response["appliedTime"]) if "appliedTime" in response else None,
+                )
             return self._control_result(response, outcome) if outcome is not None else self._control_result(response)
 
     def management(self, request: dict, timeout: Optional[float] = None) -> dict:

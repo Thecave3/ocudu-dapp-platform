@@ -187,6 +187,10 @@ void fapi_adaptor::emit_ul_tti_seam(unsigned sector_id, const fapi::ul_tti_reque
       record.bwp_size     = static_cast<uint16_t>(srs->bwp.length());
       record.symbol_start = static_cast<uint8_t>(srs->ofdm_symbols.start());
       record.nof_symbols  = static_cast<uint8_t>(srs->ofdm_symbols.length());
+      record.srs_nof_repetitions   = static_cast<uint8_t>(srs->num_repetitions);
+      record.srs_resource_type     = static_cast<uint8_t>(srs->resource_type);
+      record.srs_periodicity_slots = static_cast<uint16_t>(srs->t_srs);
+      record.srs_slot_offset       = srs->t_offset;
     }
     seams::emit(record, seams::make_seam_point(sector_id, msg.slot, to_rnti(record.rnti)));
   }

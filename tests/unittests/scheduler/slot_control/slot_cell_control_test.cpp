@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 // SPDX-License-Identifier: BSD-3-Clause-Open-MPI
 
+#include "lib/scheduler/slot_control/host_time_sync.h"
 #include "lib/scheduler/slot_control/slot_control_plane_impl.h"
 #include "ocudu/instrumentation/seams/seam_records.h"
 #include "ocudu/instrumentation/seams/seam_registry.h"
@@ -130,6 +131,72 @@ TEST(slot_cell_control_test, slot_clock_seam_emits_one_record_per_slot_while_arm
   }
 }
 
+TEST(slot_cell_control_test, an_unsynchronised_host_clock_gives_no_tai)
+{
+  host_time_sync::set_for_test(host_time_sync_state{false, true, 37, 0});
+  slot_cell_control_impl control(to_du_cell_index(0));
+  control.on_slot_start(slot_point_extended{slot_point{1, 3, 4}, 0}, now(), no_actuation);
+  slot_clock_reading reading;
+  ASSERT_TRUE(control.read_clock(reading));
+  EXPECT_EQ(reading.sync_flags, slot_clock_sync::tai_known);
+  EXPECT_EQ(reading.tai_ns, 0U) << "TAI is stated only for a synchronised clock";
+  EXPECT_EQ(reading.timing_source, slot_timing_source::radio);
+  EXPECT_NE(reading.realtime_ns, 0U);
+
+  // A synchronised clock without a known TAI offset is flagged as such and has no TAI either.
+  host_time_sync::set_for_test(host_time_sync_state{true, false, 0, 120});
+  ASSERT_TRUE(control.read_clock(reading));
+  EXPECT_EQ(reading.sync_flags, slot_clock_sync::synchronised);
+  EXPECT_EQ(reading.tai_ns, 0U);
+  EXPECT_EQ(reading.max_error_us, 120U);
+  host_time_sync::clear_test_state();
+}
+
+TEST(slot_cell_control_test, a_synchronised_host_clock_states_tai_and_the_timing_source)
+{
+  host_time_sync::set_for_test(host_time_sync_state{true, true, 37, 5});
+  slot_cell_control_impl control(to_du_cell_index(1));
+  control.set_timing_source(slot_timing_source::host_clock_gps_epoch);
+  control.on_slot_start(slot_point_extended{slot_point{1, 3, 4}, 0}, now(), no_actuation);
+  slot_clock_reading reading;
+  ASSERT_TRUE(control.read_clock(reading));
+  EXPECT_EQ(reading.sync_flags, slot_clock_sync::synchronised | slot_clock_sync::tai_known);
+  EXPECT_EQ(reading.tai_ns, reading.realtime_ns + 37'000'000'000ULL);
+  EXPECT_EQ(reading.max_error_us, 5U);
+  EXPECT_EQ(reading.timing_source, slot_timing_source::host_clock_gps_epoch);
+
+  // The seam record carries the same time reference.
+  seams::seam_registry&  registry = seams::seam_registry::instance();
+  clock_record_collector collector;
+  registry.drain(seams::seam_id::slot_clock, collector);
+  collector = {};
+  ASSERT_TRUE(registry.arm(seams::seam_id::slot_clock));
+  control.on_slot_start(slot_point_extended{slot_point{1, 3, 5}, 0}, now(), no_actuation);
+  registry.disarm(seams::seam_id::slot_clock);
+  ASSERT_EQ(registry.drain(seams::seam_id::slot_clock, collector), 1U);
+  const seams::slot_clock_record& record = collector.records[0];
+  EXPECT_EQ(record.sync_flags, 3U);
+  EXPECT_EQ(record.tai_ns, record.realtime_ns + 37'000'000'000ULL);
+  EXPECT_EQ(record.max_error_us, 5U);
+  EXPECT_EQ(record.timing_source, 1U);
+  host_time_sync::clear_test_state();
+}
+
+TEST(slot_cell_control_test, the_kernel_states_no_tai_offset_or_a_plausible_one)
+{
+  host_time_sync::clear_test_state();
+  host_time_sync::refresh();
+  const host_time_sync_state kernel = host_time_sync::load();
+  // Whatever the host, a TAI offset is either unknown or a plausible number of leap seconds.
+  if (kernel.tai_known) {
+    EXPECT_GE(kernel.tai_offset_s, 10);
+    EXPECT_LT(kernel.tai_offset_s, 100);
+  } else {
+    EXPECT_EQ(kernel.tai_offset_s, 0);
+  }
+  host_time_sync::clear_test_state();
+}
+
 TEST(slot_cell_control_test, snapshot_readers_arm_the_writer)
 {
   slot_cell_control_impl control(to_du_cell_index(0));
@@ -178,6 +245,114 @@ TEST(slot_cell_control_test, reader_gets_the_last_committed_snapshot)
     ASSERT_NE(control.last_snapshot(), nullptr);
     EXPECT_EQ(control.last_snapshot()->clock.slot_count, n);
   }
+}
+
+TEST(slot_cell_control_test, reader_gets_each_of_the_last_snapshots_by_its_number)
+{
+  auto                    owner   = std::make_unique<slot_cell_control_impl>(to_du_cell_index(0));
+  slot_cell_control_impl& control = *owner;
+  auto                    out     = std::make_unique<slot_snapshot>();
+  slot_clock_reading      clock;
+  EXPECT_EQ(control.nof_snapshots(), 0U);
+  EXPECT_FALSE(control.read_snapshot(1, *out));
+  EXPECT_FALSE(control.read_snapshot_clock(1, clock));
+
+  const unsigned nof_published = 3 * SLOT_SNAPSHOT_HISTORY + 2;
+  for (unsigned n = 1; n <= nof_published; ++n) {
+    slot_snapshot& snapshot   = control.begin_snapshot();
+    snapshot.clock.slot_count = 1000 + n;
+    snapshot.clock.slot.slot  = static_cast<uint16_t>(n % 20);
+    snapshot.nof_ues          = 1;
+    snapshot.ues[0]           = {};
+    snapshot.ues[0].ue_index  = static_cast<uint16_t>(n);
+    // The snapshot that is being written is not there yet, and the entry that it takes is gone.
+    EXPECT_EQ(control.nof_snapshots(), n - 1);
+    EXPECT_FALSE(control.read_snapshot(n, *out));
+    if (n > SLOT_SNAPSHOT_HISTORY) {
+      EXPECT_TRUE(control.read_snapshot(n - SLOT_SNAPSHOT_HISTORY, *out));
+    }
+    if (n > SLOT_SNAPSHOT_HISTORY + 1) {
+      EXPECT_FALSE(control.read_snapshot(n - SLOT_SNAPSHOT_HISTORY - 1, *out));
+    }
+    control.commit_snapshot();
+    ASSERT_EQ(control.nof_snapshots(), n);
+
+    // The last SLOT_SNAPSHOT_HISTORY snapshots are readable, each under its number, and nothing older.
+    for (unsigned number = 0; number <= n + 1; ++number) {
+      const bool kept = number >= 1 and number <= n and n - number < SLOT_SNAPSHOT_HISTORY;
+      ASSERT_EQ(control.read_snapshot(number, *out), kept) << "snapshot " << number << " after " << n;
+      ASSERT_EQ(control.read_snapshot_clock(number, clock), kept) << "snapshot " << number << " after " << n;
+      if (kept) {
+        EXPECT_EQ(out->clock.slot_count, 1000 + number);
+        EXPECT_EQ(out->ues[0].ue_index, number);
+        EXPECT_EQ(clock.slot_count, 1000 + number);
+        EXPECT_EQ(clock.slot.slot, number % 20);
+      }
+    }
+    ASSERT_TRUE(control.read_snapshot(*out));
+    EXPECT_EQ(out->clock.slot_count, 1000 + n);
+    EXPECT_EQ(control.last_snapshot()->clock.slot_count, 1000 + n);
+  }
+}
+
+TEST(slot_cell_control_test, reader_that_follows_the_numbers_never_sees_a_torn_or_a_wrong_snapshot)
+{
+  auto                    owner   = std::make_unique<slot_cell_control_impl>(to_du_cell_index(0));
+  slot_cell_control_impl& control = *owner;
+  std::atomic<bool>       stop{false};
+  std::atomic<uint64_t>   nof_reads{0};
+  std::atomic<uint64_t>   nof_wrong{0};
+
+  // Snapshot number n has the slot count n and lists that derive from it.
+  std::thread reader([&]() {
+    auto     out  = std::make_unique<slot_snapshot>();
+    uint64_t next = 1;
+    while (not stop.load(std::memory_order_relaxed)) {
+      const uint64_t published = control.nof_snapshots();
+      if (published >= next + SLOT_SNAPSHOT_HISTORY) {
+        next = published - SLOT_SNAPSHOT_HISTORY + 1;
+      }
+      for (; next <= published; ++next) {
+        slot_clock_reading clock;
+        if (control.read_snapshot_clock(next, clock) and clock.slot_count != next) {
+          nof_wrong.fetch_add(1);
+        }
+        if (not control.read_snapshot(next, *out)) {
+          continue;
+        }
+        bool wrong = out->clock.slot_count != next or out->nof_ues != 1 + next % 64;
+        for (unsigned i = 0; i < out->nof_ues and not wrong; ++i) {
+          wrong = out->ues[i].dl_pending_bytes != static_cast<uint32_t>(next + i);
+        }
+        if (wrong) {
+          nof_wrong.fetch_add(1);
+        }
+        nof_reads.fetch_add(1, std::memory_order_relaxed);
+      }
+    }
+  });
+
+  const auto deadline = now() + std::chrono::milliseconds(300);
+  uint64_t   n        = 0;
+  while (now() < deadline or nof_reads.load() < 100) {
+    ++n;
+    slot_snapshot& snapshot   = control.begin_snapshot();
+    snapshot.clock.slot_count = n;
+    snapshot.nof_ues          = static_cast<uint16_t>(1 + n % 64);
+    for (unsigned i = 0; i != snapshot.nof_ues; ++i) {
+      snapshot.ues[i].dl_pending_bytes = static_cast<uint32_t>(n + i);
+    }
+    control.commit_snapshot();
+    if (n % 8 == 0) {
+      // Bursts of eight snapshots, as a scheduler that catches up produces them.
+      std::this_thread::sleep_for(std::chrono::microseconds(20));
+    }
+  }
+  stop.store(true);
+  reader.join();
+
+  EXPECT_GE(nof_reads.load(), 100U);
+  EXPECT_EQ(nof_wrong.load(), 0U);
 }
 
 TEST(slot_cell_control_test, reader_at_full_speed_never_sees_a_torn_snapshot)

@@ -276,15 +276,18 @@ class PackedStoreLayoutTests(unittest.TestCase):
 
     # -- pusch_crc (26 B) ---------------------------------------------------
     def test_pusch_crc_round_trip(self):
-        metadata = header(kind=2) + _PUSCH_CRC.pack(0x4602, 512, 7, 2, 1)
+        metadata = header(kind=2) + _PUSCH_CRC.pack(0x4602, 512, 7, 2, 1, 0)
         self.assertEqual(len(metadata), SIZEOF_PUSCH_CRC)
         record = decode_store_publication(STORE_INTERFACES["pusch.crc"], metadata, b"\x01")
         self.assertIsInstance(record, PuschCrcRecord)
         self.assertEqual(record.rnti, 0x4602)
         self.assertEqual((record.radio_slot.sfn, record.radio_slot.slot, record.radio_slot.numerology), (512, 7, 2))
         self.assertIs(record.crc_ok, True)
-        metadata = header(kind=2) + _PUSCH_CRC.pack(0x4602, 512, 7, 2, 0)
-        self.assertIs(decode_store_publication(STORE_INTERFACES["pusch.crc"], metadata, b"\x00").crc_ok, False)
+        self.assertIsNone(record.nof_codeblocks)
+        metadata = header(kind=2) + _PUSCH_CRC.pack(0x4602, 512, 7, 2, 0, 37)
+        record = decode_store_publication(STORE_INTERFACES["pusch.crc"], metadata, b"\x00")
+        self.assertIs(record.crc_ok, False)
+        self.assertEqual(record.nof_codeblocks, 37)
 
     # -- srs (66 B) ---------------------------------------------------------
     def test_srs_round_trip(self):
@@ -405,7 +408,7 @@ class PackedStoreLayoutTests(unittest.TestCase):
             self.assertEqual(getattr(record.grant, name), expected, f"grid grant field {name}")
 
     def test_truncated_metadata_and_bad_header_rejected(self):
-        good = header(kind=2) + _PUSCH_CRC.pack(1, 2, 3, 0, 1)
+        good = header(kind=2) + _PUSCH_CRC.pack(1, 2, 3, 0, 1, 0)
         # Truncated header -> ValueError; truncated body -> struct.error.
         with self.assertRaises(ValueError):
             decode_store_publication(STORE_INTERFACES["pusch.crc"], good[: _HEADER.size - 1], b"")

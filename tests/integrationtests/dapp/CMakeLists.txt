@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
 # SPDX-License-Identifier: BSD-3-Clause-Clear
 
-if (NOT ENABLE_E3 OR NOT ENABLE_E3_ASN1_CODEC OR NOT OCUDU_DAPP_REFERENCE_BUILD_DIR)
+if (NOT ENABLE_E3 OR NOT ENABLE_E3_ASN1_CODEC)
   return()
 endif ()
 if (ENABLE_ASAN OR ENABLE_UBSAN OR ENABLE_TSAN OR ENABLE_RTSAN OR CMAKE_CXX_FLAGS MATCHES "-fsanitize=")
@@ -10,6 +10,29 @@ endif ()
 
 find_program(DAPP_E2E_PYTHON_EXECUTABLE python3)
 if (NOT DAPP_E2E_PYTHON_EXECUTABLE)
+  return()
+endif ()
+
+# Slot timing over E3 against the scheduler of a real DU (dummy RU, test-mode UE): slot-aligned snapshots, the
+# slice.allocation seam, a slice quota applied at exactly its target slot, and the control latency. It needs no
+# reference package.
+execute_process(
+  COMMAND ${DAPP_E2E_PYTHON_EXECUTABLE} -c "import asn1tools"
+  RESULT_VARIABLE DAPP_E3_SLOT_ASN1TOOLS_RESULT
+  OUTPUT_QUIET ERROR_QUIET)
+if (DAPP_E3_SLOT_ASN1TOOLS_RESULT EQUAL 0 AND TARGET odu AND TARGET ocudu-dapp-preflight)
+  add_test(NAME dapp_dummy_ru_e2e.e3_slot_control
+    COMMAND ${DAPP_E2E_PYTHON_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/e3_slot_control_e2e_test.py
+      --odu $<TARGET_FILE:odu>
+      --preflight-helper $<TARGET_FILE:ocudu-dapp-preflight>)
+  set_tests_properties(dapp_dummy_ru_e2e.e3_slot_control PROPERTIES
+    ENVIRONMENT "OCUDU_E3_SCHEMA_DIR=${PROJECT_SOURCE_DIR}/schemas/e3"
+    LABELS "dapp;integration;e2e;ru_dummy;e3"
+    RUN_SERIAL TRUE
+    TIMEOUT 120)
+endif ()
+
+if (NOT OCUDU_DAPP_REFERENCE_BUILD_DIR)
   return()
 endif ()
 execute_process(
