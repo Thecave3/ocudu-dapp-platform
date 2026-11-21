@@ -254,7 +254,7 @@ inline span<const e2sm_kpm_metric_t> get_e2sm_kpm_28_552_metrics()
   // 5.1.1.4.2 Max number of RRC Connections
   // Description: This measurement provides the maximum number of users in RRC connected mode for each NR cell during
   //              each granularity period.
-  {"RRC.ConnMax", NRCellCU, SI, INTEGER, "%", PLMN_ID_LABEL, E2_NODE_LEVEL | UE_LEVEL},
+  {"RRC.ConnMax", NRCellCU, SI, INTEGER, "-", PLMN_ID_LABEL, E2_NODE_LEVEL | UE_LEVEL},
 
   // 5.1.1.4.3 Mean number of stored inactive RRC Connections
   // Description: This measurement provides the mean number of users in RRC inactive mode for each NR cell during
@@ -1420,7 +1420,7 @@ inline span<const e2sm_kpm_metric_t> get_e2sm_kpm_28_552_metrics()
   // --------------------------------------------------------------------------------------------------------------- //
   // 5.1.2 Performance measurements valid only for non-split gNB deployment scenario
   // 5.1.2.1 PDCP Data Volume
-  // Note: Unit changed from Mbit to kbit in O-RAN.WG3.E2SM-KPM-R003-v3.00
+  // Note: Unit kbit instead of the Mbit of TS 28.552: E2SM-KPM, Section 7.9.1, replaces the unit (checked in v02.01).
   // Note: Definition changed in O-RAN.WG3.E2SM-KPM-R003-v3.00 (Sec. 7.9) to enable ALL_LEVELS (NODE, UE and QOS)
   // 5.1.2.1.1 DL PDCP SDU Data Volume Measurements
   // 5.1.2.1.1.1 DL Cell PDCP SDU Data Volume

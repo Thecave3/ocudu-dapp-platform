@@ -12,6 +12,7 @@
 #include "ocudu/ran/slot_point.h"
 #include "ocudu/scheduler/result/sched_result.h"
 #include "ocudu/scheduler/scheduler_rach_handler.h"
+#include <algorithm>
 #include <cmath>
 
 using namespace ocudu;
@@ -138,9 +139,15 @@ void cell_metrics_handler::handle_rach_indication(const rach_indication_message&
     data.total_prach_preambles += occ.preambles.size();
     data.sum_prach_delay_slots += slot_diff * occ.preambles.size();
     for (const auto& preamble : occ.preambles) {
-      if (ra_helper::is_msga_cb_preamble(rach_cfg, static_cast<uint8_t>(preamble.preamble_id))) {
+      const auto preamble_id = static_cast<uint8_t>(preamble.preamble_id);
+      const bool msga_cb     = ra_helper::is_msga_cb_preamble(rach_cfg, preamble_id);
+      if (msga_cb) {
         ++data.two_step_prachs_detected;
       }
+      // The contention-based preambles of an SSB come first in its range, then those of MsgA (TS 38.213, Section 8.1).
+      const bool cb =
+          msga_cb or preamble_id % ra_helper::get_preambles_per_ssb(rach_cfg) < rach_cfg.nof_cb_preambles_per_ssb;
+      ++(cb ? data.nof_group_a_preambles : data.nof_dedicated_preambles);
     }
   }
 }
@@ -185,10 +192,14 @@ void cell_metrics_handler::handle_conres_ce_never_acked()
 void cell_metrics_handler::handle_crc_indication(slot_point                                 sl_rx,
                                                  const ul_crc_pdu_indication&               crc_pdu,
                                                  units::bytes                               tbs,
-                                                 std::optional<ul_crc_link_adaptation_info> feedback)
+                                                 std::optional<ul_crc_link_adaptation_info> feedback,
+                                                 bool                                       last_tx)
 {
   if (not enabled()) {
     return;
+  }
+  if (last_tx and not crc_pdu.tb_crc_success) {
+    ++data.nof_ul_last_crc_nok;
   }
   if (ues.contains(crc_pdu.ue_index)) {
     auto& u = ues[crc_pdu.ue_index];
@@ -281,8 +292,16 @@ void cell_metrics_handler::handle_uci_with_harq_ack(du_ue_index_t ue_index, slot
   }
 }
 
-void cell_metrics_handler::handle_dl_harq_ack(du_ue_index_t ue_index, bool ack, units::bytes tbs)
+void cell_metrics_handler::handle_dl_harq_ack(du_ue_index_t ue_index,
+                                              bool          ack,
+                                              units::bytes  tbs,
+                                              bool          initial_tx,
+                                              bool          last_tx)
 {
+  if (not ack and enabled()) {
+    data.nof_dl_initial_harq_nok += initial_tx ? 1 : 0;
+    data.nof_dl_last_harq_nok += last_tx ? 1 : 0;
+  }
   if (ues.contains(ue_index)) {
     auto& u = ues[ue_index];
     u.data.count_uci_harq_acks += ack ? 1 : 0;
@@ -381,6 +400,7 @@ void cell_metrics_handler::handle_ul_bsr_indication(const ul_bsr_indication_mess
     for (unsigned i = 0; i != bsr.reported_lcgs.size(); ++i) {
       u.last_bsr += bsr.reported_lcgs[i].nof_bytes;
     }
+    u.ul_pending_bytes = u.last_bsr;
   }
 }
 
@@ -400,6 +420,12 @@ void cell_metrics_handler::handle_ul_phr_indication(const ul_phr_indication_mess
       const float         midpoint = 0.5F * static_cast<float>(rg.start() + rg.stop());
       u.last_phr                   = static_cast<int>(std::floor(midpoint));
       u.data.phr_stats.update(midpoint);
+      if (phr_ind.phr.get_phr().front().ph_type == ph_field_type_t::type1) {
+        // The bin of the lowest power headroom of the reported level.
+        const int bin =
+            (rg.start() - scheduler_cell_metrics::phr_bins_start_db) / scheduler_cell_metrics::phr_bin_width_db;
+        ++data.phr_type1_histogram[std::clamp(bin, 0, static_cast<int>(scheduler_cell_metrics::nof_phr_bins) - 1)];
+      }
       auto diff                    = last_slot_tx.without_hyper_sfn() - phr_ind.slot_rx;
       u.data.sum_ul_ce_delay_slots += diff;
       u.data.max_ul_ce_delay_slots = std::max(static_cast<unsigned>(diff), u.data.max_ul_ce_delay_slots);
@@ -499,6 +525,13 @@ void cell_metrics_handler::report_metrics()
   next_report->nof_ul_slots                       = data.nof_ul_slots;
   next_report->total_prach_preambles              = data.total_prach_preambles;
   next_report->two_step_prachs_detected           = data.two_step_prachs_detected;
+  next_report->nof_dedicated_preambles            = data.nof_dedicated_preambles;
+  next_report->nof_group_a_preambles              = data.nof_group_a_preambles;
+  next_report->nof_dl_initial_harq_nok            = data.nof_dl_initial_harq_nok;
+  next_report->nof_dl_last_harq_nok               = data.nof_dl_last_harq_nok;
+  next_report->nof_ul_last_crc_nok                = data.nof_ul_last_crc_nok;
+  next_report->phr_type1_histogram                = data.phr_type1_histogram;
+  next_report->rar_ta_histogram                   = data.rar_ta_histogram;
   next_report->dl_grants_count                    = data.nof_ue_pdsch_grants;
   next_report->ul_grants_count                    = data.nof_ue_pusch_grants;
   next_report->failed_dl_pdcch                    = data.failed_dl_pdcch;
@@ -579,6 +612,13 @@ void cell_metrics_handler::handle_slot_result(slot_point_extended       sl_tx,
   const auto dl_result = slot_result.dl();
   const auto ul_result = slot_result.ul();
 
+  for (const rar_information& rar : dl_result.rar_grants()) {
+    for (const rar_ul_grant& grant : rar.grants) {
+      ++data.rar_ta_histogram[std::min(grant.ta / scheduler_cell_metrics::ta_bin_width,
+                                       scheduler_cell_metrics::nof_ta_bins - 1)];
+    }
+  }
+
   data.nof_ue_pdsch_grants += dl_result.ue_grants().size();
   for (const dl_msg_alloc& dl_grant : dl_result.ue_grants()) {
     auto it = rnti_to_ue_index_lookup.find(dl_grant.pdsch_cfg.rnti);
@@ -599,6 +639,18 @@ void cell_metrics_handler::handle_slot_result(slot_point_extended       sl_tx,
       dl_prbs_used_per_tdd_slot_idx[last_slot_tx.count() % dl_prbs_used_per_tdd_slot_idx.size()] += grant_prbs;
     }
     u.last_dl_olla = dl_grant.context.olla_offset;
+    if (dl_grant.context.nof_retxs == 0) {
+      // TS 28.552, Section 5.1.1.3.1: the data bursts of the DRBs.
+      unsigned drb_bytes = 0;
+      for (const dl_msg_tb_info& tb : dl_grant.tb_list) {
+        for (const dl_msg_lc_info& lc : tb.lc_chs_to_sched) {
+          drb_bytes += lc.lcid.is_sdu() and lc.lcid.to_lcid() >= LCID_MIN_DRB ? lc.sched_bytes : 0;
+        }
+      }
+      if (drb_bytes != 0) {
+        u.dl_burst.on_new_tx(last_slot_tx.without_hyper_sfn(), 8U * drb_bytes, dl_grant.context.buffer_occupancy == 0);
+      }
+    }
     if (u.data.last_pdsch_slot.valid()) {
       u.data.max_pdsch_distance_slots =
           std::max(static_cast<unsigned>(last_slot_tx.without_hyper_sfn() - u.data.last_pdsch_slot),
@@ -628,6 +680,12 @@ void cell_metrics_handler::handle_slot_result(slot_point_extended       sl_tx,
       u.data.ul_retx_prb_symbols += prb_symbols;
     }
     u.last_ul_olla = ul_grant.context.olla_offset;
+    if (ul_grant.context.nof_retxs == 0) {
+      // TS 28.552, Section 5.1.1.3.3: the data bursts of the UE, against the buffer of its last BSR.
+      const unsigned tbs = ul_grant.pusch_cfg.tb_size_bytes.value();
+      u.ul_burst.on_new_tx(last_slot_tx.without_hyper_sfn(), 8U * tbs, u.ul_pending_bytes <= tbs);
+      u.ul_pending_bytes -= std::min(u.ul_pending_bytes, tbs);
+    }
     if (u.oldest_unserved_sr_slot.valid()) {
       unsigned sr_to_pusch_delay = last_slot_tx.without_hyper_sfn() - u.oldest_unserved_sr_slot;
       u.data.sum_sr_to_pusch_delay_slots += sr_to_pusch_delay;
@@ -748,6 +806,16 @@ cell_metrics_handler::ue_metric_context::compute_report(std::chrono::microsecond
   ret.ul_first_tx_nok        = data.ul_first_tx_nok;
   ret.ul_retx_ok             = data.ul_retx_ok;
   ret.ul_retx_nok            = data.ul_retx_nok;
+  dl_burst.close_report_period();
+  ul_burst.close_report_period();
+  ret.dl_thp_volume_bits     = dl_burst.thp_bits;
+  ret.dl_thp_time            = std::chrono::microseconds{uint64_t{dl_burst.thp_slots} * 1000U / slots_per_sf};
+  ret.ul_thp_volume_bits     = ul_burst.thp_bits;
+  ret.ul_thp_time            = std::chrono::microseconds{uint64_t{ul_burst.thp_slots} * 1000U / slots_per_sf};
+  dl_burst.thp_bits          = 0;
+  dl_burst.thp_slots         = 0;
+  ul_burst.thp_bits          = 0;
+  ul_burst.thp_slots         = 0;
   ret.ul_olla_eligible_ok    = data.ul_olla_eligible_ok;
   ret.ul_olla_eligible_nok   = data.ul_olla_eligible_nok;
   ret.ul_olla_skipped        = data.ul_olla_skipped;
@@ -833,6 +901,39 @@ void cell_metrics_handler::ue_metric_context::close_bler_windows()
     data.ul_window_bler.update(static_cast<float>(data.ul_window_noks) / static_cast<float>(data.ul_window_tbs));
     data.ul_window_tbs  = 0;
     data.ul_window_noks = 0;
+  }
+}
+
+void cell_metrics_handler::ue_metric_context::data_burst::on_new_tx(slot_point sl,
+                                                                    uint64_t   tx_bits,
+                                                                    bool       empties_buffer)
+{
+  if (not first_slot.valid()) {
+    first_slot = sl;
+  }
+  if (not empties_buffer) {
+    bits += tx_bits;
+    last_slot = sl;
+    return;
+  }
+  // The transmission that empties the buffer ends the burst and is left out of it.
+  if (bits != 0) {
+    thp_bits += bits;
+    thp_slots += static_cast<unsigned>(last_slot - first_slot + 1);
+  }
+  first_slot = {};
+  last_slot  = {};
+  bits       = 0;
+}
+
+void cell_metrics_handler::ue_metric_context::data_burst::close_report_period()
+{
+  if (bits != 0) {
+    thp_bits += bits;
+    thp_slots += static_cast<unsigned>(last_slot - first_slot + 1);
+    // The burst goes on in the next report period from the slot after its last transmission.
+    first_slot = last_slot + 1;
+    bits       = 0;
   }
 }
 

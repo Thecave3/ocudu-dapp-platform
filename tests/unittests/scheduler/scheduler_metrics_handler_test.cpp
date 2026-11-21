@@ -341,6 +341,98 @@ TEST_F(scheduler_metrics_handler_tester, phr_statistics_cover_every_report_and_r
   EXPECT_EQ(*empty.last_phr, -1);
 }
 
+// TS 28.552, Sections 5.1.1.7.2, 5.1.1.7.5 and 5.1.1.7.10: the faulty transport blocks at the first and at the last
+// HARQ feedback are counted for the cell, and restart every report.
+TEST_F(scheduler_metrics_handler_tester, faulty_tbs_of_the_first_and_last_transmissions_are_counted_per_cell)
+{
+  get_next_metric();
+  // First transmission: one NACK and one ACK. Last transmission: two NACKs. A retransmission in between: one NACK.
+  metrics.handle_dl_harq_ack(test_ue_index, false, units::bytes{1}, true, false);
+  metrics.handle_dl_harq_ack(test_ue_index, true, units::bytes{1}, true, false);
+  metrics.handle_dl_harq_ack(test_ue_index, false, units::bytes{1}, false, true);
+  metrics.handle_dl_harq_ack(test_ue_index, false, units::bytes{1}, false, true);
+  metrics.handle_dl_harq_ack(test_ue_index, false, units::bytes{1}, false, false);
+  // A HARQ process that allows no retransmission: its first transmission is its last.
+  metrics.handle_dl_harq_ack(test_ue_index, false, units::bytes{1}, true, true);
+
+  ul_crc_pdu_indication crc_pdu;
+  crc_pdu.rnti           = to_rnti(0x4601);
+  crc_pdu.ue_index       = test_ue_index;
+  crc_pdu.tb_crc_success = false;
+  metrics.handle_crc_indication(next_sl_tx.without_hyper_sfn() - 1, crc_pdu, units::bytes{1}, std::nullopt, true);
+  metrics.handle_crc_indication(next_sl_tx.without_hyper_sfn() - 1, crc_pdu, units::bytes{1}, std::nullopt, false);
+  crc_pdu.tb_crc_success = true;
+  metrics.handle_crc_indication(next_sl_tx.without_hyper_sfn() - 1, crc_pdu, units::bytes{1}, std::nullopt, true);
+
+  get_next_metric();
+  EXPECT_EQ(metrics_notif.last_report.nof_dl_initial_harq_nok, 2U);
+  EXPECT_EQ(metrics_notif.last_report.nof_dl_last_harq_nok, 3U);
+  EXPECT_EQ(metrics_notif.last_report.nof_ul_last_crc_nok, 1U);
+
+  get_next_metric();
+  EXPECT_EQ(metrics_notif.last_report.nof_dl_initial_harq_nok, 0U);
+  EXPECT_EQ(metrics_notif.last_report.nof_dl_last_harq_nok, 0U);
+  EXPECT_EQ(metrics_notif.last_report.nof_ul_last_crc_nok, 0U);
+}
+
+// TS 28.552, Section 5.1.1.26.1: each Type 1 power headroom report increments the bin of its level.
+TEST_F(scheduler_metrics_handler_tester, type1_power_headroom_reports_fill_the_bins_of_their_level)
+{
+  get_next_metric();
+  const auto send_phr = [this](interval<int> ph) {
+    ul_phr_indication_message phr_ind{};
+    phr_ind.ue_index = test_ue_index;
+    phr_ind.rnti     = to_rnti(0x4601);
+    phr_ind.slot_rx  = next_sl_tx.without_hyper_sfn() - 1;
+    phr_ind.phr.set_se_phr({.serv_cell_id = SERVING_PCELL_IDX,
+                            .ph_type      = ph_field_type_t::type1,
+                            .ph           = ph,
+                            .p_cmax       = p_cmax_dbm_range{20, 21}});
+    metrics.handle_ul_phr_indication(phr_ind);
+  };
+  send_phr({-32, -32});
+  send_phr({-24, -23});
+  send_phr({-23, -22});
+  send_phr({4, 5});
+  send_phr({30, 31});
+  send_phr({36, 38});
+  send_phr({38, 38});
+  get_next_metric();
+  const std::array<unsigned, scheduler_cell_metrics::nof_phr_bins> expected = {2, 1, 0, 0, 1, 0, 1, 2};
+  EXPECT_EQ(metrics_notif.last_report.phr_type1_histogram, expected);
+
+  get_next_metric();
+  EXPECT_EQ(metrics_notif.last_report.phr_type1_histogram,
+            (std::array<unsigned, scheduler_cell_metrics::nof_phr_bins>{}));
+}
+
+// TS 28.552, Section 5.1.1.33.1: each Timing Advance Command of a RAR increments the bin of its value.
+TEST_F(scheduler_metrics_handler_tester, timing_advance_commands_of_the_rars_fill_the_bins_of_their_value)
+{
+  get_next_metric();
+  sched_result_grid grid{sched_result_grid_config{1}};
+  grid.slot_storage(0).dl.nof_dl_symbols = 14;
+  grid.slot_storage(0).ul.nof_ul_symbols = 14;
+  auto            builder                = grid.get_builder(0);
+  rar_information rar{};
+  for (uint16_t ta : {0, 255, 256, 3846}) {
+    rar_ul_grant grant{};
+    grant.ta = ta;
+    rar.grants.push_back(grant);
+  }
+  builder.dl().rar_grants().emplace_back(rar);
+  run_slot(grid.get_reader(0));
+  get_next_metric();
+  std::array<unsigned, scheduler_cell_metrics::nof_ta_bins> expected{};
+  expected[0]  = 2;
+  expected[1]  = 1;
+  expected[15] = 1;
+  EXPECT_EQ(metrics_notif.last_report.rar_ta_histogram, expected);
+
+  get_next_metric();
+  EXPECT_EQ(metrics_notif.last_report.rar_ta_histogram, (std::array<unsigned, scheduler_cell_metrics::nof_ta_bins>{}));
+}
+
 TEST_F(scheduler_metrics_handler_tester, compute_mcs)
 {
   sch_mcs_index dl_mcs{test_rng::uniform_int<uint8_t>(1, 28)};
@@ -481,6 +573,67 @@ TEST_F(scheduler_metrics_handler_300ms_tester, bler_spread_over_100ms_windows_wi
   const auto& sparse = metrics_notif.last_report.ue_metrics[0];
   ASSERT_EQ(sparse.ul_window_bler_stats.get_nof_observations(), 1U);
   EXPECT_FLOAT_EQ(sparse.ul_window_bler_stats.get_mean(), 0.5F);
+}
+
+// TS 28.552, Sections 5.1.1.3.1 and 5.1.1.3.3: the volume and the time of the data bursts of a UE leave out the new
+// transmission that empties the buffer; a burst that one transmission empties counts nothing. The report period of
+// 300 ms holds every slot of the test.
+TEST_F(scheduler_metrics_handler_300ms_tester, data_bursts_count_their_volume_and_time_without_the_last_transmission)
+{
+  get_next_metric();
+  // Runs one slot with a DL new transmission of DRB data and a PUSCH new transmission, if any.
+  const auto run = [this](unsigned dl_bytes, unsigned dl_buffer_after, unsigned ul_tbs) {
+    sched_result_grid grid{sched_result_grid_config{1}};
+    grid.slot_storage(0).dl.nof_dl_symbols = 14;
+    grid.slot_storage(0).ul.nof_ul_symbols = 14;
+    auto builder                           = grid.get_builder(0);
+    if (dl_bytes != 0) {
+      dl_msg_alloc grant{};
+      grant.pdsch_cfg.rnti           = to_rnti(0x4601);
+      grant.context.ue_index         = test_ue_index;
+      grant.context.nof_retxs        = 0;
+      grant.context.buffer_occupancy = dl_buffer_after;
+      dl_msg_lc_info lc{};
+      lc.lcid        = lcid_dl_sch_t{LCID_MIN_DRB};
+      lc.sched_bytes = dl_bytes;
+      grant.tb_list.emplace_back();
+      grant.tb_list.back().lc_chs_to_sched.push_back(lc);
+      builder.dl().ue_grants().emplace_back(grant);
+    }
+    if (ul_tbs != 0) {
+      ul_sched_info grant{};
+      grant.pusch_cfg.rnti          = to_rnti(0x4601);
+      grant.pusch_cfg.tb_size_bytes = units::bytes{ul_tbs};
+      grant.context.ue_index        = test_ue_index;
+      grant.context.nof_retxs       = 0;
+      builder.ul().puschs().emplace_back(grant);
+    }
+    run_slot(grid.get_reader(0));
+  };
+  ul_bsr_indication_message bsr{};
+  bsr.ue_index = test_ue_index;
+  bsr.crnti    = to_rnti(0x4601);
+  bsr.reported_lcgs.push_back(ul_bsr_lcg_report{uint_to_lcg_id(0), 1000});
+  metrics.handle_ul_bsr_indication(bsr);
+
+  // A DL burst of three transmissions over four slots: the first two count, over the three slots they span.
+  run(100, 500, 400);
+  run(0, 0, 400);
+  run(100, 300, 400);
+  run(300, 0, 0);
+  // A burst that one transmission empties.
+  run(50, 0, 0);
+  get_next_metric();
+  const scheduler_ue_metrics& ue = metrics_notif.last_report.ue_metrics[0];
+  EXPECT_EQ(ue.dl_thp_volume_bits, 8U * 200);
+  EXPECT_EQ(ue.dl_thp_time, std::chrono::microseconds{3000});
+  // The BSR of 1000 bytes: the third PUSCH empties it.
+  EXPECT_EQ(ue.ul_thp_volume_bits, 8U * 800);
+  EXPECT_EQ(ue.ul_thp_time, std::chrono::microseconds{2000});
+
+  get_next_metric();
+  EXPECT_EQ(metrics_notif.last_report.ue_metrics[0].dl_thp_volume_bits, 0U);
+  EXPECT_EQ(metrics_notif.last_report.ue_metrics[0].dl_thp_time, std::chrono::microseconds{0});
 }
 
 TEST_F(scheduler_metrics_handler_tester, compute_bitrate)
@@ -723,4 +876,65 @@ TEST_F(scheduler_metrics_handler_two_step_rach_tester, two_step_prach_preambles_
 
   ASSERT_EQ(metrics_notif.last_report.total_prach_preambles, 2);
   ASSERT_EQ(metrics_notif.last_report.two_step_prachs_detected, 1);
+}
+
+class scheduler_metrics_handler_preamble_range_tester : public ::testing::Test
+{
+protected:
+  /// Contention-based preambles of 4-step RA per SSB; the 2-step ones follow, then the contention-free ones.
+  static constexpr unsigned NOF_CB_PREAMBLES = 52;
+
+  static sched_cell_configuration_request_message make_req()
+  {
+    auto  req                     = sched_config_helper::make_default_sched_cell_configuration_request();
+    auto& rach                    = *req.ran.ul_cfg_common.init_ul_bwp.rach_cfg_common;
+    rach.total_nof_ra_preambles   = 64;
+    rach.nof_cb_preambles_per_ssb = NOF_CB_PREAMBLES;
+    rach.two_step_rach_cfg.emplace();
+    return req;
+  }
+
+  scheduler_metrics_handler_preamble_range_tester() :
+    cfg_mng{config_helpers::make_default_scheduler_expert_config()},
+    cell_cfg(*cfg_mng.add_cell(make_req())),
+    metrics(cell_cfg, sched_cell_configuration_request_message::metrics_config{&metrics_notif})
+  {
+    metrics_notif.period_slots = 1;
+  }
+
+  test_scheduler_cell_metrics_notifier    metrics_notif;
+  test_helpers::test_sched_config_manager cfg_mng;
+  const cell_configuration&               cell_cfg;
+  cell_metrics_handler                    metrics;
+};
+
+// TS 28.552, Section 5.1.1.20.1: the detected preambles split into dedicated ones and randomly selected ones of group
+// A. With 2-step RA, the contention-based preambles of MsgA are randomly selected too.
+TEST_F(scheduler_metrics_handler_preamble_range_tester, preambles_are_counted_as_dedicated_or_of_group_a)
+{
+  const rach_config_common& rach = *cell_cfg.init_bwp.ul.rach_common();
+  ASSERT_EQ(ra_helper::get_preambles_per_ssb(rach), 64U);
+  const unsigned first_cf = NOF_CB_PREAMBLES + ra_helper::get_msga_cb_preambles_per_ssb(rach);
+  ASSERT_LT(first_cf, 64U);
+
+  const slot_point          sl_tx{to_numerology_value(cell_cfg.scs_common()), 0};
+  const slot_point_extended sl_tx_ext{cell_cfg.scs_common(), 0};
+  metrics.handle_rach_indication(
+      test_helper::create_rach_indication(cell_cfg,
+                                          sl_tx,
+                                          {test_helper::create_preamble(0, to_rnti(0x4601)),
+                                           test_helper::create_preamble(NOF_CB_PREAMBLES - 1, to_rnti(0x4602)),
+                                           test_helper::create_preamble(NOF_CB_PREAMBLES, to_rnti(0x4603)),
+                                           test_helper::create_preamble(first_cf, to_rnti(0x4604)),
+                                           test_helper::create_preamble(63, to_rnti(0x4605))}));
+
+  sched_result sched_res;
+  sched_res.dl.nof_dl_symbols = 14;
+  sched_res.ul.nof_ul_symbols = 14;
+  metrics.push_result(sl_tx_ext, sched_res, std::chrono::microseconds{0});
+
+  EXPECT_EQ(metrics_notif.last_report.total_prach_preambles, 5U);
+  EXPECT_EQ(metrics_notif.last_report.two_step_prachs_detected, 1U);
+  EXPECT_EQ(metrics_notif.last_report.nof_group_a_preambles, 3U);
+  EXPECT_EQ(metrics_notif.last_report.nof_dedicated_preambles, 2U);
 }

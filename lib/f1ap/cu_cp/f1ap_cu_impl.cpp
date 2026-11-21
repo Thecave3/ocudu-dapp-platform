@@ -493,6 +493,8 @@ void f1ap_cu_impl::handle_ul_rrc_message(const asn1::f1ap::ul_rrc_msg_transfer_s
 
 void f1ap_cu_impl::handle_ue_context_release_request(const asn1::f1ap::ue_context_release_request_s& msg)
 {
+  // Every request that the DU sends counts, also one for a UE that is being released already.
+  ++nof_ue_context_release_requests;
   if (!ue_ctxt_list.contains(int_to_gnb_cu_ue_f1ap_id(msg->gnb_cu_ue_f1ap_id))) {
     logger.warning("cu_ue={} du_ue={}: Dropping \"UeContextReleaseRequest\". UE context does not exist",
                    msg->gnb_cu_ue_f1ap_id,
@@ -947,6 +949,12 @@ void f1ap_cu_impl::tx_pdu_notifier_with_logging::on_new_message(const f1ap_messa
   // Log message.
   parent.log_pdu(false, msg);
   OCUDU_SEAM(msg_copy, parent.emit_msg_copy(false, msg));
+
+  if (msg.pdu.type().value == asn1::f1ap::f1ap_pdu_c::types_opts::init_msg and
+      msg.pdu.init_msg().value.type().value ==
+          asn1::f1ap::f1ap_elem_procs_o::init_msg_c::types_opts::ue_context_release_cmd) {
+    ++parent.nof_ue_context_release_commands;
+  }
 
   // Forward message to DU.
   decorated.on_new_message(msg);

@@ -21,6 +21,7 @@
 #include <mutex>
 #include <numeric>
 #include <optional>
+#include <set>
 
 namespace ocudu {
 
@@ -60,7 +61,18 @@ enum class kpm_cu_cp_counter : unsigned {
   cho_config_inter_ues,
   cho_config_intra_ues,
   cho_exe_intra_succ,
-  count
+  ho_prep_inter_fail,
+  ho_res_allo_inter_fail,
+  ho_exe_intra_freq_req,
+  ho_exe_intra_freq_succ,
+  ho_exe_inter_freq_req,
+  ho_exe_inter_freq_succ,
+  uecntx_rel_req,
+  uecntx_rel_cmd,
+  /// First of the bins of the SS-RSRQ of the serving cells of the measurement reports, then of the SS-SINR.
+  mr_ss_rsrq_bins,
+  mr_ss_sinr_bins = mr_ss_rsrq_bins + mobility_management_metrics::nof_meas_report_bins,
+  count           = mr_ss_sinr_bins + mobility_management_metrics::nof_meas_report_bins
 };
 
 /// Number of counters of \c kpm_cu_cp_counter.
@@ -121,6 +133,8 @@ public:
   void begin_collection(uint64_t stream_id) override;
   void end_collection(uint64_t stream_id) override;
 
+  const asn1::e2sm::bin_range_definition_s* get_bin_range_definition(const std::string& meas_name) override;
+
   /// Returns the cumulative counters of the CU-CP since the provider started, summed over the DUs and the AMFs.
   const kpm_cu_cp_counters& cu_cp_totals() const { return totals; }
 
@@ -159,11 +173,22 @@ protected:
   /// Adds a cumulative counter of the CU-CP as a measurement of the E2 node level.
   void add_counter(const char* meas_name, kpm_cu_cp_counter counter, uint32_t labels = NO_LABEL);
 
+  /// \brief Adds a distribution of the CU-CP as a measurement of the E2 node level, one record per label distBinX.
+  ///
+  /// \c first_bin is the counter of the first bin; the counters of the other bins follow it.
+  void add_distribution(const char* meas_name, kpm_cu_cp_counter first_bin);
+
   /// Appends the value of a counter over the window of the report collected, one record per label.
   bool get_counter(kpm_cu_cp_counter                            counter,
                    const asn1::e2sm::label_info_list_l&         label_info_list,
                    const std::vector<asn1::e2sm::ue_id_c>&      ues,
                    std::vector<asn1::e2sm::meas_record_item_c>& items);
+
+  /// Appends the bins of a distribution over the window of the report collected, one record per label distBinX.
+  bool get_distribution(kpm_cu_cp_counter                            first_bin,
+                        const asn1::e2sm::label_info_list_l&         label_info_list,
+                        const std::vector<asn1::e2sm::ue_id_c>&      ues,
+                        std::vector<asn1::e2sm::meas_record_item_c>& items);
 
   /// \brief Appends a number of RRC connections of the last metrics report, one record per label.
   ///
@@ -181,6 +206,10 @@ protected:
   ocudulog::basic_logger& logger;
 
   std::map<std::string, e2sm_kpm_supported_metric_t>           supported_metrics;
+  /// Distributions of \c counter_metrics, whose counter is the one of their first bin.
+  std::set<std::string> distributions;
+  /// Bins of the distributions of the measurement reports, in reported values.
+  asn1::e2sm::bin_range_definition_s meas_report_bins;
   /// Counter of each measurement of \c supported_metrics that a cumulative counter of the CU-CP fills.
   std::map<std::string, kpm_cu_cp_counter> counter_metrics;
   std::optional<cu_cp_metrics_report>      cu_cp_metrics;

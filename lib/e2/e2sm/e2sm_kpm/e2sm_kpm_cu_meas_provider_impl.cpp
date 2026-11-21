@@ -60,6 +60,27 @@ e2sm_kpm_cu_cp_meas_provider_impl::e2sm_kpm_cu_cp_meas_provider_impl() : e2sm_kp
   add_counter("MM.ConfigInterReqChoUes", c::cho_config_inter_ues);
   add_counter("MM.ConfigIntraReqChoUes", c::cho_config_intra_ues);
   add_counter("MM.ChoExeIntraSucc", c::cho_exe_intra_succ);
+  // Section 5.1.1.6.1: failed inter-gNB handover preparations and resource allocations, summed over the causes.
+  add_counter("MM.HoPrepInterFail", c::ho_prep_inter_fail);
+  add_counter("MM.HoResAlloInterFail", c::ho_res_allo_inter_fail);
+  // Section 5.1.1.6.5: handover executions by frequency of the source and target cells.
+  add_counter("MM.HoExeIntraFreqReq", c::ho_exe_intra_freq_req);
+  add_counter("MM.HoExeIntraFreqSucc", c::ho_exe_intra_freq_succ);
+  add_counter("MM.HoExeInterFreqReq", c::ho_exe_inter_freq_req);
+  add_counter("MM.HoExeInterFreqSucc", c::ho_exe_inter_freq_succ);
+  // Section 5.1.3.5: UE context releases requested by the DUs and commanded by the CU-CP, summed over the causes.
+  add_counter("UECNTX.RelReq", c::uecntx_rel_req);
+  add_counter("UECNTX.RelCmd", c::uecntx_rel_cmd);
+  // Sections 5.1.1.31.1 and 5.1.1.32.1: SS-RSRQ and SS-SINR of the serving cells in the measurement reports.
+  add_distribution("MR.NRScSSRSRQ", c::mr_ss_rsrq_bins);
+  add_distribution("MR.NRScSSSINR", c::mr_ss_sinr_bins);
+  for (unsigned bin = 0; bin != mobility_management_metrics::nof_meas_report_bins; ++bin) {
+    bin_range_item_s item;
+    item.bin_idx                     = bin + 1;
+    item.start_value.set_value_int() = bin * mobility_management_metrics::meas_report_bin_width;
+    item.end_value.set_value_int()   = (bin + 1) * mobility_management_metrics::meas_report_bin_width;
+    meas_report_bins.bin_range_list_x.push_back(item);
+  }
 
   // Section 5.1.1.4: numbers of RRC connections, over the metrics period of the CU-CP.
   supported_metrics.emplace("RRC.ConnMean",
@@ -89,6 +110,19 @@ void e2sm_kpm_cu_meas_provider_impl::add_counter(const char* meas_name, kpm_cu_c
   // The getter of a counter is selected by its name in get_meas_data().
   supported_metrics.emplace(meas_name, e2sm_kpm_supported_metric_t{NO_LABEL | labels, E2_NODE_LEVEL, false, nullptr});
   counter_metrics.emplace(meas_name, counter);
+}
+
+void e2sm_kpm_cu_meas_provider_impl::add_distribution(const char* meas_name, kpm_cu_cp_counter first_bin)
+{
+  supported_metrics.emplace(meas_name, e2sm_kpm_supported_metric_t{DIST_BIN_X_LABEL, E2_NODE_LEVEL, false, nullptr});
+  counter_metrics.emplace(meas_name, first_bin);
+  distributions.insert(meas_name);
+}
+
+const asn1::e2sm::bin_range_definition_s*
+e2sm_kpm_cu_meas_provider_impl::get_bin_range_definition(const std::string& meas_name)
+{
+  return distributions.count(meas_name) != 0 ? &meas_report_bins : nullptr;
 }
 
 bool e2sm_kpm_cu_meas_provider_impl::check_e2sm_kpm_metrics_definitions(span<const e2sm_kpm_metric_t> metric_defs)
@@ -164,6 +198,7 @@ bool e2sm_kpm_cu_meas_provider_impl::is_metric_supported(const asn1::e2sm::meas_
   // A measurement is admitted only at a level that the node advertises it at: elsewhere it would yield no record.
   const auto it = supported_metrics.find(meas_type.meas_name().to_string());
   if (it == supported_metrics.end()) {
+    logger.debug("Measurement {} is not offered by the node.", meas_type.meas_name().to_string());
     return false;
   }
   if ((it->second.supported_levels & level) == 0) {
@@ -176,7 +211,19 @@ bool e2sm_kpm_cu_meas_provider_impl::is_metric_supported(const asn1::e2sm::meas_
     logger.debug("Measurement {} is not offered with the label of the action.", it->first);
     return false;
   }
-  return kpm_make_label_filter(label).has_value();
+  const std::optional<kpm_label_filter> filter = kpm_make_label_filter(label);
+  if (not filter.has_value()) {
+    logger.debug("Measurement {} is not offered: the label of the action holds an invalid value.", it->first);
+    return false;
+  }
+  // A distribution is reported one bin per label: the label names a bin that the node counts.
+  if (distributions.count(it->first) != 0 and
+      (not filter->dist_bin_x.has_value() or *filter->dist_bin_x < 1 or
+       *filter->dist_bin_x > mobility_management_metrics::nof_meas_report_bins)) {
+    logger.debug("Measurement {} is not offered: the label of the action names no bin of the node.", it->first);
+    return false;
+  }
+  return true;
 }
 
 bool e2sm_kpm_cu_meas_provider_impl::get_ues_matching_test_conditions(
@@ -206,6 +253,9 @@ bool e2sm_kpm_cu_meas_provider_impl::get_meas_data(const asn1::e2sm::meas_type_c
     return false;
   }
   if (const auto counter = counter_metrics.find(it->first); counter != counter_metrics.end()) {
+    if (distributions.count(it->first) != 0) {
+      return get_distribution(counter->second, label_info_list, ues, items);
+    }
     return get_counter(counter->second, label_info_list, ues, items);
   }
   metric_meas_getter_func = it->second.func;
@@ -334,6 +384,15 @@ kpm_cu_cp_counters du_counters(const rrc_du_metrics& rrc)
   return v;
 }
 
+kpm_cu_cp_counters du_counters(const cu_cp_metrics_report::du_info& du)
+{
+  using c              = kpm_cu_cp_counter;
+  kpm_cu_cp_counters v = du_counters(du.rrc_metrics);
+  v[c::uecntx_rel_req] = du.nof_ue_context_release_requests;
+  v[c::uecntx_rel_cmd] = du.nof_ue_context_release_commands;
+  return v;
+}
+
 kpm_cu_cp_counters amf_counters(const ngap_metrics& ngap)
 {
   using c = kpm_cu_cp_counter;
@@ -371,6 +430,16 @@ kpm_cu_cp_counters mobility_counters(const mobility_management_metrics& m)
   v[c::cho_config_inter_ues]   = m.nof_ues_configured_with_inter_gnb_cho;
   v[c::cho_config_intra_ues]   = m.nof_ues_configured_with_intra_gnb_cho;
   v[c::cho_exe_intra_succ]     = m.nof_successful_intra_gnb_cho_executions;
+  v[c::ho_prep_inter_fail]     = m.nof_failed_handover_preparations;
+  v[c::ho_res_allo_inter_fail] = m.nof_failed_inter_gnb_handover_resource_allocations;
+  v[c::ho_exe_intra_freq_req]  = m.nof_intra_freq_handover_executions_requested;
+  v[c::ho_exe_intra_freq_succ] = m.nof_successful_intra_freq_handover_executions;
+  v[c::ho_exe_inter_freq_req]  = m.nof_inter_freq_handover_executions_requested;
+  v[c::ho_exe_inter_freq_succ] = m.nof_successful_inter_freq_handover_executions;
+  for (unsigned bin = 0; bin != mobility_management_metrics::nof_meas_report_bins; ++bin) {
+    v.values[static_cast<size_t>(c::mr_ss_rsrq_bins) + bin] = m.serving_cell_ss_rsrq_bins[bin];
+    v.values[static_cast<size_t>(c::mr_ss_sinr_bins) + bin] = m.serving_cell_ss_sinr_bins[bin];
+  }
   return v;
 }
 
@@ -384,7 +453,7 @@ void e2sm_kpm_cu_meas_provider_impl::accumulate(const cu_cp_metrics_report& metr
   for (const auto& du : metrics.dus) {
     const uint64_t id  = static_cast<uint64_t>(du.id);
     auto&          old = last_du_values[{id, du_occurrences[id]++}];
-    kpm_cu_cp_counters now = du_counters(du.rrc_metrics);
+    kpm_cu_cp_counters now = du_counters(du);
     add_increments(totals, now, old);
     old = std::move(now);
   }
@@ -499,6 +568,34 @@ bool e2sm_kpm_cu_meas_provider_impl::get_counter(kpm_cu_cp_counter              
   return true;
 }
 
+bool e2sm_kpm_cu_meas_provider_impl::get_distribution(kpm_cu_cp_counter                first_bin,
+                                                      const label_info_list_l&         label_info_list,
+                                                      const std::vector<ue_id_c>&      ues,
+                                                      std::vector<meas_record_item_c>& items)
+{
+  if (not ues.empty()) {
+    return false;
+  }
+  const kpm_cu_cp_counters* values = &totals;
+  if (collected_stream.has_value()) {
+    if (auto it = streams.find(*collected_stream); it != streams.end()) {
+      values = &it->second.window;
+    }
+  }
+  for (const label_info_item_s& label : label_info_list) {
+    const std::optional<kpm_label_filter> filter = kpm_make_label_filter(label.meas_label);
+    meas_record_item_c                    item;
+    item.set_no_value();
+    if (filter.has_value() and filter->dist_bin_x.has_value() and *filter->dist_bin_x >= 1 and
+        *filter->dist_bin_x <= mobility_management_metrics::nof_meas_report_bins) {
+      const auto bin     = static_cast<kpm_cu_cp_counter>(static_cast<unsigned>(first_bin) + *filter->dist_bin_x - 1);
+      item.set_integer() = static_cast<int64_t>((*values)[bin]);
+    }
+    items.push_back(item);
+  }
+  return true;
+}
+
 bool e2sm_kpm_cu_meas_provider_impl::get_connections(unsigned (*value)(const rrc_du_metrics&),
                                                      bool                             maximum,
                                                      bool                             real,
@@ -589,26 +686,20 @@ bool e2sm_kpm_cu_meas_provider_impl::get_pdcp_reordering_delay_ul(const asn1::e2
   }
   if (ues.empty()) {
     // E2 level measurements.
+    // The arithmetic mean over the reordered PDUs of all the UEs (TS 28.552, Section 5.1.1.1.5), in 64 bits.
     meas_record_item_c meas_record_item;
-    float              av_ue_reordering_delay_us = 0;
+    uint64_t           num_reordering_records  = 0;
+    uint64_t           tot_reordering_delay_us = 0;
     for (auto& pdcp_metric : ue_aggr_pdcp_metrics) {
-      int num_reordering_records = std::accumulate(
-          pdcp_metric.second.begin(),
-          pdcp_metric.second.end(),
-          0,
-          [](size_t sum, const pdcp_metrics_container& metric) { return sum + metric.rx.reordering_counter; });
-      int tot_reordering_delay_us = std::accumulate(
-          pdcp_metric.second.begin(),
-          pdcp_metric.second.end(),
-          0,
-          [](size_t sum, const pdcp_metrics_container& metric) { return sum + metric.rx.reordering_delay_us; });
-      if (num_reordering_records && tot_reordering_delay_us) {
-        av_ue_reordering_delay_us += (float)tot_reordering_delay_us / (float)num_reordering_records;
+      for (const pdcp_metrics_container& metric : pdcp_metric.second) {
+        num_reordering_records += metric.rx.reordering_counter;
+        tot_reordering_delay_us += metric.rx.reordering_delay_us;
       }
     }
-    if (av_ue_reordering_delay_us) {
+    if (num_reordering_records != 0 and tot_reordering_delay_us != 0) {
       meas_record_item.set_real();
-      meas_record_item.real().value = (av_ue_reordering_delay_us / ue_aggr_pdcp_metrics.size()) / 100; // unit is 0.1ms
+      meas_record_item.real().value =
+          (static_cast<double>(tot_reordering_delay_us) / num_reordering_records) / 100; // unit is 0.1ms
       items.push_back(meas_record_item);
       meas_collected = true;
     } else {

@@ -522,7 +522,7 @@ void cell_event_manager::handle_ue_crc(slot_point sl_rx, const ul_crc_pdu_indica
   }
 
   // Notify metrics handler.
-  metrics.handle_crc_indication(sl_rx, crc, outcome.tbs, ue_cc->last_ul_crc_metrics());
+  metrics.handle_crc_indication(sl_rx, crc, outcome.tbs, ue_cc->last_ul_crc_metrics(), outcome.last_tx);
 }
 
 void cell_event_manager::handle_positioning_measurement_request(const positioning_measurement_request::cell_info& req)
@@ -860,7 +860,11 @@ void cell_event_manager::handle_harq_ind(ue_cell&                             ue
     }
 
     // Notify metrics handler with HARQ outcome.
-    metrics.handle_dl_harq_ack(ue_cc.ue_index, status == mac_harq_ack_report_status::ack, tbs);
+    metrics.handle_dl_harq_ack(ue_cc.ue_index,
+                               status == mac_harq_ack_report_status::ack,
+                               tbs,
+                               h_dl->nof_retxs() == 0,
+                               h_dl->nof_retxs() >= h_dl->max_nof_retxs());
   }
 }
 

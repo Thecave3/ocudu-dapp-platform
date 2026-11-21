@@ -6,6 +6,7 @@
 #pragma once
 
 #include "ocudu/ngap/mobility_management_metrics.h"
+#include "ocudu/ran/meas_types.h"
 #include "ocudu/support/math/stats.h"
 
 namespace ocudu::ocucp {
@@ -19,11 +20,28 @@ public:
   /// \brief Aggregates the metrics for the successful handover preparation.
   void aggregate_successful_handover_preparation();
 
+  /// Aggregates a HANDOVER PREPARATION FAILURE received for a handover preparation.
+  void aggregate_failed_handover_preparation();
+
   /// \brief Aggregates the metrics for the requested inter-gNB handover resource allocation.
   void aggregate_requested_inter_gnb_handover_resource_allocation();
 
   /// \brief Aggregates the metrics for the successful inter-gNB handover resource allocation.
   void aggregate_successful_inter_gnb_handover_resource_allocation();
+
+  /// Aggregates an inter-gNB handover resource allocation that failed.
+  void aggregate_failed_inter_gnb_handover_resource_allocation();
+
+  /// \brief Aggregates a handover execution requested, intra-gNB or inter-gNB.
+  /// \param[in] intra_freq Whether the source and the target cells have the same SSB ARFCN.
+  void aggregate_requested_handover_execution_frequency(bool intra_freq);
+
+  /// \brief Aggregates a successful handover execution, intra-gNB or inter-gNB.
+  /// \param[in] intra_freq Whether the source and the target cells have the same SSB ARFCN.
+  void aggregate_successful_handover_execution_frequency(bool intra_freq);
+
+  /// Aggregates the SS-RSRQ and the SS-SINR of the serving cells of a measurement report.
+  void aggregate_measurement_report(const rrc_meas_results& meas_results);
 
   /// \brief Aggregates the metrics for the requested inter-gNB handover execution.
   void aggregate_requested_inter_gnb_handover_execution();

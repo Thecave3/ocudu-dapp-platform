@@ -98,6 +98,11 @@ public:
   /// Returns the metrics manager.
   mobility_manager_metrics_aggregator& get_metrics_handler() { return metrics_handler; }
 
+  /// \brief Returns whether a handover between two cells keeps the SSB ARFCN, as per TS 28.552 section 5.1.1.6.5.
+  ///
+  /// Nothing when the measurement configuration of the CU-CP states no SSB ARFCN of one of the cells.
+  std::optional<bool> is_intra_frequency(nr_cell_identity source_nci, nr_cell_identity target_nci);
+
   // See interface for documentation.
   mobility_management_metrics handle_mobility_metrics_report_request() override
   {

@@ -78,6 +78,19 @@ struct scheduler_ue_metrics {
   unsigned ul_olla_eligible_ok    = 0;
   unsigned ul_olla_eligible_nok   = 0;
   unsigned ul_olla_skipped        = 0;
+  /// \brief Volume and time of the data bursts of the UE in the report period, as per TS 28.552, Sections 5.1.1.3.1 and
+  /// 5.1.1.3.3 (ThpVolDl, ThpTimeDl, ThpVolUl, ThpTimeUl).
+  ///
+  /// A burst starts with the first new transmission of UE data after the buffer of the UE was empty, and ends with the
+  /// new transmission that empties it. The volume and the time exclude that last transmission: the time runs from the
+  /// slot of the first transmission to the end of the slot of the last one that leaves data in the buffer. A burst
+  /// that one transmission empties counts nothing. The DL volume is that of the DRBs scheduled; the UL volume, the
+  /// TBS of the PUSCHs, whose buffer is the one that the UE reported in its last BSR minus the TBS scheduled since. A
+  /// burst still running at the end of the report period counts its part so far.
+  uint64_t                  dl_thp_volume_bits = 0;
+  std::chrono::microseconds dl_thp_time{0};
+  uint64_t                  ul_thp_volume_bits = 0;
+  std::chrono::microseconds ul_thp_time{0};
   /// Last classified CRC state; absent until a matched feedback was observed.
   std::optional<ul_crc_link_adaptation_info> ul_link_adaptation;
   std::chrono::milliseconds                  report_period{0};
@@ -179,6 +192,35 @@ struct scheduler_cell_metrics {
   unsigned total_prach_preambles = 0;
   /// Number of detected PRACH preambles for 2-step RACH (MsgA). Subset of \c total_prach_preambles.
   unsigned two_step_prachs_detected = 0;
+  /// \brief Detected PRACH preambles by the range they belong to, as per TS 38.321, Section 5.1.2. Each is a subset of
+  /// \c total_prach_preambles, and the two add up to it.
+  ///
+  /// The dedicated preambles are the contention-free ones. The randomly selected preambles, of 4-step and of 2-step RA,
+  /// are all of group A, since the RACH configuration of the cell has no group B.
+  unsigned nof_dedicated_preambles = 0;
+  unsigned nof_group_a_preambles   = 0;
+  /// DL HARQ-ACK reports of NACK or DTX for the first transmission of a transport block.
+  unsigned nof_dl_initial_harq_nok = 0;
+  /// DL HARQ-ACK reports of NACK or DTX for the last transmission that the HARQ process allows.
+  unsigned nof_dl_last_harq_nok = 0;
+  /// CRCs that failed for the last PUSCH transmission that the HARQ process allows.
+  unsigned nof_ul_last_crc_nok = 0;
+  /// Number of bins of \c phr_type1_histogram.
+  static constexpr unsigned nof_phr_bins = 8;
+  /// Lowest power headroom of \c phr_type1_histogram, in dB, as per TS 38.133, Table 10.1.17.1-1.
+  static constexpr int phr_bins_start_db = -32;
+  /// [Implementation-defined] Width of a bin of \c phr_type1_histogram, in dB.
+  static constexpr int phr_bin_width_db = 9;
+  /// \brief Type 1 power headroom reports of the UEs of the cell, by bin of the lowest power headroom of the reported
+  /// level. Bin \c i holds [-32 + 9 i, -32 + 9 (i + 1)) dB; the last bin holds the rest up to 38 dB.
+  std::array<unsigned, nof_phr_bins> phr_type1_histogram{};
+  /// Number of bins of \c rar_ta_histogram.
+  static constexpr unsigned nof_ta_bins = 16;
+  /// [Implementation-defined] Width of a bin of \c rar_ta_histogram, in units of the Timing Advance Command.
+  static constexpr unsigned ta_bin_width = 256;
+  /// \brief Timing Advance Commands of the RARs of the cell, as per TS 38.321, Section 6.2.3, by bin of value. Bin \c i
+  /// holds [256 i, 256 (i + 1)).
+  std::array<unsigned, nof_ta_bins> rar_ta_histogram{};
   /// Counter of UE PDSCH grants (RARs, SIBs and Paging are not considered).
   unsigned dl_grants_count = 0;
   /// Counter of UE PUSCH grants.

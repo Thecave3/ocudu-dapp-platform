@@ -169,6 +169,12 @@ public:
   /// \brief Returns the number of connected UEs at the F1AP
   /// \return The number of connected UEs.
   virtual size_t get_nof_ues() const = 0;
+
+  /// Returns the number of UE CONTEXT RELEASE REQUEST messages received from the DU since the F1AP started.
+  virtual unsigned get_nof_ue_context_release_requests() const = 0;
+
+  /// Returns the number of UE CONTEXT RELEASE COMMAND messages sent to the DU since the F1AP started.
+  virtual unsigned get_nof_ue_context_release_commands() const = 0;
 };
 
 /// Handle UE context removal

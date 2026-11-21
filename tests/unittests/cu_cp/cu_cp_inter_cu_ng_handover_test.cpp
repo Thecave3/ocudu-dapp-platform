@@ -481,6 +481,7 @@ TEST_F(cu_cp_inter_cu_ng_handover_test, when_handover_preparation_failure_is_rec
   auto report = this->get_cu_cp().get_metrics_handler().request_metrics_report();
   ASSERT_EQ(report.mobility.nof_handover_preparations_requested, 1);
   ASSERT_EQ(report.mobility.nof_successful_handover_preparations, 0);
+  ASSERT_EQ(report.mobility.nof_failed_handover_preparations, 1);
 
   // STATUS: Handover Preparation failed and no further messages are sent to the AMF.
   report_fatal_error_if_not(not this->get_amf().try_pop_rx_pdu(ngap_pdu),
@@ -566,6 +567,14 @@ TEST_F(cu_cp_inter_cu_ng_handover_test, when_handover_succeeds_then_amf_releases
   // Check that the metrics report contains the successful handover execution.
   report = this->get_cu_cp().get_metrics_handler().request_metrics_report();
   ASSERT_EQ(report.mobility.nof_successful_inter_gnb_handover_executions, 1U);
+  // The serving cell and the target cell have a known SSB ARFCN: the execution counts at one frequency relation.
+  EXPECT_EQ(report.mobility.nof_intra_freq_handover_executions_requested +
+                report.mobility.nof_inter_freq_handover_executions_requested,
+            1U);
+  EXPECT_EQ(report.mobility.nof_successful_intra_freq_handover_executions +
+                report.mobility.nof_successful_inter_freq_handover_executions,
+            1U);
+  EXPECT_EQ(report.mobility.nof_failed_handover_preparations, 0U);
 
   // Inject Bearer Context Release Complete and await F1AP UE Context Release Command.
   ASSERT_TRUE(send_bearer_context_release_complete_and_await_f1ap_ue_context_release_command(

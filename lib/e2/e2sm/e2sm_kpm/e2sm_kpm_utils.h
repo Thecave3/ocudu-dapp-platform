@@ -21,6 +21,13 @@ e2sm_kpm_label_enum asn1_label_2_enum(const asn1::e2sm::meas_label_s& meas_label
 /// A label of the extension that the enumeration does not name (cell global ID, beam ID) sets \c UNKNOWN_LABEL.
 uint32_t kpm_label_mask(const asn1::e2sm::meas_label_s& meas_label);
 
+/// Returns the names of the label fields of a mask of \c e2sm_kpm_label_enum bits, joined by '|'.
+std::string kpm_label_mask_to_string(uint32_t mask);
+
+/// Returns the measurements of a list, each with the label fields of each of its labels, e.g.
+/// "DRB.UEThpDl [SLICE_ID_LABEL, FIVE_QI_LABEL]".
+std::string kpm_meas_info_list_to_string(const asn1::e2sm::meas_info_list_l& list);
+
 /// Returns whether every label of a list is the label noLabel. An empty list is the label noLabel.
 bool kpm_is_no_label_list(const asn1::e2sm::label_info_list_l& labels);
 

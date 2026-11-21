@@ -452,6 +452,7 @@ TEST_F(cu_cp_inter_cu_xn_handover_test, when_handover_preparation_failure_is_rec
   auto report = this->get_cu_cp().get_metrics_handler().request_metrics_report();
   ASSERT_EQ(report.mobility.nof_handover_preparations_requested, 1U);
   ASSERT_EQ(report.mobility.nof_successful_handover_preparations, 0U);
+  ASSERT_EQ(report.mobility.nof_failed_handover_preparations, 1U);
 
   // STATUS: Handover Preparation failed and no further messages are sent to the AMF.
   report_fatal_error_if_not(not this->get_amf().try_pop_rx_pdu(ngap_pdu),

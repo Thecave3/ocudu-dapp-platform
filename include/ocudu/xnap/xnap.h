@@ -145,6 +145,9 @@ public:
   /// \brief Notify the CU-CP about the transmission of a Handover Request for an immediate handover to the Xn-C peer.
   virtual void on_transmission_of_handover_request() = 0;
 
+  /// Notifies the CU-CP about the reception of a HANDOVER PREPARATION FAILURE message for an immediate handover.
+  virtual void on_reception_of_handover_preparation_failure() = 0;
+
   /// \brief Notify the CU-CP about the reception of a Handover Cancel message.
   /// \param[in] ue_index The index of the UE.
   virtual void on_handover_cancel_received(cu_cp_ue_index_t ue_index) = 0;

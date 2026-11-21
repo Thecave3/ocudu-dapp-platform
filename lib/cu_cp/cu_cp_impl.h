@@ -137,6 +137,7 @@ public:
   async_task<cu_cp_handover_resource_allocation_response>
        handle_ngap_handover_request(const ngap_handover_request& request) override;
   void handle_transmission_of_handover_required() override;
+  void handle_reception_of_handover_preparation_failure() override;
   void handle_dl_ue_associated_nrppa_transport_pdu(cu_cp_ue_index_t ue_index, const byte_buffer& nrppa_pdu) override;
   void handle_dl_non_ue_associated_nrppa_transport_pdu(cu_cp_amf_index_t  amf_index,
                                                        const byte_buffer& nrppa_pdu) override;

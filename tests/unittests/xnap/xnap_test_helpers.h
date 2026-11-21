@@ -199,6 +199,11 @@ public:
 
   void on_transmission_of_handover_request() override { logger.info("Sent a Handover Request"); }
 
+  void on_reception_of_handover_preparation_failure() override
+  {
+    logger.info("Received a Handover Preparation Failure");
+  }
+
   void on_handover_cancel_received(cu_cp_ue_index_t ue_index) override
   {
     logger.info("Received a handover cancel for UE index {}", ue_index);

@@ -5,6 +5,7 @@
 
 #include "e2sm_kpm_utils.h"
 #include "ocudu/ran/plmn_identity.h"
+#include "fmt/format.h"
 #include <algorithm>
 
 using namespace ocudu;
@@ -245,6 +246,47 @@ uint32_t ocudu::kpm_label_mask(const asn1::e2sm::meas_label_s& l)
     mask |= UNKNOWN_LABEL;
   }
   return mask;
+}
+
+std::string ocudu::kpm_label_mask_to_string(uint32_t mask)
+{
+  if (mask == 0) {
+    return "UNKNOWN_LABEL";
+  }
+  std::string out;
+  for (uint32_t bit = 1; bit != 0 and mask != 0; bit <<= 1U) {
+    if ((mask & bit) == 0) {
+      continue;
+    }
+    mask &= ~bit;
+    if (not out.empty()) {
+      out += '|';
+    }
+    out += e2sm_kpm_label_2_str(static_cast<e2sm_kpm_label_enum>(bit));
+  }
+  return out;
+}
+
+std::string ocudu::kpm_meas_info_list_to_string(const asn1::e2sm::meas_info_list_l& list)
+{
+  std::string out;
+  for (const asn1::e2sm::meas_info_item_s& item : list) {
+    if (not out.empty()) {
+      out += ", ";
+    }
+    out += item.meas_type.type() == asn1::e2sm::meas_type_c::types::meas_name
+               ? item.meas_type.meas_name().to_string()
+               : fmt::format("measID {}", item.meas_type.meas_id());
+    out += " [";
+    for (unsigned i = 0, e = item.label_info_list.size(); i != e; ++i) {
+      if (i != 0) {
+        out += ", ";
+      }
+      out += kpm_label_mask_to_string(kpm_label_mask(item.label_info_list[i].meas_label));
+    }
+    out += "]";
+  }
+  return out;
 }
 
 bool ocudu::kpm_is_no_label_list(const asn1::e2sm::label_info_list_l& labels)

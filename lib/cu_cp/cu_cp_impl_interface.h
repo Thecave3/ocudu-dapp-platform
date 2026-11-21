@@ -155,6 +155,9 @@ public:
   /// \brief Handle the transmission of a handover required message to the AMF.
   virtual void handle_transmission_of_handover_required() = 0;
 
+  /// Handles the reception of a HANDOVER PREPARATION FAILURE message from the AMF or from an Xn-C peer.
+  virtual void handle_reception_of_handover_preparation_failure() = 0;
+
   /// \brief Handles a DL UE associated NRPPa transport.
   virtual void handle_dl_ue_associated_nrppa_transport_pdu(cu_cp_ue_index_t ue_index, const byte_buffer& nrppa_pdu) = 0;
 
@@ -568,6 +571,9 @@ public:
 
   /// \brief Handle the transmission of a Handover Request for an immediate handover to the Xn-C peer.
   virtual void handle_transmission_of_xnap_handover_request() = 0;
+
+  /// Handles the reception of a HANDOVER PREPARATION FAILURE message from the AMF or from an Xn-C peer.
+  virtual void handle_reception_of_handover_preparation_failure() = 0;
 
   /// \brief Handle the reception of a Handover Cancel message.
   /// \param[in] ue_index The index of the UE that is the target of the handover cancel.

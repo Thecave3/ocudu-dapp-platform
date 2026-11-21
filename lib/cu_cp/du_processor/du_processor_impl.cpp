@@ -881,6 +881,8 @@ cu_cp_metrics_report::du_info du_processor_impl::handle_du_metrics_report_reques
   }
   // Get RRC metrics.
   rrc->get_rrc_du_metrics_collector().collect_metrics(report.rrc_metrics);
+  report.nof_ue_context_release_requests = f1ap->get_nof_ue_context_release_requests();
+  report.nof_ue_context_release_commands = f1ap->get_nof_ue_context_release_commands();
 
   return report;
 }

@@ -260,6 +260,15 @@ void intra_cu_handover_routine::operator()(coro_context<async_task<cu_cp_intra_c
 
       // Notify mobility manager about requested handover execution.
       mobility_mng.get_metrics_handler().aggregate_requested_handover_execution();
+      {
+        const std::optional<nr_cell_global_id_t> serving_cell = source_ue->get_serving_cell_id();
+        std::optional<bool>&                     intra_freq   = source_ue->get_ue_context().handover_intra_frequency;
+        intra_freq = serving_cell.has_value() ? mobility_mng.is_intra_frequency(serving_cell->nci, request.cgi.nci)
+                                              : std::nullopt;
+        if (intra_freq.has_value()) {
+          mobility_mng.get_metrics_handler().aggregate_requested_handover_execution_frequency(*intra_freq);
+        }
+      }
     } else {
       // Get the packed RRC Reconfiguration for this CHO candidate.
       rrc_reconfig_args.is_cho_preparation = true;

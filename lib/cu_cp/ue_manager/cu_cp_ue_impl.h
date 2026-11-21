@@ -36,6 +36,8 @@ struct cu_cp_ue_context {
   bool inter_gnb_handover_execution_requested = false;
   /// \brief Flag set when the target DU generated a full configuration for an inter-gNB handover.
   bool inter_gnb_handover_full_config = false;
+  /// Whether the last handover that this node started for the UE keeps the SSB ARFCN, or nothing when unknown.
+  std::optional<bool> handover_intra_frequency;
   /// \brief Pending NR redirect target set before the NGAP round-trip (NGAP carries no redirectedCarrierInfo).
   /// Consumed by ue_context_release_routine once the AMF responds with UE Context Release Command.
   std::optional<cu_cp_release_redirect_nr_info> pending_redirect_nr_info;
