@@ -6,6 +6,7 @@
 #include "ru_lower_phy_downlink_handler_impl.h"
 #include "ocudu/phy/lower/lower_phy_downlink_handler.h"
 #include "ocudu/phy/support/shared_resource_grid.h"
+#include "ocudu/ru/channel_emulator_hook.h"
 
 using namespace ocudu;
 
@@ -13,6 +14,10 @@ void ru_lower_phy_downlink_handler_impl::handle_dl_data(const resource_grid_cont
                                                         const shared_resource_grid&  grid)
 {
   ocudu_assert(context.sector < handlers.size(), "Invalid sector {}", context.sector);
+
+  // The channel-emulator dApp, when one is bound, processes the transmitted
+  // slot before the lower PHY modulates it.
+  channel_emulator_hook::get().apply_downlink(grid, context.slot);
 
   handlers[context.sector]->handle_resource_grid(context, grid);
 }

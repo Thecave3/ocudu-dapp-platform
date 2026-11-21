@@ -11,6 +11,7 @@
 #include "ocudu/phy/support/shared_resource_grid.h"
 #include "ocudu/ran/cyclic_prefix.h"
 #include "ocudu/ran/slot_point.h"
+#include "ocudu/ru/channel_emulator_hook.h"
 #include "ocudu/ru/dummy/ru_dummy_metrics.h"
 #include "ocudu/ru/ru_downlink_plane.h"
 #include "ocudu/ru/ru_error_notifier.h"
@@ -150,6 +151,9 @@ public:
                      dl_context.slot,
                      dl_context.sector);
       late_dl_request_count.fetch_add(1, std::memory_order_relaxed);
+    } else if (dl_context.slot.valid()) {
+      // The channel-emulator dApp, when one is bound, processes the downlink slot the radio would transmit.
+      channel_emulator_hook::get().apply_downlink(dl_grid, dl_context.slot);
     }
 
     // Process UL request for this slot.
@@ -162,6 +166,19 @@ public:
         ru_uplink_rx_symbol_context rx_context;
         rx_context.slot   = ul_context.slot;
         rx_context.sector = ul_context.sector;
+
+        // The channel-emulator dApp, when one is bound, processes the slot before the upper PHY reads it, as on the
+        // SDR and O-FH radio units. The whole slot is in the grid at its first notification.
+        channel_emulator_hook& emulator = channel_emulator_hook::get();
+        if (emulator.is_enabled()) {
+          emulator_wrote_uplink = true;
+        }
+        if (emulator_wrote_uplink) {
+          // The dummy RU never writes the pooled uplink grids, so what an emulator wrote in place (noise) would stay
+          // in them after the emulator is gone. A radio overwrites every element of every slot; so does this.
+          ul_grid.get().set_all_zero();
+        }
+        emulator.apply_uplink(ul_grid, ul_context.slot, MAX_NSYMB_PER_SLOT - 1, true);
 
         // Notify received resource grid for each symbol.
         for (unsigned i_symbol = 0; i_symbol != MAX_NSYMB_PER_SLOT; ++i_symbol) {
@@ -187,6 +204,8 @@ public:
     // Check if the UL context from the request list is valid.
     if (prach_context.slot.valid()) {
       if (prach_context.slot == slot) {
+        // The channel-emulator dApp, when one is bound, processes the PRACH occasions before the upper PHY detects.
+        channel_emulator_hook::get().apply_prach(*prach_buffer, prach_context);
         // Notify received PRACH buffer.
         symbol_notifier.on_new_prach_window_data(prach_context, std::move(prach_buffer));
       } else {
@@ -306,6 +325,8 @@ private:
   unsigned dl_data_margin;
   /// Buffer containing the UL requests slots.
   std::vector<request_information<resource_grid_context, shared_resource_grid>> ul_request;
+  /// Set once a channel emulator has processed an uplink grid of this sector.
+  bool emulator_wrote_uplink = false;
   /// Buffer containing the PRACH requests slots.
   std::vector<request_information<prach_buffer_context, shared_prach_buffer>> prach_request;
   /// Circular buffer containing the DL requests indexed by system slot.
