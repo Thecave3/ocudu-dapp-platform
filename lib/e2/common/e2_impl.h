@@ -57,6 +57,12 @@ public:
                        const asn1::e2ap::cause_c&          cause) override;
 
   // See interface for documentation.
+  void on_subscription_required(const e2_subscription_required_message& required) override
+  {
+    send_subscription_required(required);
+  }
+
+  // See interface for documentation.
   void start() override {}
 
   // See interface for documentation.

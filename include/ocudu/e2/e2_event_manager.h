@@ -27,8 +27,9 @@ public:
            std::unique_ptr<protocol_transaction_event_source<asn1::e2ap::ric_sub_delete_request_s>>>
       sub_del_reqs;
 
-  /// Answers of the RIC to the RIC SUBSCRIPTION MODIFICATION REQUIRED of each subscription.
-  std::map<std::tuple<uint32_t, uint32_t>,
+  /// Answers of the RIC to the RIC SUBSCRIPTION MODIFICATION REQUIRED of each subscription, by RIC Requestor ID, RIC
+  /// Instance ID and RAN Function ID: an answer that names another RAN function answers none of them.
+  std::map<std::tuple<uint32_t, uint32_t, uint32_t>,
            std::unique_ptr<
                protocol_transaction_event_source<asn1::e2ap::ric_sub_mod_confirm_s, asn1::e2ap::ric_sub_mod_refuse_s>>>
       sub_mod_required_outcomes;

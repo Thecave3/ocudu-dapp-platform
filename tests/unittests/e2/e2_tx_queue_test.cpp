@@ -208,7 +208,7 @@ TEST_F(e2_tx_queue_test, a_peer_that_reads_gets_every_pdu_at_once)
   make_queue();
   auto counter = open(1);
   for (unsigned i = 0; i != 20; ++i) {
-    push(make_indication(1, 1, i, steady_clock::now(), milliseconds{10}, counter));
+    push(make_indication(1, 1, i, steady_clock::now(), milliseconds{100}, counter));
   }
   push(make_control_ack(1));
 
@@ -268,14 +268,15 @@ TEST_F(e2_tx_queue_test, a_stale_report_is_dropped_and_counted_instead_of_sent)
   EXPECT_EQ(read_counts(3).dropped, 1U);
   EXPECT_EQ(queue->get_state().dropped_stale, 1U);
 
-  // Reports that wait for a peer that does not read become stale there: 4 periods of 2 ms, raised to the 20 ms floor.
+  // Reports that wait for a peer that does not read become stale there, after 4 periods of 50 ms. The bound leaves
+  // the pushes time to finish in a Debug build with sanitizers before the first report goes stale.
   assoc->writable = false;
   for (unsigned i = 0; i != 5; ++i) {
-    push(make_indication(3, 1, 1 + i, steady_clock::now(), milliseconds{2}, counter));
+    push(make_indication(3, 1, 1 + i, steady_clock::now(), milliseconds{50}, counter));
   }
   push(make_control_ack(3));
   EXPECT_EQ(queue->get_state().pending_indications, 5U);
-  std::this_thread::sleep_for(milliseconds{40});
+  std::this_thread::sleep_for(milliseconds{250});
   assoc->writable = true;
   queue->drain();
 
@@ -373,7 +374,7 @@ TEST_F(e2_tx_queue_test, without_non_blocking_send_the_pdus_go_at_once_and_stale
   cfg.non_blocking_send = false;
   make_queue();
   auto counter = open(9);
-  push(make_indication(9, 1, 0, steady_clock::now(), milliseconds{10}, counter));
+  push(make_indication(9, 1, 0, steady_clock::now(), milliseconds{100}, counter));
   push(make_indication(9, 1, 1, steady_clock::now() - seconds{2}, milliseconds{10}, counter));
   push(make_control_ack(9));
   EXPECT_EQ(assoc->sent.size(), 2U);

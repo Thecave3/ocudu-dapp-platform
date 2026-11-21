@@ -136,6 +136,11 @@ void e2ap_indication_procedure::operator()(coro_context<eager_async_task<void>>&
       logger.info("Subscription deleted");
       running = false;
     }
+    if (not subscription.active) {
+      // The event trigger is disabled before the start time and after the end time of the subscription, as per
+      // O-RAN.WG3.TS.E2AP, Section 8.2.1.2.
+      continue;
+    }
     for (const auto& action : subscription.action_list) {
       if (action.event_driven) {
         // The report service of the action sends its indications itself.
@@ -176,7 +181,7 @@ void e2ap_indication_procedure::operator()(coro_context<eager_async_task<void>>&
 
       if (action.bulk_minimum_bytes.has_value()) {
         // The periodic reports of a service model travel in band; the header says so to a RIC that asked for
-        // delivery by reference (E2M-06).
+        // delivery by reference.
         std::vector<uint8_t> header(ind_hdr_bytes.begin(), ind_hdr_bytes.end());
         auto wrapped = byte_buffer::create(e2_bulk_link::wrap_in_band(header, e2_bulk_in_band_reason::not_served));
         if (not wrapped.has_value() or wrapped.value().empty()) {
