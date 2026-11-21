@@ -425,15 +425,16 @@ void pusch_decoder_hw_impl::copy_tb_and_notify(hw_decoder_pool::ptr decoder, spa
   // Release the hardware queue before notifying.
   decoder->free_queue();
 
-  // Finally report decoding result.
-  notifier->on_sch_data(stats);
-
-  // Release soft buffer if the CRC is OK and it is the last repetition, otherwise unlock.
+  // Release soft buffer if the CRC is OK and it is the last repetition, otherwise unlock. Do it before reporting the
+  // result, so that a consumer that reserves the same buffer identifier on the notification finds it free.
   if (stats.tb_crc_ok && last_repetition) {
     current_softbuffer.release();
   } else {
     current_softbuffer.unlock();
   }
+
+  // Finally report decoding result.
+  notifier->on_sch_data(stats);
 }
 
 void pusch_decoder_hw_impl::set_hw_dec_configuration(hal::hw_accelerator_pusch_dec& decoder,
