@@ -18,12 +18,20 @@
 #include <cstdint>
 #include <cuda.h>
 #include <cuda_runtime.h>
+#include <functional>
+#include <optional>
 #include <random>
+#include <string>
 #include <thread>
 
 using namespace ocudu;
 
 namespace {
+
+/// The GPU tests below exercise the CUDA kernels through the host-IQ entry points (compress() / decompress()), which by
+/// default run on the CPU (see iq_compression_cuda.cpp, read_host_iq_on_gpu()). Opt this binary into the GPU path
+/// before any compressor is constructed; host_iq_defaults_to_cpu tests the default.
+const bool host_iq_on_gpu_for_tests = []() { return ::setenv("OCUDU_OFH_CUDA_HOST_IQ", "1", 1) == 0; }();
 
 std::vector<cbf16_t> generate_iq(unsigned nof_prbs)
 {
@@ -178,6 +186,111 @@ TEST_P(ofh_iq_compression_cuda_test, cuda_matches_cpu_reference)
   }
 }
 
+namespace {
+
+/// Compresses \c data with the CPU and the CUDA implementations and decompresses the CPU result with both, for every
+/// supported IQ bit width; \c corrupt, when set, modifies the CPU compressed data before the decompression.
+void expect_cuda_matches_cpu(ocudulog::basic_logger&                      logger,
+                             ofh::compression_type                        type,
+                             span<const cbf16_t>                          data,
+                             float                                        iq_scale,
+                             std::optional<unsigned>                      fs_offset,
+                             const std::string&                           label,
+                             std::function<void(span<uint8_t>, unsigned)> corrupt = {})
+{
+  std::unique_ptr<ofh::iq_compressor> cpu_compressor =
+      ofh::create_iq_compressor(type, logger, iq_scale, fs_offset, "generic");
+  std::unique_ptr<ofh::iq_decompressor> cpu_decompressor =
+      ofh::create_iq_decompressor(type, logger, fs_offset, "generic");
+  std::unique_ptr<ofh::iq_compressor> cuda_compressor =
+      ofh::create_iq_compressor(type, logger, iq_scale, fs_offset, "cuda");
+  std::unique_ptr<ofh::iq_decompressor> cuda_decompressor =
+      ofh::create_iq_decompressor(type, logger, fs_offset, "cuda");
+
+  unsigned nof_prbs = data.size() / NOF_SUBCARRIERS_PER_RB;
+  for (unsigned data_width : {8U, 9U, 10U, 12U, 14U, 16U}) {
+    ofh::ru_compression_params params;
+    params.type       = type;
+    params.data_width = data_width;
+
+    unsigned             prb_size = ofh::get_compressed_prb_size(params).value();
+    std::vector<uint8_t> cpu_compressed(nof_prbs * prb_size);
+    std::vector<uint8_t> cuda_compressed(nof_prbs * prb_size);
+    std::vector<cbf16_t> cpu_decompressed(data.size());
+    std::vector<cbf16_t> cuda_decompressed(data.size());
+
+    cpu_compressor->compress(cpu_compressed, data, params);
+    cuda_compressor->compress(cuda_compressed, data, params);
+    ASSERT_EQ(cpu_compressed, cuda_compressed) << label << " compression width=" << data_width;
+
+    if (corrupt) {
+      corrupt(cpu_compressed, prb_size);
+    }
+    cpu_decompressor->decompress(cpu_decompressed, cpu_compressed, params);
+    cuda_decompressor->decompress(cuda_decompressed, cpu_compressed, params);
+    ASSERT_EQ(cpu_decompressed, cuda_decompressed) << label << " decompression width=" << data_width;
+  }
+}
+
+} // namespace
+
+// The downlink and uplink scaling of an O-RAN FS_Offset: the amplitude and BFP exponent offset of the compression and
+// the amplitude of the decompression follow the CPU implementation for every bit width.
+TEST_P(ofh_iq_compression_cuda_test, cuda_matches_cpu_with_fs_offset)
+{
+  static constexpr unsigned nof_prbs = 273;
+  ofh::compression_type     type     = GetParam();
+  auto                      data     = generate_iq(nof_prbs);
+
+  for (unsigned fs_offset : {0U, 1U, 5U, 16U, 20U, 30U, 31U}) {
+    expect_cuda_matches_cpu(logger, type, data, 0.27F, fs_offset, "fs_offset=" + std::to_string(fs_offset));
+  }
+}
+
+// IQ data beyond the full scale saturates at the full scale of the bit width instead of wrapping around, and blocks of
+// equal negative powers of two take the exponent of O-RAN.WG4.CUS Annex A.1.2.
+TEST_P(ofh_iq_compression_cuda_test, cuda_matches_cpu_at_the_full_scale)
+{
+  static constexpr unsigned nof_prbs = 64;
+  ofh::compression_type     type     = GetParam();
+
+  std::mt19937                          rgen(1);
+  std::uniform_real_distribution<float> dist(-1.5F, 1.5F);
+  std::vector<cbf16_t>                  data(nof_prbs * NOF_SUBCARRIERS_PER_RB);
+  for (unsigned prb = 0; prb != nof_prbs; ++prb) {
+    for (unsigned sc = 0; sc != NOF_SUBCARRIERS_PER_RB; ++sc) {
+      cbf16_t& sample = data[prb * NOF_SUBCARRIERS_PER_RB + sc];
+      if (prb % 4 == 0) {
+        // Every sample at the same negative power of two.
+        float value = -std::exp2(-static_cast<float>(prb / 4 % 12));
+        sample      = cbf16_t(value, value);
+      } else {
+        sample = cbf16_t(dist(rgen), dist(rgen));
+      }
+    }
+  }
+
+  expect_cuda_matches_cpu(logger, type, data, 1.0F, std::nullopt, "full scale");
+  expect_cuda_matches_cpu(logger, type, data, 1.0F, 20U, "full scale, fs_offset=20");
+}
+
+// The decompression reads the BFP exponent from the low four bits of the udCompParam octet only.
+TEST_P(ofh_iq_compression_cuda_test, cuda_ignores_the_reserved_bits_of_the_exponent)
+{
+  static constexpr unsigned nof_prbs = 273;
+  ofh::compression_type     type     = GetParam();
+  if (type != ofh::compression_type::BFP) {
+    GTEST_SKIP() << "Only applicable to BFP";
+  }
+  auto data = generate_iq(nof_prbs);
+  expect_cuda_matches_cpu(
+      logger, type, data, 0.27F, std::nullopt, "reserved bits", [](span<uint8_t> buffer, unsigned prb_size) {
+        for (unsigned offset = 0; offset < buffer.size(); offset += prb_size) {
+          buffer[offset] |= 0xa0U;
+        }
+      });
+}
+
 TEST_P(ofh_iq_compression_cuda_test, cuda_matches_cpu_reference_large_batch)
 {
   // Large enough to select the RE-parallel decompression and warp compression kernels (see
@@ -269,8 +382,13 @@ TEST(ofh_iq_compression_cuda_golden_test, none_12bit_matches_independent_byte_la
   ocudu_ofh_compression_handle_t* handle = nullptr;
   ASSERT_NE(ocudu_ofh_compression_create(&handle), 0);
   std::vector<uint8_t> c_api_compressed(expected.size());
-  ASSERT_NE(ocudu_ofh_compress(
-                handle, OCUDU_OFH_COMPRESSION_TYPE_NONE, c_api_compressed.data(), data.data(), 1, data_width, iq_scale),
+  ASSERT_NE(ocudu_ofh_compress(handle,
+                               OCUDU_OFH_COMPRESSION_TYPE_NONE,
+                               c_api_compressed.data(),
+                               data.data(),
+                               1,
+                               data_width,
+                               ocudu_ofh_compression_scaling_t{iq_scale, 0}),
             0);
   EXPECT_EQ(c_api_compressed, expected);
   ocudu_ofh_compression_destroy(handle);
@@ -307,8 +425,13 @@ TEST(ofh_iq_compression_cuda_golden_test, bfp_9bit_matches_independent_exponent_
   ocudu_ofh_compression_handle_t* handle = nullptr;
   ASSERT_NE(ocudu_ofh_compression_create(&handle), 0);
   std::vector<uint8_t> c_api_compressed(expected.size());
-  ASSERT_NE(ocudu_ofh_compress(
-                handle, OCUDU_OFH_COMPRESSION_TYPE_BFP, c_api_compressed.data(), data.data(), 1, data_width, iq_scale),
+  ASSERT_NE(ocudu_ofh_compress(handle,
+                               OCUDU_OFH_COMPRESSION_TYPE_BFP,
+                               c_api_compressed.data(),
+                               data.data(),
+                               1,
+                               data_width,
+                               ocudu_ofh_compression_scaling_t{iq_scale, 0}),
             0);
   EXPECT_EQ(c_api_compressed, expected);
   ocudu_ofh_compression_destroy(handle);
@@ -335,16 +458,51 @@ TEST(ofh_iq_compression_cuda_c_api_test, rejects_invalid_arguments_and_requests)
   ASSERT_NE(handle, nullptr);
   EXPECT_EQ(ocudu_ofh_compression_reserve_host_buffer_compression(handle, 0), 0);
 
-  EXPECT_EQ(ocudu_ofh_compress(nullptr, OCUDU_OFH_COMPRESSION_TYPE_BFP, bytes.data(), input_cbf16.data(), 1, 9, 0.27F),
+  EXPECT_EQ(ocudu_ofh_compress(nullptr,
+                               OCUDU_OFH_COMPRESSION_TYPE_BFP,
+                               bytes.data(),
+                               input_cbf16.data(),
+                               1,
+                               9,
+                               ocudu_ofh_compression_scaling_t{0.27F, 0}),
             0);
-  EXPECT_EQ(ocudu_ofh_compress(handle, OCUDU_OFH_COMPRESSION_TYPE_BFP, nullptr, input_cbf16.data(), 1, 9, 0.27F), 0);
-  EXPECT_EQ(ocudu_ofh_compress(handle, OCUDU_OFH_COMPRESSION_TYPE_BFP, bytes.data(), nullptr, 1, 9, 0.27F), 0);
-  EXPECT_EQ(ocudu_ofh_compress(handle, 99, bytes.data(), input_cbf16.data(), 1, 9, 0.27F), 0);
-  EXPECT_EQ(ocudu_ofh_compress(handle, OCUDU_OFH_COMPRESSION_TYPE_BFP, bytes.data(), input_cbf16.data(), 1, 0, 0.27F),
+  EXPECT_EQ(ocudu_ofh_compress(handle,
+                               OCUDU_OFH_COMPRESSION_TYPE_BFP,
+                               nullptr,
+                               input_cbf16.data(),
+                               1,
+                               9,
+                               ocudu_ofh_compression_scaling_t{0.27F, 0}),
             0);
-  EXPECT_EQ(ocudu_ofh_compress(handle, OCUDU_OFH_COMPRESSION_TYPE_BFP, bytes.data(), input_cbf16.data(), 1, 17, 0.27F),
+  EXPECT_EQ(ocudu_ofh_compress(handle,
+                               OCUDU_OFH_COMPRESSION_TYPE_BFP,
+                               bytes.data(),
+                               nullptr,
+                               1,
+                               9,
+                               ocudu_ofh_compression_scaling_t{0.27F, 0}),
             0);
-  EXPECT_EQ(ocudu_ofh_decompress(handle, OCUDU_OFH_COMPRESSION_TYPE_BFP, output_cbf16.data(), bytes.data(), 1, 17), 0);
+  EXPECT_EQ(
+      ocudu_ofh_compress(handle, 99, bytes.data(), input_cbf16.data(), 1, 9, ocudu_ofh_compression_scaling_t{0.27F, 0}),
+      0);
+  EXPECT_EQ(ocudu_ofh_compress(handle,
+                               OCUDU_OFH_COMPRESSION_TYPE_BFP,
+                               bytes.data(),
+                               input_cbf16.data(),
+                               1,
+                               0,
+                               ocudu_ofh_compression_scaling_t{0.27F, 0}),
+            0);
+  EXPECT_EQ(ocudu_ofh_compress(handle,
+                               OCUDU_OFH_COMPRESSION_TYPE_BFP,
+                               bytes.data(),
+                               input_cbf16.data(),
+                               1,
+                               17,
+                               ocudu_ofh_compression_scaling_t{0.27F, 0}),
+            0);
+  EXPECT_EQ(
+      ocudu_ofh_decompress(handle, OCUDU_OFH_COMPRESSION_TYPE_BFP, output_cbf16.data(), bytes.data(), 1, 17, 1.0F), 0);
   ASSERT_NE(ocudu_ofh_compression_get_last_error(handle, &error_info), 0);
   EXPECT_EQ(error_info.cuda_error_code, static_cast<int>(cudaErrorInvalidValue));
   EXPECT_STREQ(error_info.operation, "validate decompression request");
@@ -362,7 +520,7 @@ TEST(ofh_iq_compression_cuda_c_api_test, rejects_invalid_arguments_and_requests)
                                            0,
                                            1,
                                            9,
-                                           0.27F),
+                                           ocudu_ofh_compression_scaling_t{0.27F, 0}),
             0);
   EXPECT_EQ(ocudu_ofh_compress_device_grid(handle,
                                            OCUDU_OFH_COMPRESSION_TYPE_BFP,
@@ -375,7 +533,7 @@ TEST(ofh_iq_compression_cuda_c_api_test, rejects_invalid_arguments_and_requests)
                                            0,
                                            1,
                                            9,
-                                           0.27F),
+                                           ocudu_ofh_compression_scaling_t{0.27F, 0}),
             0);
   EXPECT_EQ(ocudu_ofh_compress_device_grid_ports(handle,
                                                  OCUDU_OFH_COMPRESSION_TYPE_BFP,
@@ -390,7 +548,7 @@ TEST(ofh_iq_compression_cuda_c_api_test, rejects_invalid_arguments_and_requests)
                                                  0,
                                                  1,
                                                  9,
-                                                 0.27F),
+                                                 ocudu_ofh_compression_scaling_t{0.27F, 0}),
             0);
 
   std::array<void*, 2> host_buffers = {bytes.data(), nullptr};
@@ -408,7 +566,7 @@ TEST(ofh_iq_compression_cuda_c_api_test, rejects_invalid_arguments_and_requests)
                                                                  0,
                                                                  1,
                                                                  9,
-                                                                 0.27F),
+                                                                 ocudu_ofh_compression_scaling_t{0.27F, 0}),
             0);
 
   EXPECT_EQ(ocudu_ofh_compress_device_grid_symbol_batch(handle,
@@ -426,7 +584,7 @@ TEST(ofh_iq_compression_cuda_c_api_test, rejects_invalid_arguments_and_requests)
                                                         0,
                                                         1,
                                                         9,
-                                                        0.27F),
+                                                        ocudu_ofh_compression_scaling_t{0.27F, 0}),
             0);
 
   ocudu_ofh_compression_destroy(handle);
@@ -504,7 +662,7 @@ TEST(ofh_iq_compression_cuda_c_api_test, reserved_host_buffer_compression_does_n
                                                                         0,
                                                                         nof_prbs,
                                                                         data_width,
-                                                                        iq_scale),
+                                                                        ocudu_ofh_compression_scaling_t{iq_scale, 0}),
             0);
   const std::vector<std::vector<uint8_t>> expected = output;
   ASSERT_NE(ocudu_ofh_compression_reserve_host_buffer_compression(test_handle, batch_bytes), 0);
@@ -552,7 +710,7 @@ TEST(ofh_iq_compression_cuda_c_api_test, reserved_host_buffer_compression_does_n
                                                                     0,
                                                                     nof_prbs,
                                                                     data_width,
-                                                                    iq_scale),
+                                                                    ocudu_ofh_compression_scaling_t{iq_scale, 0}),
         std::memory_order_release);
     compression_finished.store(true, std::memory_order_release);
   });
@@ -587,9 +745,16 @@ TEST(ofh_iq_compression_cuda_c_api_test, accepts_zero_length_noop_requests)
   }
   ASSERT_NE(handle, nullptr);
 
-  EXPECT_NE(ocudu_ofh_compress(handle, OCUDU_OFH_COMPRESSION_TYPE_BFP, bytes.data(), input_cbf16.data(), 0, 9, 0.27F),
+  EXPECT_NE(ocudu_ofh_compress(handle,
+                               OCUDU_OFH_COMPRESSION_TYPE_BFP,
+                               bytes.data(),
+                               input_cbf16.data(),
+                               0,
+                               9,
+                               ocudu_ofh_compression_scaling_t{0.27F, 0}),
             0);
-  EXPECT_NE(ocudu_ofh_decompress(handle, OCUDU_OFH_COMPRESSION_TYPE_BFP, output_cbf16.data(), bytes.data(), 0, 9), 0);
+  EXPECT_NE(ocudu_ofh_decompress(handle, OCUDU_OFH_COMPRESSION_TYPE_BFP, output_cbf16.data(), bytes.data(), 0, 9, 1.0F),
+            0);
   EXPECT_NE(ocudu_ofh_compress_device_grid(handle,
                                            OCUDU_OFH_COMPRESSION_TYPE_BFP,
                                            bytes.data(),
@@ -601,7 +766,7 @@ TEST(ofh_iq_compression_cuda_c_api_test, accepts_zero_length_noop_requests)
                                            0,
                                            0,
                                            9,
-                                           0.27F),
+                                           ocudu_ofh_compression_scaling_t{0.27F, 0}),
             0);
   EXPECT_NE(ocudu_ofh_decompress_to_device_grid_async(handle,
                                                       OCUDU_OFH_COMPRESSION_TYPE_BFP,
@@ -613,10 +778,11 @@ TEST(ofh_iq_compression_cuda_c_api_test, accepts_zero_length_noop_requests)
                                                       0,
                                                       0,
                                                       0,
-                                                      9),
+                                                      9,
+                                                      1.0F),
             0);
   EXPECT_NE(ocudu_ofh_decompress_to_device_prach_buffer_async(
-                handle, OCUDU_OFH_COMPRESSION_TYPE_BFP, output_cbf16.data(), 0, bytes.data(), 0, 0, 1, 9),
+                handle, OCUDU_OFH_COMPRESSION_TYPE_BFP, output_cbf16.data(), 0, bytes.data(), 0, 0, 1, 9, 1.0F),
             0);
 
   ocudu_ofh_compression_destroy(handle);
@@ -697,7 +863,8 @@ TEST(ofh_iq_compression_cuda_c_api_test, async_prach_decompression_snapshots_tra
                                                                 0,
                                                                 expected.size(),
                                                                 nof_prbs,
-                                                                data_width),
+                                                                data_width,
+                                                                1.0F),
               0);
     ASSERT_NE(ocudu_ofh_compression_synchronize(handle), 0);
   }
@@ -735,7 +902,8 @@ TEST(ofh_iq_compression_cuda_c_api_test, async_prach_decompression_snapshots_tra
                                                                            0,
                                                                            expected.size(),
                                                                            nof_prbs,
-                                                                           data_width),
+                                                                           data_width,
+                                                                           1.0F),
                          std::memory_order_release);
     enqueue_finished.store(true, std::memory_order_release);
   });
@@ -823,7 +991,7 @@ TEST_P(ofh_iq_compression_cuda_test, cuda_device_grid_path_matches_cpu_reference
                                              start_prb,
                                              nof_prbs,
                                              data_width,
-                                             iq_scale),
+                                             ocudu_ofh_compression_scaling_t{iq_scale, 0}),
               0);
     ASSERT_EQ(cpu_compressed, cuda_compressed)
         << "compression type=" << ofh::to_string(type) << " width=" << data_width;
@@ -844,7 +1012,8 @@ TEST_P(ofh_iq_compression_cuda_test, cuda_device_grid_path_matches_cpu_reference
                                                   symbol,
                                                   start_prb,
                                                   nof_prbs,
-                                                  data_width),
+                                                  data_width,
+                                                  1.0F),
               0);
     ASSERT_TRUE(std::equal(cpu_decompressed.begin(), cpu_decompressed.end(), output_grid + grid_offset));
 
@@ -863,7 +1032,8 @@ TEST_P(ofh_iq_compression_cuda_test, cuda_device_grid_path_matches_cpu_reference
                                                         symbol,
                                                         start_prb,
                                                         nof_prbs,
-                                                        data_width),
+                                                        data_width,
+                                                        1.0F),
               0);
     ASSERT_NE(ocudu_ofh_compression_synchronize(handle), 0);
     ASSERT_TRUE(std::equal(cpu_decompressed.begin(), cpu_decompressed.end(), output_grid + grid_offset));
@@ -881,7 +1051,8 @@ TEST_P(ofh_iq_compression_cuda_test, cuda_device_grid_path_matches_cpu_reference
                                                                 0,
                                                                 cpu_decompressed.size(),
                                                                 nof_prbs,
-                                                                data_width),
+                                                                data_width,
+                                                                1.0F),
               0);
     ASSERT_NE(ocudu_ofh_compression_synchronize(handle), 0);
     ASSERT_TRUE(std::equal(cpu_decompressed.begin(), cpu_decompressed.end(), output_grid + grid_offset));
@@ -974,7 +1145,7 @@ TEST_P(ofh_iq_compression_cuda_test, cuda_device_grid_port_batch_path_matches_cp
                                                    start_prb,
                                                    nof_prbs,
                                                    data_width,
-                                                   iq_scale),
+                                                   ocudu_ofh_compression_scaling_t{iq_scale, 0}),
               0);
     ASSERT_NE(ocudu_ofh_compress_device_grid_ports_to_host_buffers(handle,
                                                                    (type == ofh::compression_type::BFP)
@@ -992,7 +1163,7 @@ TEST_P(ofh_iq_compression_cuda_test, cuda_device_grid_port_batch_path_matches_cp
                                                                    start_prb,
                                                                    nof_prbs,
                                                                    data_width,
-                                                                   iq_scale),
+                                                                   ocudu_ofh_compression_scaling_t{iq_scale, 0}),
               0);
     for (unsigned port = 0; port != nof_ports; ++port) {
       ASSERT_TRUE(std::equal(host_buffer_compressed[port].begin(),
@@ -1015,7 +1186,7 @@ TEST_P(ofh_iq_compression_cuda_test, cuda_device_grid_port_batch_path_matches_cp
                                                              start_prb,
                                                              nof_prbs,
                                                              data_width,
-                                                             iq_scale),
+                                                             ocudu_ofh_compression_scaling_t{iq_scale, 0}),
               0);
     ASSERT_EQ(
         cudaMemcpy(
@@ -1041,7 +1212,7 @@ TEST_P(ofh_iq_compression_cuda_test, cuda_device_grid_port_batch_path_matches_cp
                                                                    start_prb,
                                                                    nof_prbs,
                                                                    data_width,
-                                                                   iq_scale),
+                                                                   ocudu_ofh_compression_scaling_t{iq_scale, 0}),
               0);
     ASSERT_NE(ocudu_ofh_compression_synchronize(handle), 0);
     std::vector<uint8_t> async_device_cuda_compressed(device_cuda_compressed.size());
@@ -1077,7 +1248,8 @@ TEST_P(ofh_iq_compression_cuda_test, cuda_device_grid_port_batch_path_matches_cp
                                                         symbol,
                                                         start_prb,
                                                         nof_prbs,
-                                                        data_width),
+                                                        data_width,
+                                                        1.0F),
               0);
 
     for (unsigned port = 0; port != nof_ports; ++port) {
@@ -1106,7 +1278,8 @@ TEST_P(ofh_iq_compression_cuda_test, cuda_device_grid_port_batch_path_matches_cp
                                                                      symbol,
                                                                      start_prb,
                                                                      nof_prbs,
-                                                                     data_width),
+                                                                     data_width,
+                                                                     1.0F),
               0);
 
     for (unsigned port = 0; port != nof_ports; ++port) {
@@ -1224,7 +1397,7 @@ TEST_P(ofh_iq_compression_cuda_test, cuda_device_grid_symbol_batch_path_matches_
                                                           start_prb,
                                                           nof_prbs,
                                                           data_width,
-                                                          iq_scale),
+                                                          ocudu_ofh_compression_scaling_t{iq_scale, 0}),
               0);
     ASSERT_NE(ocudu_ofh_compress_device_grid_symbol_batch_to_host_buffers(handle,
                                                                           (type == ofh::compression_type::BFP)
@@ -1243,7 +1416,7 @@ TEST_P(ofh_iq_compression_cuda_test, cuda_device_grid_symbol_batch_path_matches_
                                                                           start_prb,
                                                                           nof_prbs,
                                                                           data_width,
-                                                                          iq_scale),
+                                                                          ocudu_ofh_compression_scaling_t{iq_scale, 0}),
               0);
     for (unsigned symbol = 0; symbol != nof_batch_symbols; ++symbol) {
       for (unsigned port = 0; port != nof_ports; ++port) {
@@ -1273,7 +1446,7 @@ TEST_P(ofh_iq_compression_cuda_test, cuda_device_grid_symbol_batch_path_matches_
                                                                     start_prb,
                                                                     nof_prbs,
                                                                     data_width,
-                                                                    iq_scale),
+                                                                    ocudu_ofh_compression_scaling_t{iq_scale, 0}),
               0);
     ASSERT_EQ(
         cudaMemcpy(
@@ -1301,7 +1474,7 @@ TEST_P(ofh_iq_compression_cuda_test, cuda_device_grid_symbol_batch_path_matches_
                                                                           start_prb,
                                                                           nof_prbs,
                                                                           data_width,
-                                                                          iq_scale),
+                                                                          ocudu_ofh_compression_scaling_t{iq_scale, 0}),
               0);
     ASSERT_NE(ocudu_ofh_compression_synchronize(handle), 0);
     std::vector<uint8_t> async_device_cuda_compressed(cuda_compressed.size());
@@ -1363,7 +1536,8 @@ TEST_P(ofh_iq_compression_cuda_test, cuda_device_grid_symbol_batch_path_matches_
                                                                nof_batch_symbols,
                                                                start_prb,
                                                                nof_prbs,
-                                                               data_width),
+                                                               data_width,
+                                                               1.0F),
               0);
     check_decompressed_grid("symbol-batch decompression");
 
@@ -1384,7 +1558,8 @@ TEST_P(ofh_iq_compression_cuda_test, cuda_device_grid_symbol_batch_path_matches_
                                                                             nof_batch_symbols,
                                                                             start_prb,
                                                                             nof_prbs,
-                                                                            data_width),
+                                                                            data_width,
+                                                                            1.0F),
               0);
     check_decompressed_grid("device symbol-batch decompression");
 
@@ -1824,4 +1999,473 @@ TEST(ofh_iq_compression_cuda_test, backend_synchronize_gives_up_on_a_stuck_strea
   (void)cudaFree(gate_word);
   (void)cudaStreamDestroy(release_stream);
   ocudu_ofh_compression_destroy(handle);
+}
+
+// By default host-resident IQ is (de)compressed on the CPU: a per-message GPU round trip costs far more CPU time than
+// the work itself. The result is the same either way.
+TEST(ofh_iq_compression_cuda_test, host_iq_defaults_to_cpu_with_identical_results)
+{
+  ASSERT_TRUE(host_iq_on_gpu_for_tests);
+  static constexpr unsigned nof_prbs = 106;
+  static constexpr float    iq_scale = 0.27F;
+  ocudulog::basic_logger&   logger   = ocudulog::fetch_basic_logger("OFH", false);
+
+  for (ofh::compression_type type : {ofh::compression_type::none, ofh::compression_type::BFP}) {
+    auto data = generate_iq(nof_prbs);
+
+    std::unique_ptr<ofh::iq_compressor> gpu_compressor =
+        ofh::create_iq_compressor(type, logger, iq_scale, std::nullopt, "cuda");
+    std::unique_ptr<ofh::iq_decompressor> gpu_decompressor =
+        ofh::create_iq_decompressor(type, logger, std::nullopt, "cuda");
+    ASSERT_EQ(::unsetenv("OCUDU_OFH_CUDA_HOST_IQ"), 0);
+    std::unique_ptr<ofh::iq_compressor> default_compressor =
+        ofh::create_iq_compressor(type, logger, iq_scale, std::nullopt, "cuda");
+    std::unique_ptr<ofh::iq_decompressor> default_decompressor =
+        ofh::create_iq_decompressor(type, logger, std::nullopt, "cuda");
+    ASSERT_EQ(::setenv("OCUDU_OFH_CUDA_HOST_IQ", "1", 1), 0);
+
+    auto& gpu_impl     = static_cast<ofh::iq_compression_cuda&>(*gpu_compressor);
+    auto& default_impl = static_cast<ofh::iq_compression_cuda&>(*default_compressor);
+    EXPECT_TRUE(gpu_impl.processes_host_iq_on_gpu());
+    EXPECT_FALSE(default_impl.processes_host_iq_on_gpu());
+    EXPECT_FALSE(static_cast<ofh::iq_compression_cuda&>(*default_decompressor).processes_host_iq_on_gpu());
+
+    for (unsigned data_width : {9U, 16U}) {
+      ofh::ru_compression_params params;
+      params.type                   = type;
+      params.data_width             = data_width;
+      const unsigned       prb_size = ofh::get_compressed_prb_size(params).value();
+      std::vector<uint8_t> gpu_compressed(nof_prbs * prb_size);
+      std::vector<uint8_t> default_compressed(nof_prbs * prb_size);
+      gpu_compressor->compress(gpu_compressed, data, params);
+      default_compressor->compress(default_compressed, data, params);
+      EXPECT_EQ(gpu_compressed, default_compressed) << ofh::to_string(type) << " width=" << data_width;
+
+      std::vector<cbf16_t> gpu_decompressed(data.size());
+      std::vector<cbf16_t> default_decompressed(data.size());
+      gpu_decompressor->decompress(gpu_decompressed, gpu_compressed, params);
+      default_decompressor->decompress(default_decompressed, gpu_compressed, params);
+      EXPECT_EQ(gpu_decompressed, default_decompressed) << ofh::to_string(type) << " width=" << data_width;
+    }
+    // The CPU path is not an acceleration failure.
+    EXPECT_EQ(default_impl.get_nof_acceleration_failures(), 0U);
+    EXPECT_EQ(default_impl.get_nof_acceleration_retries(), 0U);
+  }
+}
+
+namespace {
+
+/// Region layout used by the region-compression tests: PRB fragments (as O-RAN MTU fragmentation produces) over
+/// every symbol of a batch and every port.
+struct region_layout {
+  unsigned port;
+  unsigned symbol;
+  unsigned start_prb;
+  unsigned nof_prbs;
+};
+
+std::vector<region_layout> make_region_layouts(unsigned nof_ports, unsigned first_symbol, unsigned nof_symbols)
+{
+  static constexpr std::array<std::pair<unsigned, unsigned>, 4> fragments = {{{0, 30}, {30, 30}, {60, 27}, {87, 19}}};
+  std::vector<region_layout>                                    layouts;
+  for (const auto& [start_prb, nof_prbs] : fragments) {
+    for (unsigned symbol = first_symbol; symbol != first_symbol + nof_symbols; ++symbol) {
+      for (unsigned port = 0; port != nof_ports; ++port) {
+        layouts.push_back({port, symbol, start_prb, nof_prbs});
+      }
+    }
+  }
+  return layouts;
+}
+
+/// CPU reference of one region: the CPU compressor run on the region's PRBs of a host copy of the grid.
+std::vector<uint8_t> compress_region_on_cpu(ofh::iq_compressor&               cpu_compressor,
+                                            span<const cbf16_t>               host_grid,
+                                            unsigned                          nof_grid_symbols,
+                                            unsigned                          nof_subc,
+                                            const region_layout&              region,
+                                            const ofh::ru_compression_params& params)
+{
+  const size_t offset = (static_cast<size_t>(region.port) * nof_grid_symbols + region.symbol) * nof_subc +
+                        static_cast<size_t>(region.start_prb) * NOF_SUBCARRIERS_PER_RB;
+  std::vector<uint8_t> expected(static_cast<size_t>(region.nof_prbs) * ofh::get_compressed_prb_size(params).value());
+  cpu_compressor.compress(expected, host_grid.subspan(offset, region.nof_prbs * NOF_SUBCARRIERS_PER_RB), params);
+  return expected;
+}
+
+} // namespace
+
+// The region backend compresses every fragment / symbol / port of a slot in place, byte-exact with the CPU compressor.
+TEST_P(ofh_iq_compression_cuda_test, cuda_device_grid_regions_match_cpu_reference)
+{
+  static constexpr unsigned grid_nof_prbs    = 106;
+  static constexpr unsigned nof_subc         = grid_nof_prbs * NOF_SUBCARRIERS_PER_RB;
+  static constexpr unsigned nof_grid_symbols = 14;
+  static constexpr unsigned nof_ports        = 2;
+  static constexpr float    iq_scale         = 0.27F;
+  ofh::compression_type     type             = GetParam();
+
+  const size_t grid_size   = static_cast<size_t>(nof_ports) * nof_grid_symbols * nof_subc;
+  cbf16_t*     device_grid = nullptr;
+  ASSERT_EQ(cudaMallocManaged(&device_grid, grid_size * sizeof(cbf16_t)), cudaSuccess);
+  std::vector<cbf16_t> host_grid(grid_size);
+  {
+    std::vector<cbf16_t> iq = generate_iq(grid_size / NOF_SUBCARRIERS_PER_RB);
+    std::copy(iq.begin(), iq.end(), host_grid.begin());
+    std::copy(host_grid.begin(), host_grid.end(), device_grid);
+  }
+  const bool direct_host_writes = ocudu_ofh_compression_device_writes_host_memory() != 0;
+
+  std::unique_ptr<ofh::iq_compressor> cpu_compressor =
+      ofh::create_iq_compressor(type, logger, iq_scale, std::nullopt, "generic");
+  ocudu_ofh_compression_handle_t*     handle         = nullptr;
+  ASSERT_NE(ocudu_ofh_compression_create(&handle), 0);
+  const int cuda_type =
+      (type == ofh::compression_type::BFP) ? OCUDU_OFH_COMPRESSION_TYPE_BFP : OCUDU_OFH_COMPRESSION_TYPE_NONE;
+
+  // 4 fragments x 13 symbols x 2 ports = 104 regions in one call (one launch); 4 x 14 x 2 = 112 likewise.
+  const std::vector<region_layout> layouts = make_region_layouts(nof_ports, 1, 13);
+  for (unsigned data_width : {8U, 9U, 10U, 12U, 14U, 16U}) {
+    ofh::ru_compression_params params;
+    params.type             = type;
+    params.data_width       = data_width;
+    const unsigned prb_size = ofh::get_compressed_prb_size(params).value();
+
+    // Destinations: plain host memory where the device can write it directly, else managed memory.
+    std::vector<std::vector<uint8_t>>           host_outputs(layouts.size());
+    std::vector<uint8_t*>                       managed_outputs(layouts.size(), nullptr);
+    std::vector<ocudu_ofh_compression_region_t> regions(layouts.size());
+    for (unsigned i = 0; i != layouts.size(); ++i) {
+      const size_t bytes = static_cast<size_t>(layouts[i].nof_prbs) * prb_size;
+      uint8_t*     output;
+      if (direct_host_writes) {
+        host_outputs[i].assign(bytes, 0xa5);
+        output = host_outputs[i].data();
+      } else {
+        ASSERT_EQ(cudaMallocManaged(&managed_outputs[i], bytes), cudaSuccess);
+        output = managed_outputs[i];
+      }
+      regions[i] = {output,
+                    static_cast<uint16_t>(layouts[i].port),
+                    static_cast<uint16_t>(layouts[i].symbol),
+                    static_cast<uint16_t>(layouts[i].start_prb),
+                    static_cast<uint16_t>(layouts[i].nof_prbs)};
+    }
+
+    ASSERT_NE(ocudu_ofh_compress_device_grid_regions_async(handle,
+                                                           cuda_type,
+                                                           device_grid,
+                                                           nof_ports,
+                                                           nof_grid_symbols,
+                                                           nof_subc,
+                                                           regions.data(),
+                                                           regions.size(),
+                                                           data_width,
+                                                           ocudu_ofh_compression_scaling_t{iq_scale, 0}),
+              0)
+        << "width=" << data_width;
+    ASSERT_NE(ocudu_ofh_compression_synchronize(handle), 0);
+
+    for (unsigned i = 0; i != layouts.size(); ++i) {
+      std::vector<uint8_t> expected =
+          compress_region_on_cpu(*cpu_compressor, host_grid, nof_grid_symbols, nof_subc, layouts[i], params);
+      span<const uint8_t> actual(regions[i].output, expected.size());
+      ASSERT_TRUE(std::equal(actual.begin(), actual.end(), expected.begin()))
+          << ofh::to_string(type) << " width=" << data_width << " region=" << i;
+    }
+    for (uint8_t* buffer : managed_outputs) {
+      if (buffer != nullptr) {
+        cudaFree(buffer);
+      }
+    }
+  }
+
+  // Unsupported width and invalid regions are rejected without launching anything.
+  std::vector<uint8_t>           scratch(64 * 32);
+  ocudu_ofh_compression_region_t region = {scratch.data(), 0, 0, 0, 4};
+  EXPECT_EQ(ocudu_ofh_compress_device_grid_regions_async(handle,
+                                                         cuda_type,
+                                                         device_grid,
+                                                         nof_ports,
+                                                         nof_grid_symbols,
+                                                         nof_subc,
+                                                         &region,
+                                                         1,
+                                                         11,
+                                                         ocudu_ofh_compression_scaling_t{iq_scale, 0}),
+            0);
+  ocudu_ofh_compression_region_t bad_port   = {scratch.data(), nof_ports, 0, 0, 4};
+  ocudu_ofh_compression_region_t bad_prbs   = {scratch.data(), 0, 0, grid_nof_prbs - 2, 4};
+  ocudu_ofh_compression_region_t bad_symbol = {scratch.data(), 0, nof_grid_symbols, 0, 4};
+  for (const auto& bad : {bad_port, bad_prbs, bad_symbol}) {
+    EXPECT_EQ(ocudu_ofh_compress_device_grid_regions_async(handle,
+                                                           cuda_type,
+                                                           device_grid,
+                                                           nof_ports,
+                                                           nof_grid_symbols,
+                                                           nof_subc,
+                                                           &bad,
+                                                           1,
+                                                           9,
+                                                           ocudu_ofh_compression_scaling_t{iq_scale, 0}),
+              0);
+  }
+  ASSERT_NE(ocudu_ofh_compression_synchronize(handle), 0);
+  ocudu_ofh_compression_destroy(handle);
+  cudaFree(device_grid);
+}
+
+// The compressor's region path on a CUDA-visible downlink grid filled by a device producer, byte-exact with the CPU.
+TEST_P(ofh_iq_compression_cuda_test, cuda_compressor_device_grid_regions_match_cpu_reference)
+{
+  static constexpr unsigned grid_nof_prbs    = 106;
+  static constexpr unsigned nof_subc         = grid_nof_prbs * NOF_SUBCARRIERS_PER_RB;
+  static constexpr unsigned nof_grid_symbols = 14;
+  static constexpr unsigned nof_ports        = 1;
+  static constexpr float    iq_scale         = 0.27F;
+  ofh::compression_type     type             = GetParam();
+
+  ASSERT_EQ(::setenv("OCUDU_DL_CUDA_VISIBLE_GRID", "managed", 1), 0);
+  std::shared_ptr<resource_grid_factory> grid_factory = create_phy_acceleration_resource_grid_factory(
+      create_resource_grid_factory(), phy_acceleration_resource_grid_direction::downlink, true);
+  std::unique_ptr<resource_grid> grid = grid_factory->create(nof_ports, nof_grid_symbols, nof_subc);
+  ASSERT_EQ(::unsetenv("OCUDU_DL_CUDA_VISIBLE_GRID"), 0);
+  ASSERT_NE(grid, nullptr);
+  ASSERT_TRUE(grid->get_writer().supports_device_grid_mapping());
+
+  // Fill the grid as a device producer does (PDSCH), so the device-read gate admits the read on every platform.
+  const size_t         grid_size = static_cast<size_t>(nof_ports) * nof_grid_symbols * nof_subc;
+  std::vector<cbf16_t> host_grid = generate_iq(grid_size / NOF_SUBCARRIERS_PER_RB);
+  cudaStream_t         stream    = nullptr;
+  ASSERT_EQ(cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking), cudaSuccess);
+  ASSERT_TRUE(grid->get_writer().prepare_device_grid_mapping(stream));
+  ASSERT_EQ(cudaMemcpyAsync(grid->get_writer().get_device_grid_bf16(),
+                            host_grid.data(),
+                            grid_size * sizeof(cbf16_t),
+                            cudaMemcpyHostToDevice,
+                            stream),
+            cudaSuccess);
+  ASSERT_TRUE(grid->get_writer().on_device_grid_mapping_enqueued(stream));
+
+  std::unique_ptr<ofh::iq_compressor> cpu_compressor =
+      ofh::create_iq_compressor(type, logger, iq_scale, std::nullopt, "generic");
+  std::unique_ptr<ofh::iq_compressor> cuda_compressor =
+      ofh::create_iq_compressor(type, logger, iq_scale, std::nullopt, "cuda");
+
+  const std::vector<region_layout> layouts = make_region_layouts(nof_ports, 0, nof_grid_symbols);
+  for (unsigned data_width : {9U, 16U, 11U}) {
+    ofh::ru_compression_params params;
+    params.type                     = type;
+    params.data_width               = data_width;
+    const unsigned prb_size         = ofh::get_compressed_prb_size(params).value();
+    const bool     expected_support = (ocudu_ofh_compression_device_writes_host_memory() != 0) && (data_width != 11U);
+    EXPECT_EQ(cuda_compressor->supports_device_grid_regions(params), expected_support) << "width=" << data_width;
+    if (!expected_support) {
+      std::vector<uint8_t>                               buffer(4 * prb_size);
+      std::array<ofh::device_grid_compression_region, 1> one = {{{0, 0, 0, 4, buffer}}};
+      EXPECT_FALSE(cuda_compressor->compress_device_grid_regions(one, grid->get_reader(), params));
+      continue;
+    }
+
+    std::vector<std::vector<uint8_t>>                outputs(layouts.size());
+    std::vector<ofh::device_grid_compression_region> regions;
+    for (unsigned i = 0; i != layouts.size(); ++i) {
+      outputs[i].assign(static_cast<size_t>(layouts[i].nof_prbs) * prb_size, 0x5a);
+      regions.push_back(
+          {layouts[i].port, layouts[i].symbol, layouts[i].start_prb, layouts[i].nof_prbs, span<uint8_t>(outputs[i])});
+    }
+    ASSERT_TRUE(cuda_compressor->compress_device_grid_regions(regions, grid->get_reader(), params));
+    for (unsigned i = 0; i != layouts.size(); ++i) {
+      EXPECT_EQ(outputs[i],
+                compress_region_on_cpu(*cpu_compressor, host_grid, nof_grid_symbols, nof_subc, layouts[i], params))
+          << ofh::to_string(type) << " width=" << data_width << " region=" << i;
+    }
+    EXPECT_EQ(static_cast<ofh::iq_compression_cuda&>(*cuda_compressor).get_nof_acceleration_failures(), 0U);
+  }
+  cudaStreamDestroy(stream);
+}
+
+namespace {
+
+/// A write of compressed PRBs into one port of a grid symbol.
+struct grid_write {
+  unsigned port;
+  unsigned start_prb;
+  unsigned nof_prbs;
+};
+
+/// Creates an uplink grid with device mapping (managed memory), as the O-RAN receiver uses on integrated GPUs.
+std::unique_ptr<resource_grid>
+create_device_mapped_uplink_grid(unsigned nof_ports, unsigned nof_symbols, unsigned nof_prbs)
+{
+  EXPECT_EQ(::setenv("OCUDU_UL_CUDA_VISIBLE_GRID", "managed", 1), 0);
+  std::shared_ptr<resource_grid_factory> grid_factory = create_phy_acceleration_resource_grid_factory(
+      create_resource_grid_factory(), phy_acceleration_resource_grid_direction::uplink, true);
+  EXPECT_EQ(::unsetenv("OCUDU_UL_CUDA_VISIBLE_GRID"), 0);
+  return grid_factory->create(nof_ports, nof_symbols, nof_prbs * NOF_SUBCARRIERS_PER_RB);
+}
+
+} // namespace
+
+/// Writes of one symbol (several ports, a port split into fragments, a partial port) queued with
+/// enqueue_resource_grid_decompression() are submitted together and give the CPU decompressor's result; moving to
+/// another symbol submits the queued writes on its own.
+TEST_P(ofh_iq_compression_cuda_test, cuda_grid_batch_matches_cpu_reference)
+{
+  static constexpr unsigned            nof_ports     = 4;
+  static constexpr unsigned            nof_symbols   = 14;
+  static constexpr unsigned            grid_nof_prbs = 106;
+  static constexpr unsigned            symbol        = 5;
+  static const std::vector<grid_write> writes        = {
+      {0, 0, grid_nof_prbs}, {1, 0, 40}, {1, 40, grid_nof_prbs - 40}, {2, 10, 20}, {3, 0, grid_nof_prbs}};
+
+  ofh::compression_type                 type              = GetParam();
+  std::unique_ptr<ofh::iq_compressor>   cpu_compressor =
+      ofh::create_iq_compressor(type, logger, 1.0F, std::nullopt, "generic");
+  std::unique_ptr<ofh::iq_decompressor> cpu_decompressor =
+      ofh::create_iq_decompressor(type, logger, std::nullopt, "generic");
+  std::unique_ptr<ofh::iq_decompressor> cuda_decompressor =
+      ofh::create_iq_decompressor(type, logger, std::nullopt, "cuda");
+  auto&                                 cuda_impl         = static_cast<ofh::iq_compression_cuda&>(*cuda_decompressor);
+
+  std::unique_ptr<resource_grid> grid = create_device_mapped_uplink_grid(nof_ports, nof_symbols, grid_nof_prbs);
+  ASSERT_NE(grid, nullptr);
+  if (!grid->get_writer().supports_device_grid_mapping()) {
+    GTEST_SKIP() << "Device-mapped uplink grids are not available.";
+  }
+
+  for (unsigned data_width : {8U, 9U, 12U, 14U, 16U}) {
+    ofh::ru_compression_params params   = {type, data_width};
+    const unsigned             prb_size = ofh::get_compressed_prb_size(params).value();
+
+    std::vector<std::vector<uint8_t>> compressed;
+    std::vector<std::vector<cbf16_t>> expected;
+    for (const grid_write& write : writes) {
+      std::vector<cbf16_t> iq = generate_iq(write.nof_prbs);
+      compressed.emplace_back(write.nof_prbs * prb_size);
+      cpu_compressor->compress(compressed.back(), iq, params);
+      expected.emplace_back(iq.size());
+      cpu_decompressor->decompress(expected.back(), compressed.back(), params);
+    }
+
+    const uint64_t batches_before = cuda_impl.get_nof_grid_batches();
+    for (unsigned i = 0; i != writes.size(); ++i) {
+      ASSERT_EQ(cuda_decompressor->enqueue_resource_grid_decompression(grid->get_writer(),
+                                                                       writes[i].port,
+                                                                       symbol,
+                                                                       writes[i].start_prb,
+                                                                       writes[i].nof_prbs,
+                                                                       compressed[i],
+                                                                       params),
+                ofh::iq_decompression_result::success);
+    }
+    // Queued, not submitted yet.
+    EXPECT_EQ(cuda_impl.get_nof_grid_batches(), batches_before);
+
+    // A write to another symbol submits the queued writes on its own.
+    ASSERT_EQ(cuda_decompressor->enqueue_resource_grid_decompression(
+                  grid->get_writer(), 0, symbol + 1, 0, writes[0].nof_prbs, compressed[0], params),
+              ofh::iq_decompression_result::success);
+    EXPECT_EQ(cuda_impl.get_nof_grid_batches(), batches_before + 1);
+    ASSERT_EQ(cuda_decompressor->flush_resource_grid_decompressions(), ofh::iq_decompression_result::success);
+    EXPECT_EQ(cuda_impl.get_nof_grid_batches(), batches_before + 2);
+    // Nothing left to submit.
+    ASSERT_EQ(cuda_decompressor->flush_resource_grid_decompressions(), ofh::iq_decompression_result::success);
+    EXPECT_EQ(cuda_impl.get_nof_grid_batches(), batches_before + 2);
+
+    for (unsigned i = 0; i != writes.size(); ++i) {
+      span<const cbf16_t> actual =
+          grid->get_reader()
+              .get_view(writes[i].port, symbol)
+              .subspan(writes[i].start_prb * NOF_SUBCARRIERS_PER_RB, writes[i].nof_prbs * NOF_SUBCARRIERS_PER_RB);
+      ASSERT_TRUE(std::equal(expected[i].begin(), expected[i].end(), actual.begin()))
+          << "compression type=" << ofh::to_string(type) << " width=" << data_width << " write=" << i;
+    }
+    span<const cbf16_t> next_symbol = grid->get_reader().get_view(0, symbol + 1);
+    ASSERT_TRUE(std::equal(expected[0].begin(), expected[0].end(), next_symbol.begin()))
+        << "compression type=" << ofh::to_string(type) << " width=" << data_width << " next symbol";
+  }
+  EXPECT_EQ(cuda_impl.get_nof_acceleration_failures(), 0U);
+}
+
+/// With OCUDU_OFH_CUDA_GRID_BATCH=0 every queued write is submitted immediately, as decompress_to_resource_grid().
+TEST_P(ofh_iq_compression_cuda_test, cuda_grid_batch_disabled_writes_immediately)
+{
+  static constexpr unsigned nof_prbs = 51;
+
+  ofh::compression_type      type   = GetParam();
+  ofh::ru_compression_params params = {type, 9U};
+
+  std::unique_ptr<ofh::iq_compressor> cpu_compressor =
+      ofh::create_iq_compressor(type, logger, 1.0F, std::nullopt, "generic");
+  std::vector<cbf16_t>                iq             = generate_iq(nof_prbs);
+  std::vector<uint8_t>                compressed(nof_prbs * ofh::get_compressed_prb_size(params).value());
+  cpu_compressor->compress(compressed, iq, params);
+  std::vector<cbf16_t>                  expected(iq.size());
+  std::unique_ptr<ofh::iq_decompressor> cpu_decompressor =
+      ofh::create_iq_decompressor(type, logger, std::nullopt, "generic");
+  cpu_decompressor->decompress(expected, compressed, params);
+
+  ASSERT_EQ(::setenv("OCUDU_OFH_CUDA_GRID_BATCH", "0", 1), 0);
+  std::unique_ptr<ofh::iq_decompressor> cuda_decompressor =
+      ofh::create_iq_decompressor(type, logger, std::nullopt, "cuda");
+  ASSERT_EQ(::unsetenv("OCUDU_OFH_CUDA_GRID_BATCH"), 0);
+
+  std::unique_ptr<resource_grid> grid = create_device_mapped_uplink_grid(1, 1, nof_prbs);
+  ASSERT_NE(grid, nullptr);
+  if (!grid->get_writer().supports_device_grid_mapping()) {
+    GTEST_SKIP() << "Device-mapped uplink grids are not available.";
+  }
+
+  ASSERT_EQ(
+      cuda_decompressor->enqueue_resource_grid_decompression(grid->get_writer(), 0, 0, 0, nof_prbs, compressed, params),
+      ofh::iq_decompression_result::success);
+  // Readable without a flush.
+  span<const cbf16_t> actual = grid->get_reader().get_view(0, 0);
+  ASSERT_TRUE(std::equal(expected.begin(), expected.end(), actual.begin()));
+  EXPECT_EQ(static_cast<ofh::iq_compression_cuda&>(*cuda_decompressor).get_nof_grid_batches(), 0U);
+}
+
+/// Invalid requests are reported as by decompress_to_resource_grid() and do not disturb the queued writes.
+TEST_P(ofh_iq_compression_cuda_test, cuda_grid_batch_rejects_invalid_requests)
+{
+  static constexpr unsigned nof_prbs = 24;
+
+  ofh::compression_type      type   = GetParam();
+  ofh::ru_compression_params params = {type, 9U};
+
+  std::unique_ptr<ofh::iq_compressor> cpu_compressor =
+      ofh::create_iq_compressor(type, logger, 1.0F, std::nullopt, "generic");
+  std::vector<cbf16_t>                iq             = generate_iq(nof_prbs);
+  std::vector<uint8_t>                compressed(nof_prbs * ofh::get_compressed_prb_size(params).value());
+  cpu_compressor->compress(compressed, iq, params);
+  std::vector<cbf16_t>                  expected(iq.size());
+  std::unique_ptr<ofh::iq_decompressor> cpu_decompressor =
+      ofh::create_iq_decompressor(type, logger, std::nullopt, "generic");
+  cpu_decompressor->decompress(expected, compressed, params);
+
+  std::unique_ptr<ofh::iq_decompressor> cuda_decompressor =
+      ofh::create_iq_decompressor(type, logger, std::nullopt, "cuda");
+  std::unique_ptr<resource_grid>        grid              = create_device_mapped_uplink_grid(1, 1, nof_prbs);
+  ASSERT_NE(grid, nullptr);
+  if (!grid->get_writer().supports_device_grid_mapping()) {
+    GTEST_SKIP() << "Device-mapped uplink grids are not available.";
+  }
+
+  ASSERT_EQ(
+      cuda_decompressor->enqueue_resource_grid_decompression(grid->get_writer(), 0, 0, 0, nof_prbs, compressed, params),
+      ofh::iq_decompression_result::success);
+
+  ofh::ru_compression_params invalid_width = {type, 0U};
+  EXPECT_EQ(cuda_decompressor->enqueue_resource_grid_decompression(
+                grid->get_writer(), 0, 0, 0, nof_prbs, compressed, invalid_width),
+            ofh::iq_decompression_result::invalid_input);
+  EXPECT_EQ(
+      cuda_decompressor->enqueue_resource_grid_decompression(
+          grid->get_writer(), 0, 0, 0, nof_prbs, span<const uint8_t>(compressed).first(compressed.size() - 1), params),
+      ofh::iq_decompression_result::invalid_input);
+
+  ASSERT_EQ(cuda_decompressor->flush_resource_grid_decompressions(), ofh::iq_decompression_result::success);
+  span<const cbf16_t> actual = grid->get_reader().get_view(0, 0);
+  ASSERT_TRUE(std::equal(expected.begin(), expected.end(), actual.begin()));
 }

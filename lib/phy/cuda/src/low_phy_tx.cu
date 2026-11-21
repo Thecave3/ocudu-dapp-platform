@@ -5,6 +5,7 @@
 
 #include "../include/cuda_gpu_wait_timeout.h"
 #include "low_phy_tx.h"
+#include "shared_memory_fft.cuh"
 
 #include <algorithm>
 #include <array>
@@ -115,9 +116,43 @@ static bool env_flag_enabled(const char* name)
            (std::strcmp(value, "enabled") == 0);
 }
 
+static bool env_flag_enabled_or_default(const char* name, bool default_value)
+{
+    const char* value = std::getenv(name);
+    if (value == nullptr) {
+        return default_value;
+    }
+    if ((std::strcmp(value, "1") == 0) || (std::strcmp(value, "true") == 0) || (std::strcmp(value, "on") == 0) ||
+        (std::strcmp(value, "yes") == 0) || (std::strcmp(value, "enabled") == 0)) {
+        return true;
+    }
+    if ((std::strcmp(value, "0") == 0) || (std::strcmp(value, "false") == 0) || (std::strcmp(value, "off") == 0) ||
+        (std::strcmp(value, "no") == 0) || (std::strcmp(value, "disabled") == 0)) {
+        return false;
+    }
+    return default_value;
+}
+
+static bool device_is_integrated()
+{
+    static const bool integrated = [] {
+        int value = 0;
+        return (cudaDeviceGetAttribute(&value, cudaDevAttrIntegrated, 0) == cudaSuccess) && (value != 0);
+    }();
+    return integrated;
+}
+
 static bool runtime_host_registration_enabled()
 {
     static const bool enabled = env_flag_enabled("OCUDU_LOWPHY_TX_RUNTIME_HOST_REGISTRATION");
+    return enabled;
+}
+
+// Direct output: the modulation kernel writes the samples into the registered host buffer instead of device memory
+// that is copied afterwards. Default on for integrated devices, where host memory is the same memory.
+static bool direct_output_enabled()
+{
+    static const bool enabled = env_flag_enabled_or_default("OCUDU_LOWPHY_TX_DIRECT_OUTPUT", device_is_integrated());
     return enabled;
 }
 
@@ -125,6 +160,23 @@ static bool cuda_graphs_enabled()
 {
     static const bool enabled = env_flag_enabled("OCUDU_LOWPHY_TX_CUDA_GRAPHS");
     return enabled;
+}
+
+// Fused modulation (shared_memory_fft.cuh) for the DFT sizes the device supports; VkFFT otherwise.
+// OCUDU_LOWPHY_TX_FUSED_MOD=0 selects VkFFT for every size (A/B).
+static bool fused_mod_enabled()
+{
+    static const bool enabled = [] {
+        const char* value = std::getenv("OCUDU_LOWPHY_TX_FUSED_MOD");
+        return (value == nullptr) || ((std::strcmp(value, "0") != 0) && (std::strcmp(value, "false") != 0) &&
+                                      (std::strcmp(value, "off") != 0) && (std::strcmp(value, "no") != 0));
+    }();
+    return enabled;
+}
+
+static bool fused_mod_supported(const ocudu_lowphy_tx_config_t& cfg)
+{
+    return fused_mod_enabled() && shared_fft::device_supports(cfg.dft_size) && (cfg.rg_size <= cfg.dft_size);
 }
 
 static std::mutex& graph_capture_mutex()
@@ -240,6 +292,107 @@ __global__ void postprocess_ifft_to_sc16_kernel(int16_t* __restrict__ d_output_s
     d_output_sc16[out_idx + 1] = quantize_i16(im * 32767.0f);
 }
 
+/// Resource element of one antenna port: the grid port itself, or the weighted sum of the beams.
+__device__ __forceinline__ cuFloatComplex
+tx_grid_value(const uint32_t* __restrict__ d_grid, const tx_beam_map& beams, int port, int sym, int nof_symbols, int nof_subc, int grid_k)
+{
+    if (beams.direct) {
+        return cbf16_to_cu(d_grid[(port * nof_symbols + sym) * nof_subc + grid_k]);
+    }
+    cuFloatComplex value = make_cuFloatComplex(0.0F, 0.0F);
+    for (int beam = 0; beam != beams.nof_beams; ++beam) {
+        float2 weight = beams.weights[port * beams.nof_beams + beam];
+        if ((weight.x == 0.0F) && (weight.y == 0.0F)) {
+            continue;
+        }
+        int            grid_idx = (beams.grid_ports[beam] * nof_symbols + sym) * nof_subc + grid_k;
+        cuFloatComplex re       = cbf16_to_cu(d_grid[grid_idx]);
+        value                   = cuCfmaf(make_cuFloatComplex(weight.x, weight.y), re, value);
+    }
+    return value;
+}
+
+/// Scaled, phase-compensated, optionally clipped sample packed as sc16.
+__device__ __forceinline__ uint32_t tx_output_sample(cuFloatComplex x, float2 phase, const tx_postprocess_config& cfg)
+{
+    float re = (x.x * phase.x - x.y * phase.y) * cfg.ofdm_scale * cfg.amplitude_gain;
+    float im = (x.x * phase.y + x.y * phase.x) * cfg.ofdm_scale * cfg.amplitude_gain;
+    if (cfg.clipping_enabled) {
+        float mag2 = re * re + im * im;
+        float lim2 = cfg.clipping_ceiling * cfg.clipping_ceiling;
+        if ((mag2 > lim2) && (mag2 > 0.0f)) {
+            float s = cfg.clipping_ceiling * rsqrtf(mag2);
+            re *= s;
+            im *= s;
+        }
+    }
+    const auto re_i16 = static_cast<uint16_t>(quantize_i16(re * 32767.0f));
+    const auto im_i16 = static_cast<uint16_t>(quantize_i16(im * 32767.0f));
+    return static_cast<uint32_t>(re_i16) | (static_cast<uint32_t>(im_i16) << 16);
+}
+
+/* ============================================================================
+ * FUSED MODULATION
+ *
+ * Grid mapping with beam combining, the IDFT (shared_memory_fft.cuh) and the
+ * cyclic-prefix insertion with scaling, phase compensation, clipping and sc16
+ * quantisation of one (port, symbol) batch in one kernel. The IDFT is the
+ * conjugate of the forward transform of the conjugated input, unnormalised
+ * like the VkFFT plan. Replaces the prepare kernel, the VkFFT launch and the
+ * post-process kernel for the sizes the transform supports.
+ * ============================================================================ */
+
+template <int N>
+__global__ void __launch_bounds__(shared_fft::geometry<N>::THREADS)
+    tx_fused_modulate_kernel(int16_t* __restrict__ d_output_sc16,
+                             const uint32_t* __restrict__ d_grid,
+                             const cuFloatComplex* __restrict__ d_twiddle,
+                             const int                   rg_size,
+                             const tx_beam_map           beams,
+                             const tx_postprocess_config cfg)
+{
+    using G = shared_fft::geometry<N>;
+    extern __shared__ __align__(16) cuFloatComplex s_fused[];
+    cuFloatComplex* s_a = s_fused;
+    cuFloatComplex* s_b = s_fused + G::PADDED;
+
+    const int batch     = blockIdx.x;
+    const int port      = batch / cfg.nof_symbols;
+    const int sym       = batch - port * cfg.nof_symbols;
+    const int half_grid = rg_size / 2;
+
+    for (int k = threadIdx.x; k < N; k += G::THREADS) {
+        int grid_k = -1;
+        if (k >= N - half_grid) {
+            grid_k = k - (N - half_grid);
+        } else if (k < half_grid) {
+            grid_k = k + half_grid;
+        }
+        cuFloatComplex value = make_cuFloatComplex(0.0F, 0.0F);
+        if (grid_k >= 0) {
+            value = tx_grid_value(d_grid, beams, port, sym, cfg.nof_symbols, rg_size, grid_k);
+        }
+        s_a[shared_fft::pad(k)] = make_cuFloatComplex(value.x, -value.y);
+    }
+    __syncthreads();
+
+    const cuFloatComplex* x = shared_fft::transform<N>(s_a, s_b, d_twiddle);
+
+    const int symbol_offset = cfg.symbol_offsets[sym];
+    const int next_offset   = (sym + 1 < cfg.nof_symbols) ? cfg.symbol_offsets[sym + 1] : cfg.nof_samples;
+    const int symbol_size   = next_offset - symbol_offset;
+    const int cp_len        = cfg.cp_lengths[sym];
+    const float2 phase      = cfg.phases[sym];
+    uint32_t* out = reinterpret_cast<uint32_t*>(d_output_sc16) + static_cast<size_t>(port) * cfg.nof_samples +
+                    symbol_offset;
+    for (int sample = threadIdx.x; sample < symbol_size; sample += G::THREADS) {
+        const int      src = (sample < cp_len) ? (N - cp_len + sample) : (sample - cp_len);
+        cuFloatComplex t   = x[shared_fft::pad(src)];
+        t.y                = -t.y;
+        out[sample]        = tx_output_sample(t, phase, cfg);
+    }
+}
+
 } // namespace
 
 struct ocudu_lowphy_tx_handle {
@@ -271,15 +424,17 @@ struct ocudu_lowphy_tx_handle {
     bool     done_event_recorded = false;
 
     struct host_registration {
-        const void* ptr = nullptr;
+        const void* ptr   = nullptr;
         size_t      bytes = 0;
         bool        owned = false;
+        int16_t*    device_ptr = nullptr; // device view of the range when it is mapped
     };
     std::vector<host_registration> registered_hosts;
     std::vector<host_registration> unregistered_hosts;
 
     struct device_graph_entry {
-        const void*     d_grid = nullptr;
+        const void*     d_grid   = nullptr;
+        int16_t*        d_output = nullptr;
         cudaStream_t    stream = nullptr;
         ocudu_lowphy_tx_config_t cfg{};
         cudaGraph_t     graph = nullptr;
@@ -295,6 +450,8 @@ struct ocudu_lowphy_tx_handle {
     void*            vkfft_buffer = nullptr;
     pfUINT           vkfft_buffer_size = 0;
     bool             vkfft_valid = false;
+
+    shared_fft::twiddle_table twiddle; // fused modulation
 };
 
 namespace {
@@ -432,20 +589,51 @@ static bool register_host_range(ocudu_lowphy_tx_handle* h, const void* ptr, size
         return false;
     }
 
-    cudaError_t err = cudaHostRegister(const_cast<void*>(ptr), bytes, cudaHostRegisterDefault);
-    if (err == cudaSuccess) {
-        h->registered_hosts.push_back({ptr, bytes, true});
-        return true;
+    // Mapped registration on integrated devices gives the kernels a device view of the range.
+    cudaError_t err = cudaErrorInvalidValue;
+    if (direct_output_enabled()) {
+        err = cudaHostRegister(const_cast<void*>(ptr), bytes, cudaHostRegisterMapped);
     }
-    if (err == cudaErrorHostMemoryAlreadyRegistered) {
+    if ((err != cudaSuccess) && (err != cudaErrorHostMemoryAlreadyRegistered)) {
         (void)cudaGetLastError();
-        h->registered_hosts.push_back({ptr, bytes, false});
-        return true;
+        err = cudaHostRegister(const_cast<void*>(ptr), bytes, cudaHostRegisterDefault);
     }
-
+    if ((err != cudaSuccess) && (err != cudaErrorHostMemoryAlreadyRegistered)) {
+        (void)cudaGetLastError();
+        h->unregistered_hosts.push_back({ptr, bytes, false, nullptr});
+        return false;
+    }
     (void)cudaGetLastError();
-    h->unregistered_hosts.push_back({ptr, bytes, false});
-    return false;
+    void* device_ptr = nullptr;
+    if (!direct_output_enabled() || (cudaHostGetDevicePointer(&device_ptr, const_cast<void*>(ptr), 0) != cudaSuccess)) {
+        (void)cudaGetLastError();
+        device_ptr = nullptr;
+    }
+    h->registered_hosts.push_back({ptr, bytes, err == cudaSuccess, static_cast<int16_t*>(device_ptr)});
+    return true;
+}
+
+/* Device view of a registered, mapped host range that contains [ptr, ptr + bytes); null otherwise. */
+static int16_t* mapped_device_ptr_for_range(const std::vector<ocudu_lowphy_tx_handle::host_registration>& registrations,
+                                            const void*                                                   ptr,
+                                            size_t                                                        bytes)
+{
+    if ((ptr == nullptr) || (bytes == 0)) {
+        return nullptr;
+    }
+    const auto* begin = static_cast<const uint8_t*>(ptr);
+    const auto* end   = begin + bytes;
+    for (const auto& entry : registrations) {
+        if ((entry.ptr == nullptr) || (entry.device_ptr == nullptr)) {
+            continue;
+        }
+        const auto* entry_begin = static_cast<const uint8_t*>(entry.ptr);
+        const auto* entry_end   = entry_begin + entry.bytes;
+        if ((begin >= entry_begin) && (end <= entry_end)) {
+            return entry.device_ptr + (begin - entry_begin) / sizeof(int16_t);
+        }
+    }
+    return nullptr;
 }
 
 static void release_buffers(ocudu_lowphy_tx_handle* h)
@@ -579,6 +767,12 @@ static bool ensure_plan(ocudu_lowphy_tx_handle* h)
     return true;
 }
 
+/* Prepares whichever IDFT backend the configuration uses. */
+static bool ensure_dft(ocudu_lowphy_tx_handle* h)
+{
+    return fused_mod_supported(h->cfg) ? h->twiddle.ensure(h->cfg.dft_size, h->stream) : ensure_plan(h);
+}
+
 static bool ensure_buffers(ocudu_lowphy_tx_handle* h)
 {
     size_t batches      = static_cast<size_t>(h->cfg.nof_ports) * h->cfg.nof_symbols;
@@ -667,8 +861,33 @@ static uint32_t* acquire_grid_staging_slot(ocudu_lowphy_tx_handle* h, int* slot_
     return h->h_grid_staging[slot];
 }
 
-static bool enqueue_device_path_uncaptured(ocudu_lowphy_tx_handle* h, const void* d_grid_cbf16)
+static bool launch_fused_modulate(ocudu_lowphy_tx_handle* h, const void* d_grid_cbf16, int16_t* d_output)
 {
+    const int batches = h->cfg.nof_ports * h->cfg.nof_symbols;
+    if (!h->twiddle.ready(h->cfg.dft_size) || (batches <= 0)) {
+        return false;
+    }
+    const tx_beam_map           beams    = make_beam_map(h->cfg, d_grid_cbf16 == h->d_grid_stage);
+    const tx_postprocess_config post_cfg = make_postprocess_config(h->cfg);
+    return shared_fft::dispatch_size(h->cfg.dft_size, [&](auto size) {
+        constexpr int N = decltype(size)::value;
+        using G         = shared_fft::geometry<N>;
+        static const bool enabled = shared_fft::enable_dynamic_shared_memory<N>(tx_fused_modulate_kernel<N>);
+        if (!enabled) {
+            return false;
+        }
+        tx_fused_modulate_kernel<N><<<batches, G::THREADS, G::SHMEM, h->stream>>>(
+            d_output, static_cast<const uint32_t*>(d_grid_cbf16), h->twiddle.data(), h->cfg.rg_size, beams, post_cfg);
+        return check_cuda(cudaGetLastError());
+    });
+}
+
+/* Modulates the slot of d_grid_cbf16 into d_output: device memory, or the device view of the host output buffer. */
+static bool enqueue_device_path_uncaptured(ocudu_lowphy_tx_handle* h, const void* d_grid_cbf16, int16_t* d_output)
+{
+    if (fused_mod_supported(h->cfg)) {
+        return launch_fused_modulate(h, d_grid_cbf16, d_output);
+    }
     int batches = h->cfg.nof_ports * h->cfg.nof_symbols;
     int grid_blocks = (batches * h->cfg.dft_size + THREADS - 1) / THREADS;
     int max_symbol_samples = 0;
@@ -698,17 +917,17 @@ static bool enqueue_device_path_uncaptured(ocudu_lowphy_tx_handle* h, const void
 
     tx_postprocess_config post_cfg = make_postprocess_config(h->cfg);
     dim3 out_grid(out_blocks, batches);
-    postprocess_ifft_to_sc16_kernel<<<out_grid, THREADS, 0, h->stream>>>(h->d_output,
+    postprocess_ifft_to_sc16_kernel<<<out_grid, THREADS, 0, h->stream>>>(d_output,
                                                                          h->d_freq,
                                                                          post_cfg);
     return check_cuda(cudaGetLastError());
 }
 
-static ocudu_lowphy_tx_handle::device_graph_entry* find_device_graph(ocudu_lowphy_tx_handle* h,
-                                                                     const void*             d_grid_cbf16)
+static ocudu_lowphy_tx_handle::device_graph_entry*
+find_device_graph(ocudu_lowphy_tx_handle* h, const void* d_grid_cbf16, const int16_t* d_output)
 {
     for (auto& entry : h->device_graphs) {
-        if ((entry.d_grid == d_grid_cbf16) && (entry.stream == h->stream) &&
+        if ((entry.d_grid == d_grid_cbf16) && (entry.d_output == d_output) && (entry.stream == h->stream) &&
             (std::memcmp(&entry.cfg, &h->cfg, sizeof(entry.cfg)) == 0) && (entry.exec != nullptr)) {
             return &entry;
         }
@@ -729,7 +948,7 @@ static ocudu_lowphy_tx_handle::device_graph_entry* reserve_device_graph_slot(ocu
     return &entry;
 }
 
-static bool capture_device_graph(ocudu_lowphy_tx_handle* h, const void* d_grid_cbf16)
+static bool capture_device_graph(ocudu_lowphy_tx_handle* h, const void* d_grid_cbf16, int16_t* d_output)
 {
     cudaGraph_t     captured_graph = nullptr;
     cudaGraphExec_t graph_exec = nullptr;
@@ -740,7 +959,7 @@ static bool capture_device_graph(ocudu_lowphy_tx_handle* h, const void* d_grid_c
         return false;
     }
 
-    bool        enqueue_ok = enqueue_device_path_uncaptured(h, d_grid_cbf16);
+    bool        enqueue_ok = enqueue_device_path_uncaptured(h, d_grid_cbf16, d_output);
     cudaError_t end_status = cudaStreamEndCapture(h->stream, &captured_graph);
     if (!enqueue_ok || (end_status != cudaSuccess) || (captured_graph == nullptr)) {
         if (captured_graph != nullptr) {
@@ -758,8 +977,9 @@ static bool capture_device_graph(ocudu_lowphy_tx_handle* h, const void* d_grid_c
         return false;
     }
 
-    auto* entry = reserve_device_graph_slot(h);
-    entry->d_grid = d_grid_cbf16;
+    auto* entry     = reserve_device_graph_slot(h);
+    entry->d_grid   = d_grid_cbf16;
+    entry->d_output = d_output;
     entry->stream = h->stream;
     entry->cfg = h->cfg;
     entry->graph = captured_graph;
@@ -767,13 +987,13 @@ static bool capture_device_graph(ocudu_lowphy_tx_handle* h, const void* d_grid_c
     return true;
 }
 
-static bool enqueue_device_path(ocudu_lowphy_tx_handle* h, const void* d_grid_cbf16)
+static bool enqueue_device_path(ocudu_lowphy_tx_handle* h, const void* d_grid_cbf16, int16_t* d_output)
 {
     if (!cuda_graphs_enabled() || h->device_graph_capture_failed) {
-        return enqueue_device_path_uncaptured(h, d_grid_cbf16);
+        return enqueue_device_path_uncaptured(h, d_grid_cbf16, d_output);
     }
 
-    if (auto* entry = find_device_graph(h, d_grid_cbf16); entry != nullptr) {
+    if (auto* entry = find_device_graph(h, d_grid_cbf16, d_output); entry != nullptr) {
         if (cudaGraphLaunch(entry->exec, h->stream) == cudaSuccess) {
             return true;
         }
@@ -783,15 +1003,15 @@ static bool enqueue_device_path(ocudu_lowphy_tx_handle* h, const void* d_grid_cb
 
     {
         std::lock_guard<std::mutex> lock(graph_capture_mutex());
-        if (auto* entry = find_device_graph(h, d_grid_cbf16); entry != nullptr) {
+        if (auto* entry = find_device_graph(h, d_grid_cbf16, d_output); entry != nullptr) {
             if (cudaGraphLaunch(entry->exec, h->stream) == cudaSuccess) {
                 return true;
             }
             destroy_device_graph_entry(*entry);
             (void)cudaGetLastError();
         }
-        if (capture_device_graph(h, d_grid_cbf16)) {
-            if (auto* entry = find_device_graph(h, d_grid_cbf16); entry != nullptr) {
+        if (capture_device_graph(h, d_grid_cbf16, d_output)) {
+            if (auto* entry = find_device_graph(h, d_grid_cbf16, d_output); entry != nullptr) {
                 if (cudaGraphLaunch(entry->exec, h->stream) == cudaSuccess) {
                     return true;
                 }
@@ -801,7 +1021,7 @@ static bool enqueue_device_path(ocudu_lowphy_tx_handle* h, const void* d_grid_cb
         }
     }
 
-    return enqueue_device_path_uncaptured(h, d_grid_cbf16);
+    return enqueue_device_path_uncaptured(h, d_grid_cbf16, d_output);
 }
 
 static bool warmup_handle(ocudu_lowphy_tx_handle* h)
@@ -812,7 +1032,7 @@ static bool warmup_handle(ocudu_lowphy_tx_handle* h)
 
     cudaStream_t saved_stream = h->stream;
     h->stream = (h->owned_stream != nullptr) ? h->owned_stream : h->stream;
-    if ((h->stream == nullptr) || !ensure_buffers(h) || !ensure_plan(h)) {
+    if ((h->stream == nullptr) || !ensure_buffers(h) || !ensure_dft(h)) {
         h->stream = saved_stream;
         return false;
     }
@@ -822,26 +1042,53 @@ static bool warmup_handle(ocudu_lowphy_tx_handle* h)
         return false;
     }
 
-    bool ok = enqueue_device_path_uncaptured(h, h->d_grid_stage) && check_cuda(cudaStreamSynchronize(h->stream));
+    bool ok = enqueue_device_path_uncaptured(h, h->d_grid_stage, h->d_output) && check_cuda(cudaStreamSynchronize(h->stream));
     h->stream = saved_stream;
     return ok;
 }
 
-static bool copy_output_to_host(ocudu_lowphy_tx_handle* h, void* const* h_output_ports)
+static size_t output_port_bytes(const ocudu_lowphy_tx_handle* h)
 {
-    size_t port_bytes = static_cast<size_t>(h->cfg.nof_samples) * 2U * sizeof(int16_t);
-    for (int port = 0; port != h->cfg.nof_ports; ++port) {
-        if (h_output_ports[port] == nullptr) {
+    return static_cast<size_t>(h->cfg.nof_samples) * 2U * sizeof(int16_t);
+}
+
+static bool output_ports_are_contiguous(const ocudu_lowphy_tx_handle* h, void* const* h_output_ports)
+{
+    const size_t port_bytes = output_port_bytes(h);
+    for (int port = 1; port != h->cfg.nof_ports; ++port) {
+        const char* previous = static_cast<const char*>(h_output_ports[port - 1]);
+        if (static_cast<const void*>(previous + port_bytes) != h_output_ports[port]) {
             return false;
         }
     }
+    return true;
+}
 
-    bool ports_are_contiguous = true;
-    for (int port = 1; port != h->cfg.nof_ports; ++port) {
-        const char* previous = static_cast<const char*>(h_output_ports[port - 1]);
-        ports_are_contiguous =
-            ports_are_contiguous && (static_cast<const void*>(previous + port_bytes) == h_output_ports[port]);
+/* Device view of the whole host output when the kernels can write it directly: the ports are contiguous and lie in
+ * a mapped registration. Null otherwise. */
+static int16_t* direct_output_target(ocudu_lowphy_tx_handle* h, void* const* h_output_ports)
+{
+    if (!direct_output_enabled() || !output_ports_are_contiguous(h, h_output_ports)) {
+        return nullptr;
     }
+    return mapped_device_ptr_for_range(
+        h->registered_hosts, h_output_ports[0], output_port_bytes(h) * static_cast<size_t>(h->cfg.nof_ports));
+}
+
+static bool record_output_done(ocudu_lowphy_tx_handle* h)
+{
+    if (!check_cuda(cudaEventRecord(h->done_event, h->stream))) {
+        return false;
+    }
+    h->pending_output_valid = false;
+    h->done_event_recorded  = true;
+    return true;
+}
+
+static bool copy_output_to_host(ocudu_lowphy_tx_handle* h, void* const* h_output_ports)
+{
+    size_t port_bytes = output_port_bytes(h);
+    bool   ports_are_contiguous = output_ports_are_contiguous(h, h_output_ports);
 
     if (ports_are_contiguous) {
         size_t total_bytes = port_bytes * static_cast<size_t>(h->cfg.nof_ports);
@@ -919,16 +1166,22 @@ static bool process_device_grid(ocudu_lowphy_tx_handle* h, const void* d_grid_cb
     if ((h == nullptr) || (d_grid_cbf16 == nullptr) || (h_output_ports == nullptr)) {
         return false;
     }
+    for (int port = 0; port != h->cfg.nof_ports; ++port) {
+        if (h_output_ports[port] == nullptr) {
+            return false;
+        }
+    }
     if (!flush_pending_output(h, true)) {
         return false;
     }
-    if (!ensure_buffers(h) || !ensure_plan(h)) {
+    if (!ensure_buffers(h) || !ensure_dft(h)) {
         return false;
     }
-    if (!enqueue_device_path(h, d_grid_cbf16)) {
+    int16_t* direct_output = direct_output_target(h, h_output_ports);
+    if (!enqueue_device_path(h, d_grid_cbf16, (direct_output != nullptr) ? direct_output : h->d_output)) {
         return false;
     }
-    return copy_output_to_host(h, h_output_ports);
+    return (direct_output != nullptr) ? record_output_done(h) : copy_output_to_host(h, h_output_ports);
 }
 
 } // namespace
@@ -948,7 +1201,7 @@ int ocudu_lowphy_tx_create(const ocudu_lowphy_tx_config_t* config, ocudu_lowphy_
     }
     h->stream = h->owned_stream;
 
-    if (!ensure_buffers(h) || !ensure_plan(h) || !warmup_handle(h)) {
+    if (!ensure_buffers(h) || !ensure_dft(h) || !warmup_handle(h)) {
         ocudu_lowphy_tx_destroy(h);
         return 0;
     }
@@ -972,6 +1225,7 @@ void ocudu_lowphy_tx_destroy(ocudu_lowphy_tx_handle_t* handle)
     handle->registered_hosts.clear();
     handle->unregistered_hosts.clear();
     destroy_fft_plans(handle);
+    handle->twiddle.release();
     release_buffers(handle);
     if (handle->done_event != nullptr) {
         cudaEventDestroy(handle->done_event);
@@ -1001,9 +1255,9 @@ int ocudu_lowphy_tx_update_config(ocudu_lowphy_tx_handle_t* handle, const ocudu_
     if (plan_changed) {
         destroy_fft_plans(handle);
     } else if (!config_changed) {
-        return ensure_buffers(handle) && ensure_plan(handle);
+        return ensure_buffers(handle) && ensure_dft(handle);
     }
-    if (!ensure_buffers(handle) || !ensure_plan(handle)) {
+    if (!ensure_buffers(handle) || !ensure_dft(handle)) {
         return 0;
     }
     return !plan_changed || warmup_handle(handle);

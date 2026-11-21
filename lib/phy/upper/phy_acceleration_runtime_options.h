@@ -132,12 +132,15 @@ inline bool phy_acceleration_pdsch_auto_enable_discrete_requested()
 /// | class | CMA | host PT | CPU→GPU-resident | examples | default |
 /// |---|---|---|---|---|---|
 /// | fully coherent | 1 | 1 | 1 | GH200, Grace-Hopper | no prefetch; concurrent DL writes; prefer device |
-/// | GPU sees host pages, CPU cannot read GPU-resident | 1 | 1 | 0 | GB10, many Jetson | prefetch both ways; no
-/// concurrent writes | | migrate-on-fault / no ATS | 0 or host PT 0 | * | 0 | discrete, older Jetson | same as the row
-/// above if managed is forced (auto uses pinned) |
+/// | GPU walks the host page tables, CPU cannot read GPU-resident | 1 | 1 | 0 | GB10, Jetson Thor | no prefetch; no
+/// concurrent writes |
+/// | migrate-on-fault / no ATS | 0 or host PT 0 | * | 0 | discrete, older Jetson | prefetch both ways; no concurrent
+/// writes, if managed is forced (auto uses pinned) |
 ///
-/// `cudaMemPrefetchAsync` returning NotSupported is a later no-op, so turning
-/// prefetch on by default is safe on parts that cannot migrate.
+/// Prefetch is only on by default where the GPU reaches managed pages by migrating them. Where it walks the host
+/// page tables instead, `cudaMemPrefetchAsync` moves nothing and only costs driver time on the producer thread
+/// under the grid lock, one call per device mapping and one per host access; the grid tracks residency by the
+/// kernels it enqueues, not by prefetch calls.
 struct cuda_visible_managed_access_policy {
   bool host_reads_device_resident_directly = false;
   bool prefetch_by_default                 = false;
@@ -153,6 +156,23 @@ inline bool cuda_visible_managed_access_is_fully_coherent(bool concurrent_manage
   return concurrent_managed_access && host_uses_host_page_tables && direct_managed_access_from_host;
 }
 
+/// \brief Automatic placement of a CUDA-visible resource grid: true for managed memory, false for pinned host memory.
+///
+/// Managed memory wherever the CPU and the GPU share it without page migrations: integrated GPUs (one physical memory,
+/// e.g. DGX Spark GB10, Jetson Thor) and fully coherent CPU-GPU links (e.g. GH200 / GB200 NVLink-C2C). There the GPU
+/// stages work on the grid in place -- PDSCH maps into the downlink grid, O-RAN compression reads it and decompression
+/// writes the uplink grid, PUSCH / SRS read it -- and the host stages (PDCCH, DMRS, SSB, CSI-RS writes; PUCCH and host
+/// PUSCH reads, through the uplink host mirror) need no copies. Discrete PCIe GPUs get pinned host grids: the host
+/// stages would fault device-resident managed pages back over PCIe every slot, and the GPU stages copy instead.
+inline bool cuda_visible_grid_auto_uses_managed_memory(bool integrated,
+                                                       bool concurrent_managed_access,
+                                                       bool host_uses_host_page_tables,
+                                                       bool direct_managed_access_from_host)
+{
+  return integrated || cuda_visible_managed_access_is_fully_coherent(
+                           concurrent_managed_access, host_uses_host_page_tables, direct_managed_access_from_host);
+}
+
 inline cuda_visible_managed_access_policy
 make_cuda_visible_managed_access_policy(bool concurrent_managed_access,
                                         bool host_uses_host_page_tables,
@@ -164,7 +184,7 @@ make_cuda_visible_managed_access_policy(bool concurrent_managed_access,
 
   cuda_visible_managed_access_policy policy;
   policy.host_reads_device_resident_directly = direct_managed_access_from_host;
-  policy.prefetch_by_default                 = !fully_coherent;
+  policy.prefetch_by_default                 = !fully_coherent && !host_uses_host_page_tables;
   policy.prefer_device_memory                = fully_coherent;
   policy.allow_concurrent_downlink_writes    = enable_concurrent_downlink_writes && fully_coherent;
   return policy;

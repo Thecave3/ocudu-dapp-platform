@@ -160,19 +160,20 @@ TEST(phy_acceleration_runtime_options_test, managed_access_policy_matches_platfo
     EXPECT_TRUE(p.allow_concurrent_downlink_writes);
   }
 
-  // GB10 / typical Jetson: GPU can walk host page tables, CPU cannot read
-  // GPU-resident managed pages. Must prefetch; never overlap host writes.
+  // GB10 / Jetson Thor: GPU walks the host page tables, CPU cannot read
+  // GPU-resident managed pages. Prefetch migrates nothing there; never
+  // overlap host writes.
   {
     const auto p = make_cuda_visible_managed_access_policy(true, true, false, true);
     EXPECT_FALSE(cuda_visible_managed_access_is_fully_coherent(true, true, false));
     EXPECT_FALSE(p.host_reads_device_resident_directly);
-    EXPECT_TRUE(p.prefetch_by_default);
+    EXPECT_FALSE(p.prefetch_by_default);
     EXPECT_FALSE(p.prefer_device_memory);
     EXPECT_FALSE(p.allow_concurrent_downlink_writes);
   }
 
-  // Discrete GPU (or older Jetson): no ATS. Auto factory uses pinned memory;
-  // if managed is forced, same conservative defaults as the row above.
+  // Discrete GPU (or older Jetson): no ATS, pages migrate. Auto factory uses
+  // pinned memory; if managed is forced, prefetch both ways.
   {
     const auto p = make_cuda_visible_managed_access_policy(false, false, false, true);
     EXPECT_FALSE(cuda_visible_managed_access_is_fully_coherent(false, false, false));
@@ -182,7 +183,8 @@ TEST(phy_acceleration_runtime_options_test, managed_access_policy_matches_platfo
     EXPECT_FALSE(p.allow_concurrent_downlink_writes);
   }
 
-  // Partial ATS (CMA without host page tables) is not fully coherent.
+  // Partial ATS (CMA without host page tables) is not fully coherent and
+  // still migrates pages.
   {
     const auto p = make_cuda_visible_managed_access_policy(true, false, false, true);
     EXPECT_TRUE(p.prefetch_by_default);
@@ -196,6 +198,26 @@ TEST(phy_acceleration_runtime_options_test, managed_access_policy_matches_platfo
     EXPECT_FALSE(p.allow_concurrent_downlink_writes);
     EXPECT_FALSE(p.prefetch_by_default);
   }
+}
+
+TEST(phy_acceleration_runtime_options_test, auto_grid_placement_follows_the_memory_model)
+{
+  // Arguments: integrated, concurrent managed access, host page tables, direct managed access from the host.
+
+  // Integrated GPUs (DGX Spark GB10, Jetson Thor, older Jetson): one physical memory -> managed.
+  EXPECT_TRUE(cuda_visible_grid_auto_uses_managed_memory(true, true, true, false));
+  EXPECT_TRUE(cuda_visible_grid_auto_uses_managed_memory(true, false, false, false));
+
+  // Fully coherent CPU-GPU link (GH200 / GB200 NVLink-C2C) -> managed.
+  EXPECT_TRUE(cuda_visible_grid_auto_uses_managed_memory(false, true, true, true));
+
+  // Discrete PCIe GPUs (x86 + RTX 4500 / 6000 Ada; with or without HMM) -> pinned host grids.
+  EXPECT_FALSE(cuda_visible_grid_auto_uses_managed_memory(false, true, false, false));
+  EXPECT_FALSE(cuda_visible_grid_auto_uses_managed_memory(false, false, false, false));
+
+  // Partial coherence is not enough for a discrete GPU.
+  EXPECT_FALSE(cuda_visible_grid_auto_uses_managed_memory(false, true, true, false));
+  EXPECT_FALSE(cuda_visible_grid_auto_uses_managed_memory(false, false, true, true));
 }
 
 TEST(phy_acceleration_runtime_options_test, pdsch_auto_enable_discrete_override_reports_configured_state)

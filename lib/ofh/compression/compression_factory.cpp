@@ -129,13 +129,14 @@ std::unique_ptr<iq_compressor> ocudu::ofh::create_iq_compressor(compression_type
   switch (type) {
     case compression_type::none:
 #ifdef ENABLE_CUDA
-      if (is_cuda_compression_requested(resolved_impl_type) && !fs_offset.has_value()) {
+      if (is_cuda_compression_requested(resolved_impl_type)) {
         report_fatal_error_if_not(is_iq_compression_cuda_available(),
                                   "CUDA OFH compression requested but unavailable.");
         return std::make_unique<iq_compression_cuda>(
             type,
             logger,
             iq_scaling,
+            fs_offset,
             iq_compression_cuda_preallocation_config{.host_buffer_compression_capacity = preallocated_batch_bytes});
       }
 #endif
@@ -161,13 +162,14 @@ std::unique_ptr<iq_compressor> ocudu::ofh::create_iq_compressor(compression_type
       return std::make_unique<iq_compression_none_impl>(logger, iq_scaling, fs_offset);
     case compression_type::BFP:
 #ifdef ENABLE_CUDA
-      if (is_cuda_compression_requested(resolved_impl_type) && !fs_offset.has_value()) {
+      if (is_cuda_compression_requested(resolved_impl_type)) {
         report_fatal_error_if_not(is_iq_compression_cuda_available(),
                                   "CUDA OFH compression requested but unavailable.");
         return std::make_unique<iq_compression_cuda>(
             type,
             logger,
             iq_scaling,
+            fs_offset,
             iq_compression_cuda_preallocation_config{.host_buffer_compression_capacity = preallocated_batch_bytes});
       }
 #endif
@@ -244,13 +246,14 @@ std::unique_ptr<iq_decompressor> ocudu::ofh::create_iq_decompressor(compression_
   switch (type) {
     case compression_type::none:
 #ifdef ENABLE_CUDA
-      if (is_cuda_compression_requested(resolved_impl_type) && !fs_offset.has_value()) {
+      if (is_cuda_compression_requested(resolved_impl_type)) {
         report_fatal_error_if_not(is_iq_compression_cuda_available(),
                                   "CUDA OFH decompression requested but unavailable.");
         return std::make_unique<iq_compression_cuda>(
             type,
             logger,
             1.0F,
+            fs_offset,
             iq_compression_cuda_preallocation_config{.direct_decompression_concurrency =
                                                          direct_decompression_concurrency});
       }
@@ -277,13 +280,14 @@ std::unique_ptr<iq_decompressor> ocudu::ofh::create_iq_decompressor(compression_
       return std::make_unique<iq_compression_none_impl>(logger, 1.0F, fs_offset);
     case compression_type::BFP:
 #ifdef ENABLE_CUDA
-      if (is_cuda_compression_requested(resolved_impl_type) && !fs_offset.has_value()) {
+      if (is_cuda_compression_requested(resolved_impl_type)) {
         report_fatal_error_if_not(is_iq_compression_cuda_available(),
                                   "CUDA OFH decompression requested but unavailable.");
         return std::make_unique<iq_compression_cuda>(
             type,
             logger,
             1.0F,
+            fs_offset,
             iq_compression_cuda_preallocation_config{.direct_decompression_concurrency =
                                                          direct_decompression_concurrency});
       }

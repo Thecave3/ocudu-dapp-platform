@@ -175,6 +175,9 @@ static std::shared_ptr<prach_detector_factory> create_detector_factory(const std
   if (backend == "cpu") {
     factory = create_prach_detector_factory_sw(dft_proc_factory, prach_gen_factory);
   } else if ((backend == "gpu") || (backend == "auto")) {
+    // The accelerated detector hands the first occasions of a new shape to the CPU while a helper thread compiles
+    // the GPU plan. The benchmark measures the steady state, so it compiles synchronously in the warm-up instead.
+    setenv("OCUDU_PRACH_ACCELERATION_ASYNC_WARMUP", "0", 0);
     factory = create_prach_detector_factory_accelerated(
         dft_proc_factory, prach_gen_factory, {}, backend == "gpu" ? "enabled" : "auto");
   } else {

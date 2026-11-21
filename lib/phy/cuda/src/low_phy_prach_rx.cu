@@ -5,6 +5,7 @@
 
 #include "../include/cuda_gpu_wait_timeout.h"
 #include "low_phy_prach_rx.h"
+#include "shared_memory_fft.cuh"
 
 #include <algorithm>
 #include <cuComplex.h>
@@ -63,6 +64,47 @@ static bool runtime_host_registration_enabled()
 {
     static const bool enabled = env_flag_enabled("OCUDU_LOWPHY_PRACH_RUNTIME_HOST_REGISTRATION");
     return enabled;
+}
+
+static bool device_is_integrated()
+{
+    static const bool integrated = [] {
+        int value = 0;
+        return (cudaDeviceGetAttribute(&value, cudaDevAttrIntegrated, 0) == cudaSuccess) && (value != 0);
+    }();
+    return integrated;
+}
+
+// Zero-copy staging: the kernels read the pinned staging slot through its device mapping instead of a host-to-device
+// copy. Default on for integrated devices; OCUDU_LOWPHY_PRACH_ZERO_COPY_STAGING=1 forces it, =0 disables it.
+static bool zero_copy_staging_enabled()
+{
+    static const bool enabled = [] {
+        const char* value = std::getenv("OCUDU_LOWPHY_PRACH_ZERO_COPY_STAGING");
+        if (value == nullptr) {
+            return device_is_integrated();
+        }
+        return (std::strcmp(value, "1") == 0) || (std::strcmp(value, "true") == 0) ||
+               (std::strcmp(value, "on") == 0) || (std::strcmp(value, "yes") == 0);
+    }();
+    return enabled;
+}
+
+// Fused demodulation (shared_memory_fft.cuh) for the DFT sizes the device supports, which are those of the short
+// preamble formats; VkFFT otherwise. OCUDU_LOWPHY_PRACH_FUSED_DEMOD=0 selects VkFFT for every size (A/B).
+static bool fused_demod_enabled()
+{
+    static const bool enabled = [] {
+        const char* value = std::getenv("OCUDU_LOWPHY_PRACH_FUSED_DEMOD");
+        return (value == nullptr) || ((std::strcmp(value, "0") != 0) && (std::strcmp(value, "false") != 0) &&
+                                      (std::strcmp(value, "off") != 0) && (std::strcmp(value, "no") != 0));
+    }();
+    return enabled;
+}
+
+static bool fused_demod_supported(const ocudu_lowphy_prach_rx_config_t& cfg)
+{
+    return fused_demod_enabled() && shared_fft::device_supports(cfg.dft_size) && (cfg.prach_grid_size <= cfg.dft_size);
 }
 
 __device__ __forceinline__ uint16_t float_to_bf16(float value)
@@ -140,6 +182,66 @@ __global__ void extract_prach_grid_kernel(uint32_t* __restrict__ output,
     output[fd * cfg.output_fd_stride + symbol * cfg.output_symbol_stride + re] = cfloat_to_cbf16(x);
 }
 
+__device__ __forceinline__ cuFloatComplex prach_load_sample(const cuFloatComplex* __restrict__ input, int n, float gain)
+{
+    const cuFloatComplex x = input[n];
+    return make_cuFloatComplex(x.x * gain, x.y * gain);
+}
+
+__device__ __forceinline__ cuFloatComplex prach_load_sample(const int16_t* __restrict__ input, int n, float gain)
+{
+    const int32_t packed = *reinterpret_cast<const int32_t*>(input + 2 * n);
+    const auto    re     = static_cast<int16_t>(packed & 0xffff);
+    const auto    im     = static_cast<int16_t>((packed >> 16) & 0xffff);
+    return make_cuFloatComplex(static_cast<float>(re) * gain, static_cast<float>(im) * gain);
+}
+
+/* ============================================================================
+ * FUSED DEMODULATION
+ *
+ * The load of one preamble symbol, its DFT (shared_memory_fft.cuh) and the
+ * extraction of every frequency-domain occasion in one kernel, for the DFT
+ * sizes the transform supports. Replaces the load kernel, the VkFFT launch
+ * and the extract kernel; VkFFT remains for the long preamble formats.
+ * ============================================================================ */
+
+template <int N, typename Sample>
+__global__ void __launch_bounds__(shared_fft::geometry<N>::THREADS)
+    prach_fused_demod_kernel(uint32_t* __restrict__ output,
+                             const Sample* __restrict__ d_input,
+                             const cuFloatComplex* __restrict__ d_twiddle,
+                             const int                            cyclic_prefix_length,
+                             const float                          input_gain,
+                             const ocudu_lowphy_prach_rx_config_t cfg)
+{
+    using G = shared_fft::geometry<N>;
+    extern __shared__ __align__(16) cuFloatComplex s_fused[];
+    cuFloatComplex* s_a = s_fused;
+    cuFloatComplex* s_b = s_fused + G::PADDED;
+
+    const int symbol = blockIdx.x;
+    const int first  = cyclic_prefix_length + symbol * N;
+    for (int n = threadIdx.x; n < N; n += G::THREADS) {
+        s_a[shared_fft::pad(n)] = prach_load_sample(d_input, first + n, input_gain);
+    }
+    __syncthreads();
+
+    const cuFloatComplex* x = shared_fft::transform<N>(s_a, s_b, d_twiddle);
+
+    const int half_grid = cfg.prach_grid_size / 2;
+    const int total     = cfg.nof_fd_occasions * cfg.sequence_length;
+    for (int idx = threadIdx.x; idx < total; idx += G::THREADS) {
+        const int      fd  = idx / cfg.sequence_length;
+        const int      re  = idx - fd * cfg.sequence_length;
+        const int      k   = cfg.k_start[fd] + re;
+        const int      src = (k < half_grid) ? (N - half_grid + k) : (k - half_grid);
+        cuFloatComplex v   = x[shared_fft::pad(src)];
+        v.x *= cfg.dft_scale;
+        v.y *= cfg.dft_scale;
+        output[fd * cfg.output_fd_stride + symbol * cfg.output_symbol_stride + re] = cfloat_to_cbf16(v);
+    }
+}
+
 } // namespace
 
 struct ocudu_lowphy_prach_rx_handle {
@@ -162,6 +264,8 @@ struct ocudu_lowphy_prach_rx_handle {
     int h_input_next_slot = 0;
 
     int16_t* h_input_ci16_staging[HOST_STAGING_SLOTS] = {};
+    // device view of the slot when mapped
+    int16_t* h_input_ci16_staging_dev[HOST_STAGING_SLOTS] = {};
     cudaEvent_t h_input_ci16_ready_events[HOST_STAGING_SLOTS] = {};
     bool h_input_ci16_event_recorded[HOST_STAGING_SLOTS] = {};
     size_t h_input_ci16_staging_count = 0;
@@ -176,6 +280,9 @@ struct ocudu_lowphy_prach_rx_handle {
 
     uint32_t* d_warmup_output = nullptr;
     size_t warmup_output_count = 0;
+
+    // fused demodulation
+    shared_fft::twiddle_table twiddle;
 
     struct host_registration {
         const void* ptr = nullptr;
@@ -221,6 +328,7 @@ static void release_buffers(ocudu_lowphy_prach_rx_handle* h)
             cudaFreeHost(h->h_input_ci16_staging[slot]);
             h->h_input_ci16_staging[slot] = nullptr;
         }
+        h->h_input_ci16_staging_dev[slot] = nullptr;
         h->h_input_ci16_event_recorded[slot] = false;
     }
     if (h->d_input != nullptr) {
@@ -377,18 +485,25 @@ static bool ensure_ci16_input_buffer(ocudu_lowphy_prach_rx_handle* h)
             cudaFreeHost(h->h_input_ci16_staging[slot]);
             h->h_input_ci16_staging[slot] = nullptr;
         }
+        h->h_input_ci16_staging_dev[slot] = nullptr;
         if (h->h_input_ci16_ready_events[slot] != nullptr) {
             cudaEventDestroy(h->h_input_ci16_ready_events[slot]);
             h->h_input_ci16_ready_events[slot] = nullptr;
         }
         h->h_input_ci16_event_recorded[slot] = false;
-        if (!check_cuda(cudaHostAlloc(&h->h_input_ci16_staging[slot],
-                                      payload_ci16_count * sizeof(int16_t),
-                                      cudaHostAllocDefault)) ||
+        const unsigned flags = zero_copy_staging_enabled() ? cudaHostAllocMapped : cudaHostAllocDefault;
+        if (!check_cuda(cudaHostAlloc(&h->h_input_ci16_staging[slot], payload_ci16_count * sizeof(int16_t), flags)) ||
             !check_cuda(cudaEventCreateWithFlags(&h->h_input_ci16_ready_events[slot], cudaEventDisableTiming))) {
             release_buffers(h);
             return false;
         }
+        void* device_ptr = nullptr;
+        if ((flags != cudaHostAllocMapped) ||
+            !check_cuda(cudaHostGetDevicePointer(&device_ptr, h->h_input_ci16_staging[slot], 0))) {
+            (void)cudaGetLastError();
+            device_ptr = nullptr;
+        }
+        h->h_input_ci16_staging_dev[slot] = static_cast<int16_t*>(device_ptr);
     }
     h->input_ci16_count = input_ci16_count;
     h->h_input_ci16_staging_count = payload_ci16_count;
@@ -435,6 +550,37 @@ static bool ensure_plan(ocudu_lowphy_prach_rx_handle* h)
     }
     h->vkfft_valid = true;
     return true;
+}
+
+/* Prepares whichever DFT backend the configuration uses. */
+static bool ensure_dft(ocudu_lowphy_prach_rx_handle* h)
+{
+    return fused_demod_supported(h->cfg) ? h->twiddle.ensure(h->cfg.dft_size, h->stream) : ensure_plan(h);
+}
+
+/* Fused demodulation of the configured symbols from d_input, scaled by input_gain, into output_cbf16. */
+template <typename Sample>
+static bool launch_fused_demod(ocudu_lowphy_prach_rx_handle* h,
+                               const Sample*                 d_input,
+                               int                           cyclic_prefix_length,
+                               float                         input_gain,
+                               void*                         output_cbf16)
+{
+    if (!h->twiddle.ready(h->cfg.dft_size) || (h->cfg.nof_symbols <= 0)) {
+        return false;
+    }
+    return shared_fft::dispatch_size(h->cfg.dft_size, [&](auto size) {
+        constexpr int N = decltype(size)::value;
+        using G         = shared_fft::geometry<N>;
+        static const bool enabled =
+            shared_fft::enable_dynamic_shared_memory<N>(prach_fused_demod_kernel<N, Sample>);
+        if (!enabled) {
+            return false;
+        }
+        prach_fused_demod_kernel<N, Sample><<<h->cfg.nof_symbols, G::THREADS, G::SHMEM, h->stream>>>(
+            static_cast<uint32_t*>(output_cbf16), d_input, h->twiddle.data(), cyclic_prefix_length, input_gain, h->cfg);
+        return check_cuda(cudaGetLastError()) && check_cuda(cudaEventRecord(h->done_event, h->stream));
+    });
 }
 
 static cudaError_t wait_event_yielding(cudaEvent_t event)
@@ -494,6 +640,9 @@ static bool enqueue_prach_demod(ocudu_lowphy_prach_rx_handle* h,
 {
     int load_blocks = (static_cast<int>(h->freq_count) + THREADS - 1) / THREADS;
     int cyclic_prefix_length = input_is_fft_payload ? 0 : h->cfg.cyclic_prefix_length;
+    if (fused_demod_supported(h->cfg)) {
+        return launch_fused_demod(h, d_input, cyclic_prefix_length, 1.0f, output_cbf16);
+    }
     load_prach_fft_input_kernel<<<load_blocks, THREADS, 0, h->stream>>>(
         h->d_freq, d_input, h->cfg.dft_size, h->cfg.nof_symbols, cyclic_prefix_length);
     if (!check_cuda(cudaGetLastError())) {
@@ -530,6 +679,9 @@ enqueue_prach_demod_ci16(ocudu_lowphy_prach_rx_handle* h,
 
     int load_blocks = (static_cast<int>(h->freq_count) + THREADS - 1) / THREADS;
     int cyclic_prefix_length = input_is_fft_payload ? 0 : h->cfg.cyclic_prefix_length;
+    if (fused_demod_supported(h->cfg)) {
+        return launch_fused_demod(h, d_input, cyclic_prefix_length, 1.0f / input_scale, output_cbf16);
+    }
     load_prach_fft_input_ci16_kernel<<<load_blocks, THREADS, 0, h->stream>>>(
         h->d_freq,
         d_input,
@@ -566,7 +718,7 @@ static bool warmup_handle(ocudu_lowphy_prach_rx_handle* h)
 
     cudaStream_t saved_stream = h->stream;
     h->stream = (h->owned_stream != nullptr) ? h->owned_stream : h->stream;
-    if ((h->stream == nullptr) || !ensure_buffers(h) || !ensure_ci16_input_buffer(h) || !ensure_plan(h)) {
+    if ((h->stream == nullptr) || !ensure_buffers(h) || !ensure_ci16_input_buffer(h) || !ensure_dft(h)) {
         h->stream = saved_stream;
         return false;
     }
@@ -605,7 +757,7 @@ int ocudu_lowphy_prach_rx_create(const ocudu_lowphy_prach_rx_config_t* config,
     }
     h->stream = h->owned_stream;
 
-    if (!ensure_buffers(h) || !ensure_plan(h) || !warmup_handle(h)) {
+    if (!ensure_buffers(h) || !ensure_dft(h) || !warmup_handle(h)) {
         ocudu_lowphy_prach_rx_destroy(h);
         return 0;
     }
@@ -620,6 +772,7 @@ void ocudu_lowphy_prach_rx_destroy(ocudu_lowphy_prach_rx_handle_t* handle)
         return;
     }
     destroy_fft_plan(handle);
+    handle->twiddle.release();
     release_buffers(handle);
     for (const auto& registration : handle->registered_hosts) {
         if (registration.unregister_on_destroy) {
@@ -652,7 +805,7 @@ int ocudu_lowphy_prach_rx_update_config(ocudu_lowphy_prach_rx_handle_t* handle,
     if (plan_changed) {
         destroy_fft_plan(handle);
     }
-    if (!ensure_buffers(handle) || !ensure_ci16_input_buffer(handle) || !ensure_plan(handle)) {
+    if (!ensure_buffers(handle) || !ensure_ci16_input_buffer(handle) || !ensure_dft(handle)) {
         return 0;
     }
     return !plan_changed || warmup_handle(handle);
@@ -667,7 +820,7 @@ int ocudu_lowphy_prach_rx_process(ocudu_lowphy_prach_rx_handle_t* handle,
         return 0;
     }
     handle->stream = (external_stream != nullptr) ? static_cast<cudaStream_t>(external_stream) : handle->owned_stream;
-    if (!ensure_buffers(handle) || !ensure_plan(handle)) {
+    if (!ensure_buffers(handle) || !ensure_dft(handle)) {
         return 0;
     }
 
@@ -717,7 +870,7 @@ int ocudu_lowphy_prach_rx_process_ci16(ocudu_lowphy_prach_rx_handle_t* handle,
         return 0;
     }
     handle->stream = (external_stream != nullptr) ? static_cast<cudaStream_t>(external_stream) : handle->owned_stream;
-    if (!ensure_buffers(handle) || !ensure_plan(handle) || !ensure_ci16_input_buffer(handle)) {
+    if (!ensure_buffers(handle) || !ensure_dft(handle) || !ensure_ci16_input_buffer(handle)) {
         return 0;
     }
 
@@ -743,13 +896,23 @@ int ocudu_lowphy_prach_rx_process_ci16(ocudu_lowphy_prach_rx_handle_t* handle,
             const auto* payload = static_cast<const int16_t*>(input_ci16) + static_cast<size_t>(handle->cfg.cyclic_prefix_length) * 2U;
             size_t payload_bytes = handle->freq_count * 2U * sizeof(int16_t);
             std::memcpy(staged, payload, payload_bytes);
+            input_is_fft_payload = true;
+            if (handle->h_input_ci16_staging_dev[slot] != nullptr) {
+                // The kernels read the slot itself; it is free again once they complete.
+                if (!enqueue_prach_demod_ci16(handle, handle->h_input_ci16_staging_dev[slot], input_scale, output_cbf16, true) ||
+                    !check_cuda(cudaEventRecord(handle->h_input_ci16_ready_events[slot], handle->stream))) {
+                    handle->h_input_ci16_event_recorded[slot] = false;
+                    return 0;
+                }
+                handle->h_input_ci16_event_recorded[slot] = true;
+                return 1;
+            }
             if (!check_cuda(cudaMemcpyAsync(handle->d_input_ci16, staged, payload_bytes, cudaMemcpyHostToDevice, handle->stream)) ||
                 !check_cuda(cudaEventRecord(handle->h_input_ci16_ready_events[slot], handle->stream))) {
                 handle->h_input_ci16_event_recorded[slot] = false;
                 return 0;
             }
             handle->h_input_ci16_event_recorded[slot] = true;
-            input_is_fft_payload = true;
         }
         d_input = handle->d_input_ci16;
     }
