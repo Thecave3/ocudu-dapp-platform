@@ -779,6 +779,75 @@ TEST_F(slice_policy_test, the_snapshot_states_the_pusch_rbs_that_a_slice_holds_i
   EXPECT_EQ(reported_rbs, granted_rbs);
 }
 
+/// Measurement, not a check: the time that a slice control takes on its interface before the scheduler has it, which
+/// is the decoding, the validation and the submission to the slot mailbox. Run with
+/// --gtest_also_run_disabled_tests --gtest_filter=*cost_of_a_slice_control*.
+TEST_F(slice_policy_test, DISABLED_cost_of_a_slice_control_on_each_path)
+{
+  static constexpr unsigned nof_controls = 300;
+  using clock                            = std::chrono::steady_clock;
+  double core_ns = 0, e3_ns = 0, rc_ns = 0, ccc_ns = 0;
+  ocudulog::fetch_basic_logger("E2SM-RC").set_level(ocudulog::basic_levels::warning);
+  ocudulog::fetch_basic_logger("E2SM-CCC").set_level(ocudulog::basic_levels::warning);
+
+  for (unsigned i = 0; i != nof_controls; ++i) {
+    const unsigned maximum = 20 + i % 50;
+    {
+      slice_policy_request request;
+      request.groups   = {group(1, 5, maximum)};
+      bool       done  = false;
+      const auto start = clock::now();
+      service->execute(request, [&done](const slice_policy_outcome&) { done = true; });
+      core_ns += std::chrono::duration<double, std::nano>(clock::now() - start).count();
+      while (not done) {
+        step();
+        service->poll();
+      }
+    }
+    {
+      dapp::e3::e3rc_policy_member member;
+      member.plmn_identity = plmn_identity::test_value().to_bytes();
+      member.sst           = 1;
+      member.sd            = 1;
+      dapp::e3::e3rc_control_message message;
+      message.rrm_policy_ratio_list.push_back({{member}, 5, static_cast<uint8_t>(maximum), 0});
+      const auto                   encoded = dapp::e3::e3rc_codec::encode(message);
+      dapp::e3::e3_control_request request;
+      request.token      = ++e3_token;
+      request.control_id = dapp::e3::e3rc_control_slice_prb_quota;
+      request.data       = *encoded.value;
+      const auto start   = clock::now();
+      auto       outcome = e3_function->execute(request);
+      e3_ns += std::chrono::duration<double, std::nano>(clock::now() - start).count();
+      step();
+    }
+    {
+      const e2_message         message = generate_ric_control_request_style2_action6(logger, {group(1, 5, maximum)});
+      const auto               start   = clock::now();
+      e2sm_ric_control_request request =
+          rc_packer.handle_packed_ric_control_request(message.pdu.init_msg().value.ric_ctrl_request());
+      auto                                          task = rc_executor->execute_ric_control_action(request);
+      lazy_task_launcher<e2sm_ric_control_response> launcher(task);
+      rc_ns += std::chrono::duration<double, std::nano>(clock::now() - start).count();
+      while (not task.ready()) {
+        step();
+      }
+    }
+    {
+      const auto start = clock::now();
+      // The request is built inside the helper: its time is part of the figure and is small beside the conversion.
+      const control_result result = control_over_e2_ccc(5, maximum);
+      static_cast<void>(result);
+      ccc_ns += std::chrono::duration<double, std::nano>(clock::now() - start).count();
+    }
+  }
+  fmt::print("SLICE_COST ns_per_control core={:.0f} e3={:.0f} e2_rc={:.0f} e2_ccc_with_one_slot={:.0f}\n",
+             core_ns / nof_controls,
+             e3_ns / nof_controls,
+             rc_ns / nof_controls,
+             ccc_ns / nof_controls);
+}
+
 // ---------------------------------------------------------------------------
 // Changes of the limits in force, and the E2SM-CCC REPORT built on them
 // ---------------------------------------------------------------------------
@@ -834,7 +903,7 @@ TEST_F(slice_policy_test, a_change_is_reported_once_the_scheduler_applied_it_and
   EXPECT_EQ(changes.size(), 3U) << "a removed listener is not called";
 }
 
-// E2M-02: the last request applied to a slice holds it, whichever RIC, dApp or operator sent it. The outcome of a
+// The last request applied to a slice holds it, whichever RIC, dApp or operator sent it. The outcome of a
 // request names the origins whose limits it replaced; the change names the origin that made it.
 TEST_F(slice_policy_test, the_last_request_applied_holds_the_slice_and_its_outcome_names_what_it_overrode)
 {
@@ -891,7 +960,7 @@ TEST_F(slice_policy_test, the_last_request_applied_holds_the_slice_and_its_outco
   service->remove_change_listener(id);
 }
 
-// E2M-02: over E2SM-RC, the control of RIC 1 that replaces the slice limits of RIC 0 says so in its outcome text, which
+// Over E2SM-RC, the control of RIC 1 that replaces the slice limits of RIC 0 says so in its outcome text, which
 // the RIC Control procedure writes to the audit log.
 TEST_F(slice_policy_test, an_e2sm_rc_control_that_overrides_another_ric_names_it_for_the_audit)
 {

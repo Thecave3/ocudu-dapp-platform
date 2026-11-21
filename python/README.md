@@ -23,6 +23,12 @@ A small, dependency-light client for the embedded OCUDU E3 agent:
 Requirements: Python ≥ 3.10, `asn1tools`, a Linux kernel with SCTP
 (`modprobe sctp`). `numpy` is optional and used for zero-copy complex views.
 
+**Security.** The client has no DTLS: Python's `ssl` module offers neither DTLS nor SCTP-AUTH, which DTLS over SCTP
+(RFC 6083) needs. Against an endpoint with `e3ap_sctp.security.dtls` it cannot connect. Use it on loopback, or on an
+endpoint behind IPsec, where the gNB identifies it by its address: bind that address to a role
+(`e3ap_sctp.security.bindings`), and to the operator role for the management helpers, which use RAN function 11
+([../docs/dapp/security_model.md](../docs/dapp/security_model.md#roles-and-authority)).
+
 ```bash
 export OCUDU_E3_SCHEMA_DIR=/path/to/ocudu/schemas/e3   # or an installed share/ocudu/dapp/schema
 export PYTHONPATH=/path/to/ocudu/python:$PYTHONPATH
