@@ -7,6 +7,7 @@
 #include "ocudu/ofh/transmitter/ofh_downlink_handler.h"
 #include "ocudu/phy/support/resource_grid_context.h"
 #include "ocudu/phy/support/shared_resource_grid.h"
+#include "ocudu/ru/channel_emulator_hook.h"
 #include <memory>
 
 using namespace ocudu;
@@ -15,6 +16,10 @@ void ru_downlink_plane_handler_proxy::handle_dl_data(const resource_grid_context
                                                      const shared_resource_grid&  grid)
 {
   ocudu_assert(context.sector < sectors.size(), "Invalid sector id '{}'", context.sector);
+
+  // The channel-emulator dApp, when one is bound, processes the transmitted
+  // slot before the O-FH transmitter compresses the grid.
+  channel_emulator_hook::get().apply_downlink_slot(grid, context.slot);
 
   auto& sector = sectors[context.sector];
   sector->handle_dl_data(context, grid);

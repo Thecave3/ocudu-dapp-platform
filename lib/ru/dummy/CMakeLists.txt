@@ -11,4 +11,4 @@ set(SOURCES
         ru_dummy_metrics_collector.cpp)
 
 add_library(ocudu_ru_dummy STATIC ${SOURCES})
-target_link_libraries(ocudu_ru_dummy ocudulog)
+target_link_libraries(ocudu_ru_dummy ocudulog ocudu_ru_channel_emulator)
