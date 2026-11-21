@@ -291,6 +291,22 @@ pusch_processor_impl::pusch_processor_impl(configuration& config) :
   ocudu_assert(dec_nof_iterations != 0, "The decoder number of iterations must be non-zero.");
 }
 
+/// Notifies the results of a PUSCH transmission that is not processed: an invalid UCI and a KO shared channel CRC.
+static void notify_discarded_pdu(pusch_processor_result_notifier& notifier, const pusch_processor::pdu_t& pdu)
+{
+  if (pdu.uci.nof_harq_ack != 0) {
+    notifier.on_uci({.harq_ack  = {.payload = uci_payload_type(pdu.uci.nof_harq_ack), .status = uci_status::invalid},
+                     .csi_part1 = {},
+                     .csi_part2 = {},
+                     .csi       = {}});
+  }
+
+  // Notify the completion of the data processing as the CRC check is KO.
+  if (pdu.codeword.has_value()) {
+    notifier.on_sch({});
+  }
+}
+
 void pusch_processor_impl::process(span<uint8_t>                    data,
                                    unique_rx_buffer                 rm_buffer,
                                    pusch_processor_result_notifier& notifier,
@@ -298,6 +314,18 @@ void pusch_processor_impl::process(span<uint8_t>                    data,
                                    const pusch_processor::pdu_t&    pdu)
 {
   auto scope = make_scoped_trace(l1_ul_tracer, "L1.UL.PUSCH.process");
+
+  // Shared channel data cannot be decoded without a receive buffer. The buffer pool refuses a reservation, for example,
+  // when the buffer of the same identifier is still in use; the caller must not pass the invalid buffer on, but if it
+  // does, report the data as lost instead of dereferencing it in the decoder.
+  if (OCUDU_UNLIKELY(pdu.codeword.has_value() && !rm_buffer.is_valid())) {
+    logger.error(pdu.slot.sfn(),
+                 pdu.slot.slot_index(),
+                 "PUSCH rnti={}: invalid receive buffer, the shared channel data is discarded.",
+                 pdu.rnti);
+    notify_discarded_pdu(notifier, pdu);
+    return;
+  }
 
   // Host-side phase clocks are always collected (steady_clock only) so OTA logs can show
   // chest/setup/demod/decode like PDSCH phase. CUDA-event sub-phases remain opt-in.
@@ -315,19 +343,11 @@ void pusch_processor_impl::process(span<uint8_t>                    data,
   if (!dependencies) {
     logger.error("Failed to retrieve PUSCH processor dependencies.");
 
-    // Notify
-    if (pdu.uci.nof_harq_ack != 0) {
-      notifier.on_uci({.harq_ack  = {.payload = uci_payload_type(pdu.uci.nof_harq_ack), .status = uci_status::invalid},
-                       .csi_part1 = {},
-                       .csi_part2 = {},
-                       .csi       = {}});
+    // Give the receive buffer back before the notification: the consumer may reserve it again on the notification.
+    {
+      [[maybe_unused]] unique_rx_buffer unused_buffer = std::move(rm_buffer);
     }
-
-    // Notify the completion of the data processing as the CRC check is KO.
-    if (pdu.codeword.has_value()) {
-      notifier.on_sch({});
-    }
-
+    notify_discarded_pdu(notifier, pdu);
     return;
   }
 

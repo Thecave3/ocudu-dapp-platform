@@ -716,16 +716,18 @@ void pusch_decoder_impl::join_and_notify()
   }
 #endif
 
-  // Finally, notify the decoding result. The decoder will become available again. Make sure no more class attributes
-  // are used after the notfication, including the noti
-  notifier->on_sch_data(stats);
-
-  // Release soft buffer if the CRC is OK and it is the last repetition, otherwise unlock.
+  // Release the soft buffer if the CRC is OK and it is the last repetition, otherwise unlock it. Do it before the
+  // notification: a consumer may reserve the same buffer identifier (RNTI and HARQ process) as soon as it is notified,
+  // and must find the buffer free. The notification does not read the buffer.
   if (stats.tb_crc_ok && last_repetition) {
     current_rm_buffer.release();
   } else {
     current_rm_buffer.unlock();
   }
+
+  // Finally, notify the decoding result. The decoder will become available again. Make sure no more class attributes
+  // are used after the notification, including the notifier.
+  notifier->on_sch_data(stats);
 }
 
 unsigned pusch_decoder_impl::concatenate_codeblocks()

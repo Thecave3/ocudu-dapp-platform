@@ -124,7 +124,11 @@ public:
       logger.warning(
           pdu.slot.sfn(), pdu.slot.slot_index(), "PUSCH processing queue is full. Dropping PUSCH {:s}.", pdu);
 
-      // Report data-related discarded result if shared channel data is present.
+      // Report data-related discarded result if shared channel data is present. Give the receive buffer back first:
+      // the consumer may reserve it again on the notification.
+      {
+        [[maybe_unused]] unique_rx_buffer unused_buffer = std::move(rm_buffer);
+      }
       if (pdu.codeword.has_value()) {
         notifier.on_sch({.data = {.tb_crc_ok = false, .nof_codeblocks_total = 0, .ldpc_decoder_stats = {}}, .csi = {}});
       }
@@ -142,7 +146,11 @@ public:
       logger.warning(
           pdu.slot.sfn(), pdu.slot.slot_index(), "PUSCH processing queue is full. Failed processing UCI {:s}.", pdu);
 
-      // Report data-related discarded result if shared channel data is present.
+      // Report data-related discarded result if shared channel data is present. Give the receive buffer back first:
+      // the consumer may reserve it again on the notification.
+      {
+        [[maybe_unused]] unique_rx_buffer unused_buffer = std::move(rm_buffer);
+      }
       if (pdu.codeword.has_value()) {
         notifier.on_sch({.data = {.tb_crc_ok = false, .nof_codeblocks_total = 0, .ldpc_decoder_stats = {}}, .csi = {}});
       }
