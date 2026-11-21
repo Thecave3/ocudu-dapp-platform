@@ -65,6 +65,9 @@ struct o_du_high_dependencies {
   /// Core of the slice-level PRB quota, which the E2 agent of the DU, the E3 agent of the node and the operator
   /// commands use. The O-DU high binds it to the stored configuration of its DU manager.
   std::shared_ptr<ran_functions::slice_policy_service> slice_policy;
+  /// Core of the KPM Monitor RAN function of the DU, which the E2 agent of the DU and the E3 agent of the node
+  /// serve. Null if the node does not share it: an E2 agent that serves E2SM-KPM then creates its own.
+  std::shared_ptr<du_kpm_function_core> kpm_core;
 };
 
 } // namespace odu

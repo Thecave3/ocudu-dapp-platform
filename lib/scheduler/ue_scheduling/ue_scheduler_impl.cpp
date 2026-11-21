@@ -546,7 +546,7 @@ void ue_scheduler_impl::cell_context::fill_lower_layers_snapshot(slot_point     
   }
 }
 
-void ue_scheduler_impl::cell_context::fill_slot_snapshot(slot_point sl_tx, slot_snapshot& snapshot)
+void ue_scheduler_impl::cell_context::fill_slot_snapshot(slot_point sl_tx, slot_snapshot& snapshot, bool with_ues)
 {
   // The other cells of the group may be updating the UEs and the slices read below.
   std::unique_lock<std::mutex> lock(parent.cell_group_mutex, std::defer_lock);
@@ -566,6 +566,9 @@ void ue_scheduler_impl::cell_context::fill_slot_snapshot(slot_point sl_tx, slot_
   }
 
   snapshot.nof_ues = 0;
+  if (not with_ues) {
+    return;
+  }
   for (const ue& u : parent.ue_db) {
     const ue_cell* ue_cc = u.find_cell(cell_index);
     if (ue_cc == nullptr) {

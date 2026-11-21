@@ -207,7 +207,9 @@ int main(int argc, char** argv)
       not print_armed_copy<rlc_ul_record>("rlc.ul", armed_repetitions, where) or
       not print_armed_copy<pdcp_event_record>("pdcp.event", armed_repetitions, where) or
       not print_armed_copy<rlc_event_record>("rlc.event", armed_repetitions, where) or
-      not print_armed_copy<bearer_identity_record>("bearer.identity", armed_repetitions, where)) {
+      not print_armed_copy<bearer_identity_record>("bearer.identity", armed_repetitions, where) or
+      not print_armed_copy<slot_clock_record>("slot.clock", armed_repetitions, where) or
+      not print_armed_copy<slot_control_applied_record>("slot.control_applied", armed_repetitions, where)) {
     return 1;
   }
   std::printf(

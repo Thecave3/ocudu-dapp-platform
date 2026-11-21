@@ -95,4 +95,32 @@ if (TARGET ocudu_dapp_e3_sctp)
           ocudu_gtest_main)
   target_include_directories(scheduler_slice_policy_test PRIVATE ${CMAKE_SOURCE_DIR})
   gtest_discover_tests(scheduler_slice_policy_test PROPERTIES LABELS "sched;dapp;e3;e2ap")
+
+  # The slot-granularity E2SM-KPM measurements of the DU on the scheduler of the test bench: PRB usage from the slot
+  # snapshots and transport block counts from seam sched.harq, served over E2 and E3.
+  if (TARGET ocudu_e3_core_function)
+    add_executable(scheduler_kpm_slot_measurements_test scheduler_kpm_slot_measurements_test.cpp)
+    target_link_libraries(scheduler_kpm_slot_measurements_test
+            ocudu_e2
+            e2ap_asn1
+            e2_test_helpers
+            f1ap_test_doubles
+            ocudu_e3_core_function
+            ocudu_ran_function_core
+            ocudu_sched
+            ocudu_slot_control
+            ocudu_seams
+            sched_config
+            scheduler_test_suite
+            scheduler_test_utils
+            sched_test_doubles
+            sched_rrm
+            ocudu_du_config_validators
+            ocudu_pcap
+            ocudu_gateway
+            gtest
+            ocudu_gtest_main)
+    target_include_directories(scheduler_kpm_slot_measurements_test PRIVATE ${CMAKE_SOURCE_DIR})
+    gtest_discover_tests(scheduler_kpm_slot_measurements_test PROPERTIES LABELS "sched;dapp;e3;e2ap")
+  endif ()
 endif ()

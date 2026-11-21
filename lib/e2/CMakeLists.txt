@@ -41,6 +41,7 @@ set(SOURCES
         e2sm/e2sm_llc/e2sm_llc_asn1_packer.cpp
         e2sm/e2sm_llc/e2sm_llc_impl.cpp
         e2sm/e2sm_kpm/e2sm_kpm_impl.cpp
+        e2sm/e2sm_kpm/kpm_function_core.cpp
         e2sm/e2sm_kpm/e2sm_kpm_asn1_packer.cpp
         e2sm/e2sm_rc/e2sm_rc_asn1_packer.cpp
         e2sm/e2sm_rc/e2sm_rc_impl.cpp
@@ -52,11 +53,13 @@ set(SOURCES
         e2sm/e2sm_kpm/e2sm_kpm_utils.cpp
         e2sm/e2sm_kpm/e2sm_kpm_report_service_impl.cpp
         e2sm/e2sm_kpm/e2sm_kpm_du_meas_provider_impl.cpp
+        e2sm/e2sm_kpm/e2sm_kpm_slot_aggregator.cpp
+        e2sm/e2sm_kpm/e2sm_kpm_l2_aggregator.cpp
         e2sm/e2sm_kpm/e2sm_kpm_cu_meas_provider_impl.cpp
         gateways/e2_network_client_factory.cpp
 )
 
 add_library(ocudu_e2 STATIC ${SOURCES})
-target_link_libraries(ocudu_e2 e2ap_asn1 e2sm_ccc_asn1 ocudu_llc_service ocudu_ran_function_core ocudu_slice_policy ocudu_support)
+target_link_libraries(ocudu_e2 e2ap_asn1 e2sm_ccc_asn1 ocudu_llc_service ocudu_ran_function_core ocudu_slice_policy ocudu_slot_control ocudu_seams ocudu_support)
 
 target_include_directories(ocudu_e2 PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})

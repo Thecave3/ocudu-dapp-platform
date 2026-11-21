@@ -694,7 +694,9 @@ int main(int argc, char** argv)
                                           .remote_metrics_gateway = remote_server_gateway,
                                           .dapp_metrics_fanout    = &metrics_json_fanout,
                                           .dapp_ran_control       = dapp_ran_control,
-                                          .e2sm_dapp_relay        = e2sm_dapp_relay};
+                                          .e2sm_dapp_relay        = e2sm_dapp_relay,
+                                          // The CU-UP runs in this process: the O-DU reads its PDCP seams.
+                                          .co_located_cu_up = true};
 
   // Create O-DU.
   auto     o_du_unit = o_du_app_unit->create_flexible_o_du_unit(odu_dependencies);

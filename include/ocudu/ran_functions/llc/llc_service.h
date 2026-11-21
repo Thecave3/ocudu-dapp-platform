@@ -105,6 +105,11 @@ struct service_config {
   uint32_t csi_queue_records = 4096;
   /// CONTROL services. They need the slot control plane.
   control_config control;
+  /// \brief Whether the DU runs in the process of its CU-UP.
+  ///
+  /// With the seams, the core then reports the DL PDCP buffer status (O-RAN.WG3.TS.E2SM-LLC, Section 8.3.22) from the
+  /// PDCP seams of the CU-UP. Otherwise it refuses that measurement.
+  bool co_located_cu_up = false;
 };
 
 /// One indication of a report.
@@ -207,6 +212,9 @@ struct service_stats {
   uint64_t nof_dropped_csi = 0;
   /// Reports that could not be encoded.
   uint64_t nof_encode_failures = 0;
+  /// DRBs of the CU-UP whose PDCP buffer status the core could not attribute to a UE of the DU, because seam
+  /// bearer.identity did not report both sides of the DRB.
+  uint64_t nof_unattributed_pdcp = 0;
   /// Streams of identical subscriptions that exist.
   uint32_t nof_streams = 0;
 };

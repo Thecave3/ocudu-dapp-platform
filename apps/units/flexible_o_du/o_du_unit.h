@@ -69,6 +69,9 @@ struct o_du_unit_dependencies {
   std::shared_ptr<dapp::e3::ran_control_handler> dapp_ran_control;
   /// Optional relay through which E2 agents created before the O-DU reach the E3 side of E2SM-DAPP.
   std::shared_ptr<e2sm_dapp_e3_bridge_relay> e2sm_dapp_relay;
+  /// Whether the CU-UP runs in the process of the O-DU. Then the O-DU reads the PDCP seams of the CU-UP for its
+  /// E2SM-KPM and E2SM-LLC measurements.
+  bool co_located_cu_up = false;
 };
 
 } // namespace ocudu

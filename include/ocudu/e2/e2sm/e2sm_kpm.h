@@ -5,8 +5,11 @@
 
 #pragma once
 
+#include "ocudu/adt/span.h"
 #include "ocudu/asn1/e2sm/e2sm.h"
 #include "ocudu/asn1/e2sm/e2sm_kpm_ies.h"
+#include <string>
+#include <vector>
 
 namespace ocudu {
 
@@ -114,6 +117,46 @@ public:
                              const std::vector<asn1::e2sm::ue_id_c>&      ues,
                              const std::optional<asn1::e2sm::cgi_c>       cell_global_id,
                              std::vector<asn1::e2sm::meas_record_item_c>& items) = 0;
+
+  /// \brief Tells the provider that a stream of periodic reports with the given measurements starts.
+  ///
+  /// A stream is one reader of the measurements with its own report period. A provider that keeps cumulative
+  /// counters measures each stream from the previous report of that stream.
+  /// \param[in] stream_id identifier of the stream, unique among the streams that exist
+  /// \param[in] level the level of the measurements of the reports (E2_Node or UE)
+  /// \param[in] meas_names names of the measurements of the reports
+  /// \return Returns False if the provider cannot start a source of one of the measurements
+  virtual bool start_stream(uint64_t stream_id, e2sm_kpm_metric_level_enum level, span<const std::string> meas_names)
+  {
+    return true;
+  }
+
+  /// \brief Tells the provider that a stream of periodic reports with the given measurements and labels starts.
+  /// \param[in] label_masks for each measurement of \c meas_names, the bits of \c e2sm_kpm_label_enum of the fields
+  /// of all of its labels. A provider that has a source for a label only starts it for a stream that asks for it.
+  virtual bool start_stream(uint64_t                   stream_id,
+                            e2sm_kpm_metric_level_enum level,
+                            span<const std::string>    meas_names,
+                            span<const uint32_t>       label_masks)
+  {
+    return start_stream(stream_id, level, meas_names);
+  }
+
+  /// \brief Tells the provider that a stream ended.
+  virtual void stop_stream(uint64_t stream_id) {}
+
+  /// \brief Tells the provider that the measurements collected until \c end_collection() are one report of the stream.
+  virtual void begin_collection(uint64_t stream_id) {}
+
+  /// \brief Tells the provider that the report of the stream is complete.
+  virtual void end_collection(uint64_t stream_id) {}
+
+  /// \brief Returns the bin ranges that the node defines for a distribution measurement.
+  /// \return Returns nullptr if the node defines no bins for the measurement
+  virtual const asn1::e2sm::bin_range_definition_s* get_bin_range_definition(const std::string& meas_name)
+  {
+    return nullptr;
+  }
 };
 
 } // namespace ocudu

@@ -90,6 +90,9 @@ static scheduler_cell_metrics generate_non_zero_sched_metrics()
   ue_metrics.tot_pusch_prbs_used = 20 * sched_metric.nof_ul_slots;
   ue_metrics.avg_crc_delay_ms    = 100;
   ue_metrics.pusch_snr_db        = 10;
+  ue_metrics.dl_nof_nok          = 3;
+  ue_metrics.ul_nof_nok          = 2;
+  ue_metrics.ul_first_tx_nok     = 1;
   for (auto i = 0; i < 10; i++) {
     ue_metrics.cqi_stats.update(i);
   }
@@ -628,6 +631,61 @@ TEST_F(e2sm_kpm_meas_provider_metrics_test, e2sm_kpm_drb_latency_does_not_overfl
   }
 }
 
+// TS 28.552, Sections 5.1.1.7.4, 5.1.1.7.7 and 5.1.1.7.9: the erroneous transport blocks that the scheduler metrics
+// count in each of their periods, summed over the reports of the period of a report stream.
+TEST_F(e2sm_kpm_meas_provider_metrics_test, transport_block_errors_are_those_of_the_reports_of_the_period)
+{
+  const auto report = [this](unsigned dl_nok, unsigned ul_nok, unsigned ul_first_nok) {
+    scheduler_cell_metrics cell;
+    cell.nof_prbs = 51;
+    for (unsigned ue = 0; ue != 2; ++ue) {
+      scheduler_ue_metrics m{};
+      m.ue_index        = to_du_ue_index(ue);
+      m.dl_nof_nok      = dl_nok;
+      m.ul_nof_nok      = ul_nok;
+      m.ul_first_tx_nok = ul_first_nok;
+      cell.ue_metrics.push_back(m);
+    }
+    du_meas_provider->report_metrics(cell);
+  };
+  const auto value = [this](const char* name) -> int64_t {
+    meas_type_c meas_type;
+    meas_type.set_meas_name().from_string(name);
+    label_info_list_l labels;
+    label_info_item_s item{};
+    item.meas_label.no_label_present = true;
+    item.meas_label.no_label         = meas_label_s::no_label_e_::true_value;
+    labels.push_back(item);
+    EXPECT_TRUE(du_meas_provider->is_metric_supported(meas_type, item.meas_label, E2_NODE_LEVEL, false)) << name;
+    // A count of the cell: no UE level.
+    EXPECT_FALSE(du_meas_provider->is_metric_supported(meas_type, item.meas_label, UE_LEVEL, false)) << name;
+    std::vector<meas_record_item_c> records;
+    EXPECT_TRUE(du_meas_provider->get_meas_data(meas_type, labels, {}, std::nullopt, records));
+    return records.size() == 1 and records[0].type() == meas_record_item_c::types::integer ? records[0].integer()
+                                                                                          : -1;
+  };
+
+  report(5, 3, 2);
+  const std::string names[] = {"TB.ErrTotNbrDl", "TB.ErrNbrUlInitial", "TB.ErrTotNbrUl"};
+  ASSERT_TRUE(du_meas_provider->start_stream(4, E2_NODE_LEVEL, names));
+  report(1, 4, 1);
+  report(2, 6, 3);
+  du_meas_provider->begin_collection(4);
+  EXPECT_EQ(value("TB.ErrTotNbrDl"), 6);
+  EXPECT_EQ(value("TB.ErrTotNbrUl"), 20);
+  EXPECT_EQ(value("TB.ErrNbrUlInitial"), 8);
+  du_meas_provider->end_collection(4);
+
+  report(7, 0, 0);
+  du_meas_provider->begin_collection(4);
+  EXPECT_EQ(value("TB.ErrTotNbrDl"), 14);
+  EXPECT_EQ(value("TB.ErrTotNbrUl"), 0);
+  du_meas_provider->end_collection(4);
+  // Outside a collection: the totals since the provider started.
+  EXPECT_EQ(value("TB.ErrTotNbrDl"), 30);
+  du_meas_provider->stop_stream(4);
+}
+
 class e2sm_kpm_cu_cp_meas_provider_metrics_test : public ::testing::Test
 {
 protected:
@@ -710,8 +768,14 @@ TEST_F(e2sm_kpm_cu_cp_meas_provider_metrics_test, e2sm_kpm_cu_cp_returns_zero_wi
 
     ASSERT_TRUE(cu_cp_meas_provider->get_meas_data(meas_type, label_info_list, {}, cell_global_id, meas_records_items));
     ASSERT_EQ(meas_records_items.size(), 1);
-    ASSERT_EQ(meas_records_items[0].type(), meas_record_item_c::types::integer);
-    ASSERT_EQ(meas_records_items[0].integer(), 0);
+    if (metric == "RRC.InactiveConnMean") {
+      // The catalogue states a real value for it.
+      ASSERT_EQ(meas_records_items[0].type(), meas_record_item_c::types::real) << metric;
+      ASSERT_EQ(meas_records_items[0].real().value, 0.0) << metric;
+      continue;
+    }
+    ASSERT_EQ(meas_records_items[0].type(), meas_record_item_c::types::integer) << metric;
+    ASSERT_EQ(meas_records_items[0].integer(), 0) << metric;
   }
 }
 
@@ -787,3 +851,257 @@ TEST_F(e2sm_kpm_cu_cp_meas_provider_metrics_test, e2sm_kpm_cu_cp_returns_expecte
     ASSERT_EQ(meas_records_items[0].integer(), metric.second) << "Unexpected value for metric " << metric.first;
   }
 }
+
+namespace {
+
+/// Returns the label noLabel, or the label sliceID of an S-NSSAI, or the label plmnID of a PLMN, in a list of one.
+label_info_list_l cu_cp_label(std::optional<s_nssai_t> slice = std::nullopt, std::optional<plmn_identity> plmn = {})
+{
+  label_info_item_s item = {};
+  if (slice.has_value()) {
+    item.meas_label.slice_id_present = true;
+    item.meas_label.slice_id.sst.from_number(slice->sst.value());
+    if (slice->sd.is_set()) {
+      item.meas_label.slice_id.sd_present = true;
+      item.meas_label.slice_id.sd.from_number(slice->sd.value());
+    }
+  } else if (plmn.has_value()) {
+    item.meas_label.plmn_id_present = true;
+    item.meas_label.plmn_id         = plmn->to_bytes();
+  } else {
+    item.meas_label.no_label_present = true;
+    item.meas_label.no_label         = meas_label_s::no_label_e_::true_value;
+  }
+  label_info_list_l list;
+  list.push_back(item);
+  return list;
+}
+
+/// Returns the integer value of a CU-CP measurement with a label.
+int64_t cu_cp_value(e2sm_kpm_cu_cp_meas_provider_impl& provider,
+                    const std::string&                 name,
+                    const label_info_list_l&           labels = cu_cp_label())
+{
+  meas_type_c meas_type;
+  meas_type.set_meas_name().from_string(name);
+  EXPECT_TRUE(provider.is_metric_supported(meas_type, labels[0].meas_label, E2_NODE_LEVEL, false)) << name;
+  std::vector<meas_record_item_c> items;
+  EXPECT_TRUE(provider.get_meas_data(meas_type, labels, {}, std::nullopt, items)) << name;
+  if (items.size() != 1 or items[0].type() != meas_record_item_c::types::integer) {
+    ADD_FAILURE() << name << " has no integer value";
+    return -1;
+  }
+  return items[0].integer();
+}
+
+/// A report of the CU-CP with one DU, one AMF and the mobility counters, each counter at the given multiple.
+cu_cp_metrics_report cu_cp_report(unsigned n)
+{
+  cu_cp_metrics_report report;
+  report.dus.resize(1);
+  report.dus[0].id = int_to_gnb_du_id(1);
+  auto& rrc        = report.dus[0].rrc_metrics;
+  for (unsigned i = 0; i != 2 * n; ++i) {
+    rrc.attempted_rrc_connection_resumes.increase(resume_cause_t::mo_data);
+  }
+  for (unsigned i = 0; i != n; ++i) {
+    rrc.successful_rrc_connection_resumes.increase(resume_cause_t::mo_data);
+    rrc.successful_rrc_connection_resumes_with_fallback.increase(resume_cause_t::mt_access);
+    rrc.rrc_connection_resumes_followed_by_network_release.increase(resume_cause_t::mo_data);
+    rrc.rrc_connection_resumes_followed_by_suspension.increase(resume_cause_t::mo_data);
+    rrc.attempted_rrc_connection_resumes_followed_by_rrc_setup.increase(resume_cause_t::mo_data);
+    rrc.failed_rrc_connection_establishments.increase(establishment_fail_cause_t::network_reject);
+    rrc.failed_rrc_connection_establishments.increase(establishment_fail_cause_t::other);
+  }
+  rrc.successful_rrc_connection_reestablishments_without_ue_context = 3 * n;
+  rrc.attempted_rrc_connection_reestablishments_followed_by_rrc_setup = 4 * n;
+  rrc.mean_nof_inactive_rrc_connections                               = 5;
+  rrc.max_nof_inactive_rrc_connections                                = 6;
+
+  report.ngaps.resize(1);
+  report.ngaps[0].amf_name = "amf";
+  auto& ngap               = report.ngaps[0].metrics;
+  ngap.nof_cn_initiated_paging_requests           = 10 * n;
+  ngap.nof_discarded_cn_initiated_paging_requests = n;
+  auto& embb                                      = ngap.pdu_session_metrics[s_nssai_t{slice_service_type{1}, {}}];
+  embb.nof_pdu_sessions_requested_to_setup        = 5 * n;
+  embb.nof_pdu_sessions_successfully_setup        = 4 * n;
+  embb.nof_pdu_sessions_failed_to_setup.increase(ngap_cause_radio_network_t::unspecified);
+  auto& urllc = ngap.pdu_session_metrics[s_nssai_t{slice_service_type{2}, slice_differentiator::create(0x123456).value()}];
+  urllc.nof_pdu_sessions_requested_to_setup = 2 * n;
+  urllc.nof_pdu_sessions_successfully_setup = 2 * n;
+
+  auto& mobility                                              = report.mobility;
+  mobility.nof_handover_preparations_requested                    = 7 * n;
+  mobility.nof_successful_handover_preparations                   = 6 * n;
+  mobility.nof_inter_gnb_handover_resource_allocations_requested  = 5 * n;
+  mobility.nof_successful_inter_gnb_handover_resource_allocations = 4 * n;
+  mobility.nof_inter_gnb_handover_executions_requested            = 3 * n;
+  mobility.nof_successful_inter_gnb_handover_executions           = 2 * n;
+  mobility.nof_handover_executions_requested                      = 9 * n;
+  mobility.nof_successful_handover_executions                     = 8 * n;
+  mobility.nof_intra_gnb_handover_preparations_requested          = 11 * n;
+  mobility.nof_successful_intra_gnb_handover_preparations         = 10 * n;
+  mobility.nof_ues_configured_with_inter_gnb_cho                  = 12 * n;
+  mobility.nof_ues_configured_with_intra_gnb_cho                  = 13 * n;
+  mobility.nof_successful_intra_gnb_cho_executions                = 14 * n;
+  return report;
+}
+
+} // namespace
+
+// TS 28.552 counts the events of a granularity period: a report stream of the KPM function core reads the increments
+// of the cumulative counters of the CU-CP between two of its reports.
+TEST_F(e2sm_kpm_cu_cp_meas_provider_metrics_test, counters_report_the_events_of_the_period_of_each_stream)
+{
+  e2sm_kpm_cu_cp_meas_provider_impl& provider = *cu_cp_meas_provider;
+  metrics->report_metrics(cu_cp_report(1));
+  const std::string names[] = {"MM.HoPrepInterReq", "PAG.ReceivedNbrCnInitiated", "RRC.ResumeAtt"};
+  ASSERT_TRUE(provider.start_stream(7, E2_NODE_LEVEL, names));
+  metrics->report_metrics(cu_cp_report(3));
+
+  provider.begin_collection(7);
+  EXPECT_EQ(cu_cp_value(provider, "RRC.ResumeAtt"), 4);
+  EXPECT_EQ(cu_cp_value(provider, "RRC.ResumeSucc"), 2);
+  EXPECT_EQ(cu_cp_value(provider, "RRC.ResumeSuccByFallback"), 2);
+  EXPECT_EQ(cu_cp_value(provider, "RRC.ResumeFollowedbyNetworkRelease"), 2);
+  EXPECT_EQ(cu_cp_value(provider, "RRC.ResumeFollowedbySuspension"), 2);
+  EXPECT_EQ(cu_cp_value(provider, "RRC.ResumeFallbackToSetupAtt"), 2);
+  EXPECT_EQ(cu_cp_value(provider, "RRC.ReEstabSuccWithoutUeContext"), 6);
+  EXPECT_EQ(cu_cp_value(provider, "RRC.ReEstabFallbackToSetupAtt"), 8);
+  EXPECT_EQ(cu_cp_value(provider, "RRC.ConnEstabFailCause"), 4);
+  EXPECT_EQ(cu_cp_value(provider, "RRC.ConnEstabFailCause.NetworkReject"), 2);
+  EXPECT_EQ(cu_cp_value(provider, "PAG.ReceivedNbrCnInitiated"), 20);
+  EXPECT_EQ(cu_cp_value(provider, "PAG.DiscardedNbrCnInitiated"), 2);
+  EXPECT_EQ(cu_cp_value(provider, "SM.PDUSessionSetupReq"), 14);
+  EXPECT_EQ(cu_cp_value(provider, "SM.PDUSessionSetupSucc"), 12);
+  // One failure per report: the cumulative count is the same in both, thus none in the period.
+  EXPECT_EQ(cu_cp_value(provider, "SM.PDUSessionSetupFail"), 0);
+  EXPECT_EQ(cu_cp_value(provider, "MM.HoPrepInterReq"), 14);
+  EXPECT_EQ(cu_cp_value(provider, "MM.HoPrepInterSucc"), 12);
+  EXPECT_EQ(cu_cp_value(provider, "MM.HoResAlloInterReq"), 10);
+  EXPECT_EQ(cu_cp_value(provider, "MM.HoResAlloInterSucc"), 8);
+  EXPECT_EQ(cu_cp_value(provider, "MM.HoExeInterReq"), 6);
+  EXPECT_EQ(cu_cp_value(provider, "MM.HoExeInterSucc"), 4);
+  EXPECT_EQ(cu_cp_value(provider, "MM.HoExeIntraReq"), 18);
+  EXPECT_EQ(cu_cp_value(provider, "MM.HoExeIntraSucc"), 16);
+  EXPECT_EQ(cu_cp_value(provider, "MM.HoPrepIntraReq"), 22);
+  EXPECT_EQ(cu_cp_value(provider, "MM.HoPrepIntraSucc"), 20);
+  EXPECT_EQ(cu_cp_value(provider, "MM.ConfigInterReqChoUes"), 24);
+  EXPECT_EQ(cu_cp_value(provider, "MM.ConfigIntraReqChoUes"), 26);
+  EXPECT_EQ(cu_cp_value(provider, "MM.ChoExeIntraSucc"), 28);
+  provider.end_collection(7);
+
+  // The next report of the stream counts from the previous one.
+  metrics->report_metrics(cu_cp_report(4));
+  provider.begin_collection(7);
+  EXPECT_EQ(cu_cp_value(provider, "MM.HoPrepInterReq"), 7);
+  EXPECT_EQ(cu_cp_value(provider, "PAG.ReceivedNbrCnInitiated"), 10);
+  provider.end_collection(7);
+  // Nothing happened since.
+  provider.begin_collection(7);
+  EXPECT_EQ(cu_cp_value(provider, "MM.HoPrepInterReq"), 0);
+  provider.end_collection(7);
+
+  // A read outside a collection states the totals since the provider started.
+  EXPECT_EQ(cu_cp_value(provider, "MM.HoPrepInterReq"), 28);
+  provider.stop_stream(7);
+}
+
+// The CU-CP keeps the counters of a DU while it is connected: a DU that leaves takes its counts away from the report,
+// and comes back from zero. The counts of the node never go down.
+TEST_F(e2sm_kpm_cu_cp_meas_provider_metrics_test, a_du_that_leaves_and_comes_back_takes_no_count_away)
+{
+  e2sm_kpm_cu_cp_meas_provider_impl& provider = *cu_cp_meas_provider;
+  cu_cp_metrics_report               two_dus  = cu_cp_report(2);
+  two_dus.dus.push_back(two_dus.dus[0]);
+  two_dus.dus[1].id = int_to_gnb_du_id(2);
+  metrics->report_metrics(two_dus);
+  EXPECT_EQ(cu_cp_value(provider, "RRC.ResumeAtt"), 8);
+
+  // DU 2 left, DU 1 counted two more attempts.
+  metrics->report_metrics(cu_cp_report(3));
+  EXPECT_EQ(cu_cp_value(provider, "RRC.ResumeAtt"), 10);
+
+  // DU 2 is back with one attempt since its restart.
+  cu_cp_metrics_report back = cu_cp_report(3);
+  back.dus.push_back(cu_cp_report(0).dus[0]);
+  back.dus[1].id = int_to_gnb_du_id(2);
+  back.dus[1].rrc_metrics.attempted_rrc_connection_resumes.increase(resume_cause_t::mo_sig);
+  metrics->report_metrics(back);
+  EXPECT_EQ(cu_cp_value(provider, "RRC.ResumeAtt"), 11);
+}
+
+// The label sliceID selects the PDU sessions of an S-NSSAI (TS 28.552, Section 5.1.1.5.1, subcounter per S-NSSAI).
+TEST_F(e2sm_kpm_cu_cp_meas_provider_metrics_test, the_pdu_session_counters_are_counted_per_s_nssai)
+{
+  e2sm_kpm_cu_cp_meas_provider_impl& provider = *cu_cp_meas_provider;
+  metrics->report_metrics(cu_cp_report(2));
+  const s_nssai_t embb{slice_service_type{1}, {}};
+  const s_nssai_t urllc{slice_service_type{2}, slice_differentiator::create(0x123456).value()};
+  const s_nssai_t urllc_without_sd{slice_service_type{2}, {}};
+  EXPECT_EQ(cu_cp_value(provider, "SM.PDUSessionSetupReq", cu_cp_label(embb)), 10);
+  EXPECT_EQ(cu_cp_value(provider, "SM.PDUSessionSetupSucc", cu_cp_label(embb)), 8);
+  EXPECT_EQ(cu_cp_value(provider, "SM.PDUSessionSetupReq", cu_cp_label(urllc)), 4);
+  EXPECT_EQ(cu_cp_value(provider, "SM.PDUSessionSetupReq", cu_cp_label(urllc_without_sd)), 0)
+      << "An S-NSSAI without SD is not one with an SD";
+  EXPECT_EQ(cu_cp_value(provider, "SM.PDUSessionSetupReq"), 14);
+
+  // The failures carry no S-NSSAI label in the catalogue, and no counter takes a 5QI or PLMN label.
+  meas_type_c fail;
+  fail.set_meas_name().from_string("SM.PDUSessionSetupFail");
+  EXPECT_FALSE(provider.is_metric_supported(fail, cu_cp_label(embb)[0].meas_label, E2_NODE_LEVEL, false));
+  meas_type_c req;
+  req.set_meas_name().from_string("SM.PDUSessionSetupReq");
+  EXPECT_FALSE(provider.is_metric_supported(
+      req, cu_cp_label(std::nullopt, plmn_identity::test_value())[0].meas_label, E2_NODE_LEVEL, false));
+  // The counters are counts of the node.
+  EXPECT_FALSE(provider.is_metric_supported(req, cu_cp_label(embb)[0].meas_label, UE_LEVEL, false));
+}
+
+// The numbers of RRC connections are those of the last metrics period of the CU-CP; plmnID selects the DUs whose
+// cells all serve the PLMN.
+TEST_F(e2sm_kpm_cu_cp_meas_provider_metrics_test, the_connection_counts_select_the_dus_of_a_plmn)
+{
+  e2sm_kpm_cu_cp_meas_provider_impl& provider = *cu_cp_meas_provider;
+  const plmn_identity                home     = plmn_identity::test_value();
+  const plmn_identity                other    = plmn_identity::parse("00102").value();
+  cu_cp_metrics_report               report;
+  report.dus.resize(3);
+  for (unsigned i = 0; i != 3; ++i) {
+    report.dus[i].id                                    = int_to_gnb_du_id(i + 1);
+    report.dus[i].rrc_metrics.mean_nof_rrc_connections  = 10 * (i + 1);
+    report.dus[i].rrc_metrics.max_nof_rrc_connections   = 11 * (i + 1);
+    report.dus[i].rrc_metrics.mean_nof_inactive_rrc_connections = i + 1;
+    report.dus[i].rrc_metrics.max_nof_inactive_rrc_connections  = 2 * (i + 1);
+  }
+  report.dus[0].cells = {{nr_cell_global_id_t{home, nr_cell_identity::create(1).value()}, pci_t{1}}};
+  report.dus[1].cells = {{nr_cell_global_id_t{home, nr_cell_identity::create(2).value()}, pci_t{2}}};
+  report.dus[2].cells = {{nr_cell_global_id_t{other, nr_cell_identity::create(3).value()}, pci_t{3}}};
+  metrics->report_metrics(report);
+
+  EXPECT_EQ(cu_cp_value(provider, "RRC.ConnMean"), 60);
+  EXPECT_EQ(cu_cp_value(provider, "RRC.ConnMean", cu_cp_label(std::nullopt, home)), 30);
+  EXPECT_EQ(cu_cp_value(provider, "RRC.ConnMean", cu_cp_label(std::nullopt, other)), 30);
+  EXPECT_EQ(cu_cp_value(provider, "RRC.ConnMax", cu_cp_label(std::nullopt, home)), 22);
+  EXPECT_EQ(cu_cp_value(provider, "RRC.InactiveConnMax"), 6);
+
+  meas_type_c inactive_mean;
+  inactive_mean.set_meas_name().from_string("RRC.InactiveConnMean");
+  std::vector<meas_record_item_c> items;
+  ASSERT_TRUE(provider.get_meas_data(inactive_mean, cu_cp_label(std::nullopt, home), {}, std::nullopt, items));
+  ASSERT_EQ(items.size(), 1U);
+  ASSERT_EQ(items[0].type(), meas_record_item_c::types::real);
+  EXPECT_DOUBLE_EQ(items[0].real().value, 3.0);
+
+  // A DU with cells of two PLMNs cannot be split by PLMN.
+  report.dus[2].cells.push_back({nr_cell_global_id_t{home, nr_cell_identity::create(4).value()}, pci_t{4}});
+  metrics->report_metrics(report);
+  meas_type_c mean;
+  mean.set_meas_name().from_string("RRC.ConnMean");
+  items.clear();
+  ASSERT_TRUE(provider.get_meas_data(mean, cu_cp_label(std::nullopt, home), {}, std::nullopt, items));
+  ASSERT_EQ(items.size(), 1U);
+  EXPECT_EQ(items[0].type(), meas_record_item_c::types::no_value);
+}
+

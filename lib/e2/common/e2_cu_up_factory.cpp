@@ -12,6 +12,8 @@
 #include "e2sm/e2sm_kpm/e2sm_kpm_impl.h"
 #include "ocudu/adt/format.h"
 #include "ocudu/e2/e2_agent_dependencies.h"
+#include "ocudu/e2/e2sm/e2sm_core_adapter.h"
+#include "ocudu/e2/e2sm/kpm_function_core.h"
 
 using namespace ocudu;
 
@@ -33,16 +35,10 @@ ocudu::create_e2_cu_up_agent(const e2ap_config&                                 
 
   // E2SM-KPM
   if (e2ap_cfg_.e2sm_kpm_enabled) {
-    auto e2sm_kpm_meas_provider = std::make_unique<e2sm_kpm_cu_up_meas_provider_impl>();
-    std::unique_ptr<e2sm_kpm_asn1_packer> e2sm_kpm_packer =
-        std::make_unique<e2sm_kpm_asn1_packer>(*e2sm_kpm_meas_provider);
-    std::unique_ptr<e2sm_kpm_impl> e2sm_kpm_iface =
-        std::make_unique<e2sm_kpm_impl>(logger, *e2sm_kpm_packer, *e2sm_kpm_meas_provider);
-    e2_metrics_->connect_e2_cu_meas_provider(std::move(e2sm_kpm_meas_provider));
-    dependencies.e2sm_modules.emplace_back(e2sm_module{e2sm_kpm_asn1_packer::ran_func_id,
-                                                       e2sm_kpm_asn1_packer::oid,
-                                                       std::move(e2sm_kpm_packer),
-                                                       std::move(e2sm_kpm_iface)});
+    auto kpm_core = create_cu_up_kpm_function_core(kpm_function_core_config{timers_, nullptr});
+    e2_metrics_->connect_e2_cu_meas_provider(make_kpm_metrics_forwarder(kpm_core));
+    dependencies.e2sm_modules.push_back(
+        create_e2sm_core_module(e2sm_kpm_asn1_packer::ran_func_id, std::move(kpm_core), e2_exec_, logger));
   }
 
   // E2SM-RC

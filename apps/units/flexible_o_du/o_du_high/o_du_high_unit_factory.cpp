@@ -25,6 +25,7 @@
 #include "ocudu/du/du_high/o_du_high_factory.h"
 #include "ocudu/du/du_update_config_helpers.h"
 #include "ocudu/e2/e2_du_metrics_connector.h"
+#include "ocudu/e2/e2sm/kpm_function_core.h"
 #include "ocudu/ocudulog/ocudulog.h"
 #include "ocudu/scheduler/config/pucch_resource_generator.h"
 #include "ocudu/scheduler/slot_control/slot_control.h"
@@ -86,7 +87,8 @@ static bool is_du_metrics_enabled(const du_high_unit_metrics_config& metrics)
 static void add_rlc_metrics_consumers(app_services::metrics_channel<rlc_metrics_impl>& rlc_metrics_channel,
                                       app_services::remote_server_metrics_gateway*     remote_metrics_gateway,
                                       const o_du_high_unit_config&                     o_du_high_unit_cfg,
-                                      e2_du_metrics_notifier&                          e2_notifier)
+                                      e2_du_metrics_notifier&                          e2_notifier,
+                                      bool                                             kpm_shared)
 {
   const app_helpers::metrics_config& metrics_config = o_du_high_unit_cfg.du_high_cfg.config.metrics.common_metrics_cfg;
 
@@ -101,7 +103,7 @@ static void add_rlc_metrics_consumers(app_services::metrics_channel<rlc_metrics_
     rlc_metrics_channel.add_consumer(std::make_unique<rlc_metrics_consumer_json>(*remote_metrics_gateway));
   }
 
-  if (o_du_high_unit_cfg.e2_cfg.base_cfg.enable_unit_e2) {
+  if (o_du_high_unit_cfg.e2_cfg.base_cfg.enable_unit_e2 or kpm_shared) {
     rlc_metrics_channel.add_consumer(std::make_unique<rlc_metrics_consumer_e2>(e2_notifier));
   }
 }
@@ -113,7 +115,8 @@ static void add_du_metrics_consumers(
                                                  metrics_subcommands,
     app_services::remote_server_metrics_gateway* remote_metrics_gateway,
     const o_du_high_unit_config&                 o_du_high_unit_cfg,
-    e2_du_metrics_notifier&                      e2_notifier)
+    e2_du_metrics_notifier&                      e2_notifier,
+    bool                                         kpm_shared)
 {
   const app_helpers::metrics_config& metrics_config = o_du_high_unit_cfg.du_high_cfg.config.metrics.common_metrics_cfg;
 
@@ -134,7 +137,7 @@ static void add_du_metrics_consumers(
   }
 
   // Connect E2 agent to DU Scheduler UE metrics.
-  if (o_du_high_unit_cfg.e2_cfg.base_cfg.enable_unit_e2) {
+  if (o_du_high_unit_cfg.e2_cfg.base_cfg.enable_unit_e2 or kpm_shared) {
     du_metrics_channel.add_consumer(std::make_unique<du_metrics_consumer_e2>(e2_notifier));
   }
 }
@@ -161,16 +164,28 @@ static o_du_high_metrics build_o_du_high_metrics(const o_du_high_unit_config&   
 
   o_du_high_metrics metrics;
 
+  const bool kpm_shared = dependencies.kpm_core != nullptr;
+  if (kpm_shared and
+      not(o_du_high_unit_cfg.e2_cfg.base_cfg.enable_unit_e2 and o_du_high_unit_cfg.e2_cfg.base_cfg.e2sm_kpm_enabled)) {
+    dependencies.e2_metric_connectors.get_e2_metrics_interface(0).connect_e2_du_meas_provider(
+        make_kpm_metrics_forwarder(dependencies.kpm_core));
+  }
+
   if (is_du_metrics_enabled(du_hi_cfg.metrics)) {
     auto& channel = app_services::make_channel<du_metrics_impl>(metrics.channels);
-    add_du_metrics_consumers(
-        channel, metrics.metrics_subcommands, dependencies.remote_metrics_gateway, o_du_high_unit_cfg, e2_notifier);
+    add_du_metrics_consumers(channel,
+                             metrics.metrics_subcommands,
+                             dependencies.remote_metrics_gateway,
+                             o_du_high_unit_cfg,
+                             e2_notifier,
+                             kpm_shared);
     metrics.du_notifier = &channel.emplace_producer<du_metrics_producer_impl>(channel);
   }
 
   if (du_hi_cfg.metrics.layers_cfg.enable_rlc) {
     auto& channel = app_services::make_channel<rlc_metrics_impl>(metrics.channels);
-    add_rlc_metrics_consumers(channel, dependencies.remote_metrics_gateway, o_du_high_unit_cfg, e2_notifier);
+    add_rlc_metrics_consumers(
+        channel, dependencies.remote_metrics_gateway, o_du_high_unit_cfg, e2_notifier, kpm_shared);
     metrics.rlc_notifier = &channel.emplace_producer<rlc_metrics_producer_impl>(channel);
   }
 
@@ -204,7 +219,8 @@ static odu::o_du_high_dependencies build_o_du_high_dependencies(const o_du_high_
       .e2_du_metric_iface = is_e2_enabled ? &dependencies.e2_metric_connectors.get_e2_metrics_interface(0) : nullptr,
       .e2sm_dapp_bridge   = dependencies.e2sm_dapp_bridge,
       .llc_service        = dependencies.llc_service,
-      .slice_policy       = dependencies.slice_policy};
+      .slice_policy       = dependencies.slice_policy,
+      .kpm_core           = dependencies.kpm_core};
 }
 
 /// Creates the E2AP configuration if it is enabled.

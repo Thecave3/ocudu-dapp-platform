@@ -77,8 +77,8 @@ public:
   /// Called when cell is deactivated.
   virtual void stop() = 0;
 
-  /// Fills the slice and UE lists of the snapshot of a slot that the cell completed.
-  virtual void fill_slot_snapshot(slot_point sl_tx, slot_snapshot& snapshot) = 0;
+  /// Fills the slice list and, when asked, the UE list of the snapshot of a slot that the cell completed.
+  virtual void fill_slot_snapshot(slot_point sl_tx, slot_snapshot& snapshot, bool with_ues) = 0;
 
   /// Fills the UE and logical channel lists of the lower layers snapshot of a slot that the cell completed.
   virtual void fill_lower_layers_snapshot(slot_point sl_tx, slot_lower_layers_snapshot& snapshot) = 0;

@@ -56,10 +56,12 @@
 #ifdef OCUDU_DAPP_APP_SERVICE_SCTP_E3
 #include "dapp_e2sm_bridge.h"
 #include "ocudu/dapp/e3/e3ap_sctp_server.h"
+#include "ocudu/dapp/e3/telemetry_publisher.h"
+#include "ocudu/e2/e2sm/kpm_function_core.h"
 #include "ocudu/instrumentation/seams/seam_drain_worker.h"
+#include "ocudu/ran_functions/e3_core_function.h"
 #include "ocudu/ran_functions/llc/e3sm_llc_function.h"
 #include "ocudu/scheduler/slot_control/slot_control.h"
-#include "ocudu/dapp/e3/telemetry_publisher.h"
 #endif
 #endif
 
@@ -1805,6 +1807,14 @@ dapp_service_create_result dapp_service::create(dapp_service_config config) noex
         // RAN function 13. It is left out when the core has no source for any of its reports.
         if (auto function = llc::create_e3sm_llc_function(
                 {.service = config.llc_service, .control_enabled = config.e3ap_sctp->llc_control})) {
+          e3ap.ran_functions.push_back(std::move(function));
+        }
+      }
+      if (config.e3ap_sctp->kpm && config.kpm_core != nullptr) {
+        // RAN function 14: the E3 adapter of the KPM core that the E2 agent of the DU also serves.
+        if (auto function = ran_functions::create_e3_core_function({.ran_function_id   = e3sm_kpm_ran_function_id,
+                                                                    .ran_function_name = e3sm_kpm_ran_function_name,
+                                                                    .core              = config.kpm_core})) {
           e3ap.ran_functions.push_back(std::move(function));
         }
       }

@@ -39,6 +39,7 @@ from collections import deque
 from dataclasses import dataclass, field
 from typing import Callable, Dict, Iterable, Iterator, List, Optional, Sequence, Tuple, Union
 
+from . import kpm as e3kpm
 from . import llc as e3llc
 from . import management as mgmt
 from . import ran_events
@@ -1082,6 +1083,10 @@ class E3Client:
             # E3SM-LLC has a codec of its own: the O-RAN module of E2SM-LLC.
             indication = e3llc.decode_indication(payload, body.get("telemetryIdentifier"))
             indication.sequence = sequence
+        elif service_model == e3kpm.SERVICE_MODEL_KPM:
+            # E3SM-KPM carries the octets of E2SM-KPM, which are decoded when the O-RAN module is at hand.
+            indication = e3kpm.decode_indication(payload, body.get("telemetryIdentifier"))
+            indication.sequence = sequence
         elif service_model not in (SERVICE_MODEL_TELEMETRY, ""):
             # Another service model, for example a compatibility function: its octets go to the caller.
             indication = RawIndication(body.get("telemetryIdentifier"), function_id, bytes(payload))
@@ -1236,6 +1241,9 @@ class E3Client:
             function.data = e3rc.decode_function_data(self.codec, data)
         elif function.service_model == SERVICE_MODEL_ISAC and data:
             function.data = isac.decode_function_data(self.codec, data)
+        elif function.service_model == e3kpm.SERVICE_MODEL_KPM and data:
+            # The E2SM-KPM RAN function description; None when the O-RAN module is not at hand.
+            function.data = e3kpm.decode_function_data(data)
         elif function.service_model == e3llc.SERVICE_MODEL_LLC and data:
             try:
                 function.data = e3llc.decode_function_data(data)

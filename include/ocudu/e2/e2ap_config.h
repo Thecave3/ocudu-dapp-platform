@@ -22,6 +22,7 @@ namespace ocudu {
 
 class e2_connection_client;
 class e2_du_metrics_interface;
+class du_kpm_function_core;
 class task_executor;
 class e2_node_component_config_provider;
 
@@ -90,6 +91,9 @@ struct e2ap_dependencies {
   /// Core of the slice-level PRB quota, shared with the E3 agent and the operator commands of the node. The DU agent
   /// needs it to serve E2SM-RC and E2SM-CCC.
   std::shared_ptr<ran_functions::slice_policy_service> slice_policy = {};
+  /// Core of the KPM Monitor RAN function of the DU, shared with the E3 agent of the node. When null, a DU agent
+  /// that serves E2SM-KPM creates its own.
+  std::shared_ptr<du_kpm_function_core> kpm_core = {};
   /// RAN function cores that the agent serves besides the service models that its configuration enables.
   std::vector<e2sm_function_core> function_cores = {};
 };

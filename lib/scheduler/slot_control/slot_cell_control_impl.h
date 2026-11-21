@@ -103,6 +103,8 @@ public:
   }
   void subscribe_snapshot() noexcept override;
   void unsubscribe_snapshot() noexcept override;
+  void                   subscribe_snapshot(slot_snapshot_detail detail) noexcept override;
+  void                   unsubscribe_snapshot(slot_snapshot_detail detail) noexcept override;
   bool                   read_snapshot(slot_snapshot& snapshot) const noexcept override;
   uint64_t               nof_snapshots() const noexcept override { return snapshot_seq.load(); }
   bool                   read_snapshot(uint64_t number, slot_snapshot& snapshot) const noexcept override;
@@ -173,6 +175,17 @@ public:
 
   /// Returns true if the snapshot of the slot has a reader.
   bool snapshot_armed() const noexcept { return snapshot_readers.load(std::memory_order_relaxed) != 0; }
+
+  /// Returns the highest level of the snapshot that a reader needs. For a cell whose snapshot is armed.
+  slot_snapshot_detail snapshot_detail() const noexcept
+  {
+    for (unsigned level = nof_slot_snapshot_details; level-- > 1;) {
+      if (detail_readers[level].load(std::memory_order_relaxed) != 0) {
+        return static_cast<slot_snapshot_detail>(level);
+      }
+    }
+    return slot_snapshot_detail::summary;
+  }
 
   /// \brief Opens the snapshot of the slot for writing and returns it.
   ///
@@ -389,6 +402,8 @@ private:
   alignas(64) std::atomic<uint32_t> clock_seq{0};
   /// Number of readers of the snapshots. Written by the consumers only.
   std::atomic<uint32_t> snapshot_readers{0};
+  /// Number of readers of the snapshots by the level that they need. Written by the consumers only.
+  std::array<std::atomic<uint32_t>, nof_slot_snapshot_details> detail_readers{};
   /// Period of the lower layers snapshots in slots, or zero. Written by its owner only.
   std::atomic<uint32_t> lower_layers_period{0};
   clock_entry           clock[2];

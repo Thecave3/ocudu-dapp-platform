@@ -115,6 +115,18 @@ o_du_high_impl::~o_du_high_impl()
   if (slice_policy != nullptr) {
     slice_policy->set_store(nullptr);
   }
+  if (kpm_core != nullptr) {
+    kpm_core->set_ue_id_translator(nullptr);
+  }
+}
+
+void o_du_high_impl::set_kpm_core(std::shared_ptr<du_kpm_function_core> core)
+{
+  ocudu_assert(du_hi, "Invalid DU high");
+  kpm_core = std::move(core);
+  if (kpm_core != nullptr) {
+    kpm_core->set_ue_id_translator(&du_hi->get_f1ap_ue_id_translator());
+  }
 }
 
 void o_du_high_impl::set_slice_policy(std::shared_ptr<ran_functions::slice_policy_service> service)

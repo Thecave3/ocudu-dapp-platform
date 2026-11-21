@@ -8,6 +8,7 @@ does not turn noisy single-host performance ordering into a conformance rule.
 """
 import argparse
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -81,10 +82,15 @@ EXPECTED_SKIP_TESTS = {"dapp_e3ap_libe3.e2e_sctp", "dapp_e3ap_libe3.e2e_zmq"}
 # only while its condition holds, so that coverage the gate needs cannot disappear behind it.
 # - The libe3 cases of the Spectrum service model run with a libe3 dApp in dapp_e3ap_libe3[_shared].spectrum_sm, which
 #   the gate runs too; the copy without one skips them.
+# - The octets of an E2SM-KPM subscription are checked against the O-RAN module, which the tree does not ship
+#   (OCUDU_E2SM_KPM_ASN1 names a copy); without it that case skips.
 BY_DESIGN_SKIPS = {
     "dapp_e3ap_python.spectrum_sm": (
         "needs --server and --libe3-dapp (a build with OCUDU_DAPP_LIBE3_INTEROP=ON)",
         lambda executed: {"dapp_e3ap_libe3.spectrum_sm", "dapp_e3ap_libe3_shared.spectrum_sm"} <= executed),
+    "dapp_e3ap_python.kpm": (
+        "set OCUDU_E2SM_KPM_ASN1 to the E2SM-KPM ASN.1 module, which the tree does not ship",
+        lambda executed: not os.environ.get("OCUDU_E2SM_KPM_ASN1")),
 }
 
 

@@ -16,8 +16,9 @@ itself (``o-ran-wg3-e2sm-llc.asn``, shipped with its licence in ``schema/o-ran``
             print(buffer.ue.rnti, buffer.lcid, buffer.buffer_bytes, buffer.time_to_live_ms)
 
 What the RAN serves is in the function definition (``client.ran_function(SERVICE_MODEL_LLC).data``).
-OCUDU serves REPORT style 2 (DL RLC buffer status, DL HARQ statistics, slot time stamp) and REPORT
-style 1 for CSI; it refuses SRS copies and the DL PDCP buffer status. See ``docs/e2/e2sm_llc.md``.
+OCUDU serves REPORT style 2 (DL RLC buffer status, DL HARQ statistics, slot time stamp, and the DL
+PDCP buffer status in a gNB that runs the CU-UP with the DU) and REPORT style 1 for CSI; it refuses SRS
+copies. See ``docs/e2/e2sm_llc.md``.
 
 The CONTROL services, when the RAN gives dApps the authority (``control_ids`` of the function is then
 ``[1, 2]``): a dApp takes DL logical channels of a UE from the scheduler of the DU (style 1) and
@@ -358,6 +359,23 @@ class RlcBuffer:
 
 
 @dataclass(frozen=True)
+class PdcpBuffer:
+    """DL PDCP buffer status of one DRB of a UE."""
+
+    ue: UeId
+    drb_id: int
+    #: Bytes of the SDUs of the PDCP TX window.
+    buffer_bytes: int
+    #: Head-of-line time to live in units of 0.5 ms, as received (0..1032).
+    time_to_live: int
+    slot: Optional[SlotTimeStamp] = None
+
+    @property
+    def time_to_live_ms(self) -> float:
+        return self.time_to_live / 2.0
+
+
+@dataclass(frozen=True)
 class HarqStatistics:
     """DL HARQ feedback counts of one codeword of a UE since the previous report."""
 
@@ -404,6 +422,7 @@ class LlcIndication:
     #: Slot of the copied information (REPORT style 1), or of the first measurement.
     slot: Optional[SlotTimeStamp] = None
     rlc_buffers: List[RlcBuffer] = field(default_factory=list)
+    pdcp_buffers: List[PdcpBuffer] = field(default_factory=list)
     harq_statistics: List[HarqStatistics] = field(default_factory=list)
     csi_reports: List[CsiReport] = field(default_factory=list)
     #: The slot time stamp measurements: the slot at the time the RAN made the indication.
@@ -477,6 +496,13 @@ def decode_e2sm_indication(header: bytes, message: bytes, codec: Optional[LlcCod
                 for bearer in ue["dlRlcUeBearers-List"]:
                     out.rlc_buffers.append(
                         RlcBuffer(ue_id, int(bearer["lcID"]), int(bearer["dlRlcBufferOccupancy"]), int(bearer["dlRlcHolTimeToLive"]), stamp)
+                    )
+        elif measurement == "dlPdcpBufferStatus":
+            for ue in value["dlPdcpUeIdentifiers-List"]:
+                ue_id = UeId.from_asn(ue["ueID"])
+                for bearer in ue["dlPdcpUeBearers-List"]:
+                    out.pdcp_buffers.append(
+                        PdcpBuffer(ue_id, int(bearer["drbID"]), int(bearer["dlPdcpBufferOccupancy"]), int(bearer["dlPdcpHolTimeToLive"]), stamp)
                     )
         elif measurement == "dlHarqStatistics":
             for ue in value["dlHarqUeIdentifier-List"]:

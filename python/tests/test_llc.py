@@ -40,6 +40,7 @@ GOLDEN = {
     "indication_header_plain": ("E2SM-LLC-IndicationHeader", "00"),
     "indication_header_condition": ("E2SM-LLC-IndicationHeader", "10012b"),
     "indication_rlc_harq_stamp": ("E2SM-LLC-IndicationMessage", "2080020133ecc6c220800000000000010c0007010c0046010000f11000066c0010020001000003ff060301e2400002583e0500ffffffff00000008000800080200ff00040800020133ecc6c220800000004000010c0007010c0046010000f11000066c0010000203b601300102010001000100080008400100017f020080030080000101030100000001010102010301040105010600020221ecc6c2208000000060"),
+    "indication_pdcp_buffer_status": ("E2SM-LLC-IndicationMessage", "2000020133ecc6c2208000000020000008000701000205dc0000143e01000003ff"),
     "indication_harq_statistics": ("E2SM-LLC-IndicationMessage", "2000020133ecc6c220800000004000010c0007010c0046010000f11000066c0010000203b601300102010001000100080008400100017f0200800300800001010301000000010101020103010401050106"),
     "indication_csi_pusch_two_parts": ("E2SM-LLC-IndicationMessage", "00006428ecc6c220800000004000010800074050012f12a55ac081000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f2040010108ff018400084000010200"),
     "e3_subscription_periodic_all_measurements": ("E3LLC-SubscriptionData", "0003200009080001024000020230"),
@@ -191,6 +192,14 @@ class LlcCodecTests(unittest.TestCase):
             self.codec.decode("E3LLC-ControlData", llc.control_data(llc.control_header(2), message)),
             {"controlHeader": llc.control_header(2), "controlMessage": message},
         )
+
+    def test_pdcp_buffer_status_decodes_field_by_field(self):
+        indication = llc.decode_e2sm_indication(golden("indication_header_plain"), golden("indication_pdcp_buffer_status"))
+        self.assertEqual(indication.rlc_buffers, [])
+        self.assertEqual([(b.ue.gnb_cu_ue_f1ap_id, b.drb_id, b.buffer_bytes, b.time_to_live) for b in indication.pdcp_buffers],
+                         [(7, 1, 1500, 20), (7, 32, 0, 1023)])
+        self.assertEqual(indication.pdcp_buffers[0].time_to_live_ms, 10.0)
+        self.assertEqual((indication.slot.sfn, indication.slot.slot), (513, 19))
 
     def test_measurements_decode_field_by_field(self):
         indication = llc.decode_indication(golden("e3_indication_measurements"), 2)

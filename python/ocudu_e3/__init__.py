@@ -34,7 +34,9 @@ from .e3ap import (
     XAppControlAction,
     XAppControlAnswer,
 )
+from . import kpm
 from . import llc
+from .kpm import KpmIndication
 from .llc import LlcIndication
 from .radio_time import RadioTime, TimeAlignment
 from .shared_region import ReadCounters

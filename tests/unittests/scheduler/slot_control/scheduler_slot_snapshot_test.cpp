@@ -154,4 +154,82 @@ TEST_F(scheduler_slot_snapshot_test, snapshot_matches_the_decision_of_every_slot
   EXPECT_GT(nof_ul_grants_seen, 0U);
 }
 
+TEST_F(scheduler_slot_snapshot_test, the_snapshot_holds_the_level_that_its_readers_need)
+{
+  add_slice_ue(get_nssai(1, 1));
+  const rnti_t ul_rnti = add_slice_ue(get_nssai(1, 2));
+
+  const auto run_loaded_slot = [this, ul_rnti](unsigned n) {
+    push_dl_buffer_state(dl_buffer_state_indication_message{to_du_ue_index(0), LCID_MIN_DRB, 20000});
+    if (n % 5 == 0) {
+      ul_bsr_indication_message bsr{to_du_cell_index(0), to_du_ue_index(1), ul_rnti, bsr_format::SHORT_BSR, {}};
+      bsr.reported_lcgs.push_back(ul_bsr_lcg_report{uint_to_lcg_id(2), 8000});
+      push_bsr(bsr);
+    }
+    run_slot();
+  };
+  const auto rbs_of_results = [this](unsigned& dl, unsigned& ul) {
+    const sched_result_copy& result = *last_sched_result();
+    dl                              = 0;
+    ul                              = 0;
+    for (const dl_msg_alloc& grant : result.dl.ue_grants) {
+      dl += grant.pdsch_cfg.rbs.type1().length();
+    }
+    for (const ul_sched_info& grant : result.ul.puschs) {
+      ul += grant.pusch_cfg.rbs.type1().length();
+    }
+  };
+
+  // Summary: the header with the RBs in use, and no list.
+  control->subscribe_snapshot(slot_snapshot_detail::summary);
+  unsigned slots_with_dl = 0;
+  unsigned slots_with_ul = 0;
+  for (unsigned n = 0; n != 60; ++n) {
+    run_loaded_slot(n);
+    ASSERT_TRUE(control->read_snapshot(*snapshot));
+    unsigned dl = 0;
+    unsigned ul = 0;
+    rbs_of_results(dl, ul);
+    EXPECT_EQ(snapshot->detail, slot_snapshot_detail::summary);
+    EXPECT_EQ(to_slot_point_extended(snapshot->clock.slot).without_hyper_sfn(), last_result_slot());
+    EXPECT_EQ(snapshot->cell_nof_dl_rbs, cell_cfg().nof_dl_prbs);
+    EXPECT_EQ(snapshot->dl_rbs_used, dl) << "slot " << n;
+    EXPECT_EQ(snapshot->ul_rbs_used, ul) << "slot " << n;
+    EXPECT_EQ(snapshot->nof_dl_grants, 0U);
+    EXPECT_EQ(snapshot->nof_ul_grants, 0U);
+    EXPECT_EQ(snapshot->nof_slices, 0U);
+    EXPECT_EQ(snapshot->nof_ues, 0U);
+    slots_with_dl += dl != 0 ? 1 : 0;
+    slots_with_ul += ul != 0 ? 1 : 0;
+  }
+  EXPECT_GT(slots_with_dl, 10U);
+  EXPECT_GT(slots_with_ul, 0U);
+
+  // Grants: the slice and grant lists, and still no UE row.
+  control->subscribe_snapshot(slot_snapshot_detail::grants);
+  for (unsigned n = 0; n != 20; ++n) {
+    run_loaded_slot(n);
+    ASSERT_TRUE(control->read_snapshot(*snapshot));
+    EXPECT_EQ(snapshot->detail, slot_snapshot_detail::grants);
+    EXPECT_EQ(snapshot->nof_dl_grants, last_sched_result()->dl.ue_grants.size());
+    EXPECT_EQ(snapshot->nof_slices, 4U);
+    EXPECT_EQ(snapshot->nof_ues, 0U);
+  }
+
+  // A reader of the full snapshot adds the UE rows; when it leaves they go again.
+  control->subscribe_snapshot();
+  run_loaded_slot(1);
+  ASSERT_TRUE(control->read_snapshot(*snapshot));
+  EXPECT_EQ(snapshot->detail, slot_snapshot_detail::full);
+  EXPECT_EQ(snapshot->nof_ues, 2U);
+  control->unsubscribe_snapshot();
+  run_loaded_slot(1);
+  ASSERT_TRUE(control->read_snapshot(*snapshot));
+  EXPECT_EQ(snapshot->detail, slot_snapshot_detail::grants);
+  EXPECT_EQ(snapshot->nof_ues, 0U);
+
+  control->unsubscribe_snapshot(slot_snapshot_detail::grants);
+  control->unsubscribe_snapshot(slot_snapshot_detail::summary);
+}
+
 } // namespace

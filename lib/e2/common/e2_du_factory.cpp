@@ -22,6 +22,7 @@
 #include "e2sm/e2sm_rc/e2sm_rc_impl.h"
 #include "ocudu/e2/e2_agent_dependencies.h"
 #include "ocudu/e2/e2sm/e2sm_core_adapter.h"
+#include "ocudu/e2/e2sm/kpm_function_core.h"
 
 using namespace ocudu;
 
@@ -40,17 +41,16 @@ std::unique_ptr<e2_agent> ocudu::create_e2_du_agent(const e2ap_config& e2ap_cfg_
     ocudu_assert(dependencies.f1ap_ue_id_translator, "Invalid F1AP UE id translator");
     ocudu_assert(dependencies.e2_metrics_var, "Invalid E2 metrics");
 
-    auto e2sm_kpm_meas_provider = std::make_unique<e2sm_kpm_du_meas_provider_impl>(*dependencies.f1ap_ue_id_translator);
-    auto e2sm_kpm_packer        = std::make_unique<e2sm_kpm_asn1_packer>(*e2sm_kpm_meas_provider);
-    auto e2sm_kpm_iface =
-        std::make_unique<e2sm_kpm_impl>(dependencies.logger, *e2sm_kpm_packer, *e2sm_kpm_meas_provider);
-
-    dependencies.e2_metrics_var->connect_e2_du_meas_provider(std::move(e2sm_kpm_meas_provider));
-
-    agent_dependencies.e2sm_modules.emplace_back(e2sm_module{e2sm_kpm_asn1_packer::ran_func_id,
-                                                             e2sm_kpm_asn1_packer::oid,
-                                                             std::move(e2sm_kpm_packer),
-                                                             std::move(e2sm_kpm_iface)});
+    // The KPM core is the one of the node when the application shares it with its E3 agent. An agent on its own
+    // creates the core, on its own timers and executor.
+    std::shared_ptr<du_kpm_function_core> kpm_core = dependencies.kpm_core;
+    if (kpm_core == nullptr) {
+      kpm_core = create_du_kpm_function_core(kpm_function_core_config{dependencies.timers, nullptr});
+    }
+    kpm_core->set_ue_id_translator(dependencies.f1ap_ue_id_translator);
+    dependencies.e2_metrics_var->connect_e2_du_meas_provider(make_kpm_metrics_forwarder(kpm_core));
+    agent_dependencies.e2sm_modules.push_back(create_e2sm_core_module(
+        e2sm_kpm_asn1_packer::ran_func_id, std::move(kpm_core), dependencies.e2_exec, dependencies.logger));
   }
 
   // E2SM-RC

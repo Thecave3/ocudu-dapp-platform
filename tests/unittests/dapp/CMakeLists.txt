@@ -122,7 +122,7 @@ if (ENABLE_E3)
     add_executable(e3ap_test_server fixtures/e3ap_test_server.cpp)
     target_include_directories(e3ap_test_server PRIVATE ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}
       ${CMAKE_CURRENT_SOURCE_DIR}/fixtures)
-    target_link_libraries(e3ap_test_server ocudu_e3sm_llc ocudu_dapp_e3_sctp ocudu_dapp_e3_codec ocudu_dapp_runtime
+    target_link_libraries(e3ap_test_server ocudu_e3sm_llc ocudu_e3_core_function ocudu_e2 ocudu_dapp_e3_sctp ocudu_dapp_e3_codec ocudu_dapp_runtime
       ocudu_support)
 
     find_program(DAPP_TEST_PYTHON_EXECUTABLE python3)
@@ -190,6 +190,15 @@ if (ENABLE_E3)
           COMMAND ${DAPP_TEST_PYTHON_EXECUTABLE} ${PROJECT_SOURCE_DIR}/python/tests/test_llc.py
             --server $<TARGET_FILE:e3ap_test_server>)
         set_tests_properties(dapp_e3ap_python.llc PROPERTIES
+          ENVIRONMENT "OCUDU_E3_SCHEMA_DIR=${PROJECT_SOURCE_DIR}/schemas/e3"
+          TIMEOUT 120
+          LABELS "dapp;e3;python;e2ap")
+        # RAN function 14 (E3SM-KPM) in the Python client: the containers. The E2SM-KPM octets are decoded only when
+        # OCUDU_E2SM_KPM_ASN1 names the O-RAN module, which the tree does not ship.
+        add_test(NAME dapp_e3ap_python.kpm
+          COMMAND ${DAPP_TEST_PYTHON_EXECUTABLE} ${PROJECT_SOURCE_DIR}/python/tests/test_kpm.py
+            --server $<TARGET_FILE:e3ap_test_server>)
+        set_tests_properties(dapp_e3ap_python.kpm PROPERTIES
           ENVIRONMENT "OCUDU_E3_SCHEMA_DIR=${PROJECT_SOURCE_DIR}/schemas/e3"
           TIMEOUT 120
           LABELS "dapp;e3;python;e2ap")

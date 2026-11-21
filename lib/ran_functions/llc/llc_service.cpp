@@ -5,6 +5,7 @@
 #include "llc_control_executor.h"
 #include "llc_octets.h"
 #include "ocudu/asn1/e2sm_llc/e2sm_llc.h"
+#include "ocudu/instrumentation/seams/bearer_identity_map.h"
 #include "ocudu/instrumentation/seams/seam_drain_worker.h"
 #include "ocudu/instrumentation/seams/seam_records.h"
 #include "ocudu/scheduler/slot_control/slot_control.h"
@@ -159,8 +160,9 @@ public:
   /// Streams that the subscription joined, one per cell.
   std::vector<stream*> streams;
   /// Seams that the subscription keeps armed.
-  bool holds_csi_seam = false;
-  bool holds_rlc_seam = false;
+  bool holds_csi_seam  = false;
+  bool holds_rlc_seam  = false;
+  bool holds_pdcp_seam = false;
 };
 
 class llc_service_impl final : public llc_service
@@ -253,6 +255,14 @@ private:
     uint32_t pending_bytes = 0;
   };
 
+  /// Last TX window that a PDCP entity of the CU-UP reported, by CU-UP UE index and DRB.
+  struct pdcp_entry {
+    uint32_t buffer_bytes     = 0;
+    uint64_t hol_toa_ns       = 0;
+    bool     hol_valid        = false;
+    uint16_t discard_timer_ms = seams::pdcp_dl_record::no_discard_timer;
+  };
+
   /// CSI report that waits for the worker.
   struct queued_csi {
     seams::seam_record_header header;
@@ -272,6 +282,15 @@ private:
     {
       static_cast<void>(header);
       owner->on_rlc_record(payload);
+    }
+    llc_service_impl* owner = nullptr;
+  };
+
+  /// Tap of seams pdcp.dl and bearer.identity.
+  struct pdcp_tap final : seams::seam_tap {
+    void on_record(const seams::seam_record_header& header, span<const uint8_t> payload) noexcept override
+    {
+      owner->on_pdcp_record(header, payload);
     }
     llc_service_impl* owner = nullptr;
   };
@@ -299,18 +318,27 @@ private:
 
   void on_csi_record(const seams::seam_record_header& header, span<const uint8_t> payload) noexcept;
   void on_rlc_record(span<const uint8_t> payload) noexcept;
+  void on_pdcp_record(const seams::seam_record_header& header, span<const uint8_t> payload) noexcept;
+  /// Returns whether the core reports the DL PDCP buffer status.
+  bool offers_pdcp() const noexcept { return config.co_located_cu_up and config.seams != nullptr; }
+  /// Builds the DL PDCP buffer status of the UEs of a snapshot. Called with the mutex.
+  void collect_pdcp(stream&                             target,
+                    const cell_state&                   cell,
+                    const slot_lower_layers_snapshot&   snap,
+                    std::vector<dl_pdcp_ue_ids_item_s>& pdcp);
 
   void worker_loop() noexcept;
   /// Takes the snapshots that the cells published and returns the time at which to look again.
   std::chrono::steady_clock::time_point process_snapshots() noexcept;
   void                                  process_csi() noexcept;
   void collect(stream& target, const cell_state& cell, const slot_lower_layers_snapshot& snapshot) noexcept;
-  void send_measurements(stream&                                  target,
-                         const slot_lower_layers_snapshot&        snapshot,
-                         const slot_time_stamp_s&                 stamp,
-                         uint64_t                                 utc_ns,
-                         span<const dl_rlc_ue_ids_item_s>         rlc,
-                         span<const dl_harq_ue_id_item_s>         harq,
+  void send_measurements(stream&                                 target,
+                         const slot_lower_layers_snapshot&       snapshot,
+                         const slot_time_stamp_s&                stamp,
+                         uint64_t                                utc_ns,
+                         span<const dl_rlc_ue_ids_item_s>        rlc,
+                         span<const dl_pdcp_ue_ids_item_s>       pdcp,
+                         span<const dl_harq_ue_id_item_s>        harq,
                          const std::optional<slot_time_stamp_s>& now_stamp) noexcept;
   void deliver(stream& target, const report& indication) noexcept;
 
@@ -363,6 +391,8 @@ private:
   ue_id_resolver*                          resolver = nullptr;
   std::unordered_map<uint16_t, ue_identity> ue_ids;
   std::unordered_map<uint32_t, hol_entry>   hol;
+  std::unordered_map<uint64_t, pdcp_entry>  pdcp;
+  seams::bearer_identity_map                bearers;
   std::deque<queued_csi>                   csi_queue;
   service_stats                            counters;
   /// Nanoseconds to add to the monotonic clock to obtain UTC.
@@ -371,9 +401,14 @@ private:
 
   /// Users of the seams. Touched with the administration mutex.
   unsigned csi_users = 0;
-  unsigned rlc_users = 0;
+  unsigned rlc_users  = 0;
+  unsigned pdcp_users = 0;
   csi_tap  csi_seam_tap;
   rlc_tap  rlc_seam_tap;
+  pdcp_tap pdcp_seam_tap;
+  /// Tap of seam bearer.identity, armed for the life of the core so that the DRBs set up before a subscription are
+  /// known to it.
+  pdcp_tap identity_seam_tap;
 
   std::thread worker;
 };
@@ -567,8 +602,8 @@ refusal llc_service_impl::parse(parsed_request&             parsed,
       return refusal::action_not_supported;
     }
     for (const auto type : list.meas_to_report_list) {
-      if (type == lower_layers_meas_type_e::dl_pdcp_buffer_status) {
-        detail = "the DU has no PDCP entity and reports no DL PDCP buffer status";
+      if (type == lower_layers_meas_type_e::dl_pdcp_buffer_status and not offers_pdcp()) {
+        detail = "the DU does not run with its CU-UP and reports no DL PDCP buffer status";
         return refusal::action_not_supported;
       }
       if (std::find(parsed.measurements.begin(), parsed.measurements.end(), type) == parsed.measurements.end()) {
@@ -602,6 +637,9 @@ admission llc_service_impl::subscribe(const subscription_request& request, repor
   const bool wants_rlc =
       std::find(parsed.measurements.begin(), parsed.measurements.end(), lower_layers_meas_type_e::dl_rlc_buffer_status) !=
       parsed.measurements.end();
+  const bool wants_pdcp = std::find(parsed.measurements.begin(),
+                                    parsed.measurements.end(),
+                                    lower_layers_meas_type_e::dl_pdcp_buffer_status) != parsed.measurements.end();
   {
     std::lock_guard<std::mutex> admin(admin_mutex);
 
@@ -629,6 +667,19 @@ admission llc_service_impl::subscribe(const subscription_request& request, repor
       if (result.cause == refusal::none) {
         ++rlc_users;
         created->holds_rlc_seam = true;
+      }
+    }
+    if (wants_pdcp and result.cause == refusal::none) {
+      if (pdcp_users == 0) {
+        const seams::seam_id ids[] = {seams::seam_id::pdcp_dl};
+        if (not config.seams->add_tap(pdcp_seam_tap, ids)) {
+          result.cause  = refusal::resources_unavailable;
+          result.detail = "seam pdcp.dl cannot be armed";
+        }
+      }
+      if (result.cause == refusal::none) {
+        ++pdcp_users;
+        created->holds_pdcp_seam = true;
       }
     }
 
@@ -730,8 +781,14 @@ void llc_service_impl::remove(subscription_impl& sub) noexcept
     std::lock_guard<std::mutex> lock(mutex);
     hol.clear();
   }
-  sub.holds_csi_seam = false;
-  sub.holds_rlc_seam = false;
+  if (sub.holds_pdcp_seam and pdcp_users != 0 and --pdcp_users == 0) {
+    config.seams->remove_tap(pdcp_seam_tap);
+    std::lock_guard<std::mutex> lock(mutex);
+    pdcp.clear();
+  }
+  sub.holds_csi_seam  = false;
+  sub.holds_rlc_seam  = false;
+  sub.holds_pdcp_seam = false;
   sub.streams.clear();
 }
 
@@ -805,6 +862,104 @@ void llc_service_impl::on_rlc_record(span<const uint8_t> payload) noexcept
     entry.hol_toa_ns    = record.hol_toa_monotonic_ns;
     entry.pending_bytes = record.pending_bytes;
   } catch (...) {
+  }
+}
+
+/// Largest DL PDCP head-of-line time to live, in units of 0.5 ms, as per O-RAN.WG3.TS.E2SM-LLC, Section 8.3.22.
+constexpr uint64_t max_pdcp_hol_time_to_live = 1032;
+
+void llc_service_impl::on_pdcp_record(const seams::seam_record_header& header, span<const uint8_t> payload) noexcept
+{
+  try {
+    if (header.seam == static_cast<uint16_t>(seams::seam_id::bearer_identity)) {
+      seams::bearer_identity_record record;
+      if (payload.size() != sizeof(record)) {
+        return;
+      }
+      std::memcpy(&record, payload.data(), sizeof(record));
+      std::lock_guard<std::mutex> lock(mutex);
+      bearers.on_record(record);
+      if (record.source == seams::bearer_identity_record::source_cu_up and
+          record.event == seams::bearer_identity_record::event_removal) {
+        pdcp.erase((static_cast<uint64_t>(record.ue_index) << 8U) | record.drb_id);
+      }
+      return;
+    }
+    seams::pdcp_dl_record record;
+    if (payload.size() != sizeof(record)) {
+      return;
+    }
+    std::memcpy(&record, payload.data(), sizeof(record));
+    // The SRBs, which the CU-CP hosts, are not part of the PDCP buffer status.
+    if (record.rb_type != seams::l2_rb_drb) {
+      return;
+    }
+    const uint64_t              key = (static_cast<uint64_t>(record.ue_index) << 8U) | record.rb_id;
+    std::lock_guard<std::mutex> lock(mutex);
+    if ((record.flags & seams::pdcp_dl_record::flag_stopped) != 0) {
+      pdcp.erase(key);
+      return;
+    }
+    pdcp_entry& entry      = pdcp[key];
+    entry.buffer_bytes     = record.buffer_bytes;
+    entry.hol_valid        = (record.flags & seams::pdcp_dl_record::flag_hol_valid) != 0;
+    entry.hol_toa_ns       = record.hol_toa_ns;
+    entry.discard_timer_ms = record.discard_timer_ms;
+  } catch (...) {
+  }
+}
+
+void llc_service_impl::collect_pdcp(stream&                             target,
+                                    const cell_state&                   cell,
+                                    const slot_lower_layers_snapshot&   snap,
+                                    std::vector<dl_pdcp_ue_ids_item_s>& out)
+{
+  // DRBs of each UE of the DU, joined through the F1-U tunnels that seam bearer.identity reported.
+  std::unordered_map<uint16_t, std::vector<dl_pdcp_ue_bearers_item_s>> by_ue;
+  for (const auto& [key, entry] : pdcp) {
+    const auto bearer = bearers.find(static_cast<uint32_t>(key >> 8U), static_cast<uint8_t>(key & 0xffU));
+    if (not bearer.has_value()) {
+      ++counters.nof_unattributed_pdcp;
+      continue;
+    }
+    if (bearer->drb_id < 1 or bearer->drb_id > 32) {
+      continue;
+    }
+    // The time to live of the head-of-line SDU is what is left of its discard timer, in units of 0.5 ms.
+    uint64_t ttl = max_pdcp_hol_time_to_live;
+    if (entry.discard_timer_ms != seams::pdcp_dl_record::no_discard_timer) {
+      const uint64_t budget = static_cast<uint64_t>(entry.discard_timer_ms) * 2U;
+      const uint64_t age    = entry.hol_valid and entry.buffer_bytes != 0 and snap.clock.monotonic_ns > entry.hol_toa_ns
+                                  ? (snap.clock.monotonic_ns - entry.hol_toa_ns) / 500'000U
+                                  : 0;
+      ttl                   = budget > age ? budget - age : 0;
+    }
+    dl_pdcp_ue_bearers_item_s item;
+    item.drb_id                   = bearer->drb_id;
+    item.dl_pdcp_buffer_occupancy = entry.buffer_bytes;
+    item.dl_pdcp_hol_time_to_live = static_cast<uint16_t>(std::min<uint64_t>(ttl, max_pdcp_hol_time_to_live));
+    by_ue[bearer->du_ue_index].push_back(item);
+  }
+  for (unsigned i = 0; i != snap.nof_ues; ++i) {
+    const slot_lower_layers_ue& ue         = snap.ues[i];
+    auto                        bearers_of = by_ue.find(ue.ue_index);
+    if (bearers_of == by_ue.end()) {
+      continue;
+    }
+    const auto id = resolve(ue.ue_index, ue.rnti);
+    if (not id.has_value() or not target.filter.matches(cell.cfg.cell_index, *id)) {
+      continue;
+    }
+    std::sort(bearers_of->second.begin(), bearers_of->second.end(), [](const auto& a, const auto& b) {
+      return a.drb_id < b.drb_id;
+    });
+    if (bearers_of->second.size() > maxnoof_ue_bearers) {
+      bearers_of->second.resize(maxnoof_ue_bearers);
+    }
+    dl_pdcp_ue_ids_item_s item;
+    item.ue_id                   = make_ue_id(cell, *id, ue.rnti);
+    item.dl_pdcp_ue_bearers_list = std::move(bearers_of->second);
+    out.push_back(std::move(item));
   }
 }
 
@@ -942,6 +1097,7 @@ void llc_service_impl::collect(stream&                           target,
       return std::find(target.measurements.begin(), target.measurements.end(), type) != target.measurements.end();
     };
     const bool wants_rlc  = wants(lower_layers_meas_type_e::dl_rlc_buffer_status);
+    const bool wants_pdcp = wants(lower_layers_meas_type_e::dl_pdcp_buffer_status);
     const bool wants_harq = wants(lower_layers_meas_type_e::dl_harq_statistics);
 
     std::vector<dl_rlc_ue_ids_item_s>                    rlc;
@@ -1046,10 +1202,14 @@ void llc_service_impl::collect(stream&                           target,
         now_stamp = stamp;
       }
     }
-    if (rlc.empty() and harq.empty() and not now_stamp.has_value()) {
+    std::vector<dl_pdcp_ue_ids_item_s> pdcp_status;
+    if (wants_pdcp) {
+      collect_pdcp(target, cell, snap, pdcp_status);
+    }
+    if (rlc.empty() and pdcp_status.empty() and harq.empty() and not now_stamp.has_value()) {
       return;
     }
-    send_measurements(target, snap, stamp, utc_ns, rlc, harq, now_stamp);
+    send_measurements(target, snap, stamp, utc_ns, rlc, pdcp_status, harq, now_stamp);
   } catch (...) {
     ++counters.nof_encode_failures;
   }
@@ -1060,6 +1220,7 @@ void llc_service_impl::send_measurements(stream&                                
                                          const slot_time_stamp_s&                stamp,
                                          uint64_t                                utc_ns,
                                          span<const dl_rlc_ue_ids_item_s>        rlc,
+                                         span<const dl_pdcp_ue_ids_item_s>       pdcp_status,
                                          span<const dl_harq_ue_id_item_s>        harq,
                                          const std::optional<slot_time_stamp_s>& now_stamp) noexcept
 {
@@ -1071,6 +1232,10 @@ void llc_service_impl::send_measurements(stream&                                
       if (type == lower_layers_meas_type_e::dl_rlc_buffer_status and not rlc.empty()) {
         dl_rlc_buffer_status_s status;
         status.dl_rlc_ue_ids_list.assign(rlc.begin(), rlc.end());
+        items.push_back({stamp, std::move(status)});
+      } else if (type == lower_layers_meas_type_e::dl_pdcp_buffer_status and not pdcp_status.empty()) {
+        dl_pdcp_buffer_status_s status;
+        status.dl_pdcp_ue_ids_list.assign(pdcp_status.begin(), pdcp_status.end());
         items.push_back({stamp, std::move(status)});
       } else if (type == lower_layers_meas_type_e::dl_harq_statistics and not harq.empty()) {
         dl_harq_statistics_s statistics;
@@ -1089,16 +1254,26 @@ void llc_service_impl::send_measurements(stream&                                
       ++counters.nof_encode_failures;
       return;
     }
-    if (message_octets.size() > config.maximum_indication_bytes and (rlc.size() > 1 or harq.size() > 1)) {
+    if (message_octets.size() > config.maximum_indication_bytes and
+        (rlc.size() > 1 or pdcp_status.size() > 1 or harq.size() > 1)) {
       // The report goes out as two indications of half the UEs each; the slot time stamp travels with the second.
       const size_t rlc_half  = rlc.size() / 2;
+      const size_t pdcp_half = pdcp_status.size() / 2;
       const size_t harq_half = harq.size() / 2;
-      send_measurements(target, snap, stamp, utc_ns, rlc.first(rlc_half), harq.first(harq_half), std::nullopt);
+      send_measurements(target,
+                        snap,
+                        stamp,
+                        utc_ns,
+                        rlc.first(rlc_half),
+                        pdcp_status.first(pdcp_half),
+                        harq.first(harq_half),
+                        std::nullopt);
       send_measurements(target,
                         snap,
                         stamp,
                         utc_ns,
                         rlc.last(rlc.size() - rlc_half),
+                        pdcp_status.last(pdcp_status.size() - pdcp_half),
                         harq.last(harq.size() - harq_half),
                         now_stamp);
       return;
@@ -1262,8 +1437,14 @@ llc_service_impl::llc_service_impl(service_config config_) : config(std::move(co
     cells.push_back(std::move(cell));
   }
   snapshot              = std::make_unique<slot_lower_layers_snapshot>();
-  csi_seam_tap.owner    = this;
-  rlc_seam_tap.owner    = this;
+  csi_seam_tap.owner      = this;
+  rlc_seam_tap.owner      = this;
+  pdcp_seam_tap.owner     = this;
+  identity_seam_tap.owner = this;
+  if (offers_pdcp()) {
+    const seams::seam_id ids[] = {seams::seam_id::bearer_identity};
+    config.seams->add_tap(identity_seam_tap, ids);
+  }
 
   // The function definition lists the styles whose sources the core has, and no other.
   e2sm_llc_ran_function_definition_s def;
@@ -1333,6 +1514,12 @@ llc_service_impl::~llc_service_impl()
     }
     if (rlc_users != 0) {
       config.seams->remove_tap(rlc_seam_tap);
+    }
+    if (pdcp_users != 0) {
+      config.seams->remove_tap(pdcp_seam_tap);
+    }
+    if (offers_pdcp()) {
+      config.seams->remove_tap(identity_seam_tap);
     }
   }
   for (auto& cell : cells) {

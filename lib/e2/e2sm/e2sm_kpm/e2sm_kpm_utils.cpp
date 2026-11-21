@@ -4,6 +4,8 @@
 // Portions of this file may implement 3GPP specifications, which may be subject to additional licensing requirements.
 
 #include "e2sm_kpm_utils.h"
+#include "ocudu/ran/plmn_identity.h"
+#include <algorithm>
 
 using namespace ocudu;
 
@@ -205,4 +207,75 @@ bool ocudu::operator==(const asn1::e2sm::ue_id_gnb_du_s& lhs, asn1::e2sm::ue_id_
 bool ocudu::operator<(const asn1::e2sm::ue_id_gnb_du_s& lhs, asn1::e2sm::ue_id_gnb_du_s const& rhs)
 {
   return lhs.gnb_cu_ue_f1ap_id < rhs.gnb_cu_ue_f1ap_id;
+}
+
+uint32_t ocudu::kpm_label_mask(const asn1::e2sm::meas_label_s& l)
+{
+  uint32_t                                   mask     = 0;
+  const std::pair<bool, e2sm_kpm_label_enum> fields[] = {{l.no_label_present, NO_LABEL},
+                                                         {l.plmn_id_present, PLMN_ID_LABEL},
+                                                         {l.slice_id_present, SLICE_ID_LABEL},
+                                                         {l.five_qi_present, FIVE_QI_LABEL},
+                                                         {l.qfi_present, QFI_LABEL},
+                                                         {l.qci_present, QCI_LABEL},
+                                                         {l.qc_imax_present, QCI_MAX_LABEL},
+                                                         {l.qc_imin_present, QCI_MIN_LABEL},
+                                                         {l.ar_pmax_present, ARP_MAX_LABEL},
+                                                         {l.ar_pmin_present, ARP_MIN_LABEL},
+                                                         {l.bitrate_range_present, BITRATE_RANGE_LABEL},
+                                                         {l.layer_mu_mimo_present, LAYER_MU_MIMO_LABEL},
+                                                         {l.sum_present, SUM_LABEL},
+                                                         {l.dist_bin_x_present, DIST_BIN_X_LABEL},
+                                                         {l.dist_bin_y_present, DIST_BIN_Y_LABEL},
+                                                         {l.dist_bin_z_present, DIST_BIN_Z_LABEL},
+                                                         {l.pre_label_override_present, PRE_LABEL_OVERRIDE_LABEL},
+                                                         {l.start_end_ind_present, START_END_IND_LABEL},
+                                                         {l.min_present, MIN_LABEL},
+                                                         {l.max_present, MAX_LABEL},
+                                                         {l.avg_present, AVG_LABEL},
+                                                         {l.ssb_idx_present, SSB_IDX_LABEL},
+                                                         {l.non_go_b_b_fmode_idx_present, NON_GO_B_BFMODE_IDX_LABEL},
+                                                         {l.mimo_mode_idx_present, MIMO_MODE_IDX_LABEL}};
+  for (const auto& [present, bit] : fields) {
+    if (present) {
+      mask |= bit;
+    }
+  }
+  if (l.cell_global_id.is_present() or l.beam_id.is_present()) {
+    mask |= UNKNOWN_LABEL;
+  }
+  return mask;
+}
+
+bool ocudu::kpm_is_no_label_list(const asn1::e2sm::label_info_list_l& labels)
+{
+  return std::all_of(labels.begin(), labels.end(), [](const asn1::e2sm::label_info_item_s& item) {
+    return kpm_label_mask(item.meas_label) == NO_LABEL;
+  });
+}
+
+std::optional<kpm_label_filter> ocudu::kpm_make_label_filter(const asn1::e2sm::meas_label_s& l)
+{
+  kpm_label_filter filter;
+  if (l.plmn_id_present) {
+    const std::array<uint8_t, 3> bytes = {l.plmn_id[0], l.plmn_id[1], l.plmn_id[2]};
+    const auto                   plmn  = plmn_identity::from_bytes(bytes);
+    if (not plmn.has_value()) {
+      return std::nullopt;
+    }
+    filter.plmn_bcd = plmn.value().to_bcd();
+  }
+  if (l.slice_id_present) {
+    filter.sst = l.slice_id.sst[0];
+    if (l.slice_id.sd_present) {
+      filter.sd = (uint32_t{l.slice_id.sd[0]} << 16U) | (uint32_t{l.slice_id.sd[1]} << 8U) | l.slice_id.sd[2];
+    }
+  }
+  if (l.five_qi_present) {
+    filter.five_qi = l.five_qi;
+  }
+  if (l.dist_bin_x_present) {
+    filter.dist_bin_x = l.dist_bin_x;
+  }
+  return filter;
 }

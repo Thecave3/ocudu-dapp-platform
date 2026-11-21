@@ -15,42 +15,80 @@ e2sm_kpm_cu_meas_provider_impl::e2sm_kpm_cu_meas_provider_impl() : logger(ocudul
 
 e2sm_kpm_cu_cp_meas_provider_impl::e2sm_kpm_cu_cp_meas_provider_impl() : e2sm_kpm_cu_meas_provider_impl()
 {
+  using c = kpm_cu_cp_counter;
+  // TS 28.552, Section 5.1.1.15: RRC connection establishment. The failures are the sum over the causes.
+  add_counter("RRC.ConnEstabAtt", c::rrc_conn_estab_att);
+  add_counter("RRC.ConnEstabSucc", c::rrc_conn_estab_succ);
+  add_counter("RRC.ConnEstabFailCause", c::rrc_conn_estab_fail);
+  add_counter("RRC.ConnEstabFailCause.NetworkReject", c::rrc_conn_estab_fail_network_reject);
+  // Section 5.1.1.16: UE-associated logical NG-connection establishment.
+  add_counter("UECNTX.ConnEstabAtt", c::uecntx_conn_estab_att);
+  add_counter("UECNTX.ConnEstabSucc", c::uecntx_conn_estab_succ);
+  // Section 5.1.1.17: RRC connection re-establishment.
+  add_counter("RRC.ReEstabAtt", c::rrc_reestab_att);
+  add_counter("RRC.ReEstabSuccWithUeContext", c::rrc_reestab_succ_with_ue_context);
+  add_counter("RRC.ReEstabSuccWithoutUeContext", c::rrc_reestab_succ_without_ue_context);
+  add_counter("RRC.ReEstabFallbackToSetupAtt", c::rrc_reestab_fallback_to_setup_att);
+  // Section 5.1.1.18: RRC connection resume, summed over the causes.
+  add_counter("RRC.ResumeAtt", c::rrc_resume_att);
+  add_counter("RRC.ResumeSucc", c::rrc_resume_succ);
+  add_counter("RRC.ResumeSuccByFallback", c::rrc_resume_succ_by_fallback);
+  add_counter("RRC.ResumeFollowedbyNetworkRelease", c::rrc_resume_followed_by_network_release);
+  add_counter("RRC.ResumeFollowedbySuspension", c::rrc_resume_followed_by_suspension);
+  add_counter("RRC.ResumeFallbackToSetupAtt", c::rrc_resume_fallback_to_setup_att);
+  // Section 5.1.1.5: PDU sessions, per S-NSSAI with the label sliceID. The failures are the sum over the causes.
+  add_counter("SM.PDUSessionSetupReq", c::pdu_session_setup_req, SLICE_ID_LABEL);
+  add_counter("SM.PDUSessionSetupSucc", c::pdu_session_setup_succ, SLICE_ID_LABEL);
+  add_counter("SM.PDUSessionSetupFail", c::pdu_session_setup_fail);
+  // Section 5.1.1.27: paging records of the CN that the CU-CP received and discarded.
+  add_counter("PAG.ReceivedNbrCnInitiated", c::paging_cn_received);
+  add_counter("PAG.DiscardedNbrCnInitiated", c::paging_cn_discarded);
+  // Section 5.1.1.6.1: inter-gNB handovers.
+  add_counter("MM.HoPrepInterReq", c::ho_prep_inter_req);
+  add_counter("MM.HoPrepInterSucc", c::ho_prep_inter_succ);
+  add_counter("MM.HoResAlloInterReq", c::ho_res_allo_inter_req);
+  add_counter("MM.HoResAlloInterSucc", c::ho_res_allo_inter_succ);
+  add_counter("MM.HoExeInterReq", c::ho_exe_inter_req);
+  add_counter("MM.HoExeInterSucc", c::ho_exe_inter_succ);
+  // Section 5.1.1.6.2: intra-gNB handovers.
+  add_counter("MM.HoExeIntraReq", c::ho_exe_intra_req);
+  add_counter("MM.HoExeIntraSucc", c::ho_exe_intra_succ);
+  // Section 5.1.3.7.1: intra-gNB handover preparations in a split gNB.
+  add_counter("MM.HoPrepIntraReq", c::ho_prep_intra_req);
+  add_counter("MM.HoPrepIntraSucc", c::ho_prep_intra_succ);
+  // Sections 5.1.1.6.6 and 5.1.1.6.7: UEs configured with a conditional handover, and intra-gNB executions.
+  add_counter("MM.ConfigInterReqChoUes", c::cho_config_inter_ues);
+  add_counter("MM.ConfigIntraReqChoUes", c::cho_config_intra_ues);
+  add_counter("MM.ChoExeIntraSucc", c::cho_exe_intra_succ);
+
+  // Section 5.1.1.4: numbers of RRC connections, over the metrics period of the CU-CP.
+  supported_metrics.emplace("RRC.ConnMean",
+                            e2sm_kpm_supported_metric_t{NO_LABEL | PLMN_ID_LABEL,
+                                                        E2_NODE_LEVEL,
+                                                        false,
+                                                        &e2sm_kpm_cu_cp_meas_provider_impl::get_rrc_conn_mean});
+  supported_metrics.emplace("RRC.ConnMax",
+                            e2sm_kpm_supported_metric_t{NO_LABEL | PLMN_ID_LABEL,
+                                                        E2_NODE_LEVEL,
+                                                        false,
+                                                        &e2sm_kpm_cu_cp_meas_provider_impl::get_rrc_conn_max});
   supported_metrics.emplace(
-      "RRC.ConnEstabAtt",
-      e2sm_kpm_supported_metric_t{
-          NO_LABEL, E2_NODE_LEVEL, false, &e2sm_kpm_cu_cp_meas_provider_impl::get_rrc_conn_estab_att});
-  supported_metrics.emplace(
-      "RRC.ConnEstabSucc",
-      e2sm_kpm_supported_metric_t{
-          NO_LABEL, E2_NODE_LEVEL, false, &e2sm_kpm_cu_cp_meas_provider_impl::get_rrc_conn_estab_succ});
-  supported_metrics.emplace(
-      "RRC.ConnEstabFailCause.NetworkReject",
-      e2sm_kpm_supported_metric_t{NO_LABEL,
+      "RRC.InactiveConnMean",
+      e2sm_kpm_supported_metric_t{NO_LABEL | PLMN_ID_LABEL,
                                   E2_NODE_LEVEL,
                                   false,
-                                  &e2sm_kpm_cu_cp_meas_provider_impl::get_rrc_conn_estab_fail_cause_network_reject});
+                                  &e2sm_kpm_cu_cp_meas_provider_impl::get_rrc_inactive_conn_mean});
   supported_metrics.emplace(
-      "UECNTX.ConnEstabAtt",
+      "RRC.InactiveConnMax",
       e2sm_kpm_supported_metric_t{
-          NO_LABEL, E2_NODE_LEVEL, false, &e2sm_kpm_cu_cp_meas_provider_impl::get_uecntx_conn_estab_att});
-  supported_metrics.emplace(
-      "UECNTX.ConnEstabSucc",
-      e2sm_kpm_supported_metric_t{
-          NO_LABEL, E2_NODE_LEVEL, false, &e2sm_kpm_cu_cp_meas_provider_impl::get_uecntx_conn_estab_succ});
-  supported_metrics.emplace(
-      "RRC.ReEstabAtt",
-      e2sm_kpm_supported_metric_t{
-          NO_LABEL, E2_NODE_LEVEL, false, &e2sm_kpm_cu_cp_meas_provider_impl::get_rrc_reestab_att});
-  supported_metrics.emplace(
-      "RRC.ReEstabSuccWithUeContext",
-      e2sm_kpm_supported_metric_t{
-          NO_LABEL, E2_NODE_LEVEL, false, &e2sm_kpm_cu_cp_meas_provider_impl::get_rrc_reestab_succ_with_ue_context});
-  supported_metrics.emplace("RRC.ConnMean",
-                            e2sm_kpm_supported_metric_t{
-                                NO_LABEL, E2_NODE_LEVEL, false, &e2sm_kpm_cu_cp_meas_provider_impl::get_rrc_conn_mean});
-  supported_metrics.emplace("RRC.ConnMax",
-                            e2sm_kpm_supported_metric_t{
-                                NO_LABEL, E2_NODE_LEVEL, false, &e2sm_kpm_cu_cp_meas_provider_impl::get_rrc_conn_max});
+          NO_LABEL, E2_NODE_LEVEL, false, &e2sm_kpm_cu_cp_meas_provider_impl::get_rrc_inactive_conn_max});
+}
+
+void e2sm_kpm_cu_meas_provider_impl::add_counter(const char* meas_name, kpm_cu_cp_counter counter, uint32_t labels)
+{
+  // The getter of a counter is selected by its name in get_meas_data().
+  supported_metrics.emplace(meas_name, e2sm_kpm_supported_metric_t{NO_LABEL | labels, E2_NODE_LEVEL, false, nullptr});
+  counter_metrics.emplace(meas_name, counter);
 }
 
 bool e2sm_kpm_cu_meas_provider_impl::check_e2sm_kpm_metrics_definitions(span<const e2sm_kpm_metric_t> metric_defs)
@@ -123,19 +161,22 @@ bool e2sm_kpm_cu_meas_provider_impl::is_metric_supported(const asn1::e2sm::meas_
     logger.debug("Only measurement names are supported.");
     return false;
   }
-  if (!label.no_label_present) {
-    logger.debug("Currently only NO_LABEL metric supported.");
+  // A measurement is admitted only at a level that the node advertises it at: elsewhere it would yield no record.
+  const auto it = supported_metrics.find(meas_type.meas_name().to_string());
+  if (it == supported_metrics.end()) {
     return false;
   }
-
-  for (auto& metric : supported_metrics) {
-    if (strcmp(meas_type.meas_name().to_string().c_str(), metric.first.c_str()) == 0) {
-      return true;
-    }
+  if ((it->second.supported_levels & level) == 0) {
+    logger.debug("Measurement {} is not offered at the level of the action.", it->first);
+    return false;
   }
-
-  // TODO: check if metric supported with required label, level and cell_scope
-  return false;
+  // A label is admitted when each of its fields is one that the node serves for the measurement; noLabel stands alone.
+  const uint32_t mask = kpm_label_mask(label);
+  if (mask == 0 or (mask & ~it->second.supported_labels) != 0 or ((mask & NO_LABEL) != 0 and mask != NO_LABEL)) {
+    logger.debug("Measurement {} is not offered with the label of the action.", it->first);
+    return false;
+  }
+  return kpm_make_label_filter(label).has_value();
 }
 
 bool e2sm_kpm_cu_meas_provider_impl::get_ues_matching_test_conditions(
@@ -163,6 +204,9 @@ bool e2sm_kpm_cu_meas_provider_impl::get_meas_data(const asn1::e2sm::meas_type_c
   if (it == supported_metrics.end()) {
     logger.debug("Metric {} not supported.", meas_type.meas_name().to_string());
     return false;
+  }
+  if (const auto counter = counter_metrics.find(it->first); counter != counter_metrics.end()) {
+    return get_counter(counter->second, label_info_list, ues, items);
   }
   metric_meas_getter_func = it->second.func;
   ocudu_assert(metric_meas_getter_func != nullptr, "Metric getter function cannot be empty.");
@@ -218,7 +262,304 @@ void e2sm_kpm_cu_meas_provider_impl::report_metrics(const ocuup::f1u_metrics_con
 void e2sm_kpm_cu_meas_provider_impl::report_metrics(const cu_cp_metrics_report& metrics)
 {
   cu_cp_metrics = metrics;
+  accumulate(metrics);
 }
+
+namespace {
+
+/// Returns the sum of the counts of a counter with causes.
+template <typename Counter>
+uint64_t sum_of(const Counter& counter)
+{
+  return std::accumulate(counter.begin(), counter.end(), uint64_t{0});
+}
+
+/// Returns the increment of a counter between two reports. A counter that went down was restarted: its value counts.
+uint64_t increment(uint64_t now, uint64_t before)
+{
+  return now >= before ? now - before : now;
+}
+
+/// Adds the increments from \c before to \c now to \c totals.
+void add_increments(kpm_cu_cp_counters& totals, const kpm_cu_cp_counters& now, const kpm_cu_cp_counters& before)
+{
+  for (size_t i = 0; i != nof_kpm_cu_cp_counters; ++i) {
+    totals.values[i] += increment(now.values[i], before.values[i]);
+  }
+  for (const auto& [snssai, counts] : now.pdu_sessions) {
+    const auto previous = before.pdu_sessions.find(snssai);
+    auto&      total    = totals.pdu_sessions[snssai];
+    for (size_t i = 0; i != counts.size(); ++i) {
+      total[i] += increment(counts[i], previous == before.pdu_sessions.end() ? 0 : previous->second[i]);
+    }
+  }
+}
+
+/// Returns \c now minus \c before, counter by counter.
+kpm_cu_cp_counters difference(const kpm_cu_cp_counters& now, const kpm_cu_cp_counters& before)
+{
+  kpm_cu_cp_counters result;
+  for (size_t i = 0; i != nof_kpm_cu_cp_counters; ++i) {
+    result.values[i] = increment(now.values[i], before.values[i]);
+  }
+  for (const auto& [snssai, counts] : now.pdu_sessions) {
+    const auto previous = before.pdu_sessions.find(snssai);
+    auto&      window   = result.pdu_sessions[snssai];
+    for (size_t i = 0; i != counts.size(); ++i) {
+      window[i] = increment(counts[i], previous == before.pdu_sessions.end() ? 0 : previous->second[i]);
+    }
+  }
+  return result;
+}
+
+kpm_cu_cp_counters du_counters(const rrc_du_metrics& rrc)
+{
+  using c = kpm_cu_cp_counter;
+  kpm_cu_cp_counters v;
+  v[c::rrc_conn_estab_att]                     = sum_of(rrc.attempted_rrc_connection_establishments);
+  v[c::rrc_conn_estab_succ]                    = sum_of(rrc.successful_rrc_connection_establishments);
+  v[c::rrc_conn_estab_fail]                    = sum_of(rrc.failed_rrc_connection_establishments);
+  v[c::rrc_conn_estab_fail_network_reject]     = rrc.failed_rrc_connection_establishments.get_count(
+      establishment_fail_cause_t::network_reject);
+  v[c::rrc_reestab_att]                        = rrc.attempted_rrc_connection_reestablishments;
+  v[c::rrc_reestab_succ_with_ue_context]       = rrc.successful_rrc_connection_reestablishments_with_ue_context;
+  v[c::rrc_reestab_succ_without_ue_context]    = rrc.successful_rrc_connection_reestablishments_without_ue_context;
+  v[c::rrc_reestab_fallback_to_setup_att]      = rrc.attempted_rrc_connection_reestablishments_followed_by_rrc_setup;
+  v[c::rrc_resume_att]                         = sum_of(rrc.attempted_rrc_connection_resumes);
+  v[c::rrc_resume_succ]                        = sum_of(rrc.successful_rrc_connection_resumes);
+  v[c::rrc_resume_succ_by_fallback]            = sum_of(rrc.successful_rrc_connection_resumes_with_fallback);
+  v[c::rrc_resume_followed_by_network_release] = sum_of(rrc.rrc_connection_resumes_followed_by_network_release);
+  v[c::rrc_resume_followed_by_suspension]      = sum_of(rrc.rrc_connection_resumes_followed_by_suspension);
+  v[c::rrc_resume_fallback_to_setup_att]       = sum_of(rrc.attempted_rrc_connection_resumes_followed_by_rrc_setup);
+  return v;
+}
+
+kpm_cu_cp_counters amf_counters(const ngap_metrics& ngap)
+{
+  using c = kpm_cu_cp_counter;
+  kpm_cu_cp_counters v;
+  v[c::uecntx_conn_estab_att]  = ngap.nof_ue_associated_logical_ng_connection_establishment_attempts;
+  v[c::uecntx_conn_estab_succ] = ngap.nof_ue_associated_logical_ng_connection_establishment_successes;
+  v[c::paging_cn_received]     = ngap.nof_cn_initiated_paging_requests;
+  v[c::paging_cn_discarded]    = ngap.nof_discarded_cn_initiated_paging_requests;
+  for (const auto& [snssai, sessions] : ngap.pdu_session_metrics) {
+    const uint64_t failed  = sum_of(sessions.nof_pdu_sessions_failed_to_setup);
+    v.pdu_sessions[snssai] = {sessions.nof_pdu_sessions_requested_to_setup,
+                              sessions.nof_pdu_sessions_successfully_setup,
+                              failed};
+    v[c::pdu_session_setup_req] += sessions.nof_pdu_sessions_requested_to_setup;
+    v[c::pdu_session_setup_succ] += sessions.nof_pdu_sessions_successfully_setup;
+    v[c::pdu_session_setup_fail] += failed;
+  }
+  return v;
+}
+
+kpm_cu_cp_counters mobility_counters(const mobility_management_metrics& m)
+{
+  using c = kpm_cu_cp_counter;
+  kpm_cu_cp_counters v;
+  v[c::ho_prep_inter_req]      = m.nof_handover_preparations_requested;
+  v[c::ho_prep_inter_succ]     = m.nof_successful_handover_preparations;
+  v[c::ho_res_allo_inter_req]  = m.nof_inter_gnb_handover_resource_allocations_requested;
+  v[c::ho_res_allo_inter_succ] = m.nof_successful_inter_gnb_handover_resource_allocations;
+  v[c::ho_exe_inter_req]       = m.nof_inter_gnb_handover_executions_requested;
+  v[c::ho_exe_inter_succ]      = m.nof_successful_inter_gnb_handover_executions;
+  v[c::ho_exe_intra_req]       = m.nof_handover_executions_requested;
+  v[c::ho_exe_intra_succ]      = m.nof_successful_handover_executions;
+  v[c::ho_prep_intra_req]      = m.nof_intra_gnb_handover_preparations_requested;
+  v[c::ho_prep_intra_succ]     = m.nof_successful_intra_gnb_handover_preparations;
+  v[c::cho_config_inter_ues]   = m.nof_ues_configured_with_inter_gnb_cho;
+  v[c::cho_config_intra_ues]   = m.nof_ues_configured_with_intra_gnb_cho;
+  v[c::cho_exe_intra_succ]     = m.nof_successful_intra_gnb_cho_executions;
+  return v;
+}
+
+} // namespace
+
+void e2sm_kpm_cu_meas_provider_impl::accumulate(const cu_cp_metrics_report& metrics)
+{
+  // The counters of the CU-CP are cumulative and kept per DU and per AMF: the totals add their increments, so that a
+  // DU that leaves takes nothing away and a DU that comes back starts from zero.
+  std::map<uint64_t, unsigned> du_occurrences;
+  for (const auto& du : metrics.dus) {
+    const uint64_t id  = static_cast<uint64_t>(du.id);
+    auto&          old = last_du_values[{id, du_occurrences[id]++}];
+    kpm_cu_cp_counters now = du_counters(du.rrc_metrics);
+    add_increments(totals, now, old);
+    old = std::move(now);
+  }
+  std::map<std::string, unsigned> amf_occurrences;
+  for (const auto& amf : metrics.ngaps) {
+    auto& old = last_amf_values[{amf.amf_name, amf_occurrences[amf.amf_name]++}];
+    kpm_cu_cp_counters now = amf_counters(amf.metrics);
+    add_increments(totals, now, old);
+    old = std::move(now);
+  }
+  kpm_cu_cp_counters mobility = mobility_counters(metrics.mobility);
+  add_increments(totals, mobility, last_mobility_values);
+  last_mobility_values = std::move(mobility);
+}
+
+bool e2sm_kpm_cu_meas_provider_impl::start_stream(uint64_t                   stream_id,
+                                                  e2sm_kpm_metric_level_enum level,
+                                                  span<const std::string>    meas_names)
+{
+  // The first report of the stream counts what happens from here on.
+  streams[stream_id].baseline = totals;
+  return true;
+}
+
+void e2sm_kpm_cu_meas_provider_impl::stop_stream(uint64_t stream_id)
+{
+  streams.erase(stream_id);
+  if (collected_stream == stream_id) {
+    collected_stream.reset();
+  }
+}
+
+void e2sm_kpm_cu_meas_provider_impl::begin_collection(uint64_t stream_id)
+{
+  auto it = streams.find(stream_id);
+  if (it == streams.end()) {
+    return;
+  }
+  it->second.collecting_totals = totals;
+  it->second.window            = difference(totals, it->second.baseline);
+  collected_stream             = stream_id;
+}
+
+void e2sm_kpm_cu_meas_provider_impl::end_collection(uint64_t stream_id)
+{
+  auto it = streams.find(stream_id);
+  if (it != streams.end()) {
+    it->second.baseline = std::move(it->second.collecting_totals);
+  }
+  collected_stream.reset();
+}
+
+/// Returns the S-NSSAI-based selection of a label, or nothing.
+static bool label_selects_snssai(const kpm_label_filter& filter, const s_nssai_t& snssai)
+{
+  if (not filter.sst.has_value()) {
+    return true;
+  }
+  const uint32_t sd = snssai.sd.is_set() ? snssai.sd.value() : kpm_no_sd;
+  return *filter.sst == snssai.sst.value() and filter.sd == sd;
+}
+
+bool e2sm_kpm_cu_meas_provider_impl::get_counter(kpm_cu_cp_counter                    counter,
+                                                 const label_info_list_l&             label_info_list,
+                                                 const std::vector<ue_id_c>&          ues,
+                                                 std::vector<meas_record_item_c>&     items)
+{
+  if (not ues.empty()) {
+    // The counters are counts of the node.
+    return false;
+  }
+  // A collection of a report stream reads the window of the stream; any other read, the totals.
+  const kpm_cu_cp_counters* values = &totals;
+  if (collected_stream.has_value()) {
+    if (auto it = streams.find(*collected_stream); it != streams.end()) {
+      values = &it->second.window;
+    }
+  }
+
+  std::vector<const meas_label_s*> labels;
+  for (const label_info_item_s& item : label_info_list) {
+    labels.push_back(&item.meas_label);
+  }
+  meas_label_s no_label;
+  no_label.no_label_present = true;
+  no_label.no_label         = meas_label_s::no_label_opts::true_value;
+  if (labels.empty()) {
+    labels.push_back(&no_label);
+  }
+  for (const meas_label_s* label : labels) {
+    const std::optional<kpm_label_filter> filter = kpm_make_label_filter(*label);
+    if (not filter.has_value()) {
+      return false;
+    }
+    uint64_t value = (*values)[counter];
+    if (filter->sst.has_value()) {
+      // Only the PDU session counters have the label sliceID.
+      const size_t column = counter == kpm_cu_cp_counter::pdu_session_setup_req    ? 0
+                            : counter == kpm_cu_cp_counter::pdu_session_setup_succ ? 1
+                                                                                   : 2;
+      value = 0;
+      for (const auto& [snssai, counts] : values->pdu_sessions) {
+        if (label_selects_snssai(*filter, snssai)) {
+          value += counts[column];
+        }
+      }
+    }
+    meas_record_item_c item;
+    item.set_integer() = static_cast<int64_t>(value);
+    items.push_back(item);
+  }
+  return true;
+}
+
+bool e2sm_kpm_cu_meas_provider_impl::get_connections(unsigned (*value)(const rrc_du_metrics&),
+                                                     bool                             maximum,
+                                                     bool                             real,
+                                                     const label_info_list_l&         label_info_list,
+                                                     const std::vector<ue_id_c>&      ues,
+                                                     std::vector<meas_record_item_c>& items)
+{
+  if (not ues.empty()) {
+    return false;
+  }
+  std::vector<const meas_label_s*> labels;
+  for (const label_info_item_s& item : label_info_list) {
+    labels.push_back(&item.meas_label);
+  }
+  meas_label_s no_label;
+  no_label.no_label_present = true;
+  no_label.no_label         = meas_label_s::no_label_opts::true_value;
+  if (labels.empty()) {
+    labels.push_back(&no_label);
+  }
+  for (const meas_label_s* label : labels) {
+    const std::optional<kpm_label_filter> filter = kpm_make_label_filter(*label);
+    if (not filter.has_value()) {
+      return false;
+    }
+    uint64_t result  = 0;
+    bool     unknown = false;
+    if (cu_cp_metrics.has_value()) {
+      for (const auto& du : cu_cp_metrics->dus) {
+        if (filter->plmn_bcd.has_value()) {
+          // A DU counts when all its cells serve the PLMN; a DU of several PLMNs including it cannot be split.
+          const auto serves = [&filter](const cu_cp_metrics_report::cell_info& cell) {
+            return cell.cgi.plmn_id.to_bcd() == *filter->plmn_bcd;
+          };
+          const size_t nof_serving = std::count_if(du.cells.begin(), du.cells.end(), serves);
+          if (nof_serving == 0) {
+            continue;
+          }
+          if (nof_serving != du.cells.size()) {
+            unknown = true;
+            break;
+          }
+        }
+        // The maximum of the node is not known from the maxima of its DUs: their largest is a lower bound, exact for
+        // one DU.
+        result = maximum ? std::max<uint64_t>(result, value(du.rrc_metrics)) : result + value(du.rrc_metrics);
+      }
+    }
+    meas_record_item_c item;
+    if (unknown) {
+      item.set_no_value();
+    } else if (real) {
+      item.set_real().value = static_cast<double>(result);
+    } else {
+      item.set_integer() = static_cast<int64_t>(result);
+    }
+    items.push_back(item);
+  }
+  return true;
+}
+
 
 e2sm_kpm_cu_up_meas_provider_impl::e2sm_kpm_cu_up_meas_provider_impl() : e2sm_kpm_cu_meas_provider_impl()
 {
@@ -323,250 +664,13 @@ bool e2sm_kpm_cu_meas_provider_impl::get_packet_success_rate_ul_gnb_uu(const lab
   return meas_collected;
 }
 
-bool e2sm_kpm_cu_meas_provider_impl::get_rrc_conn_estab_att(const label_info_list_l          label_info_list,
-                                                            const std::vector<ue_id_c>&      ues,
-                                                            const std::optional<cgi_c>       cell_global_id,
-                                                            std::vector<meas_record_item_c>& items)
-{
-  bool meas_collected = false;
-  if (!cu_cp_metrics.has_value() || cu_cp_metrics->dus.empty()) {
-    return handle_no_meas_data_available(ues, items, meas_record_item_c::types::options::integer);
-  }
-  if ((label_info_list.size() > 1 or
-       (label_info_list.size() == 1 and not label_info_list[0].meas_label.no_label_present))) {
-    logger.debug("Metric: RRC.ConnEstabAtt supports only NO_LABEL label");
-    return meas_collected;
-  }
-  if (cell_global_id.has_value()) {
-    logger.debug("Metric: RRC.ConnEstabAtt currently does not support cell_global_id filter");
-  }
-  if (ues.empty()) {
-    meas_record_item_c meas_record_item;
-    uint64_t           conn_estab_att = 0;
-    for (const auto& du_metric : cu_cp_metrics->dus) {
-      conn_estab_att += std::accumulate(du_metric.rrc_metrics.attempted_rrc_connection_establishments.begin(),
-                                        du_metric.rrc_metrics.attempted_rrc_connection_establishments.end(),
-                                        static_cast<uint64_t>(0));
-    }
-    meas_record_item.set_integer() = static_cast<int64_t>(conn_estab_att);
-    items.push_back(meas_record_item);
-    meas_collected = true;
-  }
-  return meas_collected;
-}
-
-bool e2sm_kpm_cu_meas_provider_impl::get_rrc_conn_estab_succ(const label_info_list_l          label_info_list,
-                                                             const std::vector<ue_id_c>&      ues,
-                                                             const std::optional<cgi_c>       cell_global_id,
-                                                             std::vector<meas_record_item_c>& items)
-{
-  bool meas_collected = false;
-  if (!cu_cp_metrics.has_value() || cu_cp_metrics->dus.empty()) {
-    return handle_no_meas_data_available(ues, items, meas_record_item_c::types::options::integer);
-  }
-  if ((label_info_list.size() > 1 or
-       (label_info_list.size() == 1 and not label_info_list[0].meas_label.no_label_present))) {
-    logger.debug("Metric: RRC.ConnEstabSucc supports only NO_LABEL label");
-    return meas_collected;
-  }
-  if (cell_global_id.has_value()) {
-    logger.debug("Metric: RRC.ConnEstabSucc currently does not support cell_global_id filter");
-  }
-  if (ues.empty()) {
-    meas_record_item_c meas_record_item;
-    uint64_t           conn_estab_succ = 0;
-    for (const auto& du_metric : cu_cp_metrics->dus) {
-      conn_estab_succ += std::accumulate(du_metric.rrc_metrics.successful_rrc_connection_establishments.begin(),
-                                         du_metric.rrc_metrics.successful_rrc_connection_establishments.end(),
-                                         static_cast<uint64_t>(0));
-    }
-    meas_record_item.set_integer() = static_cast<int64_t>(conn_estab_succ);
-    items.push_back(meas_record_item);
-    meas_collected = true;
-  }
-  return meas_collected;
-}
-
-bool e2sm_kpm_cu_meas_provider_impl::get_rrc_conn_estab_fail_cause_network_reject(
-    const label_info_list_l          label_info_list,
-    const std::vector<ue_id_c>&      ues,
-    const std::optional<cgi_c>       cell_global_id,
-    std::vector<meas_record_item_c>& items)
-{
-  bool meas_collected = false;
-  if (!cu_cp_metrics.has_value() || cu_cp_metrics->dus.empty()) {
-    return handle_no_meas_data_available(ues, items, meas_record_item_c::types::options::integer);
-  }
-  if ((label_info_list.size() > 1 or
-       (label_info_list.size() == 1 and not label_info_list[0].meas_label.no_label_present))) {
-    logger.debug("Metric: RRC.ConnEstabFailCause.NetworkReject supports only NO_LABEL label");
-    return meas_collected;
-  }
-  if (cell_global_id.has_value()) {
-    logger.debug("Metric: RRC.ConnEstabFailCause.NetworkReject currently does not support cell_global_id filter");
-  }
-  if (ues.empty()) {
-    meas_record_item_c meas_record_item;
-    uint64_t           conn_estab_fail_network_reject = 0;
-    for (const auto& du_metric : cu_cp_metrics->dus) {
-      conn_estab_fail_network_reject += du_metric.rrc_metrics.failed_rrc_connection_establishments.get_count(
-          establishment_fail_cause_t::network_reject);
-    }
-    meas_record_item.set_integer() = static_cast<int64_t>(conn_estab_fail_network_reject);
-    items.push_back(meas_record_item);
-    meas_collected = true;
-  }
-  return meas_collected;
-}
-
-bool e2sm_kpm_cu_meas_provider_impl::get_uecntx_conn_estab_att(const label_info_list_l          label_info_list,
-                                                               const std::vector<ue_id_c>&      ues,
-                                                               const std::optional<cgi_c>       cell_global_id,
-                                                               std::vector<meas_record_item_c>& items)
-{
-  bool meas_collected = false;
-  if (!cu_cp_metrics.has_value() || cu_cp_metrics->ngaps.empty()) {
-    return handle_no_meas_data_available(ues, items, meas_record_item_c::types::options::integer);
-  }
-  if ((label_info_list.size() > 1 or
-       (label_info_list.size() == 1 and not label_info_list[0].meas_label.no_label_present))) {
-    logger.debug("Metric: UECNTX.ConnEstabAtt supports only NO_LABEL label");
-    return meas_collected;
-  }
-  if (cell_global_id.has_value()) {
-    logger.debug("Metric: UECNTX.ConnEstabAtt currently does not support cell_global_id filter");
-  }
-  if (ues.empty()) {
-    meas_record_item_c meas_record_item;
-    uint64_t           uecntx_conn_estab_att = 0;
-    for (const auto& ngap_metric : cu_cp_metrics->ngaps) {
-      uecntx_conn_estab_att += ngap_metric.metrics.nof_ue_associated_logical_ng_connection_establishment_attempts;
-    }
-    meas_record_item.set_integer() = static_cast<int64_t>(uecntx_conn_estab_att);
-    items.push_back(meas_record_item);
-    meas_collected = true;
-  }
-  return meas_collected;
-}
-
-bool e2sm_kpm_cu_meas_provider_impl::get_uecntx_conn_estab_succ(const label_info_list_l          label_info_list,
-                                                                const std::vector<ue_id_c>&      ues,
-                                                                const std::optional<cgi_c>       cell_global_id,
-                                                                std::vector<meas_record_item_c>& items)
-{
-  bool meas_collected = false;
-  if (!cu_cp_metrics.has_value() || cu_cp_metrics->ngaps.empty()) {
-    return handle_no_meas_data_available(ues, items, meas_record_item_c::types::options::integer);
-  }
-  if ((label_info_list.size() > 1 or
-       (label_info_list.size() == 1 and not label_info_list[0].meas_label.no_label_present))) {
-    logger.debug("Metric: UECNTX.ConnEstabSucc supports only NO_LABEL label");
-    return meas_collected;
-  }
-  if (cell_global_id.has_value()) {
-    logger.debug("Metric: UECNTX.ConnEstabSucc currently does not support cell_global_id filter");
-  }
-  if (ues.empty()) {
-    meas_record_item_c meas_record_item;
-    uint64_t           uecntx_conn_estab_succ = 0;
-    for (const auto& ngap_metric : cu_cp_metrics->ngaps) {
-      uecntx_conn_estab_succ += ngap_metric.metrics.nof_ue_associated_logical_ng_connection_establishment_successes;
-    }
-    meas_record_item.set_integer() = static_cast<int64_t>(uecntx_conn_estab_succ);
-    items.push_back(meas_record_item);
-    meas_collected = true;
-  }
-  return meas_collected;
-}
-
-bool e2sm_kpm_cu_meas_provider_impl::get_rrc_reestab_att(const label_info_list_l          label_info_list,
-                                                         const std::vector<ue_id_c>&      ues,
-                                                         const std::optional<cgi_c>       cell_global_id,
-                                                         std::vector<meas_record_item_c>& items)
-{
-  bool meas_collected = false;
-  if (!cu_cp_metrics.has_value() || cu_cp_metrics->dus.empty()) {
-    return handle_no_meas_data_available(ues, items, meas_record_item_c::types::options::integer);
-  }
-  if ((label_info_list.size() > 1 or
-       (label_info_list.size() == 1 and not label_info_list[0].meas_label.no_label_present))) {
-    logger.debug("Metric: RRC.ReEstabAtt supports only NO_LABEL label");
-    return meas_collected;
-  }
-  if (cell_global_id.has_value()) {
-    logger.debug("Metric: RRC.ReEstabAtt currently does not support cell_global_id filter");
-  }
-  if (ues.empty()) {
-    meas_record_item_c meas_record_item;
-    uint64_t           reestab_att = 0;
-    for (const auto& du_metric : cu_cp_metrics->dus) {
-      reestab_att += du_metric.rrc_metrics.attempted_rrc_connection_reestablishments;
-    }
-    meas_record_item.set_integer() = static_cast<int64_t>(reestab_att);
-    items.push_back(meas_record_item);
-    meas_collected = true;
-  }
-  return meas_collected;
-}
-
-bool e2sm_kpm_cu_meas_provider_impl::get_rrc_reestab_succ_with_ue_context(const label_info_list_l     label_info_list,
-                                                                          const std::vector<ue_id_c>& ues,
-                                                                          const std::optional<cgi_c>  cell_global_id,
-                                                                          std::vector<meas_record_item_c>& items)
-{
-  bool meas_collected = false;
-  if (!cu_cp_metrics.has_value() || cu_cp_metrics->dus.empty()) {
-    return handle_no_meas_data_available(ues, items, meas_record_item_c::types::options::integer);
-  }
-  if ((label_info_list.size() > 1 or
-       (label_info_list.size() == 1 and not label_info_list[0].meas_label.no_label_present))) {
-    logger.debug("Metric: RRC.ReEstabSuccWithUeContext supports only NO_LABEL label");
-    return meas_collected;
-  }
-  if (cell_global_id.has_value()) {
-    logger.debug("Metric: RRC.ReEstabSuccWithUeContext currently does not support cell_global_id filter");
-  }
-  if (ues.empty()) {
-    meas_record_item_c meas_record_item;
-    uint64_t           reestab_succ_with_ue_context = 0;
-    for (const auto& du_metric : cu_cp_metrics->dus) {
-      reestab_succ_with_ue_context += du_metric.rrc_metrics.successful_rrc_connection_reestablishments_with_ue_context;
-    }
-    meas_record_item.set_integer() = static_cast<int64_t>(reestab_succ_with_ue_context);
-    items.push_back(meas_record_item);
-    meas_collected = true;
-  }
-  return meas_collected;
-}
-
 bool e2sm_kpm_cu_meas_provider_impl::get_rrc_conn_mean(const label_info_list_l          label_info_list,
                                                        const std::vector<ue_id_c>&      ues,
                                                        const std::optional<cgi_c>       cell_global_id,
                                                        std::vector<meas_record_item_c>& items)
 {
-  bool meas_collected = false;
-  if (!cu_cp_metrics.has_value() || cu_cp_metrics->dus.empty()) {
-    return handle_no_meas_data_available(ues, items, meas_record_item_c::types::options::integer);
-  }
-  if ((label_info_list.size() > 1 or
-       (label_info_list.size() == 1 and not label_info_list[0].meas_label.no_label_present))) {
-    logger.debug("Metric: RRC.ConnMean supports only NO_LABEL label");
-    return meas_collected;
-  }
-  if (cell_global_id.has_value()) {
-    logger.debug("Metric: RRC.ConnMean currently does not support cell_global_id filter");
-  }
-  if (ues.empty()) {
-    meas_record_item_c meas_record_item;
-    uint64_t           conn_mean = 0;
-    for (const auto& du_metric : cu_cp_metrics->dus) {
-      conn_mean += du_metric.rrc_metrics.mean_nof_rrc_connections;
-    }
-    meas_record_item.set_integer() = static_cast<int64_t>(conn_mean);
-    items.push_back(meas_record_item);
-    meas_collected = true;
-  }
-  return meas_collected;
+  return get_connections(
+      [](const rrc_du_metrics& m) { return m.mean_nof_rrc_connections; }, false, false, label_info_list, ues, items);
 }
 
 bool e2sm_kpm_cu_meas_provider_impl::get_rrc_conn_max(const label_info_list_l          label_info_list,
@@ -574,27 +678,33 @@ bool e2sm_kpm_cu_meas_provider_impl::get_rrc_conn_max(const label_info_list_l   
                                                       const std::optional<cgi_c>       cell_global_id,
                                                       std::vector<meas_record_item_c>& items)
 {
-  bool meas_collected = false;
-  if (!cu_cp_metrics.has_value() || cu_cp_metrics->dus.empty()) {
-    return handle_no_meas_data_available(ues, items, meas_record_item_c::types::options::integer);
-  }
-  if ((label_info_list.size() > 1 or
-       (label_info_list.size() == 1 and not label_info_list[0].meas_label.no_label_present))) {
-    logger.debug("Metric: RRC.ConnMax supports only NO_LABEL label");
-    return meas_collected;
-  }
-  if (cell_global_id.has_value()) {
-    logger.debug("Metric: RRC.ConnMax currently does not support cell_global_id filter");
-  }
-  if (ues.empty()) {
-    meas_record_item_c meas_record_item;
-    uint64_t           conn_max = 0;
-    for (const auto& du_metric : cu_cp_metrics->dus) {
-      conn_max = std::max<uint64_t>(conn_max, du_metric.rrc_metrics.max_nof_rrc_connections);
-    }
-    meas_record_item.set_integer() = static_cast<int64_t>(conn_max);
-    items.push_back(meas_record_item);
-    meas_collected = true;
-  }
-  return meas_collected;
+  return get_connections(
+      [](const rrc_du_metrics& m) { return m.max_nof_rrc_connections; }, true, false, label_info_list, ues, items);
+}
+
+bool e2sm_kpm_cu_meas_provider_impl::get_rrc_inactive_conn_mean(const label_info_list_l          label_info_list,
+                                                                const std::vector<ue_id_c>&      ues,
+                                                                const std::optional<cgi_c>       cell_global_id,
+                                                                std::vector<meas_record_item_c>& items)
+{
+  // The catalogue states a real value for the mean of the inactive connections.
+  return get_connections([](const rrc_du_metrics& m) { return m.mean_nof_inactive_rrc_connections; },
+                         false,
+                         true,
+                         label_info_list,
+                         ues,
+                         items);
+}
+
+bool e2sm_kpm_cu_meas_provider_impl::get_rrc_inactive_conn_max(const label_info_list_l          label_info_list,
+                                                               const std::vector<ue_id_c>&      ues,
+                                                               const std::optional<cgi_c>       cell_global_id,
+                                                               std::vector<meas_record_item_c>& items)
+{
+  return get_connections([](const rrc_du_metrics& m) { return m.max_nof_inactive_rrc_connections; },
+                         true,
+                         false,
+                         label_info_list,
+                         ues,
+                         items);
 }

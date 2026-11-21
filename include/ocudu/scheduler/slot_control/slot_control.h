@@ -33,13 +33,26 @@ public:
   /// The application sets it from the radio unit before the cell runs. The default is \c slot_timing_source::radio.
   virtual void set_timing_source(slot_timing_source source) noexcept {}
 
-  /// \brief Adds one reader of the slot snapshots.
+  /// \brief Adds one reader of the full slot snapshots.
   ///
   /// The scheduler writes the snapshot of a slot only while the cell has a reader.
   virtual void subscribe_snapshot() noexcept = 0;
-
-  /// Removes one reader of the slot snapshots.
+  /// Removes one reader of the full slot snapshots.
   virtual void unsubscribe_snapshot() noexcept = 0;
+  /// \brief Adds one reader of the slot snapshots that needs the given level of them.
+  ///
+  /// The scheduler writes the highest level that a reader of the cell needs.
+  virtual void subscribe_snapshot(slot_snapshot_detail detail) noexcept
+  {
+    static_cast<void>(detail);
+    subscribe_snapshot();
+  }
+  /// Removes one reader added with the given level.
+  virtual void unsubscribe_snapshot(slot_snapshot_detail detail) noexcept
+  {
+    static_cast<void>(detail);
+    unsubscribe_snapshot();
+  }
 
   /// \brief Copies the snapshot of the last slot that the scheduler completed.
   /// \return False if no snapshot is available, or if the scheduler overwrote it during every attempt to copy it.

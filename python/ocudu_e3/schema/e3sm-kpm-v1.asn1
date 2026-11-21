@@ -1,0 +1,66 @@
+-- SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
+-- SPDX-License-Identifier: BSD-3-Clause-Clear
+--
+-- E3SM-KPM, version 1: the information elements of O-RAN E2SM-KPM over E3.
+--
+-- E2SM-KPM is the O-RAN WG3 service model "KPM Monitor" (O-RAN.WG3.E2SM-KPM,
+-- module E2SM-KPM-IEs, object identifier 1.3.6.1.4.1.53148.1.2.2.2). E3SM-KPM
+-- defines no information element of its own: a dApp exchanges with the RAN the
+-- octets that an xApp exchanges with it over E2, encoded in APER from that
+-- module. This module only says where they travel in E3AP, and holds the two
+-- containers for the places where E2AP has two fields and E3AP has one. The
+-- containers are those of E3SM-LLC under other names: the RAN serves both
+-- functions through one adapter.
+--
+-- Usage with the E3 protocol:
+--   E3-RanFunctionDefinition.ranFunctionData    is an E2SM-KPM-RANfunction-Description
+--   E3-RanFunctionDefinition.ranFunctionName    is "E3SM-KPM"
+--   E3-RanFunctionDefinition.ranFunctionVersion is the release of the E2SM ASN.1 that the RAN is built from
+--   E3-RanFunctionDefinition.ranFunctionOid     is the object identifier of E2SM-KPM-IEs
+--   E3-SubscriptionRequest.subscriptionData     is an E3KPM-SubscriptionData
+--   E3-IndicationMessage.protocolData           is an E3KPM-IndicationData
+--
+-- RAN function identifier: 14 by default; a dApp finds the function by its name.
+-- Telemetry identifiers (E3-SubscriptionRequest.telemetryIdentifierList) are the
+-- RIC Style Types of the REPORT services of E2SM-KPM:
+--   1 E2 Node Measurement
+--   2 E2 Node Measurement for a single UE
+--   3 Condition-based, UE-level E2 Node Measurement
+--   4 Common Condition-based, UE-level Measurement
+--   5 E2 Node Measurement for multiple UEs
+-- A subscription names one of them, and its action definition states the same
+-- style. The function advertises the identifiers of the styles it serves, and
+-- its RAN function description lists the measurements of each.
+--
+-- Timing:
+--   The reporting period of event trigger format 1 (milliseconds) is the period
+--   of the reports. E3-SubscriptionRequest.periodicity is not used and must be
+--   absent or equal to it; E3-SubscriptionRequest.timeAlignment is refused.
+--   E3-IndicationMessage.radioTime is the slot that the scheduler of the first
+--   cell was deciding when the RAN made the report.
+--
+-- The function has no control.
+
+E3SM-KPM DEFINITIONS AUTOMATIC TAGS ::= BEGIN
+
+-- What E2AP carries as the RIC Event Trigger Definition and the RIC Action
+-- Definition of a RIC Subscription Request.
+E3KPM-SubscriptionData ::= SEQUENCE {
+  -- APER encoding of E2SM-KPM-EventTriggerDefinition.
+  eventTrigger      OCTET STRING,
+  -- APER encoding of E2SM-KPM-ActionDefinition.
+  actionDefinition  OCTET STRING,
+  ...
+}
+
+-- What E2AP carries as the RIC Indication Header and the RIC Indication Message
+-- of a RIC Indication.
+E3KPM-IndicationData ::= SEQUENCE {
+  -- APER encoding of E2SM-KPM-IndicationHeader.
+  indicationHeader  OCTET STRING,
+  -- APER encoding of E2SM-KPM-IndicationMessage.
+  indicationMessage OCTET STRING,
+  ...
+}
+
+END

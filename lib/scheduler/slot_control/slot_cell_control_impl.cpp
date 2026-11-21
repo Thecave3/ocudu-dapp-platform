@@ -146,16 +146,39 @@ void slot_cell_control_impl::fill_time_reference(slot_clock_reading& reading) co
   }
 }
 
+namespace {
+
+/// Decrements a count of readers that never goes below zero.
+void release_reader(std::atomic<uint32_t>& readers) noexcept
+{
+  uint32_t count = readers.load(std::memory_order_relaxed);
+  while (count != 0 && not readers.compare_exchange_weak(count, count - 1, std::memory_order_relaxed)) {
+  }
+}
+
+} // namespace
+
 void slot_cell_control_impl::subscribe_snapshot() noexcept
 {
-  snapshot_readers.fetch_add(1, std::memory_order_relaxed);
+  subscribe_snapshot(slot_snapshot_detail::full);
 }
 
 void slot_cell_control_impl::unsubscribe_snapshot() noexcept
 {
-  uint32_t count = snapshot_readers.load(std::memory_order_relaxed);
-  while (count != 0 && not snapshot_readers.compare_exchange_weak(count, count - 1, std::memory_order_relaxed)) {
-  }
+  unsubscribe_snapshot(slot_snapshot_detail::full);
+}
+
+void slot_cell_control_impl::subscribe_snapshot(slot_snapshot_detail detail) noexcept
+{
+  // The level is counted first: the scheduler reads it only when the snapshot is armed.
+  detail_readers[static_cast<unsigned>(detail)].fetch_add(1, std::memory_order_relaxed);
+  snapshot_readers.fetch_add(1, std::memory_order_relaxed);
+}
+
+void slot_cell_control_impl::unsubscribe_snapshot(slot_snapshot_detail detail) noexcept
+{
+  release_reader(snapshot_readers);
+  release_reader(detail_readers[static_cast<unsigned>(detail)]);
 }
 
 bool slot_cell_control_impl::read_snapshot(slot_snapshot& snapshot) const noexcept

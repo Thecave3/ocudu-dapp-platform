@@ -53,11 +53,12 @@ protected:
     drain->stop();
   }
 
-  void make_service(bool with_seams = true, bool with_plane = true)
+  void make_service(bool with_seams = true, bool with_plane = true, bool co_located_cu_up = false)
   {
     service_config config;
-    config.slot_control = with_plane ? plane : nullptr;
-    config.seams        = with_seams ? drain : nullptr;
+    config.slot_control     = with_plane ? plane : nullptr;
+    config.seams            = with_seams ? drain : nullptr;
+    config.co_located_cu_up = co_located_cu_up;
     cell_config cell;
     cell.cell_index = to_du_cell_index(0);
     cell.scs        = subcarrier_spacing::kHz30;
@@ -251,7 +252,7 @@ TEST_F(llc_service_test, requests_that_cannot_be_served_are_refused)
   format.associated_ue_info->ue_info_list[0].ue_type = group;
   EXPECT_EQ(check(pack_llc(periodic), rlc_action), refusal::none) << detail;
 
-  // The DU has no PDCP.
+  // A DU without its CU-UP in the process has no PDCP.
   EXPECT_EQ(check(periodic_trigger(10),
                   measurements_action({lower_layers_meas_type_e::dl_rlc_buffer_status,
                                        lower_layers_meas_type_e::dl_pdcp_buffer_status})),
@@ -915,3 +916,85 @@ TEST_F(llc_service_test, a_host_clock_that_keeps_tai_is_corrected_to_utc)
 }
 
 } // namespace
+
+// LLC-07: a DU that runs with its CU-UP reports, per UE and DRB, the bytes of the PDCP TX window and what is left of
+// the discard timer of its oldest SDU, from the PDCP seams of the CU-UP joined to the UEs of the DU.
+TEST_F(llc_service_test, pdcp_buffer_status_comes_from_the_pdcp_seams_of_a_co_located_cu_up)
+{
+  service.reset();
+  make_service(true, true, true);
+  // The DRBs are joined from their setup, before any subscription.
+  EXPECT_EQ(seams::seam_registry::instance().nof_subscribers(seams::seam_id::bearer_identity), 1U);
+  seams::bearer_identity_record bearer{};
+  bearer.event = seams::bearer_identity_record::event_setup;
+  for (uint8_t drb = 1; drb != 3; ++drb) {
+    bearer.source      = seams::bearer_identity_record::source_cu_up;
+    bearer.ue_index    = 70;
+    bearer.drb_id      = drb;
+    bearer.lcid        = seams::bearer_identity_record::no_lcid;
+    bearer.f1u_ul_teid = 200 + drb;
+    seams::emit(bearer);
+    bearer.source   = seams::bearer_identity_record::source_du;
+    bearer.ue_index = 1;
+    bearer.lcid     = drb + 3;
+    seams::emit(bearer);
+  }
+
+  collecting_sink sink;
+  auto            admitted =
+      subscribe(periodic_trigger(1), measurements_action({lower_layers_meas_type_e::dl_pdcp_buffer_status}), sink);
+  ASSERT_NE(admitted.admitted, nullptr) << admitted.detail;
+  EXPECT_EQ(seams::seam_registry::instance().nof_subscribers(seams::seam_id::pdcp_dl), 1U);
+
+  const uint64_t now_ns = static_cast<uint64_t>(
+      std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch())
+          .count());
+  // DRB 1 holds 4500 bytes whose oldest SDU arrived 30 ms ago, with a discard timer of 100 ms. DRB 2 is empty and has
+  // no finite discard timer. A third DRB belongs to no UE of the DU.
+  seams::pdcp_dl_record record{};
+  record.ue_index         = 70;
+  record.rb_id            = 1;
+  record.rb_type          = seams::l2_rb_drb;
+  record.discard_timer_ms = 100;
+  record.buffer_bytes     = 4500;
+  record.buffer_sdus      = 3;
+  record.flags            = seams::pdcp_dl_record::flag_hol_valid;
+  record.hol_toa_ns       = now_ns - 30'000'000ULL;
+  seams::emit(record);
+  seams::pdcp_dl_record empty{};
+  empty.ue_index         = 70;
+  empty.rb_id            = 2;
+  empty.rb_type          = seams::l2_rb_drb;
+  empty.discard_timer_ms = seams::pdcp_dl_record::no_discard_timer;
+  seams::emit(empty);
+  empty.ue_index = 71;
+  seams::emit(empty);
+  std::this_thread::sleep_for(std::chrono::milliseconds(20));
+
+  const slot_clock_reading clock = run_slot(2000, *make_snapshot(2));
+  ASSERT_TRUE(sink.wait_for(1));
+  const auto         reports = sink.take();
+  e2sm_llc_ind_msg_s message;
+  ASSERT_TRUE(unpack_llc(message, reports[0].message));
+  const auto& pdcp =
+      std::get<dl_pdcp_buffer_status_s>(format2(message).lower_layers_meas_list[0].lower_layers_meas_type);
+  // Only UE 1 of the snapshot has DRBs in the CU-UP.
+  ASSERT_EQ(pdcp.dl_pdcp_ue_ids_list.size(), 1U);
+  EXPECT_EQ(pdcp.dl_pdcp_ue_ids_list[0].ue_id.gnb_du_ue_id().gnb_cu_ue_f1ap_id, 101U);
+  const auto& drbs = pdcp.dl_pdcp_ue_ids_list[0].dl_pdcp_ue_bearers_list;
+  ASSERT_EQ(drbs.size(), 2U);
+  EXPECT_EQ(drbs[0].drb_id, 1U);
+  EXPECT_EQ(drbs[0].dl_pdcp_buffer_occupancy, 4500);
+  const uint64_t age = (clock.monotonic_ns - record.hol_toa_ns) / 500'000U;
+  EXPECT_GE(age, 60U);
+  EXPECT_EQ(drbs[0].dl_pdcp_hol_time_to_live, 200 - age);
+  EXPECT_EQ(drbs[1].drb_id, 2U);
+  EXPECT_EQ(drbs[1].dl_pdcp_buffer_occupancy, 0);
+  EXPECT_EQ(drbs[1].dl_pdcp_hol_time_to_live, 1032U);
+  EXPECT_GE(service->stats().nof_unattributed_pdcp, 1U);
+
+  admitted.admitted.reset();
+  EXPECT_EQ(seams::seam_registry::instance().nof_subscribers(seams::seam_id::pdcp_dl), 0U);
+  service.reset();
+  EXPECT_EQ(seams::seam_registry::instance().nof_subscribers(seams::seam_id::bearer_identity), 0U);
+}
