@@ -43,9 +43,13 @@ public:
   void add_report_style(const asn1::e2sm::ran_function_definition_report_item_s&              report_style,
                         const asn1::e2sm::ran_function_definition_event_trigger_style_item_s& event_trigger_style);
 
+  /// Adds a QUERY style to the RAN function definition.
+  void add_query_style(const asn1::e2sm::ran_function_definition_query_item_s& query_style);
+
   /// \brief Sets the core of the REPORT services.
   ///
-  /// Its REPORT styles, their event trigger styles and its call process types join the RAN function definition.
+  /// Its REPORT styles, their event trigger styles, its call process types and its QUERY styles join the RAN function
+  /// definition.
   void set_report_core(std::shared_ptr<ran_functions::ran_function_core> core);
 
 private:
@@ -57,5 +61,7 @@ private:
   std::vector<asn1::e2sm::ran_function_definition_event_trigger_style_item_s> event_trigger_styles;
   /// Call process types of the event trigger of REPORT style 2.
   std::vector<asn1::e2sm::ran_function_definition_event_trigger_call_process_item_s> call_process_types;
+  /// QUERY styles that the RAN function definition advertises.
+  std::vector<asn1::e2sm::ran_function_definition_query_item_s> query_styles;
 };
 } // namespace ocudu

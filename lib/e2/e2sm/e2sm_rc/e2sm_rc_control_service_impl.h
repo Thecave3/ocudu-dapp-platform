@@ -7,6 +7,8 @@
 
 #include "ocudu/e2/e2sm/e2sm.h"
 #include <map>
+#include <optional>
+#include <vector>
 
 namespace ocudu {
 
@@ -84,24 +86,45 @@ public:
   async_task<e2sm_ric_control_response> execute_control_request(const e2sm_ric_control_request& req) override;
 };
 
-/// Class for e2sm_rc_control_service style 255 (Multiple actions)
+/// \brief CONTROL style 255, Multiple Actions Control.
+///
+/// A request of control header format 2 and control message format 2 lists actions of other styles, which the services
+/// of those styles execute. The request is checked whole before any action runs: an action that its style does not
+/// serve, or whose content the style refuses before execution, refuses the request and nothing is applied. The actions
+/// then run one after the other in the order of the message. The first one that fails, such as one whose RAN parameter
+/// values the style refuses on execution, stops the rest, and the actions before it stay applied. The request succeeds
+/// when every action does. The control outcome, format 2, lists the outcome parameters of the actions that took effect
+/// and stated any.
 class e2sm_rc_control_service_style_255 : public e2sm_rc_control_service_base
 {
 public:
   e2sm_rc_control_service_style_255();
   virtual ~e2sm_rc_control_service_style_255() = default;
 
+  /// Serves the actions of the CONTROL style of a service, which outlives this one.
+  void add_indicated_style(e2sm_control_service& service);
+
+  asn1::e2sm::ran_function_definition_ctrl_item_s get_control_style_definition() override;
+
   bool                                  control_request_supported(const e2sm_ric_control_request& req) override;
+  bool                                  control_action_served(const e2sm_ric_control_request& req) override;
+  std::vector<uint32_t>                 indicated_styles(const e2sm_ric_control_request& req) const override;
   async_task<e2sm_ric_control_response> execute_control_request(const e2sm_ric_control_request& req) override;
 
 private:
-  // Helper functions.
-  e2sm_ric_control_request
-  create_req_f1_from_req_f2(const asn1::e2sm::e2sm_rc_ctrl_hdr_format2_s&                 ctrl_hdr_f2,
-                            const asn1::e2sm::e2sm_rc_ctrl_msg_format2_style_item_s       style,
-                            const asn1::e2sm::e2sm_rc_ctrl_msg_format2_ctrl_action_item_s action);
+  /// One action of a request, as a request of control header and message format 1 of its style.
+  struct action_request {
+    e2sm_control_service*    service;
+    int64_t                  style;
+    uint32_t                 action_id;
+    e2sm_ric_control_request request;
+  };
 
-  std::map<uint64_t, e2sm_control_service*> e2sm_rc_control_services;
+  /// Returns the actions of a request, or nothing if the request is not of the formats of the style or names a style
+  /// that is not served.
+  std::optional<std::vector<action_request>> split(const e2sm_ric_control_request& req) const;
+
+  std::map<int64_t, e2sm_control_service*> indicated_services;
 };
 
 } // namespace ocudu

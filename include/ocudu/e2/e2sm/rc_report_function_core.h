@@ -7,7 +7,8 @@
 /// The core serves REPORT style 1 (Message Copy), style 2 (Call Process Outcome), style 4 (UE Information) and style 5
 /// (On Demand Report) of O-RAN.WG3.E2SM-RC from the seams of the CU-CP: msg.copy, ue.identity, rrc.procedure,
 /// ngap.procedure and e1ap.bearer. It decodes the event trigger and the action definition of a subscription,
-/// evaluates the conditions of the event trigger on its own thread and encodes the indication header and message.
+/// evaluates the conditions of the event trigger on its own thread and encodes the indication header and message. It
+/// also answers QUERY style 2 (UE Information) from the UEs that it tracks.
 
 #pragma once
 

@@ -59,14 +59,20 @@ make_cu_cp_ric_agent(const e2ap_config&                                 node_cfg
     auto rc_control_service_style   = std::make_unique<e2sm_rc_control_service>(control_service_style_id);
     auto rc_control_action_executor = std::make_unique<e2sm_rc_control_action_3_1_cu_executor>(cu_configurator_);
     rc_control_service_style->add_e2sm_rc_control_action_executor(std::move(rc_control_action_executor));
+    // CONTROL style 255, Multiple Actions Control: actions of styles 3 and 4 in one request.
+    auto rc_multiple_actions_style = std::make_unique<e2sm_rc_control_service_style_255>();
+    rc_multiple_actions_style->add_indicated_style(*rc_control_service_style);
     e2sm_rc_packer->add_e2sm_control_service(rc_control_service_style.get());
     e2sm_rc_iface->add_e2sm_control_service(std::move(rc_control_service_style));
     // CONTROL style 4 (Radio Access Control): action 4, RRC Connection Release, to RRC_IDLE.
     auto rc_access_control_style = std::make_unique<e2sm_rc_control_service>(4);
     rc_access_control_style->add_e2sm_rc_control_action_executor(
         std::make_unique<e2sm_rc_control_action_4_4_cu_executor>(cu_configurator_));
+    rc_multiple_actions_style->add_indicated_style(*rc_access_control_style);
     e2sm_rc_packer->add_e2sm_control_service(rc_access_control_style.get());
     e2sm_rc_iface->add_e2sm_control_service(std::move(rc_access_control_style));
+    e2sm_rc_packer->add_e2sm_control_service(rc_multiple_actions_style.get());
+    e2sm_rc_iface->add_e2sm_control_service(std::move(rc_multiple_actions_style));
     // The REPORT services of E2SM-RC are those of the report core, which the E3 agent of the node may also serve.
     if (rc_report_core_ != nullptr) {
       e2sm_rc_packer->set_report_core(rc_report_core_);
@@ -118,7 +124,7 @@ ocudu::create_e2_cu_cp_agent(const e2ap_config&                                 
                                 std::move(rc_report_core_),
                                 logger);
   }
-  // E2M-02: one agent per RIC, on the same cores and the same node component configurations.
+  // One agent per RIC, on the same cores and the same node component configurations.
   auto fanout = std::make_unique<e2_node_component_config_fanout>(std::move(node_component_config_provider_));
   std::vector<std::unique_ptr<e2_agent>> agents;
   for (unsigned i = 0; i != nof_rics; ++i) {

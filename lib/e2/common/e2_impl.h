@@ -151,8 +151,17 @@ private:
   /// Section 8.3.
   void handle_ric_service_query(const asn1::e2ap::ric_service_query_s& msg);
 
-  /// Answers a RIC QUERY REQUEST with RIC QUERY FAILURE: no service model of the node has a query service.
+  /// \brief Serves a RIC QUERY REQUEST, as per O-RAN.WG3.TS.E2AP.
+  ///
+  /// The service model of the RAN function answers it, if the role of the RIC grants the function; the node answers
+  /// with RIC QUERY RESPONSE or RIC QUERY FAILURE.
   void handle_ric_query_request(const asn1::e2ap::ric_query_request_s& msg);
+
+  /// Sends RIC QUERY RESPONSE with the outcome, or RIC QUERY FAILURE with the cause when there is no outcome.
+  void send_ric_query_answer(const asn1::e2ap::ric_request_id_s& request_id,
+                             uint16_t                            ran_function_id,
+                             const asn1::e2ap::cause_c&          cause,
+                             const std::vector<uint8_t>*         outcome);
 
   /// \brief Answers a RIC SUBSCRIPTION AUDIT REQUEST with the subscriptions that the node holds for the RIC, as per
   /// O-RAN.WG3.TS.E2AP, Section 8.2.

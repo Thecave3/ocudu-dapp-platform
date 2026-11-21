@@ -61,9 +61,19 @@ void e2ap_ric_control_procedure::operator()(coro_context<async_task<void>>& ctx)
   }
 
   ric_ctrl_req = e2sm_iface->get_e2sm_packer().handle_packed_ric_control_request(e2_request.request);
-  // The cores tell the controls of several RICs apart by the index of the RIC (E2M-02).
+  // The cores tell the controls of several RICs apart by the index of the RIC.
   ric_ctrl_req.ric_index = authority.ric_index;
-  control_service        = e2sm_iface->get_e2sm_control_service(ric_ctrl_req);
+
+  if (not ric_ctrl_req.decoded) {
+    logger.info("RIC Control Request refused: its header or message does not decode in RAN function {}",
+                e2_request.request->ran_function_id);
+    send_e2_ric_control_failure(e2_request, make_ric_request_failure(cause_ric_request_e::options::ctrl_msg_invalid));
+    count_control(false, std::nullopt);
+    audit_refusal("control header or message does not decode");
+    CORO_EARLY_RETURN();
+  }
+
+  control_service = e2sm_iface->get_e2sm_control_service(ric_ctrl_req);
 
   if (!control_service) {
     logger.error("RIC Control Service not supported");
@@ -76,10 +86,13 @@ void e2ap_ric_control_procedure::operator()(coro_context<async_task<void>>& ctx)
 
   // The role of the RIC grants the CONTROL style; a service that serves several styles names none before its model
   // decodes the header, and is granted only with every style of its function.
-  if (control_service->get_style_type() != 0
-          ? not authority.grant.may_control(static_cast<uint16_t>(e2_request.request->ran_function_id),
-                                            static_cast<uint16_t>(control_service->get_style_type()))
-          : not authority.grant.may_control_all(static_cast<uint16_t>(e2_request.request->ran_function_id))) {
+  // A style whose request runs the actions of other styles, such as the Multiple Actions Control of E2SM-RC, is
+  // granted only with each of them.
+  if ((control_service->get_style_type() != 0
+           ? not authority.grant.may_control(static_cast<uint16_t>(e2_request.request->ran_function_id),
+                                             static_cast<uint16_t>(control_service->get_style_type()))
+           : not authority.grant.may_control_all(static_cast<uint16_t>(e2_request.request->ran_function_id))) or
+      not indicated_styles_granted()) {
     logger.warning(
         "RIC Control Request refused: the role of the Near-RT RIC does not grant style {} of RAN function {}",
         control_service->get_style_type(),
@@ -197,6 +210,17 @@ void e2ap_ric_control_procedure::count_control(bool executed, std::optional<slot
   } catch (...) {
     // The control is answered whether or not it is counted.
   }
+}
+
+bool e2ap_ric_control_procedure::indicated_styles_granted() const
+{
+  const auto ran_function = static_cast<uint16_t>(e2_request.request->ran_function_id);
+  for (const uint32_t style : control_service->indicated_styles(ric_ctrl_req)) {
+    if (not authority.grant.may_control(ran_function, static_cast<uint16_t>(style))) {
+      return false;
+    }
+  }
+  return true;
 }
 
 void e2ap_ric_control_procedure::audit_refusal(const char* detail, ran_functions::audit_refusal kind) const noexcept

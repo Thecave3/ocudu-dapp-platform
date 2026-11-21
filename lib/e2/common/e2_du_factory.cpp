@@ -26,6 +26,7 @@
 #include "e2sm/e2sm_rc/e2sm_rc_control_service_impl.h"
 #include "e2sm/e2sm_rc/e2sm_rc_impl.h"
 #include "e2sm/e2sm_rc/e2sm_rc_node_info_report.h"
+#include "e2sm/e2sm_rc/e2sm_rc_query.h"
 #include "ocudu/e2/e2_agent_dependencies.h"
 #include "ocudu/e2/e2_ric_offer.h"
 #include "ocudu/e2/e2sm/e2sm_core_adapter.h"
@@ -85,8 +86,13 @@ static std::unique_ptr<e2_entity> make_du_ric_agent(const e2ap_config&          
           std::make_unique<e2sm_rc_control_action_ue_rrc_du_executor>(
               *dependencies.du_configurator, *dependencies.f1ap_ue_id_translator, action_id));
     }
+    // CONTROL style 255, Multiple Actions Control: several actions of style 2 in one request.
+    auto rc_multiple_actions_style = std::make_unique<e2sm_rc_control_service_style_255>();
+    rc_multiple_actions_style->add_indicated_style(*rc_control_service_style);
     e2sm_rc_packer->add_e2sm_control_service(rc_control_service_style.get());
     e2sm_rc_iface->add_e2sm_control_service(std::move(rc_control_service_style));
+    e2sm_rc_packer->add_e2sm_control_service(rc_multiple_actions_style.get());
+    e2sm_rc_iface->add_e2sm_control_service(std::move(rc_multiple_actions_style));
     // The slice-level PRB quota waits for its target slot: the RIC Control procedures do not hold up the agent, and
     // keep their order.
     e2sm_rc_iface->set_slot_controls(true);
@@ -94,6 +100,9 @@ static std::unique_ptr<e2_entity> make_du_ric_agent(const e2ap_config&          
     if (dependencies.rc_node_info != nullptr) {
       e2sm_rc_packer->add_report_style(e2sm_rc_node_info_report_style(), e2sm_rc_node_info_event_trigger_style());
       e2sm_rc_iface->set_node_info_source(dependencies.rc_node_info, dependencies.e2_exec);
+      // QUERY style 1: the same cells, on request.
+      e2sm_rc_packer->add_query_style(e2sm_rc_node_info_query_style());
+      e2sm_rc_iface->set_node_info_query(true);
     }
 
     agent_dependencies.e2sm_modules.emplace_back(e2sm_module{e2sm_rc_asn1_packer::ran_func_id,
@@ -218,7 +227,7 @@ std::unique_ptr<e2_agent> ocudu::create_e2_du_agent(const e2ap_config& e2ap_cfg_
                              dependencies.logger);
   }
 
-  // E2M-02: one agent per RIC, on the same cores and the same node component configurations.
+  // One agent per RIC, on the same cores and the same node component configurations.
   auto fanout =
       std::make_unique<e2_node_component_config_fanout>(std::move(dependencies.node_component_config_provider));
   std::vector<std::unique_ptr<e2_agent>> agents;

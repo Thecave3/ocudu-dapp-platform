@@ -25,6 +25,62 @@
 
 using namespace ocudu;
 
+TEST_F(e2_test_setup, rc_function_definition_lists_the_outcome_parameters_of_the_control_styles_once)
+{
+  byte_buffer                                   octets = e2sm_rc_packer->pack_ran_function_description();
+  asn1::e2sm::e2sm_rc_ran_function_definition_s definition;
+  asn1::cbit_ref                                bref(octets);
+  ASSERT_EQ(asn1::unpack(definition, bref), asn1::OCUDUASN_SUCCESS);
+  ASSERT_TRUE(definition.ran_function_definition_ctrl_present);
+
+  const asn1::e2sm::ran_function_definition_ctrl_item_s* style2   = nullptr;
+  const asn1::e2sm::ran_function_definition_ctrl_item_s* style255 = nullptr;
+  for (const auto& style : definition.ran_function_definition_ctrl.ric_ctrl_style_list) {
+    // No INSERT service is served, so no style takes a call process ID.
+    EXPECT_FALSE(style.ric_call_process_id_format_type_present) << "style " << style.ric_ctrl_style_type;
+    if (style.ric_ctrl_style_type == 2) {
+      style2 = &style;
+    } else if (style.ric_ctrl_style_type == 255) {
+      style255 = &style;
+    } else {
+      // The executors of the other styles fill no outcome parameter.
+      EXPECT_EQ(style.ran_ctrl_outcome_params_list.size(), 0U) << "style " << style.ric_ctrl_style_type;
+    }
+  }
+  ASSERT_NE(style2, nullptr);
+  std::set<uint64_t> actions;
+  for (const auto& action : style2->ric_ctrl_action_list) {
+    actions.insert(action.ric_ctrl_action_id);
+  }
+  EXPECT_EQ(actions, (std::set<uint64_t>{1, 2, 4, 5, 6}));
+
+  // Action 6 states the slot at which the quota applied. The UE RRC actions add nothing, and no parameter repeats.
+  std::map<uint64_t, std::string> outcome;
+  for (const auto& param : style2->ran_ctrl_outcome_params_list) {
+    EXPECT_TRUE(outcome.emplace(param.ran_param_id, param.ran_param_name.to_string()).second)
+        << "outcome parameter " << param.ran_param_id << " repeats";
+  }
+  const std::map<uint64_t, std::string> expected = {
+      {static_cast<uint64_t>(e2sm_rc_slot_param::applied_hyper_sfn), "Applied Hyper SFN"},
+      {static_cast<uint64_t>(e2sm_rc_slot_param::applied_sfn), "Applied SFN"},
+      {static_cast<uint64_t>(e2sm_rc_slot_param::applied_slot), "Applied Slot"},
+      {static_cast<uint64_t>(e2sm_rc_slot_param::applied_slot_utc_ns), "Applied Slot Time"}};
+  EXPECT_EQ(outcome, expected);
+
+  // Multiple Actions Control: control header and message format 2, outcome format 2, the outcome parameters of the
+  // styles that it runs, and no action of its own.
+  ASSERT_NE(style255, nullptr);
+  EXPECT_EQ(style255->ric_ctrl_hdr_format_type, 2);
+  EXPECT_EQ(style255->ric_ctrl_msg_format_type, 2);
+  EXPECT_EQ(style255->ric_ctrl_outcome_format_type, 2);
+  EXPECT_EQ(style255->ric_ctrl_action_list.size(), 0U);
+  std::map<uint64_t, std::string> outcome255;
+  for (const auto& param : style255->ran_ctrl_outcome_params_list) {
+    outcome255.emplace(param.ran_param_id, param.ran_param_name.to_string());
+  }
+  EXPECT_EQ(outcome255, expected);
+}
+
 TEST_F(e2_test_setup, ric_control_procedure_setup)
 {
   ocudulog::fetch_basic_logger("TEST").set_level(ocudulog::basic_levels::debug);
@@ -374,6 +430,27 @@ TEST_F(e2_test_setup, ric_control_procedure_fail)
             asn1::e2ap::e2ap_elem_procs_o::unsuccessful_outcome_c::types_opts::ric_ctrl_fail);
   auto ack = msg.pdu.unsuccessful_outcome().value.ric_ctrl_fail();
   ASSERT_EQ(ack->ran_function_id, 3);
+  // A control message without an RRM Policy Ratio Group is invalid, as the other content errors of the message.
+  ASSERT_EQ(ack->cause.type().value, asn1::e2ap::cause_c::types_opts::ric_request);
+  ASSERT_EQ(ack->cause.ric_request().value, asn1::e2ap::cause_ric_request_e::options::ctrl_msg_invalid);
+  e2->handle_e2_disconnection_request();
+}
+
+/// A slice-level PRB quota selects no UE: a control whose header names a UE that the DU no longer has applies the
+/// quota to its slices all the same.
+TEST_F(e2_test_setup, a_slice_quota_control_that_names_a_ue_that_is_gone_is_applied)
+{
+  e2->handle_e2_tnl_connection_request();
+  static_cast<dummy_f1ap_ue_id_translator&>(*f1ap_ue_id_mapper).ues_present = false;
+
+  e2->handle_message(generate_ric_control_request_style2_action6(test_logger, make_single_member_policy_list()));
+
+  e2_message& msg = e2_client->last_tx_e2_pdu;
+  ASSERT_EQ(msg.pdu.type().value, asn1::e2ap::e2ap_pdu_c::types_opts::successful_outcome);
+  ASSERT_EQ(msg.pdu.successful_outcome().value.type(),
+            asn1::e2ap::e2ap_elem_procs_o::successful_outcome_c::types_opts::ric_ctrl_ack);
+  ASSERT_EQ(slice_policy->config.rrm_policy_ratio_list.size(), 1U);
+  EXPECT_EQ(*slice_policy->config.rrm_policy_ratio_list[0].maximum_ratio, 20U);
   e2->handle_e2_disconnection_request();
 }
 
@@ -2168,4 +2245,344 @@ TEST_F(e2_test_setup, the_counters_of_a_ric_count_its_association_and_a_refused_
   EXPECT_EQ(row->refused(ran_functions::audit_refusal::function_not_granted), 1U);
   EXPECT_EQ(row->controls_admitted + row->controls_refused, 0U);
   EXPECT_NE(row->last_refusal_utc_ns, 0U);
+}
+
+namespace {
+
+/// Keeps the first half of the header (\c header true) or of the message of a RIC Control Request, so that the
+/// E2SM-RC structure starts like a valid one and does not decode to its end.
+void truncate_control_octets(e2_message& request_msg, bool header)
+{
+  auto&                ies    = request_msg.pdu.init_msg().value.ric_ctrl_request();
+  auto&                octets = header ? ies->ric_ctrl_hdr : ies->ric_ctrl_msg;
+  std::vector<uint8_t> kept(octets.begin(), octets.begin() + octets.size() / 2);
+  ASSERT_TRUE(octets.resize(kept.size()));
+  std::copy(kept.begin(), kept.end(), octets.begin());
+}
+
+void expect_control_message_invalid(const e2_message& msg)
+{
+  ASSERT_EQ(msg.pdu.type().value, asn1::e2ap::e2ap_pdu_c::types_opts::unsuccessful_outcome);
+  ASSERT_EQ(msg.pdu.unsuccessful_outcome().value.type(),
+            asn1::e2ap::e2ap_elem_procs_o::unsuccessful_outcome_c::types_opts::ric_ctrl_fail);
+  const auto& fail = msg.pdu.unsuccessful_outcome().value.ric_ctrl_fail();
+  ASSERT_EQ(fail->cause.type().value, asn1::e2ap::cause_c::types_opts::ric_request);
+  EXPECT_EQ(fail->cause.ric_request().value, asn1::e2ap::cause_ric_request_e::options::ctrl_msg_invalid);
+}
+
+} // namespace
+
+TEST_F(e2_test_setup, a_control_whose_header_does_not_decode_is_refused_before_any_service_acts)
+{
+  e2->handle_e2_tnl_connection_request();
+  e2_message request_msg = generate_ric_control_request_style2_action6(test_logger, make_rrm_policy_ratio_list());
+  truncate_control_octets(request_msg, true);
+  e2->handle_message(request_msg);
+
+  expect_control_message_invalid(e2_client->last_tx_e2_pdu);
+  EXPECT_TRUE(slice_policy->config.rrm_policy_ratio_list.empty());
+  e2->handle_e2_disconnection_request();
+}
+
+TEST_F(e2_test_setup, a_control_whose_message_does_not_decode_is_refused_before_any_service_acts)
+{
+  e2->handle_e2_tnl_connection_request();
+  e2_message request_msg = generate_ric_control_request_style2_action6(test_logger, make_rrm_policy_ratio_list());
+  truncate_control_octets(request_msg, false);
+  e2->handle_message(request_msg);
+
+  expect_control_message_invalid(e2_client->last_tx_e2_pdu);
+  EXPECT_TRUE(slice_policy->config.rrm_policy_ratio_list.empty());
+  e2->handle_e2_disconnection_request();
+}
+
+// CONTROL style 255, Multiple Actions Control.
+
+namespace {
+
+/// \brief Builds a RIC Control Request of CONTROL style 255 from requests of control header and message format 1.
+///
+/// The actions keep the order of the requests and are grouped by style. The UE is the one of the first request.
+e2_message make_multiple_actions_request(ocudulog::basic_logger& logger, const std::vector<e2_message>& requests)
+{
+  asn1::e2sm::e2sm_rc_ctrl_hdr_s ctrl_hdr;
+  auto&                          hdr_f2 = ctrl_hdr.ric_ctrl_hdr_formats.set_ctrl_hdr_format2();
+  asn1::e2sm::e2sm_rc_ctrl_msg_s ctrl_msg;
+  auto&                          msg_f2 = ctrl_msg.ric_ctrl_msg_formats.set_ctrl_msg_format2();
+  for (const e2_message& request : requests) {
+    const auto&                    ies = request.pdu.init_msg().value.ric_ctrl_request();
+    asn1::e2sm::e2sm_rc_ctrl_hdr_s hdr;
+    asn1::e2sm::e2sm_rc_ctrl_msg_s msg;
+    asn1::cbit_ref                 hdr_ref(ies->ric_ctrl_hdr);
+    asn1::cbit_ref                 msg_ref(ies->ric_ctrl_msg);
+    EXPECT_EQ(asn1::unpack(hdr, hdr_ref), asn1::OCUDUASN_SUCCESS);
+    EXPECT_EQ(asn1::unpack(msg, msg_ref), asn1::OCUDUASN_SUCCESS);
+    const auto& hdr_f1 = hdr.ric_ctrl_hdr_formats.ctrl_hdr_format1();
+    if (not hdr_f2.ue_id_present) {
+      hdr_f2.ue_id_present = true;
+      hdr_f2.ue_id         = hdr_f1.ue_id;
+    }
+    if (msg_f2.ric_ctrl_style_list.size() == 0 or
+        msg_f2.ric_ctrl_style_list[msg_f2.ric_ctrl_style_list.size() - 1].indicated_ctrl_style_type !=
+            hdr_f1.ric_style_type) {
+      asn1::e2sm::e2sm_rc_ctrl_msg_format2_style_item_s style;
+      style.indicated_ctrl_style_type = hdr_f1.ric_style_type;
+      msg_f2.ric_ctrl_style_list.push_back(style);
+    }
+    asn1::e2sm::e2sm_rc_ctrl_msg_format2_ctrl_action_item_s action;
+    action.ric_ctrl_action_id = hdr_f1.ric_ctrl_action_id;
+    action.ran_p_list         = msg.ric_ctrl_msg_formats.ctrl_msg_format1();
+    msg_f2.ric_ctrl_style_list[msg_f2.ric_ctrl_style_list.size() - 1].ric_ctrl_action_list.push_back(action);
+  }
+  return pack_ric_control_request(logger, ctrl_hdr, ctrl_msg);
+}
+
+} // namespace
+
+TEST_F(e2_test_setup, multiple_actions_control_applies_every_action_and_acknowledges_once)
+{
+  using namespace e2sm_rc_ue_rrc_param;
+  e2->handle_e2_tnl_connection_request();
+  e2->handle_message(make_multiple_actions_request(
+      test_logger,
+      {generate_ric_control_request_rc(test_logger, 2, 2, {{sr::periodicity, make_int_ran_param_value(80)}}),
+       generate_ric_control_request_rc(test_logger, 2, 5, {{cqi::table, make_int_ran_param_value(2)}})}));
+
+  const e2_message& msg = e2_client->last_tx_e2_pdu;
+  ASSERT_EQ(msg.pdu.type().value, asn1::e2ap::e2ap_pdu_c::types_opts::successful_outcome);
+  // Neither action states an outcome parameter: the acknowledge carries no outcome.
+  EXPECT_FALSE(msg.pdu.successful_outcome().value.ric_ctrl_ack()->ric_ctrl_outcome_present);
+  // Both reach the DU, in the order of the message, for the UE of the header.
+  ASSERT_EQ(du_rc_param_configurator->rrc_changes.size(), 2U);
+  EXPECT_EQ(du_rc_param_configurator->rrc_changes[0].sr_period, sr_periodicity::sl_80);
+  EXPECT_EQ(du_rc_param_configurator->rrc_changes[1].mcs_table, pdsch_mcs_table::qam256);
+  EXPECT_EQ(du_rc_param_configurator->rrc_changes[1].ue_id, int_to_gnb_du_ue_f1ap_id(4));
+  e2->handle_e2_disconnection_request();
+}
+
+TEST_F(e2_test_setup, multiple_actions_control_lists_the_outcome_of_each_action_in_outcome_format_2)
+{
+  using namespace e2sm_rc_ue_rrc_param;
+  e2->handle_e2_tnl_connection_request();
+  e2_message quota = generate_ric_control_request_style2_action6(test_logger, make_rrm_policy_ratio_list());
+  add_slot_params(quota,
+                  {{e2sm_rc_slot_param::target_hyper_sfn, 1},
+                   {e2sm_rc_slot_param::target_sfn, 512},
+                   {e2sm_rc_slot_param::target_slot, 7}});
+  e2->handle_message(make_multiple_actions_request(
+      test_logger,
+      {generate_ric_control_request_rc(test_logger, 2, 2, {{sr::periodicity, make_int_ran_param_value(80)}}), quota}));
+
+  const e2_message& msg = e2_client->last_tx_e2_pdu;
+  ASSERT_EQ(msg.pdu.type().value, asn1::e2ap::e2ap_pdu_c::types_opts::successful_outcome);
+  EXPECT_EQ(du_rc_param_configurator->rrc_changes.size(), 1U);
+  EXPECT_EQ(slice_policy->requests.size(), 1U);
+  const auto& ack = msg.pdu.successful_outcome().value.ric_ctrl_ack();
+  ASSERT_TRUE(ack->ric_ctrl_outcome_present);
+  asn1::e2sm::e2sm_rc_ctrl_outcome_s outcome;
+  asn1::cbit_ref                     reader(ack->ric_ctrl_outcome);
+  ASSERT_EQ(asn1::unpack(outcome, reader), asn1::OCUDUASN_SUCCESS);
+  ASSERT_EQ(outcome.ric_ctrl_outcome_formats.type().value,
+            asn1::e2sm::e2sm_rc_ctrl_outcome_s::ric_ctrl_outcome_formats_c_::types_opts::ctrl_outcome_format2);
+  const auto& styles = outcome.ric_ctrl_outcome_formats.ctrl_outcome_format2().ric_ctrl_style_list;
+  // Only the quota states outcome parameters: the slot of its application.
+  ASSERT_EQ(styles.size(), 1U);
+  EXPECT_EQ(styles[0].indicated_ctrl_style_type, 2);
+  ASSERT_EQ(styles[0].ric_ctrl_outcome_list.size(), 1U);
+  EXPECT_EQ(styles[0].ric_ctrl_outcome_list[0].ric_ctrl_action_id, 6U);
+  std::map<e2sm_rc_slot_param, int64_t> params;
+  for (const auto& item : styles[0].ric_ctrl_outcome_list[0].ran_p_list) {
+    params[static_cast<e2sm_rc_slot_param>(item.ran_param_id)] = item.ran_param_value.value_int();
+  }
+  EXPECT_EQ(params.at(e2sm_rc_slot_param::applied_sfn), 512);
+  EXPECT_EQ(params.at(e2sm_rc_slot_param::applied_slot), 7);
+  e2->handle_e2_disconnection_request();
+}
+
+TEST_F(e2_test_setup, multiple_actions_control_with_an_invalid_action_applies_none)
+{
+  using namespace e2sm_rc_ue_rrc_param;
+  e2->handle_e2_tnl_connection_request();
+  const e2_message valid =
+      generate_ric_control_request_rc(test_logger, 2, 2, {{sr::periodicity, make_int_ran_param_value(80)}});
+
+  // An action whose content its style refuses before executing it: a RAN parameter that the action does not have.
+  e2->handle_message(make_multiple_actions_request(
+      test_logger, {valid, generate_ric_control_request_rc(test_logger, 2, 2, {{99, make_int_ran_param_value(2)}})}));
+  ASSERT_TRUE(is_ric_control_failure(e2_client->last_tx_e2_pdu));
+  EXPECT_EQ(get_ric_request_cause(e2_client->last_tx_e2_pdu), asn1::e2ap::cause_ric_request_e::ctrl_msg_invalid);
+
+  // An action that its style does not serve: SPS parameters configuration.
+  e2->handle_message(
+      make_multiple_actions_request(test_logger, {valid, generate_ric_control_request(test_logger, 2, 3, 1, 12)}));
+  ASSERT_TRUE(is_ric_control_failure(e2_client->last_tx_e2_pdu));
+  EXPECT_EQ(get_ric_request_cause(e2_client->last_tx_e2_pdu), asn1::e2ap::cause_ric_request_e::action_not_supported);
+
+  // A style that the function does not serve.
+  e2->handle_message(
+      make_multiple_actions_request(test_logger, {valid, generate_ric_control_request(test_logger, 9, 1, 1, 12)}));
+  ASSERT_TRUE(is_ric_control_failure(e2_client->last_tx_e2_pdu));
+  EXPECT_EQ(get_ric_request_cause(e2_client->last_tx_e2_pdu), asn1::e2ap::cause_ric_request_e::action_not_supported);
+
+  // The request is checked whole: the valid action took effect in none of them.
+  EXPECT_TRUE(du_rc_param_configurator->rrc_changes.empty());
+  e2->handle_e2_disconnection_request();
+}
+
+TEST_F(e2_test_setup, multiple_actions_control_that_fails_while_executing_stops_at_the_failed_action)
+{
+  using namespace e2sm_rc_ue_rrc_param;
+  e2->handle_e2_tnl_connection_request();
+  // Table 4 (1024QAM) is valid but has no MCS table in the DU: it fails once executed.
+  e2->handle_message(make_multiple_actions_request(
+      test_logger,
+      {generate_ric_control_request_rc(test_logger, 2, 2, {{sr::periodicity, make_int_ran_param_value(80)}}),
+       generate_ric_control_request_rc(test_logger, 2, 5, {{cqi::table, make_int_ran_param_value(4)}}),
+       generate_ric_control_request_rc(test_logger, 2, 2, {{sr::periodicity, make_int_ran_param_value(40)}})}));
+  ASSERT_TRUE(is_ric_control_failure(e2_client->last_tx_e2_pdu));
+  EXPECT_EQ(get_ric_request_cause(e2_client->last_tx_e2_pdu), asn1::e2ap::cause_ric_request_e::ctrl_failed_to_execute);
+  // The first action took effect, the failed one changed nothing and the last one never ran.
+  ASSERT_EQ(du_rc_param_configurator->rrc_changes.size(), 1U);
+  EXPECT_EQ(du_rc_param_configurator->rrc_changes[0].sr_period, sr_periodicity::sl_80);
+  e2->handle_e2_disconnection_request();
+}
+
+TEST_F(e2_test_setup, multiple_actions_control_needs_the_grant_of_every_style_that_it_runs)
+{
+  using namespace e2sm_rc_ue_rrc_param;
+  const e2_message request_msg = make_multiple_actions_request(
+      test_logger,
+      {generate_ric_control_request_rc(test_logger, 2, 2, {{sr::periodicity, make_int_ran_param_value(80)}})});
+  const auto run = [&](std::vector<uint16_t> styles) {
+    e2_ric_authority         authority = rc_styles_authority(std::move(styles));
+    e2_message               sent;
+    dummy_e2_tx_pdu_notifier notifier(sent, []() {});
+    e2_ric_control_request   request;
+    request.request = request_msg.pdu.init_msg().value.ric_ctrl_request();
+    async_task<void> t =
+        launch_async<e2ap_ric_control_procedure>(request, notifier, *e2sm_mngr, test_logger, &authority);
+    lazy_task_launcher<void> launcher(t);
+    task_worker.run_pending_tasks();
+    return sent;
+  };
+
+  // Style 255 alone does not grant the actions of style 2 that it carries, nor style 2 alone style 255.
+  for (const auto& styles : {std::vector<uint16_t>{255}, std::vector<uint16_t>{2}}) {
+    const e2_message sent = run(styles);
+    ASSERT_TRUE(is_ric_control_failure(sent));
+    EXPECT_EQ(sent.pdu.unsuccessful_outcome().value.ric_ctrl_fail()->cause.misc().value,
+              asn1::e2ap::cause_misc_e::om_intervention);
+  }
+  EXPECT_TRUE(du_rc_param_configurator->rrc_changes.empty());
+
+  const e2_message sent = run({2, 255});
+  EXPECT_EQ(sent.pdu.type().value, asn1::e2ap::e2ap_pdu_c::types_opts::successful_outcome);
+  EXPECT_EQ(du_rc_param_configurator->rrc_changes.size(), 1U);
+}
+
+TEST_F(e2_test_setup, a_ric_whose_role_lacks_the_ran_function_cannot_query_it)
+{
+  // The authority model has no grant of its own for queries: the role grants them with the RAN function, as it grants
+  // the subscriptions.
+  const uint64_t   start      = utc_now_ns();
+  e2_ric_authority authority  = rc_styles_authority({2});
+  auto             restricted = std::make_unique<e2_impl>(e2_impl_dependencies{.logger         = test_logger,
+                                                                               .agent_notifier = *agent_notifier,
+                                                                               .timers         = factory,
+                                                                               .e2_client      = *e2_client,
+                                                                               .subscription_mngr = *e2_subscription_mngr,
+                                                                               .e2sm_mngr = *e2sm_mngr,
+                                                                               .task_exec = task_worker,
+                                                                               .authority = &authority});
+  restricted->handle_e2_tnl_connection_request();
+  e2_message query;
+  query.pdu.set_init_msg().load_info_obj(ASN1_E2AP_ID_RIC_QUERY);
+  auto& request                            = query.pdu.init_msg().value.ric_query_request();
+  request->ran_function_id                 = e2sm_kpm_asn1_packer::ran_func_id;
+  request->ric_request_id.ric_requestor_id = 4;
+  request->ric_query_hdr                   = byte_buffer::create({0x01}).value();
+  request->ric_query_definition            = byte_buffer::create({0x02}).value();
+  restricted->handle_message(query);
+  task_worker.run_pending_tasks();
+  const e2_message& answer = e2_client->last_tx_e2_pdu;
+  ASSERT_EQ(answer.pdu.type().value, asn1::e2ap::e2ap_pdu_c::types_opts::unsuccessful_outcome);
+  const auto& failure = answer.pdu.unsuccessful_outcome().value.ric_query_fail();
+  EXPECT_EQ(failure->ran_function_id, e2sm_kpm_asn1_packer::ran_func_id);
+  EXPECT_EQ(failure->ric_request_id.ric_requestor_id, 4U);
+  ASSERT_EQ(failure->cause.type().value, asn1::e2ap::cause_c::types_opts::misc);
+  EXPECT_EQ(failure->cause.misc().value, asn1::e2ap::cause_misc_e::om_intervention);
+  const auto records = e2_audit_since(start);
+  ASSERT_FALSE(records.empty());
+  EXPECT_EQ(records.back().event, ran_functions::audit_event::subscription_refused);
+  EXPECT_EQ(records.back().refusal, ran_functions::audit_refusal::function_not_granted);
+
+  // The RAN function that the role grants reaches its service model, which serves no query in this setup.
+  request->ran_function_id = 3;
+  restricted->handle_message(query);
+  task_worker.run_pending_tasks();
+  const auto& refused = e2_client->last_tx_e2_pdu.pdu.unsuccessful_outcome().value.ric_query_fail();
+  EXPECT_EQ(refused->ran_function_id, 3U);
+  ASSERT_EQ(refused->cause.type().value, asn1::e2ap::cause_c::types_opts::ric_service);
+  EXPECT_EQ(refused->cause.ric_service().value, asn1::e2ap::cause_ric_service_e::ran_function_not_supported);
+}
+
+TEST(e2sm_rc_ric_control_response_test, an_outcome_that_does_not_pack_is_left_out_and_changes_no_result)
+{
+  // Format 2 lists at least one style: an empty list does not pack.
+  e2sm_ric_control_response e2sm_response;
+  e2sm_response.ric_ctrl_outcome_present = true;
+  asn1::e2sm::e2sm_rc_ctrl_outcome_s outcome;
+  outcome.ric_ctrl_outcome_formats.set_ctrl_outcome_format2();
+  {
+    byte_buffer   buf;
+    asn1::bit_ref bref(buf);
+    ASSERT_NE(asn1::pack(bref, outcome), asn1::OCUDUASN_SUCCESS);
+  }
+  e2sm_response.ric_ctrl_outcome = outcome;
+  e2sm_rc_asn1_packer packer;
+
+  // An executed control stays executed, and is acknowledged without a cut outcome.
+  e2sm_response.success                = true;
+  e2_ric_control_response acknowledged = packer.pack_ric_control_response(e2sm_response);
+  EXPECT_TRUE(acknowledged.success);
+  EXPECT_FALSE(acknowledged.ack->ric_ctrl_outcome_present);
+  EXPECT_EQ(acknowledged.ack->ric_ctrl_outcome.size(), 0U);
+
+  // A failed control keeps its cause.
+  e2sm_response.success                 = false;
+  e2sm_response.cause.set_ric_request() = asn1::e2ap::cause_ric_request_e::ctrl_failed_to_execute;
+  e2_ric_control_response failed        = packer.pack_ric_control_response(e2sm_response);
+  EXPECT_FALSE(failed.success);
+  EXPECT_FALSE(failed.failure->ric_ctrl_outcome_present);
+  EXPECT_EQ(failed.failure->cause.ric_request().value, asn1::e2ap::cause_ric_request_e::ctrl_failed_to_execute);
+
+  // An outcome of another service model is not an outcome of E2SM-RC.
+  e2sm_response.success          = true;
+  e2sm_response.ric_ctrl_outcome = asn1::e2sm_ccc::ctrl_outcome_format_c{};
+  acknowledged                   = packer.pack_ric_control_response(e2sm_response);
+  EXPECT_TRUE(acknowledged.success);
+  EXPECT_FALSE(acknowledged.ack->ric_ctrl_outcome_present);
+}
+
+TEST(e2sm_rc_action_definition_test,
+     a_definition_is_decoded_into_its_own_alternative_and_one_that_does_not_decode_is_of_no_service_model)
+{
+  e2sm_rc_asn1_packer packer;
+
+  asn1::e2sm::e2sm_rc_action_definition_s definition;
+  definition.ric_style_type = 3;
+  definition.ric_action_definition_formats.set_action_definition_format1().ran_p_to_be_reported_list.resize(1);
+  byte_buffer packed;
+  {
+    asn1::bit_ref bref(packed);
+    ASSERT_EQ(asn1::pack(bref, definition), asn1::OCUDUASN_SUCCESS);
+  }
+  e2sm_action_definition decoded = packer.handle_packed_e2sm_action_definition(packed);
+  EXPECT_EQ(decoded.service_model, e2sm_service_model_t::RC);
+  const auto* rc = std::get_if<asn1::e2sm::e2sm_rc_action_definition_s>(&decoded.action_definition);
+  ASSERT_NE(rc, nullptr);
+  EXPECT_EQ(rc->ric_style_type, 3);
+
+  // No octet at all: not even the extension bit of the sequence.
+  EXPECT_EQ(packer.handle_packed_e2sm_action_definition(byte_buffer{}).service_model, e2sm_service_model_t::UNKNOWN_SM);
 }

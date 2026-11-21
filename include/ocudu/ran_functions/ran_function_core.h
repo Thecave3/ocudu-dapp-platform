@@ -44,6 +44,8 @@ struct function_definition {
   std::vector<uint16_t> report_styles;
   /// RIC Style Types of the CONTROL services that the core serves.
   std::vector<uint16_t> control_styles;
+  /// RIC Style Types of the QUERY services that the core serves.
+  std::vector<uint16_t> query_styles;
   /// Whether the controls accept a target slot and a validity.
   bool timed_controls = false;
 };
@@ -216,6 +218,39 @@ struct control_outcome {
 /// thread. It neither blocks nor calls the core.
 using control_completion = std::function<void(const control_outcome&)>;
 
+/// Query that an adapter asks a core to answer. The octets are those of the service model.
+struct query_request {
+  /// Encoded query header. Valid during the call only.
+  span<const uint8_t> header;
+  /// Encoded query definition. Valid during the call only.
+  span<const uint8_t> definition;
+};
+
+/// Reasons for which a core refuses a query.
+enum class query_refusal : uint8_t {
+  none,
+  /// The core does not serve the query style that the header names.
+  style_not_supported,
+  /// The header or the definition cannot be decoded, or asks for what the style does not serve.
+  invalid_request,
+  /// The node does not hold what the query names, such as a UE that it does not know.
+  info_unavailable
+};
+
+/// Answer of a core to a query.
+struct query_answer {
+  query_refusal cause = query_refusal::none;
+  std::string   detail;
+  /// Encoded query outcome of the service model, when the query is answered.
+  std::vector<uint8_t> outcome;
+};
+
+/// \brief Receiver of the answer to one query.
+///
+/// The core calls it exactly once, during \c ran_function_core::query() or later from a thread of its own. It neither
+/// blocks nor calls the core.
+using query_completion = std::function<void(query_answer)>;
+
 /// Counters of a core, for the inventory of the node.
 struct function_counters {
   /// Subscriptions that exist.
@@ -304,6 +339,18 @@ public:
     outcome.status = control_status::not_supported;
     outcome.detail = "the RAN function has no CONTROL service";
     on_outcome(outcome);
+  }
+
+  /// \brief Answers a query.
+  ///
+  /// The core answers through \c on_answer exactly once. The default refuses every query.
+  virtual void query(const query_request& request, query_completion on_answer)
+  {
+    static_cast<void>(request);
+    query_answer answer;
+    answer.cause  = query_refusal::style_not_supported;
+    answer.detail = "the RAN function has no QUERY service";
+    on_answer(std::move(answer));
   }
 
   virtual function_counters counters() const noexcept { return {}; }

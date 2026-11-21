@@ -46,6 +46,14 @@ public:
   /// Serves REPORT style 3, E2 Node Information, of the cells of a source, sending from the given executor.
   void set_node_info_source(std::shared_ptr<e2sm_rc_node_info_source> source, task_executor& exec);
 
+  /// Serves the E2 Node Information query from the source of REPORT style 3.
+  void set_node_info_query(bool value) { node_info_query = value; }
+
+  bool serves_queries() const override;
+  void handle_ric_query(span<const uint8_t>   header,
+                        span<const uint8_t>   definition,
+                        e2sm_query_completion on_answer) override;
+
 private:
   std::shared_ptr<ran_functions::ran_function_core>         report_core;
   task_executor*                                            report_exec = nullptr;
@@ -57,5 +65,7 @@ private:
   /// Source and executor of REPORT style 3, or null.
   std::shared_ptr<e2sm_rc_node_info_source> node_info;
   task_executor*                            node_info_exec = nullptr;
+  /// True if the E2 Node Information query is served.
+  bool node_info_query = false;
 };
 } // namespace ocudu
