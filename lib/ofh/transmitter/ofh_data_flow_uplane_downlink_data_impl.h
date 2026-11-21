@@ -7,12 +7,14 @@
 #include "../operation_controller_dummy.h"
 #include "ofh_data_flow_uplane_downlink_data.h"
 #include "sequence_identifier_generator.h"
+#include "ocudu/adt/mpmc_queue.h"
 #include "ocudu/adt/static_vector.h"
 #include "ocudu/instrumentation/traces/ofh_traces.h"
 #include "ocudu/ocudulog/ocudulog.h"
 #include "ocudu/ofh/compression/iq_compressor.h"
 #include "ocudu/ofh/ecpri/ecpri_packet_builder.h"
 #include "ocudu/ofh/ethernet/ethernet_frame_builder.h"
+#include "ocudu/ofh/ethernet/ethernet_frame_pool.h"
 #include "ocudu/ofh/serdes/ofh_uplane_message_builder.h"
 #include "ocudu/ran/cyclic_prefix.h"
 
@@ -133,6 +135,15 @@ private:
                                                     span<const unsigned>                          eaxcs,
                                                     const resource_grid_reader&                   reader);
 
+  /// \brief Keeps the given frame buffers reserved until the payload handovers up to \c handover have finished.
+  ///
+  /// For the buffers of a region compression whose accelerator work had not finished: the accelerator may still write
+  /// their payloads, so they must not go back to the frame pool, where a later slot would get them.
+  void park_frame_buffers(span<ether::scoped_frame_buffer> buffers, uint64_t handover);
+
+  /// Returns to the frame pool, without waiting, the parked buffers whose payload handovers have finished.
+  void release_parked_frame_buffers();
+
   /// Enqueues an User-Plane message symbol with the given context and grid.
   unsigned enqueue_section_type_1_message_symbol(span<const cbf16_t>          iq_symbol_data,
                                                  const uplane_message_params& params,
@@ -169,6 +180,17 @@ private:
   std::unique_ptr<ecpri::packet_builder>    ecpri_builder;
   std::unique_ptr<uplane_message_builder>   up_builder;
   ofh_uplane_trace_names<OFH_TRACE_ENABLED> formatted_trace_names;
+  /// A frame buffer kept reserved while the accelerator may still write its payload.
+  struct parked_frame_buffer {
+    ether::frame_buffer_pool::detached_frame_buffer buffer;
+    /// Payload handover count that must have finished before the buffer may be reused.
+    uint64_t handover = 0;
+  };
+  /// Parked frame buffers. Its capacity is the number of buffers of the frame pool, so parking never fails.
+  concurrent_queue<parked_frame_buffer,
+                   concurrent_queue_policy::lockfree_mpmc,
+                   concurrent_queue_wait_policy::non_blocking>
+      parked_buffers;
 };
 
 } // namespace ofh

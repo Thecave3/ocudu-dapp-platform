@@ -115,6 +115,16 @@ bool iq_compressor_selector::supports_device_grid_regions(const ru_compression_p
   return compressors[static_cast<unsigned>(params.type)]->supports_device_grid_regions(params);
 }
 
+uint64_t iq_compressor_selector::get_nof_payload_handovers(const ru_compression_params& params) const
+{
+  return compressors[static_cast<unsigned>(params.type)]->get_nof_payload_handovers(params);
+}
+
+bool iq_compressor_selector::payload_handovers_finished(const ru_compression_params& params, uint64_t count) const
+{
+  return compressors[static_cast<unsigned>(params.type)]->payload_handovers_finished(params, count);
+}
+
 bool iq_compressor_selector::compress_device_grid_regions(span<const device_grid_compression_region> regions,
                                                           const resource_grid_reader&                grid,
                                                           const ru_compression_params&               params)

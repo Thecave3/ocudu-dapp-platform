@@ -340,18 +340,6 @@ static bool ensure_mapped_host_capacity(ocudu_ofh_compression_handle_t* handle,
   return true;
 }
 
-static bool use_pinned_host_output_transfer(int compression_type, unsigned data_width)
-{
-    return (compression_type == OCUDU_OFH_COMPRESSION_TYPE_BFP) &&
-           ((data_width == 9U) || (data_width == 12U) || (data_width == 14U));
-}
-
-static bool use_pinned_host_input_transfer(int compression_type, unsigned data_width)
-{
-    return (compression_type == OCUDU_OFH_COMPRESSION_TYPE_BFP) &&
-           ((data_width == 9U) || (data_width == 12U) || (data_width == 14U));
-}
-
 static cudaError_t wait_event_yielding(cudaEvent_t event)
 {
     // Bounded: a stuck GPU makes the wait fail instead of blocking the real-time thread.
@@ -370,36 +358,31 @@ static cudaError_t wait_event_yielding(cudaEvent_t event)
     return status;
 }
 
+/// \brief Copies device output to caller memory through the pinned staging buffer of the handle.
+///
+/// The device never writes \c dst: it writes the staging buffer, which the handle owns, and the host copies it once the
+/// bounded wait has seen the copy finish. A wait that times out leaves the late copy landing in the staging buffer of
+/// a handle that is then discarded, never in caller memory that the caller may already have reused. (A direct copy
+/// into pageable caller memory would also wait for the stream without a bound.)
 static bool copy_device_to_host(ocudu_ofh_compression_handle_t* handle,
                                 void*                           dst,
                                 const uint8_t*                   src,
-                                size_t                           bytes,
-                                bool                             use_pinned_staging)
+                                size_t                           bytes)
 {
-    if (use_pinned_staging) {
-        if (!ensure_host_capacity(
-                handle, &handle->h_out, &handle->h_out_cap, bytes, "allocate pinned compression output")) {
-            return false;
-        }
-        if (!record_cuda_status(handle,
-                                cudaMemcpyAsync(handle->h_out, src, bytes, cudaMemcpyDeviceToHost, handle->stream),
-                                "copy compressed output to host")) {
-            return false;
-        }
-        if (!record_cuda_status(
-                handle, ocudu_cuda_stream_wait_bounded(handle->stream), "synchronize compressed output copy")) {
-            return false;
-        }
-        std::memcpy(dst, handle->h_out, bytes);
-        return true;
-    }
-
-    if (!record_cuda_status(handle,
-                            cudaMemcpyAsync(dst, src, bytes, cudaMemcpyDeviceToHost, handle->stream),
-                            "copy compression output to host")) {
+    if (!ensure_host_capacity(handle, &handle->h_out, &handle->h_out_cap, bytes, "allocate pinned compression output")) {
         return false;
     }
-    return ocudu_ofh_compression_synchronize(handle);
+    if (!record_cuda_status(handle,
+                            cudaMemcpyAsync(handle->h_out, src, bytes, cudaMemcpyDeviceToHost, handle->stream),
+                            "copy compressed output to host")) {
+        return false;
+    }
+    if (!record_cuda_status(
+            handle, ocudu_cuda_stream_wait_bounded(handle->stream), "synchronize compressed output copy")) {
+        return false;
+    }
+    std::memcpy(dst, handle->h_out, bytes);
+    return true;
 }
 
 static bool copy_device_to_host_buffers(ocudu_ofh_compression_handle_t* handle,
@@ -433,18 +416,15 @@ static bool copy_device_to_host_buffers(ocudu_ofh_compression_handle_t* handle,
     return true;
 }
 
+/// \brief Copies caller memory to the device through a pinned staging slot of the handle.
+///
+/// The host copies \c src before returning, so the device never reads caller memory after the call. (A direct copy from
+/// pageable caller memory would also wait for the stream without a bound.)
 static bool copy_host_to_device(ocudu_ofh_compression_handle_t* handle,
                                 uint8_t*                        dst,
                                 const void*                     src,
-                                size_t                          bytes,
-                                bool                            use_pinned_staging)
+                                size_t                          bytes)
 {
-    if (!use_pinned_staging) {
-        return record_cuda_status(handle,
-                                  cudaMemcpyAsync(dst, src, bytes, cudaMemcpyHostToDevice, handle->stream),
-                                  "copy compression input to device");
-    }
-
     const unsigned slot = handle->h_in_slot++ % ocudu_ofh_compression_handle::HOST_INPUT_STAGING_SLOTS;
     if (handle->h_in_event_valid[slot] &&
         !record_cuda_status(handle,
@@ -3860,6 +3840,22 @@ extern "C" int ocudu_ofh_compression_query_completion(ocudu_ofh_compression_hand
     return -1;
 }
 
+extern "C" int ocudu_ofh_compression_query_stream_idle(ocudu_ofh_compression_handle_t* handle)
+{
+    if ((handle == nullptr) || (handle->stream == nullptr)) {
+        return -1;
+    }
+    cudaError_t status = cudaStreamQuery(handle->stream);
+    if (status == cudaSuccess) {
+        return 1;
+    }
+    if (status == cudaErrorNotReady) {
+        return 0;
+    }
+    record_cuda_status(handle, status, "query compression stream idle");
+    return -1;
+}
+
 extern "C" int ocudu_ofh_compression_get_last_error(const ocudu_ofh_compression_handle_t* handle,
                                                      ocudu_ofh_compression_error_info_t*    error_info)
 {
@@ -3920,8 +3916,7 @@ extern "C" int ocudu_ofh_compress(ocudu_ofh_compression_handle_t* handle,
         return 0;
     }
 
-    if (!copy_host_to_device(
-            handle, handle->d_in, input_cbf16, in_bytes, use_pinned_host_input_transfer(compression_type, data_width))) {
+    if (!copy_host_to_device(handle, handle->d_in, input_cbf16, in_bytes)) {
         return 0;
     }
     launch_compress(reinterpret_cast<const uint32_t*>(handle->d_in),
@@ -3935,8 +3930,7 @@ extern "C" int ocudu_ofh_compress(ocudu_ofh_compression_handle_t* handle,
     if (!record_cuda_status(handle, cudaGetLastError(), "launch compression kernel")) {
         return 0;
     }
-    return copy_device_to_host(
-        handle, output_bytes, handle->d_out, out_bytes, use_pinned_host_output_transfer(compression_type, data_width));
+    return copy_device_to_host(handle, output_bytes, handle->d_out, out_bytes);
 }
 
 extern "C" int ocudu_ofh_decompress(ocudu_ofh_compression_handle_t* handle,
@@ -3971,8 +3965,7 @@ extern "C" int ocudu_ofh_decompress(ocudu_ofh_compression_handle_t* handle,
         return 0;
     }
 
-    if (!copy_host_to_device(
-            handle, handle->d_in, input_bytes, in_bytes, use_pinned_host_input_transfer(compression_type, data_width))) {
+    if (!copy_host_to_device(handle, handle->d_in, input_bytes, in_bytes)) {
         return 0;
     }
     launch_decompress(reinterpret_cast<uint32_t*>(handle->d_out),
@@ -3986,7 +3979,7 @@ extern "C" int ocudu_ofh_decompress(ocudu_ofh_compression_handle_t* handle,
     if (!record_cuda_status(handle, cudaGetLastError(), "launch decompression kernel")) {
         return 0;
     }
-    return copy_device_to_host(handle, output_cbf16, handle->d_out, out_bytes, false);
+    return copy_device_to_host(handle, output_cbf16, handle->d_out, out_bytes);
 }
 
 extern "C" int ocudu_ofh_compress_device_grid(ocudu_ofh_compression_handle_t* handle,
@@ -4030,8 +4023,7 @@ extern "C" int ocudu_ofh_compress_device_grid(ocudu_ofh_compression_handle_t* ha
     if (!record_cuda_status(handle, cudaGetLastError(), "launch O-FH compression backend kernel")) {
         return 0;
     }
-    return copy_device_to_host(
-        handle, output_bytes, handle->d_out, out_bytes, use_pinned_host_output_transfer(compression_type, data_width));
+    return copy_device_to_host(handle, output_bytes, handle->d_out, out_bytes);
 }
 
 extern "C" int ocudu_ofh_decompress_to_device_grid(ocudu_ofh_compression_handle_t* handle,
@@ -4280,8 +4272,7 @@ extern "C" int ocudu_ofh_compress_device_grid_ports(ocudu_ofh_compression_handle
     if (!record_cuda_status(handle, cudaGetLastError(), "launch O-FH compression backend kernel")) {
         return 0;
     }
-    return copy_device_to_host(
-        handle, output_bytes, handle->d_out, out_bytes, use_pinned_host_output_transfer(compression_type, data_width));
+    return copy_device_to_host(handle, output_bytes, handle->d_out, out_bytes);
 }
 
 extern "C" int ocudu_ofh_compress_device_grid_ports_to_host_buffers(ocudu_ofh_compression_handle_t* handle,
@@ -4488,8 +4479,7 @@ extern "C" int ocudu_ofh_compress_device_grid_symbol_batch(ocudu_ofh_compression
     if (!record_cuda_status(handle, cudaGetLastError(), "launch O-FH compression backend kernel")) {
         return 0;
     }
-    return copy_device_to_host(
-        handle, output_bytes, handle->d_out, out_bytes, use_pinned_host_output_transfer(compression_type, data_width));
+    return copy_device_to_host(handle, output_bytes, handle->d_out, out_bytes);
 }
 
 extern "C" int ocudu_ofh_compress_device_grid_symbol_batch_to_host_buffers(
@@ -4659,6 +4649,30 @@ extern "C" int ocudu_ofh_compression_device_writes_host_memory(void)
     return (cudaGetDevice(&device) == cudaSuccess) &&
            (cudaDeviceGetAttribute(&pageable_access, cudaDevAttrPageableMemoryAccess, device) == cudaSuccess) &&
            (pageable_access != 0);
+}
+
+extern "C" int ocudu_ofh_compression_register_host_memory(void* memory, size_t bytes)
+{
+    if ((memory == nullptr) || (bytes == 0)) {
+        return 0;
+    }
+    const cudaError_t status = cudaHostRegister(memory, bytes, cudaHostRegisterDefault);
+    if (status == cudaErrorHostMemoryAlreadyRegistered) {
+        (void)cudaGetLastError();
+        return 1;
+    }
+    if (status != cudaSuccess) {
+        (void)cudaGetLastError();
+        return 0;
+    }
+    return 1;
+}
+
+extern "C" void ocudu_ofh_compression_unregister_host_memory(void* memory)
+{
+    if ((memory != nullptr) && (cudaHostUnregister(memory) != cudaSuccess)) {
+        (void)cudaGetLastError();
+    }
 }
 
 extern "C" int ocudu_ofh_compress_device_grid_regions_async(ocudu_ofh_compression_handle_t*       handle,
@@ -4840,8 +4854,7 @@ extern "C" int ocudu_ofh_decompress_to_device_grid_ports(ocudu_ofh_compression_h
         return 0;
     }
 
-    if (!copy_host_to_device(
-            handle, handle->d_in, input_bytes, in_bytes, use_pinned_host_input_transfer(compression_type, data_width))) {
+    if (!copy_host_to_device(handle, handle->d_in, input_bytes, in_bytes)) {
         return 0;
     }
     launch_decompress_ports(reinterpret_cast<uint32_t*>(output_grid_cbf16),
@@ -4953,8 +4966,7 @@ extern "C" int ocudu_ofh_decompress_to_device_grid_symbol_batch(ocudu_ofh_compre
         return 0;
     }
 
-    if (!copy_host_to_device(
-            handle, handle->d_in, input_bytes, in_bytes, use_pinned_host_input_transfer(compression_type, data_width))) {
+    if (!copy_host_to_device(handle, handle->d_in, input_bytes, in_bytes)) {
         return 0;
     }
     launch_decompress_symbol_batch(reinterpret_cast<uint32_t*>(output_grid_cbf16),

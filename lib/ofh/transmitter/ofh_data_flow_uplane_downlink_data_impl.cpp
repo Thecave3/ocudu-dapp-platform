@@ -69,7 +69,8 @@ data_flow_uplane_downlink_data_impl::data_flow_uplane_downlink_data_impl(
   eth_builder(std::move(dependencies.eth_builder)),
   ecpri_builder(std::move(dependencies.ecpri_builder)),
   up_builder(std::move(dependencies.up_builder)),
-  formatted_trace_names(config.dl_eaxc)
+  formatted_trace_names(config.dl_eaxc),
+  parked_buffers(std::max<size_t>(1, frame_pool ? frame_pool->get_nof_buffers() : 1))
 {
   ocudu_assert(eth_builder, "Invalid Ethernet VLAN packet builder");
   ocudu_assert(ecpri_builder, "Invalid eCPRI packet builder");
@@ -78,10 +79,45 @@ data_flow_uplane_downlink_data_impl::data_flow_uplane_downlink_data_impl(
   ocudu_assert(frame_pool, "Invalid frame pool");
 }
 
+void data_flow_uplane_downlink_data_impl::park_frame_buffers(span<ether::scoped_frame_buffer> buffers,
+                                                             uint64_t                         handover)
+{
+  for (ether::scoped_frame_buffer& buffer : buffers) {
+    if (!buffer) {
+      continue;
+    }
+    // The capacity of the queue is the number of buffers of the pool, and a buffer is parked once at a time.
+    [[maybe_unused]] bool parked = parked_buffers.try_push({buffer.detach(), handover});
+    ocudu_assert(parked, "Sector#{}: the parked frame buffer queue is full", sector_id);
+  }
+  logger.warning("Sector#{}: kept {} downlink frame buffers out of the pool: the accelerator that compresses their "
+                 "payloads did not finish in time and may still write them",
+                 sector_id,
+                 buffers.size());
+}
+
+void data_flow_uplane_downlink_data_impl::release_parked_frame_buffers()
+{
+  // Bounded by the number of buffers parked when this starts; concurrent callers may drain at the same time.
+  size_t              nof_parked = parked_buffers.size();
+  parked_frame_buffer parked;
+  for (; (nof_parked != 0) && parked_buffers.try_pop(parked); --nof_parked) {
+    if (!compressor_sel->payload_handovers_finished(compr_params, parked.handover)) {
+      // Still written: keep it and stop, the buffers behind it belong to the same or a later handover.
+      [[maybe_unused]] bool kept = parked_buffers.try_push(parked);
+      ocudu_assert(kept, "Sector#{}: the parked frame buffer queue is full", sector_id);
+      return;
+    }
+    // Going out of scope returns the buffer to its pool.
+    ether::scoped_frame_buffer released = ether::scoped_frame_buffer::attach(parked.buffer);
+  }
+}
+
 void data_flow_uplane_downlink_data_impl::enqueue_section_type_1_message(
     const data_flow_uplane_resource_grid_context& context,
     const shared_resource_grid&                   grid)
 {
+  release_parked_frame_buffers();
   trace_point tp = ofh_tracer.now();
   enqueue_section_type_1_message_symbol_burst(context, grid);
 
@@ -98,6 +134,7 @@ void data_flow_uplane_downlink_data_impl::enqueue_section_type_1_messages(
     return;
   }
 
+  release_parked_frame_buffers();
   trace_point tp = ofh_tracer.now();
   if (enqueue_section_type_1_messages_slot_burst(base_context, first_port, eaxcs, grid)) {
     for (unsigned eaxc : eaxcs) {
@@ -581,7 +618,16 @@ bool data_flow_uplane_downlink_data_impl::enqueue_section_type_1_messages_slot_r
   ofh_tracer << instant_trace_event{"ofh_uplane_symbol", instant_trace_event::cpu_scope::thread};
 
   // Compress every payload of the slot at once; if that fails, fragment by fragment.
+  const uint64_t handovers_before = compressor_sel->get_nof_payload_handovers(compr_params);
   if (!compressor_sel->compress_device_grid_regions(regions, reader, compr_params)) {
+    // The accelerator work of the call did not finish and may still write the payloads in place (or that of a
+    // concurrent call did; keeping these buffers too is harmless): the buffers must not go back to the pool, where
+    // later slots would get them. The caller sends the slot through its other paths, in fresh buffers.
+    const uint64_t handovers_after = compressor_sel->get_nof_payload_handovers(compr_params);
+    if (OCUDU_UNLIKELY(handovers_after != handovers_before)) {
+      park_frame_buffers(scoped_buffers, handovers_after);
+      return false;
+    }
     for (const fragment_info& fragment : fragments) {
       if (!compressor_sel->compress_device_symbol_batch_to_buffers(
               span<span<uint8_t>>(payloads).subspan(fragment.first_message, nof_messages),

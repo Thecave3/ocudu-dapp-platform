@@ -14,6 +14,10 @@
 #include "ocudu/ofh/serdes/ofh_message_properties.h"
 #include "ocudu/ofh/timing/slot_symbol_point.h"
 #include "ocudu/ran/frame_types.h"
+#include "ocudu/support/error_handling.h"
+#include <cstdlib>
+#include <cstring>
+#include <unistd.h>
 #include "ocudu/ran/slot_point.h"
 #include "ocudu/support/units.h"
 #include <atomic>
@@ -56,8 +60,8 @@ class frame_buffer
   };
 
   std::atomic<buffer_state> state = buffer_state::free;
-  /// Actual storage.
-  std::vector<uint8_t> buffer;
+  /// Actual storage, a part of the storage of the parent pool.
+  span<uint8_t> buffer;
   /// Size of written data.
   size_t sz = 0;
 
@@ -69,7 +73,7 @@ class frame_buffer
 public:
   /// Constructors.
   frame_buffer() = default;
-  explicit frame_buffer(unsigned size) : buffer(size, 0) {}
+  explicit frame_buffer(span<uint8_t> storage) : buffer(storage) {}
 
   /// The buffer is considered empty if a the reserving part didn't call \c set_size method.
   constexpr bool empty() const noexcept { return sz == 0; }
@@ -133,6 +137,15 @@ class frame_buffer_pool
   };
 
 public:
+  /// \brief Ownership of a reserved buffer taken out of its scope, as a trivially copyable token.
+  ///
+  /// The buffer stays reserved (no other user gets it) until the token is attached to a \c scoped_frame_buffer again
+  /// and that goes out of scope. It lets a reserved buffer be kept in a lock-free queue.
+  struct detached_frame_buffer {
+    unique_frame_buffer* buffer = nullptr;
+    frame_buffer_pool*   pool   = nullptr;
+  };
+
   /// A wrapper over std::unique_ptr<unique_frame_buffer> that simplifies access to the pointed \c frame_buffer object.
   class scoped_frame_buffer
   {
@@ -152,6 +165,19 @@ public:
 
     /// Mimics the unique_ptr interface and allows to use the class object in boolean expressions.
     explicit operator bool() const noexcept { return static_cast<bool>(buffer); }
+
+    /// Takes the ownership of the buffer out of this object, which becomes empty; the buffer stays reserved.
+    detached_frame_buffer detach() noexcept
+    {
+      frame_buffer_pool* pool = buffer.get_deleter().pool;
+      return {buffer.release(), pool};
+    }
+
+    /// Gives the ownership of a detached buffer back to a scoped object.
+    static scoped_frame_buffer attach(const detached_frame_buffer& detached) noexcept
+    {
+      return {detached.buffer, buffer_deleter{detached.pool}};
+    }
   };
 
   /// Constructor receives minimum required number of buffers with a given size required for encoding an OFDM symbol. It
@@ -160,11 +186,16 @@ public:
   frame_buffer_pool(ocudulog::basic_logger& logger_, unsigned min_nof_buffers, unsigned buffer_size) :
     number_of_buffers(min_nof_buffers * 2),
     logger(logger_),
+    storage_bytes(page_aligned_size(static_cast<size_t>(number_of_buffers) * buffer_size)),
+    storage(static_cast<uint8_t*>(std::aligned_alloc(page_size(), storage_bytes)), std::free),
     free_list(number_of_buffers),
     pending_list(number_of_buffers)
   {
+    report_fatal_error_if_not(storage != nullptr, "Ethernet frame pool: failed to allocate {} bytes", storage_bytes);
+    std::memset(storage.get(), 0, storage_bytes);
     for (unsigned i = 0; i != number_of_buffers; ++i) {
-      entries.emplace_back(std::make_unique<frame_buffer>(buffer_size));
+      entries.emplace_back(
+          std::make_unique<frame_buffer>(span<uint8_t>(storage.get() + static_cast<size_t>(i) * buffer_size, buffer_size)));
       while (!free_list.try_push(i)) {
       }
     }
@@ -173,6 +204,12 @@ public:
   /// The class is non-copyable.
   frame_buffer_pool(const frame_buffer_pool&)            = delete;
   frame_buffer_pool& operator=(const frame_buffer_pool&) = delete;
+
+  /// Returns the page-aligned host memory that holds every buffer of the pool.
+  span<uint8_t> get_storage() noexcept { return {storage.get(), storage_bytes}; }
+
+  /// Returns the number of buffers of the pool.
+  unsigned get_nof_buffers() const noexcept { return number_of_buffers; }
 
   /// \brief Tries to get a free buffer from the pre-allocated storage.
   ///
@@ -331,9 +368,19 @@ private:
     }
   }
 
-  const unsigned                   number_of_buffers;
-  ocudulog::basic_logger&          logger;
-  std::vector<unique_frame_buffer> entries;
+  /// Returns the size of a memory page.
+  static size_t page_size() { return static_cast<size_t>(::sysconf(_SC_PAGESIZE)); }
+
+  /// Returns the given size rounded up to a whole number of memory pages.
+  static size_t page_aligned_size(size_t bytes) { return ((bytes + page_size() - 1) / page_size()) * page_size(); }
+
+  const unsigned                                  number_of_buffers;
+  ocudulog::basic_logger&                         logger;
+  /// Size of the storage, in bytes.
+  const size_t                                    storage_bytes;
+  /// Page-aligned storage of every buffer of the pool.
+  std::unique_ptr<uint8_t, decltype(&std::free)> storage;
+  std::vector<unique_frame_buffer>                entries;
   queue_type                       free_list;
   queue_type                       pending_list;
 };
@@ -397,6 +444,16 @@ public:
   {
     auto& p_entry = get_pool_entry(symbol_point.get_slot(), symbol_point.get_symbol_index());
     return p_entry.reserve(symbol_point);
+  }
+
+  /// Returns the number of buffers of all the pools.
+  size_t get_nof_buffers() const noexcept
+  {
+    size_t nof_buffers = 0;
+    for (const auto& entry : pool) {
+      nof_buffers += entry->get_nof_buffers();
+    }
+    return nof_buffers;
   }
 
   /// \brief Enqueues buffers pending in the pool allocated for the given slot and symbol.
@@ -535,6 +592,18 @@ public:
   /// Returns number of slots the pool can accommodate.
   static size_t pool_size_in_slots() { return NUM_SLOTS; }
 
+  /// Calls the given function with each block of host memory that holds frame buffers of the pool.
+  template <typename Func>
+  void for_each_storage(Func&& func)
+  {
+    for (auto& entry : pool) {
+      func(entry->get_storage());
+    }
+  }
+
+  /// Ties the lifetime of the given object to the frame buffer storage: it is destroyed before the storage.
+  void tie_to_storage(std::shared_ptr<void> object) { storage_objects.push_back(std::move(object)); }
+
 private:
   /// Returns the number of frames expired in the transmission path since the last call, which are also late.
   unsigned take_expired_frames() { return nof_pending_expired_frames.exchange(0, std::memory_order_relaxed); }
@@ -549,6 +618,8 @@ private:
 
   ocudulog::basic_logger&                         logger;
   std::vector<std::unique_ptr<frame_buffer_pool>> pool;
+  /// Objects tied to the lifetime of the frame buffer storage. Declared after the pools, so destroyed before them.
+  std::vector<std::shared_ptr<void>>              storage_objects;
   ofh::message_type                               pool_frames_type;
   ofh::data_direction                             pool_frames_data_direction;
   /// Number of frames expired in the transmission path, not yet reported by \ref clear_slot.
