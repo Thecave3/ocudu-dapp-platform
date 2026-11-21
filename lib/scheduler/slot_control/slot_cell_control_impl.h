@@ -179,6 +179,9 @@ public:
   /// Returns the highest level of the snapshot that a reader needs. For a cell whose snapshot is armed.
   slot_snapshot_detail snapshot_detail() const noexcept
   {
+    // The scheduler found the snapshot armed with a relaxed load. Pairs with the release of subscribe_snapshot(), so
+    // that the level of a reader that armed it is seen here.
+    std::atomic_thread_fence(std::memory_order_acquire);
     for (unsigned level = nof_slot_snapshot_details; level-- > 1;) {
       if (detail_readers[level].load(std::memory_order_relaxed) != 0) {
         return static_cast<slot_snapshot_detail>(level);
@@ -306,7 +309,10 @@ private:
       slot_count                  = previous.slot_count.load(std::memory_order_relaxed) + (advance > 0 ? advance : 1);
     }
 
-    // Write the entry that the readers do not use, then publish it.
+    // Write the entry that the readers do not use, then publish it. A reader of the reading before last may still copy
+    // that entry: its writes must not become visible before the last count, or the reader would find that count
+    // unchanged after a torn copy. Pairs with the fence of read_clock_without_realtime().
+    std::atomic_thread_fence(std::memory_order_release);
     clock_entry& entry = clock[(seq + 1) & 1U];
     entry.slot.store(pack_slot(sl_tx), std::memory_order_relaxed);
     entry.slot_count.store(slot_count, std::memory_order_relaxed);
@@ -354,6 +360,9 @@ private:
   void change_sensing(Change&& change) noexcept
   {
     sensing_seq.store(sensing_seq.load(std::memory_order_relaxed) + 1);
+    // The writes of the change must not become visible before the odd count: a reader that finds the even count
+    // before and after its copy would otherwise keep a torn state. Pairs with the fence of read_sensing_state().
+    std::atomic_thread_fence(std::memory_order_release);
     change(sensing);
     ++sensing.generation;
     sensing_seq.store(sensing_seq.load(std::memory_order_relaxed) + 1);

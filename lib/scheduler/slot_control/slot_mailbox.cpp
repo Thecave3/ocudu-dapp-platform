@@ -432,16 +432,12 @@ void slot_cell_control_impl::apply(const queued_actuation& entry,
   }
   revert_state& revert = reverts[static_cast<unsigned>(actuation.kind)];
 
-  if (revert.active) {
-    // The actuation in force will not be reverted on its own: this one replaces it.
-    report(revert.client,
-           revert.request_id,
-           actuation.kind,
-           slot_actuation_result::superseded,
-           revert.target_count,
-           now_count,
-           monotonic_ns);
-  }
+  // The actuation in force will not be reverted on its own: this one replaces it. Its client learns it once the
+  // replacement is applied, so that a poll in between does not take the state that it replaced as the one in force.
+  const bool                   supersedes         = revert.active;
+  const slot_mailbox_client_id superseded_client  = revert.client;
+  const uint64_t               superseded_request = revert.request_id;
+  const uint64_t               superseded_target  = revert.target_count;
   if (actuation.validity_slots != 0) {
     if (not revert.active) {
       // The state to restore is the one that precedes the first timed actuation.
@@ -473,6 +469,15 @@ void slot_cell_control_impl::apply(const queued_actuation& entry,
     apply_sensing(actuation, now_count);
   } else {
     result = handler.apply(actuation);
+  }
+  if (supersedes) {
+    report(superseded_client,
+           superseded_request,
+           actuation.kind,
+           slot_actuation_result::superseded,
+           superseded_target,
+           now_count,
+           monotonic_ns);
   }
   report(entry.client, actuation.request_id, actuation.kind, result, entry.target_count, now_count, monotonic_ns);
 }
@@ -576,21 +581,6 @@ void slot_cell_control_impl::push_lc_control_record(slot_lc_control_record& reco
   if (not ring->try_push(record)) {
     lc_records_lost.fetch_add(1, std::memory_order_relaxed);
   }
-}
-
-bool slot_cell_control_impl::read_sensing_state(slot_sensing_state& state) const noexcept
-{
-  for (unsigned attempt = 0; attempt != 8; ++attempt) {
-    const uint64_t before = sensing_seq.load();
-    if ((before & 1U) != 0) {
-      continue;
-    }
-    state = sensing;
-    if (sensing_seq.load() == before) {
-      return true;
-    }
-  }
-  return false;
 }
 
 bool slot_cell_control_impl::mark_quiet_prbs(slot_point                         transmission_slot,
