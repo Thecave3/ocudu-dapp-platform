@@ -208,6 +208,78 @@ metadata_error ocudu::dapp::ipc::validate_class_c_metadata(ocudu::span<const uin
   return valid_metadata(*envelope) ? metadata_error::none : metadata_error::invalid_metadata;
 }
 
+namespace {
+
+class_c_observation read_observation(const schema::PublicationEnvelope& envelope)
+{
+  class_c_observation out;
+  const auto&         context = *envelope.context();
+  out.sfn                     = context.radio_time()->sfn();
+  out.slot                    = context.radio_time()->slot();
+  out.numerology              = context.radio_time()->numerology();
+  out.cell_id                 = context.cell_id();
+  out.observation_time_ns     = context.observation_time_ns();
+  out.reference_frequency_hz  = context.reference_frequency_hz();
+  out.element_type            = static_cast<uint8_t>(envelope.tensor()->element_type());
+  return out;
+}
+
+} // namespace
+
+bool ocudu::dapp::ipc::read_class_c_spectrum(ocudu::span<const uint8_t> buffer, class_c_spectrum_view& view) noexcept
+{
+  if (validate_class_c_metadata(buffer) != metadata_error::none) {
+    return false;
+  }
+  const auto* envelope = schema::GetPublicationEnvelope(buffer.data());
+  const auto* item     = envelope->metadata_as_SpectrumMetadata();
+  if (item == nullptr) {
+    return false;
+  }
+  view.observation  = read_observation(*envelope);
+  view.bandwidth_hz = item->bandwidth_hz();
+  view.rx_ports     = item->rx_ports();
+  view.symbols      = item->symbols();
+  view.subcarriers  = item->subcarriers();
+  view.scale        = item->scale();
+  view.expected_use = {};
+  if (item->occupancy_annotations() != nullptr &&
+      item->occupancy_granularity() == schema::GridMaskGranularity::SymbolPrb) {
+    view.expected_use = {item->occupancy_annotations()->data(), item->occupancy_annotations()->size()};
+  }
+  view.expected_use_complete = item->occupancy_complete();
+  view.plan_generation       = item->plan_generation();
+  return true;
+}
+
+bool ocudu::dapp::ipc::read_class_c_srs(ocudu::span<const uint8_t> buffer, class_c_srs_view& view) noexcept
+{
+  if (validate_class_c_metadata(buffer) != metadata_error::none) {
+    return false;
+  }
+  const auto* envelope = schema::GetPublicationEnvelope(buffer.data());
+  const auto* item     = envelope->metadata_as_SrsIsacMetadata();
+  if (item == nullptr) {
+    return false;
+  }
+  view.observation           = read_observation(*envelope);
+  view.srs_resource_id       = item->srs_resource_id();
+  view.rx_ports              = item->rx_ports();
+  view.tx_ports              = item->tx_ports();
+  view.comb_size             = item->comb_size();
+  view.comb_offset           = item->comb_offset();
+  view.first_subcarrier      = item->first_subcarrier();
+  view.subcarrier_spacing_hz = item->subcarrier_spacing_hz();
+  view.frequency_points      = item->frequency_points();
+  view.noise_variance        = item->noise_variance();
+  view.rsrp_db               = item->rsrp();
+  view.epre_db               = item->epre();
+  view.timing_advance_ns     = item->timing_advance_ns();
+  view.cfo_hz                = item->cfo_hz();
+  view.rnti                  = item->rnti();
+  return true;
+}
+
 const char* ocudu::dapp::ipc::to_string(metadata_error error) noexcept
 {
   static constexpr const char* names[] = {"none",

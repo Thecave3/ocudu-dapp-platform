@@ -2,15 +2,21 @@
 // SPDX-License-Identifier: BSD-3-Clause-Clear
 
 #include "lib/scheduler/policy/scheduler_policy.h"
+#include "lib/scheduler/slot_control/slot_cell_control_impl.h"
+#include "tests/test_doubles/scheduler/cell_config_builder_profiles.h"
 #include "tests/test_doubles/scheduler/scheduler_config_helper.h"
 #include "tests/unittests/scheduler/test_utils/scheduler_test_simulator.h"
 #include "ocudu/scheduler/dapp/scheduler_dapp_policy.h"
 #include "ocudu/scheduler/result/sched_result.h"
 #include "ocudu/scheduler/result/sched_result_grid.h"
+#include "ocudu/scheduler/slot_control/slot_control.h"
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cstdio>
 #include <gtest/gtest.h>
+#include <map>
+#include <optional>
 #include <vector>
 
 using namespace ocudu;
@@ -252,34 +258,44 @@ struct scheduler_fixture {
   scheduler_dapp_policy_mode        policy_mode;
   std::chrono::nanoseconds          deadline;
   scheduler_dapp_guardrails         guardrails;
+  /// Parameters of the cell. The default is the FDD cell of the scheduler test bench. Declared before the simulator,
+  /// which is built from them.
+  cell_config_builder_params        cell_params;
   scheduler_test_sim_config         config;
   scheduler_test_simulator          simulator;
   sched_ue_creation_request_message ue_request;
   sched_ue_creation_request_message ue2_request{};
 
-  explicit scheduler_fixture(scheduler_dapp_policy_mode mode        = scheduler_dapp_policy_mode::authoritative,
-                             std::chrono::nanoseconds   deadline_   = std::chrono::seconds(1),
-                             scheduler_dapp_guardrails  guardrails_ = scheduler_dapp_guardrails{8}) :
+  explicit scheduler_fixture(scheduler_dapp_policy_mode                mode         = scheduler_dapp_policy_mode::authoritative,
+                             std::chrono::nanoseconds                  deadline_    = std::chrono::seconds(1),
+                             scheduler_dapp_guardrails                 guardrails_  = scheduler_dapp_guardrails{8},
+                             bool                                      auto_crc     = false,
+                             std::optional<cell_config_builder_params> cell_params_ = std::nullopt) :
     policy_mode(mode),
     deadline(deadline_),
     guardrails(guardrails_),
-    config{},
-    simulator(make_config()),
+    config{.auto_crc = auto_crc},
+    simulator(make_config(cell_params_)),
     ue_request(add_cell_and_ue())
   {
   }
 
 private:
-  scheduler_test_sim_config make_config()
+  scheduler_test_sim_config make_config(const std::optional<cell_config_builder_params>& cell_params_)
   {
     config.dapp_hooks =
         create_scheduler_dapp_hook_provider(target, interference, guardrails, deadline, {}, {}, policy_mode);
+    config.slot_control = guardrails.slot_control;
+    if (cell_params_) {
+      cell_params    = *cell_params_;
+      config.max_scs = cell_params.scs_common;
+    }
     return config;
   }
 
   sched_ue_creation_request_message add_cell_and_ue()
   {
-    auto cell = sched_config_helper::make_default_sched_cell_configuration_request();
+    auto cell = sched_config_helper::make_default_sched_cell_configuration_request(cell_params);
     simulator.add_cell(cell);
     auto ue =
         sched_config_helper::create_default_sched_ue_creation_request(simulator.cell_cfg().params, {LCID_MIN_DRB});
@@ -639,6 +655,377 @@ TEST(scheduler_dapp_policy, sensing_slots_avoid_every_prb_for_new_pusch_without_
   const slot_point next_frame = sensing + 20;
   policy->compute_ue_ul_priorities(next_frame - 4, next_frame, {});
   EXPECT_EQ(policy->get_ul_newtx_avoid_prbs(next_frame).size(), 52U);
+}
+
+TEST(scheduler_dapp_policy, quiet_window_actuation_keeps_its_prbs_free_of_new_pusch_exactly_in_its_air_slots)
+{
+  // The scheduler and its dApp policy share the slot control plane; a submitter hands the mailbox a quiet window.
+  auto                      plane = create_slot_control_plane();
+  scheduler_dapp_guardrails guardrails{8};
+  guardrails.slot_control = plane;
+  // Every PUSCH is acknowledged, so that the UE is granted new data in every uplink slot.
+  scheduler_fixture test(scheduler_dapp_policy_mode::authoritative, std::chrono::seconds(1), guardrails, true);
+  test.target->enabled.store(false, std::memory_order_relaxed);
+  slot_cell_control* cell = plane->cell(to_du_cell_index(0));
+  ASSERT_NE(cell, nullptr);
+  const slot_mailbox_client_id client = cell->open_mailbox_client();
+  test.push_ul_data(100000);
+  ASSERT_NE(test.run_until_pusch(), nullptr);
+  slot_clock_reading now;
+  ASSERT_TRUE(cell->read_clock(now));
+
+  // RBs 0..19 for 40 slots on the air. The scheduler takes the record up eight slots before the first of them.
+  constexpr unsigned air_lead = 8;
+  constexpr unsigned validity = 40;
+  slot_actuation     actuation;
+  actuation.request_id                    = 77;
+  actuation.kind                          = slot_actuation_kind::quiet_window;
+  actuation.quiet_window                  = {};
+  actuation.quiet_window.nof_ranges       = 1;
+  actuation.quiet_window.ranges[0]        = {0, 20};
+  actuation.quiet_window.air_offset_slots = air_lead;
+  actuation.target                        = slot_target::after(4);
+  actuation.validity_slots                = validity + air_lead;
+  const slot_submit_result submitted      = cell->submit(client, actuation);
+  ASSERT_EQ(submitted.status, slot_submit_status::queued);
+  const uint64_t first_air = submitted.target_slot_count + air_lead;
+
+  unsigned inside = 0, overlapping_before = 0, overlapping_after = 0;
+  for (unsigned i = 0; i != 120; ++i) {
+    test.push_ul_data(100000);
+    test.simulator.run_slot();
+    ASSERT_TRUE(cell->read_clock(now));
+    // The result of a slot lists the PUSCHs that are on the air in that slot.
+    for (const auto& pusch : test.simulator.last_sched_result()->ul.puschs) {
+      if (!pusch.pusch_cfg.new_data || !pusch.pusch_cfg.rbs.is_type1()) {
+        continue;
+      }
+      const bool overlaps = pusch.pusch_cfg.rbs.type1().overlaps(vrb_interval{0, 20});
+      if (now.slot_count >= first_air && now.slot_count < first_air + validity) {
+        ++inside;
+        EXPECT_FALSE(overlaps) << "new PUSCH on a quiet RB " << now.slot_count - first_air << " slots into the window";
+      } else if (now.slot_count < first_air) {
+        overlapping_before += overlaps ? 1 : 0;
+      } else {
+        overlapping_after += overlaps ? 1 : 0;
+      }
+    }
+  }
+  // The UE is granted in the window, on the other RBs, and on the quiet RBs right before and after it.
+  EXPECT_GT(inside, 5U);
+  EXPECT_GT(overlapping_before, 0U);
+  EXPECT_GT(overlapping_after, 5U);
+  slot_actuation_outcome outcomes[4];
+  ASSERT_EQ(cell->poll_outcomes(client, outcomes), 2U);
+  EXPECT_EQ(outcomes[0].result, slot_actuation_result::applied);
+  EXPECT_EQ(outcomes[0].slot_count, submitted.target_slot_count);
+  EXPECT_EQ(outcomes[1].result, slot_actuation_result::reverted);
+}
+
+/// Duplex configurations of the quiet window test: the k2 values of their uplink grants differ.
+struct quiet_window_duplex {
+  const char*                                                               name;
+  std::optional<cell_config_builder_profiles::tdd_pattern_profile_fr1_30khz> tdd_pattern;
+};
+
+class scheduler_dapp_quiet_window : public ::testing::TestWithParam<quiet_window_duplex>
+{};
+
+TEST_P(scheduler_dapp_quiet_window, no_new_pusch_is_on_the_air_on_a_quiet_rb_in_any_slot_of_a_window_whatever_its_k2)
+{
+  std::optional<cell_config_builder_params> params;
+  if (GetParam().tdd_pattern) {
+    params                       = cell_config_builder_profiles::create(duplex_mode::TDD);
+    params->tdd_ul_dl_cfg_common = cell_config_builder_profiles::create_tdd_pattern(*GetParam().tdd_pattern);
+  }
+  auto                      plane = create_slot_control_plane();
+  scheduler_dapp_guardrails guardrails{8};
+  guardrails.slot_control = plane;
+  scheduler_fixture test(scheduler_dapp_policy_mode::authoritative, std::chrono::seconds(1), guardrails, true, params);
+  test.target->enabled.store(false, std::memory_order_relaxed);
+  slot_cell_control* cell = plane->cell(to_du_cell_index(0));
+  ASSERT_NE(cell, nullptr);
+  const slot_mailbox_client_id client = cell->open_mailbox_client();
+
+  // The scheduler states how far ahead of the air it decides an uplink grant: the largest k2 of the cell.
+  const unsigned grant_lead = cell->ul_grant_lead_slots();
+  unsigned       largest_k2 = 0;
+  for (const auto& td_res : test.simulator.cell_cfg().params.ul_cfg_common.init_ul_bwp.pusch_cfg_common->pusch_td_alloc_list) {
+    largest_k2 = std::max<unsigned>(largest_k2, td_res.k2);
+  }
+  ASSERT_GT(largest_k2, 0U);
+  EXPECT_EQ(grant_lead, largest_k2);
+
+  // What the test bench observed in the slots of the run, by slot count: the PUSCHs with new data that were on the
+  // air in the slot, as the result of the slot lists them, and the uplink grants of the snapshot of the slot.
+  struct grant {
+    unsigned first_rb;
+    unsigned nof_rbs;
+    unsigned k2;
+  };
+  std::map<uint64_t, std::vector<grant>> on_air;
+  cell->subscribe_snapshot();
+  auto               snapshot = std::make_unique<slot_snapshot>();
+  slot_clock_reading now;
+  const auto         run_slot = [&]() {
+    test.push_ul_data(100000);
+    test.simulator.run_slot();
+    ASSERT_TRUE(cell->read_clock(now));
+    ASSERT_TRUE(cell->read_snapshot(*snapshot));
+    ASSERT_EQ(snapshot->clock.slot_count, now.slot_count);
+    std::vector<grant> listed;
+    for (const auto& pusch : test.simulator.last_sched_result()->ul.puschs) {
+      if (pusch.pusch_cfg.new_data && pusch.pusch_cfg.rbs.is_type1() && pusch.pusch_cfg.rnti == test.ue_request.crnti) {
+        listed.push_back(
+            {pusch.pusch_cfg.rbs.type1().start(), pusch.pusch_cfg.rbs.type1().length(), pusch.context.k2});
+      }
+    }
+    // The snapshot of a slot lists the PUSCHs that are on the air in that slot, each with the k2 of its grant: the
+    // scheduler decided it k2 slots earlier. The slot of the snapshot is not the slot of the decision of its grants.
+    std::vector<grant> in_snapshot;
+    for (unsigned i = 0; i != snapshot->nof_ul_grants; ++i) {
+      const slot_snapshot_grant& item = snapshot->ul_grants[i];
+      if ((item.flags & slot_snapshot_grant::flag_new_data) != 0 && item.rnti == static_cast<uint16_t>(test.ue_request.crnti)) {
+        in_snapshot.push_back({item.rb_start, item.nof_rbs, item.k});
+      }
+    }
+    ASSERT_EQ(in_snapshot.size(), listed.size());
+    for (size_t i = 0; i != listed.size(); ++i) {
+      EXPECT_EQ(in_snapshot[i].first_rb, listed[i].first_rb);
+      EXPECT_EQ(in_snapshot[i].nof_rbs, listed[i].nof_rbs);
+      EXPECT_EQ(in_snapshot[i].k2, listed[i].k2);
+    }
+    if (!listed.empty()) {
+      on_air[now.slot_count] = std::move(listed);
+    }
+  };
+  test.push_ul_data(100000);
+  ASSERT_NE(test.run_until_pusch(), nullptr);
+  for (unsigned i = 0; i != 40; ++i) {
+    run_slot();
+  }
+  ASSERT_FALSE(on_air.empty());
+  const uint64_t last_uplink = on_air.rbegin()->first;
+  // A number of slots after which the TDD pattern is at the same position, for every pattern of the test.
+  const unsigned period = GetParam().tdd_pattern ? 20 : 1;
+
+  // A window without an end on RBs 0..9. Then, at the minimum lead of the mailbox and with the air offset that the
+  // scheduler states, a window of 40 slots on RBs 20..29 whose first slot follows an uplink slot: a grant that is on
+  // the air right before the window was decided up to k2 slots before, inside the lead of the window.
+  const auto window = [&](uint64_t request, uint16_t first_rb, slot_target target, uint32_t validity) {
+    slot_actuation actuation;
+    actuation.request_id                    = request;
+    actuation.kind                          = slot_actuation_kind::quiet_window;
+    actuation.quiet_window                  = {};
+    actuation.quiet_window.nof_ranges       = 1;
+    actuation.quiet_window.ranges[0]        = {first_rb, 10};
+    actuation.quiet_window.air_offset_slots = static_cast<uint16_t>(grant_lead);
+    actuation.target                        = target;
+    actuation.validity_slots                = validity != 0 ? validity + grant_lead : 0;
+    return cell->submit(client, actuation);
+  };
+  const slot_submit_result standing = window(1, 0, slot_target::after(cell->minimum_lead_slots()), 0);
+  ASSERT_EQ(standing.status, slot_submit_status::queued);
+  const uint64_t standing_first = standing.target_slot_count + grant_lead;
+  // The slot of the decision of the timed window, so that its first slot on the air is the slot after an uplink slot.
+  uint64_t first = last_uplink + 1;
+  while (first < now.slot_count + cell->minimum_lead_slots() + grant_lead + 30) {
+    first += period;
+  }
+  constexpr unsigned validity = 40;
+  while (now.slot_count + cell->minimum_lead_slots() + grant_lead < first) {
+    run_slot();
+  }
+  ASSERT_EQ(now.slot_count + cell->minimum_lead_slots() + grant_lead, first);
+  const slot_submit_result timed = window(2, 20, slot_target::after(cell->minimum_lead_slots()), validity);
+  ASSERT_EQ(timed.status, slot_submit_status::queued);
+  ASSERT_EQ(timed.target_slot_count + grant_lead, first);
+  for (unsigned i = 0; i != validity + grant_lead + 60; ++i) {
+    run_slot();
+  }
+  cell->unsubscribe_snapshot();
+
+  // The quiet RBs of every slot on the air: the standing window, the timed one in its 40 slots, the standing one
+  // again from the slot after them.
+  const auto quiet_from = [&](uint64_t count) -> int {
+    if (count >= first && count < first + validity) {
+      return 20;
+    }
+    return count >= standing_first ? 0 : -1;
+  };
+  unsigned in_timed = 0, after_timed = 0, before_standing_on_its_rbs = 0, largest_seen_k2 = 0;
+  unsigned misread_as_inside = 0;
+  for (const auto& [count, grants] : on_air) {
+    const int quiet = quiet_from(count);
+    for (const grant& item : grants) {
+      largest_seen_k2 = std::max(largest_seen_k2, item.k2);
+      const bool on_timed_rbs = item.first_rb < 30 && item.first_rb + item.nof_rbs > 20;
+      if (quiet >= 0) {
+        EXPECT_FALSE(item.first_rb < static_cast<unsigned>(quiet) + 10 &&
+                     item.first_rb + item.nof_rbs > static_cast<unsigned>(quiet))
+            << "new PUSCH on quiet RBs " << quiet << ".." << quiet + 9 << " in the slot " << static_cast<int64_t>(count - first)
+            << " from the first slot of the timed window: RBs " << item.first_rb << "+" << item.nof_rbs << ", k2 "
+            << item.k2;
+      } else {
+        before_standing_on_its_rbs += item.first_rb < 10 ? 1 : 0;
+      }
+      in_timed += quiet == 20 ? 1 : 0;
+      after_timed += count >= first + validity ? 1 : 0;
+      // A grant that is on the air before the window appears to be inside it when the slot of a snapshot is taken for
+      // the slot of the decision of its grants and k2 is added to it.
+      if (count < first && on_timed_rbs) {
+        misread_as_inside += count + item.k2 >= first ? 1 : 0;
+      }
+    }
+  }
+  EXPECT_GT(before_standing_on_its_rbs, 0U);
+  EXPECT_GT(in_timed, 3U);
+  EXPECT_GT(after_timed, 3U);
+  EXPECT_GT(misread_as_inside, 0U)
+      << "the uplink slot right before the window carries a grant on its RBs; it is before the window";
+  EXPECT_LE(largest_seen_k2, grant_lead);
+  EXPECT_GT(largest_seen_k2, 0U);
+  std::printf("QUIET-WINDOW %s: grant lead %u slots, largest k2 of a grant %u, %u PUSCHs in the timed window, %u "
+              "after it, %u before the window that adding k2 to the slot of their snapshot places inside it\n",
+              GetParam().name,
+              grant_lead,
+              largest_seen_k2,
+              in_timed,
+              after_timed,
+              misread_as_inside);
+
+  slot_actuation_outcome outcomes[4];
+  ASSERT_EQ(cell->poll_outcomes(client, outcomes), 3U);
+  EXPECT_EQ(outcomes[0].result, slot_actuation_result::applied);
+  EXPECT_EQ(outcomes[1].result, slot_actuation_result::applied);
+  EXPECT_EQ(outcomes[1].slot_count + grant_lead, first);
+  EXPECT_EQ(outcomes[2].result, slot_actuation_result::reverted);
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    duplex,
+    scheduler_dapp_quiet_window,
+    ::testing::Values(quiet_window_duplex{"fdd", std::nullopt},
+                      quiet_window_duplex{"tdd_dddsu", cell_config_builder_profiles::tdd_pattern_profile_fr1_30khz::DDDSU},
+                      quiet_window_duplex{"tdd_dddddddsuu",
+                                          cell_config_builder_profiles::tdd_pattern_profile_fr1_30khz::DDDDDDDSUU},
+                      quiet_window_duplex{"tdd_dsuu", cell_config_builder_profiles::tdd_pattern_profile_fr1_30khz::DSUU}),
+    [](const ::testing::TestParamInfo<quiet_window_duplex>& duplex) { return std::string(duplex.param.name); });
+
+TEST(scheduler_dapp_policy, a_quiet_window_costs_the_uplink_the_share_of_the_resource_blocks_that_it_mutes)
+{
+  // Sensing benchmark, cost side: one UE with a full uplink buffer in the scheduler test bench,
+  // and a quiet window without an end on a growing share of the carrier. The measured values are printed as lines
+  // that start with "ISAC-BENCH".
+  struct result {
+    unsigned quiet_rbs;
+    double   rbs_per_slot;
+    double   bytes_per_slot;
+  };
+  std::vector<result> results;
+  unsigned            carrier_rbs = 0;
+  for (const unsigned quiet_rbs : {0U, 4U, 8U, 13U, 26U}) {
+    auto                      plane = create_slot_control_plane();
+    scheduler_dapp_guardrails guardrails{8};
+    guardrails.slot_control = plane;
+    scheduler_fixture test(scheduler_dapp_policy_mode::authoritative, std::chrono::seconds(1), guardrails, true);
+    test.target->enabled.store(false, std::memory_order_relaxed);
+    carrier_rbs             = test.simulator.cell_cfg().params.ul_cfg_common.init_ul_bwp.generic_params.crbs.length();
+    slot_cell_control* cell = plane->cell(to_du_cell_index(0));
+    test.push_ul_data(100000);
+    ASSERT_NE(test.run_until_pusch(), nullptr);
+    if (quiet_rbs != 0) {
+      slot_actuation actuation;
+      actuation.kind                    = slot_actuation_kind::quiet_window;
+      actuation.quiet_window            = {};
+      actuation.quiet_window.nof_ranges = 1;
+      actuation.quiet_window.ranges[0]  = {0, static_cast<uint16_t>(quiet_rbs)};
+      ASSERT_EQ(cell->submit(no_slot_mailbox_client, actuation).status, slot_submit_status::queued);
+    }
+    // Let the grants that were out before the window pass, then measure 400 slots.
+    for (unsigned i = 0; i != 20; ++i) {
+      test.push_ul_data(100000);
+      test.simulator.run_slot();
+    }
+    uint64_t           rbs = 0, bytes = 0;
+    constexpr unsigned nof_slots = 400;
+    for (unsigned i = 0; i != nof_slots; ++i) {
+      test.push_ul_data(100000);
+      test.simulator.run_slot();
+      for (const auto& pusch : test.simulator.last_sched_result()->ul.puschs) {
+        if (pusch.pusch_cfg.rbs.is_type1()) {
+          rbs += pusch.pusch_cfg.rbs.type1().length();
+          bytes += pusch.pusch_cfg.tb_size_bytes.value();
+          if (quiet_rbs != 0 && pusch.pusch_cfg.new_data) {
+            EXPECT_FALSE(pusch.pusch_cfg.rbs.type1().overlaps(vrb_interval{0, quiet_rbs}));
+          }
+        }
+      }
+    }
+    results.push_back({quiet_rbs, static_cast<double>(rbs) / nof_slots, static_cast<double>(bytes) / nof_slots});
+  }
+  ASSERT_GT(results[0].rbs_per_slot, 0.0);
+  for (const auto& item : results) {
+    const double muted    = static_cast<double>(item.quiet_rbs) / carrier_rbs;
+    const double rb_loss  = 1.0 - item.rbs_per_slot / results[0].rbs_per_slot;
+    const double tbs_loss = 1.0 - item.bytes_per_slot / results[0].bytes_per_slot;
+    std::printf(
+        "ISAC-BENCH quiet window of %u of %u RBs (%.1f %% muted): %.2f RBs and %.0f bytes per slot, loss %.1f %% of "
+        "the RBs and %.1f %% of the uplink bytes\n",
+        item.quiet_rbs,
+        carrier_rbs,
+        100.0 * muted,
+        item.rbs_per_slot,
+        item.bytes_per_slot,
+        100.0 * rb_loss,
+        100.0 * tbs_loss);
+    // A full-buffer UE takes every RB that the scheduler may give it: the RBs lost are the RBs muted, up to the
+    // PUCCH and SRS regions that the grant cannot use either way and the granularity of the transport block size.
+    EXPECT_NEAR(rb_loss, muted, 0.06) << item.quiet_rbs;
+    EXPECT_NEAR(tbs_loss, muted, 0.08) << item.quiet_rbs;
+  }
+}
+
+TEST(scheduler_dapp_policy, sensing_schedule_actuation_is_enforced_as_the_configured_sensing_slots_are)
+{
+  auto                      plane = create_slot_control_plane();
+  scheduler_dapp_guardrails guardrails{};
+  guardrails.quiet_slots  = {20, 9, 1};
+  guardrails.slot_control = plane;
+  auto* cell              = static_cast<slot_cell_control_impl*>(plane->cell(to_du_cell_index(0)));
+  ASSERT_NE(cell, nullptr);
+  auto target = std::make_shared<test_target>();
+  target->enabled.store(false, std::memory_order_relaxed);
+  auto policy = create_scheduler_dapp_policy(
+      std::make_unique<no_op_policy>(), target, 0, {0, 1, 52, 32}, {}, guardrails, std::chrono::microseconds(100));
+  ASSERT_NE(policy, nullptr);
+
+  struct no_handler final : slot_actuation_handler {
+    slot_actuation_result apply(const slot_actuation&) noexcept override { return slot_actuation_result::applied; }
+    void                  capture(slot_actuation_kind, slot_actuation&) noexcept override {}
+  } handler;
+  slot_point_extended decision{slot_point{1, 41, 0}, 0};
+  cell->on_slot_start(decision, std::chrono::steady_clock::now(), handler);
+  const auto quiet = [&](slot_point transmission) {
+    policy->compute_ue_ul_priorities(decision.without_hyper_sfn(), transmission, {});
+    return policy->get_ul_newtx_avoid_prbs(transmission).size() == 52;
+  };
+  // Without an actuation the configured schedule holds.
+  EXPECT_TRUE(quiet(slot_point{1, 41, 9}));
+  EXPECT_FALSE(quiet(slot_point{1, 41, 4}));
+
+  // Slot 4 of every 10 instead, from four slots after the decision that takes the actuation up.
+  slot_actuation actuation;
+  actuation.kind             = slot_actuation_kind::sensing_schedule;
+  actuation.sensing_schedule = {10, 4, 1, 4, 3};
+  ASSERT_EQ(cell->submit(no_slot_mailbox_client, actuation).status, slot_submit_status::queued);
+  decision += 1;
+  cell->on_slot_start(decision, std::chrono::steady_clock::now(), handler);
+  EXPECT_FALSE(quiet(slot_point{1, 41, 4})) << "three slots ahead: granted before the schedule changed";
+  EXPECT_FALSE(quiet(slot_point{1, 41, 9}));
+  EXPECT_TRUE(quiet(slot_point{1, 41, 14}));
+  EXPECT_FALSE(quiet(slot_point{1, 41, 19}));
+  EXPECT_EQ(target->ul_calls.load(std::memory_order_relaxed), 0U);
 }
 
 TEST(scheduler_dapp_policy, caller_owned_intent_storage_cannot_be_substituted)

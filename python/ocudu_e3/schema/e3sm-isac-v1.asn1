@@ -1,0 +1,617 @@
+-- SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
+-- SPDX-License-Identifier: BSD-3-Clause-Clear
+--
+-- E3SM-ISAC, version 1.0.0: integrated sensing and communication over E3.
+--
+-- One sensing contract between a RAN node and its dApps: the sensing PRODUCTS
+-- that the RAN makes from what its receiver already sees, and the sensing TASKS
+-- by which a dApp asks the RAN to make room for sensing.
+--
+-- The module names nothing of one RAN implementation. It was written to be
+-- implemented next to, and to subsume the data of, the Spectrum service model of
+-- OpenAirInterface (Northeastern University, E3 RAN function 1) and the sensing
+-- rows of NVIDIA Aerial (cuSense, E3 RAN function 2); docs/dapp/e3sm_isac.md maps
+-- every field of both onto this module.
+--
+-- Usage with the E3 protocol:
+--   ISAC-RanFunctionData  is encoded into E3-RanFunctionDefinition.ranFunctionData
+--   ISAC-SubscriptionData is encoded into E3-SubscriptionRequest.subscriptionData
+--   ISAC-IndicationData   is the reassembled E3-IndicationMessage payload
+--   ISAC-TaskRequest      is the reassembled E3-DAppControlAction.actionData
+--   ISAC-TaskOutcome      is E3-ControlResponse.controlOutcome
+--
+-- Default RAN function identifier: 12. A dApp finds the function by its name,
+-- "E3SM-ISAC", and its version.
+--
+-- Telemetry identifiers (the products):
+--   1 iqGrid                    received frequency-domain samples of a slot
+--   2 powerSpectrum             received power per symbol and frequency bin
+--   3 channelFrequencyResponse  channel per receive port, transmit port and tone
+--   4 channelImpulseResponse    channel per receive port, transmit port and delay
+--   5 delayDopplerMap           power per Doppler and delay bin
+--   6 angleSpectrum             power per angle of arrival
+--   7 detections                targets and emitters
+--   8 sensingTasks              the sensing tasks in force in a cell
+-- Control identifiers (the tasks):
+--   1 sensingSchedule           periodic slots kept free for sensing
+--   2 quietWindow               resource blocks kept free for a number of slots
+--   3 soundingRequest           sounding of a UE with a reference signal
+-- A RAN advertises the identifiers that it serves, and no others.
+--
+-- Time. The slot of a product is E3-IndicationMessage.radioTime; a task is
+-- applied at E3-DAppControlAction.targetTime and holds for validitySlots;
+-- E3-ControlResponse.appliedTime is the slot at which it took effect. All three
+-- need the E3AP radioTime capability. The module repeats none of them.
+--
+-- Bulk data. The samples of a product are one tensor. Its description
+-- (ISAC-Tensor: element type, axes, unit) is part of the product; its octets are
+-- either the field ISAC-Tensor.data or, with the E3AP byReference capability, the
+-- memory that E3-IndicationMessage.byReference locates, and then data is empty.
+-- Elements are little-endian. A complex element is the real part followed by the
+-- imaginary part. The last axis varies fastest.
+--
+-- Units. Frequencies and bandwidths in hertz, delays and times in seconds unless
+-- the name of a field says otherwise, angles in degrees, levels in decibels.
+-- A linear sample value multiplied by ISAC-Tensor.scale is relative to the full
+-- scale of the receiver; ISAC-Calibration says whether that full scale has a known
+-- absolute level.
+
+E3SM-ISAC DEFINITIONS AUTOMATIC TAGS ::= BEGIN
+
+maxIsacTensorBytes  INTEGER ::= 16777216
+maxIsacAxes         INTEGER ::= 4
+maxIsacText         INTEGER ::= 64
+maxIsacCells        INTEGER ::= 32
+maxIsacProducts     INTEGER ::= 32
+maxIsacTasks        INTEGER ::= 16
+maxIsacPorts        INTEGER ::= 256
+maxIsacUeFilter     INTEGER ::= 32
+maxIsacDetections   INTEGER ::= 64
+maxIsacPrbRanges    INTEGER ::= 16
+maxIsacWindows      INTEGER ::= 64
+maxIsacExpectedUse  INTEGER ::= 4096
+
+ISAC-Unsigned64 ::= OCTET STRING (SIZE (8))
+ISAC-Text       ::= OCTET STRING (SIZE (0..maxIsacText))
+-- Cell of the RAN node, the number that E3-RadioTime.cell carries.
+ISAC-Cell       ::= INTEGER (0..65535)
+ISAC-ProductId  ::= INTEGER (1..65535)
+ISAC-TaskId     ::= INTEGER (1..65535)
+-- Identifier of a UE in the cell: the C-RNTI in NR.
+ISAC-UeId       ::= INTEGER (0..65535)
+
+ISAC-ProductKind ::= ENUMERATED {
+  iqGrid(0), powerSpectrum(1), channelFrequencyResponse(2), channelImpulseResponse(3),
+  delayDopplerMap(4), angleSpectrum(5), detections(6), sensingTasks(7), ...
+}
+
+ISAC-TaskKind ::= ENUMERATED { sensingSchedule(0), quietWindow(1), soundingRequest(2), ... }
+
+-- ==========================================================================
+-- Tensor
+-- ==========================================================================
+
+-- The values of E3-ElementType.
+ISAC-ElementType ::= ENUMERATED {
+  int8(0), uint8(1), int16(2), uint16(3), int32(4), fp16(5), bf16(6), fp32(7),
+  complexInt16(8), complexBf16(9), complexFp16(10), complexFp32(11), ...
+}
+
+-- What an axis runs over, and the unit of its coordinate.
+ISAC-AxisKind ::= ENUMERATED {
+  receivePort(0),   -- index into ISAC-Array.ports
+  transmitPort(1),  -- port of the sounding transmitter
+  symbol(2),        -- OFDM symbol of the slot
+  subcarrier(3),    -- hertz, offset from the centre of the carrier
+  resourceBlock(4), -- hertz, offset of the centre of the block from the centre of the carrier
+  delay(5),         -- seconds
+  doppler(6),       -- hertz
+  angle(7),         -- degrees from the broadside of the array, positive towards the side from which a wave
+                    -- reaches receive port i later than receive port 0
+  ...
+}
+
+-- Element i of the axis lies at start + i * step. Both are absent for an axis
+-- whose coordinate is its index.
+ISAC-Axis ::= SEQUENCE {
+  kind  ISAC-AxisKind,
+  size  INTEGER (1..1048576),
+  start REAL OPTIONAL,
+  step  REAL OPTIONAL,
+  ...
+}
+
+ISAC-Unit ::= ENUMERATED {
+  unspecified(0),
+  amplitude(1),    -- linear, relative to the full scale of the receiver
+  power(2),        -- linear, relative to the full scale of the receiver
+  channelGain(3),  -- linear ratio of received to transmitted amplitude
+  channelPower(4), -- linear ratio of received to transmitted power
+  ...
+}
+
+ISAC-Tensor ::= SEQUENCE {
+  elementType ISAC-ElementType,
+  axes        SEQUENCE (SIZE (1..maxIsacAxes)) OF ISAC-Axis,
+  unit        ISAC-Unit,
+  -- A sample times scale is in the unit. Absent: 1.
+  scale       REAL OPTIONAL,
+  -- Empty when E3-IndicationMessage.byReference locates the octets.
+  data        OCTET STRING (SIZE (0..maxIsacTensorBytes)),
+  ...
+}
+
+-- ==========================================================================
+-- Antenna array (function data) and its use by a product
+-- ==========================================================================
+
+ISAC-Polarisation ::= ENUMERATED {
+  unknown(0), vertical(1), horizontal(2), slantPlus45(3), slantMinus45(4), rightCircular(5), leftCircular(6),
+  -- One of two orthogonal polarisations whose orientation is not known.
+  orthogonalFirst(7), orthogonalSecond(8), ...
+}
+
+ISAC-PortCalibration ::= ENUMERATED {
+  unknown(0),
+  -- The receive chains are not aligned in phase or gain.
+  uncalibrated(1),
+  -- Phase and gain of the port are aligned with the other calibrated ports.
+  relative(2),
+  -- As relative, and the gain is known in absolute terms.
+  absolute(3),
+  ...
+}
+
+-- Position of the phase centre of an element in metres, in a right-handed frame
+-- fixed to the array: x along the array for a linear array, z up, y the
+-- broadside.
+ISAC-Position ::= SEQUENCE { x REAL, y REAL, z REAL }
+
+ISAC-ArrayPort ::= SEQUENCE {
+  -- Receive port, the index of the receivePort axis.
+  port         INTEGER (0..255),
+  -- Absent: the RAN does not know where the element is.
+  position     ISAC-Position OPTIONAL,
+  polarisation ISAC-Polarisation,
+  calibration  ISAC-PortCalibration,
+  ...
+}
+
+ISAC-ArrayLayout ::= ENUMERATED { unknown(0), uniformLinear(1), uniformPlanar(2), arbitrary(3), ... }
+
+ISAC-Array ::= SEQUENCE {
+  -- Changes when the description changes. A product names the generation it was taken with.
+  generation               INTEGER (0..4294967295),
+  layout                   ISAC-ArrayLayout,
+  -- Distance between neighbouring elements in wavelengths at the centre of the carrier, for a uniform layout.
+  elementSpacingWavelengths REAL OPTIONAL,
+  ports                    SEQUENCE (SIZE (1..maxIsacPorts)) OF ISAC-ArrayPort,
+  ...
+}
+
+ISAC-CalibrationState ::= ENUMERATED { unknown(0), uncalibrated(1), relative(2), absolute(3), ... }
+
+-- Level calibration of a product.
+ISAC-Calibration ::= SEQUENCE {
+  state        ISAC-CalibrationState,
+  -- Power at the antenna connector that reads as full scale, in dBm. Present with state absolute.
+  fullScaleDbm REAL OPTIONAL,
+  ...
+}
+
+-- ==========================================================================
+-- Product records
+-- ==========================================================================
+
+-- The part of the carrier that a product covers.
+ISAC-Resource ::= SEQUENCE {
+  firstSymbol     INTEGER (0..255),
+  nofSymbols      INTEGER (1..256),
+  -- First subcarrier, counted from the lowest subcarrier of the carrier.
+  firstSubcarrier INTEGER (0..65535),
+  -- Distance between two subcarriers of the product, in subcarriers (the comb of a sounding signal).
+  subcarrierStep  INTEGER (1..4096),
+  nofSubcarriers  INTEGER (1..65535),
+  ...
+}
+
+ISAC-SoundingSignal ::= ENUMERATED { uplinkSounding(0), downlinkReference(1), demodulationReference(2), ... }
+
+-- The transmission that a channel product was estimated from.
+ISAC-Sounding ::= SEQUENCE {
+  signal             ISAC-SoundingSignal,
+  -- Absent: the RAN cannot attribute the transmission to a UE.
+  ue                 ISAC-UeId OPTIONAL,
+  resourceIdentifier INTEGER (0..65535) OPTIONAL,
+  nofTransmitPorts   INTEGER (1..64),
+  -- Noise variance per tone, in the unit of the squared channel estimate.
+  noiseVariance      REAL OPTIONAL,
+  -- Received power of the reference signal and total received power, in dB relative to full scale.
+  referencePowerDb   REAL OPTIONAL,
+  receivedPowerDb    REAL OPTIONAL,
+  -- Delay of the transmission that the RAN measured against its uplink timing, in nanoseconds: the timing
+  -- advance that the transmitter is still to apply.
+  measuredDelayNs    REAL OPTIONAL,
+  -- Delay that the RAN removed from the channel estimate, in nanoseconds. Absent: none, and the delays of the
+  -- channel products count from the uplink timing of the RAN.
+  removedDelayNs     REAL OPTIONAL,
+  frequencyOffsetHz  REAL OPTIONAL,
+  ...
+}
+
+-- What the scheduler planned on each resource block of each symbol, for a
+-- receiver that looks for energy the RAN did not schedule.
+ISAC-ExpectedUseValue ::= ENUMERATED {
+  unknown(0), plannedEmpty(1), uplinkData(2), uplinkControl(3), sounding(4), randomAccessOrCommon(5),
+  referenceSignal(6), reservedQuiet(7), ...
+}
+
+ISAC-ExpectedUse ::= SEQUENCE {
+  nofSymbols        INTEGER (1..14),
+  nofResourceBlocks INTEGER (1..275),
+  -- One octet per symbol and resource block, symbol major: a value of ISAC-ExpectedUseValue.
+  use               OCTET STRING (SIZE (1..maxIsacExpectedUse)),
+  -- True when the plan covers every allocation of the slot.
+  complete          BOOLEAN,
+  ...
+}
+
+-- Header of every product record. The slot is E3-IndicationMessage.radioTime.
+ISAC-ProductHeader ::= SEQUENCE {
+  cell                ISAC-Cell,
+  -- Number of the observation at its source. A gap is an observation that the filters or the rate of the
+  -- subscription left out, or that was lost.
+  sourceSequence      ISAC-Unsigned64,
+  -- Observations of the product that this subscription lost before this one.
+  dropped             ISAC-Unsigned64,
+  -- Time of the observation on the monotonic clock of the RAN host, in nanoseconds. Meaningful on that host only.
+  monotonicNs         ISAC-Unsigned64,
+  -- Centre of the carrier. Absent: unknown.
+  carrierFrequencyHz  ISAC-Unsigned64 OPTIONAL,
+  bandwidthHz         INTEGER (1..4294967295),
+  subcarrierSpacingHz INTEGER (1..4294967295),
+  resource            ISAC-Resource,
+  calibration         ISAC-Calibration,
+  -- Generation of the ISAC-Array of the cell that the receive ports of the product refer to.
+  arrayGeneration     INTEGER (0..4294967295),
+  ...
+}
+
+-- Products 1 and 2. iqGrid: axes receivePort, symbol, subcarrier; complex amplitude.
+-- powerSpectrum: axes symbol, then subcarrier or resourceBlock; power, averaged over the receive ports.
+ISAC-GridProduct ::= SEQUENCE {
+  header      ISAC-ProductHeader,
+  nofReceivePorts INTEGER (1..256),
+  expectedUse ISAC-ExpectedUse OPTIONAL,
+  tensor      ISAC-Tensor,
+  ...
+}
+
+-- Products 3 and 4. Axes receivePort, transmitPort, then subcarrier (3) or delay (4); complex channel gain.
+ISAC-ChannelProduct ::= SEQUENCE {
+  header   ISAC-ProductHeader,
+  sounding ISAC-Sounding,
+  tensor   ISAC-Tensor,
+  ...
+}
+
+-- Products 5 and 6. delayDopplerMap: axes doppler, delay. angleSpectrum: axis angle. Power.
+ISAC-MapProduct ::= SEQUENCE {
+  header              ISAC-ProductHeader,
+  sounding            ISAC-Sounding,
+  -- Soundings that the map was made from, and the time between two of them, in seconds.
+  nofObservations     INTEGER (1..65535),
+  observationInterval REAL OPTIONAL,
+  tensor              ISAC-Tensor,
+  ...
+}
+
+ISAC-DetectionKind ::= ENUMERATED {
+  -- A propagation path of a sounding signal: a reflector, or the line of sight.
+  target(0),
+  -- Energy on resources where the RAN scheduled nothing.
+  emitter(1),
+  ...
+}
+
+ISAC-Detection ::= SEQUENCE {
+  kind        ISAC-DetectionKind,
+  -- Target: delay of the path in nanoseconds, counted from the uplink timing of the RAN plus the delay that the
+  -- RAN removed from the channel estimate (ISAC-Sounding.removedDelayNs), and that delay times the speed of light,
+  -- in metres: a difference of one-way path lengths, not a monostatic range. Both are negative for a path that
+  -- arrives before that reference.
+  delayNs     REAL OPTIONAL,
+  rangeM      REAL OPTIONAL,
+  -- Target: Doppler shift of the path in hertz, and the rate of change of the path length that it means, in
+  -- metres per second, positive when the path shortens.
+  dopplerHz   REAL OPTIONAL,
+  velocityMps REAL OPTIONAL,
+  -- Angle of arrival from the broadside of the array, in degrees, positive as on the angle axis. Present when the
+  -- geometry of the array is known.
+  azimuthDeg  REAL OPTIONAL,
+  -- Emitter: centre of the occupied band as an offset from the centre of the carrier, and its width, in hertz.
+  frequencyOffsetHz REAL OPTIONAL,
+  occupiedBandwidthHz REAL OPTIONAL,
+  -- Level in dB: of a target, relative to the strongest path; of an emitter, relative to full scale.
+  powerDb     REAL,
+  -- Level above the noise floor that the detector estimated, in dB.
+  snrDb       REAL OPTIONAL,
+  -- 0..100: confidence of the detector that the detection is not noise.
+  confidence  INTEGER (0..100),
+  ue          ISAC-UeId OPTIONAL,
+  ...
+}
+
+ISAC-DetectionSource ::= ENUMERATED { powerSpectrum(0), channelImpulseResponse(1), delayDopplerMap(2), application(3), ... }
+
+-- Product 7.
+ISAC-DetectionList ::= SEQUENCE {
+  header     ISAC-ProductHeader,
+  source     ISAC-DetectionSource,
+  -- Threshold above the noise floor that the detector applied, in dB.
+  thresholdDb REAL OPTIONAL,
+  detections SEQUENCE (SIZE (0..maxIsacDetections)) OF ISAC-Detection,
+  ...
+}
+
+-- ==========================================================================
+-- Tasks and their state
+-- ==========================================================================
+
+-- What a quiet resource is kept free of.
+ISAC-Quietness ::= ENUMERATED {
+  noNewUplinkData(0),    -- no new uplink data transmission; retransmissions, control and sounding go on
+  noUplinkData(1),       -- no uplink data transmission
+  noScheduledUplink(2),  -- no transmission that the RAN schedules
+  radioSilence(3),       -- as noScheduledUplink, and the RAN does not transmit either
+  ...
+}
+
+-- The slots whose count since frame 0 slot 0 of the hyper frame, modulo periodSlots,
+-- lies in [offsetSlots, offsetSlots + durationSlots). periodSlots zero: no sensing slot.
+-- As a task, the schedule replaces the one in force from the slot targetTime on the
+-- air, for validitySlots or until it is replaced.
+ISAC-SensingSchedule ::= SEQUENCE {
+  periodSlots   INTEGER (0..10240),
+  offsetSlots   INTEGER (0..10239),
+  durationSlots INTEGER (1..10240),
+  quietness     ISAC-Quietness,
+  ...
+}
+
+ISAC-PrbRange ::= SEQUENCE {
+  firstPrb INTEGER (0..274),
+  nofPrbs  INTEGER (1..275),
+  ...
+}
+
+-- The complete set of resource blocks that tasks keep quiet in the cell: it
+-- replaces the set installed before, whichever dApp installed it. An empty list
+-- clears it. targetTime is the first slot on the air that is kept quiet, and the
+-- window closes validitySlots later; without validitySlots it stays until it is
+-- replaced. When the validity of a window expires, the window that it replaced
+-- is in force again if it has not ended.
+ISAC-QuietWindow ::= SEQUENCE {
+  prbRanges SEQUENCE (SIZE (0..maxIsacPrbRanges)) OF ISAC-PrbRange,
+  quietness ISAC-Quietness,
+  ...
+}
+
+ISAC-SoundingRequest ::= SEQUENCE {
+  signal        ISAC-SoundingSignal,
+  ue            ISAC-UeId,
+  -- Soundings asked for, and the slots between two of them.
+  nofOccasions  INTEGER (1..1024),
+  periodSlots   INTEGER (1..10240),
+  ...
+}
+
+ISAC-Task ::= CHOICE {
+  sensingSchedule ISAC-SensingSchedule,
+  quietWindow     ISAC-QuietWindow,
+  soundingRequest ISAC-SoundingRequest,
+  ...
+}
+
+ISAC-TaskRequest ::= SEQUENCE {
+  -- Absent: the one cell of a RAN node with one cell.
+  cell ISAC-Cell OPTIONAL,
+  task ISAC-Task,
+  ...
+}
+
+ISAC-TaskResult ::= ENUMERATED {
+  applied(0),
+  -- The RAN is not configured to let this dApp set the task.
+  notAuthorised(1),
+  -- The task exceeds a budget of ISAC-CellContext.budget.
+  budgetExceeded(2),
+  -- The task asks for a level or a resource that the RAN does not support.
+  unsupported(3),
+  -- The RAN could not hand the task to its scheduler.
+  notApplied(4),
+  ...
+}
+
+ISAC-TaskOutcome ::= SEQUENCE {
+  result          ISAC-TaskResult,
+  -- Quiet windows: resource blocks muted per slot, and the share of the uplink resource blocks of the budget
+  -- window that the tasks of the cell mute once this one is applied, in thousandths.
+  mutedPrbs       INTEGER (0..275) OPTIONAL,
+  mutedPermille   INTEGER (0..1000) OPTIONAL,
+  -- The budget that the task was held against, in thousandths.
+  budgetPermille  INTEGER (0..1000) OPTIONAL,
+  ...
+}
+
+ISAC-TaskOrigin ::= ENUMERATED {
+  configuration(0),  -- set by the operator
+  e3Task(1),         -- set by a task of this service model
+  hostApplication(2),-- granted by the RAN to an application that runs inside it
+  ...
+}
+
+ISAC-QuietWindowState ::= SEQUENCE {
+  origin         ISAC-TaskOrigin,
+  -- dApp that set the window, for origin e3Task.
+  dAppIdentifier INTEGER (0..65535) OPTIONAL,
+  prbRanges      SEQUENCE (SIZE (1..maxIsacPrbRanges)) OF ISAC-PrbRange,
+  quietness      ISAC-Quietness,
+  -- First slot of the window, and its length. remainingSlots absent: until replaced.
+  startFrame     INTEGER (0..1023) OPTIONAL,
+  startSlot      INTEGER (0..639) OPTIONAL,
+  durationSlots  INTEGER (1..1048575) OPTIONAL,
+  remainingSlots INTEGER (0..1048575) OPTIONAL,
+  -- A window that repeats: slots between two openings, and openings.
+  repeatPeriodSlots INTEGER (1..65535) OPTIONAL,
+  repeatCount       INTEGER (1..65535) OPTIONAL,
+  ...
+}
+
+-- Product 8: what is in force in the slot of E3-IndicationMessage.radioTime.
+ISAC-TaskState ::= SEQUENCE {
+  cell            ISAC-Cell,
+  dropped         ISAC-Unsigned64,
+  monotonicNs     ISAC-Unsigned64,
+  -- Number of changes of the state of the cell. Two records with the same value describe the same tasks.
+  generation      ISAC-Unsigned64,
+  sensingSchedule ISAC-SensingSchedule OPTIONAL,
+  scheduleOrigin  ISAC-TaskOrigin OPTIONAL,
+  quietWindows    SEQUENCE (SIZE (0..maxIsacWindows)) OF ISAC-QuietWindowState,
+  -- Share of the uplink resource blocks of the budget window that the tasks mute, in thousandths.
+  mutedPermille   INTEGER (0..1000),
+  ...
+}
+
+-- ==========================================================================
+-- Indication
+-- ==========================================================================
+
+ISAC-Product ::= CHOICE {
+  iqGrid                   ISAC-GridProduct,
+  powerSpectrum            ISAC-GridProduct,
+  channelFrequencyResponse ISAC-ChannelProduct,
+  channelImpulseResponse   ISAC-ChannelProduct,
+  delayDopplerMap          ISAC-MapProduct,
+  angleSpectrum            ISAC-MapProduct,
+  detections               ISAC-DetectionList,
+  sensingTasks             ISAC-TaskState,
+  ...
+}
+
+ISAC-IndicationData ::= SEQUENCE {
+  product ISAC-Product,
+  ...
+}
+
+-- ==========================================================================
+-- Subscription data
+-- ==========================================================================
+
+ISAC-DropPolicy ::= ENUMERATED { dropNewest(0), dropOldest(1), coalesceLatest(2), ... }
+
+ISAC-FrequencyResolution ::= ENUMERATED { subcarrier(0), resourceBlock(1), ... }
+
+-- Parameters of one product of a subscription. A product of the request without
+-- an entry uses the defaults.
+ISAC-ProductConfig ::= SEQUENCE {
+  telemetryId       ISAC-ProductId,
+  cell              ISAC-Cell OPTIONAL,
+  sampleEveryN      INTEGER (1..65535) DEFAULT 1,
+  dropPolicy        ISAC-DropPolicy DEFAULT coalesceLatest,
+  -- Shortest time between two records of the product, per UE where the product has one. It overrides
+  -- E3-SubscriptionRequest.periodicity.
+  minimumIntervalUs INTEGER (0..60000000) OPTIONAL,
+  -- Channel products, maps and target detections of these UEs only.
+  ueFilter          SEQUENCE (SIZE (1..maxIsacUeFilter)) OF ISAC-UeId OPTIONAL,
+  -- powerSpectrum.
+  frequencyResolution ISAC-FrequencyResolution OPTIONAL,
+  -- channelImpulseResponse, delayDopplerMap: delay bins kept, from delay zero.
+  nofDelayBins      INTEGER (1..4096) OPTIONAL,
+  -- delayDopplerMap: soundings per map, which is the number of Doppler bins.
+  nofDopplerBins    INTEGER (2..256) OPTIONAL,
+  -- angleSpectrum: angles between -90 and +90 degrees.
+  nofAngleBins      INTEGER (2..1024) OPTIONAL,
+  -- detections: level above the noise floor from which a detection is reported, in dB.
+  thresholdDb       REAL OPTIONAL,
+  -- detections: what the detector looks at.
+  detectionSource   ISAC-DetectionSource OPTIONAL,
+  ...
+}
+
+ISAC-SubscriptionData ::= SEQUENCE {
+  configs SEQUENCE (SIZE (0..maxIsacProducts)) OF ISAC-ProductConfig,
+  ...
+}
+
+-- ==========================================================================
+-- RAN function data
+-- ==========================================================================
+
+ISAC-ProductDescriptor ::= SEQUENCE {
+  telemetryId         ISAC-ProductId,
+  kind                ISAC-ProductKind,
+  name                ISAC-Text,
+  elementType         ISAC-ElementType OPTIONAL,
+  -- Default and smallest time between two records of a subscription.
+  minimumIntervalUs   INTEGER (0..60000000) OPTIONAL,
+  hardFloorIntervalUs INTEGER (0..60000000) OPTIONAL,
+  -- Largest tensor of the product.
+  maximumTensorBytes  INTEGER (0..maxIsacTensorBytes),
+  -- The tensor may be delivered through E3-IndicationMessage.byReference.
+  byReference         BOOLEAN,
+  -- The product accepts E3-SubscriptionRequest.timeAlignment.
+  slotAligned         BOOLEAN,
+  -- Bounds of the parameters of ISAC-ProductConfig that apply to the product.
+  maximumDelayBins    INTEGER (1..4096) OPTIONAL,
+  maximumDopplerBins  INTEGER (2..256) OPTIONAL,
+  maximumAngleBins    INTEGER (2..1024) OPTIONAL,
+  ...
+}
+
+ISAC-TaskDescriptor ::= SEQUENCE {
+  controlId    ISAC-TaskId,
+  kind         ISAC-TaskKind,
+  name         ISAC-Text,
+  -- The task accepts E3-DAppControlAction.targetTime and validitySlots.
+  slotTargeted BOOLEAN,
+  -- Levels of quietness that the RAN enforces.
+  quietness    SEQUENCE (SIZE (0..8)) OF ISAC-Quietness,
+  ...
+}
+
+-- Limits that the RAN holds the tasks of a cell to.
+ISAC-TaskBudget ::= SEQUENCE {
+  -- Length of the window over which the muted share is counted, in slots.
+  windowSlots             INTEGER (1..10240),
+  -- Largest share of the uplink resource blocks of a window that all tasks together may mute, in thousandths.
+  maximumMutedPermille    INTEGER (0..1000),
+  -- Largest number of resource blocks that a quiet window may mute in one slot.
+  maximumQuietPrbsPerSlot INTEGER (0..275),
+  ...
+}
+
+ISAC-CellContext ::= SEQUENCE {
+  cell                 ISAC-Cell,
+  physicalCellId       INTEGER (0..1007) OPTIONAL,
+  -- Centre of the uplink carrier. Absent: unknown.
+  carrierFrequencyHz   ISAC-Unsigned64 OPTIONAL,
+  bandwidthHz          INTEGER (1..4294967295) OPTIONAL,
+  subcarrierSpacingHz  INTEGER (1..4294967295) OPTIONAL,
+  nofResourceBlocks    INTEGER (1..275) OPTIONAL,
+  array                ISAC-Array,
+  -- Smallest distance in slots between the slot in which a task arrives and its target.
+  minimumLeadSlots     INTEGER (1..20480) OPTIONAL,
+  budget               ISAC-TaskBudget OPTIONAL,
+  ...
+}
+
+ISAC-RanFunctionData ::= SEQUENCE {
+  products             SEQUENCE (SIZE (0..maxIsacProducts)) OF ISAC-ProductDescriptor,
+  tasks                SEQUENCE (SIZE (0..maxIsacTasks)) OF ISAC-TaskDescriptor,
+  cells                SEQUENCE (SIZE (0..maxIsacCells)) OF ISAC-CellContext,
+  maximumSubscriptions INTEGER (0..1024),
+  ...
+}
+
+END

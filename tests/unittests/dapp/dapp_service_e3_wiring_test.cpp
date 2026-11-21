@@ -4,6 +4,7 @@
 #include "apps/services/dapp/dapp_service.h"
 #include "fixtures/e3_test_peer.h"
 #include "fixtures/synthetic_slot_cell.h"
+#include "ocudu/dapp/e3/e3sm_isac.h"
 #include "ocudu/dapp/e3/e3sm_rc.h"
 #include "ocudu/dapp/e3/ran_events.h"
 #include "ocudu/instrumentation/seams/seam.h"
@@ -119,7 +120,10 @@ TEST(dapp_service_e3_wiring, the_endpoint_serves_the_ran_events_by_default_and_t
     ASSERT_NE(created.service->e3ap_sctp_port(), 0U);
     bool radio_time = false;
     EXPECT_EQ(functions_of(created.service->e3ap_sctp_port(), radio_time),
-              (std::set<uint16_t>{e3ap_ran_function_telemetry, e3ap_ran_function_management, e3ap_ran_function_ran_events}));
+              (std::set<uint16_t>{e3ap_ran_function_telemetry,
+                                  e3ap_ran_function_isac,
+                                  e3ap_ran_function_management,
+                                  e3ap_ran_function_ran_events}));
     EXPECT_TRUE(radio_time);
     // Nothing is armed and no snapshot is written while no dApp subscribes.
     for (size_t id = 0; id != seams::nof_seams; ++id) {
@@ -164,9 +168,54 @@ TEST(dapp_service_e3_wiring, the_endpoint_serves_the_ran_events_by_default_and_t
     ASSERT_TRUE(created) << created.detail;
     bool radio_time = true;
     EXPECT_EQ(functions_of(created.service->e3ap_sctp_port(), radio_time),
-              (std::set<uint16_t>{e3ap_ran_function_telemetry, e3ap_ran_function_management}));
+              (std::set<uint16_t>{e3ap_ran_function_telemetry, e3ap_ran_function_isac, e3ap_ran_function_management}));
     EXPECT_FALSE(radio_time);
     created.service->stop();
+  }
+  // The sensing function describes the cells of the DU. The operator lets dApps set sensing tasks: the function
+  // advertises them with the budget of the configuration. Without the scheduler's plane there is nothing to set.
+  {
+    auto config                                   = service_config(local);
+    config.e3ap_sctp                              = endpoint();
+    config.e3ap_sctp->isac_tasks                  = true;
+    config.e3ap_sctp->isac_air_lead_slots         = 6;
+    config.e3ap_sctp->isac_maximum_muted_permille = 40;
+    config.slot_control                           = plane;
+    auto created                                  = dapp_service::create(std::move(config));
+    ASSERT_TRUE(created) << created.detail;
+    e3_test_peer peer(created.service->e3ap_sctp_port(), e3ap_capabilities{e3ap_capability::radio_time});
+    auto         setup = peer.setup();
+    ASSERT_TRUE(setup);
+    bool found = false;
+    for (const auto& function : setup->ran_functions) {
+      if (function.ran_function_identifier == e3ap_ran_function_isac) {
+        EXPECT_EQ(function.ran_function_name, "E3SM-ISAC");
+        EXPECT_EQ(function.control_identifiers,
+                  (std::vector<uint16_t>{isac_task_sensing_schedule, isac_task_quiet_window}));
+        auto data = isac_codec::decode_function(function.ran_function_data);
+        ASSERT_TRUE(data) << data.detail;
+        ASSERT_EQ(data.value->cells.size(), 1U);
+        EXPECT_EQ(data.value->cells[0].nof_resource_blocks, std::optional<uint16_t>(51));
+        // The configuration of the test states no array geometry: the function claims none.
+        EXPECT_EQ(data.value->cells[0].array.layout, isac_array_layout::unknown);
+        // Six slots for the grants on their way to the air, after the three that the plane asks for since the
+        // control function above raised its lead.
+        EXPECT_EQ(data.value->cells[0].minimum_lead_slots, std::optional<uint16_t>(9));
+        ASSERT_TRUE(data.value->cells[0].budget.has_value());
+        EXPECT_EQ(data.value->cells[0].budget->maximum_muted_permille, 40);
+        found = true;
+      }
+    }
+    EXPECT_TRUE(found);
+    created.service->stop();
+  }
+  {
+    auto without                  = service_config(local);
+    without.e3ap_sctp             = endpoint();
+    without.e3ap_sctp->isac_tasks = true;
+    auto refused                  = dapp_service::create(std::move(without));
+    EXPECT_FALSE(refused);
+    EXPECT_NE(refused.detail.find("isac_tasks"), std::string::npos) << refused.detail;
   }
   // The control function cannot act without the scheduler's plane.
   {

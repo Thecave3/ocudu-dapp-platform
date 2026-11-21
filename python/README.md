@@ -11,9 +11,11 @@ A small, dependency-light client for the embedded OCUDU E3 agent:
   modification, transparent fragment reassembly and by-reference delivery, controls with a single
   `E3-ControlResponse`, release in both directions, and reconnect under a stable `dAppInstance`.
 - **Telemetry decoding** (`OCUDU-TELEMETRY-SM`): typed records for PUSCH
-  symbols, PUSCH CRC, SRS and DM-RS channel estimates, gNB JSON metrics, and
-  Class-C snapshots, plus a decoder for the packed metadata used by the
-  pull-based `dataPoll` path.
+  symbols, PUSCH CRC, SRS and DM-RS channel estimates, the PUSCH grid and gNB JSON
+  metrics, plus a decoder for the packed metadata used by the pull-based
+  `dataPoll` path.
+- **Sensing** (`E3SM-ISAC`): the sensing products as records with numpy tensors, and the
+  sensing tasks (quiet windows, sensing-slot schedule) as slot-targeted controls.
 - **Management helpers**: request builders and a normalizer that turns APER
   responses into JSON-friendly Python objects (the same shape `ocudu_dappctl.py`
   prints).
@@ -28,6 +30,7 @@ export PYTHONPATH=/path/to/ocudu/python:$PYTHONPATH
 python3 -m ocudu_e3 --port 36423 catalog
 python3 -m ocudu_e3 --port 36423 subscribe pusch.symbols pusch.crc --rnti 0x4601 --duration 10
 python3 -m ocudu_e3 --port 36423 inventory
+python3 -m ocudu_e3 --port 36423 sensing-tasks        # quiet windows and sensing schedule per cell
 ```
 
 ```python
@@ -80,24 +83,15 @@ unchanged for a caller: `subscribe(..., by_reference=True)`, records with their 
 - **RAN events by reference**: `slot.snapshot` with `by_reference=True` returns the complete record (with
   its UE list) read from the region; `indication.by_reference` holds the descriptor.
 
-## Changes in 0.3.0
+## Changes in 0.4.0
 
-The package keeps no separate changelog; this section is it. 0.3.0 follows the agent of
-`wg2_e3_convergence` and changes the API in these places (each is described further down):
-
-- **RAN functions are found by name.** `client.ran_function("E3SM-RC")` and
-  `setup_result.ran_function(...)`; the numbers 10, 11, 15 and 17 are the agent's defaults and its
-  configuration may change them. The `RAN_FUNCTION_*` constants remain as those defaults.
-- **xApp control handlers return their answer.** `on_xapp_control` returns `None`, `bytes` or an
-  `XAppControlAnswer` (`accept(outcome)` / `refuse(cause, detail, outcome)`). A handler that raises
-  no longer stops the receive loop; the control is answered negatively.
-- **Indication `sequence` is the agent's**, per (subscription, telemetry), from 1, and continues
-  through a modification. For function 10 it used to be the producer's publication number.
-- **An indication is decoded when the dApp takes it** (`next_indication()`), not while a procedure
-  waits for its answer.
-- **New service models:** `E3SM-RC` (slot-targeted slice quota, `radioTime` capability) and
-  `E3SM-OCUDU-RAN-EVENTS` (seam streams and `slot.snapshot`). Both refuse a cell they do not serve.
-- **A fragmented control that is refused is answered once.**
+- **E3SM-ISAC** (`ocudu_e3.isac`, `client.quiet_window`, `client.sensing_schedule`): the sensing
+  products and tasks, see below.
+- **`classc.spectrum` and `classc.srs_isac` are gone** from function 10, and with them
+  `ocudu_e3.classc`, `ClassCPortableRecord`, `SpectrumSnapshot`, `SrsIsacSnapshot` and the vendored
+  FlatBuffers bindings. `pusch.grid` keeps its identifier 8; `TelemetryStream.class_c_portable` is
+  removed. Subscribe to `iqGrid` or `powerSpectrum` and to `channelFrequencyResponse` of E3SM-ISAC
+  instead.
 
 ## One wire, capabilities instead of profiles
 
@@ -280,16 +274,55 @@ for indication in client.indications(timeout=1.0):    # keeps running across a g
 The wire contract is documented in `docs/dapp/e3_wire.md`; operations in
 `docs/dapp/e3_management.md`.
 
-## Class-C publications (`classc.spectrum`, `classc.srs_isac`)
+## E3SM-ISAC: sensing products and sensing tasks
 
-`ocudu_e3.classc.decode_srs_isac` does the same for `classc.srs_isac` (channel estimate as
-`(rx_ports, tx_ports, frequency_points)` complex64 with comb, first subcarrier, TA, CFO).
-`ocudu_e3.classc.decode_spectrum(record.metadata, record.tensor)` turns a
-`ClassCPortableRecord` into a `SpectrumSnapshot`: radio time, cell, carrier
-reference frequency, bandwidth, per symbol × PRB expected uplink use and the
-resource grid as a `(rx_ports, symbols, subcarriers)` complex64 array. The
-FlatBuffers bindings under `ocudu_e3/_classc_fbs` are generated from
-`schemas/dapp/class-c-publication-v1.fbs` with `flatc --python`; regenerate
-them when the schema changes. The grid itself is never re-encoded on the wire
-(APER `OCTET STRING`), so decoding is a header read plus one `frombuffer`.
+`ocudu_e3.isac` reads the products of the sensing service model (`schemas/e3/e3sm-isac-v1.asn1`,
+RAN function 12 on OCUDU by default, found by the name `"E3SM-ISAC"`) and builds its tasks. It
+replaces the Class-C snapshots `classc.spectrum` and `classc.srs_isac` of function 10 and the
+FlatBuffers decoder `ocudu_e3.classc`, which are gone: the metadata of a product is ASN.1 and its
+samples are one tensor.
 
+```python
+from ocudu_e3 import E3Client, E3AP_SUPPORTED_CAPABILITIES, isac
+
+with E3Client("127.0.0.1", capabilities=E3AP_SUPPORTED_CAPABILITIES) as client:   # radioTime: the slot
+    client.setup()
+    cell = client.ran_function("E3SM-ISAC").data["cells"][0]       # carrier, array, lead, budget
+    client.subscribe(["powerSpectrum", "detections", "sensingTasks"], ran_function="E3SM-ISAC",
+                     subscription_data=isac.subscription_data(client.codec, [
+                         isac.ProductConfig("powerSpectrum", frequency_resolution="resourceBlock")]))
+    for indication in client.indications():
+        product = indication.record
+        if indication.stream == "powerSpectrum":
+            power = product.tensor.array()                         # [symbol][resource block], linear
+            offsets = product.tensor.axis("resourceBlock").coordinates()   # Hz from the carrier centre
+            planned = product.expected_use_array()                 # what the scheduler planned
+        elif indication.stream == "detections" and product.emitters:
+            emitter = product.emitters[0]                          # frequency_offset_hz, snr_db, ...
+            target = indication.radio_time.advanced(100)
+            result = client.quiet_window([(20, 4)], target_time=target, validity_slots=400)
+            assert result.applied_time.same_slot(target)           # the first quiet slot on the air
+```
+
+| Product (`indication.stream`) | `indication.record` | Tensor axes |
+|---|---|---|
+| `iqGrid` | `GridProduct` | receivePort, symbol, subcarrier (complex amplitude, the element type of the receiver) |
+| `powerSpectrum` | `GridProduct` | symbol, then subcarrier or resourceBlock (`ProductConfig.frequency_resolution`) |
+| `channelFrequencyResponse` | `ChannelProduct` | receivePort, transmitPort, subcarrier |
+| `channelImpulseResponse` | `ChannelProduct` | receivePort, transmitPort, delay |
+| `delayDopplerMap` | `MapProduct` | doppler, delay |
+| `angleSpectrum` | `MapProduct` | angle (only from a RAN that knows the geometry of its array) |
+| `detections` | `DetectionList` (`emitters`, `targets`) | none |
+| `sensingTasks` | `TaskState` (schedule, quiet windows, muted share) | none |
+
+`Tensor.array()` returns a numpy array of the shape of the axes, `Axis.coordinates()` the frequency,
+delay, Doppler or angle of each element. A tensor delivered by reference (`by_reference=True` in
+`subscribe`) is read from the shared region of the subscription before the indication is returned.
+`sensingTasks` lists, per cell, the sensing-slot schedule and every quiet window in force with its
+origin: `e3Task` for a window that a dApp set, `hostApplication` for a quiet reservation that the
+host granted to an application that runs inside it. `python3 -m ocudu_e3 sensing-tasks [--json]`
+prints the first record of each cell and exits.
+`client.quiet_window(...)` and `client.sensing_schedule(...)` wait until the scheduler took the task
+up and return an `isac.TaskResult`; a refusal raises `E3ProtocolError`, whose `task` attribute says
+which rule refused it (`budgetExceeded`, `unsupported`, ...). numpy is needed for `array()` only
+(`pip install ocudu-e3[isac]`). The service model is described in `docs/dapp/e3sm_isac.md`.

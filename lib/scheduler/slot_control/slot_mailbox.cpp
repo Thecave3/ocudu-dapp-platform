@@ -46,9 +46,37 @@ bool is_well_formed(const slot_actuation& actuation) noexcept
       }
       return true;
     }
+    case slot_actuation_kind::quiet_window: {
+      const quiet_window_actuation& window = actuation.quiet_window;
+      if (window.nof_ranges > MAX_QUIET_WINDOW_RANGES or window.air_offset_slots > slot_target::max_relative_slots or
+          (actuation.validity_slots != 0 and actuation.validity_slots <= window.air_offset_slots)) {
+        return false;
+      }
+      for (unsigned i = 0; i != window.nof_ranges; ++i) {
+        if (window.ranges[i].nof_prbs == 0 or window.ranges[i].first_prb + window.ranges[i].nof_prbs > MAX_NOF_PRBS) {
+          return false;
+        }
+      }
+      return true;
+    }
+    case slot_actuation_kind::sensing_schedule: {
+      const sensing_schedule_actuation& schedule = actuation.sensing_schedule;
+      if (schedule.air_offset_slots > slot_target::max_relative_slots or
+          (actuation.validity_slots != 0 and actuation.validity_slots <= schedule.air_offset_slots)) {
+        return false;
+      }
+      return schedule.period_slots == 0 or (schedule.period_slots <= 10240 and schedule.duration_slots != 0 and
+                                            schedule.slot_offset < schedule.period_slots and
+                                            schedule.duration_slots <= schedule.period_slots - schedule.slot_offset);
+    }
     default:
       return false;
   }
+}
+
+bool is_sensing_kind(slot_actuation_kind kind) noexcept
+{
+  return kind == slot_actuation_kind::quiet_window or kind == slot_actuation_kind::sensing_schedule;
 }
 
 } // namespace
@@ -346,8 +374,15 @@ void slot_cell_control_impl::apply(const queued_actuation& entry,
   if (actuation.validity_slots != 0) {
     if (not revert.active) {
       // The state to restore is the one that precedes the first timed actuation.
-      handler.capture(actuation.kind, revert.baseline);
-      revert.active = true;
+      if (actuation.kind == slot_actuation_kind::quiet_window) {
+        quiet_baseline = sensing.quiet[0];
+      } else if (actuation.kind == slot_actuation_kind::sensing_schedule) {
+        schedule_baseline = sensing.schedule[0];
+      } else {
+        handler.capture(actuation.kind, revert.baseline);
+      }
+      revert.baseline.kind = actuation.kind;
+      revert.active        = true;
     }
     revert.due_count    = now_count + actuation.validity_slots;
     revert.request_id   = actuation.request_id;
@@ -357,8 +392,143 @@ void slot_cell_control_impl::apply(const queued_actuation& entry,
     revert.active = false;
   }
 
-  const slot_actuation_result result = handler.apply(actuation);
+  slot_actuation_result result = slot_actuation_result::applied;
+  if (is_sensing_kind(actuation.kind)) {
+    apply_sensing(actuation, now_count);
+  } else {
+    result = handler.apply(actuation);
+  }
   report(entry.client, actuation.request_id, actuation.kind, result, entry.target_count, now_count, monotonic_ns);
+}
+
+/// Keeps an entry that leaves the pair of a sensing state, when its range of slots is not empty.
+template <typename Entry>
+static void remember_sensing(Entry* past, uint32_t& nof_past, const Entry& entry) noexcept
+{
+  if (entry.end_slot_count > entry.first_slot_count) {
+    past[nof_past++ % SLOT_SENSING_HISTORY] = entry;
+  }
+}
+
+void slot_cell_control_impl::apply_sensing(const slot_actuation& actuation, uint64_t now_count) noexcept
+{
+  const bool     timed     = actuation.validity_slots != 0;
+  const uint64_t end_count = timed ? now_count + actuation.validity_slots : slot_sensing_no_end;
+  if (actuation.kind == slot_actuation_kind::quiet_window) {
+    const quiet_window_actuation& source = actuation.quiet_window;
+    change_sensing([&](slot_sensing_state& state) {
+      // The window that this one replaces holds for the transmission slots before this one begins.
+      remember_sensing(state.quiet_past, state.nof_quiet_past, state.quiet[1]);
+      state.quiet[1]                = state.quiet[0];
+      slot_quiet_window& window     = state.quiet[0];
+      window.first_slot_count       = now_count + source.air_offset_slots;
+      window.end_slot_count         = end_count;
+      window.nof_ranges             = source.nof_ranges;
+      window.owner                  = source.owner;
+      window.applied                = state.generation + 1;
+      state.quiet[1].end_slot_count = std::min(state.quiet[1].end_slot_count, window.first_slot_count);
+      for (unsigned i = 0; i != source.nof_ranges; ++i) {
+        window.ranges[i] = source.ranges[i];
+      }
+      // The window that is restored at the end of this one holds from that end on: the scheduler allocates the
+      // first transmission slots after the end before it restores the window.
+      state.quiet_resumed = {};
+      if (timed) {
+        state.quiet_resumed                  = quiet_baseline;
+        state.quiet_resumed.first_slot_count = std::max(quiet_baseline.first_slot_count, end_count);
+      }
+    });
+    return;
+  }
+  const sensing_schedule_actuation& source = actuation.sensing_schedule;
+  change_sensing([&](slot_sensing_state& state) {
+    remember_sensing(state.schedule_past, state.nof_schedule_past, state.schedule[1]);
+    state.schedule[1]                = state.schedule[0];
+    slot_sensing_schedule& schedule  = state.schedule[0];
+    schedule.valid                   = true;
+    schedule.first_slot_count        = now_count + source.air_offset_slots;
+    schedule.end_slot_count          = end_count;
+    schedule.schedule                = {source.period_slots, source.slot_offset, source.duration_slots};
+    schedule.owner                   = source.owner;
+    schedule.applied                 = state.generation + 1;
+    state.schedule[1].end_slot_count = std::min(state.schedule[1].end_slot_count, schedule.first_slot_count);
+    state.schedule_resumed           = {};
+    if (timed) {
+      state.schedule_resumed                  = schedule_baseline;
+      state.schedule_resumed.first_slot_count = std::max(schedule_baseline.first_slot_count, end_count);
+    }
+  });
+}
+
+bool slot_cell_control_impl::read_sensing_state(slot_sensing_state& state) const noexcept
+{
+  for (unsigned attempt = 0; attempt != 8; ++attempt) {
+    const uint64_t before = sensing_seq.load();
+    if ((before & 1U) != 0) {
+      continue;
+    }
+    state = sensing;
+    if (sensing_seq.load() == before) {
+      return true;
+    }
+  }
+  return false;
+}
+
+bool slot_cell_control_impl::mark_quiet_prbs(slot_point                         transmission_slot,
+                                             const dapp::sensing_slot_schedule& configured,
+                                             bool                               merge,
+                                             span<uint8_t>                      quiet_prbs) const noexcept
+{
+  if (OCUDU_LIKELY(sensing_in_use.load(std::memory_order_relaxed) == 0)) {
+    if (configured.contains(transmission_slot)) {
+      std::fill(quiet_prbs.begin(), quiet_prbs.end(), uint8_t{1});
+      return true;
+    }
+    return false;
+  }
+  return mark_quiet_prbs_in_use(transmission_slot, configured, merge, quiet_prbs);
+}
+
+bool slot_cell_control_impl::mark_quiet_prbs_in_use(slot_point                         transmission_slot,
+                                                    const dapp::sensing_slot_schedule& configured,
+                                                    bool                               merge,
+                                                    span<uint8_t>                      quiet_prbs) const noexcept
+{
+  // Count of the transmission slot: the scheduler allocates it while it decides the slot of the clock.
+  const uint64_t now_count = current_slot_count();
+  const int      ahead     = transmission_slot - current_slot().without_hyper_sfn();
+  const uint64_t tx_count  = now_count + static_cast<uint64_t>(ahead > 0 ? ahead : 0);
+  if (now_count >= sensing_busy_until) {
+    // Nothing that an actuation set holds from this slot on: the next slots take the short path again.
+    sensing_in_use.store(0, std::memory_order_relaxed);
+  }
+
+  const dapp::sensing_slot_schedule* schedule = &configured;
+  if (const slot_sensing_schedule* set = sensing.schedule_at(tx_count)) {
+    schedule = &set->schedule;
+  }
+  if (schedule->contains(transmission_slot)) {
+    std::fill(quiet_prbs.begin(), quiet_prbs.end(), uint8_t{1});
+    return true;
+  }
+  const slot_quiet_window* window = sensing.quiet_at(tx_count);
+  if (window == nullptr) {
+    return false;
+  }
+  if (not merge) {
+    std::fill(quiet_prbs.begin(), quiet_prbs.end(), uint8_t{0});
+  }
+  bool marked = false;
+  for (unsigned i = 0; i != window->nof_ranges; ++i) {
+    const size_t first = window->ranges[i].first_prb;
+    const size_t end   = std::min<size_t>(first + window->ranges[i].nof_prbs, quiet_prbs.size());
+    for (size_t prb = first; prb < end; ++prb) {
+      quiet_prbs[prb] = 1;
+      marked          = true;
+    }
+  }
+  return marked;
 }
 
 void slot_cell_control_impl::run_mailbox(uint64_t monotonic_ns, slot_actuation_handler& handler) noexcept
@@ -400,7 +570,24 @@ void slot_cell_control_impl::run_mailbox(uint64_t monotonic_ns, slot_actuation_h
       continue;
     }
     if (now_count >= revert.due_count) {
-      handler.apply(revert.baseline);
+      if (revert.baseline.kind == slot_actuation_kind::quiet_window) {
+        // The window that ended stays on record as the one that the restored window replaces.
+        change_sensing([this](slot_sensing_state& state) {
+          remember_sensing(state.quiet_past, state.nof_quiet_past, state.quiet[1]);
+          state.quiet[1]      = state.quiet[0];
+          state.quiet[0]      = quiet_baseline;
+          state.quiet_resumed = {};
+        });
+      } else if (revert.baseline.kind == slot_actuation_kind::sensing_schedule) {
+        change_sensing([this](slot_sensing_state& state) {
+          remember_sensing(state.schedule_past, state.nof_schedule_past, state.schedule[1]);
+          state.schedule[1]      = state.schedule[0];
+          state.schedule[0]      = schedule_baseline;
+          state.schedule_resumed = {};
+        });
+      } else {
+        handler.apply(revert.baseline);
+      }
       revert.active = false;
       report(revert.client,
              revert.request_id,

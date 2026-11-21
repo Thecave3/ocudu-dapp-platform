@@ -32,6 +32,28 @@ add_test(NAME shared_region_backing_benchmark.shm
 add_test(NAME shared_region_backing_benchmark.memfd
   COMMAND shared_region_backing_benchmark -m pingpong -b memfd -r process -s 1500000 -n 500)
 
+if(TARGET ocudu_dapp_e3_sctp)
+  # Cost of one record of each product of E3SM-ISAC on the worker of the E3 agent.
+  add_executable(isac_product_benchmark isac_product_benchmark.cpp)
+  target_include_directories(isac_product_benchmark PRIVATE ${PROJECT_SOURCE_DIR} ${PROJECT_SOURCE_DIR}/include)
+  target_link_libraries(isac_product_benchmark PRIVATE ocudu_dapp_e3_sctp ocudu_dapp_e3ap_codec ocudu_dapp_e3_codec
+    ocudu_dapp_runtime ocudu_support ocudulog)
+  add_test(NAME isac_product_benchmark COMMAND isac_product_benchmark 20)
+
+  # Replaces the allocator of the benchmarks that link it, to count their heap allocations.
+
+  add_test(NAME e3ap_codec_benchmark COMMAND e3ap_codec_benchmark -R 200)
+
+  add_test(NAME e3_agent_benchmark.indication
+    COMMAND e3_agent_benchmark -m indication -r 0 -n 2000)
+  add_test(NAME e3_agent_benchmark.by_reference
+    COMMAND e3_agent_benchmark -m indication -p large -d by_reference -r 0 -n 50)
+  add_test(NAME e3_agent_benchmark.control
+    COMMAND e3_agent_benchmark -m control -n 500)
+  set_tests_properties(e3_agent_benchmark.indication e3_agent_benchmark.by_reference e3_agent_benchmark.control
+    PROPERTIES LABELS "dapp;e3;sctp" RUN_SERIAL TRUE)
+endif()
+
 if(OCUDU_DAPP_REFERENCE_BUILD_DIR)
   if(NOT OCUDU_DAPP_REFERENCE_INCLUDE_DIR)
     get_filename_component(OCUDU_DAPP_REFERENCE_INCLUDE_DIR

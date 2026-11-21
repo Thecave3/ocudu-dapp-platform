@@ -50,7 +50,8 @@ derive_dapp_service_config(app_services::dapp_service_config               confi
                            span<const o_du_low_unit_config::du_low_config> low_cells,
                            span<const odu::du_cell_config>                 high_cells,
                            const upper_phy_execution_configuration&        execution,
-                           bool                                            pusch_acceleration_enabled)
+                           bool                                            pusch_acceleration_enabled,
+                           const du_low_unit_expert_upper_phy_config&      expert_phy)
 {
   config.cells.clear();
   config.cells.reserve(low_cells.size());
@@ -71,6 +72,34 @@ derive_dapp_service_config(app_services::dapp_service_config               confi
     // records; a single-cell RU window is centered on the cell, so the offset is zero.
     cell.rf_center_frequency_hz =
         static_cast<uint64_t>(band_helper::nr_arfcn_to_freq(high_cells[cell_id].ran.ul_carrier.arfcn_f_ref));
+    // What the configuration states of the receiver, for the sensing products. The geometry of the array is known
+    // only when the operator configured it for the direction-of-arrival estimator.
+    cell.pci                   = high_cells[cell_id].ran.pci;
+    cell.subcarrier_spacing_hz = scs_to_khz(low_cells[cell_id].scs_common) * 1000U;
+    cell.nof_rx_ports          = static_cast<uint16_t>(low_cells[cell_id].nof_rx_antennas);
+    if (expert_phy.doa_enabled) {
+      cell.array_spacing_wavelengths = expert_phy.doa_antenna_distance_over_wavelength;
+      cell.array_cross_polarised     = expert_phy.doa_cross_polarized;
+    }
+    // The placement of the uplink carrier and the TDD pattern, as the Spectrum compatibility function reports them.
+    const auto& ul_frequency  = high_cells[cell_id].ran.ul_cfg_common.freq_info_ul;
+    cell.ul_point_a_arfcn     = ul_frequency.absolute_freq_point_a.value();
+    cell.ul_offset_to_carrier = ul_frequency.scs_carrier_list.empty()
+                                    ? 0
+                                    : static_cast<uint16_t>(ul_frequency.scs_carrier_list.front().offset_to_carrier);
+    if (low_cells[cell_id].tdd_pattern.has_value()) {
+      // Full downlink slots, then the slots that are neither, then full uplink slots.
+      const auto pattern = [&cell](const tdd_ul_dl_pattern& item) {
+        for (unsigned slot = 0; slot != item.dl_ul_tx_period_nof_slots; ++slot) {
+          const bool uplink = slot + item.nof_ul_slots >= item.dl_ul_tx_period_nof_slots;
+          cell.tdd_pattern += slot < item.nof_dl_slots ? 'D' : uplink ? 'U' : 'S';
+        }
+      };
+      pattern(low_cells[cell_id].tdd_pattern->pattern1);
+      if (low_cells[cell_id].tdd_pattern->pattern2.has_value()) {
+        pattern(*low_cells[cell_id].tdd_pattern->pattern2);
+      }
+    }
     config.cells.push_back(cell);
   }
   config.nof_pusch_lanes = 2 * execution.pusch_executor.max_concurrency;
@@ -261,7 +290,8 @@ o_du_unit flexible_o_du_factory::create_flexible_o_du(const o_du_unit_dependenci
                                    odu_low_cfg.cells,
                                    du_cells,
                                    dependencies.workers->get_du_low_executor_mapper().get_upper_phy_execution_config(),
-                                   du_lo.expert_phy_cfg.pusch_acceleration_mode != "disabled");
+                                   du_lo.expert_phy_cfg.pusch_acceleration_mode != "disabled",
+                                   du_lo.expert_phy_cfg);
     dapp_config.ran_control = dependencies.dapp_ran_control;
     // The E3AP endpoint shares the slot control plane of the DU scheduler: slot clock, slot snapshots and the slot
     // mailbox. Without the endpoint the scheduler keeps a private plane and nothing else is created.

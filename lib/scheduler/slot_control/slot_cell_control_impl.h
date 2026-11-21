@@ -89,6 +89,7 @@ public:
   bool                   read_snapshot(uint64_t number, slot_snapshot& snapshot) const noexcept override;
   bool                   read_snapshot_clock(uint64_t number, slot_clock_reading& reading) const noexcept override;
   unsigned               minimum_lead_slots() const noexcept override;
+  unsigned ul_grant_lead_slots() const noexcept override { return ul_grant_lead.load(std::memory_order_relaxed); }
   void                   set_minimum_lead_slots(unsigned nof_slots) noexcept override;
   slot_mailbox_client_id open_mailbox_client() noexcept override;
   slot_submit_result     submit(slot_mailbox_client_id client, const slot_actuation& actuation) noexcept override;
@@ -97,6 +98,11 @@ public:
   bool     set_actor(slot_actor& actor, const slot_actor_config& config) noexcept override;
   void     clear_actor() noexcept override;
   slot_actor_stats actor_stats() const noexcept override;
+  bool             read_sensing_state(slot_sensing_state& state) const noexcept override;
+  bool             mark_quiet_prbs(slot_point                         transmission_slot,
+                                   const dapp::sensing_slot_schedule& configured,
+                                   bool                               merge,
+                                   span<uint8_t>                      quiet_prbs) const noexcept override;
 
   /// \brief Publishes the slot that the scheduler starts to decide and applies the actuations that target it.
   ///
@@ -109,6 +115,12 @@ public:
     if (OCUDU_UNLIKELY(attention.load(std::memory_order_relaxed) != 0)) {
       run_mailbox(monotonic_ns, handler);
     }
+  }
+
+  /// Publishes the largest distance in slots between the decision of an uplink grant and its slot on the air.
+  void set_ul_grant_lead_slots(unsigned nof_slots) noexcept
+  {
+    ul_grant_lead.store(nof_slots, std::memory_order_relaxed);
   }
 
   /// Drops the actuations that wait for a slot. The scheduler thread calls it when the cell stops.
@@ -164,7 +176,7 @@ private:
   /// [Implementation-defined] Capacity of the outcome ring of a client.
   static constexpr size_t outcome_ring_size = 128;
   /// Number of kinds of actuations, plus one because the kinds start at one.
-  static constexpr unsigned nof_kinds = 2;
+  static constexpr unsigned nof_kinds = 4;
 
   /// Bits of \c attention.
   static constexpr uint32_t attention_submitted = 1U << 0U;
@@ -238,6 +250,26 @@ private:
               uint64_t               now_count,
               uint64_t               monotonic_ns) noexcept;
   void emit_outcome_record(const slot_actuation_outcome& outcome, slot_mailbox_client_id client) const noexcept;
+  /// Part of \c mark_quiet_prbs() for a cell in whose slots an entry of the sensing state may hold. Kept out of line
+  /// so that the short path of a cell without one stays short.
+  [[gnu::noinline]] bool mark_quiet_prbs_in_use(slot_point                         transmission_slot,
+                                              const dapp::sensing_slot_schedule& configured,
+                                              bool                               merge,
+                                              span<uint8_t>                      quiet_prbs) const noexcept;
+  /// Applies an actuation that changes the sensing state of the cell, which the mailbox itself keeps.
+  void apply_sensing(const slot_actuation& actuation, uint64_t now_count) noexcept;
+  /// Publishes a change of the sensing state to the readers on other threads.
+  template <typename Change>
+  void change_sensing(Change&& change) noexcept
+  {
+    sensing_seq.store(sensing_seq.load(std::memory_order_relaxed) + 1);
+    change(sensing);
+    ++sensing.generation;
+    sensing_seq.store(sensing_seq.load(std::memory_order_relaxed) + 1);
+    // The scheduler looks at the state only while an entry of it holds in a slot that it can still allocate.
+    sensing_busy_until = sensing.busy_until();
+    sensing_in_use.store(sensing_busy_until > current_slot_count() ? 1 : 0, std::memory_order_relaxed);
+  }
   /// Resolves the target of an actuation against a slot and its count.
   static bool
   resolve_target(const slot_target& target, slot_point_extended now, uint64_t now_count, int64_t& lead) noexcept;
@@ -298,6 +330,7 @@ private:
 
   /// Mailbox state shared with the submitters.
   std::atomic<uint32_t> min_lead_slots{1};
+  std::atomic<uint32_t> ul_grant_lead{0};
   std::atomic<uint32_t> nof_clients{0};
   /// Actuations on their way to the scheduler thread. Lock-free, so that a submitter may be a real-time thread.
   concurrent_queue<queued_actuation, concurrent_queue_policy::lockfree_mpmc, concurrent_queue_wait_policy::non_blocking>
@@ -312,6 +345,19 @@ private:
   /// Bit \c i is set when entry \c i of \c pending is free.
   uint64_t                            pending_free = ~uint64_t{0};
   std::array<revert_state, nof_kinds> reverts;
+
+  /// Sensing state that the actuations of the kinds quiet_window and sensing_schedule set. The scheduler thread
+  /// writes it between two increments of \c sensing_seq, which is odd during a write.
+  slot_sensing_state    sensing;
+  std::atomic<uint64_t> sensing_seq{0};
+  /// Nonzero while an entry of the sensing state holds in the slot that the scheduler decides or in a later one.
+  /// The scheduler thread clears it in \c mark_quiet_prbs() once the slot count reaches \c sensing_busy_until.
+  mutable std::atomic<uint32_t> sensing_in_use{0};
+  /// Slot count from which no entry of the sensing state holds. Owned by the scheduler thread.
+  uint64_t sensing_busy_until = 0;
+  /// Sensing state to restore when the validity of a timed actuation of each of the two kinds expires.
+  slot_quiet_window     quiet_baseline;
+  slot_sensing_schedule schedule_baseline;
 
   /// Slot actor of the cell and its limits.
   std::mutex               actor_mutex;

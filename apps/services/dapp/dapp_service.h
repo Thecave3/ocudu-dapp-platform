@@ -64,6 +64,22 @@ struct dapp_service_cell_config {
   int64_t  cell_frequency_offset_hz{};
   /// RBs of the downlink carrier, to which the PRB ratios of the slice policies apply.
   uint16_t nof_dl_prbs{};
+  /// Physical cell identity.
+  uint16_t pci{};
+  /// Subcarrier spacing of the uplink grid in hertz.
+  uint32_t subcarrier_spacing_hz{};
+  /// Receive ports of the cell.
+  uint16_t nof_rx_ports{1};
+  /// Distance between the elements of the uniform linear receive array in wavelengths. Absent: the geometry of the
+  /// array is not configured.
+  std::optional<float> array_spacing_wavelengths;
+  /// Consecutive receive ports are the two polarisations of one element.
+  bool array_cross_polarised{false};
+  /// Point A of the uplink carrier as an NR-ARFCN, and the first RB of the carrier counted from point A.
+  uint32_t ul_point_a_arfcn{0};
+  uint16_t ul_offset_to_carrier{0};
+  /// One character per slot of the TDD period: D, U or S. Empty for an FDD cell.
+  std::string tdd_pattern;
 };
 
 struct dapp_local_e3_config {
@@ -97,6 +113,28 @@ struct dapp_e3ap_sctp_config {
   bool message_copy{false};
   /// Smallest distance in slots between the arrival of a control of RAN function 15 and its target slot.
   unsigned rc_minimum_lead_slots{2};
+  /// Serve RAN function 12 (E3SM-ISAC): the sensing products of the uplink grid and of the SRS channel estimates.
+  bool isac{true};
+  /// Interval between two records of a sensing product when a subscription states none.
+  std::chrono::microseconds isac_default_interval{100000};
+  /// Shortest interval between two records of a sensing product that a subscription may ask for. Zero: every one.
+  std::chrono::microseconds isac_hard_floor_interval{0};
+  /// Let dApps set the sensing tasks of RAN function 12: quiet windows and the sensing-slot schedule. It is the
+  /// authority of the tasks.
+  bool isac_tasks{false};
+  /// Smallest distance in slots between the arrival of a sensing task and the slot at which the scheduler takes it up.
+  unsigned isac_minimum_lead_slots{2};
+  /// Largest distance in slots between a scheduling decision and the uplink slot that it allocates.
+  unsigned isac_air_lead_slots{8};
+  /// Slots over which the share of the uplink that sensing tasks mute is counted.
+  unsigned isac_budget_window_slots{100};
+  /// Largest share of the uplink RBs of a budget window that sensing tasks may mute, in thousandths.
+  unsigned isac_maximum_muted_permille{100};
+  /// Largest number of RBs that a quiet window may mute in one slot.
+  unsigned isac_maximum_quiet_prbs{16};
+  /// Serve RAN function 1, the Spectrum service model of the OpenAirInterface dApp framework, over the sources and
+  /// tasks of RAN function 12. It creates the POSIX shared memory object /e3_l2_sensing of that service model.
+  bool spectrum_sm{false};
 };
 
 /// Uplink slots kept for spectrum sensing (dapp.sensing_slots): a repeating slot pattern on which the scheduler puts

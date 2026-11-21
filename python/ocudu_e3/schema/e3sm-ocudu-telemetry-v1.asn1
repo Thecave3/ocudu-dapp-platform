@@ -15,8 +15,8 @@
 --   3 srs.channel          SRS channel estimate per UE and port pair
 --   4 pusch.dmrs_channel   PUSCH DM-RS channel estimate per UE, port and layer
 --   5 gnb.metrics_json     periodic gNB JSON metrics report, relayed verbatim
---   6 classc.spectrum      host snapshot of the Class-C Spectrum publication (0x00010001)
---   7 classc.srs_isac      host snapshot of the Class-C SRS-ISAC publication (0x00010002)
+--   6, 7                   retired: the sensing data of the uplink grid and of the SRS
+--                          channel estimates are products of E3SM-ISAC (e3sm-isac-v1.asn1)
 --   8 pusch.grid           raw pre-equalization PUSCH resource grid with grant parameters (0x00020006)
 -- The service model defines no control identifiers.
 --
@@ -46,7 +46,6 @@ Telemetry-StreamDescriptor ::= SEQUENCE {
   telemetryId        TelemetryId,
   name               OCTET STRING (SIZE (1..maxTelemetryText)),
   description        OCTET STRING (SIZE (0..maxTelemetryText)),
-  classCPortable     BOOLEAN,
   interfaceId        INTEGER (1..4294967295),
   minimumIntervalUs  TelemetryUnsigned64 OPTIONAL,
   cellIds            SEQUENCE (SIZE (0..32)) OF INTEGER (0..65535) OPTIONAL,
@@ -227,23 +226,12 @@ GnbMetricsJsonRecord ::= SEQUENCE {
   ...
 }
 
--- Host snapshot of a bounded Class-C publication: the FlatBuffers metadata
--- envelope (class-c-publication-v1, "OCC3") plus the complete tensor.
-ClassCPortableRecord ::= SEQUENCE {
-  interfaceId INTEGER (1..4294967295),
-  metadata    OCTET STRING (SIZE (0..65536)),
-  -- Empty when the bytes were delivered by reference (E3-TensorDescriptor).
-  tensor      OCTET STRING (SIZE (0..maxTelemetryObjectBytes)),
-  ...
-}
-
 Telemetry-Object ::= CHOICE {
   puschSymbols     PuschSymbolsRecord,
   puschCrc         PuschCrcRecord,
   srsChannel       SrsChannelRecord,
   puschDmrsChannel PuschDmrsChannelRecord,
   gnbMetricsJson   GnbMetricsJsonRecord,
-  classCPortable   ClassCPortableRecord,
   -- Root alternative (not an extension addition): PER wraps additions in an
   -- open type whose length is fragmented above 16 KiB, which several PER
   -- decoders do not implement, and grid captures are routinely larger.

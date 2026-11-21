@@ -127,12 +127,6 @@ struct job_query {
   std::optional<management::identifier> job_id;
 };
 
-struct quiet_reservation_query {
-  request_header          header;
-  std::optional<uint32_t> cell_id;
-  std::size_t             maximum_records{100};
-};
-
 enum class data_subscription_action : uint8_t { create, remove, list };
 
 struct data_subscription_control {
@@ -288,7 +282,6 @@ using management_request = std::variant<inventory_query,
                                         incident_query,
                                         health_query,
                                         job_query,
-                                        quiet_reservation_query,
                                         data_subscription_control,
                                         data_poll_query,
                                         ran_control,
@@ -316,16 +309,6 @@ struct job_result {
   std::vector<management::job_record> jobs;
 };
 
-struct quiet_reservation_record {
-  uint32_t                               cell_id{};
-  ocudu_dapp_quiet_period_reservation_v1 reservation{};
-};
-
-struct quiet_reservation_result {
-  std::vector<quiet_reservation_record> reservations;
-  bool                                  truncated{};
-};
-
 struct data_subscription_result {
   std::vector<portable_subscription_record> subscriptions;
 };
@@ -342,7 +325,6 @@ using management_payload = std::variant<std::monostate,
                                         incident_result,
                                         incident_health_summary,
                                         job_result,
-                                        quiet_reservation_result,
                                         data_subscription_result,
                                         data_publication_result,
                                         cell_info_result,

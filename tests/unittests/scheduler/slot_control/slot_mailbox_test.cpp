@@ -665,6 +665,321 @@ TEST_F(slot_mailbox_test, concurrent_submitters_get_exactly_one_outcome_per_queu
 
 } // namespace
 
+namespace {
+
+slot_actuation make_quiet_window(uint64_t    request_id,
+                                 uint16_t    first_prb,
+                                 uint16_t    nof_prbs,
+                                 slot_target target,
+                                 uint32_t    validity   = 0,
+                                 uint16_t    air_offset = 4)
+{
+  slot_actuation actuation;
+  actuation.request_id                    = request_id;
+  actuation.target                        = target;
+  actuation.validity_slots                = validity;
+  actuation.kind                          = slot_actuation_kind::quiet_window;
+  actuation.quiet_window                  = {};
+  actuation.quiet_window.nof_ranges       = nof_prbs != 0 ? 1 : 0;
+  actuation.quiet_window.ranges[0]        = {first_prb, nof_prbs};
+  actuation.quiet_window.air_offset_slots = air_offset;
+  actuation.quiet_window.owner            = 9;
+  return actuation;
+}
+
+} // namespace
+
+TEST_F(slot_mailbox_test,
+       quiet_window_holds_from_its_air_offset_until_its_validity_and_then_the_previous_window_returns)
+{
+  const dapp::sensing_slot_schedule none;
+  std::vector<uint8_t>              mask(52);
+  const auto                        quiet = [&](unsigned slots_ahead) {
+    std::fill(mask.begin(), mask.end(), uint8_t{0});
+    const bool marked = control.mark_quiet_prbs(slot.without_hyper_sfn() + slots_ahead, none, false, mask);
+    EXPECT_EQ(marked, std::any_of(mask.begin(), mask.end(), [](uint8_t value) { return value != 0; }));
+    return std::vector<unsigned>{static_cast<unsigned>(std::count(mask.begin(), mask.end(), 1)),
+                                 static_cast<unsigned>(std::find(mask.begin(), mask.end(), 1) - mask.begin())};
+  };
+  run_slot();
+  EXPECT_FALSE(control.mark_quiet_prbs(slot.without_hyper_sfn() + 4, none, false, mask));
+
+  // A window without an end on RBs 30..33, then a window of 10 slots on RBs 10..15.
+  ASSERT_EQ(control.submit(client, make_quiet_window(1, 30, 4, slot_target::next())).status,
+            slot_submit_status::queued);
+  run_slot();
+  auto outcomes = poll();
+  ASSERT_EQ(outcomes.size(), 1U);
+  EXPECT_EQ(outcomes[0].kind, slot_actuation_kind::quiet_window);
+  EXPECT_EQ(outcomes[0].result, slot_actuation_result::applied);
+  // The scheduler handler is not involved: the slot control keeps the sensing state.
+  EXPECT_TRUE(handler.applied.empty());
+  EXPECT_EQ(quiet(3)[0], 0U) << "an uplink slot before the offset was granted before the window existed";
+  EXPECT_EQ(quiet(4), (std::vector<unsigned>{4, 30}));
+  EXPECT_EQ(quiet(400), (std::vector<unsigned>{4, 30}));
+
+  // Validity 14 with an offset of 4: ten slots on the air.
+  ASSERT_EQ(control.submit(client, make_quiet_window(2, 10, 6, slot_target::after(2), 14)).status,
+            slot_submit_status::queued);
+  run_slot();
+  run_slot();
+  outcomes = poll();
+  ASSERT_EQ(outcomes.size(), 1U);
+  EXPECT_EQ(outcomes[0].request_id, 2U);
+  const uint64_t applied = now_count();
+  // Until the new window begins on the air, the one that it replaces holds.
+  EXPECT_EQ(quiet(3), (std::vector<unsigned>{4, 30}));
+  EXPECT_EQ(quiet(4), (std::vector<unsigned>{6, 10}));
+  EXPECT_EQ(quiet(13), (std::vector<unsigned>{6, 10}));
+  // The slots after the window are allocated before the scheduler restores the previous window: it holds in them.
+  EXPECT_EQ(quiet(14), (std::vector<unsigned>{4, 30}));
+  EXPECT_EQ(quiet(17), (std::vector<unsigned>{4, 30}));
+
+  slot_sensing_state state;
+  ASSERT_TRUE(control.read_sensing_state(state));
+  EXPECT_EQ(state.generation, 2U);
+  EXPECT_EQ(state.quiet[0].first_slot_count, applied + 4);
+  EXPECT_EQ(state.quiet[0].end_slot_count, applied + 14);
+  EXPECT_EQ(state.quiet[0].owner, 9);
+  EXPECT_EQ(state.quiet[1].end_slot_count, applied + 4);
+
+  // At the end of the validity the first window is in force again.
+  for (unsigned i = 0; i != 14; ++i) {
+    run_slot();
+  }
+  outcomes = poll();
+  ASSERT_EQ(outcomes.size(), 1U);
+  EXPECT_EQ(outcomes[0].result, slot_actuation_result::reverted);
+  EXPECT_EQ(outcomes[0].kind, slot_actuation_kind::quiet_window);
+  EXPECT_EQ(quiet(0), (std::vector<unsigned>{4, 30}));
+
+  // An actuation without ranges closes the window.
+  ASSERT_EQ(control.submit(client, make_quiet_window(3, 0, 0, slot_target::next(), 0, 0)).status,
+            slot_submit_status::queued);
+  run_slot();
+  EXPECT_EQ(quiet(0)[0], 0U);
+  EXPECT_EQ(quiet(100)[0], 0U);
+}
+
+TEST_F(slot_mailbox_test, each_of_several_quiet_windows_that_wait_for_their_first_slot_holds_in_its_own_slots)
+{
+  // The scheduler allocates an uplink slot up to four slots ahead. Five windows of one slot each, for five slots in a
+  // row, are applied in five slots in a row: when the scheduler allocates the first of those slots, four later
+  // windows have been applied already.
+  const dapp::sensing_slot_schedule none;
+  std::vector<uint8_t>              mask(52);
+  const auto                        first_quiet = [&](uint64_t tx_count) -> int {
+    std::fill(mask.begin(), mask.end(), uint8_t{0});
+    const int ahead = static_cast<int>(tx_count - now_count());
+    if (!control.mark_quiet_prbs(slot.without_hyper_sfn() + ahead, none, false, mask)) {
+      return -1;
+    }
+    EXPECT_EQ(std::count(mask.begin(), mask.end(), 1), 2);
+    return static_cast<int>(std::find(mask.begin(), mask.end(), 1) - mask.begin());
+  };
+  run_slot();
+  constexpr unsigned air_offset = 8;
+  const uint64_t     start      = now_count() + 1 + air_offset;
+  for (unsigned i = 0; i != 5; ++i) {
+    // Window i: RBs 10 * i and the next one, in the transmission slot start + i only.
+    ASSERT_EQ(control
+                  .submit(client,
+                          make_quiet_window(
+                              i, static_cast<uint16_t>(10 * i), 2, slot_target::after(1 + i), air_offset + 1, air_offset))
+                  .status,
+              slot_submit_status::queued);
+  }
+  // Every transmission slot is looked up at each of the slots from which the scheduler may allocate it.
+  for (unsigned step = 0; step != 20; ++step) {
+    run_slot();
+    for (unsigned ahead = 0; ahead != 5; ++ahead) {
+      const uint64_t tx = now_count() + ahead;
+      // A window is known to the scheduler from the slot at which it is applied, eight slots before its own slot.
+      const bool applied = tx >= start && tx < start + 5 && now_count() + air_offset >= tx;
+      EXPECT_EQ(first_quiet(tx), applied ? static_cast<int>(10 * (tx - start)) : -1)
+          << "transmission slot " << static_cast<int64_t>(tx - start) << " seen from " << ahead << " slots before";
+    }
+  }
+
+  // The windows that are over stay on record: a reader on another thread asks what held in a past slot.
+  slot_sensing_state state;
+  ASSERT_TRUE(control.read_sensing_state(state));
+  for (unsigned i = 0; i != 5; ++i) {
+    const slot_quiet_window* window = state.quiet_at(start + i);
+    ASSERT_NE(window, nullptr) << "slot " << i;
+    EXPECT_EQ(window->ranges[0].first_prb, 10 * i);
+  }
+  EXPECT_EQ(state.quiet_at(start - 1), nullptr);
+  EXPECT_EQ(state.quiet_at(start + 5), nullptr);
+}
+
+TEST_F(slot_mailbox_test, a_past_slot_reads_the_window_that_held_in_it_after_that_window_ended_or_was_replaced)
+{
+  run_slot();
+  // A window without an end on RBs 30..33, a timed window on RBs 10..15 inside it, then a window without an end on
+  // RBs 40..41 that replaces everything.
+  ASSERT_EQ(control.submit(client, make_quiet_window(1, 30, 4, slot_target::next())).status,
+            slot_submit_status::queued);
+  run_slot();
+  const uint64_t first = now_count() + 4;
+  ASSERT_EQ(control.submit(client, make_quiet_window(2, 10, 6, slot_target::after(10), 14)).status,
+            slot_submit_status::queued);
+  for (unsigned i = 0; i != 10; ++i) {
+    run_slot();
+  }
+  const uint64_t timed = now_count() + 4;
+  slot_sensing_state state;
+  const auto         first_prb = [&state](uint64_t count) -> int {
+    const slot_quiet_window* window = state.quiet_at(count);
+    return window != nullptr ? window->ranges[0].first_prb : -1;
+  };
+  ASSERT_TRUE(control.read_sensing_state(state));
+  EXPECT_EQ(first_prb(first - 1), -1);
+  EXPECT_EQ(first_prb(first), 30);
+  EXPECT_EQ(first_prb(timed - 1), 30);
+  EXPECT_EQ(first_prb(timed), 10);
+  EXPECT_EQ(first_prb(timed + 9), 10);
+  EXPECT_EQ(first_prb(timed + 10), 30) << "the first window is in force again when the timed one ends";
+
+  // After the end of the timed window, the same answers.
+  for (unsigned i = 0; i != 20; ++i) {
+    run_slot();
+  }
+  ASSERT_TRUE(control.read_sensing_state(state));
+  EXPECT_EQ(first_prb(first), 30);
+  EXPECT_EQ(first_prb(timed - 1), 30);
+  EXPECT_EQ(first_prb(timed), 10);
+  EXPECT_EQ(first_prb(timed + 9), 10);
+  EXPECT_EQ(first_prb(timed + 10), 30);
+
+  // After the third window, the same answers for the slots before it.
+  ASSERT_EQ(control.submit(client, make_quiet_window(3, 40, 2, slot_target::next())).status,
+            slot_submit_status::queued);
+  run_slot();
+  const uint64_t third = now_count() + 4;
+  ASSERT_TRUE(control.read_sensing_state(state));
+  EXPECT_EQ(first_prb(first), 30);
+  EXPECT_EQ(first_prb(timed), 10);
+  EXPECT_EQ(first_prb(timed + 9), 10);
+  EXPECT_EQ(first_prb(timed + 10), 30);
+  EXPECT_EQ(first_prb(third - 1), 30);
+  EXPECT_EQ(first_prb(third), 40);
+
+  // A window without RBs closes it from the sixth slot of the third window on; the slots before keep theirs.
+  for (unsigned i = 0; i != 5; ++i) {
+    run_slot();
+  }
+  ASSERT_EQ(control.submit(client, make_quiet_window(4, 0, 0, slot_target::next(), 0, 4)).status,
+            slot_submit_status::queued);
+  run_slot();
+  ASSERT_TRUE(control.read_sensing_state(state));
+  EXPECT_EQ(now_count() + 4, third + 6);
+  EXPECT_EQ(first_prb(third + 5), 40);
+  EXPECT_EQ(first_prb(third + 6), -1);
+  EXPECT_EQ(first_prb(third + 600), -1);
+  EXPECT_EQ(first_prb(third - 1), 30);
+  EXPECT_EQ(first_prb(timed), 10);
+}
+
+TEST_F(slot_mailbox_test, the_scheduler_stops_looking_at_the_sensing_state_once_nothing_of_it_holds)
+{
+  run_slot();
+  slot_sensing_state state;
+  ASSERT_TRUE(control.read_sensing_state(state));
+  EXPECT_EQ(state.busy_until(), 0U);
+
+  // A timed window over nothing: the state holds until the end of the window and no longer.
+  ASSERT_EQ(control.submit(client, make_quiet_window(1, 10, 6, slot_target::next(), 14)).status,
+            slot_submit_status::queued);
+  run_slot();
+  const uint64_t end = now_count() + 14;
+  ASSERT_TRUE(control.read_sensing_state(state));
+  EXPECT_EQ(state.busy_until(), end);
+  for (unsigned i = 0; i != 20; ++i) {
+    run_slot();
+  }
+  ASSERT_TRUE(control.read_sensing_state(state));
+  EXPECT_EQ(state.busy_until(), end) << "the window that ended stays on record for the readers";
+  EXPECT_LT(end, now_count());
+
+  // A window without an end holds for good, and closing it ends that at the slot from which it is closed.
+  ASSERT_EQ(control.submit(client, make_quiet_window(2, 30, 4, slot_target::next())).status,
+            slot_submit_status::queued);
+  run_slot();
+  ASSERT_TRUE(control.read_sensing_state(state));
+  EXPECT_EQ(state.busy_until(), slot_sensing_no_end);
+  ASSERT_EQ(control.submit(client, make_quiet_window(3, 0, 0, slot_target::next(), 0, 4)).status,
+            slot_submit_status::queued);
+  run_slot();
+  ASSERT_TRUE(control.read_sensing_state(state));
+  EXPECT_EQ(state.busy_until(), now_count() + 4);
+}
+
+TEST_F(slot_mailbox_test, sensing_schedule_actuation_replaces_the_configured_schedule_for_its_validity)
+{
+  const dapp::sensing_slot_schedule configured{20, 9, 1};
+  std::vector<uint8_t>              mask(52);
+  // Slots ahead of the current one that are sensing slots, among the next 40.
+  const auto sensing_slots = [&]() {
+    std::vector<unsigned> out;
+    for (unsigned ahead = 0; ahead != 40; ++ahead) {
+      std::fill(mask.begin(), mask.end(), uint8_t{0});
+      if (control.mark_quiet_prbs(slot.without_hyper_sfn() + ahead, configured, false, mask)) {
+        EXPECT_EQ(std::count(mask.begin(), mask.end(), 1), 52);
+        out.push_back((slot.without_hyper_sfn() + ahead).count() % 20);
+      }
+    }
+    return out;
+  };
+  run_slot();
+  EXPECT_EQ(sensing_slots(), (std::vector<unsigned>{9, 9}));
+
+  slot_actuation actuation;
+  actuation.request_id       = 5;
+  actuation.kind             = slot_actuation_kind::sensing_schedule;
+  actuation.sensing_schedule = {10, 3, 1, 0, 7};
+  actuation.validity_slots   = 20;
+  ASSERT_EQ(control.submit(client, actuation).status, slot_submit_status::queued);
+  run_slot();
+  ASSERT_EQ(poll().size(), 1U);
+  // Twenty slots of the new schedule, then the configured one.
+  const auto slots = sensing_slots();
+  ASSERT_EQ(slots.size(), 3U);
+  EXPECT_EQ(slots[0] % 10, 3U);
+  EXPECT_EQ(slots[1] % 10, 3U);
+  EXPECT_EQ(slots[2], 9U);
+
+  // A schedule without sensing slots replaces the configured one as well.
+  actuation.request_id       = 6;
+  actuation.sensing_schedule = {0, 0, 1, 0, 7};
+  actuation.validity_slots   = 0;
+  ASSERT_EQ(control.submit(client, actuation).status, slot_submit_status::queued);
+  run_slot();
+  EXPECT_TRUE(sensing_slots().empty());
+}
+
+TEST_F(slot_mailbox_test, malformed_sensing_actuations_do_not_reach_the_scheduler)
+{
+  run_slot();
+  // More RBs than a carrier has.
+  EXPECT_EQ(control.submit(client, make_quiet_window(1, 270, 10, slot_target::next())).status,
+            slot_submit_status::invalid);
+  // A validity that ends before the window begins on the air.
+  EXPECT_EQ(control.submit(client, make_quiet_window(2, 0, 4, slot_target::next(), 4, 4)).status,
+            slot_submit_status::invalid);
+  auto window                    = make_quiet_window(3, 0, 4, slot_target::next());
+  window.quiet_window.nof_ranges = MAX_QUIET_WINDOW_RANGES + 1;
+  EXPECT_EQ(control.submit(client, window).status, slot_submit_status::invalid);
+  slot_actuation schedule;
+  schedule.kind             = slot_actuation_kind::sensing_schedule;
+  schedule.sensing_schedule = {20, 20, 1, 0, 0};
+  EXPECT_EQ(control.submit(client, schedule).status, slot_submit_status::invalid);
+  schedule.sensing_schedule = {20, 15, 6, 0, 0};
+  EXPECT_EQ(control.submit(client, schedule).status, slot_submit_status::invalid);
+  run_slot();
+  EXPECT_TRUE(poll().empty());
+}
+
 // Every kind of actuation reaches seam slot.control_applied with its kind, the slot of its application and its target:
 // a sensing task of E3SM-ISAC (a quiet window) as much as a slice allocation.
 TEST_F(slot_mailbox_test, control_applied_seam_states_the_kind_of_a_sensing_actuation)

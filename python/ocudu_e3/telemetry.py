@@ -237,20 +237,12 @@ class GnbMetricsJsonRecord:
         return _json.loads(self.json_bytes)
 
 
-@dataclass
-class ClassCPortableRecord:
-    interface_id: int
-    metadata: bytes = field(repr=False)
-    tensor: bytes = field(repr=False)
-
-
 TelemetryRecord = Union[
     PuschSymbolsRecord,
     PuschCrcRecord,
     SrsChannelRecord,
     PuschDmrsChannelRecord,
     GnbMetricsJsonRecord,
-    ClassCPortableRecord,
     PuschGridRecord,
 ]
 
@@ -393,8 +385,6 @@ def _record_from_asn(kind: str, body: dict) -> TelemetryRecord:
         )
     if kind == "gnbMetricsJson":
         return GnbMetricsJsonRecord(json_bytes=body["json"])
-    if kind == "classCPortable":
-        return ClassCPortableRecord(interface_id=body["interfaceId"], metadata=body.get("metadata", b""), tensor=body["tensor"])
     raise ValueError(f"unknown telemetry object {kind}")
 
 
@@ -447,8 +437,6 @@ def attach_bulk(record: TelemetryRecord, data: bytes) -> None:
         record.estimates = data
     elif isinstance(record, GnbMetricsJsonRecord):
         record.json_bytes = data
-    elif isinstance(record, ClassCPortableRecord):
-        record.tensor = data
 
 
 def decode_indication(codec: E3Codec, payload: bytes) -> TelemetryIndication:
@@ -517,12 +505,13 @@ def _finite(value: float) -> Optional[float]:
 def decode_store_publication(interface_id: int, metadata: bytes, tensor: bytes) -> TelemetryRecord:
     """Decode a portable-store publication (metadata + reassembled tensor).
 
-    Telemetry interfaces carry the packed ``telemetry_metadata_header`` record;
-    Class-C interfaces are returned as :class:`ClassCPortableRecord`.
+    Telemetry interfaces carry the packed ``telemetry_metadata_header`` record. The sensing
+    publications of the store (interfaces ``0x0001xxxx``) are not telemetry records: they reach a
+    dApp as products of E3SM-ISAC (:mod:`ocudu_e3.isac`).
     """
     kind = _INTERFACE_TO_KIND.get(interface_id)
     if kind is None:
-        return ClassCPortableRecord(interface_id=interface_id, metadata=metadata, tensor=tensor)
+        raise ValueError(f"store interface 0x{interface_id:08x} carries no telemetry record")
     if len(metadata) < _HEADER.size:
         raise ValueError("telemetry metadata is shorter than its header")
     magic, version, header_kind, _monotonic = _HEADER.unpack_from(metadata, 0)

@@ -10,8 +10,6 @@
 #include "ocudu/dapp/use_cases/v1/prach_detector.h"
 #include "ocudu/dapp/use_cases/v1/pucch_detector.h"
 #include "ocudu/dapp/use_cases/v1/srs_channel_estimator.h"
-#include "ocudu/scheduler/dapp/quiet_reservation.h"
-#include <chrono>
 #include <cstring>
 #include <gtest/gtest.h>
 #include <limits>
@@ -347,7 +345,7 @@ TEST(dapp_e3_aper_codec, roundtrips_and_dispatches_bounded_ue_release)
   auto               manager = make_manager();
   embedded_agent     agent(*manager, 4, 16);
   auto               authority = std::make_shared<test_ran_control_handler>();
-  management_service service(agent, {}, {}, {}, authority);
+  management_service service(agent, {}, {}, authority);
 
   auto response = service.handle(roundtrip);
   EXPECT_EQ(response.code, result_code::accepted);
@@ -728,61 +726,6 @@ TEST(dapp_e3_aper_codec, roundtrips_incident_health_and_jobs)
   EXPECT_EQ(jobs[0].detail, job.detail);
 }
 
-TEST(dapp_e3_aper_codec, roundtrips_bounded_quiet_reservation_query_and_result)
-{
-  quiet_reservation_query query;
-  query.header.transaction_id = test_id(31);
-  query.header.instance_id    = test_id(32);
-  query.cell_id               = 2;
-  query.maximum_records       = 7;
-  auto decoded_request        = aper_codec::decode_request(encode_request(query));
-  ASSERT_TRUE(decoded_request) << decoded_request.detail;
-  const auto& decoded_query = std::get<quiet_reservation_query>(*decoded_request.value);
-  EXPECT_EQ(decoded_query.header.instance_id, query.header.instance_id);
-  EXPECT_EQ(decoded_query.cell_id, 2U);
-  EXPECT_EQ(decoded_query.maximum_records, 7U);
-
-  quiet_reservation_record record;
-  record.cell_id                     = 2;
-  auto& reservation                  = record.reservation;
-  reservation.struct_size            = sizeof(reservation);
-  reservation.abi_major              = OCUDU_DAPP_ABI_MAJOR_V1;
-  reservation.request_id[0]          = 1;
-  reservation.reservation_id[1]      = 2;
-  reservation.reservation_generation = 3;
-  const auto source                  = test_id(32);
-  std::memcpy(reservation.request_source_instance_id, source.bytes.data(), source.bytes.size());
-  reservation.request_source_generation = 4;
-  reservation.request_source_sequence   = 5;
-  reservation.start                     = {6, 7, 1, 0};
-  reservation.duration_slots            = 2;
-  reservation.repeat_period_slots       = 0;
-  reservation.repeat_count              = 1;
-  reservation.first_prb                 = 8;
-  reservation.nof_prbs                  = 3;
-  reservation.achieved_level            = OCUDU_DAPP_QUIET_NO_NEW_PUSCH_V1;
-  reservation.status                    = OCUDU_DAPP_RESERVATION_CLAMPED_V1;
-  reservation.reason                    = OCUDU_DAPP_QUIET_REASON_CAPABILITY_V1;
-  reservation.budget_class              = 1;
-  reservation.confidence_q16            = 1U << 15U;
-  reservation.expiry_monotonic_ns       = 99;
-
-  management_response response;
-  response.transaction_id = query.header.transaction_id;
-  response.code           = result_code::ok;
-  response.payload        = quiet_reservation_result{{record}, true};
-  auto decoded_response   = aper_codec::decode_response(encode_response(response));
-  ASSERT_TRUE(decoded_response) << decoded_response.detail;
-  const auto& result = std::get<quiet_reservation_result>(decoded_response.value->payload);
-  ASSERT_EQ(result.reservations.size(), 1U);
-  EXPECT_TRUE(result.truncated);
-  EXPECT_EQ(result.reservations[0].cell_id, 2U);
-  EXPECT_EQ(result.reservations[0].reservation.request_source_sequence, 5U);
-  EXPECT_EQ(result.reservations[0].reservation.start.slot, 7U);
-  EXPECT_EQ(result.reservations[0].reservation.status, OCUDU_DAPP_RESERVATION_CLAMPED_V1);
-  EXPECT_EQ(result.reservations[0].reservation.reason, OCUDU_DAPP_QUIET_REASON_CAPABILITY_V1);
-}
-
 TEST(dapp_e3_aper_codec, dispatches_decoded_requests_through_embedded_authority)
 {
   auto               manager = make_manager();
@@ -799,58 +742,6 @@ TEST(dapp_e3_aper_codec, dispatches_decoded_requests_through_embedded_authority)
   EXPECT_EQ(decoded_response.value->transaction_id, query.header.transaction_id);
   EXPECT_EQ(decoded_response.value->code, result_code::ok);
   EXPECT_TRUE(std::holds_alternative<inventory_result>(decoded_response.value->payload));
-}
-
-TEST(dapp_e3_aper_codec, queries_authoritative_quiet_reservations_through_management_service)
-{
-  auto                    manager = make_manager();
-  embedded_agent          agent(*manager, 4, 16);
-  std::array<uint16_t, 2> widths{52, 24};
-  auto                    reservations = ocudu::create_quiet_reservation_manager(widths);
-  ASSERT_NE(reservations, nullptr);
-
-  const uint64_t now = static_cast<uint64_t>(
-      std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch())
-          .count());
-  ocudu::quiet_reservation_request request{};
-  request.intent.struct_size         = sizeof(request.intent);
-  request.intent.abi_major           = OCUDU_DAPP_ABI_MAJOR_V1;
-  request.intent.request_id[0]       = 4;
-  request.intent.earliest_start      = {10, 8, 0, 0};
-  request.intent.latest_start        = request.intent.earliest_start;
-  request.intent.duration_slots      = 1;
-  request.intent.repeat_period_slots = 0;
-  request.intent.repeat_count        = 1;
-  request.intent.first_prb           = 3;
-  request.intent.nof_prbs            = 2;
-  request.intent.confidence_q16      = 1U << 15U;
-  request.intent.expiry_monotonic_ns = now + 1'000'000'000;
-  const auto source                  = test_id(45);
-  std::memcpy(request.source_instance_id.data(), source.bytes.data(), source.bytes.size());
-  request.source_generation    = 2;
-  request.source_sequence      = 3;
-  request.cell_id              = 1;
-  request.observed_slot        = ocudu::slot_point{0, 10, 4};
-  request.publish_monotonic_ns = now;
-  ASSERT_EQ(reservations->submit(request).result, ocudu::quiet_reservation_result::accepted);
-
-  management_service      service(agent, reservations);
-  quiet_reservation_query query;
-  query.header.transaction_id = test_id(46);
-  query.header.instance_id    = source;
-  query.cell_id               = 1;
-  auto response               = service.handle(query);
-  ASSERT_EQ(response.code, result_code::ok);
-  const auto& result = std::get<quiet_reservation_result>(response.payload);
-  ASSERT_EQ(result.reservations.size(), 1U);
-  EXPECT_EQ(result.reservations[0].reservation.request_id[0], 4U);
-
-  query.header.instance_id = test_id(47);
-  response                 = service.handle(query);
-  EXPECT_TRUE(std::get<quiet_reservation_result>(response.payload).reservations.empty());
-
-  management_service unavailable(agent);
-  EXPECT_EQ(unavailable.handle(query).code, result_code::incompatible);
 }
 
 TEST(dapp_e3_aper_codec, manages_bounded_portable_data_subscriptions_through_the_shared_service)
@@ -871,7 +762,7 @@ TEST(dapp_e3_aper_codec, manages_bounded_portable_data_subscriptions_through_the
   config.maximum_chunk_bytes    = 1024;
   auto [store, detail]          = portable_data_store::create(config);
   ASSERT_NE(store, nullptr) << detail;
-  management_service service(agent, {}, store);
+  management_service service(agent, store);
 
   query.action              = data_subscription_action::create;
   query.subscription_id     = test_id(71);
@@ -954,7 +845,7 @@ TEST(dapp_e3_aper_codec, roundtrips_cell_info_and_dispatches_handover_and_gain_c
   auto               manager   = make_manager();
   embedded_agent     agent(*manager, 4, 16);
   auto               authority = std::make_shared<test_ran_control_handler>();
-  management_service service(agent, {}, {}, {}, authority);
+  management_service service(agent, {}, {}, authority);
 
   // Cell info: request and payload round trip through APER.
   cell_info_query query;
@@ -1038,7 +929,7 @@ TEST(dapp_e3_management_service, pusch_routing_validates_applies_and_reports_the
   embedded_agent     agent(*manager, 8, 32);
   auto               table = std::make_shared<pusch_route_table>(2);
   management_service without_routing(agent);
-  management_service service(agent, {}, {}, {}, {}, table);
+  management_service service(agent, {}, {}, {}, table);
 
   pusch_routing query;
   query.header.transaction_id = test_id(10);

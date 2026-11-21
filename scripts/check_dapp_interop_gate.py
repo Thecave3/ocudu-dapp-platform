@@ -77,6 +77,16 @@ REQUIRED = {
 EXPECTED_SKIP_REASON = "needs libe3 with the shared-grammar series"
 EXPECTED_SKIP_TESTS = {"dapp_e3ap_libe3.e2e_sctp", "dapp_e3ap_libe3.e2e_zmq"}
 
+# Skips by design of the Python suites that the host selection takes in, as (reason, condition): the skip is accepted
+# only while its condition holds, so that coverage the gate needs cannot disappear behind it.
+# - The libe3 cases of the Spectrum service model run with a libe3 dApp in dapp_e3ap_libe3[_shared].spectrum_sm, which
+#   the gate runs too; the copy without one skips them.
+BY_DESIGN_SKIPS = {
+    "dapp_e3ap_python.spectrum_sm": (
+        "needs --server and --libe3-dapp (a build with OCUDU_DAPP_LIBE3_INTEROP=ON)",
+        lambda executed: {"dapp_e3ap_libe3.spectrum_sm", "dapp_e3ap_libe3_shared.spectrum_sm"} <= executed),
+}
+
 
 def unexpected_skips(cases, log):
     """Names of the CTest cases that skipped, or that skipped a test inside for a reason the gate does not expect.
@@ -88,12 +98,17 @@ def unexpected_skips(cases, log):
     output = {}
     for number, line in re.findall(r"^(\d+): (.*)$", log, re.M):
         output.setdefault(names.get(number, number), []).append(line)
+    executed = {case.attrib.get("name", "") for case in cases}
     found = {case.attrib.get("name", "") for case in cases
              if case.find("skipped") is not None or case.attrib.get("status") in ("notrun", "disabled")}
     for name, lines in output.items():
         text = "\n".join(lines)
         inner = sum(int(count) for count in re.findall(r"OK \(skipped=(\d+)\)", text))
         expected = text.count(f"skipped '{EXPECTED_SKIP_REASON}'") if name in EXPECTED_SKIP_TESTS else 0
+        if name in BY_DESIGN_SKIPS:
+            reason, condition = BY_DESIGN_SKIPS[name]
+            if condition(executed):
+                expected += text.count(f"skipped '{reason}'")
         if inner != expected or re.search(r"\[\s*SKIPPED\s*\]", text):
             found.add(name)
     return sorted(found)

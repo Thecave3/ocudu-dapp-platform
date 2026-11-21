@@ -2,28 +2,30 @@
 // SPDX-License-Identifier: BSD-3-Clause-Clear
 
 #include "ocudu/dapp/e3/e3ap_sctp_server.h"
-#include "ocudu/dapp/e3/aper_codec.h"
-#include "ocudu/dapp/e3/e3_connection_registry.h"
-#include "ocudu/dapp/e3/e3ap_codec.h"
-#include "ocudu/dapp/e3/e3ap_protobuf_codec.h"
-#include "ocudu/dapp/e3/e3ap_asn1_codec.h"
-#include "ocudu/dapp/e3/zmq_association_server.h"
-#include "ocudu/dapp/e3/e3_ran_function.h"
-#include "ocudu/dapp/e3/management_service.h"
+#include "ran_functions/isac_function.h"
 #include "ran_functions/management_function.h"
 #include "ran_functions/ran_events_function.h"
 #include "ran_functions/rc_function.h"
+#include "ran_functions/spectrum_function.h"
 #include "ran_functions/telemetry_function.h"
+#include "ocudu/dapp/e3/aper_codec.h"
+#include "ocudu/dapp/e3/e3_connection_registry.h"
+#include "ocudu/dapp/e3/e3_ran_function.h"
+#include "ocudu/dapp/e3/e3ap_asn1_codec.h"
+#include "ocudu/dapp/e3/e3ap_codec.h"
+#include "ocudu/dapp/e3/e3ap_protobuf_codec.h"
+#include "ocudu/dapp/e3/management_service.h"
 #include "ocudu/dapp/e3/shared_region.h"
+#include "ocudu/dapp/e3/zmq_association_server.h"
 #include <algorithm>
 #include <array>
 #include <atomic>
 #include <chrono>
 #include <cstring>
 #include <deque>
-#include <thread>
 #include <map>
 #include <mutex>
+#include <thread>
 #include <unistd.h>
 #include <unordered_map>
 
@@ -1932,7 +1934,7 @@ e3ap_sctp_server_create_result e3ap_sctp_server::create(management_service*     
       telemetry.queue_depth_chunks    = state->config.queue_depth_chunks;
       telemetry.lease_us              = state->config.lease_us;
       telemetry.slot_control          = state->config.slot_control;
-      state->functions.push_back(create_telemetry_function(std::move(store), std::move(telemetry)));
+      state->functions.push_back(create_telemetry_function(store, std::move(telemetry)));
     }
     // Every function is served under an identifier of its own, whatever the configuration says.
     const auto add_function = [&state](std::shared_ptr<e3_ran_function> function) {
@@ -1966,6 +1968,27 @@ e3ap_sctp_server_create_result e3ap_sctp_server::create(management_service*     
         !add_function(create_rc_function(
             state->config.slot_control, state->config.rc_control, state->config.ran_function_ids.rc))) {
       return {nullptr, identifier_clash};
+    }
+    if (state->config.isac.enabled) {
+      isac_function_config isac;
+      isac.ran_function_id       = state->config.ran_function_ids.isac;
+      isac.isac                  = state->config.isac;
+      isac.maximum_payload_bytes = state->config.maximum_payload_bytes;
+      isac.maximum_subscriptions = state->config.maximum_subscriptions_per_dapp;
+      isac.queue_depth_chunks    = state->config.queue_depth_chunks;
+      isac.lease_us              = state->config.lease_us;
+      isac.slot_control          = state->config.slot_control;
+      // The compatibility function has the configuration of E3SM-ISAC and its own identifier.
+      isac_function_config spectrum = isac;
+      spectrum.ran_function_id      = state->config.ran_function_ids.spectrum;
+      if (!add_function(create_isac_function(store, std::move(isac)))) {
+        return {nullptr, identifier_clash};
+      }
+      if (state->config.spectrum_compatibility && !add_function(create_spectrum_function(store, std::move(spectrum)))) {
+        return {nullptr, identifier_clash};
+      }
+    } else if (state->config.spectrum_compatibility) {
+      return {nullptr, "the Spectrum compatibility function needs E3SM-ISAC (isac)"};
     }
     for (const auto& function : state->config.ran_functions) {
       if (function == nullptr || !add_function(function)) {

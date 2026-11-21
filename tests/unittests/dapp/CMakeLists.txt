@@ -93,6 +93,8 @@ if (ENABLE_E3)
       e3_ran_events_codec_test.cpp
       e3_ran_events_function_test.cpp
       e3_rc_function_test.cpp
+      e3_isac_codec_test.cpp
+      e3_isac_function_test.cpp
       dapp_service_e3_wiring_test.cpp)
     target_link_libraries(dapp_runtime_test
       ocudu_dapp_e3_codec ocudu_dapp_e3_client ocudu_dapp_e3_local ocudu_dapp_e3ap_codec ocudu_dapp_e3_sctp)
@@ -148,6 +150,26 @@ if (ENABLE_E3)
           ENVIRONMENT "OCUDU_E3_SCHEMA_DIR=${PROJECT_SOURCE_DIR}/schemas/e3"
           TIMEOUT 120
           LABELS "dapp;e3;python")
+        # E3SM-ISAC in the Python client: codec vectors shared with the C++ tests, and every product and task against
+        # the sensing scene of the loopback agent.
+        add_test(NAME dapp_e3ap_python.isac
+          COMMAND ${DAPP_TEST_PYTHON_EXECUTABLE} ${PROJECT_SOURCE_DIR}/python/tests/test_isac.py
+            --server $<TARGET_FILE:e3ap_test_server>)
+        set_tests_properties(dapp_e3ap_python.isac PROPERTIES
+          ENVIRONMENT "OCUDU_E3_SCHEMA_DIR=${PROJECT_SOURCE_DIR}/schemas/e3"
+          TIMEOUT 180
+          LABELS "dapp;e3;python")
+        # The Spectrum service model of the OpenAirInterface dApp framework as a compatibility function: its octets
+        # from the grammar of its specification, the sensing ring, and its two controls. The ring is one object per
+        # host, so the tests that create it do not run side by side.
+        add_test(NAME dapp_e3ap_python.spectrum_sm
+          COMMAND ${DAPP_TEST_PYTHON_EXECUTABLE} ${PROJECT_SOURCE_DIR}/python/tests/test_spectrum_sm.py
+            --server $<TARGET_FILE:e3ap_test_server>)
+        set_tests_properties(dapp_e3ap_python.spectrum_sm PROPERTIES
+          ENVIRONMENT "OCUDU_E3_SCHEMA_DIR=${PROJECT_SOURCE_DIR}/schemas/e3"
+          TIMEOUT 180
+          RESOURCE_LOCK e3_l2_sensing
+          LABELS "dapp;e3;python;interop")
         # Structural and byte-level gate against the vendored upstream libe3 E3AP module.
         add_test(NAME dapp_e3ap_libe3.interop
           COMMAND ${DAPP_TEST_PYTHON_EXECUTABLE} ${PROJECT_SOURCE_DIR}/python/tests/test_libe3_interop.py)

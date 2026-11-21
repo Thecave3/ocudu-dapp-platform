@@ -86,7 +86,9 @@ if (ENABLE_E3)
     ${PROJECT_SOURCE_DIR}/schemas/e3/e3sm-ocudu-telemetry-v1.asn1
     ${PROJECT_SOURCE_DIR}/schemas/e3/e3sm-ocudu-dapp-mgmt-carrier-v1.asn1
     ${PROJECT_SOURCE_DIR}/schemas/e3/e3sm-ocudu-ran-events-v1.asn1
-    ${PROJECT_SOURCE_DIR}/schemas/e3/e3sm-rc-v1.asn1)
+    ${PROJECT_SOURCE_DIR}/schemas/e3/e3sm-rc-v1.asn1
+    ${PROJECT_SOURCE_DIR}/schemas/e3/e3sm-isac-v1.asn1
+    ${PROJECT_SOURCE_DIR}/schemas/e3/interop/libe3/e3sm-spectrum-v1.asn1)
   find_program(ASN1TOOLS_EXECUTABLE asn1tools)
   if (ASN1TOOLS_EXECUTABLE)
     set(E3_SCHEMA_IR ${CMAKE_CURRENT_BINARY_DIR}/e3-schemas.json)
@@ -149,6 +151,10 @@ if (ENABLE_E3)
         -pdu=RanEvents-IndicationData -pdu=RanEvents-RanFunctionData
         -pdu=RanEvents-SubscriptionData
         -pdu=E3RC-ControlMessage -pdu=E3RC-ControlOutcome -pdu=E3RC-RanFunctionData
+        -pdu=ISAC-IndicationData -pdu=ISAC-SubscriptionData -pdu=ISAC-RanFunctionData
+        -pdu=ISAC-TaskRequest -pdu=ISAC-TaskOutcome
+        -pdu=Spectrum-RanFunctionData -pdu=Spectrum-Indication -pdu=Spectrum-DAppControlData
+        -pdu=Spectrum-ApplyOutcomeData
         -gen-APER -no-gen-UPER -no-gen-JER -no-gen-BER -no-gen-XER
         -no-gen-CBOR -no-gen-OER -no-gen-print -no-gen-random-fill
         -fgen-only-pdu-deps -fno-include-deps -fcompound-names
@@ -275,7 +281,12 @@ if (ENABLE_E3)
       e3/ran_functions/ran_events_codec.cpp
       e3/ran_functions/ran_events_function.cpp
       e3/ran_functions/rc_codec.cpp
-      e3/ran_functions/rc_function.cpp)
+      e3/ran_functions/rc_function.cpp
+      e3/ran_functions/isac_codec.cpp
+      e3/ran_functions/isac_processing.cpp
+      e3/ran_functions/isac_function.cpp
+      e3/ran_functions/isac_tasks.cpp
+      e3/ran_functions/spectrum_function.cpp)
     target_include_directories(ocudu_dapp_e3_sctp SYSTEM PRIVATE ${E3_ASN1_GENERATED_DIR})
     target_include_directories(ocudu_dapp_e3_sctp PUBLIC ${PROJECT_SOURCE_DIR}/include)
     target_link_libraries(ocudu_dapp_e3_sctp

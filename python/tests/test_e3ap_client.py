@@ -966,8 +966,9 @@ class OfflineCodecTests(unittest.TestCase):
         self.assertTrue(record.crc_ok)
         with self.assertRaises(ValueError):
             decode_store_publication(0x00020002, header[:-1], b"\x01")
-        portable = decode_store_publication(0x00010001, b"OCC3", b"\x00" * 16)
-        self.assertEqual(portable.interface_id, 0x00010001)
+        # A sensing publication of the store is no telemetry record: E3SM-ISAC serves it.
+        with self.assertRaises(ValueError):
+            decode_store_publication(0x00010001, b"OCC3", b"\x00" * 16)
 
 
     def test_store_metadata_layout_matches_the_host_records(self):
@@ -980,8 +981,9 @@ class OfflineCodecTests(unittest.TestCase):
         self.assertTrue(record.crc_ok)
         with self.assertRaises(ValueError):
             decode_store_publication(0x00020002, header[:-1], b"\x01")
-        portable = decode_store_publication(0x00010001, b"OCC3", b"\x00" * 16)
-        self.assertEqual(portable.interface_id, 0x00010001)
+        # A sensing publication of the store is no telemetry record: E3SM-ISAC serves it.
+        with self.assertRaises(ValueError):
+            decode_store_publication(0x00010001, b"OCC3", b"\x00" * 16)
 
 
 def live(cls):

@@ -4,6 +4,7 @@
 #pragma once
 
 #include "ocudu/ran/slot_target.h"
+#include "ocudu/scheduler/slot_control/slot_sensing.h"
 #include "ocudu/scheduler/slot_control/slot_time.h"
 #include <cstdint>
 
@@ -13,6 +14,10 @@ namespace ocudu {
 enum class slot_actuation_kind : uint8_t {
   /// RB limits of the slices of the cell.
   slice_allocation = 1,
+  /// Uplink RBs kept free of new PUSCH.
+  quiet_window = 2,
+  /// Periodic uplink slots kept free of new PUSCH.
+  sensing_schedule = 3,
 };
 
 /// [Implementation-defined] Largest number of slices that one slice allocation actuation changes.
@@ -45,6 +50,34 @@ struct slice_allocation_actuation {
   slice_allocation_entry slices[MAX_SLICE_ALLOCATION_ENTRIES];
 };
 
+/// \brief Uplink RBs that the scheduler keeps free of new PUSCH.
+///
+/// The window begins \c air_offset_slots after the slot at which the actuation is applied. With an offset of at
+/// least \c slot_cell_control::ul_grant_lead_slots(), the largest distance between the decision of an uplink grant
+/// and its slot on the air, no grant issued earlier falls into the window; with a smaller offset the grants that are
+/// out for the first slots of the window stay as they are. With a validity, the window ends that many slots after
+/// the slot of application (the validity includes the offset), and the window that preceded the first timed one holds
+/// again from that slot on. An actuation without ranges closes the window in force.
+struct quiet_window_actuation {
+  uint32_t        nof_ranges;
+  quiet_prb_range ranges[MAX_QUIET_WINDOW_RANGES];
+  uint16_t        air_offset_slots;
+  /// Tag of the submitter. The sensing state of the cell carries it.
+  uint16_t owner;
+};
+
+/// \brief Sensing-slot schedule that replaces the configured one.
+///
+/// It holds from \c air_offset_slots after the slot at which the actuation is applied, as a quiet window does. A zero
+/// period keeps no slot for sensing.
+struct sensing_schedule_actuation {
+  uint32_t period_slots;
+  uint32_t slot_offset;
+  uint32_t duration_slots;
+  uint16_t air_offset_slots;
+  uint16_t owner;
+};
+
 /// \brief Typed control that the scheduler applies at the start of the decision of a target slot.
 ///
 /// Plain data. The submitter validates it against the static limits before it reaches the scheduler thread.
@@ -58,6 +91,8 @@ struct slot_actuation {
   slot_actuation_kind kind           = slot_actuation_kind::slice_allocation;
   union {
     slice_allocation_actuation slice_allocation;
+    quiet_window_actuation     quiet_window;
+    sensing_schedule_actuation sensing_schedule;
   };
 
   slot_actuation() : slice_allocation{} {}

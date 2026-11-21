@@ -4,7 +4,6 @@
 #include "ocudu/dapp/e3/e3ap_codec.h"
 
 extern "C" {
-#include "ClassCPortableRecord.h"
 #include "GnbMetricsJsonRecord.h"
 #include "Mgmt-RanFunctionData.h"
 #include "PuschCrcRecord.h"
@@ -578,28 +577,6 @@ gnb_metrics_json_record read_object(const GnbMetricsJsonRecord_t& source)
   return result;
 }
 
-void set_object(Telemetry_Object_t& destination, const class_c_portable_record& source)
-{
-  auto& record        = *(destination.choice.classCPortable = make_asn<ClassCPortableRecord_t>());
-  destination.present = Telemetry_Object_PR_classCPortable;
-  set_u64(record.interfaceId, read_ranged(source.interface_id, 1, 4294967295ULL, "interface id"));
-  // An empty tensor is legal: the bytes were delivered by reference.
-  if (source.metadata.size() > 65536 || source.tensor.size() > e3ap_maximum_payload_bytes) {
-    throw std::runtime_error("Class-C portable record exceeds its bounds");
-  }
-  set_octets(record.metadata, source.metadata);
-  set_octets(record.tensor, source.tensor);
-}
-
-class_c_portable_record read_object(const ClassCPortableRecord_t& source)
-{
-  class_c_portable_record result;
-  result.interface_id = static_cast<uint32_t>(read_ranged(source.interfaceId, 1, 4294967295ULL, "interface id"));
-  result.metadata     = read_bytes(source.metadata, 65536);
-  result.tensor       = read_bytes(source.tensor, e3ap_maximum_payload_bytes);
-  return result;
-}
-
 void set_indication(Telemetry_IndicationData_t& destination, const telemetry_indication& source)
 {
   set_u64(destination.telemetryId, read_ranged(source.telemetry_id, 1, 65535, "telemetry id"));
@@ -641,9 +618,6 @@ telemetry_indication read_indication(const Telemetry_IndicationData_t& source)
     case Telemetry_Object_PR_gnbMetricsJson:
       result.object = read_object(*object.choice.gnbMetricsJson);
       break;
-    case Telemetry_Object_PR_classCPortable:
-      result.object = read_object(*object.choice.classCPortable);
-      break;
     case Telemetry_Object_PR_puschGrid:
       result.object = read_object(*object.choice.puschGrid);
       break;
@@ -661,7 +635,6 @@ void set_stream(Telemetry_StreamDescriptor_t& destination, const telemetry_strea
   }
   set_text(destination.name, source.name);
   set_text(destination.description, source.description);
-  destination.classCPortable = source.class_c_portable ? 1 : 0;
   set_u64(destination.interfaceId, read_ranged(source.interface_id, 1, 4294967295ULL, "interface id"));
   set_optional_u64(destination.minimumIntervalUs, source.minimum_interval_us);
   set_optional_u64(destination.hardFloorIntervalUs, source.hard_floor_interval_us);
@@ -687,7 +660,6 @@ telemetry_stream_record read_stream(const Telemetry_StreamDescriptor_t& source)
   result.telemetry_id     = read_id16(source.telemetryId, "telemetry id");
   result.name             = read_string(source.name, 128);
   result.description      = read_string(source.description, 128);
-  result.class_c_portable = source.classCPortable != 0;
   result.interface_id     = static_cast<uint32_t>(read_ranged(source.interfaceId, 1, 4294967295ULL, "interface id"));
   if (source.hardFloorIntervalUs != nullptr) {
     result.hard_floor_interval_us = read_u64(*source.hardFloorIntervalUs);
@@ -984,15 +956,7 @@ codec_result<telemetry_indication> e3ap_codec::from_publication(uint32_t        
 
     const auto kind = telemetry_kind_of(interface_id);
     if (!kind) {
-      class_c_portable_record record;
-      record.interface_id = interface_id;
-      record.metadata.assign(metadata.begin(), metadata.end());
-      if (include_bulk) {
-        record.tensor.assign(tensor.begin(), tensor.end());
-      }
-      result.monotonic_ns = 0;
-      result.object       = std::move(record);
-      return {std::move(result), {}};
+      return {std::nullopt, "publication does not map to a telemetry record"};
     }
 
     const auto header = read_telemetry_header(metadata.data(), metadata.size());

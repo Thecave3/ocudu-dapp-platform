@@ -124,6 +124,65 @@ void configure_e3ap_sctp(CLI::App& app, std::optional<dapp_e3ap_sctp_config>& co
              "Smallest distance in slots between the arrival of a control of RAN function 15 and its target slot")
       ->capture_default_str()
       ->check(CLI::Range(1U, 20480U));
+  add_option(app,
+             "--isac",
+             config->isac,
+             "Serve RAN function 12 (E3SM-ISAC): sensing products of the uplink grid and of the SRS channel estimates")
+      ->capture_default_str();
+  app.add_option_function<uint32_t>(
+         "--isac_default_interval_us",
+         [&config](uint32_t value) { config->isac_default_interval = std::chrono::microseconds(value); },
+         "Interval between two records of a sensing product when a subscription states none")
+      ->default_str(std::to_string(config->isac_default_interval.count()))
+      ->check(CLI::Range(0U, 60000000U));
+  app.add_option_function<uint32_t>(
+         "--isac_hard_floor_interval_us",
+         [&config](uint32_t value) { config->isac_hard_floor_interval = std::chrono::microseconds(value); },
+         "Shortest interval between two records of a sensing product that a subscription may ask for")
+      ->default_str(std::to_string(config->isac_hard_floor_interval.count()))
+      ->check(CLI::Range(0U, 60000000U));
+  add_option(app,
+             "--isac_tasks",
+             config->isac_tasks,
+             "Let dApps set the sensing tasks of RAN function 12: quiet windows and the sensing-slot schedule")
+      ->capture_default_str();
+  add_option(app,
+             "--isac_minimum_lead_slots",
+             config->isac_minimum_lead_slots,
+             "Smallest distance in slots between the arrival of a sensing task and the slot at which the scheduler "
+             "takes it up")
+      ->capture_default_str()
+      ->check(CLI::Range(1U, 20480U));
+  add_option(app,
+             "--isac_air_lead_slots",
+             config->isac_air_lead_slots,
+             "Largest distance in slots between a scheduling decision and the uplink slot that it allocates")
+      ->capture_default_str()
+      ->check(CLI::Range(0U, 1024U));
+  add_option(app,
+             "--isac_budget_window_slots",
+             config->isac_budget_window_slots,
+             "Slots over which the share of the uplink that sensing tasks mute is counted")
+      ->capture_default_str()
+      ->check(CLI::Range(1U, 10240U));
+  add_option(app,
+             "--isac_maximum_muted_permille",
+             config->isac_maximum_muted_permille,
+             "Largest share of the uplink RBs of a budget window that sensing tasks may mute, in thousandths")
+      ->capture_default_str()
+      ->check(CLI::Range(0U, 1000U));
+  add_option(app,
+             "--isac_maximum_quiet_prbs",
+             config->isac_maximum_quiet_prbs,
+             "Largest number of RBs that a quiet window may mute in one slot")
+      ->capture_default_str()
+      ->check(CLI::Range(0U, 275U));
+  add_option(app,
+             "--spectrum_sm",
+             config->spectrum_sm,
+             "Serve RAN function 1 (the Spectrum service model of the OpenAirInterface dApp framework) over RAN "
+             "function 12")
+      ->capture_default_str();
 }
 
 void configure_sensing_slots(CLI::App& app, std::optional<dapp_sensing_slots_config>& config)

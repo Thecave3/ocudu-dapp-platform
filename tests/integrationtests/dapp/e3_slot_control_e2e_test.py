@@ -90,6 +90,8 @@ dapp:
     port: {port}
     rc_control: true
     rc_minimum_lead_slots: 2
+    isac_tasks: true
+    isac_default_interval_us: 0
 cell_cfg:
   dl_arfcn: 637212
   band: 78
@@ -250,6 +252,112 @@ def run(client, nof_latency_controls):
     return report
 
 
+def run_isac(client):
+    """E3SM-ISAC against the real receiver and scheduler: the uplink grid of the DU as a product, and a quiet window
+    that the scheduler honours from exactly its target slot, seen in the plan that travels with the grids."""
+    import numpy as np
+
+    from ocudu_e3 import isac
+
+    report = {}
+    function = client.setup_result.ran_function("E3SM-ISAC")
+    require(function is not None, "the DU does not serve E3SM-ISAC")
+    require(function.control_ids == [isac.TASK_SENSING_SCHEDULE, isac.TASK_QUIET_WINDOW], "isac_tasks is on: both tasks")
+    cell = function.data["cells"][0]
+    require(cell["nofResourceBlocks"] == 51 and cell["subcarrierSpacingHz"] == 30000, f"cell context {cell}")
+    # The configuration of the test states no array geometry, and the DU claims none.
+    require(cell["array"]["layout"] == "unknown", "the DU invented an array geometry")
+    report["cell"] = {key: cell[key] for key in ("carrierFrequencyHz", "bandwidthHz", "nofResourceBlocks", "minimumLeadSlots")}
+    report["budget"] = cell["budget"]
+    report["products"] = sorted(item["name"] for item in function.data["products"])
+
+    subscription = client.subscribe(
+        ["powerSpectrum", "sensingTasks"], ran_function="E3SM-ISAC",
+        subscription_data=isac.subscription_data(client.codec, [
+            isac.ProductConfig("powerSpectrum", frequency_resolution="resourceBlock", drop_policy="dropOldest"),
+            isac.ProductConfig("sensingTasks", minimum_interval_us=100000)]))
+
+    def next_spectrum(seconds=10.0):
+        deadline = time.monotonic() + seconds
+        while time.monotonic() < deadline:
+            indication = client.next_indication(timeout=0.5)
+            if indication is not None and indication.stream == "powerSpectrum":
+                return indication
+        raise AssertionError("no powerSpectrum product arrived from the DU")
+
+    first = next_spectrum()
+    require(first.radio_time is not None, "the product has no radio time")
+    require(first.record.tensor.shape == (14, 51), f"spectrum shape {first.record.tensor.shape}")
+    require(first.record.expected_use is not None, "the grid carries no plan of the scheduler")
+    quiet_prbs = (10, 4)
+    blocks = slice(quiet_prbs[0], quiet_prbs[0] + quiet_prbs[1])
+
+    # Before the window the test UE, which transmits in every uplink slot, is planned on these resource blocks, and
+    # no resource block of the cell is reserved quiet.
+    data_before = 0
+    for _ in range(20):
+        use = next_spectrum().record.expected_use_array()
+        data_before += int((use[:, blocks] == 2).any())
+        require(not (use == isac.USE_RESERVED_QUIET).any(), "a resource block is planned reservedQuiet before any task")
+    require(data_before > 0, "the test UE was never planned on the resource blocks before the window")
+
+    lead, validity = 100, 400
+    target = next_spectrum().radio_time.advanced(lead)
+    result = client.quiet_window([quiet_prbs], cell=0, target_time=target, validity_slots=validity)
+    require(result.result == "applied" and result.applied_time.same_slot(target),
+            f"the window was applied at {result.applied_time}, not at the target {target}")
+
+    inside = outside_after = violations = not_reserved = reserved_elsewhere = reserved_outside = 0
+    window_seen = False
+    deadline = time.monotonic() + 20.0
+    while time.monotonic() < deadline and outside_after < 10:
+        indication = client.next_indication(timeout=0.5)
+        if indication is None:
+            continue
+        if indication.stream == "sensingTasks":
+            for window in indication.record.quiet_windows:
+                if window.origin == "e3Task" and window.prb_ranges == [quiet_prbs]:
+                    require((window.start_frame, window.start_slot) == (target.frame, target.slot), "window start")
+                    window_seen = True
+            continue
+        if indication.stream != "powerSpectrum":
+            continue
+        offset = indication.radio_time.slot_index - target.slot_index
+        use = indication.record.expected_use_array()
+        if 0 <= offset < validity:
+            inside += 1
+            # No uplink data is planned on a quiet resource block in the window. (A retransmission would be; the
+            # test UE acknowledges every block, so there is none.)
+            violations += int((use[:, blocks] == 2).any())
+            # The plan of the receiver says that nothing was transmitted there; the RAN function adds, from the
+            # sensing state of the scheduler, that the blocks were reserved: every element of the quiet blocks that
+            # carries nothing reads reservedQuiet and none reads plannedEmpty, and no other block is reserved.
+            not_reserved += int((use[:, blocks] == isac.USE_PLANNED_EMPTY).any()
+                                or not (use[:, blocks] == isac.USE_RESERVED_QUIET).any())
+            other = np.delete(use, np.arange(blocks.start, blocks.stop), axis=1)
+            reserved_elsewhere += int((other == isac.USE_RESERVED_QUIET).any())
+        else:
+            reserved_outside += int((use == isac.USE_RESERVED_QUIET).any())
+            if offset >= validity:
+                outside_after += int((use[:, blocks] == 2).any())
+    require(window_seen, "the sensing tasks product never listed the window")
+    require(inside >= 20, f"only {inside} grids arrived from the slots of the window")
+    require(violations == 0, f"uplink data was planned on quiet resource blocks in {violations} of {inside} slots of the window")
+    require(outside_after > 0, "the resource blocks were not used again after the window")
+    require(not_reserved == 0,
+            f"the quiet resource blocks were not planned reservedQuiet in {not_reserved} of {inside} slots of the window")
+    require(reserved_elsewhere == 0, f"other resource blocks were planned reservedQuiet in {reserved_elsewhere} slots")
+    require(reserved_outside == 0, f"resource blocks were planned reservedQuiet in {reserved_outside} slots outside the window")
+    report["quiet_window"] = {
+        "prb_ranges": [list(quiet_prbs)], "target": str(target), "applied": str(result.applied_time),
+        "validity_slots": validity, "muted_permille": result.muted_permille,
+        "uplink_grids_in_window": inside, "grids_with_data_on_quiet_prbs": violations,
+        "grids_without_reserved_quiet_on_quiet_prbs": not_reserved,
+    }
+    client.unsubscribe(subscription)
+    return report
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--odu", required=True)
@@ -270,6 +378,7 @@ def main():
             client = connect(port, process)
             try:
                 report = run(client, args.latency_controls)
+                report["isac"] = run_isac(client)
             finally:
                 client.close()
         except Exception:

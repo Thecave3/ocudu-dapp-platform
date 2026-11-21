@@ -268,7 +268,7 @@ class _LibE3DAppAgainstOcuduAgent:
         self.assertGreaterEqual(summary["dapp_id"], 1)
         self.assertEqual(summary["ran_identifier"], "ocudu-e3-test-agent")
         self.assertEqual(summary["ran_functions"], [10, 11])
-        self.assertEqual(summary["telemetry_ids"], [1, 2, 3, 4, 5, 6, 7, 8])
+        self.assertEqual(summary["telemetry_ids"], [1, 2, 3, 4, 5, 8])
         self.assertEqual(summary["control_ids"], [1])
         self.assertTrue(summary["subscribed"], summary)
         # #88/#119: the response names its function and the interval the RAN applies, in microseconds.

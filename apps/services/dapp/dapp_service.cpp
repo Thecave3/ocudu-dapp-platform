@@ -1324,6 +1324,8 @@ bool build_hook_topology(const std::shared_ptr<dapp::native_hook_registry>&     
   if (config.sensing_slots && config.sensing_slots->quiet_pusch) {
     sched_guardrails.quiet_slots = config.sensing_slots->schedule;
   }
+  // The quiet windows and the sensing-slot schedule that slot actuations set are enforced with the reservations.
+  sched_guardrails.slot_control = config.slot_control;
   scheduler_provider =
       create_scheduler_dapp_hook_provider(std::move(scheduler_target),
                                           interference,
@@ -1669,12 +1671,8 @@ dapp_service_create_result dapp_service::create(dapp_service_config config) noex
     service->agent = std::make_unique<dapp::e3::embedded_agent>(
         *service->manager, config.maximum_queued_jobs, config.maximum_retained_jobs);
     service->connections = std::make_shared<dapp::e3::e3_connection_registry>();
-    service->management  = std::make_unique<dapp::e3::management_service>(*service->agent,
-                                                                         service->reservations,
-                                                                         service->portable_data,
-                                                                         service->connections,
-                                                                         config.ran_control,
-                                                                         service->pusch_routes);
+    service->management  = std::make_unique<dapp::e3::management_service>(
+        *service->agent, service->portable_data, service->connections, config.ran_control, service->pusch_routes);
 #endif
 #ifdef OCUDU_DAPP_APP_SERVICE_LOCAL_E3
     if (config.local_e3) {
@@ -1780,6 +1778,48 @@ dapp_service_create_result dapp_service::create(dapp_service_config config) noex
         for (const auto& cell : config.cells) {
           e3ap.rc_control.cells.push_back({static_cast<uint16_t>(cell.cell_id), cell.nof_dl_prbs});
         }
+      }
+      // RAN function 12: the sensing products of the publications that the Class-C portable routes put into the
+      // store. Without a subscription the routes are inactive and the radio threads publish nothing.
+      if (config.e3ap_sctp->isac && service->portable_data != nullptr) {
+        e3ap.isac.enabled             = true;
+        e3ap.isac.spectrum_source     = !config.cells.empty();
+        e3ap.isac.srs_source          = config.nof_srs_lanes != 0;
+        e3ap.isac.default_interval    = config.e3ap_sctp->isac_default_interval;
+        e3ap.isac.hard_floor_interval = config.e3ap_sctp->isac_hard_floor_interval;
+        for (const auto& cell : config.cells) {
+          dapp::e3::e3ap_isac_config::cell_config context;
+          context.cell                        = static_cast<uint16_t>(cell.cell_id);
+          context.pci                         = cell.pci;
+          context.carrier_frequency_hz        = cell.rf_center_frequency_hz;
+          context.subcarrier_spacing_hz       = cell.subcarrier_spacing_hz;
+          context.nof_prbs                    = cell.nof_ul_prbs;
+          context.nof_rx_ports                = std::max<uint16_t>(cell.nof_rx_ports, 1);
+          context.element_spacing_wavelengths = cell.array_spacing_wavelengths;
+          context.cross_polarised             = cell.array_cross_polarised;
+          context.ul_point_a_arfcn            = cell.ul_point_a_arfcn;
+          context.ul_offset_to_carrier        = cell.ul_offset_to_carrier;
+          context.tdd_pattern                 = cell.tdd_pattern;
+          e3ap.isac.cells.push_back(context);
+        }
+        e3ap.isac.reservations = service->reservations;
+        if (config.sensing_slots && config.sensing_slots->quiet_pusch) {
+          e3ap.isac.configured_schedule = config.sensing_slots->schedule;
+        }
+        if (config.e3ap_sctp->isac_tasks) {
+          if (!config.slot_control) {
+            return {{}, "e3ap_sctp.isac_tasks needs the slot control plane of the DU scheduler"};
+          }
+          e3ap.isac.tasks_enabled          = true;
+          e3ap.isac.minimum_lead_slots     = config.e3ap_sctp->isac_minimum_lead_slots;
+          e3ap.isac.air_lead_slots         = config.e3ap_sctp->isac_air_lead_slots;
+          e3ap.isac.budget_window_slots    = static_cast<uint16_t>(config.e3ap_sctp->isac_budget_window_slots);
+          e3ap.isac.maximum_muted_permille = static_cast<uint16_t>(config.e3ap_sctp->isac_maximum_muted_permille);
+          e3ap.isac.maximum_quiet_prbs     = static_cast<uint16_t>(config.e3ap_sctp->isac_maximum_quiet_prbs);
+        }
+        e3ap.spectrum_compatibility = config.e3ap_sctp->spectrum_sm;
+      } else if (config.e3ap_sctp->spectrum_sm) {
+        return {{}, "e3ap_sctp.spectrum_sm needs e3ap_sctp.isac"};
       }
       auto endpoint = dapp::e3::e3ap_sctp_server::create(
           service->management.get(), service->portable_data, e3ap, service->connections);
