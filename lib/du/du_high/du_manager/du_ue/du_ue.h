@@ -123,6 +123,10 @@ public:
 
   /// \brief Conditional mobility state for this UE.
   du_ue_cond_mobility_manager cond_mobility;
+
+  /// \brief Set while a change of the RRC configuration of the UE that a RIC requested runs, through the gNB-DU
+  /// initiated UE Context Modification. One at a time per UE.
+  bool ric_rrc_change_running = false;
 };
 
 } // namespace odu

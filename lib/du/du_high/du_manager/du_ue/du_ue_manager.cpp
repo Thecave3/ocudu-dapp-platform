@@ -6,6 +6,7 @@
 #include "du_ue_manager.h"
 #include "../procedures/du_ue_reset_procedure.h"
 #include "../procedures/du_ue_ric_configuration_procedure.h"
+#include "../procedures/du_ue_rrc_config_change_procedure.h"
 #include "../procedures/ue_configuration_procedure.h"
 #include "../procedures/ue_creation_procedure.h"
 #include "../procedures/ue_deletion_procedure.h"
@@ -164,6 +165,12 @@ async_task<du_mac_sched_control_config_response>
 du_ue_manager::handle_ue_config_request(const du_mac_sched_control_config& req)
 {
   return launch_async<du_ue_ric_configuration_procedure>(req, *this, cfg);
+}
+
+async_task<du_ue_rrc_config_change_response>
+du_ue_manager::handle_ue_rrc_config_change(const du_ue_rrc_config_change_request& req)
+{
+  return launch_async<du_ue_rrc_config_change_procedure>(req, *this, cell_mng, cfg);
 }
 
 async_task<void> du_ue_manager::stop()

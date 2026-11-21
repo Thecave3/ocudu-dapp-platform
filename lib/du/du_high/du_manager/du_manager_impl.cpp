@@ -9,6 +9,7 @@
 #include "du_manager_mem_resources_factory.h"
 #include "du_positioning_handler_factory.h"
 #include "procedures/cu_configuration_procedure.h"
+#include "procedures/du_cell_admin_state_procedure.h"
 #include "procedures/du_cell_stop_procedure.h"
 #include "procedures/du_mac_ntn_param_update_procedure.h"
 #include "procedures/du_param_config_procedure.h"
@@ -163,6 +164,12 @@ du_manager_impl::configure_ue_mac_scheduler(const du_mac_sched_control_config& r
   return launch_async<du_ue_ric_configuration_procedure>(reconf, ue_mng, params);
 }
 
+async_task<du_ue_rrc_config_change_response>
+du_manager_impl::configure_ue_rrc(const du_ue_rrc_config_change_request& req)
+{
+  return ue_mng.handle_ue_rrc_config_change(req);
+}
+
 async_task<du_param_config_response> du_manager_impl::handle_operator_config(const du_param_config_request& req,
                                                                              task_executor& continuation_exec)
 {
@@ -248,6 +255,77 @@ void du_manager_impl::handle_ntn_param_update(du_ntn_param_update_request req)
 
     CORO_RETURN();
   }));
+}
+
+async_task<du_cell_admin_state_response>
+du_manager_impl::handle_cell_admin_state_request(const du_cell_admin_state_request& req,
+                                                 task_executor&                     continuation_exec)
+{
+  return launch_async([this, &continuation_exec, req, resp = expected<du_cell_admin_state_response>{}](
+                          coro_context<async_task<du_cell_admin_state_response>>& ctx) mutable {
+    CORO_BEGIN(ctx);
+
+    // Move to DU manager execution context.
+    CORO_AWAIT(defer_on_blocking(params.services.du_mng_exec, params.services.timers));
+
+    if (not ctxt.running) {
+      resp = du_cell_admin_state_response{du_cell_admin_state_response::result_t::failed};
+    } else {
+      // The procedure runs in the DU manager task scheduler, in order with the other procedures of the cells.
+      CORO_AWAIT_VALUE(resp,
+                       when_coroutine_completed_on_task_sched(
+                           main_ctrl_loop,
+                           launch_async<du_cell_admin_state_procedure>(req, cell_mng, ue_mng, params, metrics)));
+      if (resp.has_value() and resp->result == du_cell_admin_state_response::result_t::applied and
+          resp->state == du_cell_admin_state::shutting_down) {
+        watch_shutting_down_cell(cell_mng.get_cell_index(req.nr_cgi));
+      }
+    }
+
+    // Move back to the caller execution context.
+    CORO_AWAIT(defer_on_blocking(continuation_exec, params.services.timers));
+
+    CORO_RETURN(resp.has_value() ? resp.value()
+                                 : du_cell_admin_state_response{du_cell_admin_state_response::result_t::failed});
+  });
+}
+
+void du_manager_impl::watch_shutting_down_cell(du_cell_index_t cell_index)
+{
+  // [Implementation-defined] Period at which a cell that is shutting down is checked for UEs.
+  static constexpr std::chrono::milliseconds watch_period{100};
+
+  if (cell_index >= shutdown_watch_timers.size()) {
+    shutdown_watch_timers.resize(cell_index + 1);
+  }
+  unique_timer& timer = shutdown_watch_timers[cell_index];
+  if (not timer.is_valid()) {
+    timer = params.services.timers.create_unique_timer(params.services.du_mng_exec);
+  }
+  timer.set(watch_period, [this, cell_index]() {
+    if (not ctxt.running or not cell_mng.has_cell(cell_index) or
+        cell_mng.get_admin_state(cell_index) != du_cell_admin_state::shutting_down or
+        cell_mng.get_cell_state(cell_index) != du_cell_context::state_t::deactivating) {
+      // The cell was unlocked or locked in the meantime.
+      return;
+    }
+    for (const auto& u : ue_mng.get_du_ues()) {
+      if (u.pcell_index == cell_index) {
+        shutdown_watch_timers[cell_index].run();
+        return;
+      }
+    }
+    // The last UE is gone: the cell becomes locked, in order with the other procedures of the cells.
+    du_cell_admin_state_request lock{cell_mng.get_cell_cfg(cell_index).nr_cgi, du_cell_admin_state::locked};
+    schedule_async_task(launch_async([this, lock](coro_context<async_task<void>>& ctx) {
+      CORO_BEGIN(ctx);
+      if (cell_mng.get_admin_state(cell_mng.get_cell_index(lock.nr_cgi)) == du_cell_admin_state::shutting_down) {
+        CORO_AWAIT(launch_async<du_cell_admin_state_procedure>(lock, cell_mng, ue_mng, params, metrics));
+      }
+      CORO_RETURN();
+    }));
+  });
+  timer.run();
 }
 
 async_task<std::vector<du_cell_index_t>>

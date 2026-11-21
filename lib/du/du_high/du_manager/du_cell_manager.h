@@ -5,6 +5,7 @@
 
 #pragma once
 
+#include "ocudu/du/du_high/du_manager/du_cell_admin_state.h"
 #include "ocudu/du/du_high/du_manager/du_manager_params.h"
 #include "ocudu/mac/cell_configuration.h"
 #include "ocudu/ran/du_types.h"
@@ -31,6 +32,8 @@ struct du_cell_context {
   /// autonomously by the graceful cell stop) so an already-barred cell is not barred again and so the
   /// configured value is only restored on cell start when a runtime bar actually changed it.
   bool live_barred = false;
+  /// Administrative state that a request from outside the DU gave the cell, if any.
+  std::optional<du_cell_admin_state> admin_state;
 };
 
 /// Result of the reconfiguration of a DU cell.
@@ -95,6 +98,38 @@ public:
   void stop_accepting_ues(du_cell_index_t cell_index) const
   {
     cells[cell_index]->state = du_cell_context::state_t::deactivating;
+    notify_param_report();
+  }
+
+  /// Accept new UE creations again in a cell that stopped accepting them and was not stopped.
+  void resume_accepting_ues(du_cell_index_t cell_index) const
+  {
+    assert_cell_exists(cell_index);
+    if (cells[cell_index]->state == du_cell_context::state_t::deactivating) {
+      cells[cell_index]->state = du_cell_context::state_t::active;
+      notify_param_report();
+    }
+  }
+
+  /// Returns the operating state of a cell.
+  du_cell_context::state_t get_cell_state(du_cell_index_t cell_index) const
+  {
+    assert_cell_exists(cell_index);
+    return cells[cell_index]->state;
+  }
+
+  /// Returns the administrative state that a request from outside the DU gave a cell, if any.
+  std::optional<du_cell_admin_state> get_admin_state(du_cell_index_t cell_index) const
+  {
+    assert_cell_exists(cell_index);
+    return cells[cell_index]->admin_state;
+  }
+
+  /// Sets the administrative state of a cell, which the parameter report states.
+  void set_admin_state(du_cell_index_t cell_index, du_cell_admin_state state) const
+  {
+    assert_cell_exists(cell_index);
+    cells[cell_index]->admin_state = state;
     notify_param_report();
   }
 

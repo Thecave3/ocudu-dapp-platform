@@ -19,6 +19,7 @@
 #include "ocudu/ran/sib/sib_type.h"
 #include "ocudu/support/async/async_task.h"
 #include "ocudu/support/timers.h"
+#include <string>
 
 namespace ocudu {
 namespace odu {
@@ -42,8 +43,28 @@ public:
   virtual void handle_rrc_delivery_report(const f1ap_rrc_delivery_report_msg& report) = 0;
 };
 
+/// \brief Outcome of the gNB-DU initiated UE Context Modification of TS 38.473, Section 8.3.5.
 struct f1ap_ue_context_modification_confirm {
-  bool success = false;
+  /// Outcome of the procedure.
+  enum class outcome_type {
+    /// The gNB-CU answered with UE CONTEXT MODIFICATION CONFIRM.
+    confirmed,
+    /// The gNB-CU answered with UE CONTEXT MODIFICATION REFUSE.
+    refused,
+    /// The gNB-CU did not answer before the procedure timed out.
+    timeout,
+    /// The procedure could not be started: the UE has no logical F1 connection, or another gNB-DU initiated UE Context
+    /// Modification of the UE is running.
+    not_started,
+    /// The UE context was removed from the F1AP while the procedure waited for the gNB-CU.
+    cancelled
+  };
+
+  /// True if and only if the gNB-CU confirmed the modification.
+  bool         success = false;
+  outcome_type outcome = outcome_type::not_started;
+  /// Cause IE of a UE CONTEXT MODIFICATION REFUSE, as text, for logging.
+  std::string refuse_cause;
 };
 
 struct f1ap_ue_inactivity_notification_message {};

@@ -6,13 +6,20 @@
 #pragma once
 
 #include "ocudu/adt/byte_buffer.h"
+#include "ocudu/du/du_high/du_manager/du_cell_admin_state.h"
 #include "ocudu/f1ap/f1ap_ue_id_types.h"
+#include "ocudu/ran/drx_config.h"
 #include "ocudu/ran/nr_cgi.h"
 #include "ocudu/ran/ntn.h"
+#include "ocudu/ran/pdsch/pdsch_mcs.h"
 #include "ocudu/ran/rrm.h"
 #include "ocudu/ran/sib/system_info_config.h"
 #include "ocudu/ran/slot_point.h"
+#include "ocudu/ran/sr_configuration.h"
+#include "ocudu/support/async/async_no_op_task.h"
 #include "ocudu/support/async/async_task.h"
+#include "ocudu/support/async/coroutine.h"
+#include <chrono>
 
 namespace ocudu {
 
@@ -37,6 +44,48 @@ struct du_mac_sched_control_config_response {
   bool harq_processes_result;
   bool min_prb_alloc_result;
   bool max_prb_alloc_result;
+};
+
+/// \brief Change of the RRC configuration of a UE that a RIC requests from the DU.
+///
+/// The DU applies it through the gNB-DU initiated UE Context Modification of TS 38.473, Section 8.3.5: the gNB-CU
+/// sends the changed CellGroupConfig to the UE, and the scheduler takes the change once the UE applies it. A field that
+/// is absent is left unchanged.
+struct du_ue_rrc_config_change_request {
+  /// DU-UE-F1AP-ID of the UE.
+  gnb_du_ue_f1ap_id_t ue_id = gnb_du_ue_f1ap_id_t::invalid;
+  /// DRX of the UE (TS 38.331, DRX-Config). An empty inner value releases DRX.
+  std::optional<std::optional<drx_config>> drx;
+  /// SR period of the UE (TS 38.331, SchedulingRequestResourceConfig). It is a multiple of the SR period of the cell.
+  std::optional<sr_periodicity> sr_period;
+  /// True to configure a configured grant for the UE from the pool of the cell, false to release it (TS 38.331,
+  /// ConfiguredGrantConfig).
+  std::optional<bool> configured_grant;
+  /// PDSCH MCS table of the UE, which sets the CQI table of its CSI reports (TS 38.214, Table 5.2.2.1-[1-4]).
+  std::optional<pdsch_mcs_table> mcs_table;
+};
+
+/// Outcome of a change of the RRC configuration of a UE.
+struct du_ue_rrc_config_change_response {
+  enum class result_type {
+    /// The UE applies the change and the scheduler took it.
+    applied,
+    /// The DU has no UE with the given DU-UE-F1AP-ID.
+    ue_not_found,
+    /// The DU, the cell or the UE does not support the change, or the change leaves the configuration unchanged.
+    not_supported,
+    /// The cell has no resources left for the change.
+    resources_unavailable,
+    /// Another change of the RRC configuration of the UE is running.
+    busy,
+    /// The gNB-CU refused the change, or the UE went away during the change.
+    cu_refused,
+    /// The gNB-CU did not answer in time.
+    cu_timeout
+  };
+  result_type result = result_type::not_supported;
+  /// Reason of a failure, for logging.
+  std::string detail;
 };
 
 /// Parameters of a cell that need to be configured during the DU cell operation.
@@ -71,6 +120,37 @@ struct du_param_config_request {
 /// Result of a DU dynamic parameter configuration procedure.
 struct du_param_config_response {
   bool success;
+};
+
+/// Request to change the administrative state of a DU cell, from outside the DU.
+struct du_cell_admin_state_request {
+  /// NR Cell Global ID of the cell.
+  nr_cell_global_id_t nr_cgi;
+  /// Administrative state that the cell takes.
+  du_cell_admin_state state = du_cell_admin_state::unlocked;
+};
+
+/// Outcome of a request to change the administrative state of a DU cell.
+struct du_cell_admin_state_response {
+  enum class result_t {
+    /// The cell took the requested state.
+    applied,
+    /// The DU has no cell of the requested global identity.
+    no_such_cell,
+    /// The state cannot be taken from the current one (shutting down a locked cell).
+    incompatible_state,
+    /// The cell failed to start or the DU is not running.
+    failed,
+    /// The DU does not change the administrative state of its cells.
+    not_supported
+  };
+  result_t result = result_t::not_supported;
+  /// Administrative state of the cell after the request.
+  du_cell_admin_state state = du_cell_admin_state::unlocked;
+  /// Whether the cell serves UEs after the request (operational state enabled).
+  bool active = false;
+  /// Time the DU manager took, from the request to the cell state of the outcome.
+  std::chrono::microseconds duration{0};
 };
 
 /// NTN assistance information update. Only SIB19 fields that do not trigger SIB1 valuetag change notifications.
@@ -130,6 +210,13 @@ public:
   virtual async_task<du_mac_sched_control_config_response>
   configure_ue_mac_scheduler(const du_mac_sched_control_config& cfg_req) = 0;
 
+  /// \brief Changes the RRC configuration of a UE through the gNB-DU initiated UE Context Modification.
+  virtual async_task<du_ue_rrc_config_change_response> configure_ue_rrc(const du_ue_rrc_config_change_request& req)
+  {
+    return launch_no_op_task(du_ue_rrc_config_change_response{
+        du_ue_rrc_config_change_response::result_type::not_supported, "The DU does not change the RRC configuration"});
+  }
+
   /// \brief Apply new config updates requested from outside the DU, in a blocking fashion.
   ///
   /// The caller will block until the procedure is complete.
@@ -157,6 +244,21 @@ public:
   virtual std::vector<du_cell_slice_reconfig_request::rrm_policy_config> get_rrm_policies(du_cell_index_t cell_index)
   {
     return {};
+  }
+
+  /// \brief Changes the administrative state of a cell (lock, shut down or unlock it), in a non-blocking fashion.
+  ///
+  /// Locking a cell drains its UEs (F1AP UE Context Release Request, then their removal) and stops it; shutting it
+  /// down bars it and admits no new UE, and locks it once its last UE is gone; unlocking starts it. The DU states the
+  /// service state of the cell to the gNB-CU in a gNB-DU Configuration Update. The default does not support it.
+  /// \param[in] continuation_exec Task executor to which the procedure moves once it is complete.
+  virtual async_task<du_cell_admin_state_response> handle_cell_admin_state_request(const du_cell_admin_state_request& req,
+                                                                                   task_executor& continuation_exec)
+  {
+    return launch_async([](coro_context<async_task<du_cell_admin_state_response>>& ctx) {
+      CORO_BEGIN(ctx);
+      CORO_RETURN(du_cell_admin_state_response{});
+    });
   }
 
   /// Update NTN parameters from outside the DU.

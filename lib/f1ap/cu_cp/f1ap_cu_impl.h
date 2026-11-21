@@ -49,6 +49,9 @@ public:
 
   bool handle_ue_id_update(cu_cp_ue_index_t ue_index, cu_cp_ue_index_t old_ue_index) override;
 
+  void handle_ue_context_modification_required_outcome(
+      const f1ap_ue_context_modification_required_outcome& outcome) override;
+
   // f1ap_paging_handler functions.
   void handle_paging(const cu_cp_paging_message& msg) override;
 
@@ -149,6 +152,10 @@ private:
   /// \brief Handle the reception of an UE Context Release Request.
   /// \param[in] msg The UE Context Release Request message.
   void handle_ue_context_release_request(const asn1::f1ap::ue_context_release_request_s& msg);
+
+  /// \brief Handles a UE CONTEXT MODIFICATION REQUIRED (gNB-DU initiated UE Context Modification, TS 38.473
+  /// Section 8.3.5).
+  void handle_ue_context_modification_required(const asn1::f1ap::ue_context_mod_required_s& msg);
 
   /// \brief Handle the reception of an Access Success message from the DU.
   /// \param[in] msg The Access Success message, indicating that the UE has successfully accessed the target cell

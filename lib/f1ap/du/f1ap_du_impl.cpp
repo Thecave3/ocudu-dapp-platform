@@ -20,6 +20,7 @@
 #include "procedures/f1ap_du_reset_procedure.h"
 #include "procedures/f1ap_du_setup_procedure.h"
 #include "procedures/f1ap_du_ue_context_modification_procedure.h"
+#include "procedures/f1ap_du_ue_context_modification_required_procedure.h"
 #include "procedures/f1ap_du_ue_context_release_procedure.h"
 #include "procedures/f1ap_du_ue_context_setup_procedure.h"
 #include "procedures/f1ap_du_write_replace_warning_procedure.h"
@@ -31,6 +32,7 @@
 #include "ocudu/f1ap/f1ap_message.h"
 #include "ocudu/ran/nr_cgi.h"
 #include "ocudu/ran/pcch/paging_helper.h"
+#include "ocudu/support/async/async_no_op_task.h"
 #include <algorithm>
 
 using namespace ocudu;
@@ -362,26 +364,17 @@ void f1ap_du_impl::handle_ue_context_release_request(const f1ap_ue_context_relea
 async_task<f1ap_ue_context_modification_confirm>
 f1ap_du_impl::handle_ue_context_modification_required(const f1ap_ue_context_modification_required& msg)
 {
-  // TODO: add procedure implementation
+  // [Implementation-defined] TS 38.473 defines no timer for the gNB-DU initiated UE Context Modification. The gNB-CU
+  // answers once the UE completed the RRC reconfiguration, which the RRC procedure of the gNB-CU bounds.
+  static constexpr std::chrono::milliseconds ue_ctx_mod_required_timeout{2000};
 
-  f1ap_event_manager::f1ap_ue_context_modification_outcome_t ue_ctxt_mod_resp;
-
-  return launch_async([this, ue_ctxt_mod_resp, res = f1ap_ue_context_modification_confirm{}](
-                          coro_context<async_task<f1ap_ue_context_modification_confirm>>& ctx) mutable {
-    CORO_BEGIN(ctx);
-
-    CORO_AWAIT_VALUE(ue_ctxt_mod_resp, events->f1ap_ue_context_modification_outcome);
-
-    if (ue_ctxt_mod_resp.has_value()) {
-      logger.debug("Received PDU with successful outcome");
-      res.success = true;
-    } else {
-      logger.debug("Received PDU with unsuccessful outcome");
-      res.success = false;
-    }
-
-    CORO_RETURN(res);
-  });
+  f1ap_du_ue* ue = ues.find(msg.ue_index);
+  if (ue == nullptr) {
+    logger.warning("ue={}: Discarding \"UE Context Modification Required\". Cause: UE not found", msg.ue_index);
+    return launch_no_op_task(f1ap_ue_context_modification_confirm{
+        false, f1ap_ue_context_modification_confirm::outcome_type::not_started, {}});
+  }
+  return launch_async<f1ap_du_ue_context_modification_required_procedure>(msg, *ue, ue_ctx_mod_required_timeout);
 }
 
 void f1ap_du_impl::handle_message(const f1ap_message& msg)
@@ -471,6 +464,19 @@ void f1ap_du_impl::handle_initiating_message(const init_msg_s& msg)
 
 void f1ap_du_impl::handle_successful_outcome(const asn1::f1ap::successful_outcome_s& outcome)
 {
+  if (outcome.value.type().value ==
+      asn1::f1ap::f1ap_elem_procs_o::successful_outcome_c::types_opts::ue_context_mod_confirm) {
+    // UE associated: matched to the UE by its gNB-DU UE F1AP ID.
+    const auto& confirm = outcome.value.ue_context_mod_confirm();
+    f1ap_du_ue* ue      = ues.find(int_to_gnb_du_ue_f1ap_id(confirm->gnb_du_ue_f1ap_id));
+    if (ue == nullptr or not ue->ue_ctx_mod_required_outcome.set(confirm)) {
+      logger.warning("du_ue={}: Discarding \"UE Context Modification Confirm\". Cause: No gNB-DU initiated UE Context "
+                     "Modification of the UE is running",
+                     confirm->gnb_du_ue_f1ap_id);
+    }
+    return;
+  }
+
   std::optional<uint8_t> transaction_id = get_transaction_id(outcome);
   if (not transaction_id.has_value()) {
     logger.error("Successful outcome of type {} is not supported", outcome.value.type().to_string());
@@ -485,6 +491,19 @@ void f1ap_du_impl::handle_successful_outcome(const asn1::f1ap::successful_outcom
 
 void f1ap_du_impl::handle_unsuccessful_outcome(const asn1::f1ap::unsuccessful_outcome_s& outcome)
 {
+  if (outcome.value.type().value ==
+      asn1::f1ap::f1ap_elem_procs_o::unsuccessful_outcome_c::types_opts::ue_context_mod_refuse) {
+    // UE associated: matched to the UE by its gNB-DU UE F1AP ID.
+    const auto& refuse = outcome.value.ue_context_mod_refuse();
+    f1ap_du_ue* ue     = ues.find(int_to_gnb_du_ue_f1ap_id(refuse->gnb_du_ue_f1ap_id));
+    if (ue == nullptr or not ue->ue_ctx_mod_required_outcome.set(refuse)) {
+      logger.warning("du_ue={}: Discarding \"UE Context Modification Refuse\". Cause: No gNB-DU initiated UE Context "
+                     "Modification of the UE is running",
+                     refuse->gnb_du_ue_f1ap_id);
+    }
+    return;
+  }
+
   std::optional<uint8_t> transaction_id = get_transaction_id(outcome);
   if (not transaction_id.has_value()) {
     logger.error("Unsuccessful outcome of type {} is not supported", outcome.value.type().to_string());

@@ -61,6 +61,13 @@ public:
   /// \param[in] old_ue_index Old index of the UE.
   /// \return True if both the new and old UE exist, false otherwise.
   virtual bool handle_ue_id_update(cu_cp_ue_index_t ue_index, cu_cp_ue_index_t old_ue_index) = 0;
+
+  /// \brief Answers a gNB-DU initiated UE Context Modification (TS 38.473, Section 8.3.5) with a UE CONTEXT
+  /// MODIFICATION CONFIRM or REFUSE.
+  virtual void
+  handle_ue_context_modification_required_outcome(const f1ap_ue_context_modification_required_outcome& outcome)
+  {
+  }
 };
 
 /// Handle F1AP paging procedures as defined in TS 38.473 section 8.7.
@@ -131,6 +138,11 @@ public:
   /// \brief Indicates that the UE has successfully accessed a target cell during CHO execution (TS 38.473
   /// Section 8.3.8).
   virtual void on_access_success(const f1ap_access_success& msg) = 0;
+
+  /// \brief Indicates the reception of a UE CONTEXT MODIFICATION REQUIRED (gNB-DU initiated UE Context
+  /// Modification, TS 38.473 Section 8.3.5). The CU-CP answers through
+  /// \c f1ap_ue_context_manager::handle_ue_context_modification_required_outcome.
+  virtual void on_du_initiated_ue_context_modification_required(const f1ap_ue_context_modification_required& req) {}
 
   /// \brief Indicates that there was some loss of transaction information for some UEs.
   /// Called when an F1 removal or F1 Reset is received, or when the DU disconnects.

@@ -56,6 +56,26 @@ public:
 
     /// Called to fetch the UE capabilities.
     virtual const std::optional<ue_capability_summary>& ue_capabilities() const = 0;
+
+    /// \brief Prepares the configuration that the UE would have with the given RIC choices, without changing the UE.
+    ///
+    /// The choices are added to those that the UE already has. The preparation stays pending until
+    /// \c commit_ric_rrc_config, \c discard_ric_rrc_config or the removal of the UE; one at a time. A configured grant
+    /// that it configures is reserved in the pool of the cell while it is pending.
+    /// \return The new configuration, or the reason why the DU cannot apply the choices to the UE.
+    virtual expected<du_ue_resource_config, std::string> prepare_ric_rrc_config(const du_ue_ric_rrc_config& ric_cfg)
+    {
+      return make_unexpected(std::string{"RIC RRC configuration not supported"});
+    }
+
+    /// \brief Applies to the UE the RIC choices of the pending preparation.
+    ///
+    /// The choices apply to the configuration of the UE at the time of the call, which an update requested by the
+    /// gNB-CU may have changed since the preparation.
+    virtual void commit_ric_rrc_config() {}
+
+    /// Releases the pending preparation and what it reserved.
+    virtual void discard_ric_rrc_config() {}
   };
 
   explicit ue_ran_resource_configurator(std::unique_ptr<resource_updater> ue_res_, std::string error = {}) :
@@ -93,6 +113,18 @@ public:
   void set_cs_rnti(rnti_t cs_rnti) const { ue_res_impl->set_cs_rnti(cs_rnti); }
 
   void clear_cs_rnti() const { ue_res_impl->clear_cs_rnti(); }
+
+  /// \brief Computes the configuration of the UE with the given RIC choices, without changing the UE.
+  expected<du_ue_resource_config, std::string> prepare_ric_rrc_config(const du_ue_ric_rrc_config& ric_cfg) const
+  {
+    return ue_res_impl->prepare_ric_rrc_config(ric_cfg);
+  }
+
+  /// \brief Applies to the UE the RIC choices of the pending preparation.
+  void commit_ric_rrc_config() const { ue_res_impl->commit_ric_rrc_config(); }
+
+  /// \brief Releases the pending preparation and what it reserved.
+  void discard_ric_rrc_config() const { ue_res_impl->discard_ric_rrc_config(); }
 
   /// \brief Returns the configurator error, which non-empty string only if the procedure failed.
   std::string get_error() const { return configurator_error; }

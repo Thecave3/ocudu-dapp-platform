@@ -54,6 +54,9 @@ public:
   /// \brief Handle the configuration of an existing UE context by RIC request.
   async_task<du_mac_sched_control_config_response> handle_ue_config_request(const du_mac_sched_control_config& req);
 
+  /// \brief Handle a change of the RRC configuration of an existing UE context by RIC request.
+  async_task<du_ue_rrc_config_change_response> handle_ue_rrc_config_change(const du_ue_rrc_config_change_request& req);
+
   /// \brief Force the interruption of all UE activity.
   async_task<void> stop();
 

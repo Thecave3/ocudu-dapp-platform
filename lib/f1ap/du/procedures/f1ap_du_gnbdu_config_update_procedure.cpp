@@ -71,6 +71,24 @@ void f1ap_du_gnbdu_config_update_procedure::send_gnbdu_cu_update_request()
     }
   }
 
+  // Cells Status List.
+  upd->cells_status_list_present = not request.cells_status.empty();
+  upd->cells_status_list.resize(request.cells_status.size());
+  for (unsigned i = 0, e = request.cells_status.size(); i != e; ++i) {
+    const f1ap_cell_status& status = request.cells_status[i];
+    upd->cells_status_list[i].load_info_obj(ASN1_F1AP_ID_CELLS_STATUS_ITEM);
+    cells_status_item_s& asn1cell = upd->cells_status_list[i].value().cells_status_item();
+    asn1cell.nr_cgi.plmn_id       = status.nr_cgi.plmn_id.to_bytes();
+    asn1cell.nr_cgi.nr_cell_id.from_number(status.nr_cgi.nci.value());
+    asn1cell.service_status.service_state.value =
+        status.in_service ? service_state_opts::in_service : service_state_opts::out_of_service;
+    if (status.switching_off_ongoing) {
+      asn1cell.service_status.switching_off_ongoing_present = true;
+      asn1cell.service_status.switching_off_ongoing.value =
+          service_status_s::switching_off_ongoing_opts::true_value;
+    }
+  }
+
   // Send request to CU-CP.
   logger.info("F1 Setup: Sending gNB-DU Configuration Update to CU-CP...");
   cu_notif.on_new_message(msg);

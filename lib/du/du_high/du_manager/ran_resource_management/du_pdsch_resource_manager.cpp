@@ -31,6 +31,11 @@ static void set_pdsch_mcs_table(serving_cell_config& cell_cfg, pdsch_mcs_table m
   }
 }
 
+void du_pdsch_resource_manager::set_mcs_table(serving_cell_config& cell_cfg, pdsch_mcs_table mcs_table)
+{
+  set_pdsch_mcs_table(cell_cfg, mcs_table);
+}
+
 static void set_pdsch_interleaving(serving_cell_config& cell_cfg, vrb_to_prb::mapping_type interleaving)
 {
   // Set \c vrb-ToPRB-Interleaver for PDSCH, as per TS 38.331, \c PDSCH-Config.

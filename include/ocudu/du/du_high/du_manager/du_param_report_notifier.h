@@ -4,7 +4,9 @@
 
 #pragma once
 
+#include "ocudu/du/du_high/du_manager/du_cell_admin_state.h"
 #include "ocudu/ran/arfcn.h"
+#include "ocudu/ran/gnb_du_id.h"
 #include "ocudu/ran/bwp/bwp_configuration.h"
 #include "ocudu/ran/carrier_configuration.h"
 #include "ocudu/ran/nr_cgi.h"
@@ -13,6 +15,8 @@
 #include "ocudu/ran/ssb/ssb_properties.h"
 #include "ocudu/ran/subcarrier_spacing.h"
 #include "ocudu/ran/tac.h"
+#include <optional>
+#include <string>
 #include <vector>
 
 namespace ocudu {
@@ -27,6 +31,9 @@ struct du_cell_param_report {
   nr_cell_global_id_t nr_cgi;
   /// Operating state of the cell.
   state_t state = state_t::inactive;
+  /// Administrative state that a request from outside the DU gave the cell, if any. Without one, the administrative
+  /// state follows the operating state.
+  std::optional<du_cell_admin_state> admin_state;
   /// Physical Cell ID.
   pci_t pci = 0;
   /// Tracking Area Code.
@@ -53,6 +60,10 @@ struct du_cell_param_report {
 
 /// Parameters that a DU holds during its operation.
 struct du_param_report {
+  /// gNB-DU ID of the DU.
+  gnb_du_id_t gnb_du_id = gnb_du_id_t::min;
+  /// gNB-DU name of the DU.
+  std::string gnb_du_name;
   /// Configured cells of the DU.
   std::vector<du_cell_param_report> cells;
 };

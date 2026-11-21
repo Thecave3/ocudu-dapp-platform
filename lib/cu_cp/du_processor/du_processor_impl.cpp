@@ -4,6 +4,7 @@
 // Portions of this file may implement 3GPP specifications, which may be subject to additional licensing requirements.
 
 #include "du_processor_impl.h"
+#include "../routines/du_initiated_ue_context_modification_routine.h"
 #include "ocudu/f1ap/cu_cp/f1ap_cu_factory.h"
 #include "ocudu/ran/cause/f1ap_cause_converters.h"
 #include "ocudu/rrc/rrc_du_factory.h"
@@ -50,6 +51,12 @@ public:
 
   // See interface for documentation.
   void on_access_success(const f1ap_access_success& msg) override { parent.handle_access_success(msg); }
+
+  // See interface for documentation.
+  void on_du_initiated_ue_context_modification_required(const f1ap_ue_context_modification_required& req) override
+  {
+    parent.handle_du_initiated_ue_context_modification_required(req);
+  }
 
   // See interface for documentation.
   bool schedule_async_task(async_task<void> task) override { return common_task_sched.schedule(std::move(task)); }
@@ -688,6 +695,36 @@ du_processor_impl::handle_ue_rrc_context_creation_request(const ue_rrc_context_c
       .f1ap_srb0_notifier = &f1ap_rrc_ccch_adapters.at(ue->get_ue_index()),
       .f1ap_srb1_notifier = &f1ap_pdcp_dcch_adapters.at(ue->get_ue_index()).get_srb1_notifier(),
       .f1ap_srb2_notifier = &f1ap_pdcp_dcch_adapters.at(ue->get_ue_index()).get_srb2_notifier()};
+}
+
+void du_processor_impl::handle_du_initiated_ue_context_modification_required(
+    const f1ap_ue_context_modification_required& request)
+{
+  const auto refuse = [this, &request](f1ap_cause_t cause) {
+    f1ap_ue_context_modification_required_outcome outcome;
+    outcome.ue_index  = request.ue_index;
+    outcome.confirmed = false;
+    outcome.cause     = cause;
+    f1ap->get_f1ap_ue_context_manager().handle_ue_context_modification_required_outcome(outcome);
+  };
+
+  cu_cp_ue* ue = ue_mng.find_du_ue(request.ue_index);
+  if (ue == nullptr or ue->get_rrc_ue() == nullptr) {
+    logger.warning("ue={}: Refusing DU initiated UE context modification. Cause: The UE has no RRC context",
+                   request.ue_index);
+    refuse(f1ap_cause_radio_network_t::unspecified);
+    return;
+  }
+
+  logger.debug("ue={}: Handling DU initiated UE context modification. Cause: {}", request.ue_index, request.cause);
+
+  // The routine runs in the task scheduler of the UE, after the procedures of the UE that run already.
+  if (not ue->get_task_sched().schedule_async_task(launch_async<du_initiated_ue_context_modification_routine>(
+          request, ue->get_ue_context(), f1ap->get_f1ap_ue_context_manager(), *ue->get_rrc_ue(), logger))) {
+    logger.warning("ue={}: Refusing DU initiated UE context modification. Cause: The task queue of the UE is full",
+                   request.ue_index);
+    refuse(f1ap_cause_radio_network_t::unspecified);
+  }
 }
 
 void du_processor_impl::handle_du_initiated_ue_context_release_request(const f1ap_ue_context_release_request& request)

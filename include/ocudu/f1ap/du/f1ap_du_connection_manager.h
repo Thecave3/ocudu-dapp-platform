@@ -103,9 +103,21 @@ struct f1ap_cell_to_be_modified {
   std::optional<gnb_du_sys_info> du_sys_info;
 };
 
+/// Service status of a cell of the DU, as per TS 38.473, Section 9.3.1.68.
+struct f1ap_cell_status {
+  /// NR CGI of the cell.
+  nr_cell_global_id_t nr_cgi;
+  /// Whether the cell serves UEs.
+  bool in_service = true;
+  /// Whether the cell is being switched off: it serves the UEs that it has and admits no new one.
+  bool switching_off_ongoing = false;
+};
+
 /// gNB-DU initiated Config Update as per TS 38.473, Section 8.2.4.
 struct gnbdu_config_update_request {
   std::vector<f1ap_cell_to_be_modified> cells_to_mod;
+  /// Cells Status List: the service status of cells whose status changed.
+  std::vector<f1ap_cell_status> cells_status;
 };
 
 struct gnbdu_config_update_response {

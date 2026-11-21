@@ -76,6 +76,8 @@ public:
   async_task<du_mac_sched_control_config_response>
   configure_ue_mac_scheduler(const du_mac_sched_control_config& reconf) override;
 
+  async_task<du_ue_rrc_config_change_response> configure_ue_rrc(const du_ue_rrc_config_change_request& req) override;
+
   du_param_config_response             handle_sync_operator_config(const du_param_config_request& req) override;
   void                                 handle_rrm_policy_commit(du_cell_index_t                                                cell_index,
                                                                 std::vector<du_cell_slice_reconfig_request::rrm_policy_config> policies) override;
@@ -84,6 +86,9 @@ public:
                                                               task_executor& continuation_exec) override;
 
   void handle_ntn_param_update(du_ntn_param_update_request req) override;
+
+  async_task<du_cell_admin_state_response> handle_cell_admin_state_request(const du_cell_admin_state_request& req,
+                                                                           task_executor& continuation_exec) override;
 
   f1ap_du_positioning_handler& get_positioning_handler() override { return *positioning_handler; }
 
@@ -115,6 +120,12 @@ private:
   ///
   /// Declared before the controller, which stops it as part of the DU stop and must therefore outlive it.
   std::unique_ptr<ocudu_ntn::ntn_configuration_manager> ntn_config_manager;
+
+  /// Locks a cell that is shutting down once its last UE is gone.
+  void watch_shutting_down_cell(du_cell_index_t cell_index);
+
+  /// Timers that check, per cell that is shutting down, whether its last UE is gone.
+  std::vector<unique_timer> shutdown_watch_timers;
 
   /// Handle to control the start and stop of the DU activity.
   du_manager_controller_impl controller;
