@@ -3,6 +3,7 @@
 
 #include "ocudu/e2/e2sm/rc_report_function_core.h"
 #include "e2sm_rc_asn1_packer.h"
+#include "e2sm_rc_query.h"
 #include "ocudu/asn1/asn1_dispatch.h"
 #include "ocudu/asn1/e2sm/e2sm.h"
 #include "ocudu/instrumentation/seams/seam_drain_worker.h"
@@ -240,6 +241,12 @@ private:
   rc_report_state& owner;
 };
 
+/// UE Information query that waits for the thread of the core, which holds the UEs.
+struct pending_query {
+  e2sm_rc_query    query;
+  query_completion on_answer;
+};
+
 /// One seam record that waits for the thread of the core.
 struct queued_event {
   seams::seam_id            seam = seams::seam_id::count;
@@ -247,6 +254,8 @@ struct queued_event {
   std::vector<uint8_t>      payload;
   /// Subscription of an on-demand report, when the event is one.
   uint64_t on_demand = 0;
+  /// Query to answer on the thread of the core, when the event is one.
+  std::shared_ptr<pending_query> query;
 };
 
 struct registered_subscription {
@@ -275,6 +284,7 @@ public:
 
   void shutdown()
   {
+    std::deque<queued_event> left;
     if (identity_tapped) {
       config.seams->remove_tap(identity_tap);
     }
@@ -293,6 +303,61 @@ public:
     if (worker.joinable()) {
       worker.join();
     }
+    {
+      std::lock_guard<std::mutex> lock(queue_mutex);
+      left.swap(queue);
+    }
+    // Every query is answered once, the ones that the core did not reach as well.
+    for (auto& event : left) {
+      if (event.query != nullptr) {
+        query_answer answer;
+        answer.cause  = query_refusal::info_unavailable;
+        answer.detail = "the RAN function stopped";
+        event.query->on_answer(std::move(answer));
+      }
+    }
+  }
+
+  /// Reads a UE Information query and answers it from the thread of the core.
+  void query(const query_request& request, query_completion on_answer)
+  {
+    static constexpr uint64_t served[] = {e2sm_rc_query_param::current_ue_id,
+                                          e2sm_rc_query_param::current_rrc_state,
+                                          e2sm_rc_query_param::cell_global_id};
+    query_answer              refusal;
+    auto                      parsed = e2sm_rc_read_query(request, e2sm_rc_query_style_ue_info, served, refusal);
+    if (not parsed.has_value()) {
+      on_answer(std::move(refusal));
+      return;
+    }
+    if (parsed->header.associated_ue_info_present) {
+      for (const auto& item : parsed->header.associated_ue_info.associated_ue_info_list) {
+        if (item.ue_type.type().value != associated_ue_info_item_s::ue_type_c_::types_opts::ue_type_choice_individual or
+            item.ue_type.ue_type_choice_individual().ran_param_testing.size() != 0) {
+          refusal.cause  = query_refusal::invalid_request;
+          refusal.detail = "only individual UEs without conditions are served in the associated UE information";
+          on_answer(std::move(refusal));
+          return;
+        }
+      }
+    }
+    auto pending = std::make_shared<pending_query>(pending_query{std::move(*parsed), std::move(on_answer)});
+    {
+      std::lock_guard<std::mutex> lock(queue_mutex);
+      if (not stopping and queue.size() < config.queue_records) {
+        queued_event event;
+        event.query = pending;
+        queue.push_back(std::move(event));
+        pending = nullptr;
+      }
+    }
+    if (pending != nullptr) {
+      refusal.cause  = query_refusal::info_unavailable;
+      refusal.detail = "the queue of the core is full";
+      pending->on_answer(std::move(refusal));
+      return;
+    }
+    queue_cv.notify_one();
   }
 
   /// Queues a record of a seam. Called by the drain worker.
@@ -404,6 +469,7 @@ private:
   void handle_procedure(seams::seam_id seam, uint64_t ue_index, uint8_t procedure, uint8_t event, uint8_t outcome);
   void handle_copy(const copy_rec& record, span<const uint8_t> octets);
   void report_on_demand(uint64_t id);
+  void answer_query(pending_query& pending);
 
   /// Encodes the UE ID of a UE as UEID-GNB, as per O-RAN.WG3.E2SM, Section 6.2.2.6.
   ue_id_c              make_ue_id(const ue_entry& ue) const;
@@ -538,6 +604,29 @@ void rc_report_state::build_definition()
   add_report(style_call_process_outcome, "Call Process Outcome", 2, style2_params);
   add_report(style_ue_information, "UE Information", 2, style4_params);
   add_report(style_on_demand, "On Demand Report", 5, style5_params);
+
+  // QUERY style of the UE Information: query header format 1, query definition format 1, query outcome format 2.
+  {
+    auto*                                query = new ran_function_definition_query_s;
+    ran_function_definition_query_item_s item;
+    item.ric_query_style_type = e2sm_rc_query_style_ue_info;
+    set_name(item.ric_query_style_name, "UE Information");
+    item.ric_query_hdr_format_type        = 1;
+    item.ric_query_definition_format_type = 1;
+    item.ric_query_outcome_format_type    = 2;
+    for (const auto& [id, name] :
+         {std::pair<uint64_t, const char*>{e2sm_rc_query_param::current_ue_id, "Current UE ID"},
+          std::pair<uint64_t, const char*>{e2sm_rc_query_param::current_rrc_state, "Current RRC State"},
+          std::pair<uint64_t, const char*>{e2sm_rc_query_param::cell_global_id, "Cell Global ID"}}) {
+      query_ran_param_item_s parameter;
+      parameter.ran_param_id = id;
+      set_name(parameter.ran_param_name, name);
+      item.ran_query_params_list.push_back(parameter);
+    }
+    query->ric_query_style_list.push_back(item);
+    ran_function.ran_function_definition_query.reset(query);
+    definition.query_styles.push_back(static_cast<uint16_t>(e2sm_rc_query_style_ue_info));
+  }
 
   definition.encoded = pack_octets(ran_function);
 }
@@ -730,6 +819,10 @@ void rc_report_state::handle(const queued_event& event)
 {
   if (event.on_demand != 0) {
     report_on_demand(event.on_demand);
+    return;
+  }
+  if (event.query != nullptr) {
+    answer_query(*event.query);
     return;
   }
   const auto read = [&event](auto& record) {
@@ -1096,6 +1189,87 @@ void rc_report_state::report_on_demand(uint64_t id)
   }
 }
 
+/// Returns true if a UE ID of the RIC names the UE: by its RAN UE ID, the CU-CP UE index, or else by its AMF UE NGAP
+/// ID.
+bool names_ue(const ue_id_c& id, const ue_entry& ue)
+{
+  if (id.type().value != ue_id_c::types_opts::gnb_ue_id) {
+    return false;
+  }
+  const auto& gnb = id.gnb_ue_id();
+  if (gnb.ran_ue_id_present) {
+    return gnb.ran_ue_id.to_number() == ue.cu_cp_ue_index;
+  }
+  return ue.amf_ue_ngap_id.has_value() and *ue.amf_ue_ngap_id == gnb.amf_ue_ngap_id;
+}
+
+void rc_report_state::answer_query(pending_query& pending)
+{
+  const e2sm_rc_query& query = pending.query;
+  query_answer         answer;
+  // The UEs of the answer, with the UE filter ID of the associated UE information that names each.
+  std::vector<std::pair<const ue_entry*, std::optional<uint32_t>>> selected;
+  if (query.header.associated_ue_info_present) {
+    for (const auto& item : query.header.associated_ue_info.associated_ue_info_list) {
+      const ue_id_c& id = item.ue_type.ue_type_choice_individual().ue_id;
+      auto           found =
+          std::find_if(ues.begin(), ues.end(), [&id](const auto& entry) { return names_ue(id, entry.second); });
+      if (found == ues.end()) {
+        answer.cause  = query_refusal::info_unavailable;
+        answer.detail = "the CU-CP does not know the UE of UE filter " + std::to_string(item.ue_filt_id);
+        pending.on_answer(std::move(answer));
+        return;
+      }
+      selected.emplace_back(&found->second, item.ue_filt_id);
+    }
+  } else {
+    for (const auto& [index, ue] : ues) {
+      selected.emplace_back(&ue, std::nullopt);
+    }
+  }
+
+  e2sm_rc_query_outcome_s outcome;
+  auto&                   format2  = outcome.ric_query_outcome_formats.set_query_outcome_format2();
+  bool                    complete = true;
+  for (const auto& [ue, filter] : selected) {
+    e2sm_rc_query_outcome_format2_item_ue_s item;
+    item.ue_id = make_ue_id(*ue);
+    if (filter.has_value()) {
+      item.ue_filt_id_present = true;
+      item.ue_filt_id         = *filter;
+    }
+    const auto add = [&item](uint64_t id) -> ran_param_value_c& {
+      item.ran_p_list.push_back({});
+      auto& value                        = item.ran_p_list.back();
+      value.ran_param_id                 = id;
+      value.ran_param_value_type_present = true;
+      auto& element                      = value.ran_param_value_type.set_ran_p_choice_elem_false();
+      element.ran_param_value_present    = true;
+      return element.ran_param_value;
+    };
+    for (const uint64_t parameter : query.params) {
+      if (parameter == e2sm_rc_query_param::current_ue_id) {
+        complete = add(parameter).set_value_oct_s().append(pack_octets(item.ue_id)) and complete;
+      } else if (parameter == e2sm_rc_query_param::current_rrc_state and ue->rrc_state.has_value()) {
+        add(parameter).set_value_int() = *ue->rrc_state;
+      } else if (parameter == e2sm_rc_query_param::cell_global_id) {
+        const auto cgi = make_cgi(*ue);
+        if (not cgi.empty()) {
+          complete = add(parameter).set_value_oct_s().append(cgi) and complete;
+        }
+      }
+    }
+    format2.ue_info_list.push_back(std::move(item));
+  }
+  answer.outcome = pack_octets(outcome);
+  if (not complete or answer.outcome.empty()) {
+    answer.outcome.clear();
+    answer.cause  = query_refusal::info_unavailable;
+    answer.detail = "the query outcome does not encode";
+  }
+  pending.on_answer(std::move(answer));
+}
+
 /// Subscription of the core.
 class rc_report_subscription final : public subscription
 {
@@ -1154,6 +1328,11 @@ public:
     }
     result.admitted = std::make_unique<rc_report_subscription>(state, id, style);
     return result;
+  }
+
+  void query(const query_request& request, query_completion on_answer) override
+  {
+    state->query(request, std::move(on_answer));
   }
 
   function_counters counters() const noexcept override { return state->counters(); }

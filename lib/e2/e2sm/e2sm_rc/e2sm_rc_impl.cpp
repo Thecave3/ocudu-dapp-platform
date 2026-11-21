@@ -6,10 +6,12 @@
 #include "e2sm_rc_impl.h"
 #include "e2sm_rc_control_service_impl.h"
 #include "e2sm_rc_node_info_report.h"
+#include "e2sm_rc_query.h"
 #include "ocudu/asn1/asn1_dispatch.h"
 #include "ocudu/asn1/e2sm/e2sm.h"
 #include "ocudu/e2/e2sm/e2sm.h"
 #include "ocudu/e2/e2sm/e2sm_core_adapter.h"
+#include <algorithm>
 
 using namespace asn1::e2ap;
 using namespace asn1::e2sm;
@@ -142,4 +144,57 @@ e2sm_rc_impl::get_e2sm_report_service(const ocudu::byte_buffer& action_definitio
     }
   }
   return get_e2sm_report_service(action_definition);
+}
+
+bool e2sm_rc_impl::serves_queries() const
+{
+  return (node_info != nullptr and node_info_query) or
+         (report_core != nullptr and not report_core->definition().query_styles.empty());
+}
+
+void e2sm_rc_impl::handle_ric_query(span<const uint8_t>   header,
+                                    span<const uint8_t>   definition,
+                                    e2sm_query_completion on_answer)
+{
+  const auto to_e2 = [](ran_functions::query_answer answer) {
+    e2sm_query_answer result;
+    result.success = answer.cause == ran_functions::query_refusal::none;
+    result.outcome = std::move(answer.outcome);
+    result.detail  = std::move(answer.detail);
+    if (not result.success) {
+      result.cause = e2sm_rc_query_failure_cause(answer.cause);
+    }
+    return result;
+  };
+  ran_functions::query_request request;
+  request.header     = header;
+  request.definition = definition;
+
+  std::string detail;
+  const auto  query_header = e2sm_rc_read_query_header(header, detail);
+  if (not query_header.has_value()) {
+    ran_functions::query_answer refusal;
+    refusal.cause  = ran_functions::query_refusal::invalid_request;
+    refusal.detail = detail;
+    on_answer(to_e2(std::move(refusal)));
+    return;
+  }
+  const int64_t style = query_header->ric_style_type;
+  if (style == e2sm_rc_query_style_node_info and node_info != nullptr and node_info_query) {
+    on_answer(to_e2(e2sm_rc_answer_node_info_query(request, node_info->cells())));
+    return;
+  }
+  if (report_core != nullptr) {
+    const auto& styles = report_core->definition().query_styles;
+    if (std::find(styles.begin(), styles.end(), style) != styles.end()) {
+      report_core->query(request, [on_answer = std::move(on_answer), to_e2](ran_functions::query_answer answer) {
+        on_answer(to_e2(std::move(answer)));
+      });
+      return;
+    }
+  }
+  ran_functions::query_answer refusal;
+  refusal.cause  = ran_functions::query_refusal::style_not_supported;
+  refusal.detail = "QUERY style " + std::to_string(style) + " is not served";
+  on_answer(to_e2(std::move(refusal)));
 }

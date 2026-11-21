@@ -85,8 +85,9 @@ struct e2sm_rc_slice_quota_control : odu::du_mac_sched_control_config {
 
 /// \brief Executor of E2SM-RC CONTROL style 2 action 6, slice-level PRB quota.
 ///
-/// The UE of the control header has to be a UE of the DU. The quota applies to the slices that the RRM policy
-/// members name, in every cell of the DU, through the slice policy core that E2SM-CCC and the E3 agent also use.
+/// The quota applies to the slices that the RRM policy members name, in every cell of the DU, through the slice
+/// policy core that E2SM-CCC and the E3 agent also use. The UE of the control header selects nothing: it need not be a
+/// UE of the DU.
 class e2sm_rc_control_action_2_6_du_executor : public e2sm_rc_control_action_du_executor_base
 {
 public:

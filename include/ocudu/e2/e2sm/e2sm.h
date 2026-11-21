@@ -5,6 +5,7 @@
 
 #pragma once
 
+#include "ocudu/adt/span.h"
 #include "ocudu/asn1/e2ap/e2ap.h"
 #include "ocudu/asn1/e2ap/e2ap_pdu_contents.h"
 #include "ocudu/asn1/e2sm/e2sm.h"
@@ -14,6 +15,7 @@
 #include "ocudu/e2/e2_messages.h"
 #include "ocudu/scheduler/slot_control/slot_time.h"
 #include "ocudu/support/async/async_task.h"
+#include <functional>
 #include <map>
 #include <optional>
 #include <variant>
@@ -52,11 +54,16 @@ struct e2sm_ric_control_request {
   std::vector<uint8_t> ctrl_hdr_octets;
   /// Encoded RIC Control Message, for a service model whose core decodes it.
   std::vector<uint8_t> ctrl_msg_octets;
-  /// \brief Index of the Near-RT RIC that sent the control, among the RICs of the node (E2M-02).
+  /// \brief Index of the Near-RT RIC that sent the control, among the RICs of the node.
   ///
   /// The RIC Control procedure sets it. An executor names the RIC with it in the control that it hands to a core, so
   /// that the core tells the controls of several RICs apart (\c ran_functions::control_origin::peer).
   unsigned ric_index = 0;
+  /// \brief False when the service model could not decode the header or the message of the request.
+  ///
+  /// The RIC Control procedure refuses such a request before it selects a control service, so that no part of a
+  /// partly decoded header or message is acted upon.
+  bool decoded = true;
 };
 
 struct e2sm_ric_control_response {
@@ -75,9 +82,25 @@ struct e2sm_ric_control_response {
   /// Slot at which the control took effect, for a service model that applies its controls at a slot.
   std::optional<slot_time> applied_slot;
   /// \brief What the core said of the outcome, for the audit log: the reason of a refusal, or the controls of other
-  /// peers that the control overrode or that hold what it named (E2M-02). Empty: nothing to add.
+  /// peers that the control overrode or that hold what it named. Empty: nothing to add.
   std::string detail;
 };
+
+/// Answer of a service model to a RIC Query.
+struct e2sm_query_answer {
+  bool success = false;
+  /// Encoded RIC Query Outcome, when the query is answered.
+  std::vector<uint8_t> outcome;
+  /// Cause of the RIC QUERY FAILURE, when the query is refused.
+  asn1::e2ap::cause_c cause;
+  /// Reason of a refusal, for the log.
+  std::string detail;
+};
+
+/// \brief Receiver of the answer to one RIC Query.
+///
+/// The service model calls it exactly once, during \c e2sm_interface::handle_ric_query() or later from any thread.
+using e2sm_query_completion = std::function<void(e2sm_query_answer)>;
 
 /// RIC control action executor maps an control action request to the proper stack functions.
 class e2sm_control_action_executor
@@ -145,7 +168,7 @@ protected:
 /// message takes less than the remainder.
 constexpr size_t e2sm_maximum_report_bytes = 65535 - 512;
 
-/// What became of one report of an action that asked for delivery by reference (E2M-06).
+/// What became of one report of an action that asked for delivery by reference.
 struct e2sm_bulk_outcome {
   /// RIC Indication Header to send: OCUDU-BulkIndicationHeader around the header of the service model. Empty when it
   /// cannot be encoded.
@@ -154,7 +177,7 @@ struct e2sm_bulk_outcome {
   bool by_reference = false;
 };
 
-/// \brief Delivery by reference of the reports of one action (E2M-06).
+/// \brief Delivery by reference of the reports of one action.
 ///
 /// Safe from any thread but a radio one. The service model calls it from the thread that makes its reports.
 class e2sm_bulk_delivery
@@ -189,7 +212,7 @@ public:
   }
   /// Counts a report that the service model made and could not hand to the E2 executor. Safe from any thread.
   virtual void count_dropped() noexcept {}
-  /// \brief Returns the delivery by reference of the action, or nullptr when the RIC did not ask for it (E2M-06).
+  /// \brief Returns the delivery by reference of the action, or nullptr when the RIC did not ask for it.
   ///
   /// A service model that delivers by reference hands each report to it and sends what it returns with
   /// \c send_bulk_report_made_at(). Any other report of such an action travels in band, its header wrapped by the
@@ -257,6 +280,10 @@ public:
   /// whose content is not served with control-message-invalid. The default leaves both to
   /// \c control_request_supported().
   virtual bool control_action_served(const e2sm_ric_control_request& req) { return true; }
+  /// \brief Returns the RIC Style Types of the CONTROL services that a request of the service runs, besides its own.
+  ///
+  /// The RIC Control procedure checks that the role of the RIC grants each of them. The default names none.
+  virtual std::vector<uint32_t> indicated_styles(const e2sm_ric_control_request& req) const { return {}; }
   /// \brief trigger execution of the RIC control action.
   /// \param[in] req is a RIC control action request (with control header and message).
   /// \return Returns RIC control response.
@@ -387,5 +414,23 @@ public:
   /// A service model releases what the RIC held through its controls, for example the logical channels that the
   /// RIC scheduled, so that another RIC or the node can take them at once.
   virtual void on_ric_disconnected() {}
+
+  /// Returns true if the RAN function serves a QUERY service.
+  virtual bool serves_queries() const { return false; }
+
+  /// \brief Answers a RIC Query of the RAN function, as per O-RAN.WG3.TS.E2AP.
+  ///
+  /// The function answers through \c on_answer exactly once. The default refuses every query with the cause RAN
+  /// function not supported.
+  virtual void
+  handle_ric_query(span<const uint8_t> header, span<const uint8_t> definition, e2sm_query_completion on_answer)
+  {
+    static_cast<void>(header);
+    static_cast<void>(definition);
+    e2sm_query_answer answer;
+    answer.cause.set_ric_service() = asn1::e2ap::cause_ric_service_e::ran_function_not_supported;
+    answer.detail                  = "the RAN function has no QUERY service";
+    on_answer(std::move(answer));
+  }
 };
 } // namespace ocudu

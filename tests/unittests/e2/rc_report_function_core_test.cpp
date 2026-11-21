@@ -701,3 +701,178 @@ TEST_F(rc_report_function_core_test, removing_the_e2_subscription_ends_the_repor
   settle();
   EXPECT_TRUE(e2_indications().empty());
 }
+
+// QUERY style 2, UE Information.
+
+namespace {
+
+/// Query header format 1 of a style, naming the UEs of the given RAN UE IDs with filter IDs 1, 2 and on.
+std::vector<uint8_t> query_header_of(int64_t style, std::initializer_list<uint64_t> ran_ue_ids = {})
+{
+  e2sm_rc_query_hdr_s header;
+  auto&               format1 = header.ric_query_hdr_formats.query_hdr_format1();
+  format1.ric_style_type      = style;
+  uint32_t filter             = 1;
+  for (const uint64_t id : ran_ue_ids) {
+    format1.associated_ue_info_present = true;
+    associated_ue_info_item_s item;
+    item.ue_filt_id = filter++;
+    auto& gnb       = item.ue_type.set_ue_type_choice_individual().ue_id.set_gnb_ue_id();
+    gnb.guami.amf_region_id.from_number(0);
+    gnb.ran_ue_id_present = true;
+    gnb.ran_ue_id.from_number(id);
+    format1.associated_ue_info.associated_ue_info_list.push_back(item);
+  }
+  return pack_e2sm(header);
+}
+
+/// Query definition format 1 that asks for the given RAN parameters.
+std::vector<uint8_t> query_definition_of(std::initializer_list<uint64_t> params)
+{
+  e2sm_rc_query_definition_s definition;
+  for (const uint64_t id : params) {
+    e2sm_rc_query_definition_format1_item_s item;
+    item.ran_param_id = id;
+    definition.ric_query_definition_formats.query_request_format1().ran_p_list.push_back(item);
+  }
+  return pack_e2sm(definition);
+}
+
+/// Announces a UE of the CU-CP through seam ue.identity.
+void announce_ue(uint64_t index, uint16_t crnti)
+{
+  seams::ue_identity_record identity{};
+  identity.source = seams::ue_identity_record::source_cu_cp;
+  identity.event  = seams::ue_identity_record::event_add;
+  identity.valid  = seams::ue_identity_record::valid_cu_cp_ue_index | seams::ue_identity_record::valid_crnti |
+                   seams::ue_identity_record::valid_plmn | seams::ue_identity_record::valid_nci;
+  identity.cu_cp_ue_index = index;
+  identity.crnti          = crnti;
+  identity.plmn_bcd       = 0x00f110;
+  identity.nci            = 0x19b0;
+  OCUDU_SEAM(ue_identity, seams::emit(identity));
+}
+
+} // namespace
+
+TEST_F(rc_report_function_core_test, the_core_advertises_the_ue_information_query)
+{
+  EXPECT_EQ(core->definition().query_styles, (std::vector<uint16_t>{2}));
+  const auto from_e2 = e2_definition();
+  ASSERT_TRUE(from_e2.ran_function_definition_query.is_present());
+  const auto& styles = from_e2.ran_function_definition_query->ric_query_style_list;
+  ASSERT_EQ(styles.size(), 1U);
+  EXPECT_EQ(styles[0].ric_query_style_type, 2);
+  EXPECT_EQ(styles[0].ric_query_style_name.to_string(), "UE Information");
+  EXPECT_EQ(styles[0].ric_query_hdr_format_type, 1);
+  EXPECT_EQ(styles[0].ric_query_definition_format_type, 1);
+  EXPECT_EQ(styles[0].ric_query_outcome_format_type, 2);
+  std::vector<uint64_t> params;
+  for (const auto& item : styles[0].ran_query_params_list) {
+    params.push_back(item.ran_param_id);
+  }
+  EXPECT_EQ(params, (std::vector<uint64_t>{1, 3, 6}));
+}
+
+TEST_F(rc_report_function_core_test, a_ue_information_query_answers_with_the_ues_of_the_cu_cp)
+{
+  announce_ue(21, 0x4611);
+  announce_ue(22, 0x4612);
+  settle();
+
+  const auto ask = [this](const std::vector<uint8_t>& header, const std::vector<uint8_t>& definition) {
+    e2_message msg;
+    msg.pdu.set_init_msg().load_info_obj(ASN1_E2AP_ID_RIC_QUERY);
+    ric_query_request_s& req             = msg.pdu.init_msg().value.ric_query_request();
+    req->ric_request_id.ric_requestor_id = 9;
+    req->ran_function_id                 = rc_function_id;
+    req->ric_query_hdr                   = byte_buffer::create(header).value();
+    req->ric_query_definition            = byte_buffer::create(definition).value();
+    client.tx_pdus.clear();
+    rx(msg);
+    EXPECT_TRUE(wait_for([this]() { return not client.tx_pdus.empty(); }));
+    return client.tx_pdus.empty() ? e2_message{} : client.tx_pdus.back();
+  };
+
+  // Every UE, with the RAN parameters that the definition names.
+  e2_message answer = ask(query_header_of(2), query_definition_of({1, 3, 6}));
+  ASSERT_EQ(answer.pdu.type().value, e2ap_pdu_c::types_opts::successful_outcome);
+  const ric_query_resp_s& resp = answer.pdu.successful_outcome().value.ric_query_resp();
+  EXPECT_EQ(resp->ric_request_id.ric_requestor_id, 9U);
+  EXPECT_EQ(resp->ran_function_id, rc_function_id);
+  auto outcome = unpack_e2sm<e2sm_rc_query_outcome_s>(to_octets(resp->ric_query_outcome));
+  ASSERT_EQ(outcome.ric_query_outcome_formats.type().value,
+            e2sm_rc_query_outcome_s::ric_query_outcome_formats_c_::types_opts::query_outcome_format2);
+  const auto& ues = outcome.ric_query_outcome_formats.query_outcome_format2().ue_info_list;
+  ASSERT_EQ(ues.size(), 2U);
+  for (unsigned i = 0; i != 2; ++i) {
+    EXPECT_EQ(ues[i].ue_id.gnb_ue_id().ran_ue_id.to_number(), 21U + i);
+    EXPECT_FALSE(ues[i].ue_filt_id_present);
+    std::set<uint64_t> params;
+    for (const auto& item : ues[i].ran_p_list) {
+      params.insert(item.ran_param_id);
+      if (item.ran_param_id == 1) {
+        // The current UE ID is the UE ID of the item.
+        EXPECT_EQ(to_octets(item.ran_param_value_type.ran_p_choice_elem_false().ran_param_value.value_oct_s()),
+                  pack_e2sm(ues[i].ue_id));
+      }
+      if (item.ran_param_id == 6) {
+        const auto cgi = unpack_e2sm<cgi_c>(
+            to_octets(item.ran_param_value_type.ran_p_choice_elem_false().ran_param_value.value_oct_s()));
+        EXPECT_EQ(cgi.nr_cgi().nr_cell_id.to_number(), 0x19b0U);
+      }
+    }
+    // No procedure told the RRC state of the UEs: the parameter is left out.
+    EXPECT_EQ(params, (std::set<uint64_t>{1, 6}));
+  }
+
+  // One UE, named by its RAN UE ID: the item carries the UE filter ID of the header.
+  answer = ask(query_header_of(2, {22}), query_definition_of({1}));
+  ASSERT_EQ(answer.pdu.type().value, e2ap_pdu_c::types_opts::successful_outcome);
+  outcome = unpack_e2sm<e2sm_rc_query_outcome_s>(
+      to_octets(answer.pdu.successful_outcome().value.ric_query_resp()->ric_query_outcome));
+  const auto& one = outcome.ric_query_outcome_formats.query_outcome_format2().ue_info_list;
+  ASSERT_EQ(one.size(), 1U);
+  EXPECT_EQ(one[0].ue_id.gnb_ue_id().ran_ue_id.to_number(), 22U);
+  ASSERT_TRUE(one[0].ue_filt_id_present);
+  EXPECT_EQ(one[0].ue_filt_id, 1U);
+}
+
+TEST_F(rc_report_function_core_test, ue_information_queries_that_cannot_be_answered_are_refused)
+{
+  announce_ue(31, 0x4621);
+  settle();
+
+  const auto refused_with = [this](const std::vector<uint8_t>& header, const std::vector<uint8_t>& definition) {
+    e2_message msg;
+    msg.pdu.set_init_msg().load_info_obj(ASN1_E2AP_ID_RIC_QUERY);
+    ric_query_request_s& req             = msg.pdu.init_msg().value.ric_query_request();
+    req->ric_request_id.ric_requestor_id = 10;
+    req->ran_function_id                 = rc_function_id;
+    req->ric_query_hdr                   = byte_buffer::create(header).value();
+    req->ric_query_definition            = byte_buffer::create(definition).value();
+    client.tx_pdus.clear();
+    rx(msg);
+    EXPECT_TRUE(wait_for([this]() { return not client.tx_pdus.empty(); }));
+    if (client.tx_pdus.empty() or
+        client.tx_pdus.back().pdu.type().value != e2ap_pdu_c::types_opts::unsuccessful_outcome) {
+      ADD_FAILURE() << "the query is not refused";
+      return cause_ric_request_e::nulltype;
+    }
+    const ric_query_fail_s& fail = client.tx_pdus.back().pdu.unsuccessful_outcome().value.ric_query_fail();
+    EXPECT_EQ(fail->ric_request_id.ric_requestor_id, 10U);
+    EXPECT_EQ(fail->cause.type().value, cause_c::types_opts::ric_request);
+    return fail->cause.ric_request().value;
+  };
+
+  // A UE that the CU-CP does not know.
+  EXPECT_EQ(refused_with(query_header_of(2, {31, 77}), query_definition_of({1})),
+            cause_ric_request_e::requested_info_unavailable);
+  // A style that the CU-CP does not serve: style 1, E2 Node Information, is served by the DU.
+  EXPECT_EQ(refused_with(query_header_of(1), query_definition_of({1})), cause_ric_request_e::action_not_supported);
+  // A RAN parameter that the style does not serve.
+  EXPECT_EQ(refused_with(query_header_of(2), query_definition_of({202})), cause_ric_request_e::invalid_info_request);
+  // A header or a definition that does not decode.
+  EXPECT_EQ(refused_with({0xff}, query_definition_of({1})), cause_ric_request_e::invalid_info_request);
+  EXPECT_EQ(refused_with(query_header_of(2), {}), cause_ric_request_e::invalid_info_request);
+}

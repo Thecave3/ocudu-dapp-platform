@@ -65,6 +65,7 @@ set(SOURCES
         e2sm/e2sm_rc/rc_report_function_core.cpp
         e2sm/e2sm_rc/e2sm_rc_node_info.cpp
         e2sm/e2sm_rc/e2sm_rc_node_info_report.cpp
+        e2sm/e2sm_rc/e2sm_rc_query.cpp
         e2sm/e2sm_manager.cpp
         e2sm/e2sm_slice_policy.cpp
         e2sm/e2sm_kpm/e2sm_kpm_utils.cpp
@@ -82,7 +83,7 @@ target_link_libraries(ocudu_e2 e2ap_asn1 e2sm_ccc_asn1 f1ap_asn1 ocudu_llc_servi
 
 target_include_directories(ocudu_e2 PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 
-# Bulk plane of the E2 agent for co-located Near-RT RICs (E2M-06): the regions and the data channel of the dApp library.
+# Bulk plane of the E2 agent for co-located Near-RT RICs: the regions and the data channel of the dApp library.
 if (ENABLE_DAPP)
   add_library(ocudu_e2_bulk STATIC bulk/e2_bulk_plane.cpp)
   target_link_libraries(ocudu_e2_bulk ocudu_dapp_data_channel ocudu_support)

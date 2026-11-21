@@ -472,18 +472,94 @@ void e2_impl::handle_ric_service_query(const ric_service_query_s& msg)
 
 void e2_impl::handle_ric_query_request(const ric_query_request_s& msg)
 {
-  e2_message answer;
-  answer.pdu.set_unsuccessful_outcome().load_info_obj(ASN1_E2AP_ID_RIC_QUERY);
-  ric_query_fail_s& fail = answer.pdu.unsuccessful_outcome().value.ric_query_fail();
-  fail->ric_request_id   = msg->ric_request_id;
-  fail->ran_function_id  = msg->ran_function_id;
-  if (e2sm_mngr.get_e2sm_interface(msg->ran_function_id) == nullptr) {
-    fail->cause.set_ric_request() = cause_ric_request_e::ran_function_id_invalid;
-  } else {
-    // The service models of the node define no query.
-    fail->cause.set_ric_service() = cause_ric_service_e::ran_function_not_supported;
+  if (tx_pdu_notifier == nullptr) {
+    return;
   }
-  logger.info("Sending RIC QUERY FAILURE: cause={}", get_cause_str(fail->cause));
+  const ric_request_id_s request_id      = msg->ric_request_id;
+  const uint16_t         ran_function_id = msg->ran_function_id;
+  const auto             refuse          = [this, &request_id, ran_function_id](const cause_c& cause) {
+    send_ric_query_answer(request_id, ran_function_id, cause, {});
+  };
+
+  // The authority model has no grant of its own for queries: a query reads the state of the node as a subscription
+  // does, and the role of the RIC grants it as it grants the subscriptions to the RAN function.
+  if (not authority.grant.may_use(ran_function_id)) {
+    logger.warning("RIC Query refused: the role of the Near-RT RIC does not grant RAN function {}", ran_function_id);
+    authority.refuse(ran_functions::audit_event::subscription_refused,
+                     ran_functions::audit_refusal::function_not_granted,
+                     ran_function_id,
+                     0,
+                     "RIC Query: the role of the RIC does not grant this RAN function");
+    // O-RAN.WG3.TS.E2AP has no cause for authority: the configuration of the node, which O&M sets, refuses it.
+    cause_c cause;
+    cause.set_misc() = cause_misc_e::om_intervention;
+    refuse(cause);
+    return;
+  }
+  e2sm_interface* e2sm_iface = e2sm_mngr.get_e2sm_interface(ran_function_id);
+  if (e2sm_iface == nullptr) {
+    cause_c cause;
+    cause.set_ric_request() = cause_ric_request_e::ran_function_id_invalid;
+    refuse(cause);
+    return;
+  }
+  if (not e2sm_iface->serves_queries()) {
+    cause_c cause;
+    cause.set_ric_service() = cause_ric_service_e::ran_function_not_supported;
+    refuse(cause);
+    return;
+  }
+
+  // The service model may answer from another thread: the answer is sent from the E2 executor, if the agent is still
+  // there.
+  const std::vector<uint8_t> header(msg->ric_query_hdr.begin(), msg->ric_query_hdr.end());
+  const std::vector<uint8_t> definition(msg->ric_query_definition.begin(), msg->ric_query_definition.end());
+  e2sm_iface->handle_ric_query(
+      header, definition, [this, agent_alive = alive, request_id, ran_function_id](e2sm_query_answer answer) {
+        if (not ctrl_exec.defer([this, agent_alive, request_id, ran_function_id, answer = std::move(answer)]() {
+              if (not agent_alive->load()) {
+                return;
+              }
+              if (not answer.success) {
+                logger.info("RIC Query of RAN function {} refused: {}", ran_function_id, answer.detail);
+              }
+              send_ric_query_answer(
+                  request_id, ran_function_id, answer.cause, answer.success ? &answer.outcome : nullptr);
+            })) {
+          logger.warning("RIC Query of RAN function {} not answered: the E2 executor is full", ran_function_id);
+        }
+      });
+}
+
+void e2_impl::send_ric_query_answer(const ric_request_id_s&     request_id,
+                                    uint16_t                    ran_function_id,
+                                    const cause_c&              cause,
+                                    const std::vector<uint8_t>* outcome)
+{
+  if (tx_pdu_notifier == nullptr) {
+    logger.info("No RIC QUERY answer sent: the E2 TNL association is down");
+    return;
+  }
+  e2_message answer;
+  if (outcome != nullptr) {
+    answer.pdu.set_successful_outcome().load_info_obj(ASN1_E2AP_ID_RIC_QUERY);
+    ric_query_resp_s& resp = answer.pdu.successful_outcome().value.ric_query_resp();
+    resp->ric_request_id   = request_id;
+    resp->ran_function_id  = ran_function_id;
+    if (not resp->ric_query_outcome.resize(outcome->size())) {
+      logger.warning("RIC Query of RAN function {} not answered: no buffer for its outcome", ran_function_id);
+      return;
+    }
+    std::copy(outcome->begin(), outcome->end(), resp->ric_query_outcome.begin());
+    logger.info("Sending RIC QUERY RESPONSE of RAN function {}", ran_function_id);
+  } else {
+    answer.pdu.set_unsuccessful_outcome().load_info_obj(ASN1_E2AP_ID_RIC_QUERY);
+    ric_query_fail_s& fail = answer.pdu.unsuccessful_outcome().value.ric_query_fail();
+    fail->ric_request_id   = request_id;
+    fail->ran_function_id  = ran_function_id;
+    fail->cause            = cause;
+    logger.info("Sending RIC QUERY FAILURE: cause={}", get_cause_str(fail->cause));
+  }
   tx_pdu_notifier->on_new_message(answer);
 }
 

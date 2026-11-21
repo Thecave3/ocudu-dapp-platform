@@ -38,6 +38,8 @@ public:
 private:
   /// Counts the control in the counters of the RAN functions of the node.
   void count_control(bool executed, std::optional<slot_time> applied_slot) const noexcept;
+  /// Returns true if the role of the RIC grants every style whose actions the control service runs for the request.
+  bool indicated_styles_granted() const;
   /// Records a refusal of the control in the audit log.
   void audit_refusal(const char*                  detail,
                      ran_functions::audit_refusal kind = ran_functions::audit_refusal::other) const noexcept;

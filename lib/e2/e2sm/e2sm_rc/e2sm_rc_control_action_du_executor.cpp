@@ -303,34 +303,32 @@ e2sm_rc_control_action_2_6_du_executor::execute_ric_control_action(const e2sm_ri
     cause.set_ric_request().value = cause_ric_request_e::options::ctrl_msg_invalid;
     return return_ctrl_failure(req, cause);
   }
-  // If empty request, return failure.
+  // A control without a policy, a policy without a member or without its three PRB ratios is a control message that
+  // the action cannot execute: it is invalid, as the other content errors of the message.
+  cause_c invalid;
+  invalid.set_ric_request().value = cause_ric_request_e::options::ctrl_msg_invalid;
   if (ctrl_config.rrm_policy_ratio_list.empty()) {
-    return return_ctrl_failure(req);
+    logger.info("E2SM-RC Slice-level PRB quota Control Request refused: it holds no RRM Policy Ratio Group");
+    return return_ctrl_failure(req, invalid);
   }
-  // If any policy is missing members, return failure.
   for (const auto& policy : ctrl_config.rrm_policy_ratio_list) {
-    if (policy.policy_members_list.empty()) {
-      return return_ctrl_failure(req);
-    }
-  }
-  // If PRB quota not provided, return failure.
-  for (const auto& policy : ctrl_config.rrm_policy_ratio_list) {
-    if (!policy.minimum_ratio.has_value()) {
-      return return_ctrl_failure(req);
-    }
-    if (!policy.maximum_ratio.has_value()) {
-      return return_ctrl_failure(req);
-    }
-    if (!policy.dedicated_ratio.has_value()) {
-      return return_ctrl_failure(req);
+    if (policy.policy_members_list.empty() or not policy.minimum_ratio.has_value() or
+        not policy.maximum_ratio.has_value() or not policy.dedicated_ratio.has_value()) {
+      logger.info("E2SM-RC Slice-level PRB quota Control Request refused: an RRM Policy Ratio Group lacks its members "
+                  "or one of its PRB ratios");
+      return return_ctrl_failure(req, invalid);
     }
   }
 
   // Log received control request.
   fmt::memory_buffer log_buffer;
-  fmt::format_to(std::back_inserter(log_buffer),
-                 "Slice-level PRB quota Control Request for UE gNB-DU-UE-F1AP-ID={}:\n",
-                 to_underlying(ctrl_config.ue_id));
+  if (ctrl_config.ue_id != gnb_du_ue_f1ap_id_t::invalid) {
+    fmt::format_to(std::back_inserter(log_buffer),
+                   "Slice-level PRB quota Control Request for UE gNB-DU-UE-F1AP-ID={}:\n",
+                   to_underlying(ctrl_config.ue_id));
+  } else {
+    fmt::format_to(std::back_inserter(log_buffer), "Slice-level PRB quota Control Request:\n");
+  }
   fmt::format_to(std::back_inserter(log_buffer), "RRM Policy Ratio Group:\n");
   for (const auto& rrm_policy_ratio : ctrl_config.rrm_policy_ratio_list) {
     fmt::format_to(std::back_inserter(log_buffer), " RRM Policy:\n");
@@ -398,16 +396,23 @@ e2sm_rc_control_action_2_6_du_executor::convert_to_du_config_request(const e2sm_
   const e2sm_rc_ctrl_msg_format1_s& ctrl_msg =
       std::get<e2sm_rc_ctrl_msg_s>(e2sm_req_.request_ctrl_msg).ric_ctrl_msg_formats.ctrl_msg_format1();
 
-  if (ctrl_hdr.ue_id.type() != ue_id_c::types_opts::gnb_du_ue_id) {
-    return {};
-  }
-  uint64_t gnb_cu_ue_f1ap_id = ctrl_hdr.ue_id.gnb_du_ue_id().gnb_cu_ue_f1ap_id;
-  ctrl_config.ue_id          = f1ap_ue_id_provider.get_gnb_du_ue_f1ap_id(int_to_gnb_cu_ue_f1ap_id(gnb_cu_ue_f1ap_id));
-
-  if (ctrl_config.ue_id == gnb_du_ue_f1ap_id_t::invalid) {
-    logger.info("Slice-level PRB quota Control Request received but UE not found, gNB-CU-UE-F1AP-ID={}",
-                gnb_cu_ue_f1ap_id);
-    return {};
+  // The UE ID of E2SM-RC Control Header Format 1 is mandatory, but a slice-level PRB quota applies to slices, in every
+  // cell of the DU, and selects no UE. The UE that the header names, of any type, may be gone, or may never have been
+  // a UE of the DU: the quota is applied all the same.
+  uint64_t gnb_cu_ue_f1ap_id = 0;
+  ctrl_config.ue_id          = gnb_du_ue_f1ap_id_t::invalid;
+  if (ctrl_hdr.ue_id.type() == ue_id_c::types_opts::gnb_du_ue_id) {
+    gnb_cu_ue_f1ap_id = ctrl_hdr.ue_id.gnb_du_ue_id().gnb_cu_ue_f1ap_id;
+    ctrl_config.ue_id = f1ap_ue_id_provider.get_gnb_du_ue_f1ap_id(int_to_gnb_cu_ue_f1ap_id(gnb_cu_ue_f1ap_id));
+    if (ctrl_config.ue_id == gnb_du_ue_f1ap_id_t::invalid) {
+      logger.info("Slice-level PRB quota Control Request names a UE that the DU does not have, gNB-CU-UE-F1AP-ID={}: "
+                  "the quota applies to its slices regardless",
+                  gnb_cu_ue_f1ap_id);
+    }
+  } else {
+    logger.info("Slice-level PRB quota Control Request names a UE by a {} ID: the quota applies to its slices "
+                "regardless",
+                ctrl_hdr.ue_id.type().to_string());
   }
 
   // Use a lambda to define the template function in parse_ran_parameter_value

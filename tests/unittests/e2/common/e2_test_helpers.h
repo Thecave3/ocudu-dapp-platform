@@ -630,9 +630,15 @@ public:
   }
   gnb_du_ue_f1ap_id_t get_gnb_du_ue_f1ap_id(const gnb_cu_ue_f1ap_id_t& gnb_cu_ue_f1ap_id) override
   {
+    if (not ues_present) {
+      return gnb_du_ue_f1ap_id_t::invalid;
+    }
     gnb_du_ue_f1ap_id_t gnb_du_ue_f1ap_id = int_to_gnb_du_ue_f1ap_id(to_underlying(gnb_cu_ue_f1ap_id));
     return gnb_du_ue_f1ap_id;
   }
+
+  /// Whether the DU has the UEs that a gNB-CU UE F1AP ID names.
+  bool ues_present = true;
 
   du_ue_index_t get_ue_index(const gnb_du_ue_f1ap_id_t& gnb_du_ue_f1ap_id) override
   {
@@ -1582,12 +1588,19 @@ class e2_test_setup : public e2_test_base
     auto e2sm_rc_control_service_style4 = std::make_unique<e2sm_rc_control_service>(4);
     e2sm_rc_control_service_style4->add_e2sm_rc_control_action_executor(
         std::make_unique<e2sm_rc_control_action_4_4_cu_executor>(*cu_rc_param_configurator));
+    // CONTROL style 255, Multiple Actions Control, over the three styles.
+    auto e2sm_rc_control_service_style255 = std::make_unique<e2sm_rc_control_service_style_255>();
+    e2sm_rc_control_service_style255->add_indicated_style(*e2sm_rc_control_service_style2);
+    e2sm_rc_control_service_style255->add_indicated_style(*e2sm_rc_control_service_style3);
+    e2sm_rc_control_service_style255->add_indicated_style(*e2sm_rc_control_service_style4);
     e2sm_rc_packer->add_e2sm_control_service(e2sm_rc_control_service_style2.get());
     e2sm_rc_packer->add_e2sm_control_service(e2sm_rc_control_service_style3.get());
     e2sm_rc_packer->add_e2sm_control_service(e2sm_rc_control_service_style4.get());
+    e2sm_rc_packer->add_e2sm_control_service(e2sm_rc_control_service_style255.get());
     e2sm_rc_iface->add_e2sm_control_service(std::move(e2sm_rc_control_service_style2));
     e2sm_rc_iface->add_e2sm_control_service(std::move(e2sm_rc_control_service_style3));
     e2sm_rc_iface->add_e2sm_control_service(std::move(e2sm_rc_control_service_style4));
+    e2sm_rc_iface->add_e2sm_control_service(std::move(e2sm_rc_control_service_style255));
     e2sm_mngr = std::make_unique<e2sm_manager>(test_logger);
     e2sm_mngr->add_e2sm_service(e2sm_kpm_asn1_packer::oid, std::move(e2sm_kpm_iface));
     e2sm_mngr->add_e2sm_service("1.3.6.1.4.1.53148.1.1.2.3", std::move(e2sm_rc_iface));
