@@ -7,6 +7,7 @@
 #include "pusch_processor_impl.h"
 #include "ocudu/adt/format.h"
 #include "ocudu/phy/upper/dmrs_mapping.h"
+#include "ocudu/ran/dmrs/dmrs.h"
 #include "ocudu/ran/transform_precoding/transform_precoding_helpers.h"
 #include "ocudu/ran/uci/uci_constants.h"
 #include "ocudu/ran/uci/uci_formatters.h"
@@ -78,6 +79,16 @@ static error_type<std::string> is_ue_valid(const pusch_processor::ue_grant&     
   } else if (nof_layers != 1) {
     // Transform precoding only supports a single layer.
     return make_unexpected("Transform precoding is only possible with one layer.");
+  }
+
+  if ((ue.uci.nof_harq_ack > uci_constants::MAX_NOF_HARQ_BITS) ||
+      (ue.uci.nof_csi_part1 > uci_constants::MAX_NOF_CSI_PART1_OR_PART2_BITS)) {
+    return make_unexpected(
+        fmt::format("UCI field sizes in bits ({}, {}), exceed the maximum bit sizes, i.e., {} and {}.",
+                    ue.uci.nof_harq_ack,
+                    ue.uci.nof_csi_part1,
+                    uci_constants::MAX_NOF_HARQ_BITS,
+                    uci_constants::MAX_NOF_CSI_PART1_OR_PART2_BITS));
   }
 
   // CSI Part 2 size parameters must be compatible with the CSI Part 1 number of bits.
