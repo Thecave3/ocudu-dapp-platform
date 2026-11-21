@@ -1,0 +1,202 @@
+From 7eda8ea45450632fb325d1349a3c8439b3342fe5 Mon Sep 17 00:00:00 2001
+From: Tim O'Shea <tim@deepsig.ai>
+Date: Wed, 18 Nov 2026 03:36:40 +0000
+Subject: [PATCH 4/4] docs: propose the rules of the shared grammar and a table
+ of RAN function ids
+
+The grammar now declares the additions libe3 shares with OCUDU, and nothing said how it
+stays one grammar once both projects keep adding to it. docs/e3ap/shared-grammar.md
+proposes the rules, for the maintainers to accept, change or refuse:
+
+- one file, libe3's, changed by pull request with a ledger row and pins written by
+  scripts/update_asn1_pins.py;
+- the root does not change within version 1;
+- additions are appended after the extension marker, optional, and never inserted,
+  moved, renamed or retyped;
+- capabilities, asked for in the setup request and granted in the response, instead of
+  a vendor profile;
+- a RAN function carries its name, version and object identifier, and its number is in
+  a table: 1 Spectrum, 2 L1 KPM, and 10 to 16 as OCUDU uses and plans them, with ranges
+  for each project;
+- Protocol Buffers numbers the shared fields from 100.
+
+The page says what a libe3 of before the shared grammar does with the additions, as
+measured with a decoder built from 2d337a4, and names the one case it does not survive:
+asn1c's APER decoder skips only the first addition it does not know in a SEQUENCE, so a
+RAN function entry with two or three of name, version and object identifier is refused
+when anything follows it. It credits OCUDU and DeepSig for the additions and keeps the
+file libe3's.
+
+The interop page and the E3AP README link to it. The E3AP specification
+(docs/e3ap/04-encoding.md and its Word file) is not changed: its ASN.1 block does not
+have the additions yet, which is for the maintainers to decide with the rules.
+
+Documentation only.
+
+---
+ docs/e3ap/README.md         |   1 +
+ docs/e3ap/shared-grammar.md | 124 ++++++++++++++++++++++++++++++++++++
+ docs/interop.md             |   4 ++
+ 3 files changed, 129 insertions(+)
+ create mode 100644 docs/e3ap/shared-grammar.md
+
+diff --git a/docs/e3ap/README.md b/docs/e3ap/README.md
+index 02308f8..010c91e 100644
+--- a/docs/e3ap/README.md
++++ b/docs/e3ap/README.md
+@@ -150,6 +150,7 @@ checklist in the [integrator guide](integrator-guide.md). The guide is not part
+ ## Related documents
+ 
+ * [../interop.md](../interop.md): what pairs with what, the JSON form in use, the field contracts where peers differ, and the change ledger.
++* [shared-grammar.md](shared-grammar.md): the rules proposed for the additions that libe3 and OCUDU share, and the table of RAN function identifiers.
+ * [../control-loops/path-a-e3-loop.md](../control-loops/path-a-e3-loop.md) and [../control-loops/path-b-e2-e3-loop.md](../control-loops/path-b-e2-e3-loop.md): the E3-only loop and the E2-E3 loop, with their box numbers.
+ * [../utilities/latrec.md](../utilities/latrec.md): the latency recorder. Its monotonic clock shall not be mixed with the realtime timestamps of E3AP.
+ * [../e2sm-dapp/README.md](../e2sm-dapp/README.md): how a RIC reaches a dApp through the E2 interface.
+diff --git a/docs/e3ap/shared-grammar.md b/docs/e3ap/shared-grammar.md
+new file mode 100644
+index 0000000..4938902
+--- /dev/null
++++ b/docs/e3ap/shared-grammar.md
+@@ -0,0 +1,124 @@
++# A shared E3AP grammar: proposed rules
++
++This page is a proposal to the maintainers of libe3. It comes from OCUDU (DeepSig) and answers
++[#84](https://github.com/wineslab/libe3/issues/84): instead of two grammars that agree on the root of
++every message and differ after the extension marker, libe3 and OCUDU build from one file.
++
++The file is libe3's, `messages/asn1/V1/e3ap-1.0.0.asn1`, and stays libe3's. OCUDU keeps a copy that is
++byte for byte the same and changes it only through a pull request here. Nothing on this page is
++agreed until the maintainers say so; the rules are written down so that they can be accepted, changed
++or refused one by one.
++
++## What is shared
++
++- The root of every message is libe3's, untouched. A PDU without an extension addition is the same
++  bytes from libe3 and from OCUDU.
++- The additions libe3 already had (`cause`, `detail`, `ranFunctionIdentifier`, `periodicity`,
++  `requestAck`) keep their places.
++- The additions OCUDU proposed come after them, marked `Shared grammar` in the file. They are generic
++  mechanisms and carry no RAN semantics: capability negotiation, identity, the name of a RAN function,
++  correlation, fragmentation, delivery by reference, radio time, and two procedures
++  (`E3-SubscriptionModification`, `E3-ServiceUpdate`). The content of a RAN function stays in its
++  Service Model.
++
++Declaring an addition does not oblige a stack to act on it. libe3 declares all of them, carries the
++simple ones in its message structs, and acts on one, fragmentation on the dApp side. The change ledger
++in [../interop.md](../interop.md) says which, row by row.
++
++## Rules
++
++1. **One file.** The grammar in this repository is the reference. A change is a pull request against
++   it, with a row in the ledger and the pins of `test_asn1_golden` and `test_asn1_boundary` written by
++   `scripts/update_asn1_pins.py`, not by hand.
++2. **The root does not change within version 1.** A change to the root of a message is a new version
++   of the protocol, announced in `e3apProtocolVersion`.
++3. **Additions are appended.** A new member goes after the extension marker, at the end of its
++   message, in the order of the ledger. It is never inserted before another, moved, renamed or given
++   another type. One that is no longer used stays where it is and is marked deprecated, as
++   `E3-MessageAck` is in the PDU choice. The same holds for a new alternative of the PDU choice and
++   for a new value of an extensible enumeration.
++4. **Additions are optional, and absent means what it meant before.** A message that sets none is
++   the bytes it always was. A receiver that does not know an addition skips it.
++5. **Capabilities instead of vendor profiles.** No field names a vendor or a profile number. A dApp
++   lists the features it implements in `capabilities` of its setup request, the RAN answers with the
++   ones it grants, and a feature is in use on a connection only when it is in both lists. A sender
++   writes an addition that belongs to a feature only when that feature is in use. A dApp that sends
++   no `capabilities` gets nothing beyond the root and libe3's own additions. A bit a peer does not
++   know is ignored.
++6. **A RAN function says what it is.** Its entry carries `ranFunctionName`, `ranFunctionVersion` and
++   `ranFunctionOid` (an OBJECT IDENTIFIER, as E2AP's `RANfunctionOID`) next to its number, and the
++   number is registered in the table below. A dApp matches on the name and version where a RAN sends
++   them, and on the number where it does not.
++7. **Protocol Buffers follows.** The shared fields take the numbers from 100 upwards in each message,
++   in the order of the ASN.1 grammar, and keep them. JSON is not extended.
++
++## Capabilities
++
++Table: The features of `E3-Capabilities` and the additions each one gates
++
++| Bit | Feature | Additions sent only when it is in use |
++|---|---|---|
++| 0 | `fragmentation` | `fragmentIndex`, `fragmentCount`, `payloadBytes` on indications, dApp controls and control responses; `maximumPayloadBytes` and `maximumFragmentBytes` say the limits |
++| 1 | `byReference` | `deliveryMode`, `minimumByReferenceBytes`, `sharedRegion`, `byReference` |
++| 2 | `radioTime` | `timeAlignment`, `radioTime`, `targetTime`, `validitySlots`, `appliedTime`, cause `targetTimeMissed` |
++| 3 | `dataChannel` | `dataChannel` |
++| 4 | `subscriptionModification` | the message `E3-SubscriptionModification` |
++| 5 | `serviceUpdate` | the message `E3-ServiceUpdate` |
++
++The additions that belong to no feature describe a message and change nothing in a procedure:
++`dAppInstance`, `ranInstance`, the name, version and object identifier of a RAN function,
++`subscriptionData`, and `subscriptionId`, `telemetryIdentifier` and `sequence` of an indication.
++
++A libe3 dApp asks for `fragmentation` when `E3Config::capabilities` says so and for nothing else. A
++libe3 RAN grants nothing.
++
++## RAN function identifiers
++
++One table for the numbers in use, so that two stacks do not give one number to two Service Models.
++The proposed ranges: 1 to 9 for Northeastern and OAI, with 2 fixed to NVIDIA's L1 KPM, which both
++serve; 10 to 19 for OCUDU; 1000 and up for private use. A new number is a pull request that adds a
++row.
++
++Table: RAN function identifiers in use and planned
++
++| Id | Service Model | Owner | State | `ranFunctionName` proposed |
++|---|---|---|---|---|
++| 1 | Spectrum | OAI, Northeastern | in use | `E3SM-SPEC` |
++| 2 | L1 KPM | NVIDIA; also served by OAI | in use | `E3SM-L1-KPM` |
++| 10 | PHY data (today `OCUDU-TELEMETRY-SM`) | OCUDU | in use | `E3SM-OCUDU-PHY-DATA` |
++| 11 | dApp management: inventory, lifecycle, configuration, models, metrics and incidents of the dApps a RAN hosts, for a dApp with operator authority | OCUDU | in use | `E3SM-DAPP-MGMT` |
++| 12 | Integrated sensing (ISAC) | OCUDU | planned | `E3SM-ISAC` |
++| 13 | Lower layers control, the information elements of E2SM-LLC | OCUDU | planned | `E3SM-LLC` |
++| 14 | Measurements, the information elements of E2SM-KPM | OCUDU | planned | `E3SM-KPM` |
++| 15 | RAN control mirror, selected information elements of E2SM-RC and E2SM-CCC | OCUDU | planned | `E3SM-RC-CCC` |
++| 16 | dApp configuration, the E3 side of E2SM-DAPP | OCUDU | planned | `E3SM-DAPP-CONFIG` |
++| 17 | RAN events: UE identity, the FAPI messages, slice allocation and a slot snapshot, with the slot each was taken in | OCUDU | being implemented | `E3SM-OCUDU-RAN-EVENTS` |
++
++The names are proposals for their owners to confirm. No object identifier is assigned yet: each
++owner assigns them under its own arc.
++
++## What an older peer does
++
++Measured with a decoder built from libe3 `2d337a4`, before the shared grammar, against PDUs written
++with the additions set:
++
++- It decodes every message that carries shared additions and ignores them, with the one exception
++  below.
++- It reads cause `targetTimeMissed` as `unspecified`.
++- It refuses a PDU of the two new alternatives of the choice, as it refuses any PDU it cannot decode.
++- A newer libe3 reads everything the older one writes.
++
++The exception is not in the grammar. The APER decoder that asn1c generates (mouse07410/asn1c, at
++`844f9caa` and at libe3's pin `e4ee5e4` alike) skips only the first addition it does not know in a
++SEQUENCE and leaves the others unread. For a message that is harmless, because nothing follows it in
++the PDU. For an `E3-RanFunctionDefinition` it is not: an entry that carries two or three of name,
++version and object identifier puts such a decoder out of step with whatever follows the entry,
++another function or an addition of the setup response, and the PDU is refused. Until asn1c skips
++every unknown addition, a RAN that may face a peer of before the shared grammar sends at most one of
++the three per function. A peer built from this grammar knows all three and is not affected.
++
++## Credits
++
++The root of the grammar, the additions `cause`, `detail`, `ranFunctionIdentifier`, `periodicity` and
++`requestAck`, and the file itself are libe3's (Northeastern University). The additions marked
++`Shared grammar` were proposed by DeepSig for OCUDU. The L1 KPM Service Model is NVIDIA's.
+diff --git a/docs/interop.md b/docs/interop.md
+index f6cbb29..b65b2a1 100644
+--- a/docs/interop.md
++++ b/docs/interop.md
+@@ -30,6 +30,10 @@ The peers:
+ The open differences are tracked in [#84](https://github.com/wineslab/libe3/issues/84), one issue
+ each. This page does not copy them; it says what is settled and what changed.
+ 
++The grammar now declares the additions that libe3 and OCUDU share. The rules proposed for keeping it
++one grammar, and a table of RAN function identifiers, are in
++[e3ap/shared-grammar.md](e3ap/shared-grammar.md).
++
+ How sure a statement is:
+ 
+ - **CI** means a test in this repository runs it, libe3 to libe3.
+-- 
+2.34.1
+

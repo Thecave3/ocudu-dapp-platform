@@ -144,7 +144,7 @@ if (ENABLE_E3)
     find_package(Protobuf QUIET)
     if (Protobuf_FOUND AND Protobuf_PROTOC_EXECUTABLE)
       set(DAPP_E3AP_PROTO_OUT ${CMAKE_CURRENT_BINARY_DIR}/e3ap_proto)
-      set(DAPP_E3AP_LIBE3_PROTO)
+      set(DAPP_E3AP_LIBE3_PROTO ${PROJECT_SOURCE_DIR}/schemas/e3/interop/libe3/e3ap-1.0.0.proto)
       set(DAPP_E3AP_SHARED_PROTO ${PROJECT_SOURCE_DIR}/schemas/e3/protobuf/e3ap-shared-1.0.0.proto)
       file(MAKE_DIRECTORY ${DAPP_E3AP_PROTO_OUT})
       add_custom_command(
