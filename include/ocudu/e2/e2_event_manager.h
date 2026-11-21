@@ -19,18 +19,43 @@ public:
   protocol_transaction_event_source<asn1::e2ap::e2_removal_resp_s, asn1::e2ap::e2_removal_fail_s> e2_removal_outcome;
   protocol_transaction_event_source<asn1::e2ap::ric_service_upd_ack_s, asn1::e2ap::ric_service_upd_fail_s>
       ric_service_update_outcome;
+  protocol_transaction_event_source<asn1::e2ap::reset_resp_s> reset_outcome;
+  protocol_transaction_event_source<asn1::e2ap::e2node_cfg_upd_ack_s, asn1::e2ap::e2node_cfg_upd_fail_s>
+      e2node_cfg_upd_outcome;
 
   std::map<std::tuple<uint32_t, uint32_t>,
            std::unique_ptr<protocol_transaction_event_source<asn1::e2ap::ric_sub_delete_request_s>>>
       sub_del_reqs;
+
+  /// Answers of the RIC to the RIC SUBSCRIPTION MODIFICATION REQUIRED of each subscription.
+  std::map<std::tuple<uint32_t, uint32_t>,
+           std::unique_ptr<
+               protocol_transaction_event_source<asn1::e2ap::ric_sub_mod_confirm_s, asn1::e2ap::ric_sub_mod_refuse_s>>>
+      sub_mod_required_outcomes;
 
   void add_sub_del_req(const asn1::e2ap::ric_request_id_s& ric_request_id, timer_factory timer)
   {
     sub_del_reqs[{ric_request_id.ric_requestor_id, ric_request_id.ric_instance_id}] =
         std::make_unique<protocol_transaction_event_source<asn1::e2ap::ric_sub_delete_request_s>>(timer);
   }
+  /// Cancels the procedures of the E2 node that wait for an answer of the Near-RT RIC.
+  void cancel_node_initiated_procedures()
+  {
+    ric_service_update_outcome.set(protocol_transaction_failure::cancel);
+    e2node_cfg_upd_outcome.set(protocol_transaction_failure::cancel);
+    for (auto& outcome : sub_mod_required_outcomes) {
+      if (outcome.second != nullptr) {
+        outcome.second->set(protocol_transaction_failure::cancel);
+      }
+    }
+  }
+
   explicit e2_event_manager(timer_factory timers) :
-    e2_setup_outcome(timers), e2_removal_outcome(timers), ric_service_update_outcome(timers)
+    e2_setup_outcome(timers),
+    e2_removal_outcome(timers),
+    ric_service_update_outcome(timers),
+    reset_outcome(timers),
+    e2node_cfg_upd_outcome(timers)
   {
   }
 };

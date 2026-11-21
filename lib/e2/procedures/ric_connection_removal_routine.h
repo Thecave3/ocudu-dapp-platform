@@ -12,13 +12,14 @@
 
 namespace ocudu {
 
-/// Stops active subscriptions, sends E2 REMOVAL REQUEST, and tears down the TNL association.
+/// Stops active subscriptions, sends E2 REMOVAL REQUEST if configured, and tears down the TNL association.
 class ric_connection_removal_routine
 {
 public:
   ric_connection_removal_routine(e2_connection_manager&   conn_mng,
                                  e2_subscription_manager& subscription_mngr,
                                  std::atomic<bool>&       ric_connected,
+                                 bool                     send_removal_request,
                                  ocudulog::basic_logger&  logger);
 
   void operator()(coro_context<async_task<void>>& ctx);
@@ -29,6 +30,8 @@ private:
   e2_connection_manager&   conn_mng;
   e2_subscription_manager& subscription_mngr;
   std::atomic<bool>&       ric_connected;
+  /// Whether an E2 REMOVAL REQUEST precedes the teardown of the TNL association.
+  const bool               send_removal_request;
   ocudulog::basic_logger&  logger;
 };
 

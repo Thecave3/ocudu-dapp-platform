@@ -18,6 +18,9 @@ set(SOURCES
         procedures/e2ap_ric_control_procedure.cpp
         procedures/e2ap_connection_update_procedure.cpp
         procedures/e2ap_ric_service_update_procedure.cpp
+        procedures/e2ap_reset_procedure.cpp
+        procedures/e2ap_e2_node_configuration_update_procedure.cpp
+        procedures/e2ap_subscription_modification_required_procedure.cpp
         common/e2_connection_handler.cpp
         common/e2_node_component_config_collector.cpp
         common/e2_cu_cp_factory.cpp

@@ -15,7 +15,8 @@ e2ap_config ocudu::generate_e2_config(const o_cu_cp_e2_config& cu_cp, gnb_id_t g
   e2ap_config out_cfg      = ocudu::config_helpers::make_default_e2ap_config();
   out_cfg.gnb_id           = gnb_id;
   out_cfg.plmn             = plmn;
-  out_cfg.e2sm_kpm_enabled = cu_cp.base_config.e2sm_kpm_enabled;
+  out_cfg.e2sm_kpm_enabled   = cu_cp.base_config.e2sm_kpm_enabled;
+  out_cfg.e2_removal_on_stop = cu_cp.base_config.e2_removal_on_stop;
   out_cfg.e2sm_rc_enabled  = cu_cp.base_config.e2sm_rc_enabled;
   out_cfg.e2sm_ccc_enabled = false;
   // It takes effect on the E2 node of a gNB, which hosts the E3 agent of its DU.

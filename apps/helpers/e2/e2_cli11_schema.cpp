@@ -32,6 +32,11 @@ static void configure_cli11_e2_args(CLI::App&          app,
       "should not be used.")
       ->capture_default_str();
   configure_cli11_sctp_socket_args(app, e2_params.sctp);
+  add_option(app,
+             "--e2_removal_on_stop",
+             e2_params.e2_removal_on_stop,
+             "Send an E2 REMOVAL REQUEST to the Near-RT RIC before closing the E2 TNL association on shutdown")
+      ->capture_default_str();
   add_option(app, "--e2sm_kpm_enabled", e2_params.e2sm_kpm_enabled, "Enable KPM service module")->capture_default_str();
   add_option(app, "--e2sm_rc_enabled", e2_params.e2sm_rc_enabled, "Enable RC service module")->capture_default_str();
   add_option(app, "--e2sm_ccc_enabled", e2_params.e2sm_ccc_enabled, "Enable CCC service module")->capture_default_str();

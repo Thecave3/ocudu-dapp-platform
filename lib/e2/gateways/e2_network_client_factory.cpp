@@ -34,6 +34,8 @@ public:
     e2_message     msg;
     if (asn1::unpack(msg.pdu, bref) != asn1::OCUDUASN_SUCCESS) {
       logger.error("Couldn't unpack E2AP PDU");
+      // The agent answers with an ERROR INDICATION, as per O-RAN.WG3.TS.E2AP, Section 10.
+      e2_rx_pdu_notifier->on_undecodable_message();
       return false;
     }
 

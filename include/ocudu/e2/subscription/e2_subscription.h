@@ -39,11 +39,25 @@ struct e2_subscription_info_t {
   /// Indications sent and dropped, in the counters of the RAN functions of the node. Opened when the subscription
   /// starts.
   std::shared_ptr<ran_functions::subscription_counter> counter;
+  /// Set when the report period changed and the indication procedure restarts its wait instead of ending.
+  bool reschedule = false;
 };
 
 struct e2_subscription_t {
   e2_subscription_info_t subscription_info;
   eager_async_task<void> indication_task;
+};
+
+/// Receiver of the ends of the actions that a service model can no longer serve.
+class e2_subscription_end_notifier
+{
+public:
+  virtual ~e2_subscription_end_notifier() = default;
+
+  /// Notifies that the report service of an action ended. Safe from any thread.
+  virtual void on_action_ended(const asn1::e2ap::ric_request_id_s& ric_request_id,
+                               uint16_t                            ric_action_id,
+                               const asn1::e2ap::cause_c&          cause) = 0;
 };
 
 class e2_subscription_proc
@@ -65,6 +79,43 @@ public:
   virtual void stop_subscription(const asn1::e2ap::ric_request_id_s&         ric_request_id,
                                  e2_event_manager&                           ev_mng,
                                  const asn1::e2ap::ric_sub_delete_request_s& msg) = 0;
+  /// Removes every subscription and its reports without sending any message, as on a reset of the E2 interface.
+  virtual void remove_all_subscriptions(e2_event_manager& ev_mng) {}
+  /// \brief Applies a RIC SUBSCRIPTION MODIFICATION REQUEST, as per O-RAN.WG3.TS.E2AP, Section 8.2.
+  ///
+  /// The default refuses it: the subscription is not known.
+  virtual e2_subscription_modification_outcome
+  handle_subscription_modification(const asn1::e2ap::ric_sub_mod_request_s& msg,
+                                   e2_event_manager&                        ev_mng,
+                                   e2_message_notifier&                     tx_pdu_notifier)
+  {
+    e2_subscription_modification_outcome outcome;
+    outcome.failure->ric_request_id                = msg->ric_request_id;
+    outcome.failure->ran_function_id               = msg->ran_function_id;
+    outcome.failure->cause.set_ric_request().value = asn1::e2ap::cause_ric_request_opts::request_id_unknown;
+    return outcome;
+  }
+  /// Sets the receiver of the ends of actions, which the report services of later subscriptions notify.
+  virtual void set_end_notifier(e2_subscription_end_notifier* notifier) {}
+  /// \brief Removes an action that its service model can no longer serve.
+  /// \return The RIC SUBSCRIPTION MODIFICATION REQUIRED of the action, or the RIC SUBSCRIPTION DELETE REQUIRED of its
+  /// subscription if no action is left. No message if the action is not known.
+  virtual e2_subscription_required_message handle_action_ended(const asn1::e2ap::ric_request_id_s& ric_request_id,
+                                                               uint16_t                            ric_action_id,
+                                                               const asn1::e2ap::cause_c&          cause)
+  {
+    return {};
+  }
+  /// \brief Stops the reports of the subscriptions of a RAN function, or of one subscription if a RIC request
+  /// identifier is given, and keeps them until the RIC deletes them.
+  /// \return The RIC SUBSCRIPTION DELETE REQUIRED of the subscriptions, or no message if there is none.
+  virtual e2_subscription_required_message
+  withdraw_subscriptions(uint16_t                                           ran_function_id,
+                         const std::optional<asn1::e2ap::ric_request_id_s>& ric_request_id,
+                         const asn1::e2ap::cause_c&                         cause)
+  {
+    return {};
+  }
 };
 
 class e2_subscriber_mgmt

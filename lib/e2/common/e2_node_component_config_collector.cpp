@@ -5,8 +5,15 @@
 
 #include "ocudu/e2/e2_node_component_config_collector.h"
 #include "ocudu/support/async/coroutine.h"
+#include <algorithm>
 
 using namespace ocudu;
+
+/// Returns a configuration that shares the octets of the given one.
+static e2_node_component_config share(const e2_node_component_config& cfg)
+{
+  return {cfg.interface_type, cfg.request_part.copy(), cfg.response_part.copy(), cfg.component_id};
+}
 
 e2_node_component_config_collector::e2_node_component_config_collector(task_executor& e2_exec_,
                                                                        size_t         total_expected_) :
@@ -41,8 +48,11 @@ void e2_node_component_config_collector::deliver(e2_node_component_interface_typ
   // Dispatch to the E2 executor to avoid data races with the setup coroutine and on_timeout().
   if (!e2_exec.execute([this, cfg = std::move(cfg)]() mutable {
         if (event.is_set()) {
-          return; // Already fired (timeout beat us, or called twice).
+          // The collection completed: the configuration changed after the E2 Setup.
+          handle_late_config(std::move(cfg));
+          return;
         }
+        current.push_back(share(cfg));
         collected.push_back(std::move(cfg));
         if (collected.size() >= expected) {
           event.set(std::move(collected));
@@ -50,5 +60,33 @@ void e2_node_component_config_collector::deliver(e2_node_component_interface_typ
       })) {
     // Executor rejected the task (shutting down). The timeout path will fire the event
     // with whatever was collected at that point.
+  }
+}
+
+void e2_node_component_config_collector::set_update_handler(update_handler handler_)
+{
+  handler = std::move(handler_);
+}
+
+void e2_node_component_config_collector::handle_late_config(e2_node_component_config cfg)
+{
+  auto it        = std::find_if(current.begin(), current.end(), [&cfg](const e2_node_component_config& item) {
+    return item.interface_type == cfg.interface_type and item.component_id == cfg.component_id;
+  });
+  bool is_update = it != current.end();
+  if (is_update) {
+    *it = share(cfg);
+  } else {
+    current.push_back(share(cfg));
+  }
+  // The E2 Setup of a later TNL association carries the configurations in force.
+  std::vector<e2_node_component_config> in_force;
+  for (const e2_node_component_config& item : current) {
+    in_force.push_back(share(item));
+  }
+  event.reset();
+  event.set(std::move(in_force));
+  if (handler) {
+    handler(std::move(cfg), is_update);
   }
 }

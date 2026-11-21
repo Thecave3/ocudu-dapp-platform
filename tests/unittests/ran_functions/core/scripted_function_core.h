@@ -72,6 +72,10 @@ public:
   {
     admission result;
     result.cause = check(request, &result.detail);
+    if (result.cause == refusal::none and refuse_subscriptions) {
+      result.cause  = refusal::resources_unavailable;
+      result.detail = "scripted refusal of the subscription";
+    }
     if (result.cause != refusal::none) {
       return result;
     }
@@ -145,6 +149,8 @@ public:
     return count;
   }
 
+  /// Whether the core refuses to subscribe what its check admits, as a core that has run out of resources.
+  bool refuse_subscriptions = false;
   /// Peer whose controls the core does not authorise.
   uint64_t forbidden_peer = 0xffff;
   /// Outcome with which the core answers during \c execute(). Without it the test completes the control.

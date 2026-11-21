@@ -28,6 +28,7 @@ void e2ap_asn1_packer::handle_packed_pdu(const byte_buffer& bytes)
   e2_message     msg = {};
   if (asn1::unpack(msg.pdu, bref) != asn1::OCUDUASN_SUCCESS) {
     logger.error("Couldn't unpack E2 PDU");
+    e2.handle_undecodable_message();
     return;
   }
 

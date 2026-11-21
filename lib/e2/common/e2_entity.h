@@ -33,8 +33,19 @@ public:
   // See interface for documentation.
   void on_ran_function_definition_update(const std::string& oid) override;
 
+  // See interface for documentation.
+  void on_e2_removal_by_ric() override;
+
+  // See interface for documentation.
+  void on_ric_service_query(const std::vector<e2_ran_function_id_revision>& accepted) override;
+
 private:
   async_task<void> disconnect_ric();
+  /// Sends an E2 Node Configuration Update of a node component configuration that changed after the E2 Setup.
+  void on_node_component_config_change(e2_node_component_config cfg, bool is_update);
+  /// Builds the RIC Service Update of the differences between the RAN functions of the node and those that the RIC
+  /// has accepted.
+  e2_ric_service_update_message make_service_update(const std::vector<e2_ran_function_id_revision>& accepted);
   void             reconnect_to_ric();
 
   ocudulog::basic_logger& logger;
@@ -63,6 +74,9 @@ private:
   // Set to true once E2 Setup succeeds; cleared on disconnection.
   // Used to decide whether to send E2 REMOVAL REQUEST during graceful shutdown.
   std::atomic<bool> ric_connected{false};
+
+  /// RAN functions of the node, as identifier and OID.
+  std::vector<std::pair<uint16_t, std::string>> node_ran_functions;
 
   /// OIDs of the RAN functions whose RIC Service Update is scheduled and has not started.
   std::vector<std::string> scheduled_service_updates;

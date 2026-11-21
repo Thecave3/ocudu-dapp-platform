@@ -19,7 +19,8 @@ e2ap_config ocudu::generate_e2_config(const o_du_high_e2_config& config,
   out_cfg.gnb_id           = gnb_id;
   out_cfg.plmn             = plmn;
   out_cfg.gnb_du_id        = gnb_du_id;
-  out_cfg.e2sm_kpm_enabled = config.base_cfg.e2sm_kpm_enabled;
+  out_cfg.e2sm_kpm_enabled         = config.base_cfg.e2sm_kpm_enabled;
+  out_cfg.e2_removal_on_stop       = config.base_cfg.e2_removal_on_stop;
   out_cfg.e2sm_rc_enabled  = config.base_cfg.e2sm_rc_enabled;
   out_cfg.e2sm_ccc_enabled = config.base_cfg.e2sm_ccc_enabled;
   out_cfg.e2sm_dapp_enabled = config.base_cfg.e2sm_dapp_enabled;

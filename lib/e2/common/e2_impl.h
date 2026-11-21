@@ -5,8 +5,10 @@
 
 #pragma once
 
+#include "../procedures/e2ap_error_indication.h"
 #include "../procedures/e2ap_ric_control_procedure.h"
 #include "../procedures/e2ap_subscription_delete_procedure.h"
+#include "../procedures/e2ap_subscription_modification_required_procedure.h"
 #include "../procedures/e2ap_subscription_setup_procedure.h"
 #include "e2_connection_handler.h"
 #include "ocudu/asn1/e2ap/e2ap.h"
@@ -35,10 +37,16 @@ struct e2_impl_dependencies {
 };
 
 /// E2 implementation.
-class e2_impl final : public e2_interface
+class e2_impl final : public e2_interface, public e2_subscription_end_notifier
 {
 public:
   explicit e2_impl(const e2_impl_dependencies& dependencies);
+  ~e2_impl() override;
+
+  // See interface for documentation.
+  void on_action_ended(const asn1::e2ap::ric_request_id_s& ric_request_id,
+                       uint16_t                            ric_action_id,
+                       const asn1::e2ap::cause_c&          cause) override;
 
   // See interface for documentation.
   void start() override {}
@@ -62,23 +70,32 @@ public:
   async_task<bool> handle_ric_service_update_request(const e2_ric_service_update_message& request) override;
 
   // See interface for documentation.
+  async_task<bool> handle_e2_node_initiated_reset(const asn1::e2ap::cause_c& cause) override;
+
+  // See interface for documentation.
+  async_task<bool> handle_e2_node_configuration_update(const e2_node_configuration_update_message& request) override;
+
+  // See interface for documentation.
   void handle_connection_loss() override {}
 
   // See interface for documentation.
   void handle_message(const e2_message& msg) override;
 
+  // See interface for documentation.
+  void handle_undecodable_message() override;
+
 private:
   /// \brief Notify about the reception of an initiating message.
-  /// \param[in] outcome The received initiating message.
-  void handle_initiating_message(const asn1::e2ap::init_msg_s& outcome);
+  /// \param[in] pdu The received PDU, an initiating message.
+  void handle_initiating_message(const asn1::e2ap::e2ap_pdu_c& pdu);
 
   /// \brief Notify about the reception of a successful outcome.
-  /// \param[in] outcome The received successful outcome message.
-  void handle_successful_outcome(const asn1::e2ap::successful_outcome_s& outcome);
+  /// \param[in] pdu The received PDU, a successful outcome.
+  void handle_successful_outcome(const asn1::e2ap::e2ap_pdu_c& pdu);
 
   /// \brief Notify about the reception of an unsuccessful outcome.
-  /// \param[in] outcome The received unsuccessful outcome message.
-  void handle_unsuccessful_outcome(const asn1::e2ap::unsuccessful_outcome_s& outcome);
+  /// \param[in] pdu The received PDU, an unsuccessful outcome.
+  void handle_unsuccessful_outcome(const asn1::e2ap::e2ap_pdu_c& pdu);
 
   /// \brief Notify about the reception of a ric subscription request message.
   /// \param[in] msg The received ric subscription request message.
@@ -97,14 +114,55 @@ private:
   /// \param[in] msg The received E2 Connection Update message.
   void handle_e2_connection_update(const asn1::e2ap::e2conn_upd_s& msg);
 
+  /// Serves a RIC SUBSCRIPTION MODIFICATION REQUEST in the queue of the subscription procedures.
+  void handle_ric_subscription_modification_request(const asn1::e2ap::ric_sub_mod_request_s& msg);
+
+  /// Sends the RIC SUBSCRIPTION MODIFICATION REQUIRED or DELETE REQUIRED that the node owes the RIC.
+  void send_subscription_required(const e2_subscription_required_message& required);
+
+  /// Hands the answer of the RIC to a RIC SUBSCRIPTION MODIFICATION REQUIRED to its procedure. Returns false if no
+  /// procedure waits for it.
+  template <typename Answer>
+  bool set_modification_required_outcome(const Answer& answer);
+
+  /// \brief Serves a RESET REQUEST of the RIC, as per O-RAN.WG3.TS.E2AP, Section 8.3.2.
+  ///
+  /// Aborts the procedures of the node that wait for the RIC, removes every subscription and answers with RESET
+  /// RESPONSE.
+  void handle_reset_request(const asn1::e2ap::reset_request_s& msg);
+
+  /// Logs a received ERROR INDICATION, as per O-RAN.WG3.TS.E2AP, Section 8.3.3.
+  void handle_error_indication(const asn1::e2ap::error_ind_s& msg);
+
+  /// \brief Serves an E2 REMOVAL REQUEST of the RIC, as per O-RAN.WG3.TS.E2AP, Section 8.3.7.
+  ///
+  /// Answers with E2 REMOVAL RESPONSE, removes every subscription and tears the TNL association down.
+  void handle_e2_removal_request(const asn1::e2ap::e2_removal_request_s& msg);
+
+  /// Hands a RIC SERVICE QUERY to the agent, which answers with a RIC SERVICE UPDATE, as per O-RAN.WG3.TS.E2AP,
+  /// Section 8.3.
+  void handle_ric_service_query(const asn1::e2ap::ric_service_query_s& msg);
+
+  /// Answers a RIC QUERY REQUEST with RIC QUERY FAILURE: no service model of the node has a query service.
+  void handle_ric_query_request(const asn1::e2ap::ric_query_request_s& msg);
+
+  /// Answers a received message of a procedure that the node does not serve, as per O-RAN.WG3.TS.E2AP, Section 10.
+  void handle_unserved_message(const asn1::e2ap::e2ap_pdu_c& pdu, asn1::e2ap::cause_protocol_e::options cause);
+
+  /// Sends an ERROR INDICATION, if the TNL association is up.
+  void send_error_indication(const e2ap_error_indication_info& info);
+
   ocudulog::basic_logger&           logger;
   timer_factory                     timers;
   task_executor&                    ctrl_exec;
   async_event_source<bool>          cancel_event;
   e2_subscription_proc&             subscription_proc;
   e2sm_manager&                     e2sm_mngr;
+  e2ap_e2agent_notifier&            agent_notifier;
   std::unique_ptr<e2_event_manager> events;
   fifo_async_task_scheduler         async_tasks;
+  /// Procedures that the node initiates about subscriptions and that wait for the RIC.
+  fifo_async_task_scheduler node_subscription_tasks;
   /// [Implementation-defined] Number of RIC Control procedures that run at a time for the service models whose
   /// controls wait for the scheduler, and number of controls that wait behind each.
   static constexpr unsigned nof_concurrent_control_lanes = 32;
@@ -116,8 +174,8 @@ private:
   e2_connection_handler                connection_handler;
   std::unique_ptr<e2_message_notifier> tx_pdu_notifier;
 
-  /// Transaction identifier of the next RIC SERVICE UPDATE.
-  uint8_t next_service_update_transaction_id = 0;
+  /// Transaction identifier of the next procedure that the E2 node initiates.
+  uint8_t next_transaction_id = 0;
 };
 
 } // namespace ocudu

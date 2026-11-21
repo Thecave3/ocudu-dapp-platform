@@ -15,7 +15,8 @@ void ocudu::fill_e2_config_in_yaml_schema(YAML::Node node, const e2_config& conf
   node["port"]       = config.port;
   node["bind_addrs"] = config.bind_addrs;
   fill_sctp_config_in_yaml_schema(node, config.sctp);
-  node["e2sm_kpm_enabled"] = config.e2sm_kpm_enabled;
+  node["e2_removal_on_stop"]                = config.e2_removal_on_stop;
+  node["e2sm_kpm_enabled"]                  = config.e2sm_kpm_enabled;
   node["e2sm_rc_enabled"]  = config.e2sm_rc_enabled;
   node["e2sm_ccc_enabled"] = config.e2sm_ccc_enabled;
   node["e2sm_dapp_enabled"] = config.e2sm_dapp_enabled;

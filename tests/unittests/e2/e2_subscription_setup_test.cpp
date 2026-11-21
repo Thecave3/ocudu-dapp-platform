@@ -87,6 +87,27 @@ TEST_F(e2_test_subscriber, unsupported_ran_function_returns_specific_failure)
   EXPECT_EQ(failure->ric_request_id.ric_instance_id, 1);
 }
 
+TEST_F(e2_test_subscriber, function_the_ric_did_not_accept_at_setup_returns_ran_function_id_invalid)
+{
+  // The node offered function 2 (its service model is known to the subscription manager) but the RIC did not accept
+  // it at E2 Setup, so it is not a function of the association (O-RAN.WG3.TS.E2AP, Section 8.2.1.3).
+  e2_subscription_mngr->add_ran_function_oid(2, e2sm_kpm_asn1_packer::oid);
+  auto       request = make_subscription_request(2);
+  e2_message message;
+  message.pdu.set_init_msg().load_info_obj(ASN1_E2AP_ID_RIC_SUB);
+  message.pdu.init_msg().value.ric_sub_request() = request;
+  e2->handle_message(message);
+  task_worker.run_pending_tasks();
+  const auto& pdu = e2_client->last_tx_e2_pdu.pdu;
+  ASSERT_EQ(pdu.type().value, asn1::e2ap::e2ap_pdu_c::types_opts::unsuccessful_outcome);
+  const auto& failure = pdu.unsuccessful_outcome().value.ric_sub_fail();
+  ASSERT_EQ(failure->cause.type().value, asn1::e2ap::cause_c::types_opts::ric_request);
+  EXPECT_EQ(failure->cause.ric_request(), asn1::e2ap::cause_ric_request_e::ran_function_id_invalid);
+  EXPECT_EQ(failure->ran_function_id, 2);
+  EXPECT_EQ(failure->ric_request_id.ric_requestor_id, 123);
+  EXPECT_EQ(failure->ric_request_id.ric_instance_id, 1);
+}
+
 TEST_F(e2_test_subscriber, undecodable_event_trigger_returns_specific_failure)
 {
   static_cast<dummy_e2sm_handler&>(*e2sm_kpm_packer).event_trigger_definition.ric_service_type =
@@ -452,4 +473,62 @@ TEST_F(e2_test_subscriber, subscription_report_period_controls_indication_timing
     deletion->ric_request_id = request->ric_request_id;
     manager.stop_subscription(request->ric_request_id, events, deletion);
   }
+}
+
+TEST_F(e2_test_subscriber, subscription_modification_of_the_report_period_takes_effect_at_once)
+{
+  e2sm_kpm_asn1_packer kpm_packer(*du_meas_provider);
+  e2sm_manager         services(test_logger);
+  services.add_e2sm_service(e2sm_kpm_asn1_packer::oid,
+                            std::make_unique<e2sm_kpm_impl>(test_logger, kpm_packer, *du_meas_provider));
+  services.add_supported_ran_function(1, e2sm_kpm_asn1_packer::oid);
+  e2_subscription_manager_impl manager(services);
+  manager.add_ran_function_oid(1, e2sm_kpm_asn1_packer::oid);
+  e2_event_manager      events(factory);
+  dummy_e2_pdu_notifier notifier(nullptr);
+  auto                  request = make_subscription_request();
+
+  asn1::e2sm::e2sm_kpm_action_definition_s definition;
+  definition.ric_style_type = 1;
+  auto& format              = definition.action_definition_formats.set_action_definition_format1();
+  format.granul_period      = 10;
+  format.meas_info_list.resize(1);
+  format.meas_info_list[0].meas_type.set_meas_name().from_string("DRB.UEThpUl");
+  format.meas_info_list[0].label_info_list.resize(1);
+  format.meas_info_list[0].label_info_list[0].meas_label.no_label_present = true;
+  format.meas_info_list[0].label_info_list[0].meas_label.no_label = asn1::e2sm::meas_label_s::no_label_opts::true_value;
+  request->ric_sub_details.ric_action_to_be_setup_list[0].value().ric_action_to_be_setup_item() =
+      generate_e2sm_kpm_ric_action(definition);
+  auto pack_trigger = [](uint64_t report_period) {
+    asn1::e2sm::e2sm_kpm_event_trigger_definition_s trigger;
+    trigger.event_definition_formats.set_event_definition_format1().report_period = report_period;
+    byte_buffer   trigger_bytes;
+    asn1::bit_ref bits(trigger_bytes);
+    EXPECT_EQ(asn1::pack(bits, trigger), asn1::OCUDUASN_SUCCESS);
+    return trigger_bytes;
+  };
+  request->ric_sub_details.ric_event_trigger_definition = pack_trigger(3600000);
+  ASSERT_TRUE(manager.handle_subscription_setup(request).success);
+  ASSERT_TRUE(manager.start_subscription(request->ric_request_id, 1, events, notifier, factory));
+  tick();
+
+  // The modification shortens the period from one hour to 10 ms: the first indication follows 10 ms after it.
+  asn1::e2ap::ric_sub_mod_request_s modification;
+  modification->ric_request_id                                      = request->ric_request_id;
+  modification->ran_function_id                                     = 1;
+  modification->ric_event_trigger_definition_to_be_modified_present = true;
+  modification->ric_event_trigger_definition_to_be_modified         = pack_trigger(10);
+  e2_subscription_modification_outcome outcome =
+      manager.handle_subscription_modification(modification, events, notifier);
+  ASSERT_TRUE(outcome.success);
+  for (unsigned i = 0; i != 9; ++i) {
+    tick();
+  }
+  EXPECT_EQ(notifier.last_e2_msg.pdu.type().value, asn1::e2ap::e2ap_pdu_c::types_opts::nulltype);
+  tick();
+  EXPECT_EQ(notifier.last_e2_msg.pdu.type().value, asn1::e2ap::e2ap_pdu_c::types_opts::init_msg);
+
+  asn1::e2ap::ric_sub_delete_request_s deletion;
+  deletion->ric_request_id = request->ric_request_id;
+  manager.stop_subscription(request->ric_request_id, events, deletion);
 }
