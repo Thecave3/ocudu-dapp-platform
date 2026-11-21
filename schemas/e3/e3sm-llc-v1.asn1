@@ -36,6 +36,15 @@
 --   E3-IndicationMessage.radioTime is the slot of the report, the one that the
 --   slot time stamp of the indication message states.
 --
+-- Delivery by reference (appended to version 1, comments only): a subscription
+-- for the copy of SRS (REPORT style 1, lower layers information type srs) may
+-- ask for deliveryMode byReference. An indication message of at least
+-- minimumByReferenceBytes is then written into a row of the shared region of
+-- the subscription: E3LLC-IndicationData carries the indication header and an
+-- EMPTY indicationMessage, and E3-IndicationMessage.byReference names the row,
+-- which holds the APER encoding of the E2SM-LLC-IndicationMessage. A smaller
+-- message stays in band. Other subscriptions are delivered in band only.
+--
 -- Controls (appended to version 1; a RAN that executes none advertises no control
 -- identifier and its function definition lists no CONTROL style):
 --   E3-DAppControlAction.actionData        is an E3LLC-ControlData
