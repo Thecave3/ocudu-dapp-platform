@@ -11,6 +11,7 @@
 
 #pragma once
 
+#include "pusch_decoder_capacity.h"
 #include "ocudu/phy/upper/channel_coding/crc_calculator.h"
 #include "ocudu/phy/upper/channel_coding/ldpc/ldpc_decoder.h"
 #include "ocudu/phy/upper/channel_coding/ldpc/ldpc_rate_dematcher.h"
@@ -67,9 +68,14 @@ public:
   /// \brief Constructor - creates CUDA resources for batch processing.
   /// \param[in] rate_dematcher CPU rate dematcher for LLR combining.
   /// \param[in] crcs CRC calculators.
+  /// \param[in] nvcuda_device_id CUDA device for all decoder resources.
+  /// \param[in] max_nof_prb Configured carrier capacity, not the current grant width.
+  /// \param[in] max_nof_layers Maximum supported PUSCH layers for this decoder instance.
   pusch_codeblock_decoder_cuda_batch(std::unique_ptr<ldpc_rate_dematcher> rate_dematcher,
                                      sch_crc                              crcs,
-                                     int                                  nvcuda_device_id = 0);
+                                     int                                  nvcuda_device_id = 0,
+                                     unsigned                             max_nof_prb      = MAX_NOF_PRBS,
+                                     unsigned max_nof_layers = pusch_constants::MAX_NOF_LAYERS);
 
   /// \brief Destructor - releases CUDA resources.
   ~pusch_codeblock_decoder_cuda_batch();
@@ -268,8 +274,20 @@ private:
     unsigned stride = 0;
     /// Number of codeblocks of the last resident decode.
     unsigned nof_cbs = 0;
+    /// True when the LLRs live in the fused kernel's pair regions (see ldpc_decoder_get_last_direct_split_export)
+    /// instead of d_llr_batch_half_[buffer].
+    bool pair_layout = false;
+    /// Device pointer of pair 0's region when \c pair_layout is set.
+    const void* d_pair_region = nullptr;
   };
   resident_export_state resident_export_;
+
+  /// Soft-bit export from the two-codeblock fused kernel's pair regions.
+  bool export_pair_layout_softbits(const resident_export_state& state, span<span<log_likelihood_ratio>> rm_buffers);
+
+  /// Device and pinned host staging of the int8 soft bits exported from the fused kernel (66*Z bytes per codeblock).
+  int8_t* d_export_i8_ = nullptr;
+  int8_t* h_export_i8_ = nullptr;
 
   /// Host staging for exported fp16 dematched LLRs.
   std::vector<uint16_t> h_export_half_;
@@ -313,17 +331,41 @@ private:
   /// Maximum number of codeblocks we can batch.
   static constexpr unsigned MAX_BATCH_SIZE = MAX_NOF_SEGMENTS;
 
-  /// Maximum rate-matched LLRs per codeblock (max E).
-  static constexpr unsigned MAX_RM_LLRS = 156000;
+  /// Result block of a decode: a header the fused decode kernel fills, followed by the TB byte stream, so that one
+  /// device-to-host copy returns the TB, its CRC flag, the per-codeblock CRC status and the information flags.
+  struct result_header {
+    int tb_crc_result;
+    int reserved[3];
+    int cb_crc[MAX_BATCH_SIZE];
+    int cb_has_info[MAX_BATCH_SIZE];
+  };
+  static constexpr size_t RESULT_HEADER_BYTES = ((sizeof(result_header) + 255) / 256) * 256;
+  /// Device result block (d_tb_output_, d_tb_crc_result_, d_cb_has_info_ and d_cb_crc_out_ point into it).
+  uint8_t* d_result_block_ = nullptr;
+  /// Pinned host result block (h_tb_output_pinned_ and the other pinned result pointers point into it).
+  uint8_t* h_result_block_ = nullptr;
+  /// Per-codeblock CRC status written by the fused decode kernel into the result header (0 = pass).
+  int* d_cb_crc_out_ = nullptr;
+  /// In-kernel TB CRC: per-codeblock multipliers x^(bits after the codeblock) mod CRC24A (device and pinned host),
+  /// per-codeblock partial CRCs and the completion counter of the decode.
+  uint32_t*     d_tb_shift_mul_        = nullptr;
+  uint32_t*     h_tb_shift_mul_pinned_ = nullptr;
+  uint32_t*     d_tb_cb_partials_      = nullptr;
+  unsigned int* d_tb_done_counter_     = nullptr;
+  unsigned      cached_tb_shift_nof_cbs_ = 0;
+  unsigned      cached_tb_shift_tb_bits_ = 0;
+  unsigned      cached_tb_shift_cb_bits_ = 0;
+
+  /// Immutable configured capacity. Uniform CB batches pack at their actual E
+  /// stride, so the received/deinterleaved buffers need one codeword, not a
+  /// cross-product of independent worst-case CB and E limits.
+  pusch_decoder_capacity capacity_{};
 
   /// Maximum LLRs per codeblock (BG1: 68*384 = 26112).
   static constexpr unsigned MAX_CB_LLRS = 68 * 384;
 
   /// Maximum output words per codeblock (BG1: 22*384/32 = 264).
   static constexpr unsigned MAX_CB_OUTPUT_WORDS = (22 * 384 + 31) / 32;
-
-  /// Maximum TB bytes (max TB size is ~1.3M bits = ~165KB).
-  static constexpr unsigned MAX_TB_BYTES = 200000;
 
   /// Cached decoder configuration.
   ldpc_base_graph_type cached_base_graph_   = ldpc_base_graph_type::BG1;
@@ -390,6 +432,26 @@ private:
 
   /// Returns true when the caller payload buffer can be used directly as an async D2H target.
   bool can_copy_payload_output_direct(span<uint8_t> payload_output);
+
+  /// Flags the codeblocks whose soft bits carry information (separate dematch path; the fused kernel flags them itself).
+  void launch_information_flags(const void*                                            d_llrs_half,
+                                span<const codeblock_metadata::cb_specific_metadata> cb_specific,
+                                unsigned                                               num_llrs,
+                                cudaStream_t                                           stream);
+
+  /// Uploads the per-codeblock TB CRC multipliers x^(bits after the codeblock) when the TB layout changes.
+  void update_tb_crc_multipliers(unsigned nof_cbs, unsigned tb_bits_total, unsigned cb_info_bits, cudaStream_t stream);
+
+  /// Enqueues the device-to-host copies of a decode: one copy of the result header and TB bytes when the fused
+  /// kernel filled the header, otherwise the TB bytes and each result separately.
+  void enqueue_result_copies(span<uint8_t> tb_output,
+                             unsigned      payload_bytes,
+                             unsigned      tb_with_crc_bytes,
+                             bool          direct_payload_copy,
+                             bool          header_on_device,
+                             const int*    d_decoder_crc_results,
+                             unsigned      nof_cbs,
+                             cudaStream_t  stream);
 
   /// LDPC decoder algorithm from YAML config: "auto", "boxplus", or "min_sum".
   std::string ldpc_decoder_algorithm_ = "auto";

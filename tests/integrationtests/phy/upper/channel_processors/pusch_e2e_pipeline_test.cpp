@@ -16,6 +16,7 @@
 #include "ocudu/ocuduvec/sc_prod.h"
 #include "ocudu/phy/generic_functions/generic_functions_factories.h"
 #include "ocudu/phy/support/resource_grid.h"
+#include "ocudu/phy/support/resource_grid_reader.h"
 #include "ocudu/phy/support/support_factories.h"
 #include "ocudu/phy/upper/channel_coding/channel_coding_factories.h"
 #include "ocudu/phy/upper/channel_modulation/channel_modulation_factories.h"
@@ -113,6 +114,7 @@ static dmrs_config_type parse_dmrs_type(const std::string& value)
 // Test parameters (compile-time defaults).
 static constexpr subcarrier_spacing scs                         = subcarrier_spacing::kHz30;
 static uint16_t                     rnti                        = 0x1234;
+static bool                         rotate_rnti                 = false; ///< New RNTI every iteration (per-slot scrambling regeneration).
 static constexpr unsigned           bwp_start_rb                = 0;
 static constexpr unsigned           nof_ofdm_symbols            = 14;
 static symbol_slot_mask             dmrs_symbols_mask           = make_dmrs_symbol_mask({2, 11});
@@ -668,7 +670,7 @@ void run_e2e_pipeline_test(unsigned nof_prb, float sinr_dB, sch_mcs_index mcs_id
   rx_buffer_pool_config pool_config;
   pool_config.max_codeblock_size   = ldpc::MAX_CODEBLOCK_SIZE;
   pool_config.nof_buffers          = 2;
-  pool_config.nof_codeblocks       = nof_codeblocks;
+  pool_config.nof_codeblocks       = nof_codeblocks * (rotate_rnti ? 2U : 1U); // Two live HARQ buffers when rotating.
   pool_config.expire_timeout_slots = 10;
   pool_config.external_soft_bits   = false;
 
@@ -731,8 +733,15 @@ void run_e2e_pipeline_test(unsigned nof_prb, float sinr_dB, sch_mcs_index mcs_id
   unsigned total_iterations  = nof_warmup + nof_iterations;
   bool     gpu_e2e_validated = false;
 
+  const uint16_t base_rnti = rnti;
   for (unsigned iter = 0; iter < total_iterations; ++iter) {
     bool is_warmup = (iter < nof_warmup);
+
+    // Alternate between two RNTIs (one per pool buffer) so every slot carries a new data-scrambling c_init, as live
+    // multi-UE traffic does. This exercises the per-slot scrambling-sequence regeneration path.
+    if (rotate_rnti) {
+      rnti = static_cast<uint16_t>(base_rnti + (iter & 1U));
+    }
 
     // Generate random TX data.
     std::vector<uint8_t> tx_data(tbs / 8);
@@ -1437,6 +1446,8 @@ int main(int argc, char** argv)
       cfo_std_hz = std::stof(argv[++i]);
     } else if (arg == "--rnti" && i + 1 < argc) {
       rnti = static_cast<uint16_t>(std::stoi(argv[++i]));
+    } else if (arg == "--rotate-rnti") {
+      rotate_rnti = true;
     } else if (arg == "--n-id" && i + 1 < argc) {
       n_id = std::stoi(argv[++i]);
     } else if (arg == "--scrambling-id" && i + 1 < argc) {
@@ -1515,6 +1526,7 @@ int main(int argc, char** argv)
       fmt::print("  --require-gpu-resident  Fail unless every measured iteration uses resident GPU demod+decode\n");
       fmt::print("  --quiet         Suppress per-iteration output, only show summary\n");
       fmt::print("  --rnti N        RNTI value (default: 0x1234)\n");
+      fmt::print("  --rotate-rnti   Alternate the RNTI every slot (forces per-slot scrambling regeneration)\n");
       fmt::print("  --n-id N        Data scrambling n_ID (default: 0)\n");
       fmt::print("  --scrambling-id N  DMRS scrambling ID (default: 0)\n");
       fmt::print("  --n-scid N      DMRS n_SCID 0 or 1 (default: 0)\n");

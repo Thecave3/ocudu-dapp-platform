@@ -16,6 +16,7 @@
 
 #pragma once
 #include "pusch_e2e.h"   // nr_ldpc_status_t, EQUALIZER_*
+#include "pusch_e2e_internal.cuh" // MAX_SYMBOLS
 #include <cuda_runtime.h>
 #include <cuComplex.h>
 #include <cuda_fp16.h>
@@ -38,12 +39,15 @@ void launch_kernel_gather_dmrs_pilot_bits(dim3 grid, dim3 block, size_t shmem, c
 void launch_kernel_generate_dmrs_pilots(dim3 grid, dim3 block, size_t shmem, cudaStream_t stream, uint32_t* __restrict__ d_pilot_bits, uint32_t c_init, int nof_pilots);
 void launch_kernel_generate_dmrs_pilots_batched(dim3 grid, dim3 block, size_t shmem, cudaStream_t stream, uint32_t* __restrict__ d_pilot_bits, int nof_pilots, int words_per_sym, int words_per_slot, int nof_slots, uint32_t scrambling_id, int n_scid);
 void launch_kernel_generate_low_papr_pilots(dim3 grid, dim3 block, size_t shmem, cudaStream_t stream, cuFloatComplex* __restrict__ d_pilots, int u, int M_zc);
-void launch_kernel_generate_scrambling_sequence(dim3 grid, dim3 block, size_t shmem, cudaStream_t stream, uint32_t* __restrict__ d_scrambling_seq, uint32_t c_init, int nof_bits);
+/// Generates the data scrambling sequence for c_init into d_scrambling_seq (grid sized by the kernel's own word split).
+void launch_kernel_generate_scrambling_sequence(cudaStream_t stream, uint32_t* __restrict__ d_scrambling_seq, uint32_t c_init, int nof_bits);
 void launch_kernel_mimo_dmrs_residual_noise_variance(dim3 grid, dim3 block, size_t shmem, cudaStream_t stream, const unsigned int* __restrict__ d_grid_cbf16, const uint32_t* __restrict__ d_dmrs_pilot_bits, const int* __restrict__ d_dmrs_symbol_indices, const __half2* __restrict__ d_estimates_fp16, float* __restrict__ d_noise_var_accum, int nof_prb, int nof_ports, int nof_layers, int nof_dmrs_symbols, int grid_stride, int symbol_stride, int start_prb, float dmrs_scaling, int words_per_dmrs_sym, float* __restrict__ d_noise_vars_out, unsigned int* __restrict__ d_done_counter, const float* __restrict__ d_cfo_hz_ptr, const float* __restrict__ d_symbol_start_times, const float2* __restrict__ d_cfo_phasors, int dmrs_type);
 void launch_kernel_mimo_fd_smoothing_fp16(dim3 grid, dim3 block, size_t shmem, cudaStream_t stream, __half2* __restrict__ d_estimates, int nof_prb, int nof_ports, int nof_layers, int nof_dmrs_symbols, int dmrs_type);
 void launch_kernel_mimo_fd_smoothing_fp16_wide(cudaStream_t stream, __half2* __restrict__ d_estimates, int nof_prb, int nof_ports, int nof_layers, int nof_dmrs_symbols, int dmrs_type);
 void launch_kernel_gather_dmrs_pilot_bits_reset(dim3 grid, dim3 block, size_t shmem, cudaStream_t stream, uint32_t* __restrict__ d_dst, const uint32_t* __restrict__ d_src, const int* __restrict__ d_symbol_indices, int words_per_sym, float* __restrict__ d_sinr_epre_result);
 void launch_kernel_mimo_dmrs_residual_noise_variance_wide(cudaStream_t stream, const unsigned int* __restrict__ d_grid_cbf16, const uint32_t* __restrict__ d_dmrs_pilot_bits, const int* __restrict__ d_dmrs_symbol_indices, const __half2* __restrict__ d_estimates_fp16, float* __restrict__ d_noise_var_accum, int nof_prb, int nof_ports, int nof_layers, int nof_dmrs_symbols, int grid_stride, int symbol_stride, int start_prb, float dmrs_scaling, int words_per_dmrs_sym, float* __restrict__ d_noise_vars_out, unsigned int* __restrict__ d_done_counter, const float* __restrict__ d_cfo_hz_ptr, const float* __restrict__ d_symbol_start_times, const float2* __restrict__ d_cfo_phasors, int dmrs_type);
+/// Fused MIMO LSE, OCC despreading, FD smoothing (when smooth != 0) and interpolation; 2, 3 or 4 layers.
+nr_ldpc_status_t launch_kernel_mimo_lse_smooth_fp16(cudaStream_t stream, const unsigned int* __restrict__ d_grid_cbf16, const uint32_t* __restrict__ d_dmrs_seq, const int* __restrict__ dmrs_symbol_indices, __half2* __restrict__ d_estimates_fp16, int nof_prb, int nof_ports, int nof_layers, int nof_dmrs_symbols, int grid_stride, int symbol_stride, int start_prb, float dmrs_scaling, int words_per_dmrs_sym_stride, int dmrs_type, int smooth);
 void launch_kernel_mimo_lse_2layer_fp16(dim3 grid, dim3 block, size_t shmem, cudaStream_t stream, const unsigned int* __restrict__ d_grid_cbf16, const uint32_t* __restrict__ d_dmrs_seq, const int* __restrict__ dmrs_symbol_indices, __half2* __restrict__ d_estimates_fp16, int nof_prb, int nof_ports, int nof_dmrs_symbols, int grid_stride, int symbol_stride, int start_prb, float dmrs_scaling, int words_per_dmrs_sym_stride, int dmrs_type);
 void launch_kernel_mimo_lse_3layer_fp16(dim3 grid, dim3 block, size_t shmem, cudaStream_t stream, const unsigned int* __restrict__ d_grid_cbf16, const uint32_t* __restrict__ d_dmrs_seq, const int* __restrict__ dmrs_symbol_indices, __half2* __restrict__ d_estimates_fp16, int nof_prb, int nof_ports, int nof_dmrs_symbols, int grid_stride, int symbol_stride, int start_prb, float dmrs_scaling, int words_per_dmrs_sym_stride, int dmrs_type);
 void launch_kernel_mimo_lse_4layer_fp16(dim3 grid, dim3 block, size_t shmem, cudaStream_t stream, const unsigned int* __restrict__ d_grid_cbf16, const uint32_t* __restrict__ d_dmrs_seq, const int* __restrict__ dmrs_symbol_indices, __half2* __restrict__ d_estimates_fp16, int nof_prb, int nof_ports, int nof_dmrs_symbols, int grid_stride, int symbol_stride, int start_prb, float dmrs_scaling, int words_per_dmrs_sym_stride, int dmrs_type);
@@ -60,6 +64,55 @@ nr_ldpc_status_t launch_kernel_pusch_e2e_deprecode_equalize_gather(dim3 grid, di
     int nof_rx_ports, int equalizer_algorithm, const unsigned int* __restrict__ d_grid_cbf16, const cuFloatComplex* __restrict__ d_estimates, const int* __restrict__ re_indices, const float* __restrict__ noise_vars, cuFloatComplex* __restrict__ transform_symbols, float* __restrict__ symbol_noise_vars, float* __restrict__ d_eq_noise_var_sum, unsigned int* __restrict__ d_eq_noise_var_count, int nof_re, int grid_stride, int symbol_stride, int est_stride, int start_symbol, int start_subcarrier, float tx_scaling, int dft_size, int nof_symbols);
 nr_ldpc_status_t launch_kernel_pusch_e2e_with_estimates_deprecode(dim3 grid, dim3 block, size_t shmem, cudaStream_t stream,
     int nof_rx_ports, int equalizer_algorithm, const unsigned int* __restrict__ d_grid_cbf16, const cuFloatComplex* __restrict__ d_estimates, const int* __restrict__ re_indices, const float* __restrict__ noise_vars, __half* __restrict__ llrs_half, uint32_t scramble_c_init, float* __restrict__ d_eq_noise_var_sum, unsigned int* __restrict__ d_eq_noise_var_count, int nof_re, int mod_order, int grid_stride, int symbol_stride, int est_stride, int start_symbol, int start_subcarrier, float tx_scaling, int dft_size, uint64_t packed_fft_factors, int nof_fft_factors, int nof_symbols);
+/// Inputs and outputs of the tiled MIMO equaliser and demapper (one block per PRB).
+struct mimo_equalizer_args {
+    /// Allocation.
+    int nof_rx_ports;
+    int nof_tx_layers;
+    int equalizer_algorithm;
+    int dmrs_symbol_mask;
+    int start_symbol;
+    int nof_symbols;
+    int dmrs_type;
+    int nof_cdm_groups_without_data;
+    int nof_re;
+    int nof_dmrs_symbols;
+    int nof_prb;
+    int mod_order;
+    int grid_stride;
+    int symbol_stride;
+    int start_subcarrier;
+    float tx_scaling;
+    /// Inputs.
+    const unsigned int* d_grid_cbf16;
+    const __half2* d_estimates_fp16;
+    const float* d_noise_vars;
+    const uint32_t* d_scramble_seq;
+    const int* d_dmrs_indices;
+    const float* d_cfo_hz;
+    const float* d_symbol_start_times;
+    const float2* d_cfo_phasors;
+    /// Outputs (the EVM and equalised-symbol sinks may be null).
+    __half* d_llrs_half;
+    float* d_eq_noise_var_sum;
+    unsigned int* d_eq_noise_var_count;
+    float* d_evm_error_sum;
+    unsigned int* d_evm_symbol_count;
+    float2* d_eq_symbols_out;
+    float* d_eq_noise_var_out;
+};
+
+/// Data REs of a slot by symbol: first linear RE index and 12-bit per-PRB subcarrier mask of each data-carrying symbol.
+struct mimo_symbol_plan {
+    int nof_syms;
+    int ofdm_symbol[MAX_SYMBOLS];
+    int re_base[MAX_SYMBOLS];
+    int re_mask[MAX_SYMBOLS];
+};
+
+/// Launches the tiled MIMO equaliser and demapper; returns NR_LDPC_ERROR_INVALID_CONFIG when the allocation does not
+/// fit its per-symbol RE plan, in which case the caller launches the per-RE kernels.
+nr_ldpc_status_t launch_kernel_mimo_tiled_fp16(cudaStream_t stream, const mimo_equalizer_args& args);
 nr_ldpc_status_t launch_kernel_mimo_2layer_fp16(dim3 grid, dim3 block, size_t shmem, cudaStream_t stream,
     int nof_rx_ports, int equalizer_algorithm, const unsigned int* __restrict__ d_grid_cbf16, const __half2* __restrict__ d_dmrs_estimates_fp16, const int* __restrict__ re_indices, const float* __restrict__ noise_vars, __half* __restrict__ llrs_half, const uint32_t* __restrict__ scramble_seq, float* __restrict__ d_eq_noise_var_sum, unsigned int* __restrict__ d_eq_noise_var_count, float* __restrict__ d_evm_error_sum, unsigned int* __restrict__ d_evm_symbol_count, int nof_re, int nof_dmrs_symbols, int nof_prb, int mod_order, int grid_stride, int symbol_stride, int start_symbol, int start_subcarrier, float tx_scaling, const int* __restrict__ d_dmrs_indices, const float* __restrict__ d_cfo_hz_ptr, const float* __restrict__ d_symbol_start_times, const float2* __restrict__ d_cfo_phasors, float2* __restrict__ d_eq_symbols_out, float* __restrict__ d_eq_noise_var_out);
 nr_ldpc_status_t launch_kernel_mimo_3layer_fp16(dim3 grid, dim3 block, size_t shmem, cudaStream_t stream,

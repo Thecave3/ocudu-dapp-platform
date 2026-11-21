@@ -146,10 +146,28 @@ nr_ldpc_status_t ldpc_decoder_decode_batch_half(ldpc_decoder_handle_t handle,
  * the same stream. Requirements enforced by the decoder: byte-aligned cb_info_bits
  * and tb_bits.
  */
+/**
+ * @brief Optional result sinks of the fused decode kernel (a null pointer is not written).
+ *
+ * The TB CRC is computed in the kernel when all four TB CRC members are set: d_tb_shift_mul[cb] holds
+ * x^(TB bits after codeblock cb) modulo the CRC24A generator, d_tb_crc_partials is per-codeblock scratch,
+ * d_tb_done_counter is zero between decodes (the kernel resets it) and d_tb_crc_result receives 1 when the TB CRC
+ * passes. The tb_crc_engaged output of the decode call reports whether the kernel did it.
+ */
+typedef struct {
+  int*            d_cb_has_info;     // [num_cbs] 1 when the codeblock's soft bits carry information
+  int*            d_cb_crc;          // [num_cbs] per-codeblock CRC status (0 = pass)
+  const uint32_t* d_tb_shift_mul;    // [num_cbs]
+  uint32_t*       d_tb_crc_partials; // [num_cbs]
+  unsigned int*   d_tb_done_counter;
+  int*            d_tb_crc_result;
+} ldpc_decode_result_sinks_t;
+
 typedef struct {
   uint8_t* d_tb_output;  // Device TB byte stream (payload + TB CRC bytes)
   int      tb_bits;      // Total TB bits including TB CRC (byte-aligned)
   int      cb_info_bits; // Info bits contributed per CB (byte-aligned)
+  ldpc_decode_result_sinks_t results;
 } ldpc_fused_tb_output_t;
 
 nr_ldpc_status_t ldpc_decoder_decode_batch_half_from_rate_matched(ldpc_decoder_handle_t handle,
@@ -166,7 +184,8 @@ nr_ldpc_status_t ldpc_decoder_decode_batch_half_from_rate_matched(ldpc_decoder_h
                                                                   cudaStream_t          stream,
                                                                   int                   workspace_buffer_index = -1,
                                                                   const ldpc_fused_tb_output_t* fused_tb = nullptr,
-                                                                  bool* fused_tb_engaged                 = nullptr);
+                                                                  bool* fused_tb_engaged                 = nullptr,
+                                                                  bool* tb_crc_engaged                   = nullptr);
 
 /**
  * @brief Pre-allocate workspace for CUDA graph compatibility
@@ -269,6 +288,34 @@ bool ldpc_decoder_has_crc_results(ldpc_decoder_handle_t handle);
  * @return Device pointer to CRC results, or NULL if not available
  */
 int* ldpc_decoder_get_crc_results_ptr(ldpc_decoder_handle_t handle);
+
+/**
+ * @brief Soft-bit export region of the last fused (direct rate-match) decode.
+ *
+ * The two-codeblocks-per-block fused kernel keeps the dematched channel LLRs of every codeblock pair in its
+ * workspace: for pair p (codeblocks 2p and 2p+1) a region of N*Z half2 values, .x = CB 2p and .y = CB 2p+1,
+ * laid out as [degree-one columns CORE..N-1][Z] followed by [core columns 0..CORE-1][Z] (CORE = 26 for BG1,
+ * 14 for BG2; each column Z consecutive lifting lanes). Pair regions are consecutive, N*Z*4 bytes apart.
+ *
+ * @param[in]  handle   Decoder handle.
+ * @param[out] d_region Device pointer of pair 0's region, or NULL when the last direct decode did not use that kernel.
+ * @return 1 when the region is valid, 0 otherwise.
+ */
+int ldpc_decoder_get_last_direct_split_export(ldpc_decoder_handle_t handle, const void** d_region);
+
+/**
+ * @brief Converts the export region of ldpc_decoder_get_last_direct_split_export() to host int8 LLRs on the device.
+ *
+ * Writes, per codeblock, the (N-2)*Z soft bits after the punctured systematic bits on the host LLR scale (value x 4,
+ * rounded, clipped to +/-120), i.e. what the host rate dematcher would have written for a new transmission.
+ *
+ * @param[in]  d_region Device pointer returned by ldpc_decoder_get_last_direct_split_export().
+ * @param[in]  nof_cbs  Number of codeblocks.
+ * @param[out] d_out    Device buffer of at least nof_cbs * 66 * 384 bytes.
+ * @param[in]  stream   Stream to run on.
+ */
+nr_ldpc_status_t ldpc_decoder_split_export_int8(ldpc_decoder_handle_t handle, const void* d_region, int nof_cbs,
+                                                int8_t* d_out, cudaStream_t stream);
 
 /**
  * @brief Get CRC results on host
