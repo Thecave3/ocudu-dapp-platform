@@ -1216,5 +1216,75 @@ struct bearer_identity_record {
   uint32_t sd;
 };
 
+/// \brief Record of seam \c srs.raw: the resource elements of one SRS reception.
+///
+/// The resource elements do not travel in the ring: they are in a slot of the bulk area of the seam
+/// (\c seam_bulk_area), which the record names. The slot holds \c nof_rx_ports x \c nof_symbols x
+/// (\c nof_prbs x 12) complex values in BF16 (\c cbf16_t: the real part in the first 16-bit word, both in host byte
+/// order), ordered by receive port, then SRS symbol, then subcarrier, from the first subcarrier of PRB
+/// \c start_prb. A consumer opens the slot, reads it and closes it; a slot that is not opened within the lease of the
+/// area goes back to the producer. The header of the record carries the cell (sector) and the RNTI of the SRS and the
+/// slot of its reception.
+struct srs_raw_record {
+  static constexpr seam_id id = seam_id::srs_raw;
+
+  /// Flag of \c flags: more than 255 PRBs are sounded, so the copy covers every PRB of the carrier from PRB 0.
+  static constexpr uint8_t flag_whole_carrier = 1U << 0U;
+  /// Flag of \c flags: the grid of the copy is a CUDA-visible grid, read through its host path.
+  static constexpr uint8_t flag_cuda_visible_grid = 1U << 1U;
+
+  /// Slot of the bulk area that holds the resource elements, and its generation.
+  uint32_t bulk_slot;
+  uint32_t bulk_generation;
+  /// Octets of the resource elements in the slot.
+  uint32_t bulk_bytes;
+  /// Time the PHY took to copy the resource elements, in nanoseconds.
+  uint32_t copy_ns;
+  /// First PRB of the copy, counted from the first subcarrier of the resource grid, and number of PRBs.
+  uint16_t start_prb;
+  uint16_t nof_prbs;
+  /// Number of PRBs of the resource grid.
+  uint16_t grid_prbs;
+  /// SRS sequence identifier, \f$n_{ID}^{SRS}\f$.
+  uint16_t sequence_id;
+  /// First OFDM symbol of the SRS, \f$l_0\f$, and number of SRS symbols (1, 2 or 4).
+  uint8_t start_symbol;
+  uint8_t nof_symbols;
+  /// Number of receive ports of the copy, and number of transmit ports of the SRS resource.
+  uint8_t nof_rx_ports;
+  uint8_t nof_tx_ports;
+  /// Transmission comb \f$K_{TC}\f$, comb offset and cyclic shift of the SRS resource.
+  uint8_t comb_size;
+  uint8_t comb_offset;
+  uint8_t cyclic_shift;
+  /// \f$C_{SRS}\f$ and \f$B_{SRS}\f$ of the SRS resource.
+  uint8_t configuration_index;
+  uint8_t bandwidth_index;
+  /// \f$n_{RRC}\f$ of the SRS resource.
+  uint8_t freq_position;
+  /// \f$n_{shift}\f$ of the SRS resource.
+  uint16_t freq_shift;
+  /// First subcarrier of the SRS sequence of transmit port 0, \f$k_0^{(p_0)}\f$, within the resource grid.
+  uint16_t initial_subcarrier;
+  uint8_t  flags;
+  uint8_t  reserved;
+  /// Ports of the resource grid that the copy holds, in the order of the copy. Only the first \c nof_rx_ports apply.
+  uint8_t rx_ports[8];
+};
+
+/// Largest number of receive ports of an SRS copy.
+constexpr unsigned srs_raw_max_rx_ports = 8;
+/// Largest number of SRS symbols of an SRS copy, as per TS 38.331, Section 6.3.2, \c nrofSymbols of \c SRS-Resource.
+constexpr unsigned srs_raw_max_symbols = 4;
+/// Largest number of PRBs of an SRS copy: every PRB of the largest carrier, as per TS 38.101-1, Table 5.3.2-1.
+constexpr unsigned srs_raw_max_prbs = 275;
+/// Octets of the copy of one SRS reception of the largest size: receive ports, symbols and 12 subcarriers of 4 octets
+/// per PRB.
+constexpr size_t srs_raw_max_bytes =
+    static_cast<size_t>(srs_raw_max_rx_ports) * srs_raw_max_symbols * srs_raw_max_prbs * 12 * 4;
+/// [Implementation-defined] Number of slots of the bulk area of seam \c srs.raw: the SRS receptions that can wait for
+/// the consumer at once.
+constexpr unsigned srs_raw_bulk_slots = 32;
+
 } // namespace seams
 } // namespace ocudu

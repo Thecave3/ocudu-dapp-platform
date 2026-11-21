@@ -4,6 +4,8 @@
 #include "ocudu/ran_functions/llc/e3sm_llc_function.h"
 #include "ocudu/asn1/e2sm_llc/e2sm_llc.h"
 #include "ocudu/asn1/e2sm_llc/e3sm_llc.h"
+#include "ocudu/dapp/e3/shared_region.h"
+#include "ocudu/instrumentation/seams/seam_records.h"
 #include <atomic>
 #include <deque>
 #include <mutex>
@@ -15,11 +17,32 @@ using namespace ocudu::dapp::e3;
 
 namespace {
 
+/// \brief [Implementation-defined] Largest E2SM-LLC indication message of an SRS copy: the resource elements of the
+/// largest copy at 16 bits, which no compression exceeds, and room for the section headers and the encoding.
+constexpr uint64_t maximum_srs_message_bytes = ocudu::seams::srs_raw_max_bytes + 16384;
+
+/// Encodes an E3LLC-IndicationData.
+bool pack_indication_data(std::vector<uint8_t>& out, span<const uint8_t> header, span<const uint8_t> message)
+{
+  asn1::e3sm_llc::e3_llc_ind_data_s data;
+  if (not data.ind_hdr.append(header) or not data.ind_msg.append(message)) {
+    return false;
+  }
+  byte_buffer   buffer;
+  asn1::bit_ref bref(buffer);
+  if (data.pack(bref) != asn1::OCUDUASN_SUCCESS) {
+    return false;
+  }
+  out.assign(buffer.begin(), buffer.end());
+  return true;
+}
+
 /// Indication that waits for the E3 agent.
 struct queued_indication {
   report_style style;
-  /// Encoded E3LLC-IndicationData.
-  std::vector<uint8_t> payload;
+  /// Encoded E2SM-LLC indication header and message.
+  std::vector<uint8_t> header;
+  std::vector<uint8_t> message;
   e3ap_radio_time      radio_time;
   uint64_t             utc_ns;
 };
@@ -59,10 +82,42 @@ public:
         next = std::move(queue.front());
         queue.pop_front();
       }
-      e3_indication indication;
+      e3_indication        indication;
+      std::vector<uint8_t> payload;
       indication.telemetry_id = static_cast<uint16_t>(next.style);
-      indication.payload      = next.payload;
       indication.radio_time   = next.radio_time;
+      // A large message travels in a row of the region of the subscription: the indication carries the header and an
+      // empty message, and names the row that holds the octets of the message.
+      std::optional<e3_shared_region_write> row;
+      if (region != nullptr and next.message.size() >= minimum_by_reference_bytes) {
+        row = region->write(++nof_written, 0, indication.telemetry_id, next.radio_time.cell.value_or(0), next.message);
+      }
+      bool encoded = false;
+      try {
+        encoded = row.has_value() ? pack_indication_data(payload, next.header, {})
+                                  : pack_indication_data(payload, next.header, next.message);
+      } catch (...) {
+      }
+      if (not encoded) {
+        sink.count_dropped();
+        continue;
+      }
+      if (row.has_value()) {
+        e3ap_posix_shared_location location;
+        location.region_name = region->name();
+        location.row_index   = row->row_index;
+        location.byte_offset = row->byte_offset;
+        e3ap_tensor_descriptor descriptor;
+        descriptor.memory_domain   = e3ap_memory_domain::shared_fd;
+        descriptor.location        = location;
+        descriptor.byte_length     = row->byte_length;
+        descriptor.generation      = row->generation;
+        descriptor.element_type    = e3ap_element_type::uint8;
+        descriptor.dimensions      = {static_cast<uint32_t>(row->byte_length)};
+        descriptor.lease_expiry_ns = row->lease_expiry_ns;
+        indication.by_reference    = std::move(descriptor);
+      }
+      indication.payload = payload;
       static_cast<void>(sink.send(indication));
       last_sent_utc_ns = next.utc_ns;
     }
@@ -82,21 +137,10 @@ public:
   void on_report(const report& indication) noexcept override
   {
     try {
-      asn1::e3sm_llc::e3_llc_ind_data_s data;
-      if (not data.ind_hdr.append(indication.indication_header) or
-          not data.ind_msg.append(indication.indication_message)) {
-        count_drop();
-        return;
-      }
-      byte_buffer   buffer;
-      asn1::bit_ref bref(buffer);
-      if (data.pack(bref) != asn1::OCUDUASN_SUCCESS) {
-        count_drop();
-        return;
-      }
       queued_indication queued;
       queued.style = indication.style;
-      queued.payload.assign(buffer.begin(), buffer.end());
+      queued.header.assign(indication.indication_header.begin(), indication.indication_header.end());
+      queued.message.assign(indication.indication_message.begin(), indication.indication_message.end());
       queued.radio_time.frame           = indication.slot.sfn;
       queued.radio_time.slot            = indication.slot.slot;
       queued.radio_time.slots_per_frame = static_cast<uint16_t>(10U << indication.slot.numerology);
@@ -119,8 +163,17 @@ public:
     }
   }
 
+  std::vector<std::shared_ptr<e3_shared_region>> regions() const override
+  {
+    return region != nullptr ? std::vector<std::shared_ptr<e3_shared_region>>{region}
+                             : std::vector<std::shared_ptr<e3_shared_region>>{};
+  }
+
   std::unique_ptr<subscription>            core_subscription;
   std::optional<std::chrono::microseconds> interval;
+  /// Region of the messages delivered by reference, or null for a subscription in band. Written by the agent worker.
+  std::shared_ptr<e3_shared_region> region;
+  uint32_t                          minimum_by_reference_bytes = 0;
 
 private:
   void count_drop() noexcept
@@ -136,6 +189,8 @@ private:
   uint64_t nof_dropped = 0;
   /// UTC of the last indication handed to the agent. Touched by the worker of the agent only.
   uint64_t last_sent_utc_ns = 0;
+  /// Messages written to the region. Touched by the worker of the agent only.
+  uint64_t nof_written = 0;
 };
 
 /// Controller of a dApp, as the core knows it: the owner of the logical channels that the dApp delegates. The
@@ -381,13 +436,9 @@ public:
   e3_subscription_admission admit(const e3_subscription_context&   context,
                                   const e3ap_subscription_request& request) override
   {
-    static_cast<void>(context);
     const auto refuse = [](e3ap_cause cause, std::string detail) {
       return e3_subscription_admission::refuse(cause, std::move(detail));
     };
-    if (request.delivery_mode == e3ap_delivery_mode::by_reference) {
-      return refuse(e3ap_cause::invalid_request, "E3SM-LLC delivers its reports in band");
-    }
     if (request.telemetry_identifiers.size() != 1) {
       return refuse(e3ap_cause::invalid_request,
                     "an E3SM-LLC subscription names one telemetry identifier: the REPORT style of its action");
@@ -410,6 +461,10 @@ public:
     }
     const std::vector<uint8_t> trigger(data.event_trigger.begin(), data.event_trigger.end());
     const std::vector<uint8_t> action(data.action_definition.begin(), data.action_definition.end());
+    // Only the SRS copies are large enough to travel by reference.
+    if (request.delivery_mode == e3ap_delivery_mode::by_reference and not copies_srs(action)) {
+      return refuse(e3ap_cause::invalid_request, "E3SM-LLC delivers by reference the SRS copies only");
+    }
 
     subscription_request core_request;
     core_request.event_trigger     = trigger;
@@ -441,6 +496,14 @@ public:
     }
     created->core_subscription = std::move(admitted.admitted);
     created->interval          = created->core_subscription->period();
+    if (context.regions != nullptr and copies_srs(action)) {
+      std::string detail;
+      created->region = context.regions->create_region(maximum_srs_message_bytes, detail);
+      if (created->region == nullptr) {
+        return refuse(e3ap_cause::resource_exhausted, std::move(detail));
+      }
+      created->minimum_by_reference_bytes = context.minimum_by_reference_bytes;
+    }
 
     if (static_cast<uint16_t>(created->core_subscription->style()) != request.telemetry_identifiers.front()) {
       return refuse(e3ap_cause::invalid_request,
@@ -462,6 +525,23 @@ public:
   }
 
 private:
+  /// Returns true for an action definition of the copy of SRS.
+  static bool copies_srs(span<const uint8_t> action)
+  {
+    asn1::e2sm_llc::e2sm_llc_action_definition_s decoded;
+    auto                                         buffer = byte_buffer::create(action);
+    if (not buffer.has_value()) {
+      return false;
+    }
+    asn1::cbit_ref bref(buffer.value());
+    if (decoded.unpack(bref) != asn1::OCUDUASN_SUCCESS) {
+      return false;
+    }
+    const auto* copy =
+        std::get_if<asn1::e2sm_llc::e2sm_llc_action_definition_format1_s>(&decoded.ric_action_definition_formats);
+    return copy != nullptr and copy->lower_layers_info_type == asn1::e2sm_llc::lower_layers_info_type_e::srs;
+  }
+
   /// Outcome of a control that the core gave within the call that submitted it, or the mark that it comes later.
   struct control_answer {
     bool                           deferred = false;

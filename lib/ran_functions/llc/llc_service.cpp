@@ -4,8 +4,10 @@
 #include "ocudu/ran_functions/llc/llc_service.h"
 #include "llc_control_executor.h"
 #include "llc_octets.h"
+#include "llc_srs_copy.h"
 #include "ocudu/asn1/e2sm_llc/e2sm_llc.h"
 #include "ocudu/instrumentation/seams/bearer_identity_map.h"
+#include "ocudu/instrumentation/seams/seam_bulk_area.h"
 #include "ocudu/instrumentation/seams/seam_drain_worker.h"
 #include "ocudu/instrumentation/seams/seam_records.h"
 #include "ocudu/scheduler/slot_control/slot_control.h"
@@ -111,6 +113,8 @@ struct parsed_request {
   ue_filter filter;
   /// Conditions of style 1, of which the first that a UE satisfies is reported.
   std::vector<trigger_condition> conditions;
+  /// Lower layers information that style 1 copies.
+  lower_layers_info_type_e info_type = lower_layers_info_type_e::csi;
   /// Text that is equal for the requests that ask for the same report.
   std::string key;
 };
@@ -140,6 +144,7 @@ struct stream {
 
   // Style 1.
   std::vector<trigger_condition> conditions;
+  lower_layers_info_type_e       info_type = lower_layers_info_type_e::csi;
 
   std::vector<report_sink*> sinks;
 };
@@ -161,6 +166,7 @@ public:
   std::vector<stream*> streams;
   /// Seams that the subscription keeps armed.
   bool holds_csi_seam  = false;
+  bool holds_srs_seam  = false;
   bool holds_rlc_seam  = false;
   bool holds_pdcp_seam = false;
 };
@@ -269,6 +275,30 @@ private:
     seams::uci_csi_raw_record record;
   };
 
+  /// SRS reception that waits for the worker. It holds a slot of the bulk area of seam srs.raw.
+  struct queued_srs {
+    seams::seam_record_header header;
+    seams::srs_raw_record     record;
+  };
+
+  struct srs_tap final : seams::seam_tap {
+    void on_record(const seams::seam_record_header& header, span<const uint8_t> payload) noexcept override
+    {
+      owner->on_srs_record(header, payload);
+    }
+    llc_service_impl* owner = nullptr;
+  };
+
+  /// Tap of seam ue.identity: the UE of the DU of an RNTI, which the copies of the PHY name.
+  struct identity_tap final : seams::seam_tap {
+    void on_record(const seams::seam_record_header& header, span<const uint8_t> payload) noexcept override
+    {
+      static_cast<void>(header);
+      owner->on_identity_record(payload);
+    }
+    llc_service_impl* owner = nullptr;
+  };
+
   struct csi_tap final : seams::seam_tap {
     void on_record(const seams::seam_record_header& header, span<const uint8_t> payload) noexcept override
     {
@@ -317,6 +347,10 @@ private:
   void update_snapshot_periods() noexcept;
 
   void on_csi_record(const seams::seam_record_header& header, span<const uint8_t> payload) noexcept;
+  void on_srs_record(const seams::seam_record_header& header, span<const uint8_t> payload) noexcept;
+  void on_identity_record(span<const uint8_t> payload) noexcept;
+  /// Returns whether the core copies SRS: it needs the seams, of the PHY and of the DU UE manager.
+  bool offers_srs() const noexcept { return config.seams != nullptr; }
   void on_rlc_record(span<const uint8_t> payload) noexcept;
   void on_pdcp_record(const seams::seam_record_header& header, span<const uint8_t> payload) noexcept;
   /// Returns whether the core reports the DL PDCP buffer status.
@@ -331,6 +365,10 @@ private:
   /// Takes the snapshots that the cells published and returns the time at which to look again.
   std::chrono::steady_clock::time_point process_snapshots() noexcept;
   void                                  process_csi() noexcept;
+  /// Copies the SRS receptions of the queue. The lock is released while a copy is packed.
+  void process_srs(std::unique_lock<std::mutex>& lock) noexcept;
+  /// Places a slot of the radio on the timeline of the slot clock of a cell. Called with the mutex.
+  std::pair<slot_time, uint64_t> place_slot(cell_state& cell, uint16_t sfn, uint16_t slot, uint8_t numerology) noexcept;
   void collect(stream& target, const cell_state& cell, const slot_lower_layers_snapshot& snapshot) noexcept;
   void send_measurements(stream&                                 target,
                          const slot_lower_layers_snapshot&       snapshot,
@@ -394,6 +432,9 @@ private:
   std::unordered_map<uint64_t, pdcp_entry>  pdcp;
   seams::bearer_identity_map                bearers;
   std::deque<queued_csi>                   csi_queue;
+  std::deque<queued_srs>                    srs_queue;
+  /// DU UE index of each C-RNTI of a cell, from seam ue.identity, keyed by cell and C-RNTI.
+  std::unordered_map<uint32_t, uint16_t>   rnti_ues;
   service_stats                            counters;
   /// Nanoseconds to add to the monotonic clock to obtain UTC.
   int64_t utc_offset_ns = 0;
@@ -401,9 +442,13 @@ private:
 
   /// Users of the seams. Touched with the administration mutex.
   unsigned csi_users = 0;
+  unsigned srs_users  = 0;
   unsigned rlc_users  = 0;
   unsigned pdcp_users = 0;
   csi_tap  csi_seam_tap;
+  srs_tap  srs_seam_tap;
+  /// Tap of seam ue.identity, armed for the life of the core so that the UEs of the DU are known to the SRS copies.
+  identity_tap ue_identity_seam_tap;
   rlc_tap  rlc_seam_tap;
   pdcp_tap pdcp_seam_tap;
   /// Tap of seam bearer.identity, armed for the life of the core so that the DRBs set up before a subscription are
@@ -543,12 +588,20 @@ refusal llc_service_impl::parse(parsed_request&             parsed,
     }
     for (size_t i = 0; i != event.msg_list.size(); ++i) {
       const auto& item = event.msg_list[i];
-      if (item.lower_layers_info_type != lower_layers_info_type_e::csi) {
+      if (item.lower_layers_info_type == lower_layers_info_type_e::srs and not offers_srs()) {
         detail = "the event trigger names SRS, of which the DU makes no copy";
         return refusal::event_trigger_not_supported;
       }
-      // The arrival of the CSI of one UE and of another are events of different instants: their conjunction has no
-      // instant at which to report.
+      // The copy of an action definition is of one type of information, whose arrival triggers it.
+      if (i == 0) {
+        parsed.info_type = item.lower_layers_info_type;
+      } else if (item.lower_layers_info_type != parsed.info_type) {
+        detail = "the event trigger names both SRS and CSI; the DU copies the information whose arrival triggers it, "
+                 "of the one type of the action definition";
+        return refusal::event_trigger_not_supported;
+      }
+      // The arrival of the information of one UE and of another are events of different instants: their conjunction
+      // has no instant at which to report.
       if (i + 1 != event.msg_list.size() and item.logical_or.has_value() and
           *item.logical_or == logical_or_e::false_value) {
         detail = "the event trigger connects two events by \"and\", which the DU does not evaluate";
@@ -587,8 +640,12 @@ refusal llc_service_impl::parse(parsed_request&             parsed,
       detail = "REPORT style 1 is initiated by event trigger style 1";
       return refusal::action_not_supported;
     }
-    if (copy->lower_layers_info_type != lower_layers_info_type_e::csi) {
-      detail = "the DU makes no copy of SRS";
+    if (copy->lower_layers_info_type != parsed.info_type) {
+      const auto name = [](lower_layers_info_type_e type) {
+        return type == lower_layers_info_type_e::srs ? std::string("SRS") : std::string("CSI");
+      };
+      detail = "the action definition copies " + name(copy->lower_layers_info_type) + " and the event trigger names " +
+               name(parsed.info_type) + ": the DU copies the information whose arrival triggers the report";
       return refusal::action_not_supported;
     }
   } else {
@@ -614,6 +671,9 @@ refusal llc_service_impl::parse(parsed_request&             parsed,
 
   // Requests with the same key, on the same slot grid of a cell, share their reports.
   parsed.key = std::to_string(static_cast<unsigned>(parsed.style)) + ":";
+  if (parsed.style == report_style::information_copy) {
+    parsed.key += parsed.info_type == lower_layers_info_type_e::srs ? "srs" : "csi";
+  }
   for (const auto type : parsed.measurements) {
     parsed.key += static_cast<char>('0' + static_cast<unsigned>(type));
   }
@@ -644,7 +704,24 @@ admission llc_service_impl::subscribe(const subscription_request& request, repor
     std::lock_guard<std::mutex> admin(admin_mutex);
 
     // The seams are armed before the subscription can receive, and without the mutex that their taps take.
-    if (parsed.style == report_style::information_copy) {
+    if (parsed.style == report_style::information_copy and parsed.info_type == lower_layers_info_type_e::srs) {
+      if (srs_users == 0) {
+        // The bulk area of the seam is reserved before the seam is armed, so that the PHY finds it.
+        const seams::seam_id ids[] = {seams::seam_id::srs_raw};
+        if (seams::seam_bulk_area::reserve(
+                seams::seam_id::srs_raw, seams::srs_raw_bulk_slots, seams::srs_raw_max_bytes) == nullptr) {
+          result.cause  = refusal::resources_unavailable;
+          result.detail = "the bulk area of seam srs.raw cannot be allocated";
+        } else if (not config.seams->add_tap(srs_seam_tap, ids)) {
+          result.cause  = refusal::resources_unavailable;
+          result.detail = "seam srs.raw cannot be armed";
+        }
+      }
+      if (result.cause == refusal::none) {
+        ++srs_users;
+        created->holds_srs_seam = true;
+      }
+    } else if (parsed.style == report_style::information_copy) {
       if (csi_users == 0) {
         const seams::seam_id ids[] = {seams::seam_id::uci_csi_raw};
         if (not config.seams->add_tap(csi_seam_tap, ids)) {
@@ -717,6 +794,7 @@ admission llc_service_impl::subscribe(const subscription_request& request, repor
             made->filter       = parsed.filter;
           } else {
             made->conditions = parsed.conditions;
+            made->info_type  = parsed.info_type;
           }
           found = made.get();
           streams.push_back(std::move(made));
@@ -776,6 +854,16 @@ void llc_service_impl::remove(subscription_impl& sub) noexcept
     std::lock_guard<std::mutex> lock(mutex);
     csi_queue.clear();
   }
+  if (sub.holds_srs_seam and srs_users != 0 and --srs_users == 0) {
+    config.seams->remove_tap(srs_seam_tap);
+    std::lock_guard<std::mutex> lock(mutex);
+    if (seams::seam_bulk_area* area = seams::seam_bulk_area::of(seams::seam_id::srs_raw)) {
+      for (const auto& queued : srs_queue) {
+        area->discard(queued.record.bulk_slot, queued.record.bulk_generation);
+      }
+    }
+    srs_queue.clear();
+  }
   if (sub.holds_rlc_seam and rlc_users != 0 and --rlc_users == 0) {
     config.seams->remove_tap(rlc_seam_tap);
     std::lock_guard<std::mutex> lock(mutex);
@@ -787,6 +875,7 @@ void llc_service_impl::remove(subscription_impl& sub) noexcept
     pdcp.clear();
   }
   sub.holds_csi_seam  = false;
+  sub.holds_srs_seam  = false;
   sub.holds_rlc_seam  = false;
   sub.holds_pdcp_seam = false;
   sub.streams.clear();
@@ -846,6 +935,67 @@ void llc_service_impl::on_csi_record(const seams::seam_record_header& header, sp
     std::memcpy(&csi_queue.back().record, payload.data(), sizeof(seams::uci_csi_raw_record));
   }
   wake.notify_all();
+}
+
+void llc_service_impl::on_srs_record(const seams::seam_record_header& header, span<const uint8_t> payload) noexcept
+{
+  seams::seam_bulk_area* area = seams::seam_bulk_area::of(seams::seam_id::srs_raw);
+  if (payload.size() != sizeof(seams::srs_raw_record) or area == nullptr) {
+    return;
+  }
+  queued_srs queued;
+  queued.header = header;
+  std::memcpy(&queued.record, payload.data(), sizeof(queued.record));
+  {
+    std::lock_guard<std::mutex> lock(mutex);
+    if (srs_queue.size() >= config.srs_queue_records) {
+      // The oldest reception goes, and gives its slot back to the PHY.
+      area->discard(srs_queue.front().record.bulk_slot, srs_queue.front().record.bulk_generation);
+      srs_queue.pop_front();
+      ++counters.nof_dropped_srs;
+    }
+    try {
+      srs_queue.push_back(queued);
+    } catch (...) {
+      area->discard(queued.record.bulk_slot, queued.record.bulk_generation);
+      ++counters.nof_dropped_srs;
+      return;
+    }
+  }
+  wake.notify_all();
+}
+
+void llc_service_impl::on_identity_record(span<const uint8_t> payload) noexcept
+{
+  seams::ue_identity_record record;
+  if (payload.size() != sizeof(record)) {
+    return;
+  }
+  std::memcpy(&record, payload.data(), sizeof(record));
+  constexpr uint16_t needed = seams::ue_identity_record::valid_du_ue_index | seams::ue_identity_record::valid_crnti |
+                              seams::ue_identity_record::valid_pcell_index;
+  if (record.source != seams::ue_identity_record::source_du or (record.valid & needed) != needed) {
+    return;
+  }
+  const uint32_t              key = (static_cast<uint32_t>(record.pcell_index) << 16U) | record.crnti;
+  std::lock_guard<std::mutex> lock(mutex);
+  try {
+    if (record.event == seams::ue_identity_record::event_remove) {
+      auto it = rnti_ues.find(key);
+      if (it != rnti_ues.end() and it->second == record.du_ue_index) {
+        rnti_ues.erase(it);
+      }
+      return;
+    }
+    if (record.event == seams::ue_identity_record::event_update) {
+      // A new C-RNTI replaces the one of the UE.
+      for (auto it = rnti_ues.begin(); it != rnti_ues.end();) {
+        it = it->second == record.du_ue_index ? rnti_ues.erase(it) : std::next(it);
+      }
+    }
+    rnti_ues[key] = static_cast<uint16_t>(record.du_ue_index);
+  } catch (...) {
+  }
 }
 
 void llc_service_impl::on_rlc_record(span<const uint8_t> payload) noexcept
@@ -1011,9 +1161,12 @@ void llc_service_impl::worker_loop() noexcept
     }
     read_utc_offset();
     process_csi();
+    process_srs(lock);
     const auto     next = process_snapshots();
     const uint64_t seen = generation;
-    wake.wait_until(lock, next, [this, seen]() { return stopping or not csi_queue.empty() or generation != seen; });
+    wake.wait_until(lock, next, [this, seen]() {
+      return stopping or not csi_queue.empty() or not srs_queue.empty() or generation != seen;
+    });
   }
 }
 
@@ -1079,7 +1232,12 @@ std::chrono::steady_clock::time_point llc_service_impl::process_snapshots() noex
 
 void llc_service_impl::deliver(stream& target, const report& indication) noexcept
 {
+  const size_t bytes = indication.indication_header.size() + indication.indication_message.size();
   for (report_sink* sink : target.sinks) {
+    if (bytes > sink->maximum_report_bytes()) {
+      ++counters.nof_oversized_reports;
+      continue;
+    }
     sink->on_report(indication);
     ++counters.nof_indications;
   }
@@ -1291,6 +1449,160 @@ void llc_service_impl::send_measurements(stream&                                
   }
 }
 
+std::pair<slot_time, uint64_t>
+llc_service_impl::place_slot(cell_state& cell, uint16_t sfn, uint16_t slot_in_frame, uint8_t numerology) noexcept
+{
+  if (cell.control == nullptr) {
+    cell.control = config.slot_control->cell(cell.cfg.cell_index);
+  }
+  // The occurrence of the slot closest to the slot that the scheduler is deciding.
+  slot_time slot;
+  slot.sfn                  = sfn;
+  slot.slot                 = slot_in_frame;
+  slot.numerology           = numerology;
+  uint64_t           utc_ns = 0;
+  slot_clock_reading clock;
+  if (cell.control != nullptr and cell.control->read_clock(clock) and clock.slot.valid() and
+      clock.slot.numerology == numerology) {
+    const int64_t per_frame = slots_per_frame(numerology);
+    const int64_t cycle     = 1024 * per_frame;
+    int64_t       distance  = (static_cast<int64_t>(sfn) * per_frame + slot_in_frame) -
+                       (static_cast<int64_t>(clock.slot.sfn) * per_frame + clock.slot.slot);
+    if (distance > cycle / 2) {
+      distance -= cycle;
+    } else if (distance < -cycle / 2) {
+      distance += cycle;
+    }
+    const int64_t all   = 1024 * cycle;
+    const int64_t index = ((static_cast<int64_t>(slot_index(clock.slot)) + distance) % all + all) % all;
+    slot.hyper_sfn      = static_cast<uint16_t>(index / cycle);
+    const int64_t start = static_cast<int64_t>(utc_of(clock.monotonic_ns)) + distance * (1'000'000LL >> numerology);
+    utc_ns              = start > 0 ? static_cast<uint64_t>(start) : 0;
+  }
+  return {slot, utc_ns};
+}
+
+void llc_service_impl::process_srs(std::unique_lock<std::mutex>& lock) noexcept
+{
+  seams::seam_bulk_area* area = seams::seam_bulk_area::of(seams::seam_id::srs_raw);
+  while (not srs_queue.empty() and area != nullptr) {
+    const queued_srs queued = srs_queue.front();
+    srs_queue.pop_front();
+    const seams::srs_raw_record& record = queued.record;
+    const auto discard = [area, &record]() { area->discard(record.bulk_slot, record.bulk_generation); };
+
+    cell_state* cell =
+        queued.header.cell < MAX_NOF_DU_CELLS ? find_cell(to_du_cell_index(queued.header.cell)) : nullptr;
+    if (cell == nullptr or queued.header.numerology > 3) {
+      discard();
+      continue;
+    }
+    // The UE of the RNTI, and its identifier.
+    std::optional<uint64_t> id;
+    auto                    ue = rnti_ues.find((static_cast<uint32_t>(queued.header.cell) << 16U) | queued.header.rnti);
+    if (ue != rnti_ues.end()) {
+      id = resolve(ue->second, queued.header.rnti);
+    }
+    if (not id.has_value()) {
+      ++counters.nof_srs_without_ue;
+      discard();
+      continue;
+    }
+    const auto wanted = [this, cell, &id]() {
+      for (const auto& item : streams) {
+        if (item->style == report_style::information_copy and item->info_type == lower_layers_info_type_e::srs and
+            item->cell == cell->cfg.cell_index) {
+          for (const auto& condition : item->conditions) {
+            if (condition.filter.matches(cell->cfg.cell_index, *id)) {
+              return true;
+            }
+          }
+        }
+      }
+      return false;
+    };
+    if (not wanted()) {
+      discard();
+      continue;
+    }
+    const auto [slot, utc_ns] = place_slot(*cell, queued.header.sfn, queued.header.slot, queued.header.numerology);
+
+    // The copy is read and packed without the mutex: the drain worker queues further records meanwhile.
+    std::vector<uint8_t> message_octets;
+    bool                 packed = false;
+    bool                 opened = false;
+    lock.unlock();
+    try {
+      const span<const uint8_t> res = area->open(record.bulk_slot, record.bulk_generation, record.bulk_bytes);
+      opened                        = not res.empty();
+      if (opened) {
+        e2sm_llc_ind_msg_s message;
+        auto&              format1 = message.ric_ind_msg_formats.emplace<e2sm_llc_ind_msg_format1_s>();
+        format1.slot_time_stamp    = make_stamp(slot, utc_ns);
+        auto&      copy            = format1.lower_layers_info_type.emplace<srs_s>();
+        const bool built           = build_srs_copy(copy, record, res, config.srs_copy);
+        area->close(record.bulk_slot, record.bulk_generation);
+        packed = built and pack_octets(message_octets, message);
+      }
+    } catch (...) {
+      packed = false;
+    }
+    lock.lock();
+    if (not opened) {
+      ++counters.nof_expired_srs;
+      continue;
+    }
+    if (not packed) {
+      ++counters.nof_encode_failures;
+      continue;
+    }
+
+    bool sent = false;
+    for (auto& item : streams) {
+      if (item->style != report_style::information_copy or item->info_type != lower_layers_info_type_e::srs or
+          item->cell != cell->cfg.cell_index) {
+        continue;
+      }
+      // The copy goes under the first condition that its UE satisfies. The SRS information element names no UE: the
+      // condition identifier of the header is what attributes the copy.
+      const trigger_condition* condition = nullptr;
+      for (const auto& candidate : item->conditions) {
+        if (candidate.filter.matches(cell->cfg.cell_index, *id)) {
+          condition = &candidate;
+          break;
+        }
+      }
+      if (condition == nullptr) {
+        continue;
+      }
+      e2sm_llc_ind_hdr_s header;
+      header.ric_event_trigger_condition_id = condition->id;
+      std::vector<uint8_t> header_octets;
+      try {
+        if (not pack_octets(header_octets, header)) {
+          ++counters.nof_encode_failures;
+          continue;
+        }
+      } catch (...) {
+        ++counters.nof_encode_failures;
+        continue;
+      }
+      report indication;
+      indication.style              = report_style::information_copy;
+      indication.indication_header  = header_octets;
+      indication.indication_message = message_octets;
+      indication.cell_index         = cell->cfg.cell_index;
+      indication.slot               = slot;
+      indication.utc_ns             = utc_ns;
+      deliver(*item, indication);
+      sent = true;
+    }
+    if (sent) {
+      ++counters.nof_srs_copies;
+    }
+  }
+}
+
 void llc_service_impl::process_csi() noexcept
 {
   while (not csi_queue.empty()) {
@@ -1312,36 +1624,8 @@ void llc_service_impl::process_csi() noexcept
     if (cell == nullptr or first.numerology > 3) {
       continue;
     }
-    if (cell->control == nullptr) {
-      cell->control = config.slot_control->cell(cell->cfg.cell_index);
-    }
-
-    // The slot of the UCI, placed on the timeline by the slot clock of the cell: the occurrence closest to the slot
-    // that the scheduler is deciding.
-    slot_time slot;
-    slot.sfn        = first.sfn;
-    slot.slot       = first.slot;
-    slot.numerology = first.numerology;
-    uint64_t           utc_ns = 0;
-    slot_clock_reading clock;
-    if (cell->control != nullptr and cell->control->read_clock(clock) and clock.slot.valid() and
-        clock.slot.numerology == first.numerology) {
-      const int64_t per_frame = slots_per_frame(first.numerology);
-      const int64_t cycle     = 1024 * per_frame;
-      int64_t       distance  = (static_cast<int64_t>(first.sfn) * per_frame + first.slot) -
-                         (static_cast<int64_t>(clock.slot.sfn) * per_frame + clock.slot.slot);
-      if (distance > cycle / 2) {
-        distance -= cycle;
-      } else if (distance < -cycle / 2) {
-        distance += cycle;
-      }
-      const int64_t all   = 1024 * cycle;
-      const int64_t index = ((static_cast<int64_t>(slot_index(clock.slot)) + distance) % all + all) % all;
-      slot.hyper_sfn      = static_cast<uint16_t>(index / cycle);
-      const int64_t start =
-          static_cast<int64_t>(utc_of(clock.monotonic_ns)) + distance * (1'000'000LL >> first.numerology);
-      utc_ns = start > 0 ? static_cast<uint64_t>(start) : 0;
-    }
+    // The slot of the UCI, placed on the timeline by the slot clock of the cell.
+    const auto [slot, utc_ns]     = place_slot(*cell, first.sfn, first.slot, first.numerology);
     const slot_time_stamp_s stamp = make_stamp(slot, utc_ns);
 
     for (auto& item : streams) {
@@ -1438,9 +1722,20 @@ llc_service_impl::llc_service_impl(service_config config_) : config(std::move(co
   }
   snapshot              = std::make_unique<slot_lower_layers_snapshot>();
   csi_seam_tap.owner      = this;
+  srs_seam_tap.owner         = this;
+  ue_identity_seam_tap.owner = this;
+  // [Implementation-defined] UEs come and go at signalling rate.
+  ue_identity_seam_tap.tolerated_delay = std::chrono::milliseconds(100);
+  if (offers_srs()) {
+    const seams::seam_id ids[] = {seams::seam_id::ue_identity};
+    config.seams->add_tap(ue_identity_seam_tap, ids);
+  }
   rlc_seam_tap.owner      = this;
   pdcp_seam_tap.owner     = this;
   identity_seam_tap.owner = this;
+  // [Implementation-defined] The bearers change at signalling rate; while only they are followed, the drain worker
+  // need not wake up every poll period.
+  identity_seam_tap.tolerated_delay = std::chrono::milliseconds(100);
   if (offers_pdcp()) {
     const seams::seam_id ids[] = {seams::seam_id::bearer_identity};
     config.seams->add_tap(identity_seam_tap, ids);
@@ -1511,6 +1806,12 @@ llc_service_impl::~llc_service_impl()
   if (config.seams != nullptr) {
     if (csi_users != 0) {
       config.seams->remove_tap(csi_seam_tap);
+    }
+    if (srs_users != 0) {
+      config.seams->remove_tap(srs_seam_tap);
+    }
+    if (offers_srs()) {
+      config.seams->remove_tap(ue_identity_seam_tap);
     }
     if (rlc_users != 0) {
       config.seams->remove_tap(rlc_seam_tap);

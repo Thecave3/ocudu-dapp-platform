@@ -126,6 +126,13 @@ protected:
   std::map<uint32_t, std::string> outcome_params;
 };
 
+/// \brief [Implementation-defined] Largest indication header and message, in octets together, that a REPORT action
+/// sends in one RIC Indication.
+///
+/// The SCTP gateway of the E2 interface sends PDUs of up to 65535 octets; the RIC Indication around the header and the
+/// message takes less than the remainder.
+constexpr size_t e2sm_maximum_report_bytes = 65535 - 512;
+
 /// Sender of the RIC Indications of one action of a RIC subscription.
 class e2sm_indication_sender
 {

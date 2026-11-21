@@ -245,6 +245,73 @@ class LlcCodecTests(unittest.TestCase):
         self.assertEqual(reports[2].part1, "")
         self.assertIsNone(reports[2].part2)
 
+    def _tree_vectors(self) -> dict:
+        inc = Path(__file__).resolve().parents[2] / "tests" / "unittests" / "e2" / "e2sm_llc_golden.inc"
+        if not inc.exists():
+            self.skipTest("the reference vectors of the tree are not at hand")
+        import re
+
+        return {name: bytes.fromhex(octets) for name, _kind, octets in re.findall(r'\{"([^"]+)", "([^"]+)", "([0-9a-f]*)"\}', inc.read_text())}
+
+    @staticmethod
+    def _srs_re(port: int, symbol: int, index: int) -> complex:
+        """The resource elements of the reference SRS copies (tests/unittests/e2/e2sm_llc_vectors/generate.py)."""
+        return complex(((port * 37 + symbol * 11 + index * 5) % 255 - 127) / 128, ((port * 19 + symbol * 23 + index * 13) % 251 - 125) / 128)
+
+    def test_srs_copies_decode_to_the_resource_elements(self):
+        vectors = self._tree_vectors()
+        # Block floating point of 9 bits, static: 2 antennas, 2 symbols, PRBs 10 to 12.
+        indication = llc.decode_e2sm_indication(vectors["indication_header_condition"], vectors["indication_srs_copy_bfp9_static"])
+        self.assertEqual(indication.condition_id, 300)
+        copy = indication.srs
+        self.assertIsNotNone(copy)
+        self.assertEqual((len(copy.antennas), copy.nof_symbols), (2, 2))
+        for port, antenna in enumerate(copy.antennas):
+            for symbol, section in enumerate(antenna):
+                self.assertEqual((section.compression_header, section.dynamic), (0x91, False))
+                self.assertEqual((section.section_id, section.start_prb, section.num_prbu, section.nof_prbs), (0, 10, 3, 3))
+                self.assertEqual((section.iq_width, section.compression_method), (9, 1))
+                iq = section.iq()
+                self.assertEqual(len(iq), 36)
+                for prb in range(3):
+                    want = [self._srs_re(port, symbol, prb * 12 + i) for i in range(12)]
+                    largest = max(max(abs(v.real), abs(v.imag)) for v in want)
+                    for got, expected in zip(iq[prb * 12 : prb * 12 + 12], want):
+                        # One step of 9 bits at the exponent of the PRB: the mantissas are truncated.
+                        self.assertLessEqual(abs(got.real - expected.real), largest / 128 + 1e-4)
+                        self.assertLessEqual(abs(got.imag - expected.imag), largest / 128 + 1e-4)
+        # No compression, 16 bits, dynamic: the section carries its udCompHdr.
+        section = llc.decode_e2sm_indication(vectors["indication_header_condition"], vectors["indication_srs_copy_none16_dynamic"]).srs.antennas[0][0]
+        self.assertEqual((section.dynamic, section.ud_comp_hdr, section.start_prb, section.nof_prbs), (True, 0x00, 270, 2))
+        for i, got in enumerate(section.iq()):
+            self.assertAlmostEqual(got.real, self._srs_re(0, 0, i).real, delta=1 / 32767)
+            self.assertAlmostEqual(got.imag, self._srs_re(0, 0, i).imag, delta=1 / 32767)
+        # The carrier: numPrbu 0.
+        carrier = llc.decode_e2sm_indication(vectors["indication_header_condition"], vectors["indication_srs_copy_bfp9_carrier"]).srs
+        self.assertEqual(len(carrier.antennas), 3)
+        self.assertEqual((carrier.antennas[2][0].num_prbu, carrier.antennas[2][0].nof_prbs), (0, 273))
+
+    def test_an_srs_copy_by_reference_reads_as_in_band(self):
+        vectors = self._tree_vectors()
+        in_band = llc.decode_indication(vectors["e3_indication_srs_carrier"], 1)
+        by_reference = llc.decode_indication(
+            vectors["e3_indication_srs_by_reference"], 1, message_by_reference=vectors["indication_srs_copy_bfp9_carrier"]
+        )
+        self.assertEqual(by_reference.condition_id, in_band.condition_id)
+        self.assertEqual(by_reference.message, in_band.message)
+        self.assertEqual(by_reference.srs.antennas[1][0].raw, in_band.srs.antennas[1][0].raw)
+        # Without its row, the header alone.
+        header_only = llc.decode_indication(vectors["e3_indication_srs_by_reference"], 1)
+        self.assertEqual(header_only.condition_id, 300)
+        self.assertIsNone(header_only.srs)
+
+    def test_srs_subscriptions_are_the_reference_octets(self):
+        vectors = self._tree_vectors()
+        self.assertEqual(llc.srs_copy_action(), vectors["action_definition_srs"])
+        decoded = self.codec.decode("E2SM-LLC-EventTrigger", llc.srs_trigger(7, [101]))
+        item = decoded["ric-eventTrigger-formats"][1]["message-List"][0]
+        self.assertEqual((item["ric-eventTriggerCondition-ID"], item["lowerLayersInfoType"]), (7, "srs"))
+
     def test_the_ntp_era_after_2036_is_read(self):
         stamp = llc.SlotTimeStamp.from_asn(
             {"slotInfo": {"systemFrameNumber": 1, "slotIndex": ("scs-15", 2)}, "slotStartTime": bytes(8)}
@@ -372,6 +439,50 @@ class LiveLlcTests(unittest.TestCase):
             expected = (slot_index // 20 + (report.ue.gnb_cu_ue_f1ap_id - 1000)) & 0x7F
             self.assertEqual(report.part1, format(expected, "07b"))
 
+    @staticmethod
+    def _synthetic_srs_re(ue: int, port: int, index: int) -> complex:
+        """tests/unittests/dapp/fixtures/synthetic_slot_cell.h, synthetic_srs_re()."""
+        return complex(((ue * 41 + port * 37 + index * 5) % 255 - 127) / 128, ((ue * 7 + port * 19 + index * 13) % 251 - 125) / 128)
+
+    def _check_srs_copies(self, client, by_reference: bool):
+        subscription = llc.subscribe_srs_copy(
+            client, condition_id=9, ue_ids=[1001], by_reference=by_reference, minimum_by_reference_bytes=1000 if by_reference else None
+        )
+        self.assertIsNone(subscription.granted_periodicity_us)
+        copies = []
+        deadline = time.monotonic() + 10
+        while len(copies) < 3 and time.monotonic() < deadline:
+            indication = client.next_indication(timeout=1.0)
+            if indication is None or indication.srs is None:
+                continue
+            self.assertEqual((indication.telemetry_id, indication.condition_id), (1, 9))
+            self.assertEqual(indication.by_reference is not None, by_reference)
+            # Every 40 slots, at slot count 30 modulo 40.
+            self.assertEqual((indication.slot.sfn, indication.slot.slot), (indication.radio_time.frame, indication.radio_time.slot))
+            copies.append(indication.srs)
+        self.assertGreaterEqual(len(copies), 3)
+        for copy in copies:
+            self.assertEqual((len(copy.antennas), copy.nof_symbols), (2, 1))
+            for port, antenna in enumerate(copy.antennas):
+                section = antenna[0]
+                # Block floating point of 9 bits, static, the 51 PRBs of the cell.
+                self.assertEqual((section.compression_header, section.dynamic, section.start_prb, section.num_prbu), (0x91, False, 0, 51))
+                iq = section.iq()
+                self.assertEqual(len(iq), 51 * 12)
+                # UE 1001 is DU UE index 1.
+                for i in range(0, len(iq), 17):
+                    self.assertAlmostEqual(iq[i].real, self._synthetic_srs_re(1, port, i).real, delta=1 / 128 + 1e-4)
+                    self.assertAlmostEqual(iq[i].imag, self._synthetic_srs_re(1, port, i).imag, delta=1 / 128 + 1e-4)
+
+    def test_srs_copies_arrive_per_antenna_in_band(self):
+        self._check_srs_copies(self.client(), by_reference=False)
+
+    def test_srs_copies_arrive_by_reference(self):
+        client = self.client()
+        if not (client.granted("byReference") and client.granted("dataChannel")):
+            self.skipTest("the agent did not grant byReference and dataChannel")
+        self._check_srs_copies(client, by_reference=True)
+
     def test_what_the_ran_does_not_serve_is_refused_with_a_text(self):
         client = self.client()
         # The DL PDCP buffer status: a DU has no PDCP entity.
@@ -379,12 +490,12 @@ class LiveLlcTests(unittest.TestCase):
             llc.subscribe_measurements(client, measurements=("dl-pdcp-buffer-status",))
         self.assertEqual(pdcp.exception.cause, "invalidRequest")
         self.assertIn("PDCP", pdcp.exception.detail)
-        # The copy of SRS.
         codec = llc.load_codec()
         srs_trigger = codec.encode(
             "E2SM-LLC-EventTrigger",
             {"ric-eventTrigger-formats": ("eventTrigger-Format1", {"message-List": [{"ric-eventTriggerCondition-ID": 1, "lowerLayersInfoType": "srs"}]})},
         )
+        # An SRS trigger with the copy of CSI: the copy is of the information whose arrival triggers it.
         with self.assertRaises(E3ProtocolError) as srs:
             client.subscribe([1], ran_function=llc.SERVICE_MODEL_LLC, subscription_data=llc.subscription_data(srs_trigger, llc.csi_copy_action()))
         self.assertEqual(srs.exception.cause, "invalidRequest")

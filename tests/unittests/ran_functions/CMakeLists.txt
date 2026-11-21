@@ -16,6 +16,21 @@ target_link_libraries(llc_service_test
 target_include_directories(llc_service_test PRIVATE ${CMAKE_SOURCE_DIR})
 gtest_discover_tests(llc_service_test PROPERTIES LABELS "e2ap;dapp")
 
+add_executable(llc_srs_copy_test llc/llc_srs_copy_test.cpp)
+target_link_libraries(llc_srs_copy_test
+        ocudu_llc_service
+        e2sm_llc_asn1
+        ocudu_ofh_compression
+        ocudu_srs_estimator
+        ocudu_phy_support
+        ocudu_seams
+        ocudu_support
+        ocudulog
+        GTest::gtest
+        ocudu_gtest_main)
+target_include_directories(llc_srs_copy_test PRIVATE ${CMAKE_SOURCE_DIR})
+gtest_discover_tests(llc_srs_copy_test PROPERTIES LABELS "e2ap;dapp")
+
 add_executable(llc_control_test llc/llc_control_test.cpp)
 target_link_libraries(llc_control_test
         ocudu_llc_service

@@ -257,6 +257,14 @@ constexpr seam_descriptor seam_table[] = {
      1,
      sizeof(bearer_identity_record),
      1024},
+    {seam_id::srs_raw,
+     "srs.raw",
+     seam_layer::phy,
+     seam_trigger::event,
+     seam_cost::high,
+     1,
+     sizeof(srs_raw_record),
+     256},
 };
 static_assert(sizeof(seam_table) / sizeof(seam_table[0]) == nof_seams, "The seam table misses a seam");
 
@@ -359,12 +367,12 @@ void seams::detail::add_copy_time_samples(seam_id id, uint64_t duration_ns, uint
   }
 }
 
-void seams::detail::push(seam_id id, const seam_point& where, const void* payload, size_t payload_bytes) noexcept
+bool seams::detail::push(seam_id id, const seam_point& where, const void* payload, size_t payload_bytes) noexcept
 {
   seam_state&    state = states[static_cast<size_t>(id)];
   uint8_t* const ring  = state.ring.load(std::memory_order_acquire);
   if (ring == nullptr) {
-    return;
+    return false;
   }
 
   const uint64_t filter = state.filter.load(std::memory_order_relaxed);
@@ -375,7 +383,7 @@ void seams::detail::push(seam_id id, const seam_point& where, const void* payloa
     if ((cell != seam_point::none && cell != where.cell) || (rnti != seam_point::none && rnti != where.rnti) ||
         (every_n > 1 && state.decimation.fetch_add(1, std::memory_order_relaxed) % every_n != 0)) {
       state.filtered.fetch_add(1, std::memory_order_relaxed);
-      return;
+      return false;
     }
   }
 
@@ -402,7 +410,7 @@ void seams::detail::push(seam_id id, const seam_point& where, const void* payloa
   }
   if (slot == nullptr) {
     state.dropped.fetch_add(1, std::memory_order_relaxed);
-    return;
+    return false;
   }
 
   const seam_descriptor& desc  = seam_table[static_cast<size_t>(id)];
@@ -425,6 +433,7 @@ void seams::detail::push(seam_id id, const seam_point& where, const void* payloa
   if (position % copy_sample_period == 0) {
     record_copy_time(state, monotonic_now_ns() - start_ns);
   }
+  return true;
 }
 
 seam_registry& seam_registry::instance() noexcept

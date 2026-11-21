@@ -178,6 +178,9 @@ public:
   byte_buffer get_indication_header() override { return {}; }
 
   // See interface for documentation.
+  size_t maximum_report_bytes() const noexcept override { return e2sm_maximum_report_bytes; }
+
+  // See interface for documentation.
   void on_report(const report& indication) noexcept override
   {
     auto header  = byte_buffer::create(indication.indication_header);

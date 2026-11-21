@@ -14,6 +14,7 @@
 #include "ocudu/ran/slot_target.h"
 #include "ocudu/scheduler/slot_control/slot_time.h"
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -93,6 +94,11 @@ public:
   virtual ~report_sink() = default;
 
   virtual void on_report(const report& indication) noexcept = 0;
+
+  /// \brief Returns the largest indication header and message, in octets together, that the sink can send.
+  ///
+  /// A core that knows the limit does not hand a larger indication to the sink.
+  virtual size_t maximum_report_bytes() const noexcept { return SIZE_MAX; }
 };
 
 /// \brief Subscription to a report.

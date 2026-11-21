@@ -28,6 +28,6 @@ target_link_libraries(ocudu_instrumentation ${LIBS})
 add_to_exported_libs(ocudu_instrumentation)
 
 # Typed seam registry. It has no dependency so that every layer of the RAN can host a seam.
-add_library(ocudu_seams seams/seam_registry.cpp seams/seam_drain_worker.cpp)
+add_library(ocudu_seams seams/seam_registry.cpp seams/seam_drain_worker.cpp seams/seam_bulk_area.cpp)
 target_link_libraries(ocudu_seams Threads::Threads)
 add_to_exported_libs(ocudu_seams)

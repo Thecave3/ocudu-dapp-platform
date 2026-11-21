@@ -130,6 +130,11 @@ public:
   /// Returns true if the reader can expose a device-visible BF16 resource grid.
   virtual bool supports_device_grid_reading() const { return false; }
 
+  /// \brief Returns true if a host read of the grid would read the grid as written, without changing where it lives.
+  ///
+  /// False for a device-visible grid whose host reads would be served from an earlier snapshot.
+  virtual bool host_read_is_current() const { return true; }
+
   /// Returns a device-visible BF16 resource grid pointer with layout `[port][symbol][subcarrier]`.
   virtual const void* get_device_grid_cbf16() const { return nullptr; }
 

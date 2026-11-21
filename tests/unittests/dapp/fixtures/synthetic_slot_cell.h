@@ -5,7 +5,9 @@
 
 #include "lib/scheduler/slot_control/slot_cell_control_impl.h"
 #include "lib/scheduler/slot_control/slot_control_plane_impl.h"
+#include "ocudu/adt/complex.h"
 #include "ocudu/instrumentation/seams/seam.h"
+#include "ocudu/instrumentation/seams/seam_bulk_area.h"
 #include "ocudu/instrumentation/seams/seam_records.h"
 #include "ocudu/ran/plmn_identity.h"
 #include <chrono>
@@ -25,7 +27,9 @@ namespace ocudu {
 /// slot from \c synthetic_buffer_bytes, the age of its head-of-line packet is the slot count modulo 40, its HARQ
 /// counters grow by one positive report per slot, one negative every 10 slots and one undetected every 100, and
 /// every 20 slots each UE "sends" a CSI report of 7 bits on PUCCH (report configuration 0) whose bits are the low
-/// bits of the slot count.
+/// bits of the slot count. Every 40 slots, 10 slots after the CSI, each UE "sends" an SRS that the PHY copies for
+/// seam srs.raw: 2 receive ports, 1 symbol (13), the PRBs of the cell, every resource element
+/// \c synthetic_srs_re(); the DU UE manager reports the UEs on seam ue.identity every 100 slots.
 class synthetic_slot_cell final : private slot_actuation_handler
 {
 public:
@@ -36,6 +40,16 @@ public:
   static constexpr uint16_t first_rnti             = 0x4601;
   static constexpr uint32_t synthetic_buffer_bytes = 60000;
   static constexpr uint16_t synthetic_pdb_ms       = 300;
+  /// Receive ports of the synthetic SRS receptions.
+  static constexpr unsigned synthetic_srs_ports = 2;
+
+  /// Resource element of a synthetic SRS reception: multiples of 1/128, which BF16 holds exactly.
+  static cbf16_t synthetic_srs_re(unsigned ue, unsigned port, unsigned index)
+  {
+    const int real = static_cast<int>((ue * 41 + port * 37 + index * 5) % 255) - 127;
+    const int imag = static_cast<int>((ue * 7 + port * 19 + index * 13) % 251) - 125;
+    return cbf16_t(cf_t(static_cast<float>(real) / 128.0F, static_cast<float>(imag) / 128.0F));
+  }
 
   synthetic_slot_cell(slot_control_plane& plane, du_cell_index_t cell_index_, slot_point first_slot) :
     control(*slot_control_plane_impl::from(plane).cell_impl(cell_index_)),
@@ -153,6 +167,67 @@ private:
     }
     if (count % 20 == 0) {
       OCUDU_SEAM(uci_csi_raw, emit_synthetic_csi(count, where));
+    }
+    if (count % 100 == 0) {
+      OCUDU_SEAM(ue_identity, emit_synthetic_ues());
+    }
+    if (count % 40 == 30) {
+      OCUDU_SEAM(srs_raw, emit_synthetic_srs(where));
+    }
+  }
+
+  void emit_synthetic_ues() const noexcept
+  {
+    for (unsigned i = 0; i != nof_llc_ues; ++i) {
+      seams::ue_identity_record record{};
+      record.source = seams::ue_identity_record::source_du;
+      record.event  = seams::ue_identity_record::event_add;
+      record.valid  = seams::ue_identity_record::valid_du_ue_index | seams::ue_identity_record::valid_crnti |
+                     seams::ue_identity_record::valid_pcell_index;
+      record.du_ue_index = i;
+      record.crnti       = static_cast<uint16_t>(first_rnti + i);
+      record.pcell_index = static_cast<uint16_t>(cell_index);
+      seams::emit(record);
+    }
+  }
+
+  void emit_synthetic_srs(const seams::seam_point& where) const noexcept
+  {
+    seams::seam_bulk_area* area = seams::seam_bulk_area::of(seams::seam_id::srs_raw);
+    if (area == nullptr) {
+      return;
+    }
+    const unsigned nof_re = cell_nof_rbs * 12;
+    for (unsigned ue = 0; ue != nof_llc_ues; ++ue) {
+      const size_t bytes = static_cast<size_t>(synthetic_srs_ports) * nof_re * sizeof(cbf16_t);
+      auto         held  = area->acquire(bytes);
+      if (not held.has_value()) {
+        return;
+      }
+      auto* out = reinterpret_cast<cbf16_t*>(held->bytes.data());
+      for (unsigned port = 0; port != synthetic_srs_ports; ++port) {
+        for (unsigned i = 0; i != nof_re; ++i) {
+          *out++ = synthetic_srs_re(ue, port, i);
+        }
+      }
+      area->publish(*held);
+      seams::srs_raw_record record{};
+      record.bulk_slot       = held->slot;
+      record.bulk_generation = held->generation;
+      record.bulk_bytes      = static_cast<uint32_t>(bytes);
+      record.nof_prbs        = cell_nof_rbs;
+      record.grid_prbs       = cell_nof_rbs;
+      record.start_symbol    = 13;
+      record.nof_symbols     = 1;
+      record.nof_rx_ports    = synthetic_srs_ports;
+      record.nof_tx_ports    = 1;
+      record.comb_size       = 2;
+      record.rx_ports[1]     = 1;
+      seams::seam_point at   = where;
+      at.rnti                = static_cast<uint16_t>(first_rnti + ue);
+      if (not seams::try_emit(record, at)) {
+        area->cancel(*held);
+      }
     }
   }
 

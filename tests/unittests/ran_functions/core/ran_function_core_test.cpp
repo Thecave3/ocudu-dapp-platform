@@ -8,7 +8,12 @@
 #include "lib/ran_functions/core/octet_pair.h"
 #include "scripted_function_core.h"
 #include "tests/unittests/ran_functions/llc/llc_test_doubles.h"
+#include "ocudu/adt/complex.h"
 #include "ocudu/asn1/e2sm_llc/e3sm_llc.h"
+#include "ocudu/dapp/e3/shared_region.h"
+#include "ocudu/instrumentation/seams/seam_bulk_area.h"
+#include "ocudu/instrumentation/seams/seam_drain_worker.h"
+#include "ocudu/instrumentation/seams/seam_point_helpers.h"
 #include "ocudu/ran_functions/e3_core_function.h"
 #include "ocudu/ran_functions/llc/e3sm_llc_function.h"
 #include "ocudu/ran_functions/llc_function_core.h"
@@ -26,16 +31,19 @@ class collecting_e3_sink final : public e3_indication_sink
 {
 public:
   struct item {
-    uint16_t                       telemetry_id;
-    std::vector<uint8_t>           payload;
-    std::optional<e3ap_radio_time> radio_time;
+    uint16_t                              telemetry_id;
+    std::vector<uint8_t>                  payload;
+    std::optional<e3ap_radio_time>        radio_time;
+    std::optional<e3ap_tensor_descriptor> by_reference;
   };
 
   bool ready() const noexcept override { return room != 0; }
   bool send(const e3_indication& indication) noexcept override
   {
-    items.push_back(
-        {indication.telemetry_id, {indication.payload.begin(), indication.payload.end()}, indication.radio_time});
+    items.push_back({indication.telemetry_id,
+                     {indication.payload.begin(), indication.payload.end()},
+                     indication.radio_time,
+                     indication.by_reference});
     --room;
     return true;
   }
@@ -486,6 +494,175 @@ TEST(llc_function_core_test, the_llc_core_serves_the_same_octets_through_the_com
   from_native.subscription.reset();
   from_generic.subscription.reset();
   service->set_ue_id_resolver(nullptr);
+}
+
+namespace {
+
+/// Regions that the agent lends, without a budget.
+class test_region_pool final : public e3_region_pool
+{
+public:
+  std::shared_ptr<e3_shared_region> create_region(uint64_t row_payload_bytes, std::string& detail) noexcept override
+  {
+    e3_shared_region_config config;
+    config.name              = "e3r-test-" + std::to_string(++created);
+    config.row_payload_bytes = row_payload_bytes;
+    config.nof_rows          = 4;
+    auto region              = e3_shared_region::create(config);
+    detail                   = region.second;
+    return std::shared_ptr<e3_shared_region>(std::move(region.first));
+  }
+  unsigned created = 0;
+};
+
+/// Emits an SRS reception of one receive port and symbol over \c nof_prbs PRBs, as the PHY does.
+bool emit_srs_copy(uint16_t rnti, unsigned nof_prbs)
+{
+  seams::seam_bulk_area* area = seams::seam_bulk_area::of(seams::seam_id::srs_raw);
+  if (area == nullptr or not seams::armed(seams::seam_id::srs_raw)) {
+    return false;
+  }
+  const size_t bytes = static_cast<size_t>(nof_prbs) * 12 * sizeof(cbf16_t);
+  auto         held  = area->acquire(bytes);
+  if (not held.has_value()) {
+    return false;
+  }
+  auto* out = reinterpret_cast<cbf16_t*>(held->bytes.data());
+  for (unsigned re = 0; re != nof_prbs * 12; ++re) {
+    out[re] = cbf16_t(cf_t(0.01F * static_cast<float>(re % 50), -0.02F));
+  }
+  area->publish(*held);
+  seams::srs_raw_record record{};
+  record.bulk_slot       = held->slot;
+  record.bulk_generation = held->generation;
+  record.bulk_bytes      = static_cast<uint32_t>(bytes);
+  record.nof_prbs        = static_cast<uint16_t>(nof_prbs);
+  record.grid_prbs       = 273;
+  record.start_symbol    = 13;
+  record.nof_symbols     = 1;
+  record.nof_rx_ports    = 1;
+  if (not seams::try_emit(record, seams::make_seam_point(0, slot_point(1, 7, 3), to_rnti(rnti)))) {
+    area->cancel(*held);
+    return false;
+  }
+  return true;
+}
+
+} // namespace
+
+// Over E3 an SRS copy travels by reference: the indication carries the E2SM-LLC header and an empty message,
+// and names the row of the region of the subscription that holds the octets of the message. A copy below the size
+// that the dApp asked for stays in band.
+TEST(llc_function_core_test, srs_copies_travel_by_reference_over_e3)
+{
+  auto drain = std::make_shared<seams::seam_drain_worker>();
+  drain->start(std::chrono::microseconds(200));
+  auto                 plane = std::make_shared<llc::scripted_control_plane>();
+  llc::scripted_ue_ids ue_ids;
+  ue_ids.ids = {{to_du_ue_index(3), 103}};
+  llc::service_config config;
+  config.slot_control = plane;
+  config.seams        = drain;
+  llc::cell_config cell;
+  cell.scs  = subcarrier_spacing::kHz30;
+  cell.plmn = {0x00, 0xf1, 0x10};
+  cell.nci  = 0x00066c001ULL;
+  config.cells.push_back(cell);
+  auto service = llc::create_llc_service(std::move(config));
+  service->set_ue_id_resolver(&ue_ids);
+  auto function = llc::create_e3sm_llc_function({.service = service});
+  ASSERT_NE(function, nullptr);
+
+  // The DU UE manager made UE 3 with C-RNTI 0x4604.
+  seams::ue_identity_record identity{};
+  identity.source = seams::ue_identity_record::source_du;
+  identity.valid  = seams::ue_identity_record::valid_du_ue_index | seams::ue_identity_record::valid_crnti |
+                   seams::ue_identity_record::valid_pcell_index;
+  identity.du_ue_index = 3;
+  identity.crnti       = 0x4604;
+  seams::emit(identity);
+
+  asn1::e2sm_llc::e2sm_llc_event_trigger_s trigger;
+  trigger.ric_event_trigger_formats.emplace<asn1::e2sm_llc::e2sm_llc_event_trigger_format1_s>().msg_list.push_back(
+      {5, asn1::e2sm_llc::lower_layers_info_type_e::srs, std::nullopt, std::nullopt});
+  e3ap_subscription_request request;
+  request.telemetry_identifiers = {1};
+  request.delivery_mode         = e3ap_delivery_mode::by_reference;
+  request.subscription_data =
+      pair_of(llc::pack_llc(trigger), llc::copy_action(asn1::e2sm_llc::lower_layers_info_type_e::srs));
+  test_region_pool        pool;
+  e3_subscription_context context;
+  context.regions                    = &pool;
+  context.minimum_by_reference_bytes = 4096;
+
+  // The copies of CSI are small: they travel in band only.
+  e3ap_subscription_request csi = request;
+  csi.subscription_data         = pair_of(llc::csi_trigger(), llc::copy_action());
+  auto refused                  = function->admit(context, csi);
+  EXPECT_EQ(refused.subscription, nullptr);
+  EXPECT_EQ(refused.cause, e3ap_cause::invalid_request);
+
+  auto admitted = function->admit(context, request);
+  ASSERT_NE(admitted.subscription, nullptr) << admitted.detail;
+  const auto regions = admitted.subscription->regions();
+  ASSERT_EQ(regions.size(), 1U);
+  EXPECT_EQ(pool.created, 1U);
+
+  std::this_thread::sleep_for(std::chrono::milliseconds(150));
+  ASSERT_TRUE(emit_srs_copy(0x4604, 273));
+  ASSERT_TRUE(emit_srs_copy(0x4604, 4));
+  collecting_e3_sink sink;
+  for (unsigned i = 0; i != 200 and sink.items.size() < 2; ++i) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    admitted.subscription->drain(sink);
+  }
+  ASSERT_EQ(sink.items.size(), 2U);
+
+  // The large copy: header in band, message in the row.
+  const auto& large = sink.items[0];
+  EXPECT_EQ(large.telemetry_id, 1);
+  ASSERT_TRUE(large.by_reference.has_value());
+  const auto& location = std::get<e3ap_posix_shared_location>(large.by_reference->location);
+  EXPECT_EQ(location.region_name, regions[0]->name());
+  asn1::e3sm_llc::e3_llc_ind_data_s data;
+  {
+    auto           buffer = byte_buffer::create(large.payload).value();
+    asn1::cbit_ref bref(buffer);
+    ASSERT_EQ(data.unpack(bref), asn1::OCUDUASN_SUCCESS);
+  }
+  EXPECT_EQ(data.ind_msg.length(), 0U);
+  asn1::e2sm_llc::e2sm_llc_ind_hdr_s header;
+  ASSERT_TRUE(llc::unpack_llc(header, std::vector<uint8_t>(data.ind_hdr.begin(), data.ind_hdr.end())));
+  EXPECT_EQ(header.ric_event_trigger_condition_id, 5);
+  e3_shared_region_write row;
+  row.row_index                    = location.row_index;
+  row.byte_offset                  = location.byte_offset;
+  row.generation                   = large.by_reference->generation;
+  row.byte_length                  = large.by_reference->byte_length;
+  const span<const uint8_t> octets = regions[0]->bytes_of(row);
+  ASSERT_EQ(octets.size(), large.by_reference->byte_length);
+  asn1::e2sm_llc::e2sm_llc_ind_msg_s message;
+  ASSERT_TRUE(llc::unpack_llc(message, std::vector<uint8_t>(octets.begin(), octets.end())));
+  const auto& srs = std::get<asn1::e2sm_llc::srs_s>(
+      std::get<asn1::e2sm_llc::e2sm_llc_ind_msg_format1_s>(message.ric_ind_msg_formats).lower_layers_info_type);
+  ASSERT_EQ(srs.srs_receive_ant_list.size(), 1U);
+  // 273 PRBs do not fit a section header: numPrbu 0, the carrier.
+  EXPECT_EQ(srs.srs_receive_ant_list[0].srs_symbol_list[0].raw_srs.length(), 4U + 273U * 28U);
+
+  // The small copy, in band.
+  const auto& small = sink.items[1];
+  EXPECT_FALSE(small.by_reference.has_value());
+  {
+    auto           buffer = byte_buffer::create(small.payload).value();
+    asn1::cbit_ref bref(buffer);
+    ASSERT_EQ(data.unpack(bref), asn1::OCUDUASN_SUCCESS);
+  }
+  EXPECT_GT(data.ind_msg.length(), 4U * 28U);
+
+  admitted.subscription.reset();
+  EXPECT_FALSE(seams::armed(seams::seam_id::srs_raw));
+  service.reset();
+  drain->stop();
 }
 
 namespace {

@@ -63,6 +63,7 @@ target_link_libraries(ocudu_ptrs_generator ocudu_dmrs_helper)
 set(SRS_ESTIMATOR_SOURCES
     srs/srs_estimator_factory.cpp
     srs/srs_estimator_generic_impl.cpp
+    srs/srs_raw_copy.cpp
     srs/srs_validator_generic_impl.cpp
 )
 
@@ -73,7 +74,7 @@ endif()
 add_library(ocudu_srs_estimator STATIC
     ${SRS_ESTIMATOR_SOURCES}
 )
-target_link_libraries(ocudu_srs_estimator ocudu_ran)
+target_link_libraries(ocudu_srs_estimator ocudu_ran ocudu_seams)
 
 if(CUDA_ACCEL_FOUND)
     target_include_directories(ocudu_srs_estimator PRIVATE
