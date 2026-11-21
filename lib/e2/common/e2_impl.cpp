@@ -142,7 +142,7 @@ template <typename Answer>
 bool e2_impl::set_modification_required_outcome(const Answer& answer)
 {
   auto it = events->sub_mod_required_outcomes.find(
-      {answer->ric_request_id.ric_requestor_id, answer->ric_request_id.ric_instance_id});
+      {answer->ric_request_id.ric_requestor_id, answer->ric_request_id.ric_instance_id, answer->ran_function_id});
   return it != events->sub_mod_required_outcomes.end() and it->second != nullptr and it->second->set(answer);
 }
 
@@ -211,7 +211,7 @@ async_task<bool> e2_impl::handle_ric_service_update_request(const e2_ric_service
     });
   }
   return launch_async<e2ap_ric_service_update_procedure>(
-      request, next_transaction_id++, *tx_pdu_notifier, *events, e2sm_mngr, logger, max_pdu_length);
+      request, next_transaction_id++, *tx_pdu_notifier, *events, e2sm_mngr, timers, logger, max_pdu_length);
 }
 
 async_task<bool> e2_impl::handle_e2_node_initiated_reset(const cause_c& cause)

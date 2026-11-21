@@ -49,8 +49,8 @@ void e2ap_subscription_modification_required_procedure::operator()(coro_context<
   CORO_BEGIN(ctx);
 
   {
-    auto& source = ev_mng.sub_mod_required_outcomes[{request->ric_request_id.ric_requestor_id,
-                                                     request->ric_request_id.ric_instance_id}];
+    auto& source = ev_mng.sub_mod_required_outcomes[{
+        request->ric_request_id.ric_requestor_id, request->ric_request_id.ric_instance_id, request->ran_function_id}];
     source       = std::make_unique<
               protocol_transaction_event_source<asn1::e2ap::ric_sub_mod_confirm_s, asn1::e2ap::ric_sub_mod_refuse_s>>(timers);
     transaction_sink.subscribe_to(*source, modification_required_timeout);
@@ -102,5 +102,5 @@ void e2ap_subscription_modification_required_procedure::handle_outcome()
     send_subscription_delete_required(notifier, required, logger);
   }
   ev_mng.sub_mod_required_outcomes.erase(
-      {request->ric_request_id.ric_requestor_id, request->ric_request_id.ric_instance_id});
+      {request->ric_request_id.ric_requestor_id, request->ric_request_id.ric_instance_id, request->ran_function_id});
 }

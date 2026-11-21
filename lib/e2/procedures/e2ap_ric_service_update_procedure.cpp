@@ -4,6 +4,7 @@
 #include "e2ap_ric_service_update_procedure.h"
 #include "../common/e2ap_asn1_utils.h"
 #include "../common/e2ap_pdu_length_check.h"
+#include "ocudu/support/async/async_timer.h"
 
 using namespace ocudu;
 using namespace asn1::e2ap;
@@ -16,6 +17,7 @@ e2ap_ric_service_update_procedure::e2ap_ric_service_update_procedure(const e2_ri
                                                                      e2_message_notifier&    notif_,
                                                                      e2_event_manager&       ev_mng_,
                                                                      e2sm_manager&           e2sm_mngr_,
+                                                                     timer_factory           timers_,
                                                                      ocudulog::basic_logger& logger_,
                                                                      uint32_t                max_pdu_length_) :
   request(request_),
@@ -24,7 +26,8 @@ e2ap_ric_service_update_procedure::e2ap_ric_service_update_procedure(const e2_ri
   ev_mng(ev_mng_),
   e2sm_mngr(e2sm_mngr_),
   logger(logger_),
-  max_pdu_length(max_pdu_length_)
+  max_pdu_length(max_pdu_length_),
+  retry_timer(timers_.create_timer())
 {
 }
 
@@ -32,22 +35,31 @@ void e2ap_ric_service_update_procedure::operator()(coro_context<async_task<bool>
 {
   CORO_BEGIN(ctx);
 
-  {
-    // A request that the connection refuses would only time out.
-    e2_message msg = make_ric_service_update();
-    if (not check_e2ap_request_length(msg.pdu, max_pdu_length, "RIC SERVICE UPDATE", logger)) {
-      logger.error("\"{}\" failed: the RIC SERVICE UPDATE is not sent", name());
-      CORO_EARLY_RETURN(false);
+  while (true) {
+    {
+      // A request that the connection refuses would only time out.
+      e2_message msg = make_ric_service_update();
+      if (not check_e2ap_request_length(msg.pdu, max_pdu_length, "RIC SERVICE UPDATE", logger)) {
+        logger.error("\"{}\" failed: the RIC SERVICE UPDATE is not sent", name());
+        CORO_EARLY_RETURN(false);
+      }
+      transaction_sink.subscribe_to(ev_mng.ric_service_update_outcome, ric_service_update_timeout);
+      logger.info(
+          "Sending RIC Service Update of {} added, {} modified and {} deleted RAN function(s), transaction id={}",
+          request.added.size(),
+          request.modified.size(),
+          request.deleted.size(),
+          transaction_id);
+      notifier.on_new_message(msg);
     }
-    transaction_sink.subscribe_to(ev_mng.ric_service_update_outcome, ric_service_update_timeout);
-    logger.info("Sending RIC Service Update of {} added, {} modified and {} deleted RAN function(s), transaction id={}",
-                request.added.size(),
-                request.modified.size(),
-                request.deleted.size(),
-                transaction_id);
-    notifier.on_new_message(msg);
+    CORO_AWAIT(transaction_sink);
+
+    if (not retry_required()) {
+      break;
+    }
+    // As per O-RAN.WG3.TS.E2AP, Section 8.3.4.3, the update is sent again no sooner than the time to wait.
+    CORO_AWAIT(async_wait_for(retry_timer, time_to_wait));
   }
-  CORO_AWAIT(transaction_sink);
 
   if (transaction_sink.timeout_expired()) {
     logger.warning("\"{}\" timed out waiting for the RIC", name());
@@ -75,6 +87,28 @@ void e2ap_ric_service_update_procedure::operator()(coro_context<async_task<bool>
   apply_accepted_functions();
   logger.info("\"{}\" finished successfully", name());
   CORO_RETURN(true);
+}
+
+bool e2ap_ric_service_update_procedure::retry_required()
+{
+  if (not transaction_sink.failed() or not transaction_id_matches(transaction_sink, transaction_id)) {
+    return false;
+  }
+  const ric_service_upd_fail_s& fail = transaction_sink.failure();
+  if (not fail->time_to_wait_present or nof_retries >= max_retries) {
+    return false;
+  }
+  ++nof_retries;
+  time_to_wait = std::chrono::seconds{fail->time_to_wait.to_number()};
+  logger.info("\"{}\" failed: cause={}. Sending it again in {}ms ({}/{})",
+              name(),
+              get_cause_str(fail->cause),
+              time_to_wait.count(),
+              nof_retries,
+              max_retries);
+  // The new attempt is a new transaction.
+  ++transaction_id;
+  return true;
 }
 
 void e2ap_ric_service_update_procedure::apply_accepted_functions()

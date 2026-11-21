@@ -10,6 +10,7 @@
 
 #include "lib/e2/common/e2ap_asn1_utils.h"
 #include "lib/e2/procedures/e2ap_error_indication.h"
+#include "lib/e2/procedures/e2ap_ric_service_update_procedure.h"
 #include "tests/unittests/e2/common/e2_test_helpers.h"
 #include "tests/unittests/e2/common/e2ap_asn1_packer.h"
 #include "tests/unittests/ran_functions/core/scripted_function_core.h"
@@ -679,6 +680,43 @@ TEST_F(e2ap_procedures_test, a_refused_modification_required_becomes_a_delete_re
   EXPECT_EQ(rx_answer(make_delete(11)).pdu.type().value, e2ap_pdu_c::types_opts::successful_outcome);
 }
 
+TEST_F(e2ap_procedures_test, an_answer_to_a_modification_required_that_names_another_ran_function_answers_nothing)
+{
+  ASSERT_EQ(subscribe(11, {0x11}, {{0x21}}).pdu.type().value, e2ap_pdu_c::types_opts::successful_outcome);
+  e2_message mod = make_modification(11);
+  add_mod_action(mod, 2, {0x22});
+  core->refuse_subscriptions = true;
+  rx(mod);
+  core->refuse_subscriptions = false;
+  ASSERT_EQ(client.tx_pdus.size(), 2U);
+  client.tx_pdus.clear();
+
+  const auto make_refuse = [](uint32_t function_id) {
+    e2_message refuse;
+    refuse.pdu.set_unsuccessful_outcome().load_info_obj(ASN1_E2AP_ID_RIC_SUB_MOD_REQUIRED);
+    ric_sub_mod_refuse_s& ref            = refuse.pdu.unsuccessful_outcome().value.ric_sub_mod_refuse();
+    ref->ric_request_id.ric_requestor_id = 11;
+    ref->ran_function_id                 = function_id;
+    ref->cause.set_misc().value          = cause_misc_e::unspecified;
+    return refuse;
+  };
+
+  // The request ID is that of the subscription, the RAN function is not: no procedure waits for it, and the
+  // subscription goes on.
+  rx(make_refuse(ran_function_id + 1));
+  ASSERT_EQ(client.tx_pdus.size(), 1U);
+  EXPECT_EQ(client.tx_pdus[0].pdu.init_msg().value.type().value, e2ap_elem_procs_o::init_msg_c::types_opts::error_ind);
+  EXPECT_EQ(core->nof_live(), 1U);
+  client.tx_pdus.clear();
+
+  // The answer that names the RAN function of the subscription is the one that the procedure waits for.
+  rx(make_refuse(ran_function_id));
+  ASSERT_EQ(client.tx_pdus.size(), 1U);
+  EXPECT_EQ(client.tx_pdus[0].pdu.init_msg().value.type().value,
+            e2ap_elem_procs_o::init_msg_c::types_opts::ric_sub_delete_required);
+  EXPECT_EQ(core->nof_live(), 0U);
+}
+
 TEST_F(e2ap_procedures_test, a_subscription_whose_only_action_the_core_cannot_serve_is_required_to_be_deleted)
 {
   core->refuse_subscriptions = true;
@@ -807,6 +845,45 @@ TEST_F(e2ap_procedures_test, a_component_configuration_after_the_setup_is_sent_i
   tick(1001);
   ASSERT_EQ(client.tx_pdus.size(), 1U);
   EXPECT_TRUE(client.tx_pdus[0].pdu.init_msg().value.e2node_cfg_upd()->e2node_component_cfg_addition_present);
+}
+
+TEST_F(e2ap_procedures_test, a_service_update_that_fails_with_a_time_to_wait_is_sent_again_after_it)
+{
+  // The RIC does not know the function: the node adds it in a RIC SERVICE UPDATE.
+  e2_message update = rx_answer(make_service_query({}));
+  ASSERT_EQ(update.pdu.init_msg().value.type().value, e2ap_elem_procs_o::init_msg_c::types_opts::ric_service_upd);
+  const auto fail_with_time_to_wait = [&](const e2_message& sent) {
+    e2_message fail;
+    fail.pdu.set_unsuccessful_outcome().load_info_obj(ASN1_E2AP_ID_RIC_SERVICE_UPD);
+    ric_service_upd_fail_s& failure = fail.pdu.unsuccessful_outcome().value.ric_service_upd_fail();
+    failure->transaction_id         = sent.pdu.init_msg().value.ric_service_upd()->transaction_id;
+    failure->cause.set_misc().value = cause_misc_e::ctrl_processing_overload;
+    failure->time_to_wait_present   = true;
+    failure->time_to_wait.value     = time_to_wait_opts::v1s;
+    client.tx_pdus.clear();
+    rx(fail);
+  };
+
+  // E2AP 8.3.4.3: not before the time to wait, then again as a new transaction with the same functions.
+  for (unsigned retry = 0; retry != e2ap_ric_service_update_procedure::max_retries; ++retry) {
+    SCOPED_TRACE(retry);
+    const uint8_t previous = update.pdu.init_msg().value.ric_service_upd()->transaction_id;
+    fail_with_time_to_wait(update);
+    tick(999);
+    EXPECT_TRUE(client.tx_pdus.empty());
+    tick(2);
+    ASSERT_EQ(client.tx_pdus.size(), 1U);
+    update                         = client.tx_pdus[0];
+    const ric_service_upd_s& again = update.pdu.init_msg().value.ric_service_upd();
+    EXPECT_EQ(again->transaction_id, static_cast<uint8_t>(previous + 1));
+    ASSERT_TRUE(again->ran_functions_added_present);
+    EXPECT_EQ(again->ran_functions_added[0]->ran_function_item().ran_function_id, ran_function_id);
+  }
+
+  // The retries are bounded.
+  fail_with_time_to_wait(update);
+  tick(5000);
+  EXPECT_TRUE(client.tx_pdus.empty());
 }
 
 // E2 Removal.

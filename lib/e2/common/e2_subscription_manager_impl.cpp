@@ -63,7 +63,38 @@ bool marked_as_bulk(span<const uint8_t> octets)
          std::equal(e2_bulk_magic.begin(), e2_bulk_magic.end(), octets.begin() + 1);
 }
 
-/// \brief Takes the action definition of the service model out of an OCUDU-BulkActionDefinition (E2M-06).
+/// [Implementation-defined] Longest wait of the timer of a start or end time. A longer wait is cut in steps, each of
+/// which checks the clock again.
+constexpr std::chrono::milliseconds max_subscription_time_step = std::chrono::hours(1);
+
+/// \brief Converts a RIC Subscription Time into nanoseconds of UTC since the Unix epoch.
+///
+/// The time is a 64-bit time stamp of IETF RFC 5905, Clause 6, as per O-RAN.WG3.TS.E2AP, Section 9.2.34. Its seconds
+/// with the highest bit clear are of NTP era 1, from 2036, as per IETF RFC 4330, Section 3.
+int64_t utc_ns_of_ric_time(const asn1::fixed_octstring<8, true>& time)
+{
+  uint64_t seconds  = 0;
+  uint64_t fraction = 0;
+  for (unsigned i = 0; i != 4; ++i) {
+    seconds  = (seconds << 8U) | time[i];
+    fraction = (fraction << 8U) | time[4 + i];
+  }
+  constexpr uint64_t ntp_unix_offset_s = 2208988800ULL;
+  if ((seconds & 0x80000000ULL) == 0) {
+    seconds += 1ULL << 32U;
+  }
+  return static_cast<int64_t>(seconds - ntp_unix_offset_s) * 1'000'000'000LL +
+         static_cast<int64_t>((fraction * 1'000'000'000ULL) >> 32U);
+}
+
+/// Returns the real-time clock of the host, in nanoseconds since the Unix epoch.
+int64_t host_utc_now_ns()
+{
+  return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::system_clock::now().time_since_epoch())
+      .count();
+}
+
+/// \brief Takes the action definition of the service model out of an OCUDU-BulkActionDefinition.
 /// \return The smallest indication message to deliver by reference, or nullopt when the definition is not wrapped. An
 /// error when the definition carries the magic of the wrapper and does not decode as one: the action is refused, as
 /// its octets are not the action definition of the service model either.
@@ -106,6 +137,7 @@ std::unique_ptr<e2sm_indication_sender> e2_subscription_manager_impl::make_sende
 e2_subscription_manager_impl::e2_subscription_manager_impl(e2sm_manager& e2sm_mngr_, unsigned ric_index_) :
   e2sm_mngr(e2sm_mngr_), logger(ocudulog::fetch_basic_logger("E2-SUBSCRIBER")), ric_index(ric_index_)
 {
+  utc_now = host_utc_now_ns;
 }
 
 std::vector<e2_subscription_record> e2_subscription_manager_impl::list_subscriptions() const
@@ -345,6 +377,10 @@ e2_subscription_manager_impl::handle_subscription_modification(const ric_sub_mod
   // The new report services start before the services that they replace stop, so that a service model that groups
   // identical reports loses none.
   for (planned_action& next : planned) {
+    if (not info.active) {
+      // The reports of the actions start with the event trigger, at the start time of the subscription.
+      continue;
+    }
     next.action.event_driven =
         next.action.report_service->start_event_driven_reports(make_sender(tx_pdu_notifier, info, next.action));
   }
@@ -508,6 +544,28 @@ e2_subscription_manager_impl::handle_subscription_setup(const asn1::e2ap::ric_su
     }
     subscription.subscription_info.event_trigger_definition = std::move(event_trigger_buf.value());
 
+    // RIC Subscription Start Time and End Time, as per O-RAN.WG3.TS.E2AP, Section 8.2.1.2. A start time that has
+    // passed is ignored. An end time that has passed or that is not after the start time is invalid (Section 8.2.1.3).
+    const int64_t now = utc_now();
+    if (msg->ric_sub_start_time_present) {
+      const int64_t start = utc_ns_of_ric_time(msg->ric_sub_start_time);
+      if (start > now) {
+        subscription.start_utc_ns = start;
+      }
+    }
+    if (msg->ric_sub_end_time_present) {
+      const int64_t end = utc_ns_of_ric_time(msg->ric_sub_end_time);
+      if (end <= now or (subscription.start_utc_ns.has_value() and end <= *subscription.start_utc_ns)) {
+        logger.error("Invalid RIC Subscription End Time of subscription (Requestor: {}, Instance: {})",
+                     msg->ric_request_id.ric_requestor_id,
+                     msg->ric_request_id.ric_instance_id);
+        outcome.success                           = false;
+        outcome.cause.emplace().set_ric_request() = cause_ric_request_e::ric_sub_end_time_invalid;
+        return outcome;
+      }
+      subscription.end_utc_ns = end;
+    }
+
     outcome.request_id.ric_requestor_id = subscription.subscription_info.request_id.ric_requestor_id;
     outcome.request_id.ric_instance_id  = subscription.subscription_info.request_id.ric_instance_id;
     outcome.ran_function_id             = subscription.subscription_info.ran_function_id;
@@ -550,13 +608,15 @@ e2_subscription_manager_impl::handle_subscription_delete(const asn1::e2ap::ric_s
   outcome.response->ran_function_id            = msg->ran_function_id;
   outcome.response->ric_request_id             = msg->ric_request_id;
   outcome.success                              = false;
-  if (subscriptions.count({outcome.request_id.ric_requestor_id, outcome.request_id.ric_instance_id})) {
+  // E2AP v3.01, Section 8.2.2.4: a request whose RAN Function ID is not that of the subscription is refused, as a
+  // modification is.
+  const auto sub_it = subscriptions.find({outcome.request_id.ric_requestor_id, outcome.request_id.ric_instance_id});
+  if (sub_it != subscriptions.end() and sub_it->second.subscription_info.ran_function_id == msg->ran_function_id) {
     outcome.success = true;
   } else {
-    // The failure names the subscription of the request (both IEs are mandatory) and why it was not deleted.
-    outcome.failure->ran_function_id               = msg->ran_function_id;
-    outcome.failure->ric_request_id                = msg->ric_request_id;
-    outcome.failure->cause.set_ric_request().value = asn1::e2ap::cause_ric_request_opts::request_id_unknown;
+    outcome.failure->ric_request_id  = msg->ric_request_id;
+    outcome.failure->ran_function_id = msg->ran_function_id;
+    outcome.failure->cause           = ric_request_cause(cause_ric_request_e::request_id_unknown);
     logger.error("RIC instance ID not found");
   }
   return outcome;
@@ -610,16 +670,114 @@ bool e2_subscription_manager_impl::start_subscription(const asn1::e2ap::ric_requ
         subscriptions.erase(it);
         return false;
       }
+      if (subscription.start_utc_ns.has_value()) {
+        // The event trigger is enabled from the start time: the reports start then.
+        continue;
+      }
       action.event_driven = action.report_service->start_event_driven_reports(
           make_sender(tx_pdu_notifier, subscription.subscription_info, action));
     }
   }
+  subscription.subscription_info.active = not subscription.start_utc_ns.has_value();
+  subscription.notifier                 = &tx_pdu_notifier;
+  subscription.events                   = &ev_mng;
 
   // Register the subscription delete event source before launching the indication procedure, which subscribes to it.
   ev_mng.add_sub_del_req(ric_request_id, timers);
   subscription.indication_task =
       launch_async<e2ap_indication_procedure>(tx_pdu_notifier, ev_mng, subscription.subscription_info, logger);
+
+  // The timers of the start and end times run on the executor of the agent.
+  if (subscription.start_utc_ns.has_value()) {
+    subscription.start_timer = timers.create_timer();
+    arm_subscription_time(key, true);
+  }
+  if (subscription.end_utc_ns.has_value()) {
+    subscription.end_timer = timers.create_timer();
+    arm_subscription_time(key, false);
+  }
   return true;
+}
+
+void e2_subscription_manager_impl::arm_subscription_time(const e2_subscription_key_t& key, bool start)
+{
+  auto it = subscriptions.find(key);
+  if (it == subscriptions.end()) {
+    return;
+  }
+  e2_subscription_t&           subscription = it->second;
+  const std::optional<int64_t> at           = start ? subscription.start_utc_ns : subscription.end_utc_ns;
+  unique_timer&                timer        = start ? subscription.start_timer : subscription.end_timer;
+  if (not at.has_value() or not timer.is_valid()) {
+    return;
+  }
+  // Milliseconds to the time, rounded up, so that the timer never expires before it.
+  const int64_t remaining_ns = *at - utc_now();
+  if (remaining_ns <= 0) {
+    if (start) {
+      start_reports(key);
+    } else {
+      end_subscription(key);
+    }
+    return;
+  }
+  const auto remaining = std::chrono::milliseconds((remaining_ns + 999'999) / 1'000'000);
+  timer.set(std::min(remaining, max_subscription_time_step),
+            [this, key, start]() { arm_subscription_time(key, start); });
+  timer.run();
+}
+
+void e2_subscription_manager_impl::start_reports(const e2_subscription_key_t& key)
+{
+  auto it = subscriptions.find(key);
+  if (it == subscriptions.end() or it->second.subscription_info.active) {
+    return;
+  }
+  e2_subscription_t&      subscription = it->second;
+  e2_subscription_info_t& info         = subscription.subscription_info;
+  info.active                          = true;
+  logger.info("Subscription (Requestor: {}, Instance: {}) reaches its start time",
+              info.request_id.ric_requestor_id,
+              info.request_id.ric_instance_id);
+  for (ric_action_t& action : info.action_list) {
+    if (action.report_service != nullptr and subscription.notifier != nullptr) {
+      action.event_driven =
+          action.report_service->start_event_driven_reports(make_sender(*subscription.notifier, info, action));
+    }
+  }
+  // A periodic event trigger counts its periods from the start time: the indication procedure restarts its wait.
+  if (subscription.events != nullptr) {
+    auto event_it = subscription.events->sub_del_reqs.find(key);
+    if (event_it != subscription.events->sub_del_reqs.end() and event_it->second != nullptr) {
+      info.reschedule = true;
+      if (not event_it->second->set(protocol_transaction_failure::cancel)) {
+        info.reschedule = false;
+      }
+    }
+  }
+}
+
+void e2_subscription_manager_impl::end_subscription(const e2_subscription_key_t& key)
+{
+  auto it = subscriptions.find(key);
+  if (it == subscriptions.end()) {
+    return;
+  }
+  e2_subscription_info_t& info = it->second.subscription_info;
+  logger.info("Subscription (Requestor: {}, Instance: {}) reaches its end time",
+              info.request_id.ric_requestor_id,
+              info.request_id.ric_instance_id);
+  // The event trigger is disabled and the node asks the RIC to delete the subscription, as per O-RAN.WG3.TS.E2AP,
+  // Section 8.2.1.2.
+  it->second.start_timer.reset();
+  info.active                                      = false;
+  const ric_request_id_s           request_id      = info.request_id;
+  const uint16_t                   ran_function_id = info.ran_function_id;
+  e2_subscription_required_message required        = withdraw_subscriptions(
+      ran_function_id, request_id, ric_request_cause(cause_ric_request_e::ric_sub_end_time_expired));
+  if (end_notifier != nullptr) {
+    end_notifier->on_subscription_required(required);
+  }
 }
 
 void e2_subscription_manager_impl::stop_subscription(const asn1::e2ap::ric_request_id_s&         ric_request_id,
@@ -669,7 +827,7 @@ bool e2_subscription_manager_impl::action_supported(const ric_action_to_be_setup
     return false;
   }
   // An action that asks for delivery by reference carries the action definition of the service model inside, which
-  // the service model admits as any other (E2M-06).
+  // the service model admits as any other.
   const expected<std::optional<uint32_t>> unwrapped = unwrap_bulk(action_def_buf.value());
   if (not unwrapped.has_value()) {
     logger.info("Action {} not supported: its OCUDU-BulkActionDefinition does not decode", action.ric_action_id);

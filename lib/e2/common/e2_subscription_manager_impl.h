@@ -12,6 +12,7 @@
 #include "ocudu/asn1/e2sm/e2sm_kpm_ies.h"
 #include "ocudu/e2/e2.h"
 #include "ocudu/e2/e2sm/e2sm_manager.h"
+#include <functional>
 #include <map>
 
 namespace ocudu {
@@ -72,6 +73,10 @@ public:
 
   /// Sets the link to the bulk plane through which the actions that ask for delivery by reference are served.
   void set_bulk_link(e2_bulk_link* link) { bulk_link = link; }
+
+  /// Sets the clock of UTC, in nanoseconds since the Unix epoch, against which the start and end times of the
+  /// subscriptions run. The default is the real-time clock of the host.
+  void set_utc_clock(std::function<int64_t()> clock) { utc_now = std::move(clock); }
 
   // See interface for documentation.
   e2_subscription_required_message handle_action_ended(const asn1::e2ap::ric_request_id_s& ric_request_id,
@@ -135,6 +140,16 @@ private:
   /// Makes the sender of the indications of an action.
   std::unique_ptr<e2sm_indication_sender>
   make_sender(e2_message_notifier& notifier, const e2_subscription_info_t& info, const ric_action_t& action);
+
+  /// Arms the timer of the start or of the end time of a subscription, or acts if the time has passed.
+  void arm_subscription_time(const e2_subscription_key_t& key, bool start);
+  /// Enables the event trigger of a subscription at its start time: the reports of its actions start.
+  void start_reports(const e2_subscription_key_t& key);
+  /// Ends a subscription at its end time and hands the RIC SUBSCRIPTION DELETE REQUIRED to the end notifier.
+  void end_subscription(const e2_subscription_key_t& key);
+
+  /// Clock of UTC in nanoseconds since the Unix epoch.
+  std::function<int64_t()> utc_now;
 };
 
 } // namespace ocudu

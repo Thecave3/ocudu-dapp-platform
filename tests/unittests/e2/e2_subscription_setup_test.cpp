@@ -308,8 +308,9 @@ TEST_F(e2_test_subscriber, start_subscription_then_delete_subscription)
   ASSERT_EQ(msg.pdu.successful_outcome().value.type(),
             e2ap_elem_procs_o::successful_outcome_c::types_opts::ric_sub_resp);
 
+  // The RAN Function ID of the request is that of the subscription (1).
   uint8_t     sub_del_req[]   = {0x00, 0x09, 0x00, 0x12, 0x00, 0x00, 0x02, 0x00, 0x1d, 0x00, 0x05,
-                                 0x00, 0x00, 0x7b, 0x00, 0x15, 0x00, 0x05, 0x00, 0x02, 0x00, 0x93};
+                                 0x00, 0x00, 0x7b, 0x00, 0x15, 0x00, 0x05, 0x00, 0x02, 0x00, 0x01};
   byte_buffer sub_del_req_buf = byte_buffer::create(sub_del_req, sub_del_req + sizeof(sub_del_req)).value();
 
   packer->handle_packed_pdu(std::move(sub_del_req_buf));
@@ -317,6 +318,43 @@ TEST_F(e2_test_subscriber, start_subscription_then_delete_subscription)
   e2_message& msg1 = e2_client->last_tx_e2_pdu;
   ASSERT_EQ(msg1.pdu.type().value, asn1::e2ap::e2ap_pdu_c::types_opts::successful_outcome);
   ASSERT_EQ(msg1.pdu.successful_outcome().value.type(),
+            e2ap_elem_procs_o::successful_outcome_c::types_opts::ric_sub_delete_resp);
+  e2->handle_e2_disconnection_request();
+}
+
+// E2AP v3.01, Section 8.2.2.4: a delete request that names the subscription with a RAN Function ID other than its own
+// fails, and the subscription stays until a request names it with its own.
+TEST_F(e2_test_subscriber, delete_with_another_ran_function_id_fails_and_keeps_the_subscription)
+{
+  using namespace asn1::e2ap;
+  // RIC Subscription Request for requestor 123, instance 21, RAN function 1.
+  const uint8_t e2ap_sub_req[] = {0x00, 0x08, 0x40, 0x2b, 0x00, 0x00, 0x03, 0x00, 0x1d, 0x00, 0x05, 0x00,
+                                  0x00, 0x7b, 0x00, 0x15, 0x00, 0x05, 0x00, 0x02, 0x00, 0x01, 0x00, 0x1e,
+                                  0x00, 0x15, 0x00, 0x04, 0x01, 0x02, 0x03, 0x04, 0x00, 0x00, 0x13, 0x40,
+                                  0x0a, 0x60, 0x01, 0x00, 0x04, 0x01, 0x02, 0x03, 0x04, 0x02, 0x00};
+  packer->handle_packed_pdu(byte_buffer::create(e2ap_sub_req, e2ap_sub_req + sizeof(e2ap_sub_req)).value());
+  ASSERT_EQ(e2_client->last_tx_e2_pdu.pdu.type().value, e2ap_pdu_c::types_opts::successful_outcome);
+
+  const auto delete_request = [this](uint16_t ran_function_id) {
+    e2_message message;
+    message.pdu.set_init_msg().load_info_obj(ASN1_E2AP_ID_RIC_SUB_DELETE);
+    ric_sub_delete_request_s& request        = message.pdu.init_msg().value.ric_sub_delete_request();
+    request->ric_request_id.ric_requestor_id = 123;
+    request->ric_request_id.ric_instance_id  = 21;
+    request->ran_function_id                 = ran_function_id;
+    e2->handle_message(message);
+    return e2_client->last_tx_e2_pdu;
+  };
+
+  const e2_message refused = delete_request(147);
+  ASSERT_EQ(refused.pdu.type().value, e2ap_pdu_c::types_opts::unsuccessful_outcome);
+  ASSERT_EQ(refused.pdu.unsuccessful_outcome().value.type(),
+            e2ap_elem_procs_o::unsuccessful_outcome_c::types_opts::ric_sub_delete_fail);
+  EXPECT_EQ(refused.pdu.unsuccessful_outcome().value.ric_sub_delete_fail()->ran_function_id, 147);
+
+  const e2_message deleted = delete_request(1);
+  ASSERT_EQ(deleted.pdu.type().value, e2ap_pdu_c::types_opts::successful_outcome);
+  ASSERT_EQ(deleted.pdu.successful_outcome().value.type(),
             e2ap_elem_procs_o::successful_outcome_c::types_opts::ric_sub_delete_resp);
   e2->handle_e2_disconnection_request();
 }
@@ -531,4 +569,145 @@ TEST_F(e2_test_subscriber, subscription_modification_of_the_report_period_takes_
   asn1::e2ap::ric_sub_delete_request_s deletion;
   deletion->ric_request_id = request->ric_request_id;
   manager.stop_subscription(request->ric_request_id, events, deletion);
+}
+
+namespace {
+
+/// RIC Subscription Time of an instant in nanoseconds of UTC since the Unix epoch, as per O-RAN.WG3.TS.E2AP,
+/// Section 9.2.34.
+asn1::fixed_octstring<8, true> ric_time(int64_t utc_ns)
+{
+  const uint64_t                 seconds  = static_cast<uint64_t>(utc_ns / 1'000'000'000) + 2208988800ULL;
+  const uint64_t                 fraction = (static_cast<uint64_t>(utc_ns % 1'000'000'000) << 32U) / 1'000'000'000ULL;
+  asn1::fixed_octstring<8, true> time;
+  for (unsigned i = 0; i != 4; ++i) {
+    time[i]     = static_cast<uint8_t>(seconds >> (24U - 8U * i));
+    time[4 + i] = static_cast<uint8_t>(fraction >> (24U - 8U * i));
+  }
+  return time;
+}
+
+/// 2027-01-15T08:00:00 UTC.
+constexpr int64_t test_now_ns = 1'800'000'000'000'000'000LL;
+
+} // namespace
+
+// E2AP v3.01, Section 8.2.1.2: the event trigger is enabled from the RIC Subscription Start Time and disabled at the
+// RIC Subscription End Time, when the node sends RIC SUBSCRIPTION DELETE REQUIRED with the cause of the end time.
+TEST_F(e2_test_subscriber, subscription_reports_from_its_start_time_until_its_end_time)
+{
+  static_cast<dummy_e2sm_handler&>(*e2sm_kpm_packer).event_trigger_definition.report_period = 10;
+  int64_t now                                                                               = test_now_ns;
+  static_cast<e2_subscription_manager_impl&>(*e2_subscription_mngr).set_utc_clock([&now]() { return now; });
+  const auto advance = [&](unsigned ms) {
+    for (unsigned i = 0; i != ms; ++i) {
+      now += 1'000'000;
+      tick();
+    }
+  };
+
+  auto request                        = make_subscription_request();
+  request->ric_sub_start_time_present = true;
+  request->ric_sub_start_time         = ric_time(test_now_ns + 50'000'000);
+  request->ric_sub_end_time_present   = true;
+  request->ric_sub_end_time           = ric_time(test_now_ns + 200'000'000);
+  e2_event_manager      events(factory);
+  dummy_e2_pdu_notifier notifier(nullptr);
+  ASSERT_TRUE(e2_subscription_mngr->handle_subscription_setup(request).success);
+  ASSERT_TRUE(e2_subscription_mngr->start_subscription(request->ric_request_id, 1, events, notifier, factory));
+
+  // Nothing before the start time, although the period of 10 ms has passed five times.
+  advance(50);
+  EXPECT_EQ(notifier.last_e2_msg.pdu.type().value, asn1::e2ap::e2ap_pdu_c::types_opts::nulltype);
+  // The periods count from the start time.
+  advance(9);
+  EXPECT_EQ(notifier.last_e2_msg.pdu.type().value, asn1::e2ap::e2ap_pdu_c::types_opts::nulltype);
+  advance(1);
+  ASSERT_EQ(notifier.last_e2_msg.pdu.type().value, asn1::e2ap::e2ap_pdu_c::types_opts::init_msg);
+  EXPECT_EQ(notifier.last_e2_msg.pdu.init_msg().value.type().value,
+            asn1::e2ap::e2ap_elem_procs_o::init_msg_c::types_opts::ric_ind);
+
+  // Indications until the end time. Then the RIC is asked to delete the subscription, which reports no more.
+  advance(139);
+  EXPECT_NE(e2_client->last_tx_e2_pdu.pdu.type().value, asn1::e2ap::e2ap_pdu_c::types_opts::init_msg);
+  advance(1);
+  const asn1::e2ap::e2ap_pdu_c& required = e2_client->last_tx_e2_pdu.pdu;
+  ASSERT_EQ(required.type().value, asn1::e2ap::e2ap_pdu_c::types_opts::init_msg);
+  ASSERT_EQ(required.init_msg().value.type().value,
+            asn1::e2ap::e2ap_elem_procs_o::init_msg_c::types_opts::ric_sub_delete_required);
+  const auto& removed = required.init_msg().value.ric_sub_delete_required()->ric_sub_to_be_remd;
+  ASSERT_EQ(removed.size(), 1U);
+  const auto& item = removed[0].value().ric_sub_with_cause_item();
+  EXPECT_EQ(item.ric_request_id.ric_requestor_id, request->ric_request_id.ric_requestor_id);
+  EXPECT_EQ(item.ric_request_id.ric_instance_id, request->ric_request_id.ric_instance_id);
+  EXPECT_EQ(item.ran_function_id, 1U);
+  ASSERT_EQ(item.cause.type().value, asn1::e2ap::cause_c::types_opts::ric_request);
+  EXPECT_EQ(item.cause.ric_request().value, asn1::e2ap::cause_ric_request_e::ric_sub_end_time_expired);
+
+  notifier.last_e2_msg = {};
+  advance(50);
+  EXPECT_EQ(notifier.last_e2_msg.pdu.type().value, asn1::e2ap::e2ap_pdu_c::types_opts::nulltype);
+  // The subscription stays until the RIC deletes it.
+  EXPECT_EQ(e2_subscription_mngr->list_subscriptions().size(), 1U);
+  asn1::e2ap::ric_sub_delete_request_s deletion;
+  deletion->ric_request_id = request->ric_request_id;
+  e2_subscription_mngr->stop_subscription(request->ric_request_id, events, deletion);
+  EXPECT_TRUE(e2_subscription_mngr->list_subscriptions().empty());
+  e2->handle_e2_disconnection_request();
+}
+
+// E2AP v3.01, Section 8.2.1.2: a start time that has passed is ignored, and the reports start at once.
+TEST_F(e2_test_subscriber, subscription_whose_start_time_has_passed_reports_at_once)
+{
+  static_cast<dummy_e2sm_handler&>(*e2sm_kpm_packer).event_trigger_definition.report_period = 10;
+  static_cast<e2_subscription_manager_impl&>(*e2_subscription_mngr).set_utc_clock([]() { return test_now_ns; });
+  auto request                        = make_subscription_request();
+  request->ric_sub_start_time_present = true;
+  request->ric_sub_start_time         = ric_time(test_now_ns - 1'000'000'000);
+  e2_event_manager      events(factory);
+  dummy_e2_pdu_notifier notifier(nullptr);
+  ASSERT_TRUE(e2_subscription_mngr->handle_subscription_setup(request).success);
+  ASSERT_TRUE(e2_subscription_mngr->start_subscription(request->ric_request_id, 1, events, notifier, factory));
+  for (unsigned i = 0; i != 10; ++i) {
+    tick();
+  }
+  EXPECT_EQ(notifier.last_e2_msg.pdu.type().value, asn1::e2ap::e2ap_pdu_c::types_opts::init_msg);
+  asn1::e2ap::ric_sub_delete_request_s deletion;
+  deletion->ric_request_id = request->ric_request_id;
+  e2_subscription_mngr->stop_subscription(request->ric_request_id, events, deletion);
+}
+
+// E2AP v3.01, Section 8.2.1.3: an end time that has passed, or that is not after the start time, is invalid: the node
+// answers RIC SUBSCRIPTION FAILURE with the cause RIC Subscription Time invalid.
+TEST_F(e2_test_subscriber, subscription_with_an_invalid_end_time_fails)
+{
+  static_cast<e2_subscription_manager_impl&>(*e2_subscription_mngr).set_utc_clock([]() { return test_now_ns; });
+  const std::vector<std::pair<std::optional<int64_t>, int64_t>> times = {
+      {std::nullopt, test_now_ns - 1'000'000},
+      {test_now_ns + 2'000'000'000, test_now_ns + 1'000'000'000},
+      {test_now_ns + 2'000'000'000, test_now_ns + 2'000'000'000}};
+  for (const auto& [start, end] : times) {
+    auto request = make_subscription_request();
+    if (start.has_value()) {
+      request->ric_sub_start_time_present = true;
+      request->ric_sub_start_time         = ric_time(*start);
+    }
+    request->ric_sub_end_time_present = true;
+    request->ric_sub_end_time         = ric_time(end);
+
+    e2_message msg;
+    msg.pdu.set_init_msg().load_info_obj(ASN1_E2AP_ID_RIC_SUB);
+    msg.pdu.init_msg().value.ric_sub_request() = request;
+    e2->handle_message(msg);
+    tick();
+    const asn1::e2ap::e2ap_pdu_c& answer = e2_client->last_tx_e2_pdu.pdu;
+    ASSERT_EQ(answer.type().value, asn1::e2ap::e2ap_pdu_c::types_opts::unsuccessful_outcome);
+    ASSERT_EQ(answer.unsuccessful_outcome().value.type().value,
+              asn1::e2ap::e2ap_elem_procs_o::unsuccessful_outcome_c::types_opts::ric_sub_fail);
+    const auto& cause = answer.unsuccessful_outcome().value.ric_sub_fail()->cause;
+    ASSERT_EQ(cause.type().value, asn1::e2ap::cause_c::types_opts::ric_request);
+    EXPECT_EQ(cause.ric_request().value, asn1::e2ap::cause_ric_request_e::ric_sub_end_time_invalid);
+    EXPECT_TRUE(e2_subscription_mngr->list_subscriptions().empty());
+  }
+  e2->handle_e2_disconnection_request();
 }
