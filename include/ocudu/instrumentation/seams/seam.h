@@ -1,0 +1,133 @@
+// SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
+// SPDX-License-Identifier: BSD-3-Clause-Open-MPI
+
+#pragma once
+
+#include "ocudu/support/compiler.h"
+#include <atomic>
+#include <cstddef>
+#include <cstdint>
+#include <type_traits>
+
+namespace ocudu {
+namespace seams {
+
+/// \brief Identifier of a seam.
+///
+/// A seam is a named, versioned observation point compiled into the RAN. The values are stable: a new seam takes the
+/// next free value and a retired one is never reused.
+enum class seam_id : uint16_t {
+  /// Per-seam hit, filter, drop and copy-time counters.
+  seam_stats = 0,
+  /// Number of seams.
+  count
+};
+
+/// Number of seams compiled into this binary.
+constexpr size_t nof_seams = static_cast<size_t>(seam_id::count);
+
+/// [Implementation-defined] Largest payload of a seam record in bytes.
+constexpr size_t max_record_payload_bytes = 256;
+
+/// Layer of the RAN that hosts a seam.
+enum class seam_layer : uint8_t { registry, scheduler, mac, fapi, du_manager, cu_cp };
+
+/// Event that produces the records of a seam.
+enum class seam_trigger : uint8_t {
+  /// One record per occurrence of an asynchronous event.
+  event,
+  /// Records produced once per slot.
+  slot,
+  /// Records produced by a timer.
+  periodic
+};
+
+/// Cost class of an armed seam on the thread that hosts it.
+enum class seam_cost : uint8_t {
+  /// At most a few records per second.
+  low,
+  /// At most a few records per slot.
+  medium,
+  /// One record per PDU or per UE in a slot.
+  high
+};
+
+/// Static description of a seam.
+struct seam_descriptor {
+  seam_id id;
+  /// Dotted name of the seam, unique across the registry.
+  const char*  name;
+  seam_layer   layer;
+  seam_trigger trigger;
+  seam_cost    cost;
+  /// Version of the record layout. It increases when the layout changes.
+  uint16_t record_version;
+  /// Size of the record payload in bytes.
+  uint16_t record_bytes;
+  /// Number of records that the ring of the seam holds. Power of two.
+  uint32_t ring_capacity;
+};
+
+/// Where and when a record originates. Unknown fields keep their default value.
+struct seam_point {
+  /// Value of \c cell and \c rnti when they do not apply.
+  static constexpr uint16_t none = 0xffff;
+
+  uint16_t cell = none;
+  uint16_t rnti = none;
+  uint16_t sfn  = 0;
+  uint16_t slot = 0;
+  /// Numerology of the slot, or 0xff when the record has no slot.
+  uint8_t numerology = 0xff;
+};
+
+namespace detail {
+
+/// Per-seam armed flags. Written by the registry only, thus the cache line that holds them stays shared.
+extern std::atomic<uint8_t> armed_flags[nof_seams];
+
+/// Filters, timestamps and copies a record into the ring of the seam. Never blocks and never allocates.
+void push(seam_id id, const seam_point& where, const void* payload, size_t payload_bytes) noexcept;
+
+/// Adds \c count samples of the copy time of a seam, as \c push does for one record out of its sampling period. For
+/// the tests of the statistics.
+void add_copy_time_samples(seam_id id, uint64_t duration_ns, uint64_t count) noexcept;
+
+} // namespace detail
+
+/// \brief Returns true if at least one consumer subscribes to the seam.
+///
+/// It costs one relaxed atomic load. A producer that observes a stale value emits or skips one record at most.
+OCUDU_FORCE_INLINE bool armed(seam_id id) noexcept
+{
+  return detail::armed_flags[static_cast<size_t>(id)].load(std::memory_order_relaxed) != 0;
+}
+
+/// \brief Copies a typed record into the ring of its seam.
+///
+/// The record type names its seam through a static member \c id. Call it behind \c OCUDU_SEAM or \c armed().
+template <typename Record>
+void emit(const Record& record, const seam_point& where = {}) noexcept
+{
+  static_assert(std::is_trivially_copyable_v<Record>, "A seam record is a trivially copyable type");
+  static_assert(sizeof(Record) <= max_record_payload_bytes, "A seam record exceeds the largest payload");
+  detail::push(Record::id, where, &record, sizeof(Record));
+}
+
+} // namespace seams
+} // namespace ocudu
+
+/// \brief Hook of a seam at a call site.
+///
+/// Evaluates the statements that follow the seam name only while the seam is armed. An unarmed seam costs one relaxed
+/// atomic load and one branch that is predicted not taken.
+///
+/// \code
+/// OCUDU_SEAM(fapi_crc, emit_crc_records(msg));
+/// \endcode
+#define OCUDU_SEAM(seam_name, ...)                                                                                     \
+  do {                                                                                                                 \
+    if (OCUDU_UNLIKELY(::ocudu::seams::armed(::ocudu::seams::seam_id::seam_name))) {                                   \
+      __VA_ARGS__;                                                                                                     \
+    }                                                                                                                  \
+  } while (false)

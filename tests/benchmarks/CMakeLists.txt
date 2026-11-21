@@ -11,6 +11,7 @@ remove_definitions(-DPARANOID_ASSERTS_ENABLED)
 
 add_subdirectory(adt)
 add_subdirectory(asn1)
+add_subdirectory(instrumentation)
 add_subdirectory(gateways)
 add_subdirectory(phy)
 add_subdirectory(scheduler)
