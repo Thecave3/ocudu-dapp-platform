@@ -108,6 +108,7 @@ void du_param_config_procedure::operator()(coro_context<async_task<du_param_conf
     // Reconfigure cell in the MAC.
     // TODO: Use when_all.
     CORO_AWAIT_VALUE(mac_cell_reconfig_response macresp, handle_mac_cell_update(changed_cells[next_cell_idx]));
+    commit_applied_rrm_policies(changed_cells[next_cell_idx]);
     if (changed_cells[next_cell_idx].sched_notif_required and not macresp.si_updated) {
       resp.success = false;
       CORO_EARLY_RETURN(resp);
@@ -179,6 +180,19 @@ async_task<gnbdu_config_update_response> du_param_config_procedure::handle_f1_gn
   }
 
   return du_params.f1ap.conn_mng.handle_du_config_update(f1_req);
+}
+
+void du_param_config_procedure::commit_applied_rrm_policies(const du_cell_reconfig_result& changed_cell) const
+{
+  if (not changed_cell.slice_reconf_req.has_value()) {
+    return;
+  }
+  // A reconfiguration that targets a slot reports its outcome to its mailbox client, which commits the limits that
+  // the scheduler applied. Without a target slot, the scheduler applies the limits at the next slot that it decides.
+  if (changed_cell.slice_reconf_req->slot_control.has_value()) {
+    return;
+  }
+  du_cells.commit_rrm_policies(changed_cell.cell_index, changed_cell.slice_reconf_req->rrm_policies);
 }
 
 async_task<mac_cell_reconfig_response>

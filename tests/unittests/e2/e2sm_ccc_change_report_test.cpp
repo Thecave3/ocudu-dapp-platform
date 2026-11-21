@@ -392,6 +392,42 @@ TEST_F(e2sm_ccc_change_report_test, a_change_of_the_cells_after_the_setup_asks_f
   EXPECT_EQ(packer.get_ran_function_revision(), first + 1);
 }
 
+// The RIC knows a new cell from the RAN function definition that the RIC Service Update carries before it receives the
+// REPORT of the change that added the cell.
+TEST_F(e2sm_ccc_change_report_test, a_new_cell_asks_for_the_ric_service_update_before_its_report_is_sent)
+{
+  /// Notes how many REPORTs were sent when the update was asked for.
+  class ordering_notifier : public e2sm_ran_function_update_notifier
+  {
+  public:
+    explicit ordering_notifier(const std::vector<std::pair<nlohmann::ordered_json, nlohmann::ordered_json>>& sent_) :
+      sent(sent_)
+    {
+    }
+    void on_ran_function_definition_update(const std::string& /*oid*/) override
+    {
+      reports_before.push_back(sent.size());
+    }
+
+    const std::vector<std::pair<nlohmann::ordered_json, nlohmann::ordered_json>>& sent;
+    std::vector<size_t>                                                           reports_before;
+  };
+  ordering_notifier notifier(sent);
+  e2sm_ccc.set_ran_function_update_notifier(&notifier);
+  notify(make_du_param_report());
+  ASSERT_EQ(notifier.reports_before.size(), 1U);
+  auto service = subscribe(cell_change_trigger("O-NRCellDU"), cell_action("O-NRCellDU", "all"));
+
+  odu::du_param_report two = make_du_param_report();
+  two.cells.push_back(two.cells[0]);
+  two.cells[1].nr_cgi = test_nr_cgi(2);
+  notify(two);
+  ASSERT_EQ(sent.size(), 1U);
+  ASSERT_EQ(notifier.reports_before.size(), 2U);
+  EXPECT_EQ(notifier.reports_before[1], 0U) << "the REPORT of the new cell went before the RIC Service Update";
+  e2sm_ccc.set_ran_function_update_notifier(nullptr);
+}
+
 TEST_F(e2sm_ccc_change_report_test, the_provider_is_destroyed_without_waiting_for_a_notification_that_never_runs)
 {
   // At shutdown the E2 executor may no longer run: the queued notification finds no provider when it runs late.

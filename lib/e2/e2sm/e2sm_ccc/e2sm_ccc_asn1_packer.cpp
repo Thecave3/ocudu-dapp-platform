@@ -257,13 +257,13 @@ e2sm_ccc_asn1_packer::handle_packed_ric_control_request(const asn1::e2ap::ric_ct
     ric_control_request.ric_ctrl_ack_request =
         req->ric_ctrl_ack_request.value == asn1::e2ap::ric_ctrl_ack_request_e::ack;
   }
-  // A request whose header does not read names no style, and is given back without a header of the service model:
-  // no control service serves it. A request whose header reads and whose message does not is given back with the
-  // header alone: the service of its style refuses the message (control-message-invalid), as E2SM-RC does.
+  // A request whose header or message does not read is given back undecoded: the RIC Control procedure refuses it
+  // (control-message-invalid) before it selects a service, as it does for E2SM-RC.
   auto ctrl_hdr_json_exp = octstring_to_json(req->ric_ctrl_hdr);
   if (not ctrl_hdr_json_exp) {
     logger.error("Failed to unpack E2SM-CCC Control Request Header: {}", ctrl_hdr_json_exp.error());
-    return {};
+    ric_control_request.decoded = false;
+    return ric_control_request;
   }
   {
     ric_ctrl_hdr_s              ric_ctrl_hdr;
@@ -273,7 +273,8 @@ e2sm_ccc_asn1_packer::handle_packed_ric_control_request(const asn1::e2ap::ric_ct
     ctx.reject_unknown_keys = true;
     if (not asn1::openapi::from_json(ctrl_hdr_json_exp.value(), ric_ctrl_hdr, ctx)) {
       logger.error("Failed to unpack E2SM-CCC Control Request Header at '{}'", ctx.path);
-      return {};
+      ric_control_request.decoded = false;
+      return ric_control_request;
     }
     ric_control_request.request_ctrl_hdr = ric_ctrl_hdr;
   }
@@ -281,6 +282,7 @@ e2sm_ccc_asn1_packer::handle_packed_ric_control_request(const asn1::e2ap::ric_ct
   auto ctrl_msg_json_exp = octstring_to_json(req->ric_ctrl_msg);
   if (not ctrl_msg_json_exp) {
     logger.info("Failed to unpack E2SM-CCC Control Request Message: {}", ctrl_msg_json_exp.error());
+    ric_control_request.decoded = false;
     return ric_control_request;
   }
   {
@@ -289,6 +291,7 @@ e2sm_ccc_asn1_packer::handle_packed_ric_control_request(const asn1::e2ap::ric_ct
     ctx.reject_unknown_keys = true;
     if (not asn1::openapi::from_json(ctrl_msg_json_exp.value(), ric_ctrl_msg, ctx)) {
       logger.info("Failed to unpack E2SM-CCC Control Request Message at '{}'", ctx.path);
+      ric_control_request.decoded = false;
       return ric_control_request;
     }
     ric_control_request.request_ctrl_msg = ric_ctrl_msg;

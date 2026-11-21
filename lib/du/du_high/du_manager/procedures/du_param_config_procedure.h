@@ -33,6 +33,9 @@ private:
   /// Helper to update MAC of the new cell parameters.
   async_task<mac_cell_reconfig_response> handle_mac_cell_update(const du_cell_reconfig_result& changed_cell) const;
 
+  /// Stores the RRM policy limits of the cell once the MAC applied them.
+  void commit_applied_rrm_policies(const du_cell_reconfig_result& changed_cell) const;
+
   const du_param_config_request request;
   const du_manager_params&      du_params;
   du_cell_manager&              du_cells;

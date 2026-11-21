@@ -37,6 +37,124 @@ protected:
   ocudulog::basic_logger& test_logger = ocudulog::fetch_basic_logger("TEST");
 };
 
+/// Returns a document whose lists of attributes hold nof_items copies of their first item, and the number of lists.
+static nlohmann::ordered_json
+resize_attribute_lists(nlohmann::ordered_json json, unsigned nof_items, unsigned& nof_lists)
+{
+  if (json.is_object()) {
+    for (auto it = json.begin(); it != json.end(); ++it) {
+      if (it.key() == "listOfAttributes") {
+        const nlohmann::ordered_json item = it.value().at(0);
+        it.value()                        = nlohmann::ordered_json::array();
+        for (unsigned i = 0; i != nof_items; ++i) {
+          it.value().push_back(item);
+        }
+        ++nof_lists;
+      } else {
+        it.value() = resize_attribute_lists(*it, nof_items, nof_lists);
+      }
+    }
+  } else if (json.is_array()) {
+    for (auto& item : json) {
+      item = resize_attribute_lists(item, nof_items, nof_lists);
+    }
+  }
+  return json;
+}
+
+/// Returns the sizes of the lists of attributes of a document, 0 for an absent list of a structure.
+static void attribute_list_sizes(const nlohmann::ordered_json& json, std::vector<size_t>& sizes)
+{
+  if (json.is_object()) {
+    if (json.contains("ranConfigurationStructureName")) {
+      sizes.push_back(json.contains("listOfAttributes") ? json.at("listOfAttributes").size() : 0);
+    }
+    for (const auto& item : json) {
+      attribute_list_sizes(item, sizes);
+    }
+  } else if (json.is_array()) {
+    for (const auto& item : json) {
+      attribute_list_sizes(item, sizes);
+    }
+  }
+}
+
+/// Reads a document whose lists of attributes hold nof_items items, and returns whether it was read. A document that
+/// was read is written back with lists of the same size, an empty list as an absent one.
+template <class Document>
+static bool read_with_attributes(const Document& sound, unsigned nof_items)
+{
+  nlohmann::ordered_json json;
+  EXPECT_TRUE(openapi::to_json(json, sound));
+  unsigned nof_lists = 0;
+  json               = resize_attribute_lists(json, nof_items, nof_lists);
+  EXPECT_EQ(nof_lists, 1U) << json.dump();
+  Document value;
+  if (not openapi::from_json(json, value)) {
+    return false;
+  }
+  nlohmann::ordered_json written;
+  EXPECT_TRUE(openapi::to_json(written, value));
+  std::vector<size_t> sizes;
+  attribute_list_sizes(written, sizes);
+  EXPECT_EQ(sizes, std::vector<size_t>{nof_items}) << written.dump();
+  return true;
+}
+
+/// The OpenAPI schema of E2SM-CCC (r005-v08.00) sets no minItems on listOfAttributes, unlike the SIZE (1..64) of the
+/// ASN.1 form: an empty list is read, for the four structures that have one (action definition, event trigger, node-
+/// and cell-level query). The upper bound of 64 stays. The tables of these lists are a manual override of the
+/// generated code, which this test pins.
+TEST_F(asn1_e2sm_ccc_test, an_empty_list_of_attributes_is_read_and_written_as_absent)
+{
+  ric_action_definition_s action;
+  action.ric_style_type = 1;
+  ran_cfg_structure_for_adf_s adf;
+  adf.report_type.value = ran_cfg_structure_for_adf_s::report_type_opts::all;
+  adf.ran_cfg_structure_name.from_string("O-GNBDUFunction");
+  adf.list_of_attributes.push_back({});
+  adf.list_of_attributes[0].attribute_name.from_string("gNBId");
+  action.action_definition_format.set_action_definition_format1()
+      .list_of_node_level_ran_cfg_structures_for_adf.push_back(adf);
+
+  ric_event_trigger_definition_s        trigger;
+  ran_cfg_structure_for_event_trigger_s trigger_structure;
+  trigger_structure.ran_cfg_structure_name.from_string("O-GNBDUFunction");
+  trigger_structure.list_of_attributes.push_back({});
+  trigger_structure.list_of_attributes[0].from_string("gNBId");
+  trigger.event_trigger_definition_format.set_event_trigger_definition_format1()
+      .list_of_node_level_cfg_structures_for_event_trigger.push_back(trigger_structure);
+
+  ric_query_definition_s                   node_query;
+  nodelevel_ran_cfg_structures_for_query_s node_structure;
+  node_structure.ran_cfg_structure_name.from_string("O-GNBDUFunction");
+  node_structure.list_of_attributes.push_back({});
+  node_structure.list_of_attributes[0].attribute_name.from_string("gNBId");
+  node_query.query_definition_format.set_query_definition_format1()
+      .list_of_nodelevel_ran_cfg_structures_for_query.push_back(node_structure);
+
+  ric_query_definition_s               cell_query;
+  cells_to_be_queried_s                cell;
+  celllevel_cfg_structures_for_query_s cell_structure;
+  cell_structure.ran_cfg_structure_name.from_string("O-NRCellDU");
+  cell_structure.list_of_attributes.push_back({});
+  cell_structure.list_of_attributes[0].attribute_name.from_string("nRPCI");
+  cell.list_of_celllevel_cfg_structures_for_query.push_back(cell_structure);
+  cell_query.query_definition_format.set_query_definition_format2().list_of_cells_to_be_queried_for_query.push_back(
+      cell);
+
+  for (unsigned nof_items : {0U, 1U, 64U}) {
+    EXPECT_TRUE(read_with_attributes(action, nof_items)) << nof_items;
+    EXPECT_TRUE(read_with_attributes(trigger, nof_items)) << nof_items;
+    EXPECT_TRUE(read_with_attributes(node_query, nof_items)) << nof_items;
+    EXPECT_TRUE(read_with_attributes(cell_query, nof_items)) << nof_items;
+  }
+  EXPECT_FALSE(read_with_attributes(action, 65));
+  EXPECT_FALSE(read_with_attributes(trigger, 65));
+  EXPECT_FALSE(read_with_attributes(node_query, 65));
+  EXPECT_FALSE(read_with_attributes(cell_query, 65));
+}
+
 static std::string remove_whitespace(const std::string& str)
 {
   std::string result = str;
