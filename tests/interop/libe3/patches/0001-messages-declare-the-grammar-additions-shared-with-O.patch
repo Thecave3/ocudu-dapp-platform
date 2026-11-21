@@ -1,0 +1,1281 @@
+From 2c5f2fc513ac1027441c8d6e89ab73689ee5ad97 Mon Sep 17 00:00:00 2001
+From: Tim O'Shea <tim@deepsig.ai>
+Date: Wed, 18 Nov 2026 03:10:52 +0000
+Subject: [PATCH 1/4] messages: declare the grammar additions shared with OCUDU
+
+libe3 and OCUDU encode E3AP from grammars that agree on the root of every message and
+differ after the extension marker: each side appended its own additions, so a PDU that
+carries one is read by the other as something else or not at all. This commit makes
+libe3's grammar the one both projects build from. The additions OCUDU has (proposed by
+DeepSig for OCUDU, see wineslab/libe3#84) are declared after libe3's own, in one fixed
+order, and nothing libe3 has today is moved, renamed or removed:
+
+- E3-SetupRequest: capabilities, dAppInstance
+- E3-SetupResponse: capabilities, ranInstance, maximumPayloadBytes,
+  maximumFragmentBytes, dataChannel
+- E3-SubscriptionRequest: subscriptionData, deliveryMode, minimumByReferenceBytes,
+  timeAlignment
+- E3-SubscriptionResponse: sharedRegion
+- E3-RanFunctionDefinition: ranFunctionName, ranFunctionVersion, ranFunctionOid
+- E3-IndicationMessage: subscriptionId, telemetryIdentifier, sequence, fragmentIndex,
+  fragmentCount, payloadBytes, byReference, radioTime
+- E3-DAppControlAction: fragmentIndex, fragmentCount, payloadBytes, targetTime,
+  validitySlots
+- E3-ControlResponse: fragmentIndex, fragmentCount, payloadBytes, appliedTime
+- E3-PDU: the extension alternatives subscriptionModification (12) and
+  serviceUpdate (13)
+- E3-Cause: the extension value targetTimeMissed (15)
+
+The Protocol Buffers schema gets the same fields. Every existing field keeps its
+number; the shared ones are numbered from 100 in each message, in the grammar's order,
+and the two new messages are cases 100 and 101 of the oneof.
+
+This commit only declares them. libe3 writes none of the additions, so every PDU it
+sends without an addition of its own keeps its bytes. What does change is the PDUs that
+carry one of libe3's additions, because APER writes one presence bit for every addition
+a message declares: a setup response with cause or detail (2 additions become 7), a
+subscription response with cause, detail, ranFunctionIdentifier or periodicity (4
+become 5), and a dApp control with requestAck (1 becomes 6, one octet longer). 4 of the
+21 vectors of test_asn1_golden and 21 of the 193 of test_asn1_boundary change, and the
+ledger row in docs/interop.md lists them. An older libe3 reads the new bytes and a new
+one the old: checked in both directions with a decoder built from 2d337a4.
+
+The pins were not edited by hand. Both tests print them with --print-pins and
+scripts/update_asn1_pins.py writes them into the sources.
+
+Cause::TARGET_TIME_MISSED is the new value, "targetTimeMissed" in JSON and
+CAUSE_TARGET_TIME_MISSED in Protobuf; the boundary cases of cause 15 encode now and
+cause 16 takes their place as the refused one. A PDU of one of the two new alternatives
+is refused with DECODE_FAILED by the ASN.1 and the Protobuf decoder. Without that, the
+generated decoders, which now know the two alternatives, would hand them to libe3's
+conversion, which has no message for them and returns an empty setup request.
+
+Checked: Release build with ASN.1, Protobuf, ZeroMQ, SCTP, examples and integration
+tests, JSON off (61 of 62 pass) and JSON on (63 of 64). The one failure,
+test_role_pair_sctp, fails the same way on 2d337a4 in the container used: it reads 0
+for the socket buffer limit there.
+
+---
+ docs/e3ap/integrator-guide.md      |   3 +
+ docs/interop.md                    |   1 +
+ include/libe3/types.hpp            |  10 +-
+ messages/asn1/V1/e3ap-1.0.0.asn1   | 292 +++++++++++++++++++++++++++--
+ messages/proto/V1/e3ap-1.0.0.proto | 200 +++++++++++++++++++-
+ scripts/update_asn1_pins.py        |  55 ++++++
+ src/encoder/asn1_encoder.cpp       |  14 ++
+ src/encoder/protobuf_encoder.cpp   |  10 +-
+ tests/test_asn1_boundary.cpp       |  94 ++++++----
+ tests/test_asn1_golden.cpp         |  67 ++++++-
+ tests/test_protobuf_encoder.cpp    |  38 ++++
+ tests/test_types.cpp               |   6 +-
+ 12 files changed, 730 insertions(+), 60 deletions(-)
+ create mode 100755 scripts/update_asn1_pins.py
+
+diff --git a/docs/e3ap/integrator-guide.md b/docs/e3ap/integrator-guide.md
+index c6acbe8..28b9f46 100644
+--- a/docs/e3ap/integrator-guide.md
++++ b/docs/e3ap/integrator-guide.md
+@@ -123,12 +123,15 @@ in the connectors.
+ | Test | What it pins |
+ |---|---|
+ | `tests/test_asn1_golden.cpp` | the APER bytes of one PDU for each message, and the refusal of the 11 PDUs of an old grammar |
++| `tests/test_asn1_boundary.cpp` | the APER bytes at the edges of every constraint |
+ | `tests/test_asn1_size.cpp` | the bytes of a SETUP REQUEST and the size limits |
+ | `tests/test_interop_*.cpp` | the decode of the published JSON examples of a peer |
+ | `tests/test_encoder_equivalence.cpp` | the same PDU through the three encodings |
+ 
+ Update the hex in `tests/test_asn1_golden.cpp` and add a row to the change ledger in
+ [../interop.md](../interop.md) in the same pull request as any change of the wire.
++`scripts/update_asn1_pins.py <build dir>` writes the pins of `test_asn1_golden` and
++`test_asn1_boundary` from what the two tests print with `--print-pins`.
+ 
+ ## Stale comments in the code
+ 
+diff --git a/docs/interop.md b/docs/interop.md
+index d097220..58af2f9 100644
+--- a/docs/interop.md
++++ b/docs/interop.md
+@@ -648,6 +648,7 @@ the same PR as the change. Newest first.
+ 
+ | Change | PR | Kind | Who has to act | Status |
+ |---|---|---|---|---|
++| The grammar declares the shared additions that libe3 and OCUDU both encode, after the extension marker of each message and after libe3's own additions, in this order. `E3-SetupRequest`: `capabilities`, `dAppInstance`. `E3-SetupResponse`: `capabilities`, `ranInstance`, `maximumPayloadBytes`, `maximumFragmentBytes`, `dataChannel`. `E3-SubscriptionRequest`: `subscriptionData`, `deliveryMode`, `minimumByReferenceBytes`, `timeAlignment`. `E3-SubscriptionResponse`: `sharedRegion`. `E3-RanFunctionDefinition`: `ranFunctionName`, `ranFunctionVersion`, `ranFunctionOid`. `E3-IndicationMessage`: `subscriptionId`, `telemetryIdentifier`, `sequence`, `fragmentIndex`, `fragmentCount`, `payloadBytes`, `byReference`, `radioTime`. `E3-DAppControlAction`: `fragmentIndex`, `fragmentCount`, `payloadBytes`, `targetTime`, `validitySlots`. `E3-ControlResponse`: `fragmentIndex`, `fragmentCount`, `payloadBytes`, `appliedTime`. The `E3-PDU` choice gets two extension alternatives, `subscriptionModification` (12) and `serviceUpdate` (13), and `E3-Cause` the extension value `targetTimeMissed` (15). The root of every message is untouched and nothing is reordered or renamed. This row declares them: libe3 writes none of the additions yet, refuses the two new alternatives with `DECODE_FAILED` on ASN.1 and on Protobuf, and reads cause 15 as `Cause::TARGET_TIME_MISSED` (JSON name `targetTimeMissed`). Protobuf has the same fields, numbered from 100 in each message in the grammar's order, the two messages as cases 100 and 101 of the `oneof`, and `CAUSE_TARGET_TIME_MISSED = 15` | | ASN.1 wire of the PDUs that carry an extension addition, Protobuf extension | APER writes one presence bit for each addition a message declares, whenever at least one of them is present, so a PDU that carries an addition has other bytes once more are declared, and a PDU that carries none keeps its bytes. What changes, of the PDUs libe3 writes: an `E3-SetupResponse` with `cause` or `detail` (the count and presence bits go from 2 additions to 7: the octet `03` becomes `0d`, same length); an `E3-SubscriptionResponse` with `cause`, `detail`, `ranFunctionIdentifier` or `periodicity` (4 to 5: `83` becomes `84` in a refusal, same length); an `E3-DAppControlAction` with `requestAck` (1 to 6: `01 01 80` becomes `0b 00 01 80`, one octet longer). What does not: every PDU without an addition, `E3-MessageAck` and `E3-XAppControlAction`, which gain none, and an `E3-ControlResponse`, an `E3-IndicationMessage`, an `E3-SetupRequest` and an `E3-SubscriptionRequest` as libe3 writes them. In `test_asn1_golden` 4 of 21 vectors change (`SetupResponseRefused`, `SubscriptionResponseRefused`, `SubscriptionResponseGranted`, `DAppControlActionRequestAck`); in `test_asn1_boundary` 21 of 193 change (the 3 `subscription-response-list` cases that encode and the 18 `setup-response-cause` and `subscription-response-cause` cases of causes 0, 7 and 14), the 9 cases of cause 15 encode where they were refused, and 9 cases of cause 16 are added and refused. `scripts/update_asn1_pins.py` wrote the pins from `--print-pins` of the two tests. An older libe3 still decodes all of these: it reads the presence bits it knows and skips the rest, and reads cause 15 as `unspecified`. It refuses a PDU of the two new alternatives. libe3, OAI's E3 agent and the dApp library are rebuilt together only to write and read the same bytes for the three PDUs above; old and new exchange them without error. The ASN.1 block of the E3AP specification (`docs/e3ap/04-encoding.md`) and its Word file do not have the additions yet | unmerged |
+ | asn1c moves from `940dd5fa` to `e4ee5e4` (v1.5.3-124). `build_libe3` installs it, CMake refuses an asn1c older than 1.5.1-44 (the asn1c of apt, 0.9.29, and `940dd5fa`, which also prints v0.9.29) and warns below 1.5.3-124, and the files asn1c writes are no longer listed: CMake takes what it wrote, 265 files for the E3AP grammar where 194 were listed ([#109](https://github.com/wineslab/libe3/issues/109)) | | Build, nothing on the wire | Every PDU of the conformance fixtures and the 193 boundary PDUs of `test_asn1_boundary` encode to the same bytes on `940dd5fa`, `844f9caa` and `e4ee5e4`, and each build decodes the others'. Anything compiled against libe3's installed asn1c headers, that is anything that links `libe3::asn1_e3ap`, is rebuilt, since the runtime layout differs from `940dd5fa`'s. A machine whose `/opt/asn1c` still holds `940dd5fa` and passes it to libe3 gets the configure error and runs `./build_libe3 -I`. Two members of the types generated for the E2SM-DAPP codec are pointers now; only libe3's own codec source is affected | unmerged |
+ | libe3's asn1c runtime is private to the library. `liblibe3.so` exported 268 symbols of it (`asn_*`, `OCTET_STRING_*`, `asn_DEF_E3_*` and others) and exports none now; the installed `libasn1_e3ap.a` is built hidden too, so whatever links it keeps its own copy. A gNB that links libe3 and carries an asn1c runtime of its own (OAI links `-rdynamic`) no longer has libe3's calls resolved to that runtime, which ended in a crash on the first encode whenever the two runtimes had different layouts. asn1c is installed under `/opt/libe3/asn1c`, so building libe3 no longer replaces the one OAI keeps in `/opt/asn1c` ([#109](https://github.com/wineslab/libe3/issues/109)) | | ABI and build | A program that took asn1c symbols from `liblibe3.so` fails to link with `undefined reference` and links `libe3::asn1_e3ap` instead. Nothing on the wire changes. Not isolated: a program that links `libe3.a` statically next to a runtime of another layout still binds to one of the two | unmerged |
+ | The Simple example Service Model's `name` changes from `UTF8String (SIZE (0..100))` to `OCTET STRING (SIZE (0..100))`, and a test keeps `UTF8String` out of every libe3 grammar. asn1c from v1.5.1 on writes the length of a `UTF8String` with a `SIZE` constraint as a constrained field, where asn1tools and the asn1c libe3 used before write a one octet length, so a peer cannot tell which it gets ([#109](https://github.com/wineslab/libe3/issues/109)) | | ASN.1 wire of the example only | `example_simple_agent` and `example_simple_dapp`, rebuilt together: the length field of `name` changes. No libe3 message and no other Service Model changes | unmerged |
+diff --git a/include/libe3/types.hpp b/include/libe3/types.hpp
+index b7ee8e4..fb2f13c 100644
+--- a/include/libe3/types.hpp
++++ b/include/libe3/types.hpp
+@@ -111,6 +111,8 @@ enum class ResponseCode : uint8_t {
+  * Carried with a negative setup response, subscription response or message
+  * acknowledgment, next to a free-text `detail`. The names and values are the
+  * ones OCUDU's E3AP grammar uses; Aerial has no code and sends only text.
++ * The enumeration is extensible: a value this version does not know reads as
++ * UNSPECIFIED.
+  */
+ enum class Cause : uint8_t {
+     UNSPECIFIED = 0,                   ///< No more specific cause applies
+@@ -127,7 +129,8 @@ enum class Cause : uint8_t {
+     AUTHORIZATION_REJECTED = 11,       ///< The dApp is not allowed to do this
+     PAYLOAD_TOO_LARGE = 12,            ///< The payload is over the bound the RAN accepts
+     TRANSPORT_OVERRUN = 13,            ///< The transport could not keep up
+-    SHUTTING_DOWN = 14                 ///< The RAN is stopping
++    SHUTTING_DOWN = 14,                ///< The RAN is stopping
++    TARGET_TIME_MISSED = 15            ///< A control arrived after the slot it was to be applied at (shared grammar)
+ };
+ 
+ /**
+@@ -765,6 +768,7 @@ inline const char* cause_to_string(Cause cause) noexcept {
+         case Cause::PAYLOAD_TOO_LARGE: return "payloadTooLarge";
+         case Cause::TRANSPORT_OVERRUN: return "transportOverrun";
+         case Cause::SHUTTING_DOWN: return "shuttingDown";
++        case Cause::TARGET_TIME_MISSED: return "targetTimeMissed";
+         default: return "unspecified";
+     }
+ }
+@@ -776,7 +780,7 @@ inline const char* cause_to_string(Cause cause) noexcept {
+  *         peer that adds a cause is still read as a refusal
+  */
+ inline Cause cause_from_string(const std::string& name) noexcept {
+-    for (uint8_t v = 0; v <= static_cast<uint8_t>(Cause::SHUTTING_DOWN); ++v) {
++    for (uint8_t v = 0; v <= static_cast<uint8_t>(Cause::TARGET_TIME_MISSED); ++v) {
+         if (name == cause_to_string(static_cast<Cause>(v))) return static_cast<Cause>(v);
+     }
+     return Cause::UNSPECIFIED;
+@@ -788,7 +792,7 @@ inline Cause cause_from_string(const std::string& name) noexcept {
+  * @return The cause; Cause::UNSPECIFIED for a value this version does not know
+  */
+ inline Cause cause_from_value(long value) noexcept {
+-    return (value >= 0 && value <= static_cast<long>(Cause::SHUTTING_DOWN))
++    return (value >= 0 && value <= static_cast<long>(Cause::TARGET_TIME_MISSED))
+         ? static_cast<Cause>(value) : Cause::UNSPECIFIED;
+ }
+ 
+diff --git a/messages/asn1/V1/e3ap-1.0.0.asn1 b/messages/asn1/V1/e3ap-1.0.0.asn1
+index b273692..dd41852 100644
+--- a/messages/asn1/V1/e3ap-1.0.0.asn1
++++ b/messages/asn1/V1/e3ap-1.0.0.asn1
+@@ -8,7 +8,15 @@ E3 DEFINITIONS AUTOMATIC TAGS ::= BEGIN
+         dAppName             E3-Name,
+         dAppVersion          E3-Version,
+         vendor               E3-Name,
+-        ...
++        ...,
++        -- Shared grammar (declared for every RAN and dApp; first used by OCUDU).
++        -- The optional features of this grammar the dApp implements. Absent: none,
++        -- and the RAN sends that dApp nothing beyond the root and the additions
++        -- libe3 itself writes.
++        capabilities         E3-Capabilities OPTIONAL,
++        -- A stable identity that the same dApp presents again when it reconnects,
++        -- so the RAN can tell a returning dApp from a new one.
++        dAppInstance         E3-Identifier OPTIONAL
+     }
+ 
+     E3-SetupResponse ::= SEQUENCE {
+@@ -20,7 +28,20 @@ E3 DEFINITIONS AUTOMATIC TAGS ::= BEGIN
+         ranFunctionList      SEQUENCE (SIZE (0..64)) OF E3-RanFunctionDefinition OPTIONAL,
+         ...,
+         cause                E3-Cause OPTIONAL,
+-        detail               E3-Text OPTIONAL
++        detail               E3-Text OPTIONAL,
++        -- Shared grammar. The features of the request that the RAN grants; a
++        -- feature is in use on the connection only when it is in both lists.
++        capabilities         E3-Capabilities OPTIONAL,
++        -- Changes when the RAN restarts, so a dApp can tell a restart from a
++        -- connection that was only interrupted.
++        ranInstance          E3-Identifier OPTIONAL,
++        -- With the fragmentation capability: the largest reassembled payload the
++        -- RAN accepts or sends, and the largest piece of it in one message.
++        maximumPayloadBytes  INTEGER (1..maxE3PayloadBytes) OPTIONAL,
++        maximumFragmentBytes INTEGER (1..maxE3FragmentBytes) OPTIONAL,
++        -- With the dataChannel capability: where a dApp on the same host collects
++        -- the descriptors of the memory regions it was granted.
++        dataChannel          E3-DataChannel OPTIONAL
+     }
+ 
+     E3-SubscriptionRequest ::= SEQUENCE {
+@@ -30,7 +51,20 @@ E3 DEFINITIONS AUTOMATIC TAGS ::= BEGIN
+         controlIdentifierList   SEQUENCE (SIZE (0..256)) OF INTEGER (1..65535),
+         subscriptionTime        INTEGER (0..86400) OPTIONAL,
+         periodicity             INTEGER (0..60000000) OPTIONAL,
+-        ...
++        ...,
++        -- Shared grammar. Parameters of the subscription that the Service Model
++        -- defines (filters, rates, formats), opaque here as ranFunctionData is:
++        -- the event trigger and action definition of an E2 subscription.
++        subscriptionData        OCTET STRING (SIZE (1..maxE3FunctionData)) OPTIONAL,
++        -- With the byReference capability: ask for the bulk part of each
++        -- indication in shared memory, and say below which size it stays in the
++        -- message.
++        deliveryMode            E3-DeliveryMode OPTIONAL,
++        minimumByReferenceBytes INTEGER (0..maxE3PayloadBytes) OPTIONAL,
++        -- With the radioTime capability: indications on the RAN's own slot grid
++        -- (every N slots, at a phase) instead of a period in microseconds, which
++        -- the RAN would have to resample.
++        timeAlignment           E3-TimeAlignment OPTIONAL
+     }
+ 
+     E3-SubscriptionDelete ::= SEQUENCE {
+@@ -50,7 +84,10 @@ E3 DEFINITIONS AUTOMATIC TAGS ::= BEGIN
+         cause                   E3-Cause OPTIONAL,
+         detail                  E3-Text OPTIONAL,
+         ranFunctionIdentifier   INTEGER (1..65535) OPTIONAL,
+-        periodicity             INTEGER (0..60000000) OPTIONAL
++        periodicity             INTEGER (0..60000000) OPTIONAL,
++        -- Shared grammar. Present when delivery by reference was granted: the
++        -- memory region the indications of this subscription point into.
++        sharedRegion            E3-SharedRegion OPTIONAL
+     }
+ 
+     E3-RanFunctionDefinition ::= SEQUENCE {
+@@ -58,14 +95,37 @@ E3 DEFINITIONS AUTOMATIC TAGS ::= BEGIN
+         telemetryIdentifierList SEQUENCE (SIZE (0..256)) OF INTEGER (1..65535),
+         controlIdentifierList   SEQUENCE (SIZE (0..256)) OF INTEGER (1..65535),
+         ranFunctionData         OCTET STRING (SIZE (1..262144)),
+-        ...
++        ...,
++        -- Shared grammar. What the function is, independent of the number a RAN
++        -- gave it: the name and version of its Service Model, and its object
++        -- identifier as in E2AP's RANfunctionOID. Two RANs may number their
++        -- functions differently; a dApp that matches on these is not misled.
++        ranFunctionName         E3-Name OPTIONAL,
++        ranFunctionVersion      E3-Version OPTIONAL,
++        ranFunctionOid          OBJECT IDENTIFIER OPTIONAL
+     }
+ 
+     E3-IndicationMessage ::= SEQUENCE {
+         dAppIdentifier          E3-DAppID,
+         ranFunctionIdentifier   INTEGER (1..65535),
+         protocolData            OCTET STRING (SIZE (1..32768)),
+-        ...
++        ...,
++        -- Shared grammar. Which subscription and telemetry the indication answers,
++        -- and its number in that stream, so a dApp detects a gap.
++        subscriptionId          INTEGER (1..65535) OPTIONAL,
++        telemetryIdentifier     INTEGER (1..65535) OPTIONAL,
++        sequence                E3-Unsigned64 OPTIONAL,
++        -- With the fragmentation capability: a payload above 32768 octets travels
++        -- in fragmentCount messages that carry the same subscriptionId and
++        -- sequence, in order; payloadBytes is the size of the whole. Absent: one
++        -- whole payload, encoded as it always was.
++        fragmentIndex           INTEGER (0..65535) OPTIONAL,
++        fragmentCount           INTEGER (1..65536) OPTIONAL,
++        payloadBytes            INTEGER (1..maxE3PayloadBytes) OPTIONAL,
++        -- With the byReference capability: where the bulk part of the payload is.
++        byReference             E3-TensorDescriptor OPTIONAL,
++        -- With the radioTime capability: the slot the data was taken in.
++        radioTime               E3-RadioTime OPTIONAL
+     }
+ 
+     E3-DAppControlAction ::= SEQUENCE {
+@@ -82,7 +142,18 @@ E3 DEFINITIONS AUTOMATIC TAGS ::= BEGIN
+         -- True when the dApp wants an E3-ControlResponse for this control. Absent
+         -- reads as false. An extension addition, so a control that does not ask
+         -- is encoded as it always was.
+-        requestAck              BOOLEAN OPTIONAL
++        requestAck              BOOLEAN OPTIONAL,
++        -- Shared grammar. With the fragmentation capability, as on an indication;
++        -- the fragments of one control carry the same E3-PDU id.
++        fragmentIndex           INTEGER (0..65535) OPTIONAL,
++        fragmentCount           INTEGER (1..65536) OPTIONAL,
++        payloadBytes            INTEGER (1..maxE3PayloadBytes) OPTIONAL,
++        -- With the radioTime capability: the slot at which the RAN applies the
++        -- control, and for how many slots it holds before the RAN reverts it
++        -- (0 or absent: until changed). A control that arrives after its slot is
++        -- refused with cause targetTimeMissed; it is never applied late.
++        targetTime              E3-TimeTarget OPTIONAL,
++        validitySlots           INTEGER (0..1048575) OPTIONAL
+     }
+ 
+     E3-DAppReport ::= SEQUENCE {
+@@ -131,9 +202,8 @@ E3 DEFINITIONS AUTOMATIC TAGS ::= BEGIN
+     -- The answer to a dApp control or an xApp control that carried requestAck
+     -- true, sent by the receiver of the control: the RAN for a dApp control, the
+     -- dApp for an xApp control. requestId is the id of the control's E3-PDU.
+-    -- The fields and their order are those of OCUDU's E3-ControlResponse minus
+-    -- fragmentIndex, fragmentCount and payloadBytes, which libe3 does not carry,
+-    -- so the encoding differs from OCUDU's. controlOutcome is service-model
++    -- The root is the same on every RAN, so a response without additions is the
++    -- same octets from libe3 and from OCUDU. controlOutcome is service-model
+     -- content and opaque here.
+     E3-ControlResponse ::= SEQUENCE {
+         requestId             E3-MessageID,
+@@ -144,7 +214,17 @@ E3 DEFINITIONS AUTOMATIC TAGS ::= BEGIN
+         cause                 E3-Cause OPTIONAL,
+         detail                E3-Text OPTIONAL,
+         controlOutcome        OCTET STRING (SIZE (1..32768)) OPTIONAL,
+-        ...
++        ...,
++        -- Shared grammar. With the fragmentation capability: an outcome above
++        -- 32768 octets, as on an indication; the fragments carry the same
++        -- requestId.
++        fragmentIndex         INTEGER (0..65535) OPTIONAL,
++        fragmentCount         INTEGER (1..65536) OPTIONAL,
++        payloadBytes          INTEGER (1..maxE3PayloadBytes) OPTIONAL,
++        -- With the radioTime capability: the slot at which the control took
++        -- effect, or, with cause targetTimeMissed, the slot the RAN was in when it
++        -- found the target had passed.
++        appliedTime           E3-RadioTime OPTIONAL
+     }
+ 
+     -- Correlation identifier for one detection-to-mitigation procedure, assigned
+@@ -178,7 +258,8 @@ E3 DEFINITIONS AUTOMATIC TAGS ::= BEGIN
+         unsupportedProtocolVersion(4), unsupportedRanFunction(5), unsupportedIdentifier(6),
+         invalidRequest(7), notFound(8), duplicate(9), resourceExhausted(10),
+         authorizationRejected(11), payloadTooLarge(12), transportOverrun(13),
+-        shuttingDown(14), ...
++        shuttingDown(14), ...,
++        targetTimeMissed(15)
+     }
+ 
+     -- UTF-8 text of up to 512 bytes, carried as an OCTET STRING as E3-Name is.
+@@ -218,9 +299,196 @@ E3 DEFINITIONS AUTOMATIC TAGS ::= BEGIN
+             releaseMessage        [9]  E3-ReleaseMessage,
+             messageAck            [10] E3-MessageAck,   -- DEPRECATED TO BE REMOVED
+             controlResponse       [11] E3-ControlResponse,
++            ...,
++            -- Shared grammar; each is sent only when its capability was granted.
++            subscriptionModification [12] E3-SubscriptionModification,
++            serviceUpdate            [13] E3-ServiceUpdate
++        },
++        ...
++    }
++
++    -- =======================================================================
++    -- Shared grammar: types used by the additions above.
++    --
++    -- libe3 and OCUDU share this file. Everything before an extension marker
++    -- ("...") is the root every E3AP peer encodes; everything after it is an
++    -- addition that a peer may leave out and that an older peer skips. An
++    -- addition keeps its place for good: new ones are appended, in the order of
++    -- the ledger in docs/interop.md, never inserted. A peer declares the
++    -- additions it acts on in E3-Capabilities; none of them carries RAN
++    -- semantics, which belong to the Service Models.
++    -- =======================================================================
++
++    -- Largest reassembled opaque service-model payload (16 MiB).
++    maxE3PayloadBytes  INTEGER ::= 16777216
++    -- Largest payload carried by one message: the root bound of protocolData.
++    maxE3FragmentBytes INTEGER ::= 32768
++    -- Largest service-model blob of a subscription: the root bound of ranFunctionData.
++    maxE3FunctionData  INTEGER ::= 262144
++
++    E3-Identifier ::= OCTET STRING (SIZE (16))
++    -- An unsigned 64-bit number, most significant octet first. An OCTET STRING
++    -- and not an INTEGER so that asn1c keeps it out of the heap.
++    E3-Unsigned64 ::= OCTET STRING (SIZE (8))
++
++    -- The optional features of the shared grammar. A peer sets the bits of the
++    -- features it implements; a feature is used on a connection when the dApp
++    -- asked for it and the RAN granted it. A bit a peer does not know is ignored.
++    E3-Capabilities ::= BIT STRING {
++        -- Payloads above 32768 octets in ordered fragments.
++        fragmentation(0),
++        -- Bulk data in shared memory, located by an E3-TensorDescriptor.
++        byReference(1),
++        -- Slot-aligned subscriptions, the slot of an indication, controls
++        -- applied at a target slot and the slot reported back.
++        radioTime(2),
++        -- Memory regions handed over as file descriptors on a local data channel.
++        dataChannel(3),
++        -- E3-SubscriptionModification.
++        subscriptionModification(4),
++        -- E3-ServiceUpdate.
++        serviceUpdate(5)
++    } (SIZE (1..64))
++
++    -- A point on the air-interface timeline of one cell, in units every radio
++    -- access technology with a framed air interface has: a frame counter, a
++    -- slot within the frame, and how many slots the frame has (which fixes the
++    -- slot duration without naming a numerology). utc is the start of the slot
++    -- in nanoseconds since the Unix epoch, when the RAN is disciplined to it.
++    E3-RadioTime ::= SEQUENCE {
++        frame         INTEGER (0..1023),
++        slot          INTEGER (0..639),
++        slotsPerFrame INTEGER (1..640),
++        hyperFrame    INTEGER (0..1023) OPTIONAL,
++        utc           E3-Unsigned64 OPTIONAL,
++        cell          INTEGER (0..65535) OPTIONAL,
++        ...
++    }
++
++    -- When a control takes effect: at the next slot the RAN can still reach, at
++    -- an absolute slot, or a number of slots after the one the control arrives in.
++    E3-TimeTarget ::= CHOICE {
++        next          NULL,
++        absolute      E3-RadioTime,
++        relativeSlots INTEGER (1..20480),
++        ...
++    }
++
++    -- Indications every everyNSlots slots, at the slots whose count since frame 0
++    -- slot 0 is phase modulo everyNSlots.
++    E3-TimeAlignment ::= SEQUENCE {
++        everyNSlots INTEGER (1..10240),
++        phase       INTEGER (0..10239),
++        cell        INTEGER (0..65535) OPTIONAL,
++        ...
++    }
++
++    -- A local socket on which the RAN hands a dApp on the same host the file
++    -- descriptors of the memory regions it was granted (SCM_RIGHTS on an AF_UNIX
++    -- sequenced-packet socket). The dApp connects, sends the token, and receives
++    -- one descriptor for each region, named as in E3-SharedRegion.
++    E3-DataChannel ::= SEQUENCE {
++        path   E3-Text,
++        token  E3-Identifier,
++        ...
++    }
++
++    -- Changes a subscription in place: what is present replaces what the
++    -- subscription had, what is absent stays. Answered with an
++    -- E3-SubscriptionResponse that names the subscription and what is now
++    -- granted. No indication is lost across the change.
++    E3-SubscriptionModification ::= SEQUENCE {
++        dAppIdentifier          E3-DAppID,
++        subscriptionId          INTEGER (1..65535),
++        subscriptionTime        INTEGER (0..86400) OPTIONAL,
++        periodicity             INTEGER (0..60000000) OPTIONAL,
++        subscriptionData        OCTET STRING (SIZE (1..maxE3FunctionData)) OPTIONAL,
++        deliveryMode            E3-DeliveryMode OPTIONAL,
++        minimumByReferenceBytes INTEGER (0..maxE3PayloadBytes) OPTIONAL,
++        timeAlignment           E3-TimeAlignment OPTIONAL,
++        ...
++    }
++
++    -- From the RAN, when its RAN functions change after setup: the functions
++    -- that were added or whose definition changed, and the identifiers of those
++    -- that are gone (their subscriptions end with them). Not answered.
++    E3-ServiceUpdate ::= SEQUENCE {
++        dAppIdentifier        E3-DAppID,
++        ranFunctionList       SEQUENCE (SIZE (0..64)) OF E3-RanFunctionDefinition,
++        removedRanFunctions   SEQUENCE (SIZE (0..64)) OF INTEGER (1..65535),
++        ...
++    }
++
++    -- By-reference bulk data. The RAN maps one region for a subscription and
++    -- names it in the subscription response; it writes the bulk part of each
++    -- indication into the next row and sends the indication with that part
++    -- empty and an E3-TensorDescriptor. The descriptor is generic tensor
++    -- metadata (where, how long, element type, shape); what the tensor means is
++    -- the Service Model's.
++    E3-DeliveryMode ::= ENUMERATED { inBand(0), byReference(1), ... }
++
++    E3-MemoryDomain ::= ENUMERATED {
++        host(0), hostPinned(1), acceleratorDevice(2), managedCoherent(3),
++        posixShared(4), acceleratorIpcExport(5), ...,
++        -- A sealed memory file whose descriptor arrives on the data channel.
++        sharedFd(6)
++    }
++
++    E3-ElementType ::= ENUMERATED {
++        int8(0), uint8(1), int16(2), uint16(3), int32(4), fp16(5), bf16(6), fp32(7),
++        complexInt16(8), complexBf16(9), complexFp16(10), complexFp32(11), ...
++    }
++
++    -- A 64-octet region header followed by nofRows rows of rowBytes; each row
++    -- starts with a 64-octet row header (generation, sequence, length) followed
++    -- by the tensor. A reader copies a row and then checks that its generation
++    -- is still the one in the descriptor.
++    E3-SharedRegion ::= SEQUENCE {
++        memoryDomain  E3-MemoryDomain,
++        regionName    E3-Name,
++        regionBytes   E3-Unsigned64,
++        headerBytes   INTEGER (0..65535),
++        rowBytes      E3-Unsigned64,
++        nofRows       INTEGER (1..65535),
++        layoutVersion INTEGER (0..65535),
++        ...
++    }
++
++    -- A row of a shared region (a consumer on the CPU), or an export of
++    -- accelerator memory (a consumer on the same GPU; the handles are opaque
++    -- and read only by the accelerator's runtime).
++    E3-TensorLocation ::= CHOICE {
++        posixShared SEQUENCE {
++            regionName E3-Name,
++            rowIndex   INTEGER (0..65535),
++            byteOffset E3-Unsigned64,
++            ...
++        },
++        acceleratorIpc SEQUENCE {
++            deviceOrdinal    INTEGER (0..65535),
++            allocationId     E3-Unsigned64,
++            memoryHandle     OCTET STRING (SIZE (64)),
++            readyEventHandle OCTET STRING (SIZE (64)) OPTIONAL,
++            byteOffset       E3-Unsigned64,
+             ...
+         },
+         ...
+     }
+ 
++    E3-TensorDescriptor ::= SEQUENCE {
++        memoryDomain  E3-MemoryDomain,
++        location      E3-TensorLocation,
++        byteLength    E3-Unsigned64,
++        -- The generation of the row when it was written. A reader that finds
++        -- another value after copying has read a row that was being rewritten,
++        -- and discards the copy.
++        generation    E3-Unsigned64,
++        elementType   E3-ElementType OPTIONAL,
++        dimensions    SEQUENCE (SIZE (1..8)) OF INTEGER (0..4294967295) OPTIONAL,
++        byteStrides   SEQUENCE (SIZE (1..8)) OF E3-Unsigned64 OPTIONAL,
++        layoutId      INTEGER (0..65535) OPTIONAL,
++        leaseExpiryNs E3-Unsigned64 OPTIONAL,
++        ...
++    }
++
+ END
+diff --git a/messages/proto/V1/e3ap-1.0.0.proto b/messages/proto/V1/e3ap-1.0.0.proto
+index 12b60e9..a9f5f4d 100644
+--- a/messages/proto/V1/e3ap-1.0.0.proto
++++ b/messages/proto/V1/e3ap-1.0.0.proto
+@@ -5,6 +5,13 @@
+ // in include/libe3/types.hpp so the encoder round-trips them losslessly. The
+ // oneof cases follow the E3AP PDU type ordering (0..10).
+ //
++// Shared grammar. The fields the ASN.1 grammar marks "Shared grammar" (the
++// additions libe3 and OCUDU share, see the change ledger in docs/interop.md) take the
++// numbers from 100 upwards in each message, in the order the ASN.1 grammar
++// lists them, so the numbers below 100 stay with libe3's own fields. A field
++// keeps its number for good: new ones are appended, never inserted. Every one
++// of them is optional, and a message that sets none is the bytes it always was.
++//
+ // SPDX-FileCopyrightText: Copyright (c) 2026 Northeastern University
+ // SPDX-License-Identifier: Apache-2.0
+ 
+@@ -37,6 +44,131 @@ enum Cause {
+   CAUSE_PAYLOAD_TOO_LARGE = 12;
+   CAUSE_TRANSPORT_OVERRUN = 13;
+   CAUSE_SHUTTING_DOWN = 14;
++  // Shared grammar: a control arrived after the slot it was to be applied at.
++  CAUSE_TARGET_TIME_MISSED = 15;
++}
++
++// Shared grammar: the features of E3-Capabilities, as bits of the uint64
++// `capabilities` fields below. The value is the bit number of the ASN.1
++// BIT STRING, and the bit of feature n in the field is (1 << n). A bit a peer
++// does not know is ignored.
++enum Capability {
++  CAPABILITY_FRAGMENTATION = 0;
++  CAPABILITY_BY_REFERENCE = 1;
++  CAPABILITY_RADIO_TIME = 2;
++  CAPABILITY_DATA_CHANNEL = 3;
++  CAPABILITY_SUBSCRIPTION_MODIFICATION = 4;
++  CAPABILITY_SERVICE_UPDATE = 5;
++}
++
++// Shared grammar: E3-RadioTime. utc is nanoseconds since the Unix epoch.
++message RadioTime {
++  uint32 frame = 1;
++  uint32 slot = 2;
++  uint32 slots_per_frame = 3;
++  optional uint32 hyper_frame = 4;
++  optional uint64 utc = 5;
++  optional uint32 cell = 6;
++}
++
++// Shared grammar: E3-TimeTarget. `next` is the ASN.1 NULL alternative; its
++// value is not read.
++message TimeTarget {
++  oneof target {
++    bool next = 1;
++    RadioTime absolute = 2;
++    uint32 relative_slots = 3;
++  }
++}
++
++// Shared grammar: E3-TimeAlignment.
++message TimeAlignment {
++  uint32 every_n_slots = 1;
++  uint32 phase = 2;
++  optional uint32 cell = 3;
++}
++
++// Shared grammar: E3-DataChannel. token is 16 bytes.
++message DataChannel {
++  string path = 1;
++  bytes token = 2;
++}
++
++// Shared grammar: E3-DeliveryMode.
++enum DeliveryMode {
++  DELIVERY_MODE_IN_BAND = 0;
++  DELIVERY_MODE_BY_REFERENCE = 1;
++}
++
++// Shared grammar: E3-MemoryDomain.
++enum MemoryDomain {
++  MEMORY_DOMAIN_HOST = 0;
++  MEMORY_DOMAIN_HOST_PINNED = 1;
++  MEMORY_DOMAIN_ACCELERATOR_DEVICE = 2;
++  MEMORY_DOMAIN_MANAGED_COHERENT = 3;
++  MEMORY_DOMAIN_POSIX_SHARED = 4;
++  MEMORY_DOMAIN_ACCELERATOR_IPC_EXPORT = 5;
++  MEMORY_DOMAIN_SHARED_FD = 6;
++}
++
++// Shared grammar: E3-ElementType.
++enum ElementType {
++  ELEMENT_TYPE_INT8 = 0;
++  ELEMENT_TYPE_UINT8 = 1;
++  ELEMENT_TYPE_INT16 = 2;
++  ELEMENT_TYPE_UINT16 = 3;
++  ELEMENT_TYPE_INT32 = 4;
++  ELEMENT_TYPE_FP16 = 5;
++  ELEMENT_TYPE_BF16 = 6;
++  ELEMENT_TYPE_FP32 = 7;
++  ELEMENT_TYPE_COMPLEX_INT16 = 8;
++  ELEMENT_TYPE_COMPLEX_BF16 = 9;
++  ELEMENT_TYPE_COMPLEX_FP16 = 10;
++  ELEMENT_TYPE_COMPLEX_FP32 = 11;
++}
++
++// Shared grammar: E3-SharedRegion.
++message SharedRegion {
++  MemoryDomain memory_domain = 1;
++  string region_name = 2;
++  uint64 region_bytes = 3;
++  uint32 header_bytes = 4;
++  uint64 row_bytes = 5;
++  uint32 nof_rows = 6;
++  uint32 layout_version = 7;
++}
++
++// Shared grammar: E3-TensorLocation.
++message TensorLocation {
++  message PosixShared {
++    string region_name = 1;
++    uint32 row_index = 2;
++    uint64 byte_offset = 3;
++  }
++  message AcceleratorIpc {
++    uint32 device_ordinal = 1;
++    uint64 allocation_id = 2;
++    bytes memory_handle = 3;
++    optional bytes ready_event_handle = 4;
++    uint64 byte_offset = 5;
++  }
++  oneof location {
++    PosixShared posix_shared = 1;
++    AcceleratorIpc accelerator_ipc = 2;
++  }
++}
++
++// Shared grammar: E3-TensorDescriptor.
++message TensorDescriptor {
++  MemoryDomain memory_domain = 1;
++  TensorLocation location = 2;
++  uint64 byte_length = 3;
++  uint64 generation = 4;
++  optional ElementType element_type = 5;
++  repeated uint32 dimensions = 6;
++  repeated uint64 byte_strides = 7;
++  optional uint32 layout_id = 8;
++  optional uint64 lease_expiry_ns = 9;
+ }
+ 
+ // E3 Setup Request (dApp -> RAN).
+@@ -45,6 +177,9 @@ message SetupRequest {
+   string dapp_name = 2;
+   string dapp_version = 3;
+   string vendor = 4;
++  // Shared grammar, from 100.
++  optional uint64 capabilities = 100;  // bits of Capability
++  optional bytes dapp_instance = 101;  // 16 bytes
+ }
+ 
+ // RAN function advertised in a Setup Response.
+@@ -53,6 +188,11 @@ message RanFunctionDef {
+   repeated uint32 telemetry_identifier_list = 2;
+   repeated uint32 control_identifier_list = 3;
+   bytes ran_function_data = 4;
++  // Shared grammar, from 100. The object identifier is in dotted form, for
++  // example "1.3.6.1.4.1.53148.1.1.2.2".
++  optional string ran_function_name = 100;
++  optional string ran_function_version = 101;
++  optional string ran_function_oid = 102;
+ }
+ 
+ // E3 Setup Response (RAN -> dApp).
+@@ -66,6 +206,12 @@ message SetupResponse {
+   // Why the setup was refused, and a text for it of up to 512 bytes.
+   optional Cause cause = 7;
+   optional string detail = 8;
++  // Shared grammar, from 100.
++  optional uint64 capabilities = 100;  // bits of Capability
++  optional bytes ran_instance = 101;   // 16 bytes
++  optional uint32 maximum_payload_bytes = 102;
++  optional uint32 maximum_fragment_bytes = 103;
++  optional DataChannel data_channel = 104;
+ }
+ 
+ // Subscription Request (dApp -> RAN).
+@@ -77,6 +223,11 @@ message SubscriptionRequest {
+   optional uint32 subscription_time = 5;
+   // Microseconds between indications, 0 = every event. ASN.1 limits it to 0..60000000.
+   optional uint32 periodicity = 6;
++  // Shared grammar, from 100.
++  optional bytes subscription_data = 100;
++  optional DeliveryMode delivery_mode = 101;
++  optional uint32 minimum_by_reference_bytes = 102;
++  optional TimeAlignment time_alignment = 103;
+ }
+ 
+ // Subscription Delete (dApp -> RAN).
+@@ -104,6 +255,8 @@ message SubscriptionResponse {
+   // Why the subscription was refused, and a text for it of up to 512 bytes.
+   optional Cause cause = 9;
+   optional string detail = 10;
++  // Shared grammar, from 100.
++  optional SharedRegion shared_region = 100;
+ }
+ 
+ // Indication Message (RAN -> dApp). protocol_data carries the opaque
+@@ -112,6 +265,15 @@ message IndicationMessage {
+   uint32 dapp_identifier = 1;
+   uint32 ran_function_identifier = 2;
+   bytes protocol_data = 3;
++  // Shared grammar, from 100.
++  optional uint32 subscription_id = 100;
++  optional uint32 telemetry_identifier = 101;
++  optional uint64 sequence = 102;
++  optional uint32 fragment_index = 103;
++  optional uint32 fragment_count = 104;
++  optional uint32 payload_bytes = 105;
++  optional TensorDescriptor by_reference = 106;
++  optional RadioTime radio_time = 107;
+ }
+ 
+ // dApp Control Action (dApp -> RAN). action_data is Service Model opaque.
+@@ -126,6 +288,12 @@ message DAppControlAction {
+   uint32 sequence_id = 5;
+   // True when the dApp wants a ControlResponse. False is absent, as in ASN.1.
+   bool request_ack = 6;
++  // Shared grammar, from 100.
++  optional uint32 fragment_index = 100;
++  optional uint32 fragment_count = 101;
++  optional uint32 payload_bytes = 102;
++  optional TimeTarget target_time = 103;
++  optional uint32 validity_slots = 104;
+ }
+ 
+ // dApp Report (dApp -> RAN). report_data is Service Model opaque.
+@@ -166,9 +334,8 @@ message MessageAck {
+   optional string detail = 4;
+ }
+ 
+-// The answer to a dApp control or an xApp control that asked for one. The
+-// fields are OCUDU's E3-ControlResponse without fragmentIndex, fragmentCount
+-// and payloadBytes. control_outcome is Service Model opaque, 1..32768 bytes.
++// The answer to a dApp control or an xApp control that asked for one.
++// control_outcome is Service Model opaque, 1..32768 bytes.
+ message ControlResponse {
+   uint32 request_id = 1;
+   uint32 dapp_identifier = 2;
+@@ -179,6 +346,30 @@ message ControlResponse {
+   optional Cause cause = 6;
+   optional string detail = 7;
+   optional bytes control_outcome = 8;
++  // Shared grammar, from 100.
++  optional uint32 fragment_index = 100;
++  optional uint32 fragment_count = 101;
++  optional uint32 payload_bytes = 102;
++  optional RadioTime applied_time = 103;
++}
++
++// Shared grammar: E3-SubscriptionModification (dApp -> RAN).
++message SubscriptionModification {
++  uint32 dapp_identifier = 1;
++  uint32 subscription_id = 2;
++  optional uint32 subscription_time = 3;
++  optional uint32 periodicity = 4;
++  optional bytes subscription_data = 5;
++  optional DeliveryMode delivery_mode = 6;
++  optional uint32 minimum_by_reference_bytes = 7;
++  optional TimeAlignment time_alignment = 8;
++}
++
++// Shared grammar: E3-ServiceUpdate (RAN -> dApp).
++message ServiceUpdate {
++  uint32 dapp_identifier = 1;
++  repeated RanFunctionDef ran_function_list = 2;
++  repeated uint32 removed_ran_functions = 3;
+ }
+ 
+ // Top-level E3AP PDU envelope. The oneof case identifies the PDU type; its
+@@ -202,5 +393,8 @@ message E3Pdu {
+     ReleaseMessage release_message = 12;
+     MessageAck message_ack = 13;  // DEPRECATED TO BE REMOVED
+     ControlResponse control_response = 14;
++    // Shared grammar, from 100.
++    SubscriptionModification subscription_modification = 100;
++    ServiceUpdate service_update = 101;
+   }
+ }
+diff --git a/scripts/update_asn1_pins.py b/scripts/update_asn1_pins.py
+new file mode 100755
+index 0000000..ad168d7
+--- /dev/null
++++ b/scripts/update_asn1_pins.py
+@@ -0,0 +1,55 @@
++#!/usr/bin/env python3
++# SPDX-FileCopyrightText: Copyright (c) 2026 Northeastern University
++# SPDX-License-Identifier: Apache-2.0
++"""Rewrite the pinned APER bytes of test_asn1_golden and test_asn1_boundary.
++
++Run it after a change to the ASN.1 grammar or to the encoder that is meant to
++alter the wire. It asks the two test programs of a build for the bytes they
++write now (`--print-pins`) and puts them into the test sources, so no checksum
++is edited by hand. Review the diff: every line it changes is a PDU whose bytes
++changed, and each needs a row in the change ledger of docs/interop.md.
++
++Usage:
++  update_asn1_pins.py <build dir>
++"""
++import pathlib
++import re
++import subprocess
++import sys
++
++
++def run(build, name):
++    return subprocess.run([str(build / name), "--print-pins"], check=True,
++                          capture_output=True, text=True).stdout
++
++
++def update_boundary(source, printed):
++    text = source.read_text()
++    table = re.compile(r"(const Pin kPins\[\] = \{\n)(.*?)(^\};)", re.S | re.M)
++    if not table.search(text):
++        sys.exit(f"{source}: kPins not found")
++    source.write_text(table.sub(lambda m: m.group(1) + printed + m.group(3), text, count=1))
++
++
++def update_golden(source, printed):
++    text = source.read_text()
++    for line in printed.splitlines():
++        name, hexbytes = line.split()
++        vector = re.compile(r'(\{"' + re.escape(name) + r'",\s*make\([^)]*\),\s*")[0-9a-f]*(")')
++        text, count = vector.subn(lambda m: m.group(1) + hexbytes + m.group(2), text)
++        if count != 1:
++            sys.exit(f"{source}: vector {name} found {count} times")
++    source.write_text(text)
++
++
++def main():
++    if len(sys.argv) != 2:
++        sys.exit(__doc__)
++    build = pathlib.Path(sys.argv[1])
++    tests = pathlib.Path(__file__).resolve().parent.parent / "tests"
++    update_boundary(tests / "test_asn1_boundary.cpp", run(build, "test_asn1_boundary"))
++    update_golden(tests / "test_asn1_golden.cpp", run(build, "test_asn1_golden"))
++
++
++if __name__ == "__main__":
++    main()
+diff --git a/src/encoder/asn1_encoder.cpp b/src/encoder/asn1_encoder.cpp
+index 60eeb39..fcc27d2 100644
+--- a/src/encoder/asn1_encoder.cpp
++++ b/src/encoder/asn1_encoder.cpp
+@@ -210,6 +210,20 @@ EncodeResult<Pdu> Asn1E3Encoder::decode(const uint8_t* data, size_t size) {
+         return tl::unexpected(ErrorCode::DECODE_FAILED);
+     }
+     
++    // E3-SubscriptionModification and E3-ServiceUpdate are in the grammar and
++    // libe3 has no message for them. A peer sends one only when the capability
++    // was granted, which libe3 never does, so one that arrives is refused here
++    // rather than handed on as a message it is not.
++    if (asn1_pdu->msg.present == E3_PDU__msg_PR_subscriptionModification
++        || asn1_pdu->msg.present == E3_PDU__msg_PR_serviceUpdate
++        || asn1_pdu->msg.present == E3_PDU__msg_PR_NOTHING) {
++        // asn1c numbers the alternatives from 1; the grammar's index is one less.
++        E3_LOG_WARN(LOG_TAG) << "E3-PDU alternative " << (static_cast<int>(asn1_pdu->msg.present) - 1)
++                             << " is not a message this libe3 handles";
++        ASN_STRUCT_FREE(asn_DEF_E3_PDU, asn1_pdu);
++        return tl::unexpected(ErrorCode::DECODE_FAILED);
++    }
++
+     // Convert to generic PDU
+     Pdu pdu = asn1_to_pdu(asn1_pdu);
+     
+diff --git a/src/encoder/protobuf_encoder.cpp b/src/encoder/protobuf_encoder.cpp
+index 9ab2374..c5e2e19 100644
+--- a/src/encoder/protobuf_encoder.cpp
++++ b/src/encoder/protobuf_encoder.cpp
+@@ -373,6 +373,9 @@ Pdu ProtobufE3Encoder::proto_to_pdu(const pb::E3Pdu& proto) const {
+             pdu.choice = std::move(s);
+             break;
+         }
++        // Refused in decode(): libe3 has no message for these two.
++        case pb::E3Pdu::kSubscriptionModification:
++        case pb::E3Pdu::kServiceUpdate:
+         case pb::E3Pdu::MSG_NOT_SET:
+             break;
+     }
+@@ -404,7 +407,12 @@ EncodeResult<Pdu> ProtobufE3Encoder::decode(const uint8_t* data, size_t size) {
+     if (!proto.ParseFromArray(data, static_cast<int>(size))) {
+         return tl::unexpected(ErrorCode::DECODE_FAILED);
+     }
+-    if (proto.msg_case() == pb::E3Pdu::MSG_NOT_SET) {
++    // SubscriptionModification and ServiceUpdate are in the schema and libe3
++    // has no message for them: a peer sends one only when the capability was
++    // granted, which libe3 never does.
++    if (proto.msg_case() == pb::E3Pdu::MSG_NOT_SET
++        || proto.msg_case() == pb::E3Pdu::kSubscriptionModification
++        || proto.msg_case() == pb::E3Pdu::kServiceUpdate) {
+         return tl::unexpected(ErrorCode::DECODE_FAILED);
+     }
+     return proto_to_pdu(proto);
+diff --git a/tests/test_asn1_boundary.cpp b/tests/test_asn1_boundary.cpp
+index ddc6236..c0fd7d2 100644
+--- a/tests/test_asn1_boundary.cpp
++++ b/tests/test_asn1_boundary.cpp
+@@ -12,6 +12,9 @@
+  *
+  * A failure means the wire format changed. If that was intended, add a row to the
+  * change ledger in docs/interop.md in the same PR; if not, the change is a bug.
++ * The pins are not edited by hand: `test_asn1_boundary --print-pins` prints the
++ * table for the encoder it was built with, and scripts/update_asn1_pins.py
++ * writes it into this file.
+  *
+  * SPDX-FileCopyrightText: Copyright (c) 2026 Northeastern University
+  * SPDX-License-Identifier: Apache-2.0
+@@ -23,6 +26,7 @@
+ 
+ #include <algorithm>
+ #include <cstdint>
++#include <cstdio>
+ #include <string>
+ #include <utility>
+ #include <vector>
+@@ -258,7 +262,7 @@ std::vector<Case> cases() {
+         }
+     }
+ 
+-    for (int cause : {0, 7, 14, 15}) {
++    for (int cause : {0, 7, 14, 15, 16}) {
+         for (size_t detail : {size_t(0), size_t(512), size_t(513)}) {
+             const std::string text(detail, 'd');
+             const std::string tag = num(static_cast<uint64_t>(cause)) + "-detail" + num(detail);
+@@ -362,11 +366,11 @@ const Pin kPins[] = {
+     {"subscription-delete-ids/65536", false, 0, 0u, ""},
+     {"indication-ids/65536", false, 0, 0u, ""},
+     {"subscription-request-list/0", true, 20, 0xdc23725au, "4029081861684accc3cd15100006000000000000"},
+-    {"subscription-response-list/0", true, 34, 0xb214bc4du, "4029081861684accc3cd15278000000600fffe00000000066002fffe05c00393"},
++    {"subscription-response-list/0", true, 34, 0x77d29223u, "4029081861684accc3cd15278000000600fffe00000000086002fffe05c00393"},
+     {"subscription-request-list/1", true, 24, 0x9f411ebau, "4029081861684accc3cd1510000600000001fffe000100ff"},
+-    {"subscription-response-list/1", true, 38, 0x2c96fc36u, "4029081861684accc3cd15278000000600fffe000100000001fffe066002fffe"},
++    {"subscription-response-list/1", true, 38, 0xa7ca5e0cu, "4029081861684accc3cd15278000000600fffe000100000001fffe086002fffe"},
+     {"subscription-request-list/256", true, 1044, 0xbe3e774eu, "4029081861684accc3cd1510000600000100fffe00fe00fffffe000000fe00ff"},
+-    {"subscription-response-list/256", true, 1058, 0xbe76ea06u, "4029081861684accc3cd15278000000600fffe0100000000fe00fffffe000000"},
++    {"subscription-response-list/256", true, 1058, 0x98252e9cu, "4029081861684accc3cd15278000000600fffe0100000000fe00fffffe000000"},
+     {"subscription-request-list/257", false, 0, 0u, ""},
+     {"subscription-response-list/257", false, 0, 0u, ""},
+     {"subscription-response-optional-lists/t0c0", true, 17, 0xa77be94eu, "4029081861684accc3cd15200000000600"},
+@@ -454,41 +458,50 @@ const Pin kPins[] = {
+     {"setup-response-functions/65-ids256-data1", false, 0, 0u, ""},
+     {"setup-response-functions/65-ids256-data2000", false, 0, 0u, ""},
+     {"ack-cause/0-detail0", true, 17, 0x787f994cu, "4029081861684accc3cd15540881800100"},
+-    {"setup-response-cause/0-detail0", true, 20, 0xfeefb516u, "4029081861684accc3cd150c0008807803000100"},
+-    {"subscription-response-cause/0-detail0", true, 20, 0xc40ac206u, "4029081861684accc3cd15240008000083800100"},
++    {"setup-response-cause/0-detail0", true, 20, 0x9c844228u, "4029081861684accc3cd150c000880780d000100"},
++    {"subscription-response-cause/0-detail0", true, 20, 0xded9fd61u, "4029081861684accc3cd15240008000084800100"},
+     {"ack-cause/0-detail512", true, 533, 0x4ce7672au, "4029081861684accc3cd15540881c00100820202006464646464646464646464"},
+-    {"setup-response-cause/0-detail512", true, 536, 0xba409118u, "4029081861684accc3cd150c0008807803800100820202006464646464646464"},
+-    {"subscription-response-cause/0-detail512", true, 536, 0x74dc51c8u, "4029081861684accc3cd15240008000083c00100820202006464646464646464"},
++    {"setup-response-cause/0-detail512", true, 536, 0x1a4cbe06u, "4029081861684accc3cd150c000880780d800100820202006464646464646464"},
++    {"subscription-response-cause/0-detail512", true, 536, 0x1f7dd4bbu, "4029081861684accc3cd15240008000084c00100820202006464646464646464"},
+     {"ack-cause/0-detail513", true, 533, 0x4ce7672au, "4029081861684accc3cd15540881c00100820202006464646464646464646464"},
+-    {"setup-response-cause/0-detail513", true, 536, 0xba409118u, "4029081861684accc3cd150c0008807803800100820202006464646464646464"},
+-    {"subscription-response-cause/0-detail513", true, 536, 0x74dc51c8u, "4029081861684accc3cd15240008000083c00100820202006464646464646464"},
++    {"setup-response-cause/0-detail513", true, 536, 0x1a4cbe06u, "4029081861684accc3cd150c000880780d800100820202006464646464646464"},
++    {"subscription-response-cause/0-detail513", true, 536, 0x1f7dd4bbu, "4029081861684accc3cd15240008000084c00100820202006464646464646464"},
+     {"ack-cause/7-detail0", true, 17, 0xb07ff174u, "4029081861684accc3cd15540881800138"},
+-    {"setup-response-cause/7-detail0", true, 20, 0x16efdadeu, "4029081861684accc3cd150c0008807803000138"},
+-    {"subscription-response-cause/7-detail0", true, 20, 0xbc0ab56eu, "4029081861684accc3cd15240008000083800138"},
++    {"setup-response-cause/7-detail0", true, 20, 0x6483ea00u, "4029081861684accc3cd150c000880780d000138"},
++    {"subscription-response-cause/7-detail0", true, 20, 0xa6d9a539u, "4029081861684accc3cd15240008000084800138"},
+     {"ack-cause/7-detail512", true, 533, 0xeb4f99d2u, "4029081861684accc3cd15540881c00138820202006464646464646464646464"},
+-    {"setup-response-cause/7-detail512", true, 536, 0xc2249c60u, "4029081861684accc3cd150c0008807803800138820202006464646464646464"},
+-    {"subscription-response-cause/7-detail512", true, 536, 0xdd5042b0u, "4029081861684accc3cd15240008000083c00138820202006464646464646464"},
++    {"setup-response-cause/7-detail512", true, 536, 0x317a4b5eu, "4029081861684accc3cd150c000880780d800138820202006464646464646464"},
++    {"subscription-response-cause/7-detail512", true, 536, 0x454ef313u, "4029081861684accc3cd15240008000084c00138820202006464646464646464"},
+     {"ack-cause/7-detail513", true, 533, 0xeb4f99d2u, "4029081861684accc3cd15540881c00138820202006464646464646464646464"},
+-    {"setup-response-cause/7-detail513", true, 536, 0xc2249c60u, "4029081861684accc3cd150c0008807803800138820202006464646464646464"},
+-    {"subscription-response-cause/7-detail513", true, 536, 0xdd5042b0u, "4029081861684accc3cd15240008000083c00138820202006464646464646464"},
++    {"setup-response-cause/7-detail513", true, 536, 0x317a4b5eu, "4029081861684accc3cd150c000880780d800138820202006464646464646464"},
++    {"subscription-response-cause/7-detail513", true, 536, 0x454ef313u, "4029081861684accc3cd15240008000084c00138820202006464646464646464"},
+     {"ack-cause/14-detail0", true, 17, 0xe880499cu, "4029081861684accc3cd15540881800170"},
+-    {"setup-response-cause/14-detail0", true, 20, 0xceef6986u, "4029081861684accc3cd150c0008807803000170"},
+-    {"subscription-response-cause/14-detail0", true, 20, 0xf40b0d96u, "4029081861684accc3cd15240008000083800170"},
++    {"setup-response-cause/14-detail0", true, 20, 0xac845b58u, "4029081861684accc3cd150c000880780d000170"},
++    {"subscription-response-cause/14-detail0", true, 20, 0xeeda1691u, "4029081861684accc3cd15240008000084800170"},
+     {"ack-cause/14-detail512", true, 533, 0x72393bfau, "4029081861684accc3cd15540881c00170820202006464646464646464646464"},
+-    {"setup-response-cause/14-detail512", true, 536, 0x7d3fad88u, "4029081861684accc3cd150c0008807803800170820202006464646464646464"},
+-    {"subscription-response-cause/14-detail512", true, 536, 0xc82464d8u, "4029081861684accc3cd15240008000083c00170820202006464646464646464"},
++    {"setup-response-cause/14-detail512", true, 536, 0x309dfa36u, "4029081861684accc3cd150c000880780d800170820202006464646464646464"},
++    {"subscription-response-cause/14-detail512", true, 536, 0x43bd006bu, "4029081861684accc3cd15240008000084c00170820202006464646464646464"},
+     {"ack-cause/14-detail513", true, 533, 0x72393bfau, "4029081861684accc3cd15540881c00170820202006464646464646464646464"},
+-    {"setup-response-cause/14-detail513", true, 536, 0x7d3fad88u, "4029081861684accc3cd150c0008807803800170820202006464646464646464"},
+-    {"subscription-response-cause/14-detail513", true, 536, 0xc82464d8u, "4029081861684accc3cd15240008000083c00170820202006464646464646464"},
+-    {"ack-cause/15-detail0", false, 0, 0u, ""},
+-    {"setup-response-cause/15-detail0", false, 0, 0u, ""},
+-    {"subscription-response-cause/15-detail0", false, 0, 0u, ""},
+-    {"ack-cause/15-detail512", false, 0, 0u, ""},
+-    {"setup-response-cause/15-detail512", false, 0, 0u, ""},
+-    {"subscription-response-cause/15-detail512", false, 0, 0u, ""},
+-    {"ack-cause/15-detail513", false, 0, 0u, ""},
+-    {"setup-response-cause/15-detail513", false, 0, 0u, ""},
+-    {"subscription-response-cause/15-detail513", false, 0, 0u, ""},
++    {"setup-response-cause/14-detail513", true, 536, 0x309dfa36u, "4029081861684accc3cd150c000880780d800170820202006464646464646464"},
++    {"subscription-response-cause/14-detail513", true, 536, 0x43bd006bu, "4029081861684accc3cd15240008000084c00170820202006464646464646464"},
++    {"ack-cause/15-detail0", true, 17, 0xf88062ccu, "4029081861684accc3cd15540881800180"},
++    {"setup-response-cause/15-detail0", true, 20, 0x1c850ba8u, "4029081861684accc3cd150c000880780d000180"},
++    {"subscription-response-cause/15-detail0", true, 20, 0x5ed933e1u, "4029081861684accc3cd15240008000084800180"},
++    {"ack-cause/15-detail512", true, 533, 0x3b5e96aau, "4029081861684accc3cd15540881c00180820202006464646464646464646464"},
++    {"setup-response-cause/15-detail512", true, 536, 0x08c3ed86u, "4029081861684accc3cd150c000880780d800180820202006464646464646464"},
++    {"subscription-response-cause/15-detail512", true, 536, 0x6114c73bu, "4029081861684accc3cd15240008000084c00180820202006464646464646464"},
++    {"ack-cause/15-detail513", true, 533, 0x3b5e96aau, "4029081861684accc3cd15540881c00180820202006464646464646464646464"},
++    {"setup-response-cause/15-detail513", true, 536, 0x08c3ed86u, "4029081861684accc3cd150c000880780d800180820202006464646464646464"},
++    {"subscription-response-cause/15-detail513", true, 536, 0x6114c73bu, "4029081861684accc3cd15240008000084c00180820202006464646464646464"},
++    {"ack-cause/16-detail0", false, 0, 0u, ""},
++    {"setup-response-cause/16-detail0", false, 0, 0u, ""},
++    {"subscription-response-cause/16-detail0", false, 0, 0u, ""},
++    {"ack-cause/16-detail512", false, 0, 0u, ""},
++    {"setup-response-cause/16-detail512", false, 0, 0u, ""},
++    {"subscription-response-cause/16-detail512", false, 0, 0u, ""},
++    {"ack-cause/16-detail513", false, 0, 0u, ""},
++    {"setup-response-cause/16-detail513", false, 0, 0u, ""},
++    {"subscription-response-cause/16-detail513", false, 0, 0u, ""},
+     {"ack-detail/utf8-at-limit", true, 533, 0x2205c9acu, "4029081861684accc3cd15540881c00138820202006161616161616161616161"},
+     {"ack-detail/utf8-over-limit", true, 532, 0x405a2236u, "4029081861684accc3cd15540881c00138820101ff6161616161616161616161"},
+ };
+@@ -544,6 +557,23 @@ TEST(Asn1Boundary_pinnedPdusDecodeAndReencodeIdentically) {
+     ASSERT_STREQ(drift, "");
+ }
+ 
+-int main() {
++// Prints kPins as the encoder of this build writes them, one row per case.
++static int print_pins() {
++    auto encoder = create_encoder(EncodingFormat::ASN1);
++    if (!encoder) return 1;
++    for (const auto& c : cases()) {
++        auto encoded = encoder->encode(c.second);
++        if (!encoded.has_value()) {
++            std::printf("    {\"%s\", false, 0, 0u, \"\"},\n", c.first.c_str());
++            continue;
++        }
++        std::printf("    {\"%s\", true, %zu, 0x%08xu, \"%s\"},\n", c.first.c_str(), encoded->buffer.size(),
++                    fnv1a(encoded->buffer), head_of(encoded->buffer).c_str());
++    }
++    return 0;
++}
++
++int main(int argc, char** argv) {
++    if (argc > 1 && std::string(argv[1]) == "--print-pins") return print_pins();
+     return RUN_ALL_TESTS();
+ }
+diff --git a/tests/test_asn1_golden.cpp b/tests/test_asn1_golden.cpp
+index 21504e6..ef3f7b4 100644
+--- a/tests/test_asn1_golden.cpp
++++ b/tests/test_asn1_golden.cpp
+@@ -10,7 +10,9 @@
+  *
+  * A failure here means the wire format changed. If that was intended, update
+  * the hex below and add a row to the change ledger in docs/interop.md in the
+- * same PR; if not, the change is a bug.
++ * same PR; if not, the change is a bug. `test_asn1_golden --print-pins` prints
++ * the hex of every vector for the encoder it was built with, and
++ * scripts/update_asn1_pins.py writes it into this file.
+  *
+  * The second half feeds libe3 the 11 PDUs OCUDU recorded from libe3 0.1.3
+  * (grammar before 3be38cd, release 0.2.0) and checks that the current decoder
+@@ -25,6 +27,7 @@
+ #include "libe3/types.hpp"
+ 
+ #include <cstdint>
++#include <cstdio>
+ #include <string>
+ #include <vector>
+ 
+@@ -166,7 +169,7 @@ std::vector<Golden> goldens() {
+     // does not ask is the DAppControlAction and XAppControlAction above, unchanged.
+     DAppControlAction control_asking = control;
+     control_asking.request_ack = true;
+-    out.push_back({"DAppControlActionRequestAck", make(PduType::DAPP_CONTROL_ACTION, control_asking), "4029081861684accc3cd15340006000000000001aabb010180"});
++    out.push_back({"DAppControlActionRequestAck", make(PduType::DAPP_CONTROL_ACTION, control_asking), "4029081861684accc3cd15340006000000000001aabb0b000180"});
+ 
+     XAppControlAction xapp_asking = xapp;
+     xapp_asking.request_ack = true;
+@@ -180,7 +183,7 @@ std::vector<Golden> goldens() {
+     setup_refused.ran_identifier = "vector-ran";
+     setup_refused.cause = Cause::UNSUPPORTED_PROTOCOL_VERSION;
+     setup_refused.detail = "unsupported version";
+-    out.push_back({"SetupResponseRefused", make(PduType::SETUP_RESPONSE, setup_refused), "4029081861684accc3cd150c002992766563746f722d72616e03800120150013756e737570706f727465642076657273696f6e"});
++    out.push_back({"SetupResponseRefused", make(PduType::SETUP_RESPONSE, setup_refused), "4029081861684accc3cd150c002992766563746f722d72616e0d800120150013756e737570706f727465642076657273696f6e"});
+ 
+     SubscriptionResponse subscription_refused;
+     subscription_refused.request_id = kMessageId;
+@@ -189,7 +192,7 @@ std::vector<Golden> goldens() {
+     subscription_refused.cause = Cause::UNSUPPORTED_IDENTIFIER;
+     subscription_refused.detail = "unknown telemetry identifier 7";
+     out.push_back({"SubscriptionResponseRefused",
+-                   make(PduType::SUBSCRIPTION_RESPONSE, subscription_refused), "4029081861684accc3cd15240029000683c0013020001e756e6b6e6f776e2074656c656d65747279206964656e7469666965722037"});
++                   make(PduType::SUBSCRIPTION_RESPONSE, subscription_refused), "4029081861684accc3cd15240029000684c0013020001e756e6b6e6f776e2074656c656d65747279206964656e7469666965722037"});
+ 
+     // A granted subscription, with the two extension additions that follow
+     // cause and detail: their place in the extension bitmap is what the
+@@ -204,7 +207,7 @@ std::vector<Golden> goldens() {
+     subscription_granted.ran_function_identifier = 1;
+     subscription_granted.periodicity = 100;
+     out.push_back({"SubscriptionResponseGranted",
+-                   make(PduType::SUBSCRIPTION_RESPONSE, subscription_granted), "4029081861684accc3cd15278029000600000000020000000100000660020000020064"});
++                   make(PduType::SUBSCRIPTION_RESPONSE, subscription_granted), "4029081861684accc3cd15278029000600000000020000000100000860020000020064"});
+ 
+     MessageAck ack_refused;
+     ack_refused.request_id = kMessageId;
+@@ -322,6 +325,45 @@ TEST(Asn1Golden_aMessageAckIsStillReadAndIsNotAControlResponse) {
+     }
+ }
+ 
++TEST(Asn1Golden_theTwoSharedGrammarAlternativesAreRefused) {
++    // subscriptionModification (index 12) and serviceUpdate (index 13) are extension
++    // alternatives of the PDU choice that libe3 has no message for. The bytes are
++    // what the grammar gives for them (written with asn1c from the generated
++    // types); the decoder refuses them and does not hand on another message.
++    auto encoder = create_encoder(EncodingFormat::ASN1);
++    ASSERT_TRUE(encoder != nullptr);
++    const char* wires[] = {
++        // subscriptionModification { dAppIdentifier 7, subscriptionId 1, periodicity 200 }
++        "4029081861684accc3cd158007200006000000c8",
++        // serviceUpdate { dAppIdentifier 7, one function with name, version and OID, removed { 2 } }
++        "4029081861684accc3cd15813c0000060300000002000000010001000002dead05c00e304533534d2d53504543545255"
++        "4d0620312e302e300d0c2b06010401839f1c01010202020001",
++    };
++    for (const char* hex : wires) {
++        const std::vector<uint8_t> wire = from_hex(hex);
++        auto decoded = encoder->decode(wire.data(), wire.size());
++        ASSERT_FALSE(decoded.has_value());
++        ASSERT_EQ(static_cast<int>(decoded.error()), static_cast<int>(ErrorCode::DECODE_FAILED));
++    }
++}
++
++TEST(Asn1Golden_causeTargetTimeMissedIsAnExtensionValue) {
++    // targetTimeMissed (15) is the first value after the extension marker of
++    // E3-Cause. A libe3 that does not know it reads these bytes as unspecified.
++    auto encoder = create_encoder(EncodingFormat::ASN1);
++    ASSERT_TRUE(encoder != nullptr);
++    MessageAck ack;
++    ack.request_id = kMessageId;
++    ack.response_code = ResponseCode::NEGATIVE;
++    ack.cause = Cause::TARGET_TIME_MISSED;
++    auto encoded = encoder->encode(make(PduType::MESSAGE_ACK, ack));
++    ASSERT_TRUE(encoded.has_value());
++    ASSERT_STREQ(to_hex(encoded->buffer), "4029081861684accc3cd15542981800180");
++    auto decoded = encoder->decode(*encoded);
++    ASSERT_TRUE(decoded.has_value());
++    ASSERT_TRUE(std::get<MessageAck>(decoded->choice).cause == Cause::TARGET_TIME_MISSED);
++}
++
+ TEST(Asn1Golden_detailIsCutAtACharacterBoundary) {
+     auto encoder = create_encoder(EncodingFormat::ASN1);
+     ASSERT_TRUE(encoder != nullptr);
+@@ -370,6 +412,19 @@ TEST(Asn1Golden_detailThatIsNotUtf8IsDroppedOnDecode) {
+     ASSERT_FALSE(got.detail.has_value());
+ }
+ 
+-int main() {
++// Prints "name hex" for every vector, as the encoder of this build writes it.
++static int print_pins() {
++    auto encoder = create_encoder(EncodingFormat::ASN1);
++    if (!encoder) return 1;
++    for (const auto& g : goldens()) {
++        auto encoded = encoder->encode(g.pdu);
++        if (!encoded.has_value()) return 1;
++        std::printf("%s %s\n", g.name, to_hex(encoded->buffer).c_str());
++    }
++    return 0;
++}
++
++int main(int argc, char** argv) {
++    if (argc > 1 && std::string(argv[1]) == "--print-pins") return print_pins();
+     return RUN_ALL_TESTS();
+ }
+diff --git a/tests/test_protobuf_encoder.cpp b/tests/test_protobuf_encoder.cpp
+index 44f6278..4ec3113 100644
+--- a/tests/test_protobuf_encoder.cpp
++++ b/tests/test_protobuf_encoder.cpp
+@@ -475,6 +475,44 @@ TEST(ProtobufEncoder_reject_garbage) {
+     ASSERT_FALSE(result.has_value());
+ }
+ 
++TEST(ProtobufEncoder_the_two_shared_grammar_messages_are_refused) {
++    // SubscriptionModification (case 100) and ServiceUpdate (case 101) are in the
++    // schema and libe3 has no message for them. They are refused, not read as
++    // another message.
++    auto encoder = make_encoder();
++    // E3Pdu { id: 42, subscription_modification { dapp_identifier: 7, subscription_id: 1 } }
++    const std::vector<uint8_t> modification = {0x08, 0x2a, 0xa2, 0x06, 0x04, 0x08, 0x07, 0x10, 0x01};
++    // E3Pdu { id: 42, service_update { dapp_identifier: 7 } }
++    const std::vector<uint8_t> update = {0x08, 0x2a, 0xaa, 0x06, 0x02, 0x08, 0x07};
++    for (const auto& wire : {modification, update}) {
++        auto result = encoder->decode(wire.data(), wire.size());
++        ASSERT_FALSE(result.has_value());
++        ASSERT_EQ(static_cast<int>(result.error()), static_cast<int>(ErrorCode::DECODE_FAILED));
++    }
++}
++
++TEST(ProtobufEncoder_cause_target_time_missed_roundtrip) {
++    auto encoder = make_encoder();
++    ControlResponse response;
++    response.request_id = 9;
++    response.dapp_identifier = 1;
++    response.ran_function_identifier = 1;
++    response.control_identifier = 1;
++    response.response_code = ResponseCode::NEGATIVE;
++    response.cause = Cause::TARGET_TIME_MISSED;
++    Pdu original(PduType::CONTROL_RESPONSE);
++    original.choice = response;
++    original.message_id = 10;
++
++    auto encoded = encoder->encode(original);
++    ASSERT_TRUE(encoded.has_value());
++    auto decoded = encoder->decode(*encoded);
++    ASSERT_TRUE(decoded.has_value());
++    const auto& got = std::get<ControlResponse>(decoded->choice);
++    ASSERT_TRUE(got.cause.has_value());
++    ASSERT_TRUE(*got.cause == Cause::TARGET_TIME_MISSED);
++}
++
+ int main() {
+     return RUN_ALL_TESTS();
+ }
+diff --git a/tests/test_types.cpp b/tests/test_types.cpp
+index e9aa6d1..bc6b84a 100644
+--- a/tests/test_types.cpp
++++ b/tests/test_types.cpp
+@@ -280,8 +280,8 @@ TEST(Cause_names_and_values_match_the_grammar) {
+                            "unsupportedProtocolVersion", "unsupportedRanFunction",
+                            "unsupportedIdentifier", "invalidRequest", "notFound", "duplicate",
+                            "resourceExhausted", "authorizationRejected", "payloadTooLarge",
+-                           "transportOverrun", "shuttingDown"};
+-    for (long v = 0; v < 15; ++v) {
++                           "transportOverrun", "shuttingDown", "targetTimeMissed"};
++    for (long v = 0; v < 16; ++v) {
+         const Cause cause = cause_from_value(v);
+         ASSERT_EQ(static_cast<long>(cause), v);
+         ASSERT_STREQ(cause_to_string(cause), names[v]);
+@@ -290,7 +290,7 @@ TEST(Cause_names_and_values_match_the_grammar) {
+ }
+ 
+ TEST(Cause_unknown_reads_as_unspecified) {
+-    ASSERT_TRUE(cause_from_value(15) == Cause::UNSPECIFIED);
++    ASSERT_TRUE(cause_from_value(16) == Cause::UNSPECIFIED);
+     ASSERT_TRUE(cause_from_value(-1) == Cause::UNSPECIFIED);
+     ASSERT_TRUE(cause_from_value(1000) == Cause::UNSPECIFIED);
+     ASSERT_TRUE(cause_from_string("someFutureCause") == Cause::UNSPECIFIED);
+-- 
+2.34.1
+
