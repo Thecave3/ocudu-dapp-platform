@@ -838,6 +838,107 @@ if (ENABLE_PLUGINS)
 endif ()
 
 ########################################################################
+# Install the stable dApp authoring SDK
+########################################################################
+if(ENABLE_DAPP)
+  include(CMakePackageConfigHelpers)
+  include(GNUInstallDirs)
+  set(OCUDU_DAPP_SDK_VERSION 1)
+  set(OCUDU_DAPP_SDK_CMAKE_DIR ${CMAKE_INSTALL_LIBDIR}/cmake/OCUDUDAppSDK)
+  set(OCUDU_DAPP_SCHEMA_DIR ${CMAKE_INSTALL_DATADIR}/ocudu/dapp/schema)
+  set(OCUDU_DAPP_E3_MANAGEMENT_AVAILABLE OFF)
+
+  install(TARGETS ocudu_dapp_sdk
+    EXPORT OCUDUDAppSDKTargets
+    COMPONENT dapp_sdk)
+  install(DIRECTORY
+    ${PROJECT_SOURCE_DIR}/include/ocudu/dapp/abi
+    ${PROJECT_SOURCE_DIR}/include/ocudu/dapp/process
+    ${PROJECT_SOURCE_DIR}/include/ocudu/dapp/use_cases
+    DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/ocudu/dapp
+    COMPONENT dapp_sdk
+    FILES_MATCHING PATTERN "*.h")
+  install(FILES ${PROJECT_SOURCE_DIR}/schemas/dapp/class-c-publication-v1.fbs
+    ${PROJECT_SOURCE_DIR}/schemas/dapp/package-signature-v1.schema.json
+    ${PROJECT_SOURCE_DIR}/schemas/dapp/package-trust-policy-v1.schema.json
+    ${PROJECT_SOURCE_DIR}/schemas/dapp/package-manifest-v1.schema.json
+    ${PROJECT_SOURCE_DIR}/schemas/dapp/package-spdx-sbom-profile-v1.schema.json
+    ${PROJECT_SOURCE_DIR}/schemas/dapp/release-provisioning-report-v1.schema.json
+    DESTINATION ${OCUDU_DAPP_SCHEMA_DIR}
+    COMPONENT dapp_sdk)
+
+  if(ENABLE_E3 AND ENABLE_E3_ASN1_CODEC)
+    set(OCUDU_DAPP_E3_MANAGEMENT_AVAILABLE ON)
+    install(TARGETS
+      ocudu_dapp_management
+      ocudu_dapp_e3sm_asn1
+      ocudu_dapp_e3_codec
+      ocudu_dapp_e3_client
+      ocudu_dapp_e3ap_codec
+      EXPORT OCUDUDAppSDKTargets
+      ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
+      COMPONENT dapp_sdk)
+    install(FILES
+      ${PROJECT_SOURCE_DIR}/include/ocudu/dapp/artifact_digest.h
+      DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/ocudu/dapp
+      COMPONENT dapp_sdk)
+    install(DIRECTORY
+      ${PROJECT_SOURCE_DIR}/include/ocudu/dapp/management
+      DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/ocudu/dapp
+      COMPONENT dapp_sdk
+      FILES_MATCHING PATTERN "*.h")
+    install(FILES
+      ${PROJECT_SOURCE_DIR}/include/ocudu/dapp/e3/aper_codec.h
+      ${PROJECT_SOURCE_DIR}/include/ocudu/dapp/e3/e3ap_codec.h
+      ${PROJECT_SOURCE_DIR}/include/ocudu/dapp/e3/e3ap_protocol.h
+      ${PROJECT_SOURCE_DIR}/include/ocudu/dapp/e3/local_client.h
+      ${PROJECT_SOURCE_DIR}/include/ocudu/dapp/e3/management_protocol.h
+      ${PROJECT_SOURCE_DIR}/include/ocudu/dapp/e3/portable_data_types.h
+      ${PROJECT_SOURCE_DIR}/include/ocudu/dapp/e3/result.h
+      ${PROJECT_SOURCE_DIR}/include/ocudu/dapp/e3/telemetry_types.h
+      DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/ocudu/dapp/e3
+      COMPONENT dapp_sdk)
+    install(FILES
+      ${PROJECT_SOURCE_DIR}/schemas/e3/e3sm-ocudu-dapp-mgmt-v1.asn1
+      ${PROJECT_SOURCE_DIR}/schemas/e3/e3sm-ocudu-telemetry-v1.asn1
+      ${PROJECT_SOURCE_DIR}/schemas/e3/e3sm-ocudu-dapp-mgmt-carrier-v1.asn1
+      DESTINATION ${OCUDU_DAPP_SCHEMA_DIR}
+      COMPONENT dapp_sdk)
+    # Python E3 client: independent dApps import it from
+    # <prefix>/share/ocudu/dapp/python and find the schemas one level up.
+    install(DIRECTORY ${PROJECT_SOURCE_DIR}/python/ocudu_e3
+      DESTINATION ${CMAKE_INSTALL_DATADIR}/ocudu/dapp/python
+      COMPONENT dapp_sdk
+      FILES_MATCHING PATTERN "*.py")
+    install(FILES ${PROJECT_SOURCE_DIR}/python/README.md
+      DESTINATION ${CMAKE_INSTALL_DATADIR}/ocudu/dapp/python
+      RENAME README-ocudu_e3.md
+      COMPONENT dapp_sdk)
+  endif()
+
+  configure_package_config_file(
+    ${PROJECT_SOURCE_DIR}/cmake/modules/OCUDUDAppSDKConfig.cmake.in
+    ${PROJECT_BINARY_DIR}/OCUDUDAppSDKConfig.cmake
+    INSTALL_DESTINATION ${OCUDU_DAPP_SDK_CMAKE_DIR}
+    NO_SET_AND_CHECK_MACRO
+    NO_CHECK_REQUIRED_COMPONENTS_MACRO)
+  write_basic_package_version_file(
+    ${PROJECT_BINARY_DIR}/OCUDUDAppSDKConfigVersion.cmake
+    VERSION ${OCUDU_DAPP_SDK_VERSION}
+    COMPATIBILITY SameMajorVersion)
+  install(EXPORT OCUDUDAppSDKTargets
+    FILE OCUDUDAppSDKTargets.cmake
+    NAMESPACE OCUDU::
+    DESTINATION ${OCUDU_DAPP_SDK_CMAKE_DIR}
+    COMPONENT dapp_sdk)
+  install(FILES
+    ${PROJECT_BINARY_DIR}/OCUDUDAppSDKConfig.cmake
+    ${PROJECT_BINARY_DIR}/OCUDUDAppSDKConfigVersion.cmake
+    DESTINATION ${OCUDU_DAPP_SDK_CMAKE_DIR}
+    COMPONENT dapp_sdk)
+endif()
+
+########################################################################
 # Export (selected) libraries
 ########################################################################
 if(ENABLE_EXPORT)

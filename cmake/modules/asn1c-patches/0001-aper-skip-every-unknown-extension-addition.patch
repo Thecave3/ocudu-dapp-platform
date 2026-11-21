@@ -1,0 +1,18 @@
+The APER decoder of a SEQUENCE skips the extension additions that the receiver's grammar does not
+declare, but stops after the first one that is present: a `break` ends the loop. A second unknown
+addition is then left in the stream and read as whatever follows the SEQUENCE, so a peer whose
+grammar declares two or more additions more than ours cannot be decoded when anything follows the
+type (an entry of a list, for one). Found while checking the shared E3AP grammar against libe3 0.6.0
+(asn1c e4ee5e4; the same code is in 844f9caa and in upstream 9ce1c07). To be offered to
+github.com/mouse07410/asn1c.
+
+--- a/skeletons/constr_SEQUENCE_aper.c
++++ b/skeletons/constr_SEQUENCE_aper.c
+@@ -108,7 +108,6 @@
+         if(present < 0) return 0;
+         if(present == 0) continue;
+         if(aper_open_type_skip(ctx, pd)) return -1;
+-        break;
+     }
+     return 0;
+ }
