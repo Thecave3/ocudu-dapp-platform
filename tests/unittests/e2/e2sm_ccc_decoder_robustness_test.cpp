@@ -358,6 +358,35 @@ TEST_F(e2sm_ccc_decoder_robustness_test, the_sound_documents_are_served)
   expect_no_invalid_access("sound documents");
 }
 
+/// Returns a document whose lists of attributes are all empty.
+static nlohmann::ordered_json with_empty_attribute_lists(nlohmann::ordered_json json)
+{
+  if (json.is_object()) {
+    for (auto it = json.begin(); it != json.end(); ++it) {
+      it.value() = it.key() == "listOfAttributes" ? nlohmann::ordered_json::array() : with_empty_attribute_lists(*it);
+    }
+  } else if (json.is_array()) {
+    for (auto& item : json) {
+      item = with_empty_attribute_lists(item);
+    }
+  }
+  return json;
+}
+
+/// The OpenAPI schema of E2SM-CCC sets no minItems on listOfAttributes: an empty list in an event trigger or in an
+/// action definition names every attribute of the structure, as an absent list does.
+TEST_F(e2sm_ccc_decoder_robustness_test, an_empty_list_of_attributes_names_every_attribute)
+{
+  const nlohmann::ordered_json trigger = with_empty_attribute_lists(sound_change_trigger());
+  const nlohmann::ordered_json action  = with_empty_attribute_lists(sound_action_definition());
+  ASSERT_NE(trigger.dump().find("\"listOfAttributes\":[]"), std::string::npos) << trigger.dump();
+  ASSERT_NE(action.dump().find("\"listOfAttributes\":[]"), std::string::npos) << action.dump();
+  EXPECT_TRUE(run_subscription(bytes_of(trigger), bytes_of(sound_action_definition())));
+  EXPECT_TRUE(run_subscription(bytes_of(sound_change_trigger()), bytes_of(action)));
+  EXPECT_TRUE(run_subscription(bytes_of(sound_periodic_trigger()), bytes_of(action)));
+  expect_no_invalid_access("empty lists of attributes");
+}
+
 TEST_F(e2sm_ccc_decoder_robustness_test, a_control_header_with_a_member_missing_or_of_another_type_is_refused)
 {
   const byte_buffer msg = bytes_of(sound_control_message());

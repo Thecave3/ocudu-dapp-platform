@@ -1219,6 +1219,48 @@ TEST(e2sm_ccc_ric_control_request_test, a_message_that_is_not_json_under_a_valid
   EXPECT_EQ(get_ric_request_cause(sent), asn1::e2ap::cause_ric_request_e::ctrl_msg_invalid);
 }
 
+TEST(e2sm_ccc_ric_control_request_test, a_header_that_does_not_decode_is_an_invalid_message)
+{
+  ocudulog::basic_logger& logger = ocudulog::fetch_basic_logger("TEST");
+  e2sm_ccc_asn1_packer    packer;
+  auto                    ccc    = std::make_unique<e2sm_ccc_impl>(logger, packer);
+  auto                    style2 = std::make_unique<e2sm_ccc_control_service_style_2>();
+  packer.add_e2sm_control_service(style2.get());
+  ccc->add_e2sm_control_service(std::move(style2));
+  e2sm_manager manager(logger);
+  manager.add_e2sm_service(e2sm_ccc_asn1_packer::oid, std::move(ccc));
+  manager.add_supported_ran_function(e2sm_ccc_asn1_packer::ran_func_id, e2sm_ccc_asn1_packer::oid);
+
+  // Neither a JSON document nor a RIC-Control-Header: the request is the same invalid control as one whose message
+  // does not read, not a request for a style that the node does not serve.
+  for (const std::string& header :
+       {std::string("{not json"), std::string(R"({"controlHeaderFormat":{"unknown":2}})")}) {
+    SCOPED_TRACE(header);
+    e2_message msg;
+    msg.pdu.set_init_msg().load_info_obj(ASN1_E2AP_ID_RIC_CTRL);
+    auto& req                            = msg.pdu.init_msg().value.ric_ctrl_request();
+    req->ran_function_id                 = e2sm_ccc_asn1_packer::ran_func_id;
+    req->ric_request_id.ric_requestor_id = 1;
+    const std::string message            = "{}";
+    ASSERT_TRUE(req->ric_ctrl_hdr.resize(header.size()));
+    std::copy(header.begin(), header.end(), req->ric_ctrl_hdr.begin());
+    ASSERT_TRUE(req->ric_ctrl_msg.resize(message.size()));
+    std::copy(message.begin(), message.end(), req->ric_ctrl_msg.begin());
+
+    EXPECT_FALSE(packer.handle_packed_ric_control_request(req).decoded);
+
+    e2_message               sent;
+    dummy_e2_tx_pdu_notifier notifier(sent, []() {});
+    e2_ric_control_request   request;
+    request.request            = req;
+    async_task<void>         t = launch_async<e2ap_ric_control_procedure>(request, notifier, manager, logger);
+    lazy_task_launcher<void> launcher(t);
+    ASSERT_TRUE(t.ready());
+    ASSERT_TRUE(is_ric_control_failure(sent));
+    EXPECT_EQ(get_ric_request_cause(sent), asn1::e2ap::cause_ric_request_e::ctrl_msg_invalid);
+  }
+}
+
 TEST(e2sm_ccc_ric_control_request_test, a_control_with_a_call_process_id_is_refused_before_decoding)
 {
   ocudulog::basic_logger& logger = ocudulog::fetch_basic_logger("TEST");
@@ -1875,7 +1917,7 @@ TEST_F(e2_test_setup, slice_quota_is_answered_when_the_scheduler_acted_and_the_a
 
 TEST_F(e2_test_setup, slice_quota_waiting_for_its_slot_does_not_hold_up_the_agent_and_keeps_its_order)
 {
-  // The DU agent runs the controls of E2SM-RC in a lane of their own (plan items RC-10, E2M-05).
+  // The DU agent runs the controls of E2SM-RC in a lane of their own.
   auto* rc = static_cast<e2sm_rc_impl*>(e2sm_mngr->get_e2sm_interface(3));
   ASSERT_NE(rc, nullptr);
   ASSERT_FALSE(rc->has_ordered_controls());

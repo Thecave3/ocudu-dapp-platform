@@ -431,17 +431,20 @@ void e2sm_ccc_du_cfg_provider_impl::handle_param_report(const odu::du_param_repo
   gnb_du_function = next_node;
   logger.debug("Updated the configuration structures of {} cells", cells.size());
 
+  // The RIC Service Update of a new definition goes before the REPORTs of the change: a RIC learns of a new cell from
+  // the RAN function definition before it receives the report of the cell. The update is scheduled on the
+  // procedures of the E2 agent, and sent at once when no other procedure runs.
+  if (cells_changed) {
+    // The notification holds the mutex of the link, which guards the receivers.
+    for (const auto& listener : definition_listeners) {
+      listener.second();
+    }
+  }
   if (not changes.empty()) {
     // A listener may remove itself while it is called.
     const auto listeners = change_listeners;
     for (const auto& listener : listeners) {
       listener.second(changes);
-    }
-  }
-  if (cells_changed) {
-    // The notification holds the mutex of the link, which guards the receivers.
-    for (const auto& listener : definition_listeners) {
-      listener.second();
     }
   }
 }

@@ -200,6 +200,48 @@ TEST_F(du_manager_du_rrm_config_update_test, when_rrm_policy_changes_then_du_not
   }
 }
 
+// The DU states the limits that the scheduler applies: the stored and reported limits change once the MAC applied them,
+// never before.
+TEST_F(du_manager_du_rrm_config_update_test, the_new_prb_limits_are_stored_and_reported_once_the_mac_applied_them)
+{
+  const unsigned old_max = cell_cfgs[0].rrm_policy_members[0].rbs.max();
+  // What the DU states while the MAC applies the new limits of the first cell.
+  std::optional<unsigned> reported_max_while_applying;
+  dependencies.mac.mac_cell.on_reconfigure = [&](const mac_cell_reconfig_request& request) {
+    if (not request.slice_reconf_req.has_value() or reported_max_while_applying.has_value()) {
+      return;
+    }
+    reported_max_while_applying = dependencies.param_report_notif.last_report->cells[0].rrm_policies[0].rbs.max();
+  };
+
+  du_param_config_response resp =
+      du_mng->get_operation_configurator().handle_sync_operator_config(make_dummy_rrm_request());
+  ASSERT_TRUE(resp.success);
+  dependencies.mac.mac_cell.on_reconfigure = nullptr;
+
+  ASSERT_TRUE(reported_max_while_applying.has_value());
+  EXPECT_EQ(*reported_max_while_applying, old_max);
+  const du_cell_param_report& after = dependencies.param_report_notif.last_report->cells[0];
+  EXPECT_EQ(after.rrm_policies[0].rbs.max(), 90 * after.nof_rrm_policy_prbs / 100);
+  EXPECT_EQ(du_mng->get_operation_configurator().get_rrm_policies(to_du_cell_index(0))[0].rbs.max(),
+            90 * after.nof_rrm_policy_prbs / 100);
+}
+
+// A reconfiguration at a target slot reports its outcome to its mailbox client, which commits the limits that the
+// scheduler applied: until then the DU states the limits in force.
+TEST_F(du_manager_du_rrm_config_update_test, the_prb_limits_of_a_slot_targeted_change_wait_for_its_commit)
+{
+  const unsigned          old_max = cell_cfgs[0].rrm_policy_members[0].rbs.max();
+  du_param_config_request req     = make_dummy_rrm_request();
+  req.cells[0].rrm_policy_slot_control.emplace();
+  req.cells[0].rrm_policy_slot_control->target         = slot_target::at(512, 7);
+  req.cells[0].rrm_policy_slot_control->mailbox_client = 2;
+  ASSERT_TRUE(du_mng->get_operation_configurator().handle_sync_operator_config(req).success);
+  ASSERT_TRUE(dependencies.mac.mac_cell.last_cell_recfg_req->slice_reconf_req.has_value());
+  EXPECT_EQ(dependencies.param_report_notif.last_report->cells[0].rrm_policies[0].rbs.max(), old_max);
+  EXPECT_EQ(du_mng->get_operation_configurator().get_rrm_policies(to_du_cell_index(0))[0].rbs.max(), old_max);
+}
+
 // ============================================================================================
 // Value Tag Increment Tests
 // ============================================================================================

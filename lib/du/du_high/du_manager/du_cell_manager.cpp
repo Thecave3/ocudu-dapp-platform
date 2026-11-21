@@ -185,12 +185,11 @@ du_cell_manager::handle_cell_reconf_request(const du_cell_param_config_request& 
           }
 
           if ((policy_cfg.rbs.min() != min_prb) or (policy_cfg.rbs.max() != max_prb)) {
-            // Policy configuration has been updated.
+            // Policy configuration has been updated. The stored limits change once the MAC applied the new ones, see
+            // commit_rrm_policies(), so that the DU never states limits that the scheduler does not apply.
             result.slice_reconf_req->policies_to_modify.push_back(
                 du_cell_slice_reconfig_request::rrm_policy_config{policy_member, {min_prb, max_prb}});
           }
-
-          policy_cfg.rbs = {min_prb, max_prb};
           break;
         }
       }
@@ -251,13 +250,20 @@ void du_cell_manager::commit_rrm_policies(du_cell_index_t                       
     return;
   }
   du_cell_config& cell_cfg = cells[cell_index]->cfg;
+  bool            changed  = false;
   for (const auto& policy : policies) {
     for (auto& policy_cfg : cell_cfg.rrm_policy_members) {
       if (policy_cfg.rrc_member == policy.rrc_member) {
+        changed |= policy_cfg.rbs.min() != policy.rbs.min() or policy_cfg.rbs.max() != policy.rbs.max() or
+                   policy_cfg.rbs.dedicated() != policy.rbs.dedicated();
         policy_cfg.rbs = policy.rbs;
         break;
       }
     }
+  }
+  // The parameters of the DU state the limits that the scheduler applies.
+  if (changed) {
+    notify_param_report();
   }
 }
 

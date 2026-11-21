@@ -23,6 +23,7 @@
 #include "ocudu/support/async/async_task.h"
 #include "ocudu/support/async/async_test_utils.h"
 #include "ocudu/support/executors/manual_task_worker.h"
+#include <functional>
 #include <map>
 
 namespace ocudu {
@@ -298,6 +299,8 @@ public:
     // is started (so no stale barred SSB is built after reactivation).
     std::optional<bool> current_cell_barred;
     std::optional<bool> cell_barred_at_last_start;
+    /// Called when reconfigure() starts, before the reconfiguration is applied.
+    std::function<void(const mac_cell_reconfig_request&)> on_reconfigure;
 
     async_task<void> start() override
     {
@@ -312,6 +315,9 @@ public:
     }
     async_task<mac_cell_reconfig_response> reconfigure(const mac_cell_reconfig_request& request) override
     {
+      if (on_reconfigure) {
+        on_reconfigure(request);
+      }
       last_cell_recfg_req = request;
       last_si_msg_bytes.clear();
       if (request.new_si_pdu_info.has_value()) {

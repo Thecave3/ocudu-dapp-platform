@@ -3,6 +3,12 @@
 // SPDX-License-Identifier: BSD-3-Clause-Open-MPI
 // Portions of this file may implement 3GPP specifications, which may be subject to additional licensing requirements.
 
+// Generated code, with one manual override. The generator is not in this tree, so a regeneration has to apply it
+// again: the four listOfAttributes lists (RANConfigurationStructureForADF, RANConfigurationStructureForEventTrigger,
+// NodelevelRanConfigurationStructuresForQuery, CelllevelConfigurationStructuresForQuery) take 0 to 64 items, not the
+// 1 to 64 of the ASN.1 form, because the OpenAPI schema (schemas/e2/e2sm-ccc/o-ran-wg3-e2sm-ccc.json, r005-v08.00) sets
+// no minItems on them. asn1_e2sm_ccc_test.an_empty_list_of_attributes_is_read_and_written_as_absent pins it.
+
 #include "ocudu/asn1/e2sm_ccc/e2sm_ccc.h"
 #include "ocudu/asn1/asn1_ap_codec.h"
 
@@ -51,13 +57,15 @@ static const asn1::table::seq_field seq_table_ran_cfg_structure_for_adf_s_fields
      0,
      &asn1::table::object_codec<decltype(ran_cfg_structure_for_adf_s::ran_cfg_structure_name),
                                 asn1::table::string_json>::value},
+    // The OpenAPI schema of E2SM-CCC sets no minItems on listOfAttributes: an empty list, as an absent one, names
+    // every attribute of the structure.
     {offsetof(ran_cfg_structure_for_adf_s, list_of_attributes),
      asn1::table::seq_field::list_presence,
      asn1::table::field_op::codec,
      false,
      true,
-     1,
-     63,
+     0,
+     64,
      &asn1::table::item_list_codec<decltype(ran_cfg_structure_for_adf_s::list_of_attributes),
                                    asn1::table::sequence_item_ops,
                                    false,
@@ -3922,13 +3930,15 @@ static const asn1::table::seq_field seq_table_ran_cfg_structure_for_event_trigge
      0,
      &asn1::table::object_codec<decltype(ran_cfg_structure_for_event_trigger_s::ran_cfg_structure_name),
                                 asn1::table::string_json>::value},
+    // The OpenAPI schema of E2SM-CCC sets no minItems on listOfAttributes: an empty list, as an absent one, names
+    // every attribute of the structure.
     {offsetof(ran_cfg_structure_for_event_trigger_s, list_of_attributes),
      asn1::table::seq_field::list_presence,
      asn1::table::field_op::codec,
      false,
      true,
-     1,
-     63,
+     0,
+     64,
      &asn1::table::list_codec<decltype(ran_cfg_structure_for_event_trigger_s::list_of_attributes),
                               asn1::table::string_json>::value}};
 static const asn1::table::field_name seq_table_ran_cfg_structure_for_event_trigger_s_names[] = {
@@ -4096,13 +4106,15 @@ static const asn1::table::seq_field seq_table_celllevel_cfg_structures_for_query
      0,
      &asn1::table::object_codec<decltype(celllevel_cfg_structures_for_query_s::ran_cfg_structure_name),
                                 asn1::table::string_json>::value},
+    // The OpenAPI schema of E2SM-CCC sets no minItems on listOfAttributes: an empty list, as an absent one, names
+    // every attribute of the structure.
     {offsetof(celllevel_cfg_structures_for_query_s, list_of_attributes),
      asn1::table::seq_field::list_presence,
      asn1::table::field_op::codec,
      false,
      true,
-     1,
-     63,
+     0,
+     64,
      &asn1::table::item_list_codec<decltype(celllevel_cfg_structures_for_query_s::list_of_attributes),
                                    asn1::table::sequence_item_ops,
                                    false,
@@ -4757,13 +4769,15 @@ static const asn1::table::seq_field seq_table_nodelevel_ran_cfg_structures_for_q
      0,
      &asn1::table::object_codec<decltype(nodelevel_ran_cfg_structures_for_query_s::ran_cfg_structure_name),
                                 asn1::table::string_json>::value},
+    // The OpenAPI schema of E2SM-CCC sets no minItems on listOfAttributes: an empty list, as an absent one, names
+    // every attribute of the structure.
     {offsetof(nodelevel_ran_cfg_structures_for_query_s, list_of_attributes),
      asn1::table::seq_field::list_presence,
      asn1::table::field_op::codec,
      false,
      true,
-     1,
-     63,
+     0,
+     64,
      &asn1::table::item_list_codec<decltype(nodelevel_ran_cfg_structures_for_query_s::list_of_attributes),
                                    asn1::table::sequence_item_ops,
                                    false,
