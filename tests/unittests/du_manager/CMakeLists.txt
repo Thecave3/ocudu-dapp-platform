@@ -65,7 +65,8 @@ gtest_discover_tests(du_manager_ue_creation_test)
 add_executable(du_ue_config_test
         procedures/ue_configuration_test.cpp
         procedures/ue_deletion_test.cpp
-        procedures/du_ue_ric_configuration_procedure_test.cpp)
+        procedures/du_ue_ric_configuration_procedure_test.cpp
+        procedures/du_ue_rrc_config_change_procedure_test.cpp)
 target_include_directories(du_ue_config_test PRIVATE ${CMAKE_SOURCE_DIR})
 target_link_libraries(du_ue_config_test du_manager_test_helpers rrc_test_doubles pdcp_test_doubles gtest ocudu_gtest_main)
 gtest_discover_tests(du_ue_config_test)
@@ -75,6 +76,7 @@ add_executable(du_manager_procedure_test
         procedures/du_param_config_procedure_test.cpp
         procedures/du_pws_broadcast_procedure_test.cpp
         procedures/du_cell_stop_procedure_test.cpp
+        procedures/du_cell_admin_state_procedure_test.cpp
         procedures/du_positioning_measurement_procedure_test.cpp
         procedures/du_ue_e_cid_measurement_procedure_test.cpp
 )
@@ -84,6 +86,7 @@ gtest_discover_tests(du_manager_procedure_test)
 
 add_executable(du_ran_resource_manager_test
         du_ran_resource_manager_test.cpp
+        du_ran_resource_manager_ric_rrc_test.cpp
         du_drx_resource_manager_test.cpp
         du_tar_config_test.cpp
         du_ue_koffset_config_test.cpp

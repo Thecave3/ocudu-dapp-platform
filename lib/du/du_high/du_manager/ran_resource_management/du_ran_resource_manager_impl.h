@@ -53,6 +53,12 @@ public:
 
   const std::optional<ue_capability_summary>& ue_capabilities() const override { return *ue_caps; }
 
+  expected<du_ue_resource_config, std::string> prepare_ric_rrc_config(const du_ue_ric_rrc_config& ric_cfg) override;
+
+  void commit_ric_rrc_config() override;
+
+  void discard_ric_rrc_config() override;
+
 private:
   du_ue_resource_config*                      cell_grp;
   const std::optional<ue_capability_summary>* ue_caps;
@@ -113,6 +119,16 @@ public:
   /// The UE has confirmed that correct application of the new configuration.
   void ue_config_applied(du_ue_index_t ue_index);
 
+  /// \brief Computes the configuration of a UE with the given RIC choices added to its own, without changing it.
+  expected<du_ue_resource_config, std::string> prepare_ric_rrc_config(du_ue_index_t               ue_index,
+                                                                      const du_ue_ric_rrc_config& ric_cfg);
+
+  /// \brief Applies the RIC choices of the pending preparation to the UE.
+  void commit_ric_rrc_config(du_ue_index_t ue_index);
+
+  /// \brief Releases the pending preparation and what it reserved.
+  void discard_ric_rrc_config(du_ue_index_t ue_index);
+
 private:
   // Tracks the UE context capacity and usage of a cell.
   struct cell_ue_context_count {
@@ -130,6 +146,14 @@ private:
   error_type<std::string>
        allocate_cell_resources(du_ue_index_t ue_index, du_cell_index_t cell_index, serv_cell_index_t serv_cell_index);
   void deallocate_cell_resources(du_ue_index_t ue_index, serv_cell_index_t serv_cell_index);
+
+  /// \brief Applies the RIC choices of \c cfg.ric_rrc_cfg to \c cfg, except for the configured grant.
+  ///
+  /// \param strict If true, a choice that the cell or the UE does not support is an error. Otherwise, such a choice
+  /// is dropped from \c cfg.ric_rrc_cfg, as after a change of PCell or of the UE capabilities.
+  /// \return An empty value, or the reason why a choice is not supported.
+  error_type<std::string>
+  apply_ric_rrc_choices(du_ue_resource_config& cfg, const std::optional<ue_capability_summary>& caps, bool strict);
 
   // Computes the upper-bound on the number of UEs that a cell can support with dedicated resources.
   unsigned compute_max_nof_established_ue_ctxts(du_cell_index_t cell_index) const;
@@ -154,6 +178,11 @@ private:
 
     /// Processor of UE capabilities.
     ue_capability_manager ue_cap_manager;
+
+    /// Configuration with RIC choices, prepared and not yet applied or discarded.
+    std::optional<du_ue_resource_config> ric_prepared;
+    /// Whether the pending preparation reserved a configured grant in the pool of the cell.
+    bool ric_prepared_cg_reserved = false;
 
     ue_resource_context(du_ran_resource_manager_impl& parent_);
   };

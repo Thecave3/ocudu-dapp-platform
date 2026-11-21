@@ -181,8 +181,15 @@ public:
   async_task<f1ap_ue_context_modification_confirm>
   handle_ue_context_modification_required(const f1ap_ue_context_modification_required& msg) override
   {
+    last_ue_mod_required.emplace();
+    last_ue_mod_required->ue_index       = msg.ue_index;
+    last_ue_mod_required->cell_group_cfg = msg.cell_group_cfg.copy();
+    last_ue_mod_required->meas_gap_cfg   = msg.meas_gap_cfg.copy();
+    last_ue_mod_required->cause          = msg.cause;
     return wait_ue_mod.launch();
   }
+
+  std::optional<f1ap_ue_context_modification_required> last_ue_mod_required;
 
   void handle_ue_inactivity_notification(const f1ap_ue_inactivity_notification_message& msg) override {}
 
@@ -448,6 +455,9 @@ public:
     void                                        set_cs_rnti(rnti_t cs_rnti) override {}
     void                                        clear_cs_rnti() override {}
     const std::optional<ue_capability_summary>& ue_capabilities() const override;
+    expected<du_ue_resource_config, std::string> prepare_ric_rrc_config(const du_ue_ric_rrc_config& ric_cfg) override;
+    void                                         commit_ric_rrc_config() override;
+    void                                         discard_ric_rrc_config() override;
 
     du_ue_index_t                           ue_index;
     dummy_ue_resource_configurator_factory& parent;
@@ -460,6 +470,12 @@ public:
   std::map<du_ue_index_t, du_ue_resource_config> ue_resource_pool;
   du_ue_resource_config                          next_context_update_result;
   du_ue_resource_update_response                 next_config_resp;
+  /// RIC preparations that are pending, by UE.
+  std::map<du_ue_index_t, du_ue_resource_config> ric_prepared;
+  /// Error that the next RIC preparation returns, if any.
+  std::optional<std::string> next_ric_prepare_error;
+  unsigned                   nof_ric_commits  = 0;
+  unsigned                   nof_ric_discards = 0;
 
   dummy_ue_resource_configurator_factory();
 

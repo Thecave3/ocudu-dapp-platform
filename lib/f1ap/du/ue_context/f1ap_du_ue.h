@@ -7,10 +7,12 @@
 
 #include "f1ap_ue_context.h"
 #include "ue_bearer_manager.h"
+#include "ocudu/asn1/f1ap/f1ap_pdu_contents_ue.h"
 #include "ocudu/f1ap/du/f1ap_du.h"
 #include "ocudu/f1ap/du/f1ap_du_positioning_handler.h"
 #include "ocudu/f1ap/f1ap_ue_id_types.h"
 #include "ocudu/ran/du_types.h"
+#include "ocudu/support/async/protocol_transaction_manager.h"
 #include "ocudu/support/timers.h"
 #include <chrono>
 #include <optional>
@@ -51,7 +53,8 @@ public:
     context(ue_index_, gnb_f1ap_du_ue_id_),
     f1ap_msg_notifier(f1ap_msg_notifier_),
     du_handler(du_handler_),
-    bearers(context, f1ap_msg_notifier, du_handler, ctrl_exec, ue_exec, timers)
+    bearers(context, f1ap_msg_notifier, du_handler, ctrl_exec, ue_exec, timers),
+    ue_ctx_mod_required_outcome(timer_factory{timers, ctrl_exec})
   {
   }
 
@@ -59,6 +62,15 @@ public:
   f1ap_message_notifier& f1ap_msg_notifier;
   f1ap_du_configurator&  du_handler;
   ue_bearer_manager      bearers;
+
+  /// \brief Outcome of the gNB-DU initiated UE Context Modification of the UE, TS 38.473 Section 8.3.5.
+  ///
+  /// The gNB-CU answers the UE CONTEXT MODIFICATION REQUIRED with a UE CONTEXT MODIFICATION CONFIRM or REFUSE, which
+  /// carry no transaction identifier: they are matched to the UE.
+  protocol_transaction_event_source<asn1::f1ap::ue_context_mod_confirm_s, asn1::f1ap::ue_context_mod_refuse_s>
+      ue_ctx_mod_required_outcome;
+  /// Set while a gNB-DU initiated UE Context Modification of the UE runs. One at a time per UE.
+  bool ue_ctx_mod_required_running = false;
 
   /// Periodic E-CID measurement of this UE. Empty when no periodic measurement runs.
   std::optional<f1ap_du_e_cid_measurement> e_cid_meas;

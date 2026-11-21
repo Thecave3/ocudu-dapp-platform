@@ -32,6 +32,10 @@ public:
   /// \brief Releases PDSCH resources on UE removal.
   void dealloc_resources(cell_group_config& cell_grp_cfg);
 
+  /// \brief Sets the PDSCH MCS table of a UE and the CQI table of its CSI reports, which follows it (TS 38.214,
+  /// Table 5.2.2.1-[1-4]).
+  static void set_mcs_table(ue_cell_config& cell_cfg, pdsch_mcs_table mcs_table);
+
 private:
   void apply_config(cell_group_config& cell_grp_cfg, const std::optional<ue_capability_summary>& ue_caps);
 

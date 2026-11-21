@@ -232,6 +232,23 @@ struct f1ap_ue_context_release_request {
   f1ap_cause_t     cause;
 };
 
+/// \brief UE CONTEXT MODIFICATION REQUIRED of the gNB-DU initiated UE Context Modification, TS 38.473 Section 8.3.5.
+struct f1ap_ue_context_modification_required {
+  cu_cp_ue_index_t ue_index = cu_cp_ue_index_t::invalid;
+  /// DU to CU RRC Information IE: the CellGroupConfig (and MeasGapConfig) that the gNB-DU changed.
+  f1ap_du_to_cu_rrc_info du_to_cu_rrc_info;
+  f1ap_cause_t           cause;
+};
+
+/// \brief Answer of the gNB-CU to a gNB-DU initiated UE Context Modification, TS 38.473 Section 8.3.5.
+struct f1ap_ue_context_modification_required_outcome {
+  cu_cp_ue_index_t ue_index = cu_cp_ue_index_t::invalid;
+  /// True to send a UE CONTEXT MODIFICATION CONFIRM, false to send a UE CONTEXT MODIFICATION REFUSE.
+  bool confirmed = false;
+  /// Cause of the UE CONTEXT MODIFICATION REFUSE.
+  f1ap_cause_t cause = f1ap_cause_radio_network_t::unspecified;
+};
+
 /// \brief Indication from the DU that a UE has successfully accessed a target cell (TS 38.473 Section 8.3.8).
 struct f1ap_access_success {
   cu_cp_ue_index_t ue_index;

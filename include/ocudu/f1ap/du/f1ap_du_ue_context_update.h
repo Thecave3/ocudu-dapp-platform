@@ -120,8 +120,25 @@ struct f1ap_access_success_event {
   nr_cell_global_id_t cgi;
 };
 
-/// \brief Request Command for F1AP UE CONTEXT Modification Required.
-struct f1ap_ue_context_modification_required {};
+/// \brief Request of the DU manager to start the gNB-DU initiated UE Context Modification of TS 38.473, Section 8.3.5.
+///
+/// The DU changes the configuration of the UE on its own, and asks the gNB-CU to convey the change to the UE.
+struct f1ap_ue_context_modification_required {
+  /// Cause of the change, as for the Cause IE of TS 38.473, Section 9.3.1.2.
+  enum class cause_type {
+    /// Radio Network Layer cause "action desirable for radio reasons": a change that the DU decides for the radio.
+    action_desirable_for_radio_reasons,
+    /// Miscellaneous cause "O&M intervention": a change that an operator or a RIC requests from the DU.
+    om_intervention
+  };
+
+  du_ue_index_t ue_index = INVALID_DU_UE_INDEX;
+  /// CellGroupConfig of the UE that the DU changed, as per TS 38.331, sent in the DU to CU RRC Information IE.
+  byte_buffer cell_group_cfg;
+  /// MeasGapConfig of the UE, if the DU changed it. Empty otherwise.
+  byte_buffer meas_gap_cfg;
+  cause_type  cause = cause_type::om_intervention;
+};
 
 } // namespace odu
 } // namespace ocudu

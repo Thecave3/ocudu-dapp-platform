@@ -39,6 +39,7 @@ set(SOURCES
         routines/amf_connection_removal_routine.cpp
         routines/amf_reconnection_routine.cpp
         routines/cell_activation_routine.cpp
+        routines/du_initiated_ue_context_modification_routine.cpp
         routines/cell_deactivation_routine.cpp
         routines/cell_barring_routine.cpp
         routines/cell_lifecycle_target.cpp

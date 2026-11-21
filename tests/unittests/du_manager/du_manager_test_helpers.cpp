@@ -62,6 +62,58 @@ dummy_ue_resource_configurator_factory::dummy_resource_updater::ue_capabilities(
   return parent.next_ue_caps;
 }
 
+expected<du_ue_resource_config, std::string>
+dummy_ue_resource_configurator_factory::dummy_resource_updater::prepare_ric_rrc_config(
+    const du_ue_ric_rrc_config& ric_cfg)
+{
+  if (parent.next_ric_prepare_error.has_value()) {
+    return make_unexpected(*parent.next_ric_prepare_error);
+  }
+  if (parent.ric_prepared.count(ue_index) != 0) {
+    return make_unexpected(std::string{"pending"});
+  }
+  // A simple model of the RIC choices: they are written into the configuration as they are.
+  du_ue_resource_config next = parent.ue_resource_pool[ue_index];
+  if (ric_cfg.drx.has_value()) {
+    next.ric_rrc_cfg.drx            = ric_cfg.drx;
+    next.cell_group.mcg_cfg.drx_cfg = *ric_cfg.drx;
+  }
+  if (ric_cfg.sr_period.has_value()) {
+    next.ric_rrc_cfg.sr_period                                      = ric_cfg.sr_period;
+    next.cell_group.cells.at(SERVING_PCELL_IDX).rrm.pucch.sr_period = ric_cfg.sr_period;
+  }
+  if (ric_cfg.mcs_table.has_value()) {
+    next.ric_rrc_cfg.mcs_table = ric_cfg.mcs_table;
+    auto& pdsch                = next.cell_group.cells.at(SERVING_PCELL_IDX).serv_cell_cfg.init_dl_bwp.pdsch_cfg;
+    if (pdsch.has_value()) {
+      pdsch->mcs_table = *ric_cfg.mcs_table;
+    }
+  }
+  if (ric_cfg.configured_grant.has_value()) {
+    next.ric_rrc_cfg.configured_grant = ric_cfg.configured_grant;
+  }
+  parent.ric_prepared[ue_index] = next;
+  return next;
+}
+
+void dummy_ue_resource_configurator_factory::dummy_resource_updater::commit_ric_rrc_config()
+{
+  auto it = parent.ric_prepared.find(ue_index);
+  if (it == parent.ric_prepared.end()) {
+    return;
+  }
+  parent.ue_resource_pool[ue_index] = it->second;
+  parent.ric_prepared.erase(it);
+  ++parent.nof_ric_commits;
+}
+
+void dummy_ue_resource_configurator_factory::dummy_resource_updater::discard_ric_rrc_config()
+{
+  if (parent.ric_prepared.erase(ue_index) != 0) {
+    ++parent.nof_ric_discards;
+  }
+}
+
 expected<ue_ran_resource_configurator, std::string>
 dummy_ue_resource_configurator_factory::create_ue_resource_configurator(du_ue_index_t   ue_index,
                                                                         du_cell_index_t pcell_index,

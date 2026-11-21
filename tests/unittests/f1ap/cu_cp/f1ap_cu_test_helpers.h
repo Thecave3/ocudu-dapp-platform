@@ -220,6 +220,19 @@ public:
     last_access_success_msg = msg;
   }
 
+  void
+  on_du_initiated_ue_context_modification_required(const ocucp::f1ap_ue_context_modification_required& req) override
+  {
+    logger.info("Received UEContextModificationRequired for ue={}", req.ue_index);
+    last_ue_ctx_mod_required.emplace();
+    last_ue_ctx_mod_required->ue_index                         = req.ue_index;
+    last_ue_ctx_mod_required->cause                            = req.cause;
+    last_ue_ctx_mod_required->du_to_cu_rrc_info.cell_group_cfg = req.du_to_cu_rrc_info.cell_group_cfg.copy();
+    last_ue_ctx_mod_required->du_to_cu_rrc_info.meas_gap_cfg   = req.du_to_cu_rrc_info.meas_gap_cfg.copy();
+  }
+
+  std::optional<ocucp::f1ap_ue_context_modification_required> last_ue_ctx_mod_required;
+
   bool schedule_async_task(async_task<void> task) override { return task_sched.schedule(std::move(task)); }
 
   async_task<void> on_transaction_info_loss(const ue_transaction_info_loss_event& ev) override

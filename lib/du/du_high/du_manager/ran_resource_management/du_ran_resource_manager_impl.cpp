@@ -54,6 +54,22 @@ void du_ue_ran_resource_updater_impl::clear_cs_rnti()
   cell_grp->cell_group.pcg_cfg.cs_rnti.reset();
 }
 
+expected<du_ue_resource_config, std::string>
+du_ue_ran_resource_updater_impl::prepare_ric_rrc_config(const du_ue_ric_rrc_config& ric_cfg)
+{
+  return parent->prepare_ric_rrc_config(ue_index, ric_cfg);
+}
+
+void du_ue_ran_resource_updater_impl::commit_ric_rrc_config()
+{
+  parent->commit_ric_rrc_config(ue_index);
+}
+
+void du_ue_ran_resource_updater_impl::discard_ric_rrc_config()
+{
+  parent->discard_ric_rrc_config(ue_index);
+}
+
 ///////////////////////////
 
 // Helper that removes the SRS and CG configurations from the default serving cell configuration. The SRS resource
@@ -395,7 +411,10 @@ du_ran_resource_manager_impl::update_context(du_ue_index_t                      
   if (u.ue_cap_manager.summary().has_value()) {
     pdsch_res_mng.update_resources(ue_mcg.cell_group, *u.ue_cap_manager.summary());
     pusch_res_mng.update_resources(ue_mcg.cell_group, *u.ue_cap_manager.summary());
-    drx_res_mng.handle_ue_cap_update(ue_mcg.cell_group, u.ue_cap_manager.summary());
+    // A DRX that a RIC chose is the one of the UE: the DU does not derive it from the capabilities any more.
+    if (not ue_mcg.ric_rrc_cfg.drx.has_value()) {
+      drx_res_mng.handle_ue_cap_update(ue_mcg.cell_group, u.ue_cap_manager.summary());
+    }
     if (ue_mcg.cell_group.cells.contains(SERVING_PCELL_IDX)) {
       pucch_res_mng.update_resources(ue_mcg.cell_group.cells.at(SERVING_PCELL_IDX), *u.ue_cap_manager.summary());
       csi_res_mng.update_resources(
@@ -417,9 +436,17 @@ du_ran_resource_manager_impl::update_context(du_ue_index_t                      
   resp.failed_drbs.insert(
       resp.failed_drbs.end(), bearer_resp.drbs_failed_to_mod.begin(), bearer_resp.drbs_failed_to_mod.end());
 
-  // > Allocate or deallocate Configured Grant resources based on DRB presence.
+  // > Keep the RRC configuration that a RIC chose. A choice that the PCell or the UE no longer supports is dropped.
+  if (not ue_mcg.ric_rrc_cfg.empty()) {
+    error_type<std::string> ric_outcome = apply_ric_rrc_choices(ue_mcg, u.ue_cap_manager.summary(), false);
+    (void)ric_outcome;
+  }
+
+  // > Allocate or deallocate Configured Grant resources based on DRB presence, unless a RIC released the configured
+  // > grant of the UE.
   if (ue_mcg.cell_group.cells.contains(SERVING_PCELL_IDX)) {
-    const bool has_drbs = not ue_mcg.drbs.empty();
+    const bool cg_released_by_ric = ue_mcg.ric_rrc_cfg.configured_grant == false;
+    const bool has_drbs           = not ue_mcg.drbs.empty() and not cg_released_by_ric;
     const bool cg_was_active =
         ue_mcg.cell_group.cells.at(SERVING_PCELL_IDX).serv_cell_cfg.ul_config.has_value() and
         ue_mcg.cell_group.cells.at(SERVING_PCELL_IDX).serv_cell_cfg.ul_config->init_ul_bwp.cg_cfg.has_value();
@@ -471,8 +498,15 @@ void du_ran_resource_manager_impl::deallocate_context(du_ue_index_t ue_index)
   du_ue_resource_config& ue_mcg      = ue_res.cg_cfg;
   const du_cell_index_t  pcell_index = ue_res.counted_cell_index;
 
+  // A pending RIC preparation returns what it reserved.
+  discard_ric_rrc_config(ue_index);
   ra_res_alloc.deallocate_cfra_resources(ue_mcg);
-  drx_res_mng.handle_ue_removal(ue_mcg.cell_group);
+  if (ue_mcg.ric_rrc_cfg.drx.has_value()) {
+    // A DRX that a RIC chose holds no offset of the pool.
+    ue_mcg.cell_group.mcg_cfg.drx_cfg.reset();
+  } else {
+    drx_res_mng.handle_ue_removal(ue_mcg.cell_group);
+  }
 
   // Each deallocation removes the cell from the list.
   while (not ue_mcg.cell_group.cells.empty()) {
@@ -494,6 +528,257 @@ void du_ran_resource_manager_impl::ue_config_applied(du_ue_index_t ue_index)
 
   // We can remove previously used CFRA resources, if any.
   ra_res_alloc.deallocate_cfra_resources(ue_mcg);
+}
+
+/// Returns true if the DRX configuration respects the value sets of TS 38.331, DRX-Config.
+static bool is_valid_drx_config(const drx_config& drx)
+{
+  const auto contains = [](auto values, auto value) {
+    return std::find(values.begin(), values.end(), value) != values.end();
+  };
+  return contains(drx_helper::valid_long_cycle_values(), drx.long_cycle) and drx.long_start_offset.count() >= 0 and
+         drx.long_start_offset < drx.long_cycle and
+         contains(drx_helper::valid_on_duration_timer_values(), drx.on_duration_timer) and
+         drx.on_duration_timer <= drx.long_cycle and
+         contains(drx_helper::valid_inactivity_timer_values(), drx.inactivity_timer) and
+         contains(drx_helper::valid_retx_timer_values(), drx.retx_timer_dl) and
+         contains(drx_helper::valid_retx_timer_values(), drx.retx_timer_ul);
+}
+
+error_type<std::string>
+du_ran_resource_manager_impl::apply_ric_rrc_choices(du_ue_resource_config&                      cfg,
+                                                    const std::optional<ue_capability_summary>& caps,
+                                                    bool                                        strict)
+{
+  du_ue_ric_rrc_config& ric = cfg.ric_rrc_cfg;
+  if (not cfg.cell_group.cells.contains(SERVING_PCELL_IDX)) {
+    return make_unexpected(std::string{"The UE has no dedicated configuration"});
+  }
+  ue_cell_config&       pcell     = cfg.cell_group.cells.at(SERVING_PCELL_IDX);
+  const du_cell_index_t pcell_idx = pcell.serv_cell_cfg.cell_index;
+
+  // Refuses a choice in strict mode; otherwise drops it, so that the DU choice applies again.
+  std::string error;
+  const auto  unsupported = [&error, strict](auto& choice, const char* reason) {
+    if (strict) {
+      if (error.empty()) {
+        error = reason;
+      }
+    } else {
+      choice.reset();
+    }
+  };
+
+  // DRX. The UE has to support the long DRX cycle (TS 38.306, longDRX-Cycle), as for the DRX that the DU derives.
+  if (ric.drx.has_value() and ric.drx->has_value()) {
+    if (not is_valid_drx_config(**ric.drx)) {
+      unsupported(ric.drx, "The DRX parameters are out of the ranges of TS 38.331");
+    } else if (not caps.has_value() or not caps->long_drx_cycle_supported) {
+      unsupported(ric.drx, "The UE does not support the long DRX cycle");
+    }
+    if (not ric.drx.has_value()) {
+      // Dropped: DRX is released until the DU derives it again, as the RIC DRX holds no offset of the pool.
+      cfg.cell_group.mcg_cfg.drx_cfg.reset();
+    }
+  }
+  if (ric.drx.has_value()) {
+    cfg.cell_group.mcg_cfg.drx_cfg = *ric.drx;
+  }
+
+  // SR period. The UE keeps the SR resource and offset that the RRM reserved for it at the period of the cell, so a
+  // period of the UE has to be a multiple of the one of the cell for its SR occasions to stay among the reserved ones.
+  if (ric.sr_period.has_value()) {
+    const sr_periodicity cell_period = cell_rrm_cfgs[pcell_idx].pucch.sr_period;
+    const int            ue_slots    = static_cast<int>(*ric.sr_period);
+    const int            cell_slots  = static_cast<int>(cell_period);
+    if (ue_slots <= 0 or cell_slots <= 0 or ue_slots % cell_slots != 0) {
+      unsupported(ric.sr_period, "The SR period is not a multiple of the SR period of the cell");
+    }
+  }
+  if (ric.sr_period.has_value()) {
+    // The period of the cell is the default of the UE: it is not signalled as a period of the UE.
+    pcell.rrm.pucch.sr_period.reset();
+    if (*ric.sr_period != cell_rrm_cfgs[pcell_idx].pucch.sr_period) {
+      pcell.rrm.pucch.sr_period = *ric.sr_period;
+    }
+  } else {
+    pcell.rrm.pucch.sr_period.reset();
+  }
+
+  // PDSCH MCS table, which sets the CQI table. The UE has to support the modulation of the table (TS 38.306).
+  if (ric.mcs_table.has_value()) {
+    switch (*ric.mcs_table) {
+      case pdsch_mcs_table::qam64:
+        break;
+      case pdsch_mcs_table::qam256:
+        if (not caps.has_value() or not caps->pdsch_qam256_supported) {
+          unsupported(ric.mcs_table, "The UE does not support 256QAM on PDSCH");
+        }
+        break;
+      case pdsch_mcs_table::qam64LowSe:
+        if (not caps.has_value() or not caps->pdsch_qam64lowse_supported) {
+          unsupported(ric.mcs_table, "The UE does not support the low-SE 64QAM table on PDSCH");
+        }
+        break;
+      default:
+        unsupported(ric.mcs_table, "The MCS table is not supported");
+        break;
+    }
+  }
+  // A refused table is never written: the configuration helpers abort on a table that the DU does not serve.
+  if (ric.mcs_table.has_value() and error.empty()) {
+    du_pdsch_resource_manager::set_mcs_table(pcell, *ric.mcs_table);
+  }
+
+  // Configured grant: the cell has to configure one, and a UE gets one only with DRBs to carry.
+  if (ric.configured_grant == true) {
+    if (not cell_cfg_list[pcell_idx].ran.init_bwp.cg_cfg.has_value()) {
+      unsupported(ric.configured_grant, "The cell has no configured grant");
+    } else if (cfg.drbs.empty()) {
+      unsupported(ric.configured_grant, "The UE has no DRB for a configured grant");
+    }
+  }
+
+  if (not error.empty()) {
+    return make_unexpected(std::move(error));
+  }
+  return {};
+}
+
+expected<du_ue_resource_config, std::string>
+du_ran_resource_manager_impl::prepare_ric_rrc_config(du_ue_index_t ue_index, const du_ue_ric_rrc_config& ric_cfg)
+{
+  ocudu_assert(ue_res_pool.contains(ue_index), "This function should only be called for an already allocated UE");
+  ue_resource_context& u = ue_res_pool[ue_index];
+  if (u.ric_prepared.has_value()) {
+    return make_unexpected(std::string{"Another RIC change of the RRC configuration of the UE is pending"});
+  }
+
+  du_ue_resource_config next = u.cg_cfg;
+  if (ric_cfg.drx.has_value()) {
+    next.ric_rrc_cfg.drx = ric_cfg.drx;
+  }
+  if (ric_cfg.sr_period.has_value()) {
+    next.ric_rrc_cfg.sr_period = ric_cfg.sr_period;
+  }
+  if (ric_cfg.configured_grant.has_value()) {
+    next.ric_rrc_cfg.configured_grant = ric_cfg.configured_grant;
+  }
+  if (ric_cfg.mcs_table.has_value()) {
+    next.ric_rrc_cfg.mcs_table = ric_cfg.mcs_table;
+  }
+
+  error_type<std::string> outcome = apply_ric_rrc_choices(next, u.ue_cap_manager.summary(), true);
+  if (not outcome.has_value()) {
+    return make_unexpected(outcome.error());
+  }
+
+  // Configured grant of the new configuration.
+  if (ric_cfg.configured_grant.has_value()) {
+    ue_cell_config& pcell = next.cell_group.cells.at(SERVING_PCELL_IDX);
+    const bool      has_cg =
+        pcell.serv_cell_cfg.ul_config.has_value() and pcell.serv_cell_cfg.ul_config->init_ul_bwp.cg_cfg.has_value();
+    if (*ric_cfg.configured_grant and not has_cg) {
+      // Reserved now, so that the change that the UE receives is one that the DU can apply.
+      if (not cg_res_mng->build_ue_cg_config(pcell) or not pcell.serv_cell_cfg.ul_config.has_value() or
+          not pcell.serv_cell_cfg.ul_config->init_ul_bwp.cg_cfg.has_value()) {
+        return make_unexpected(std::string{"No configured grant resources left in the cell"});
+      }
+      u.ric_prepared_cg_reserved = true;
+    } else if (not *ric_cfg.configured_grant and has_cg) {
+      // The resources go back to the pool once the release is applied.
+      pcell.serv_cell_cfg.ul_config->init_ul_bwp.cg_cfg.reset();
+      pcell.init_bwp().ul.cg.reset();
+      next.cell_group.pcg_cfg.cs_rnti.reset();
+    }
+  }
+  u.ric_prepared = next;
+  return next;
+}
+
+/// Whether the PCell of the given UE configuration has a configured grant.
+static bool has_configured_grant(const du_ue_resource_config& cfg)
+{
+  if (not cfg.cell_group.cells.contains(SERVING_PCELL_IDX)) {
+    return false;
+  }
+  const ue_cell_config& pcell = cfg.cell_group.cells.at(SERVING_PCELL_IDX);
+  return pcell.serv_cell_cfg.ul_config.has_value() and pcell.serv_cell_cfg.ul_config->init_ul_bwp.cg_cfg.has_value();
+}
+
+void du_ran_resource_manager_impl::commit_ric_rrc_config(du_ue_index_t ue_index)
+{
+  ocudu_assert(ue_res_pool.contains(ue_index), "This function should only be called for an already allocated UE");
+  ue_resource_context& u = ue_res_pool[ue_index];
+  if (not u.ric_prepared.has_value()) {
+    return;
+  }
+  const du_ue_resource_config prepared = std::move(*u.ric_prepared);
+  const bool                  reserved = u.ric_prepared_cg_reserved;
+  u.ric_prepared.reset();
+  u.ric_prepared_cg_reserved = false;
+  du_ue_resource_config& cur = u.cg_cfg;
+  if (not cur.cell_group.cells.contains(SERVING_PCELL_IDX) or
+      not prepared.cell_group.cells.contains(SERVING_PCELL_IDX) or
+      cur.cell_group.cells.at(SERVING_PCELL_IDX).serv_cell_cfg.cell_index !=
+          prepared.cell_group.cells.at(SERVING_PCELL_IDX).serv_cell_cfg.cell_index) {
+    // The UE lost or changed its PCell since the preparation, which then no longer describes it: a reserved configured
+    // grant goes back to the pool of its cell.
+    if (reserved and prepared.cell_group.cells.contains(SERVING_PCELL_IDX)) {
+      ue_cell_config reserved_cell = prepared.cell_group.cells.at(SERVING_PCELL_IDX);
+      cg_res_mng->reset_ue_cg_config(reserved_cell);
+    }
+    return;
+  }
+  const du_ue_ric_rrc_config& ric = prepared.ric_rrc_cfg;
+
+  // DRX: an offset of the pool goes back to the pool once a RIC chose the DRX.
+  if (ric.drx.has_value() and not cur.ric_rrc_cfg.drx.has_value()) {
+    drx_res_mng.handle_ue_removal(cur.cell_group);
+  }
+
+  // Configured grant: the one that the preparation reserved, or the release of the one of the UE.
+  ue_cell_config&       cur_pcell = cur.cell_group.cells.at(SERVING_PCELL_IDX);
+  const ue_cell_config& new_pcell = prepared.cell_group.cells.at(SERVING_PCELL_IDX);
+  if (ric.configured_grant.has_value()) {
+    const bool cur_cg = has_configured_grant(cur);
+    const bool new_cg = has_configured_grant(prepared);
+    if (new_cg and not cur_cg and cur_pcell.serv_cell_cfg.ul_config.has_value()) {
+      cur_pcell.serv_cell_cfg.ul_config->init_ul_bwp.cg_cfg = new_pcell.serv_cell_cfg.ul_config->init_ul_bwp.cg_cfg;
+      cur_pcell.init_bwp().ul.cg                            = new_pcell.bwps[0].ul.cg;
+    } else if (new_cg and cur_cg) {
+      // The UE got a configured grant in the meantime: the reservation of the preparation is not needed.
+      if (reserved) {
+        ue_cell_config reserved_cell = new_pcell;
+        cg_res_mng->reset_ue_cg_config(reserved_cell);
+      }
+    } else if (not new_cg and cur_cg) {
+      cg_res_mng->reset_ue_cg_config(cur_pcell);
+      cur.cell_group.pcg_cfg.cs_rnti.reset();
+    }
+  }
+
+  cur.ric_rrc_cfg                 = ric;
+  error_type<std::string> outcome = apply_ric_rrc_choices(cur, u.ue_cap_manager.summary(), false);
+  (void)outcome;
+}
+
+void du_ran_resource_manager_impl::discard_ric_rrc_config(du_ue_index_t ue_index)
+{
+  if (not ue_res_pool.contains(ue_index) or not ue_res_pool[ue_index].ric_prepared.has_value()) {
+    return;
+  }
+  du_ue_resource_config prepared = std::move(*ue_res_pool[ue_index].ric_prepared);
+  const bool            reserved = ue_res_pool[ue_index].ric_prepared_cg_reserved;
+  ue_res_pool[ue_index].ric_prepared.reset();
+  ue_res_pool[ue_index].ric_prepared_cg_reserved = false;
+  if (not prepared.cell_group.cells.contains(SERVING_PCELL_IDX)) {
+    return;
+  }
+  if (reserved) {
+    // Returns the configured grant that the preparation reserved.
+    cg_res_mng->reset_ue_cg_config(prepared.cell_group.cells.at(SERVING_PCELL_IDX));
+  }
 }
 
 error_type<std::string> du_ran_resource_manager_impl::allocate_cell_resources(du_ue_index_t     ue_index,

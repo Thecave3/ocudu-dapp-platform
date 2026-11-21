@@ -14,6 +14,7 @@ set(SOURCES
         f1ap_cu_positioning_measurement_procedure_test.cpp
         f1ap_cu_trp_information_exchange_procedure_test.cpp
         f1ap_cu_ue_context_test.cpp
+        f1ap_cu_ue_context_modification_required_test.cpp
         f1ap_cu_ue_context_setup_procedure_test.cpp
         f1ap_cu_ue_context_modification_procedure_test.cpp
         f1ap_cu_ue_context_release_procedure_test.cpp

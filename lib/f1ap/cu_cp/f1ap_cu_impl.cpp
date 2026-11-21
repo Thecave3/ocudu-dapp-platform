@@ -288,6 +288,9 @@ void f1ap_cu_impl::handle_initiating_message(const asn1::f1ap::init_msg_s& msg)
     case asn1::f1ap::f1ap_elem_procs_o::init_msg_c::types_opts::options::access_success:
       handle_access_success(msg.value.access_success());
       break;
+    case asn1::f1ap::f1ap_elem_procs_o::init_msg_c::types_opts::options::ue_context_mod_required:
+      handle_ue_context_modification_required(msg.value.ue_context_mod_required());
+      break;
     case asn1::f1ap::f1ap_elem_procs_o::init_msg_c::types_opts::options::gnb_du_cfg_upd:
       handle_du_cfg_update(msg.value.gnb_du_cfg_upd());
       break;
@@ -512,6 +515,82 @@ void f1ap_cu_impl::handle_ue_context_release_request(const asn1::f1ap::ue_contex
   req.cause    = asn1_to_cause(msg->cause);
 
   du_processor_notifier.on_du_initiated_ue_context_release_request(req);
+}
+
+void f1ap_cu_impl::handle_ue_context_modification_required(const asn1::f1ap::ue_context_mod_required_s& msg)
+{
+  const gnb_cu_ue_f1ap_id_t cu_ue_id = int_to_gnb_cu_ue_f1ap_id(msg->gnb_cu_ue_f1ap_id);
+  if (!ue_ctxt_list.contains(cu_ue_id)) {
+    logger.warning("cu_ue={} du_ue={}: Dropping \"UEContextModificationRequired\". UE context does not exist",
+                   msg->gnb_cu_ue_f1ap_id,
+                   msg->gnb_du_ue_f1ap_id);
+    // [TS 38.473, 10.4] A UE associated message with an unknown or inconsistent pair of UE F1AP IDs is answered with
+    // an Error Indication.
+    f1ap_message err;
+    err.pdu.set_init_msg().load_info_obj(ASN1_F1AP_ID_ERROR_IND);
+    auto& ind                      = err.pdu.init_msg().value.error_ind();
+    ind->transaction_id            = 0;
+    ind->gnb_cu_ue_f1ap_id_present = true;
+    ind->gnb_cu_ue_f1ap_id         = msg->gnb_cu_ue_f1ap_id;
+    ind->gnb_du_ue_f1ap_id_present = true;
+    ind->gnb_du_ue_f1ap_id         = msg->gnb_du_ue_f1ap_id;
+    ind->cause_present             = true;
+    ind->cause.set_radio_network().value =
+        asn1::f1ap::cause_radio_network_opts::unknown_or_inconsistent_pair_of_ue_f1ap_id;
+    tx_pdu_notifier.on_new_message(err);
+    return;
+  }
+
+  f1ap_ue_context& ue_ctxt = ue_ctxt_list[cu_ue_id];
+  if (ue_ctxt.marked_for_release) {
+    ue_ctxt.logger.log_debug("\"UeContextModificationRequired\" refused. UE context release procedure has started");
+    f1ap_ue_context_modification_required_outcome outcome;
+    outcome.ue_index  = ue_ctxt.ue_ids.ue_index;
+    outcome.confirmed = false;
+    outcome.cause     = f1ap_cause_radio_network_t::interaction_with_other_proc;
+    handle_ue_context_modification_required_outcome(outcome);
+    return;
+  }
+
+  ue_ctxt.logger.log_debug("Received \"UeContextModificationRequired\"");
+
+  f1ap_ue_context_modification_required req;
+  req.ue_index = ue_ctxt.ue_ids.ue_index;
+  req.cause    = asn1_to_cause(msg->cause);
+  if (msg->du_to_cu_rrc_info_present) {
+    req.du_to_cu_rrc_info.cell_group_cfg = msg->du_to_cu_rrc_info.cell_group_cfg.copy();
+    req.du_to_cu_rrc_info.meas_gap_cfg   = msg->du_to_cu_rrc_info.meas_gap_cfg.copy();
+  }
+  du_processor_notifier.on_du_initiated_ue_context_modification_required(req);
+}
+
+void f1ap_cu_impl::handle_ue_context_modification_required_outcome(
+    const f1ap_ue_context_modification_required_outcome& outcome)
+{
+  if (!ue_ctxt_list.contains(outcome.ue_index)) {
+    logger.warning("ue={}: Dropping the answer to \"UEContextModificationRequired\". UE context does not exist",
+                   outcome.ue_index);
+    return;
+  }
+  f1ap_ue_context& ue_ctxt = ue_ctxt_list[outcome.ue_index];
+  if (not ue_ctxt.ue_ids.du_ue_f1ap_id.has_value()) {
+    return;
+  }
+
+  f1ap_message msg;
+  if (outcome.confirmed) {
+    msg.pdu.set_successful_outcome().load_info_obj(ASN1_F1AP_ID_UE_CONTEXT_MOD_REQUIRED);
+    auto& confirm              = msg.pdu.successful_outcome().value.ue_context_mod_confirm();
+    confirm->gnb_cu_ue_f1ap_id = to_underlying(ue_ctxt.ue_ids.cu_ue_f1ap_id);
+    confirm->gnb_du_ue_f1ap_id = to_underlying(*ue_ctxt.ue_ids.du_ue_f1ap_id);
+  } else {
+    msg.pdu.set_unsuccessful_outcome().load_info_obj(ASN1_F1AP_ID_UE_CONTEXT_MOD_REQUIRED);
+    auto& refuse              = msg.pdu.unsuccessful_outcome().value.ue_context_mod_refuse();
+    refuse->gnb_cu_ue_f1ap_id = to_underlying(ue_ctxt.ue_ids.cu_ue_f1ap_id);
+    refuse->gnb_du_ue_f1ap_id = to_underlying(*ue_ctxt.ue_ids.du_ue_f1ap_id);
+    refuse->cause             = cause_to_asn1(outcome.cause);
+  }
+  tx_pdu_notifier.on_new_message(msg);
 }
 
 void f1ap_cu_impl::handle_successful_outcome(const asn1::f1ap::successful_outcome_s& outcome)

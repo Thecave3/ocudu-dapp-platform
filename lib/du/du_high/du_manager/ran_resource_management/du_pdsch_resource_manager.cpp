@@ -27,6 +27,11 @@ static void set_cqi_table(ue_cell_config& cell_cfg, pdsch_mcs_table mcs_table)
   }
 }
 
+void du_pdsch_resource_manager::set_mcs_table(ue_cell_config& cell_cfg, pdsch_mcs_table mcs_table)
+{
+  cell_cfg.rrm.pdsch.mcs_table = mcs_table;
+  set_cqi_table(cell_cfg, mcs_table);
+}
 du_pdsch_resource_manager::du_pdsch_resource_manager(span<const du_cell_config> cell_cfg_list_,
                                                      const du_test_mode_config& test_cfg_) :
   cell_cfg_list(cell_cfg_list_), test_cfg(test_cfg_)

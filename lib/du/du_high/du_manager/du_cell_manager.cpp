@@ -444,11 +444,14 @@ void du_cell_manager::notify_param_report() const
   }
 
   du_param_report report;
+  report.gnb_du_id   = cfg.ran.gnb_du_id;
+  report.gnb_du_name = cfg.ran.gnb_du_name;
   for (const auto& cell : cells) {
     const du_cell_config& cell_cfg = cell->cfg;
     du_cell_param_report& out      = report.cells.emplace_back();
     out.nr_cgi                     = cell_cfg.nr_cgi;
     out.state                      = to_reported_state(cell->state);
+    out.admin_state                = cell->admin_state;
     out.pci                        = cell_cfg.ran.pci;
     out.tac                        = cell_cfg.tac;
     out.dl_carrier                 = cell_cfg.ran.dl_carrier;

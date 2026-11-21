@@ -6,7 +6,9 @@
 set(SOURCES
         du_stop_procedure.cpp
         du_cell_stop_procedure.cpp
+        du_cell_admin_state_procedure.cpp
         du_ue_ric_configuration_procedure.cpp
+        du_ue_rrc_config_change_procedure.cpp
         du_param_config_procedure.cpp
         du_mac_ntn_param_update_procedure.cpp
         du_pws_broadcast_procedure.cpp

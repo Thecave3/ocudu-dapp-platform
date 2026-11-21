@@ -12,12 +12,15 @@
 #include "ocudu/f1u/du/f1u_config.h"
 #include "ocudu/mac/mac_cell_group_config.h"
 #include "ocudu/mac/mac_lc_config.h"
+#include "ocudu/ran/drx_config.h"
 #include "ocudu/ran/logical_channel/lcid.h"
 #include "ocudu/ran/meas_gap_config.h"
+#include "ocudu/ran/pdsch/pdsch_mcs.h"
 #include "ocudu/ran/physical_cell_group.h"
 #include "ocudu/ran/qos/qos_parameters.h"
 #include "ocudu/ran/rb_id.h"
 #include "ocudu/ran/s_nssai.h"
+#include "ocudu/ran/sr_configuration.h"
 #include "ocudu/rlc/rlc_config.h"
 #include "ocudu/scheduler/scheduler_configurator.h"
 
@@ -61,6 +64,28 @@ struct cfra_config {
   unsigned preamble_id;
 };
 
+/// \brief RRC configuration of a UE that a RIC chose through the DU (E2SM-RC CONTROL style 2, actions 1, 2, 4 and 5).
+///
+/// The DU keeps it over the UE configuration updates that the gNB-CU requests: the resource managers apply it after
+/// their own choices. A field that is absent leaves the choice to the DU.
+struct du_ue_ric_rrc_config {
+  /// DRX of the UE. Present once a RIC chose it; an empty inner value is a released DRX. The DRX offset that the DU
+  /// allocates from its pool is returned to the pool once a RIC chose the DRX.
+  std::optional<std::optional<drx_config>> drx;
+  /// SR period of the UE, a multiple of the SR period of the cell.
+  std::optional<sr_periodicity> sr_period;
+  /// Whether the UE has a configured grant: true to configure one from the pool of the cell, false to release it.
+  std::optional<bool> configured_grant;
+  /// PDSCH MCS table of the UE, which sets the CQI table of its CSI reports (TS 38.214, Table 5.2.2.1-[1-4]).
+  std::optional<pdsch_mcs_table> mcs_table;
+
+  bool empty() const
+  {
+    return not drx.has_value() and not sr_period.has_value() and not configured_grant.has_value() and
+           not mcs_table.has_value();
+  }
+};
+
 /// Maximum number of PRS frequency layers of a LocationMeasurementInfo, as per TS 38.331 NR-PRS-MeasurementInfoList.
 constexpr unsigned MAX_NOF_PRS_FREQ_LAYERS = 4;
 
@@ -81,6 +106,8 @@ struct du_ue_resource_config {
   std::optional<cfra_config> cfra;
   /// Whether the UE accepts a Differential Koffset MAC CE, as per TS 38.321, Section 5.18.24.
   bool ue_specific_koffset_supported = false;
+  /// RRC configuration of the UE that a RIC chose, which the DU keeps over later updates.
+  du_ue_ric_rrc_config ric_rrc_cfg;
 };
 
 } // namespace odu
