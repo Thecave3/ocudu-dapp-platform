@@ -81,6 +81,12 @@ public:
   bool supports_device_grid_regions(const ru_compression_params& params) const override;
 
   // See interface for documentation.
+  uint64_t get_nof_payload_handovers(const ru_compression_params& params) const override;
+
+  // See interface for documentation.
+  bool payload_handovers_finished(const ru_compression_params& params, uint64_t count) const override;
+
+  // See interface for documentation.
   bool compress_device_grid_regions(span<const device_grid_compression_region> regions,
                                     const resource_grid_reader&                grid,
                                     const ru_compression_params&               params) override;

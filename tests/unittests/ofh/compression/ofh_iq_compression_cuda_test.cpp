@@ -2,6 +2,7 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 // SPDX-License-Identifier: BSD-3-Clause-Open-MPI
 
+#include "cuda_gpu_wait_timeout.h"
 #include "iq_compression_cuda.h"
 #include "ofh_compression.h"
 #include "phy_acceleration_resource_grid_factory.h"
@@ -9,6 +10,7 @@
 #include "ocudu/ofh/compression/compression_factory.h"
 #include "ocudu/ofh/compression/compression_properties.h"
 #include "ocudu/phy/support/resource_grid_reader.h"
+#include "ocudu/support/math/math_utils.h"
 #include "gtest/gtest.h"
 #include <algorithm>
 #include <array>
@@ -16,6 +18,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
 #include <cuda.h>
 #include <cuda_runtime.h>
 #include <functional>
@@ -23,6 +26,7 @@
 #include <random>
 #include <string>
 #include <thread>
+#include <unistd.h>
 
 using namespace ocudu;
 
@@ -1878,17 +1882,28 @@ TEST(ofh_iq_compression_cuda_test, cuda_direct_grid_respects_configured_concurre
                                   ofh::iq_decompressor_preallocation_config{.max_nof_ports = 1, .max_nof_symbols = 1});
   ASSERT_NE(cuda_decompressor, nullptr);
 
+  // The single handle is reclaimed outside the calling thread, so a warm-up call can find it still in flight from the
+  // previous one. Warm-up calls retry until the handle is back.
+  auto warm_up = [&](resource_grid& grid) {
+    auto                         deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    ofh::iq_decompression_result result   = ofh::iq_decompression_result::resource_unavailable;
+    while ((result == ofh::iq_decompression_result::resource_unavailable) &&
+           (std::chrono::steady_clock::now() < deadline)) {
+      result = cuda_decompressor->decompress_to_resource_grid(grid.get_writer(), 0, 0, 0, nof_prbs, compressed, params);
+      if (result == ofh::iq_decompression_result::resource_unavailable) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      }
+    }
+    return ofh::is_iq_decompression_success(result);
+  };
+
   // Prime lazy CUDA module loading before introducing the stream gate.
-  ASSERT_EQ(
-      cuda_decompressor->decompress_to_resource_grid(ready_grid->get_writer(), 0, 0, 0, nof_prbs, compressed, params),
-      ofh::iq_decompression_result::success);
+  ASSERT_TRUE(warm_up(*ready_grid));
   ASSERT_TRUE(ready_grid->get_writer().synchronize_device_grid_mapping());
   // As in every receive slot, a GPU producer writes the grid before any device reader. On a discrete GPU, the
   // CUDA-visible grid refuses device reads of a managed grid that no GPU producer has written. Wait on the device
   // rather than through the grid, since a host wait would move the grid back to host memory.
-  ASSERT_EQ(
-      cuda_decompressor->decompress_to_resource_grid(blocked_grid->get_writer(), 0, 0, 0, nof_prbs, compressed, params),
-      ofh::iq_decompression_result::success);
+  ASSERT_TRUE(warm_up(*blocked_grid));
   ASSERT_EQ(cudaDeviceSynchronize(), cudaSuccess);
   // Handle reclamation intentionally runs outside the calling thread. Let the helper observe the completed warm-up
   // before this one-handle test introduces a blocked stream.
@@ -2253,12 +2268,33 @@ TEST_P(ofh_iq_compression_cuda_test, cuda_compressor_device_grid_regions_match_c
       ofh::create_iq_compressor(type, logger, iq_scale, std::nullopt, "cuda");
 
   const std::vector<region_layout> layouts = make_region_layouts(nof_ports, 0, nof_grid_symbols);
+
+  // Without registered payload memory, the region path is unavailable.
+  EXPECT_FALSE(cuda_compressor->supports_device_grid_regions({type, 16U}));
+
+  // Payload memory registered with the compressor, as the downlink transmitter registers its frame pool. The
+  // registration is declared after the memory, so that it is released first.
+  static constexpr size_t max_prb_size  = 64;
+  size_t                  total_nof_prbs = 0;
+  for (const region_layout& layout : layouts) {
+    total_nof_prbs += layout.nof_prbs;
+  }
+  const size_t page_size     = static_cast<size_t>(::sysconf(_SC_PAGESIZE));
+  const size_t payload_bytes = divide_ceil(total_nof_prbs * max_prb_size, page_size) * page_size;
+  std::unique_ptr<uint8_t, decltype(&std::free)> payload(
+      static_cast<uint8_t*>(std::aligned_alloc(page_size, payload_bytes)), std::free);
+  ASSERT_NE(payload, nullptr);
+  std::shared_ptr<void> registration =
+      cuda_compressor->register_payload_memory(span<uint8_t>(payload.get(), payload_bytes));
+  const bool registered = (registration != nullptr);
+  EXPECT_EQ(registered, ocudu_ofh_compression_device_writes_host_memory() != 0);
+
   for (unsigned data_width : {9U, 16U, 11U}) {
     ofh::ru_compression_params params;
     params.type                     = type;
     params.data_width               = data_width;
     const unsigned prb_size         = ofh::get_compressed_prb_size(params).value();
-    const bool     expected_support = (ocudu_ofh_compression_device_writes_host_memory() != 0) && (data_width != 11U);
+    const bool     expected_support = registered && (data_width != 11U);
     EXPECT_EQ(cuda_compressor->supports_device_grid_regions(params), expected_support) << "width=" << data_width;
     if (!expected_support) {
       std::vector<uint8_t>                               buffer(4 * prb_size);
@@ -2267,16 +2303,24 @@ TEST_P(ofh_iq_compression_cuda_test, cuda_compressor_device_grid_regions_match_c
       continue;
     }
 
-    std::vector<std::vector<uint8_t>>                outputs(layouts.size());
+    // A payload buffer outside the registered memory takes the other paths.
+    std::vector<uint8_t>                               unregistered(4 * prb_size);
+    std::array<ofh::device_grid_compression_region, 1> outside = {{{0, 0, 0, 4, unregistered}}};
+    EXPECT_FALSE(cuda_compressor->compress_device_grid_regions(outside, grid->get_reader(), params));
+
+    std::vector<span<uint8_t>>                       outputs;
     std::vector<ofh::device_grid_compression_region> regions;
-    for (unsigned i = 0; i != layouts.size(); ++i) {
-      outputs[i].assign(static_cast<size_t>(layouts[i].nof_prbs) * prb_size, 0x5a);
-      regions.push_back(
-          {layouts[i].port, layouts[i].symbol, layouts[i].start_prb, layouts[i].nof_prbs, span<uint8_t>(outputs[i])});
+    size_t                                           offset = 0;
+    for (const region_layout& layout : layouts) {
+      const size_t nof_bytes = static_cast<size_t>(layout.nof_prbs) * prb_size;
+      outputs.emplace_back(payload.get() + offset, nof_bytes);
+      offset += nof_bytes;
+      std::fill(outputs.back().begin(), outputs.back().end(), 0x5a);
+      regions.push_back({layout.port, layout.symbol, layout.start_prb, layout.nof_prbs, outputs.back()});
     }
     ASSERT_TRUE(cuda_compressor->compress_device_grid_regions(regions, grid->get_reader(), params));
     for (unsigned i = 0; i != layouts.size(); ++i) {
-      EXPECT_EQ(outputs[i],
+      EXPECT_EQ(std::vector<uint8_t>(outputs[i].begin(), outputs[i].end()),
                 compress_region_on_cpu(*cpu_compressor, host_grid, nof_grid_symbols, nof_subc, layouts[i], params))
           << ofh::to_string(type) << " width=" << data_width << " region=" << i;
     }
@@ -2468,4 +2512,471 @@ TEST_P(ofh_iq_compression_cuda_test, cuda_grid_batch_rejects_invalid_requests)
   ASSERT_EQ(cuda_decompressor->flush_resource_grid_decompressions(), ofh::iq_decompression_result::success);
   span<const cbf16_t> actual = grid->get_reader().get_view(0, 0);
   ASSERT_TRUE(std::equal(expected.begin(), expected.end(), actual.begin()));
+}
+
+namespace {
+
+/// A device grid whose producer is held back on the GPU: the grid-ready event of its producer stream completes only
+/// once release() writes the gate word, so every compression stream ordered after the producer is stuck until then.
+class stalled_grid_producer
+{
+public:
+  stalled_grid_producer(resource_grid& grid_, span<const cbf16_t> host_grid) : grid(grid_)
+  {
+    supported = (cudaStreamCreateWithFlags(&producer, cudaStreamNonBlocking) == cudaSuccess) &&
+                (cudaStreamCreateWithFlags(&releaser, cudaStreamNonBlocking) == cudaSuccess) &&
+                (cudaMalloc(&gate_word, sizeof(*gate_word)) == cudaSuccess) &&
+                (cudaMemset(gate_word, 0, sizeof(*gate_word)) == cudaSuccess);
+    if (!supported) {
+      return;
+    }
+    // Probe stream memory operations on a gate that is already open: a device without them cannot inject the stall.
+    uint32_t* open_gate = nullptr;
+    supported           = (cudaMalloc(&open_gate, sizeof(*open_gate)) == cudaSuccess) &&
+                (cudaMemset(open_gate, 0, sizeof(*open_gate)) == cudaSuccess) &&
+                (cuStreamWaitValue32(reinterpret_cast<CUstream>(producer),
+                                     reinterpret_cast<CUdeviceptr>(open_gate),
+                                     0U,
+                                     CU_STREAM_WAIT_VALUE_EQ) == CUDA_SUCCESS) &&
+                (cudaStreamSynchronize(producer) == cudaSuccess);
+    if (open_gate != nullptr) {
+      (void)cudaFree(open_gate);
+    }
+    if (!supported) {
+      return;
+    }
+    // The copy source must be page-locked: a copy from pageable memory waits for the (stalled) stream on the host.
+    supported = cudaMallocHost(&staging, host_grid.size() * sizeof(cbf16_t)) == cudaSuccess;
+    if (!supported) {
+      return;
+    }
+    std::copy(host_grid.begin(), host_grid.end(), staging);
+    // Producer: wait for the gate, then write the grid, as a stalled downlink producer would.
+    supported = grid.get_writer().prepare_device_grid_mapping(producer);
+    if (!supported) {
+      return;
+    }
+    const bool enqueued = (cuStreamWaitValue32(reinterpret_cast<CUstream>(producer),
+                                               reinterpret_cast<CUdeviceptr>(gate_word),
+                                               1U,
+                                               CU_STREAM_WAIT_VALUE_EQ) == CUDA_SUCCESS) &&
+                          (cudaMemcpyAsync(grid.get_writer().get_device_grid_bf16(),
+                                           staging,
+                                           host_grid.size() * sizeof(cbf16_t),
+                                           cudaMemcpyHostToDevice,
+                                           producer) == cudaSuccess);
+    supported = grid.get_writer().on_device_grid_mapping_enqueued(producer) && enqueued;
+  }
+
+  ~stalled_grid_producer()
+  {
+    release();
+    if (producer != nullptr) {
+      (void)cudaStreamSynchronize(producer);
+      (void)cudaStreamDestroy(producer);
+    }
+    if (releaser != nullptr) {
+      (void)cudaStreamDestroy(releaser);
+    }
+    if (gate_word != nullptr) {
+      (void)cudaFree(gate_word);
+    }
+    if (staging != nullptr) {
+      (void)cudaFreeHost(staging);
+    }
+  }
+
+  bool is_supported() const { return supported; }
+
+  /// Lets the producer (and everything queued after it) run.
+  void release()
+  {
+    if (released.exchange(true) || (gate_word == nullptr) || (releaser == nullptr)) {
+      return;
+    }
+    (void)cuStreamWriteValue32(reinterpret_cast<CUstream>(releaser),
+                               reinterpret_cast<CUdeviceptr>(gate_word),
+                               1U,
+                               CU_STREAM_WRITE_VALUE_DEFAULT);
+    (void)cudaStreamSynchronize(releaser);
+  }
+
+private:
+  resource_grid&    grid;
+  cudaStream_t      producer  = nullptr;
+  cudaStream_t      releaser  = nullptr;
+  uint32_t*         gate_word = nullptr;
+  cbf16_t*          staging   = nullptr;
+  bool              supported = false;
+  std::atomic<bool> released  = {false};
+};
+
+} // namespace
+
+/// A compression whose GPU work is stuck (here behind a stalled grid producer, as in a whole-device GPU stall) must not
+/// block the calling real-time thread beyond the GPU wait bound: the failed handle goes to the asynchronous reclaimer
+/// instead of being destroyed (which waits for the stream without a bound), and the compressor is quarantined, so that
+/// the next requests take the CPU path at once instead of waiting for the GPU again. Once the GPU work finishes, the
+/// reclaimer destroys the handle, the quarantine ends and the CUDA path is used again.
+///
+/// A watchdog opens the stall after a few seconds, so an implementation that waits for the stuck work fails the timing
+/// checks instead of hanging.
+TEST(ofh_iq_compression_cuda_test, gpu_stall_quarantines_without_blocking_the_caller)
+{
+  static constexpr unsigned   grid_nof_prbs    = 106;
+  static constexpr unsigned   nof_subc         = grid_nof_prbs * NOF_SUBCARRIERS_PER_RB;
+  static constexpr unsigned   nof_grid_symbols = 14;
+  static constexpr float      iq_scale         = 0.27F;
+  static constexpr auto       watchdog_delay   = std::chrono::seconds(4);
+  const ofh::compression_type type             = ofh::compression_type::BFP;
+  // BFP 9: the device-grid path stages its output in pinned memory, so the stuck copy cannot block the enqueue.
+  const ofh::ru_compression_params params{type, 9U};
+  const unsigned                   prb_size = ofh::get_compressed_prb_size(params).value();
+  ocudulog::basic_logger&          logger   = ocudulog::fetch_basic_logger("TEST", false);
+  // The bound of one GPU wait (OCUDU_CUDA_GPU_WAIT_TIMEOUT_US, 100 ms by default) plus scheduling slack.
+  const auto wait_bound = std::chrono::duration_cast<std::chrono::milliseconds>(ocudu_cuda_gpu_wait_timeout()) +
+                          std::chrono::milliseconds(900);
+  // A quarantined request does no GPU work at all.
+  const auto quarantined_bound = std::chrono::milliseconds(50);
+  auto       to_ms             = [](std::chrono::steady_clock::duration d) {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(d).count();
+  };
+
+  ASSERT_EQ(::setenv("OCUDU_DL_CUDA_VISIBLE_GRID", "managed", 1), 0);
+  std::shared_ptr<resource_grid_factory> grid_factory = create_phy_acceleration_resource_grid_factory(
+      create_resource_grid_factory(), phy_acceleration_resource_grid_direction::downlink, true);
+  ASSERT_EQ(::unsetenv("OCUDU_DL_CUDA_VISIBLE_GRID"), 0);
+
+  std::unique_ptr<ofh::iq_compressor> cpu_compressor =
+      ofh::create_iq_compressor(type, logger, iq_scale, std::nullopt, "generic");
+  std::unique_ptr<ofh::iq_compressor> cuda_compressor =
+      ofh::create_iq_compressor(type, logger, iq_scale, std::nullopt, "cuda");
+  ASSERT_NE(cuda_compressor, nullptr);
+  auto& cuda_impl = static_cast<ofh::iq_compression_cuda&>(*cuda_compressor);
+
+  // Payload memory for the region path (the downlink transmitter's path), where the device writes payloads directly.
+  const size_t page_size = static_cast<size_t>(::sysconf(_SC_PAGESIZE));
+  const size_t payload_bytes =
+      divide_ceil(static_cast<size_t>(grid_nof_prbs) * nof_grid_symbols * 64U, page_size) * page_size;
+  std::unique_ptr<uint8_t, decltype(&std::free)> payload(
+      static_cast<uint8_t*>(std::aligned_alloc(page_size, payload_bytes)), std::free);
+  ASSERT_NE(payload, nullptr);
+  std::shared_ptr<void> registration =
+      cuda_compressor->register_payload_memory(span<uint8_t>(payload.get(), payload_bytes));
+
+  // One stall per device-grid path: the symbol path and, where the device writes host memory, the region path.
+  enum class path { symbol, regions };
+  std::vector<path> paths = {path::symbol};
+  if (cuda_compressor->supports_device_grid_regions(params)) {
+    paths.push_back(path::regions);
+  }
+
+  // Warm up both paths on a grid that is not stalled. With lazy module loading, the first launch of a kernel loads its
+  // module, which waits for the device and therefore for the stall below; a running gNB launches warm kernels.
+  {
+    std::unique_ptr<resource_grid> warm_grid = grid_factory->create(1, nof_grid_symbols, nof_subc);
+    ASSERT_NE(warm_grid, nullptr);
+    const std::vector<cbf16_t> warm_iq = generate_iq(nof_grid_symbols * grid_nof_prbs);
+    cudaStream_t               stream  = nullptr;
+    ASSERT_EQ(cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking), cudaSuccess);
+    ASSERT_TRUE(warm_grid->get_writer().prepare_device_grid_mapping(stream));
+    ASSERT_EQ(cudaMemcpyAsync(warm_grid->get_writer().get_device_grid_bf16(),
+                              warm_iq.data(),
+                              warm_iq.size() * sizeof(cbf16_t),
+                              cudaMemcpyHostToDevice,
+                              stream),
+              cudaSuccess);
+    ASSERT_TRUE(warm_grid->get_writer().on_device_grid_mapping_enqueued(stream));
+    std::vector<uint8_t> warm_output(grid_nof_prbs * prb_size);
+    ASSERT_TRUE(
+        cuda_compressor->compress_device_symbol(warm_output, warm_grid->get_reader(), 0, 0, 0, grid_nof_prbs, params));
+    if (paths.size() > 1) {
+      std::array<ofh::device_grid_compression_region, 1> warm_region = {
+          {{0, 0, 0, grid_nof_prbs, span<uint8_t>(payload.get(), grid_nof_prbs * prb_size)}}};
+      ASSERT_TRUE(cuda_compressor->compress_device_grid_regions(warm_region, warm_grid->get_reader(), params));
+    }
+    ASSERT_EQ(cudaStreamSynchronize(stream), cudaSuccess);
+    ASSERT_EQ(cudaStreamDestroy(stream), cudaSuccess);
+  }
+
+  for (path tested : paths) {
+    SCOPED_TRACE((tested == path::symbol) ? "symbol path" : "region path");
+
+    std::unique_ptr<resource_grid> grid = grid_factory->create(1, nof_grid_symbols, nof_subc);
+    ASSERT_NE(grid, nullptr);
+    ASSERT_TRUE(grid->get_writer().supports_device_grid_mapping());
+    const std::vector<cbf16_t> host_grid = generate_iq(nof_grid_symbols * grid_nof_prbs);
+
+    // Regions: the 14 symbols of port 0 in one call, as the transmitter sends a slot.
+    const std::vector<region_layout>                 layouts = make_region_layouts(1, 0, nof_grid_symbols);
+    std::vector<ofh::device_grid_compression_region> regions;
+    {
+      size_t offset = 0;
+      for (const region_layout& layout : layouts) {
+        const size_t nof_bytes = static_cast<size_t>(layout.nof_prbs) * prb_size;
+        ASSERT_LE(offset + nof_bytes, payload_bytes);
+        regions.push_back({layout.port,
+                           layout.symbol,
+                           layout.start_prb,
+                           layout.nof_prbs,
+                           span<uint8_t>(payload.get() + offset, nof_bytes)});
+        offset += nof_bytes;
+      }
+    }
+    std::vector<uint8_t> symbol_output(grid_nof_prbs * prb_size);
+    auto                 compress_on_gpu = [&]() {
+      if (tested == path::symbol) {
+        return cuda_compressor->compress_device_symbol(
+            symbol_output, grid->get_reader(), 0, 0, 0, grid_nof_prbs, params);
+      }
+      return cuda_compressor->compress_device_grid_regions(regions, grid->get_reader(), params);
+    };
+
+    std::optional<stalled_grid_producer> stall;
+    stall.emplace(*grid, host_grid);
+    if (!stall->is_supported()) {
+      GTEST_SKIP() << "CUDA stream memory operations or device grid mapping are not supported by this device.";
+    }
+    std::atomic<bool> stop_watchdog = {false};
+    std::thread       watchdog([&]() {
+      const auto deadline = std::chrono::steady_clock::now() + watchdog_delay;
+      while (!stop_watchdog.load() && (std::chrono::steady_clock::now() < deadline)) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      }
+      stall->release();
+    });
+
+    const uint64_t quarantined_before = cuda_impl.get_nof_quarantined_requests();
+
+    // The stuck request fails within the GPU wait bound and quarantines the compressor.
+    auto start      = std::chrono::steady_clock::now();
+    bool compressed = compress_on_gpu();
+    auto elapsed    = std::chrono::steady_clock::now() - start;
+    EXPECT_FALSE(compressed) << "the request reported success for GPU work that never ran";
+    EXPECT_LT(to_ms(elapsed), wait_bound.count()) << "the request blocked for the stuck GPU work";
+    EXPECT_TRUE(cuda_impl.is_quarantined());
+    EXPECT_EQ(cuda_impl.get_nof_discarded_handles(), 1U);
+
+    // While quarantined, device-grid requests are refused and host-IQ requests take the CPU path, both at once.
+    start      = std::chrono::steady_clock::now();
+    compressed = compress_on_gpu();
+    elapsed    = std::chrono::steady_clock::now() - start;
+    EXPECT_FALSE(compressed);
+    EXPECT_LT(to_ms(elapsed), quarantined_bound.count());
+
+    const std::vector<cbf16_t> symbol_iq(host_grid.begin(), host_grid.begin() + nof_subc);
+    std::vector<uint8_t>       cpu_compressed(grid_nof_prbs * prb_size);
+    std::vector<uint8_t>       quarantined_compressed(grid_nof_prbs * prb_size);
+    cpu_compressor->compress(cpu_compressed, symbol_iq, params);
+    start = std::chrono::steady_clock::now();
+    cuda_compressor->compress(quarantined_compressed, symbol_iq, params);
+    elapsed = std::chrono::steady_clock::now() - start;
+    EXPECT_EQ(quarantined_compressed, cpu_compressed);
+    EXPECT_LT(to_ms(elapsed), quarantined_bound.count());
+    EXPECT_GE(cuda_impl.get_nof_quarantined_requests(), quarantined_before + 2U);
+
+    // The stall ends: the reclaimer destroys the handle and the quarantine ends without any further request.
+    stop_watchdog = true;
+    watchdog.join();
+    const auto recovery_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while ((cuda_impl.is_quarantined() || (cuda_impl.get_nof_discarded_handles() != 0)) &&
+           (std::chrono::steady_clock::now() < recovery_deadline)) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    ASSERT_FALSE(cuda_impl.is_quarantined()) << "the quarantine did not end after the GPU work finished";
+    ASSERT_EQ(cuda_impl.get_nof_discarded_handles(), 0U);
+
+    // Back on the GPU, with the CPU result.
+    ASSERT_TRUE(compress_on_gpu());
+    if (tested == path::symbol) {
+      EXPECT_EQ(symbol_output, cpu_compressed);
+    } else {
+      for (unsigned i = 0; i != layouts.size(); ++i) {
+        EXPECT_EQ(std::vector<uint8_t>(regions[i].output.begin(), regions[i].output.end()),
+                  compress_region_on_cpu(*cpu_compressor, host_grid, nof_grid_symbols, nof_subc, layouts[i], params))
+            << "region=" << i;
+      }
+    }
+    stall.reset();
+  }
+}
+
+/// Late GPU writes after a stall never reach caller memory that the caller may reuse.
+///
+/// The grid producer is stalled, so the compression kernels of a request stay queued past the GPU wait bound and the
+/// request fails. Then the caller goes on with later slots: it compresses them on the CPU into other payload memory
+/// (the quarantine refuses the GPU). When the stall is released, the queued kernels run.
+/// - Host-buffer path (BFP 16, which copied straight into the caller buffer before): the late copy lands in the
+///   staging buffer of the handle; the caller buffer, rewritten meanwhile, keeps the caller's data.
+/// - Region path: the kernels write the payload buffers in place, so the request reports a payload handover; the
+///   handover is reported unfinished until the stalled work has finished, and only then may the caller reuse the
+///   buffers. The later slots' payloads, in other memory, are untouched.
+TEST(ofh_iq_compression_cuda_test, late_gpu_writes_never_reach_reused_caller_buffers)
+{
+  static constexpr unsigned   grid_nof_prbs    = 106;
+  static constexpr unsigned   nof_subc         = grid_nof_prbs * NOF_SUBCARRIERS_PER_RB;
+  static constexpr unsigned   nof_grid_symbols = 14;
+  static constexpr float      iq_scale         = 0.27F;
+  static constexpr uint8_t    caller_fill      = 0x5a;
+  const ofh::compression_type type             = ofh::compression_type::BFP;
+  ocudulog::basic_logger&     logger           = ocudulog::fetch_basic_logger("TEST", false);
+
+  ASSERT_EQ(::setenv("OCUDU_DL_CUDA_VISIBLE_GRID", "managed", 1), 0);
+  std::shared_ptr<resource_grid_factory> grid_factory = create_phy_acceleration_resource_grid_factory(
+      create_resource_grid_factory(), phy_acceleration_resource_grid_direction::downlink, true);
+  ASSERT_EQ(::unsetenv("OCUDU_DL_CUDA_VISIBLE_GRID"), 0);
+
+  std::unique_ptr<ofh::iq_compressor> cpu_compressor =
+      ofh::create_iq_compressor(type, logger, iq_scale, std::nullopt, "generic");
+  std::unique_ptr<ofh::iq_compressor> cuda_compressor =
+      ofh::create_iq_compressor(type, logger, iq_scale, std::nullopt, "cuda");
+  ASSERT_NE(cuda_compressor, nullptr);
+  auto& cuda_impl = static_cast<ofh::iq_compression_cuda&>(*cuda_compressor);
+
+  // Two payload areas in registered memory: the one of the stalled slot and the one of the later slots.
+  const size_t page_size = static_cast<size_t>(::sysconf(_SC_PAGESIZE));
+  const size_t area_bytes =
+      divide_ceil(static_cast<size_t>(grid_nof_prbs) * nof_grid_symbols * 64U, page_size) * page_size;
+  std::unique_ptr<uint8_t, decltype(&std::free)> payload(
+      static_cast<uint8_t*>(std::aligned_alloc(page_size, 2 * area_bytes)), std::free);
+  ASSERT_NE(payload, nullptr);
+  std::shared_ptr<void> registration =
+      cuda_compressor->register_payload_memory(span<uint8_t>(payload.get(), 2 * area_bytes));
+  const span<uint8_t> stalled_area(payload.get(), area_bytes);
+  const span<uint8_t> later_area(payload.get() + area_bytes, area_bytes);
+
+  enum class path { host_buffer, regions };
+  std::vector<path> paths = {path::host_buffer};
+  if (cuda_compressor->supports_device_grid_regions({type, 9U})) {
+    paths.push_back(path::regions);
+  }
+
+  for (path tested : paths) {
+    SCOPED_TRACE((tested == path::host_buffer) ? "host-buffer path" : "region path");
+    // BFP 16 used a direct copy into the caller buffer; the region path needs a width with a batched kernel.
+    const ofh::ru_compression_params params{type, (tested == path::host_buffer) ? 16U : 9U};
+    const unsigned                   prb_size = ofh::get_compressed_prb_size(params).value();
+
+    std::unique_ptr<resource_grid> grid = grid_factory->create(1, nof_grid_symbols, nof_subc);
+    ASSERT_NE(grid, nullptr);
+    const std::vector<cbf16_t> host_grid = generate_iq(nof_grid_symbols * grid_nof_prbs);
+
+    // Regions of one slot: the 14 symbols of port 0, in a given payload area.
+    const std::vector<region_layout> layouts      = make_region_layouts(1, 0, nof_grid_symbols);
+    auto                             make_regions = [&](span<uint8_t> area) {
+      std::vector<ofh::device_grid_compression_region> regions;
+      size_t                                           offset = 0;
+      for (const region_layout& layout : layouts) {
+        const size_t nof_bytes = static_cast<size_t>(layout.nof_prbs) * prb_size;
+        regions.push_back(
+            {layout.port, layout.symbol, layout.start_prb, layout.nof_prbs, area.subspan(offset, nof_bytes)});
+        offset += nof_bytes;
+      }
+      return regions;
+    };
+    const std::vector<ofh::device_grid_compression_region> stalled_regions = make_regions(stalled_area);
+    const std::vector<ofh::device_grid_compression_region> later_regions   = make_regions(later_area);
+    std::vector<uint8_t>                                   caller_buffer(grid_nof_prbs * prb_size);
+
+    // Warm the kernels up on a grid that is not stalled (lazy module loading waits for the device).
+    {
+      std::unique_ptr<resource_grid> warm_grid = grid_factory->create(1, nof_grid_symbols, nof_subc);
+      cudaStream_t                   stream    = nullptr;
+      ASSERT_EQ(cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking), cudaSuccess);
+      ASSERT_TRUE(warm_grid->get_writer().prepare_device_grid_mapping(stream));
+      ASSERT_EQ(cudaMemcpyAsync(warm_grid->get_writer().get_device_grid_bf16(),
+                                host_grid.data(),
+                                host_grid.size() * sizeof(cbf16_t),
+                                cudaMemcpyHostToDevice,
+                                stream),
+                cudaSuccess);
+      ASSERT_TRUE(warm_grid->get_writer().on_device_grid_mapping_enqueued(stream));
+      if (tested == path::host_buffer) {
+        ASSERT_TRUE(cuda_compressor->compress_device_symbol(
+            caller_buffer, warm_grid->get_reader(), 0, 0, 0, grid_nof_prbs, params));
+      } else {
+        ASSERT_TRUE(cuda_compressor->compress_device_grid_regions(later_regions, warm_grid->get_reader(), params));
+      }
+      ASSERT_EQ(cudaStreamSynchronize(stream), cudaSuccess);
+      ASSERT_EQ(cudaStreamDestroy(stream), cudaSuccess);
+    }
+
+    std::optional<stalled_grid_producer> stall;
+    stall.emplace(*grid, host_grid);
+    if (!stall->is_supported()) {
+      GTEST_SKIP() << "CUDA stream memory operations or device grid mapping are not supported by this device.";
+    }
+    std::atomic<bool> stop_watchdog = {false};
+    std::thread       watchdog([&]() {
+      const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(4);
+      while (!stop_watchdog.load() && (std::chrono::steady_clock::now() < deadline)) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      }
+      stall->release();
+    });
+
+    const uint64_t handovers_before = cuda_compressor->get_nof_payload_handovers(params);
+
+    // The stalled slot: the request fails with its kernels still queued, within the GPU wait bound.
+    const auto start = std::chrono::steady_clock::now();
+    if (tested == path::host_buffer) {
+      EXPECT_FALSE(
+          cuda_compressor->compress_device_symbol(caller_buffer, grid->get_reader(), 0, 0, 0, grid_nof_prbs, params));
+      // Host-buffer requests write no caller memory from the device: no handover.
+      EXPECT_EQ(cuda_compressor->get_nof_payload_handovers(params), handovers_before);
+    } else {
+      std::fill(stalled_area.begin(), stalled_area.end(), caller_fill);
+      EXPECT_FALSE(cuda_compressor->compress_device_grid_regions(stalled_regions, grid->get_reader(), params));
+      EXPECT_EQ(cuda_compressor->get_nof_payload_handovers(params), handovers_before + 1);
+    }
+    EXPECT_LT(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count(),
+              (std::chrono::duration_cast<std::chrono::milliseconds>(ocudu_cuda_gpu_wait_timeout()) +
+               std::chrono::milliseconds(900))
+                  .count())
+        << "the request blocked for the stalled work";
+    const uint64_t handovers = cuda_compressor->get_nof_payload_handovers(params);
+    EXPECT_TRUE(cuda_impl.is_quarantined());
+    if (tested == path::regions) {
+      EXPECT_FALSE(cuda_compressor->payload_handovers_finished(params, handovers))
+          << "the handover was reported finished while its kernels were still queued";
+    }
+
+    // The caller goes on with later slots, on the CPU (the GPU is refused), in its own memory.
+    std::fill(caller_buffer.begin(), caller_buffer.end(), caller_fill);
+    std::vector<std::vector<uint8_t>> later_expected;
+    for (const ofh::device_grid_compression_region& region : later_regions) {
+      EXPECT_FALSE(cuda_compressor->compress_device_grid_regions(
+          span<const ofh::device_grid_compression_region>(&region, 1), grid->get_reader(), params));
+      const size_t offset = (static_cast<size_t>(region.symbol) * nof_subc) + region.start_prb * NOF_SUBCARRIERS_PER_RB;
+      cpu_compressor->compress(region.output,
+                               span<const cbf16_t>(host_grid).subspan(offset, region.nof_prbs * NOF_SUBCARRIERS_PER_RB),
+                               params);
+      later_expected.emplace_back(region.output.begin(), region.output.end());
+    }
+
+    // The stall ends; wait until the compressor has seen the stalled work finish.
+    stop_watchdog = true;
+    watchdog.join();
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while ((cuda_impl.is_quarantined() || !cuda_compressor->payload_handovers_finished(params, handovers)) &&
+           (std::chrono::steady_clock::now() < deadline)) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    ASSERT_FALSE(cuda_impl.is_quarantined());
+    ASSERT_TRUE(cuda_compressor->payload_handovers_finished(params, handovers));
+    stall.reset();
+
+    // Nothing the caller wrote after the failed request was overwritten by the late GPU work.
+    EXPECT_TRUE(std::all_of(caller_buffer.begin(), caller_buffer.end(), [](uint8_t v) { return v == caller_fill; }))
+        << "the late copy of the stalled request overwrote the caller buffer";
+    for (unsigned i = 0; i != later_regions.size(); ++i) {
+      EXPECT_EQ(std::vector<uint8_t>(later_regions[i].output.begin(), later_regions[i].output.end()), later_expected[i])
+          << "region=" << i;
+    }
+    if (tested == path::regions) {
+      // The stalled kernels did write the buffers they were handed: those are the ones the caller had to keep.
+      EXPECT_FALSE(std::all_of(stalled_area.begin(), stalled_area.end(), [](uint8_t v) { return v == caller_fill; }))
+          << "the stalled kernels never wrote their payloads (the test did not exercise a late write)";
+    }
+  }
 }

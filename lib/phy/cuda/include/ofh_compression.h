@@ -48,6 +48,13 @@ void  ocudu_ofh_compression_destroy(ocudu_ofh_compression_handle_t* handle);
 void* ocudu_ofh_compression_get_stream(ocudu_ofh_compression_handle_t* handle);
 /// Returns 1 when all work enqueued on the handle has completed, 0 while work is pending and -1 on a CUDA error.
 int ocudu_ofh_compression_query_completion(ocudu_ofh_compression_handle_t* handle);
+/// \brief Returns, without waiting, 1 when the stream of the handle has no pending work, 0 while it has and -1 on a
+/// CUDA error.
+///
+/// Unlike ocudu_ofh_compression_query_completion(), it ignores the completion flag of the last asynchronous request and
+/// asks the stream itself, so it covers work whose wait timed out. A handle is safe to destroy without blocking only
+/// once this no longer returns 0.
+int ocudu_ofh_compression_query_stream_idle(ocudu_ofh_compression_handle_t* handle);
 int ocudu_ofh_compression_synchronize(ocudu_ofh_compression_handle_t* handle);
 int ocudu_ofh_compression_get_last_error(const ocudu_ofh_compression_handle_t* handle,
                                          ocudu_ofh_compression_error_info_t*   error_info);
@@ -258,6 +265,13 @@ typedef struct {
 /// \brief Returns 1 if the compression kernels can write host memory directly (pageable memory access, e.g. GH200
 /// and GB10 over NVLink-C2C), else 0.
 int ocudu_ofh_compression_device_writes_host_memory(void);
+
+/// \brief Pins host memory and registers it with the device, so that the kernels write it without page faults.
+/// \return 1 on success (also when the memory is already registered), else 0.
+int ocudu_ofh_compression_register_host_memory(void* memory, size_t bytes);
+
+/// Unregisters host memory registered by ocudu_ofh_compression_register_host_memory().
+void ocudu_ofh_compression_unregister_host_memory(void* memory);
 
 /// \brief Compresses regions of a device-visible grid straight into their destinations, on the handle stream.
 ///

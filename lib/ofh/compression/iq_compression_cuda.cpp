@@ -71,6 +71,26 @@ public:
   /// Returns true when either kind of device read was granted.
   bool is_valid() const { return held != hold_type::none; }
 
+  /// \brief Hands the read over to the work queued on \c stream instead of releasing it at destruction.
+  ///
+  /// For a read whose GPU work did not finish in time: the grid records the read as enqueued on the stream, so its
+  /// later host accesses and producers order after that work (with their own bounded waits) instead of overwriting or
+  /// migrating the grid under it, and nobody waits here.
+  void hand_over_to_stream(void* stream)
+  {
+    switch (held) {
+      case hold_type::live:
+        static_cast<void>(grid.on_device_grid_reading_enqueued(stream));
+        break;
+      case hold_type::snapshot:
+        static_cast<void>(grid.on_owned_device_snapshot_reading_enqueued(stream));
+        break;
+      case hold_type::none:
+        break;
+    }
+    held = hold_type::none;
+  }
+
   /// Returns the CBF16 device pointer the granted read refers to.
   const void* data() const
   {
@@ -213,6 +233,7 @@ iq_compression_cuda::iq_compression_cuda(compression_type                       
   all_handles.reserve(handle_capacity);
   available_handles.reserve(handle_capacity);
   pending_handles.reserve(handle_capacity);
+  discarded_handles.reserve(2U * handle_capacity);
   for (unsigned i_handle = 0; i_handle != initial_nof_handles; ++i_handle) {
     ocudu_ofh_compression_handle* handle = nullptr;
     report_fatal_error_if_not(ocudu_ofh_compression_create(&handle) != 0,
@@ -240,9 +261,8 @@ iq_compression_cuda::iq_compression_cuda(compression_type                       
     available_handles.push_back(handle);
   }
   nof_handles = initial_nof_handles;
-  if (preallocation.direct_decompression_concurrency != 0U) {
-    reclaimer_thread = unique_thread("ofh_cuda_recl", [this]() { run_async_handle_reclaimer(); });
-  }
+  // Every object needs the reclaimer: it destroys the failed handles, which must never happen on the calling thread.
+  reclaimer_thread = unique_thread("ofh_cuda_recl", [this]() { run_async_handle_reclaimer(); });
 #else
   (void)preallocation;
   report_fatal_error("CUDA OFH compression backend is not available in this build.");
@@ -327,9 +347,13 @@ iq_compression_cuda::~iq_compression_cuda()
   {
     std::lock_guard<std::mutex> lock(mutex);
     handles = all_handles;
+    for (const discarded_handle& discarded : discarded_handles) {
+      handles.push_back(discarded.handle);
+    }
     all_handles.clear();
     available_handles.clear();
     pending_handles.clear();
+    discarded_handles.clear();
   }
   for (ocudu_ofh_compression_handle* handle : handles) {
     ocudu_ofh_compression_destroy(handle);
@@ -348,7 +372,10 @@ ocudu_ofh_compression_handle* iq_compression_cuda::acquire_handle()
       acquired_handle = available_handles.back();
       available_handles.pop_back();
     }
-    if ((acquired_handle == nullptr) && (nof_handles < handle_capacity)) {
+    // A failed handle leaves the count at once, so that a fresh one can replace it, but it holds its device memory
+    // until the reclaimer destroys it: stop creating handles while as many failed ones are waiting.
+    if ((acquired_handle == nullptr) && (nof_handles < handle_capacity) &&
+        (discarded_handles.size() < handle_capacity)) {
       ++nof_handles;
       create_handle = true;
     }
@@ -430,23 +457,72 @@ void iq_compression_cuda::run_async_handle_reclaimer()
   std::vector<ocudu_ofh_compression_handle*> completed_handles;
   std::vector<ocudu_ofh_compression_handle*> incomplete_handles;
   std::vector<ocudu_ofh_compression_handle*> failed_handles;
+  std::vector<discarded_handle>              discarded_to_query;
+  std::vector<discarded_handle>              discarded_busy;
+  std::vector<discarded_handle>              discarded_idle;
   handles_to_query.reserve(handle_capacity);
   completed_handles.reserve(handle_capacity);
   incomplete_handles.reserve(handle_capacity);
   failed_handles.reserve(handle_capacity);
+  discarded_to_query.reserve(2U * handle_capacity);
+  discarded_busy.reserve(2U * handle_capacity);
+  discarded_idle.reserve(2U * handle_capacity);
 
   while (true) {
     {
       std::unique_lock<std::mutex> lock(mutex);
-      if (pending_handles.empty()) {
-        reclaimer_cv.wait(lock, [this]() { return shutting_down || !pending_handles.empty(); });
+      if (pending_handles.empty() && discarded_handles.empty()) {
+        reclaimer_cv.wait(lock,
+                          [this]() { return shutting_down || !pending_handles.empty() || !discarded_handles.empty(); });
       } else {
-        (void)reclaimer_cv.wait_for(lock, async_handle_poll_period, [this]() { return shutting_down; });
+        (void)reclaimer_cv.wait_for(lock,
+                                    pending_handles.empty() ? discarded_handle_poll_period : async_handle_poll_period,
+                                    [this]() { return shutting_down; });
       }
       if (shutting_down) {
         return;
       }
       handles_to_query.swap(pending_handles);
+      discarded_to_query.swap(discarded_handles);
+    }
+
+    // Failed handles: destroy those whose stream is idle (or failed). Destroying frees device memory, which may wait
+    // for the device; this thread is not on a real-time path.
+    discarded_busy.clear();
+    discarded_idle.clear();
+    for (const discarded_handle& discarded : discarded_to_query) {
+      if (ocudu_ofh_compression_query_stream_idle(discarded.handle) == 0) {
+        discarded_busy.push_back(discarded);
+      } else {
+        discarded_idle.push_back(discarded);
+      }
+    }
+    discarded_to_query.clear();
+    {
+      std::lock_guard<std::mutex> lock(mutex);
+      discarded_handles.insert(discarded_handles.end(), discarded_busy.begin(), discarded_busy.end());
+      // The payload handovers of the idle handles have finished: their streams write nothing any more.
+      uint64_t oldest_handover = std::numeric_limits<uint64_t>::max();
+      for (const discarded_handle& discarded : discarded_handles) {
+        if (discarded.payload_handover != 0) {
+          oldest_handover = std::min(oldest_handover, discarded.payload_handover);
+        }
+      }
+      oldest_unfinished_payload_handover.store(oldest_handover, std::memory_order_release);
+      if (shutting_down) {
+        // The destructor destroys whatever is still listed.
+        discarded_handles.insert(discarded_handles.end(), discarded_idle.begin(), discarded_idle.end());
+        pending_handles.insert(pending_handles.end(), handles_to_query.begin(), handles_to_query.end());
+        return;
+      }
+    }
+    for (const discarded_handle& discarded : discarded_idle) {
+      ocudu_ofh_compression_destroy(discarded.handle);
+      if (discarded.stuck && (nof_stuck_handles.fetch_sub(1, std::memory_order_acq_rel) == 1)) {
+        logger.warning("CUDA OFH compression: the GPU work of the failed handles has finished; the CUDA path is "
+                       "available again. Requests sent to the CPU or refused meanwhile: {}",
+                       nof_quarantined_requests.load(std::memory_order_relaxed));
+      }
     }
 
     completed_handles.clear();
@@ -487,21 +563,101 @@ void iq_compression_cuda::run_async_handle_reclaimer()
 #endif
 }
 
+#ifdef ENABLE_CUDA
+/// Tells, without waiting, whether the stream of a handle still has work queued. A stream in error has none that will
+/// ever finish: it is not busy.
+static bool is_stream_busy(ocudu_ofh_compression_handle* handle)
+{
+  return ocudu_ofh_compression_query_stream_idle(handle) == 0;
+}
+#endif
+
 void iq_compression_cuda::discard_handle(ocudu_ofh_compression_handle* failed_handle)
 {
 #ifdef ENABLE_CUDA
   if (failed_handle != nullptr) {
-    {
-      std::lock_guard<std::mutex> lock(mutex);
-      auto                        it = std::find(all_handles.begin(), all_handles.end(), failed_handle);
-      ocudu_assert(it != all_handles.end(), "Discarded CUDA OFH handle is not owned by this pool");
-      all_handles.erase(it);
-      --nof_handles;
-    }
-    ocudu_ofh_compression_destroy(failed_handle);
+    discard_handle(failed_handle, is_stream_busy(failed_handle));
   }
 #else
   (void)failed_handle;
+#endif
+}
+
+void iq_compression_cuda::discard_handle(ocudu_ofh_compression_handle* failed_handle,
+                                         bool                          stream_busy,
+                                         bool                          payload_handover)
+{
+#ifdef ENABLE_CUDA
+  if (failed_handle == nullptr) {
+    return;
+  }
+  // Never destroy the handle here: ocudu_ofh_compression_destroy() waits for its stream without a bound and frees
+  // device memory, which waits for the device. On a stalled GPU that blocks this (real-time) thread for the whole
+  // stall.
+  bool start_quarantine = false;
+  {
+    std::lock_guard<std::mutex> lock(mutex);
+    auto                        it = std::find(all_handles.begin(), all_handles.end(), failed_handle);
+    ocudu_assert(it != all_handles.end(), "Discarded CUDA OFH handle is not owned by this pool");
+    all_handles.erase(it);
+    --nof_handles;
+    // Reserved at construction: at most handle_capacity are listed when a handle is created (see acquire_handle()),
+    // plus the handles that exist.
+    ocudu_assert(discarded_handles.size() < discarded_handles.capacity(), "Discarded CUDA OFH handle list is full");
+    uint64_t handover = 0;
+    if (stream_busy && payload_handover) {
+      // Published before the caller can read the count after this call returns; the reclaimer clears it, under the
+      // same mutex, once the stream is idle.
+      handover = nof_payload_handovers.fetch_add(1, std::memory_order_acq_rel) + 1;
+      if (handover < oldest_unfinished_payload_handover.load(std::memory_order_relaxed)) {
+        oldest_unfinished_payload_handover.store(handover, std::memory_order_release);
+      }
+    }
+    discarded_handles.push_back({failed_handle, stream_busy, handover});
+    if (stream_busy) {
+      start_quarantine = (nof_stuck_handles.fetch_add(1, std::memory_order_acq_rel) == 0);
+    }
+  }
+  reclaimer_cv.notify_one();
+  if (start_quarantine) {
+    logger.warning("CUDA OFH compression: the GPU work of a failed handle has not finished; the CUDA path is "
+                   "quarantined until it does (compression uses the CPU path or is refused meanwhile)");
+  }
+#else
+  (void)failed_handle;
+  (void)stream_busy;
+#endif
+}
+
+void iq_compression_cuda::note_quarantined_request(const char* operation)
+{
+  uint64_t count = nof_quarantined_requests.fetch_add(1, std::memory_order_relaxed) + 1;
+  if ((count == 1) || ((count % failure_log_period) == 0)) {
+    logger.warning("CUDA OFH {}: the CUDA path is quarantined after a GPU stall; the request takes the CPU path or is "
+                   "refused. Total events: {}",
+                   operation,
+                   count);
+  }
+}
+
+template <typename Guard>
+void iq_compression_cuda::discard_device_grid_handle(ocudu_ofh_compression_handle* failed_handle,
+                                                     Guard&                        grid_read,
+                                                     void*                         stream,
+                                                     bool                          payload_handover)
+{
+#ifdef ENABLE_CUDA
+  // Hand the grid read over to the work still queued, before the handle (and its stream) can be destroyed.
+  const bool stream_busy = is_stream_busy(failed_handle);
+  if (stream_busy) {
+    grid_read.hand_over_to_stream(stream);
+  }
+  discard_handle(failed_handle, stream_busy, payload_handover);
+#else
+  (void)failed_handle;
+  (void)grid_read;
+  (void)stream;
+  (void)payload_handover;
 #endif
 }
 
@@ -527,6 +683,12 @@ void iq_compression_cuda::compress(span<uint8_t>                buffer,
     fallback_compressor->compress(buffer, iq_data, params);
     return;
   }
+  // While quarantined, compress on the CPU at once instead of waiting for a stalled GPU.
+  if (is_quarantined()) {
+    note_quarantined_request("compression");
+    fallback_compressor->compress(buffer, iq_data, params);
+    return;
+  }
   bool success       = false;
   bool first_failure = false;
   if (!force_fallback) {
@@ -542,9 +704,10 @@ void iq_compression_cuda::compress(span<uint8_t>                buffer,
       if (success) {
         release_handle(handle);
       } else {
-        first_failure = true;
         note_acceleration_retry("compression", handle, injected);
         discard_handle(handle);
+        // A retry on a fresh handle would wait for the same stalled GPU: retry only if the failed stream is not stuck.
+        first_failure = !is_quarantined();
       }
     } else {
       first_failure = true;
@@ -608,6 +771,11 @@ bool iq_compression_cuda::compress_device_symbol(span<uint8_t>                bu
     return false;
   }
 
+  // While quarantined, refuse at once: the caller falls back to the CPU path instead of waiting for a stalled GPU.
+  if (is_quarantined()) {
+    note_quarantined_request("device-grid compression");
+    return false;
+  }
   ocudu_ofh_compression_handle* handle = acquire_handle();
   if (handle == nullptr) {
     return false;
@@ -638,7 +806,7 @@ bool iq_compression_cuda::compress_device_symbol(span<uint8_t>                bu
     // have work in flight that is reading the grid.
     (void)ocudu_ofh_compression_synchronize(handle);
     note_acceleration_failure("device-grid compression", handle);
-    discard_handle(handle);
+    discard_device_grid_handle(handle, grid_read, stream);
   }
   return success;
 #else
@@ -678,6 +846,11 @@ bool iq_compression_cuda::compress_device_symbols(span<uint8_t>                b
     return false;
   }
 
+  // While quarantined, refuse at once: the caller falls back to the CPU path instead of waiting for a stalled GPU.
+  if (is_quarantined()) {
+    note_quarantined_request("device-grid compression");
+    return false;
+  }
   ocudu_ofh_compression_handle* handle = acquire_handle();
   if (handle == nullptr) {
     return false;
@@ -710,7 +883,7 @@ bool iq_compression_cuda::compress_device_symbols(span<uint8_t>                b
     // have work in flight that is reading the grid.
     (void)ocudu_ofh_compression_synchronize(handle);
     note_acceleration_failure("device-grid port compression", handle);
-    discard_handle(handle);
+    discard_device_grid_handle(handle, grid_read, stream);
   }
   return success;
 #else
@@ -755,6 +928,11 @@ bool iq_compression_cuda::compress_device_symbols_to_buffers(span<span<uint8_t>>
     output_buffers[i_port] = buffers[i_port].data();
   }
 
+  // While quarantined, refuse at once: the caller falls back to the CPU path instead of waiting for a stalled GPU.
+  if (is_quarantined()) {
+    note_quarantined_request("device-grid compression");
+    return false;
+  }
   ocudu_ofh_compression_handle* handle = acquire_handle();
   if (handle == nullptr) {
     return false;
@@ -789,7 +967,7 @@ bool iq_compression_cuda::compress_device_symbols_to_buffers(span<span<uint8_t>>
     // have work in flight that is reading the grid.
     (void)ocudu_ofh_compression_synchronize(handle);
     note_acceleration_failure("device-grid host-buffer compression", handle);
-    discard_handle(handle);
+    discard_device_grid_handle(handle, grid_read, stream);
   }
   return success;
 #else
@@ -835,6 +1013,11 @@ bool iq_compression_cuda::compress_device_symbol_batch(span<uint8_t>            
     return false;
   }
 
+  // While quarantined, refuse at once: the caller falls back to the CPU path instead of waiting for a stalled GPU.
+  if (is_quarantined()) {
+    note_quarantined_request("device-grid compression");
+    return false;
+  }
   ocudu_ofh_compression_handle* handle = acquire_handle();
   if (handle == nullptr) {
     return false;
@@ -870,7 +1053,7 @@ bool iq_compression_cuda::compress_device_symbol_batch(span<uint8_t>            
     // have work in flight that is reading the grid.
     (void)ocudu_ofh_compression_synchronize(handle);
     note_acceleration_failure("device-grid symbol-batch compression", handle);
-    discard_handle(handle);
+    discard_device_grid_handle(handle, grid_read, stream);
   }
   return success;
 #else
@@ -923,6 +1106,11 @@ bool iq_compression_cuda::compress_device_symbol_batch_to_buffers(span<span<uint
     output_buffers[i_buffer] = buffers[i_buffer].data();
   }
 
+  // While quarantined, refuse at once: the caller falls back to the CPU path instead of waiting for a stalled GPU.
+  if (is_quarantined()) {
+    note_quarantined_request("device-grid compression");
+    return false;
+  }
   ocudu_ofh_compression_handle* handle = acquire_handle();
   if (handle == nullptr) {
     return false;
@@ -958,7 +1146,7 @@ bool iq_compression_cuda::compress_device_symbol_batch_to_buffers(span<span<uint
     // have work in flight that is reading the grid.
     (void)ocudu_ofh_compression_synchronize(handle);
     note_acceleration_failure("device-grid host-buffer symbol-batch compression", handle);
-    discard_handle(handle);
+    discard_device_grid_handle(handle, grid_read, stream);
   }
   return success;
 #else
@@ -978,7 +1166,7 @@ bool iq_compression_cuda::compress_device_symbol_batch_to_buffers(span<span<uint
 bool iq_compression_cuda::supports_device_grid_regions(const ru_compression_params& params) const
 {
 #ifdef ENABLE_CUDA
-  if (!direct_payload_writes || force_fallback || (params.type != type)) {
+  if (!direct_payload_writes || force_fallback || (params.type != type) || payload_memory->empty()) {
     return false;
   }
   switch (params.data_width) {
@@ -998,12 +1186,74 @@ bool iq_compression_cuda::supports_device_grid_regions(const ru_compression_para
 #endif
 }
 
+void registered_payload_memory::add(span<const uint8_t> block)
+{
+  std::lock_guard<std::mutex> lock(mutex);
+  blocks.push_back(block);
+}
+
+void registered_payload_memory::remove(const uint8_t* block_start)
+{
+  std::lock_guard<std::mutex> lock(mutex);
+  blocks.erase(std::remove_if(blocks.begin(),
+                              blocks.end(),
+                              [block_start](span<const uint8_t> block) { return block.data() == block_start; }),
+               blocks.end());
+}
+
+bool registered_payload_memory::contains(span<const device_grid_compression_region> regions) const
+{
+  std::lock_guard<std::mutex> lock(mutex);
+  return std::all_of(regions.begin(), regions.end(), [this](const device_grid_compression_region& region) {
+    const uint8_t* begin = region.output.data();
+    const uint8_t* end   = begin + region.output.size();
+    return std::any_of(blocks.begin(), blocks.end(), [begin, end](span<const uint8_t> block) {
+      return (begin >= block.data()) && (end <= block.data() + block.size());
+    });
+  });
+}
+
+bool registered_payload_memory::empty() const
+{
+  std::lock_guard<std::mutex> lock(mutex);
+  return blocks.empty();
+}
+
+std::shared_ptr<void> iq_compression_cuda::register_payload_memory(span<uint8_t> memory)
+{
+#ifdef ENABLE_CUDA
+  if (!direct_payload_writes || memory.empty()) {
+    return nullptr;
+  }
+  if (ocudu_ofh_compression_register_host_memory(memory.data(), memory.size()) == 0) {
+    logger.warning("CUDA OFH compression: cannot register {} bytes of payload memory; the payloads it holds are "
+                   "compressed through staging buffers",
+                   memory.size());
+    return nullptr;
+  }
+  payload_memory->add(memory);
+  // The registry outlives this object if the registration does: the deleter shares it.
+  return std::shared_ptr<void>(memory.data(), [registry = payload_memory](void* block) {
+    registry->remove(static_cast<const uint8_t*>(block));
+    ocudu_ofh_compression_unregister_host_memory(block);
+  });
+#else
+  (void)memory;
+  return nullptr;
+#endif
+}
+
 bool iq_compression_cuda::compress_device_grid_regions(span<const device_grid_compression_region> regions,
                                                        const resource_grid_reader&                grid,
                                                        const ru_compression_params&               params)
 {
 #ifdef ENABLE_CUDA
   if (!supports_device_grid_regions(params) || regions.empty() || !grid.supports_device_grid_reading()) {
+    return false;
+  }
+  // The kernels write the payload buffers directly only where the memory is registered with the device: a page fault
+  // on an unregistered buffer stalls the whole device until the CPU resolves it.
+  if (!payload_memory->contains(regions)) {
     return false;
   }
 
@@ -1024,6 +1274,11 @@ bool iq_compression_cuda::compress_device_grid_regions(span<const device_grid_co
                          static_cast<uint16_t>(region.nof_prbs)};
   }
 
+  // While quarantined, refuse at once: the caller falls back to the CPU path instead of waiting for a stalled GPU.
+  if (is_quarantined()) {
+    note_quarantined_request("device-grid compression");
+    return false;
+  }
   ocudu_ofh_compression_handle* handle = acquire_handle();
   if (handle == nullptr) {
     return false;
@@ -1054,7 +1309,8 @@ bool iq_compression_cuda::compress_device_grid_regions(span<const device_grid_co
     release_handle(handle);
   } else {
     note_acceleration_failure("device-grid region compression", handle);
-    discard_handle(handle);
+    // The kernels write the payload buffers in place: if they are still queued, the caller must keep the buffers.
+    discard_device_grid_handle(handle, grid_read, stream, /* payload_handover= */ true);
   }
   return success;
 #else
@@ -1087,6 +1343,11 @@ bool iq_compression_cuda::decompress(span<cbf16_t>                iq_data,
   if (!host_iq_on_gpu) {
     return fallback_decompressor->decompress(iq_data, compressed_data, params);
   }
+  // While quarantined, decompress on the CPU at once instead of waiting for a stalled GPU.
+  if (is_quarantined()) {
+    note_quarantined_request("decompression");
+    return fallback_decompressor->decompress(iq_data, compressed_data, params);
+  }
   bool success       = false;
   bool first_failure = false;
   if (!force_fallback) {
@@ -1102,9 +1363,9 @@ bool iq_compression_cuda::decompress(span<cbf16_t>                iq_data,
       if (success) {
         release_handle(handle);
       } else {
-        first_failure = true;
         note_acceleration_retry("decompression", handle, injected);
         discard_handle(handle);
+        first_failure = !is_quarantined();
       }
     } else {
       first_failure = true;

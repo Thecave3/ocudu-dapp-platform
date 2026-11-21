@@ -7,6 +7,7 @@
 #include "ocudu/adt/complex.h"
 #include "ocudu/adt/span.h"
 #include "ocudu/ofh/compression/compression_params.h"
+#include <memory>
 
 namespace ocudu {
 class resource_grid_reader;
@@ -242,7 +243,8 @@ public:
   ///
   /// All the regions of a downlink slot (every message fragment, symbol and port) can be compressed with one call: the
   /// implementation writes every payload buffer directly and returns once they are all complete. On failure the
-  /// payload contents are unspecified and the caller compresses through one of the other paths.
+  /// payload contents are unspecified and the caller compresses through one of the other paths, into payload buffers
+  /// it may reuse only as get_nof_payload_handovers() and payload_handovers_finished() allow.
   ///
   /// \param[in] regions Regions to compress and their payload buffers.
   /// \param[in] grid    Resource-grid reader exposing the source symbols.
@@ -256,6 +258,47 @@ public:
     (void)grid;
     (void)params;
     return false;
+  }
+
+  /// \brief Returns the number of compress_device_grid_regions() calls so far that handed their payload buffers to
+  /// accelerator work that had not finished when the call returned.
+  ///
+  /// Such a call fails, but the accelerator may still write its payload buffers later. The caller must not reuse them
+  /// (for example, return them to a buffer pool) until payload_handovers_finished() reports the count it read after
+  /// the call as finished.
+  ///
+  /// \param[in] params Compression parameters of the calls.
+  virtual uint64_t get_nof_payload_handovers(const ru_compression_params& params) const
+  {
+    (void)params;
+    return 0;
+  }
+
+  /// \brief Tells, without waiting, whether the accelerator work of the first \c count payload handovers has finished.
+  ///
+  /// \param[in] params Compression parameters of the calls.
+  /// \param[in] count  A value returned by get_nof_payload_handovers().
+  /// \return True once no payload buffer of those calls can be written any more.
+  virtual bool payload_handovers_finished(const ru_compression_params& params, uint64_t count) const
+  {
+    (void)params;
+    (void)count;
+    return true;
+  }
+
+  /// \brief Declares host memory that holds payload buffers, for as long as the returned object lives.
+  ///
+  /// An implementation that writes payloads from an accelerator registers the memory with it, so that the accelerator
+  /// writes it without page faults, and writes payloads directly only into registered memory: \ref
+  /// compress_device_grid_regions fails for a payload buffer outside it. The returned object must be destroyed before
+  /// the memory is released.
+  ///
+  /// \param[in] memory Host memory that holds payload buffers.
+  /// \return An object that keeps the memory registered, or \c nullptr if the implementation does not register it.
+  virtual std::shared_ptr<void> register_payload_memory(span<uint8_t> memory)
+  {
+    (void)memory;
+    return nullptr;
   }
 };
 

@@ -15,6 +15,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstddef>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <vector>
@@ -31,12 +32,40 @@ struct iq_compression_cuda_preallocation_config {
   size_t host_buffer_compression_capacity = 0;
 };
 
+/// Host memory registered for direct payload writes, shared with the objects that keep its blocks registered.
+class registered_payload_memory
+{
+public:
+  /// Adds a registered block.
+  void add(span<const uint8_t> block);
+
+  /// Removes the registered block that starts at the given address.
+  void remove(const uint8_t* block_start);
+
+  /// Returns true if the payload buffer of every region lies within a registered block.
+  bool contains(span<const device_grid_compression_region> regions) const;
+
+  /// Returns true if no block is registered.
+  bool empty() const;
+
+private:
+  mutable std::mutex               mutex;
+  std::vector<span<const uint8_t>> blocks;
+};
+
 /// \brief CUDA accelerated IQ data compressor and decompressor.
 ///
 /// A failed CUDA handle is quarantined and operations are retried once on a fresh handle when the destination can be
 /// safely overwritten. Host-buffer operations use the equivalent CPU implementation only after recovery fails. Direct
 /// device-destination operations return a structured terminal error and never enter host IQ decompression. Handles
 /// with asynchronous work in flight are not reused, so a delayed device consumer cannot block the fronthaul receiver.
+///
+/// A failed handle is never destroyed on the calling (real-time) thread: destroying it waits for its stream without a
+/// bound and frees device memory, which waits for the whole device. The asynchronous reclaimer destroys it once its
+/// stream is idle. If the stream of a failed handle still had work queued (its wait timed out, the GPU is stalled), the
+/// compression path is quarantined until that work has finished and the handle is gone: compression then takes the
+/// CPU path at once (host IQ) or reports the device-grid request as not done (the caller falls back), instead of
+/// waiting for the stalled GPU again on every call.
 class iq_compression_cuda : public iq_compressor, public iq_decompressor
 {
 public:
@@ -109,6 +138,9 @@ public:
                                     const resource_grid_reader&                grid,
                                     const ru_compression_params&               params) override;
 
+  // See interface for documentation.
+  std::shared_ptr<void> register_payload_memory(span<uint8_t> memory) override;
+
   bool
   decompress(span<cbf16_t> iq_data, span<const uint8_t> compressed_data, const ru_compression_params& params) override;
 
@@ -175,11 +207,59 @@ public:
   /// Returns the number of batched resource-grid decompression submissions.
   uint64_t get_nof_grid_batches() const { return nof_grid_batches.load(std::memory_order_relaxed); }
 
+  /// \brief Returns true while the compression path is quarantined.
+  ///
+  /// The path is quarantined while a failed handle whose stream still had work queued when it failed is waiting for
+  /// the asynchronous reclaimer.
+  bool is_quarantined() const { return nof_stuck_handles.load(std::memory_order_acquire) != 0; }
+
+  /// Returns the number of failed handles that are waiting to be destroyed by the asynchronous reclaimer.
+  unsigned get_nof_discarded_handles() const
+  {
+    std::lock_guard<std::mutex> lock(mutex);
+    return discarded_handles.size();
+  }
+
+  // See interface for documentation.
+  uint64_t get_nof_payload_handovers(const ru_compression_params& params) const override
+  {
+    (void)params;
+    return nof_payload_handovers.load(std::memory_order_acquire);
+  }
+
+  // See interface for documentation.
+  bool payload_handovers_finished(const ru_compression_params& params, uint64_t count) const override
+  {
+    (void)params;
+    return count < oldest_unfinished_payload_handover.load(std::memory_order_acquire);
+  }
+
+  /// Returns the number of compression requests that took the CPU path or were refused because of the quarantine.
+  uint64_t get_nof_quarantined_requests() const { return nof_quarantined_requests.load(std::memory_order_relaxed); }
+
 private:
   ocudu_ofh_compression_handle* acquire_handle();
   void                          release_handle(ocudu_ofh_compression_handle* acquired_handle);
   void                          release_async_handle(ocudu_ofh_compression_handle* acquired_handle);
-  void                          discard_handle(ocudu_ofh_compression_handle* failed_handle);
+  /// \brief Hands a failed handle to the asynchronous reclaimer, without waiting.
+  /// \param[in] stream_busy Whether the stream of the handle still has work queued (see is_stream_busy()); the path is
+  ///                        then quarantined until the reclaimer has destroyed the handle.
+  /// \param[in] payload_handover Whether the queued work writes payload buffers of the caller (region path): if the
+  ///                             stream is busy, the call counts as a payload handover until the stream is idle.
+  void discard_handle(ocudu_ofh_compression_handle* failed_handle, bool stream_busy, bool payload_handover = false);
+  /// Hands a failed handle to the asynchronous reclaimer, without waiting, after asking its stream whether it is busy.
+  void discard_handle(ocudu_ofh_compression_handle* failed_handle);
+  /// \brief Hands a failed handle of a device-grid read to the asynchronous reclaimer, without waiting.
+  ///
+  /// If its stream still has work queued, the grid read of \c grid_read is handed over to that work first (the grid
+  /// then orders its later accesses after it) instead of being released under it.
+  template <typename Guard>
+  void discard_device_grid_handle(ocudu_ofh_compression_handle* failed_handle,
+                                  Guard&                        grid_read,
+                                  void*                         stream,
+                                  bool                          payload_handover = false);
+  /// Counts a compression request that the quarantine sends to the CPU path or refuses, and logs it at a bounded rate.
+  void                          note_quarantined_request(const char* operation);
   void                          run_async_handle_reclaimer();
 
   /// Consumes the one-shot failure injection hook used to exercise fresh-handle recovery.
@@ -205,6 +285,18 @@ private:
   /// Polling runs outside the realtime receive executor. This period keeps reclamation comfortably inside the pool
   /// headroom while avoiding continuous CUDA completion queries.
   static constexpr std::chrono::microseconds async_handle_poll_period{50};
+  /// Poll period of the failed handles only. Their streams are queried at a lower rate: during a GPU stall every query
+  /// takes a driver lock that the threads enqueuing GPU work need as well.
+  static constexpr std::chrono::microseconds discarded_handle_poll_period{1000};
+
+  /// A failed handle waiting for the asynchronous reclaimer.
+  struct discarded_handle {
+    ocudu_ofh_compression_handle* handle;
+    /// Whether its stream still had work queued when it failed (it then counts in nof_stuck_handles).
+    bool stuck;
+    /// Sequence number of the payload handover of the queued work, zero if it writes no payload of the caller.
+    uint64_t payload_handover;
+  };
 
   /// Maximum number of regions of a batched resource-grid decompression (OCUDU_OFH_MAX_GRID_REGIONS).
   static constexpr unsigned max_grid_batch_regions = 32;
@@ -247,12 +339,21 @@ private:
   bool                                       host_iq_on_gpu;
   /// Whether the kernels can write host payload buffers directly (pageable memory access), enabling the region path.
   bool                                       direct_payload_writes = false;
+  /// Host memory the region path writes payloads into directly.
+  std::shared_ptr<registered_payload_memory> payload_memory = std::make_shared<registered_payload_memory>();
   std::atomic<bool>                          inject_next_gpu_failure;
   std::unique_ptr<iq_compressor>             fallback_compressor;
   std::unique_ptr<iq_decompressor>           fallback_decompressor;
   std::atomic<uint64_t>                      nof_acceleration_retries  = {0};
   std::atomic<uint64_t>                      nof_acceleration_failures = {0};
   std::atomic<uint64_t>                      nof_grid_batches          = {0};
+  std::atomic<uint64_t>                      nof_quarantined_requests  = {0};
+  /// Number of discarded handles whose stream still had work queued when they failed.
+  std::atomic<unsigned> nof_stuck_handles = {0};
+  /// Number of region requests that handed their payload buffers to work that had not finished (see interface).
+  std::atomic<uint64_t> nof_payload_handovers = {0};
+  /// Lowest payload handover sequence number whose work may still write; the maximum when none. Written under \c mutex.
+  std::atomic<uint64_t> oldest_unfinished_payload_handover = {std::numeric_limits<uint64_t>::max()};
   /// Batch input capacity in bytes (grid_batch_input_ports full-bandwidth ports at the widest data width).
   unsigned grid_batch_input_capacity = 0;
   /// Resource-grid batching is enabled and the device supports it (cleared on the first handle without batch input).
@@ -262,10 +363,14 @@ private:
   std::vector<ocudu_ofh_compression_handle*> all_handles;
   std::vector<ocudu_ofh_compression_handle*> available_handles;
   std::vector<ocudu_ofh_compression_handle*> pending_handles;
+  /// Failed handles waiting for the asynchronous reclaimer. They no longer count in \c nof_handles; no handle is
+  /// created while \c handle_capacity of them are waiting, which bounds this list to twice the capacity (reserved
+  /// up-front).
+  std::vector<discarded_handle>              discarded_handles;
   unsigned                                   handle_capacity = max_nof_handles;
   unsigned                                   nof_handles     = 0;
   bool                                       shutting_down   = false;
-  std::mutex                                 mutex;
+  mutable std::mutex                         mutex;
   std::condition_variable                    reclaimer_cv;
   unique_thread                              reclaimer_thread;
 };

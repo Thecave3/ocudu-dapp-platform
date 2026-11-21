@@ -585,3 +585,201 @@ TEST(ofh_data_flow_uplane_downlink_data_impl, slot_regions_unused_when_the_compr
   EXPECT_TRUE(bench.up_builder->batch_calls.empty());
   EXPECT_EQ(bench.up_builder->nof_message_builds, 2 * region_path_bench::nof_symbols * region_path_bench::nof_ports);
 }
+
+namespace {
+
+/// eCPRI builder for the stall test, which sends many slots of messages: the header size of the spy, without the spy's
+/// record of every packet (sized for one slot).
+class unrecorded_ecpri_builder : public ecpri::packet_builder
+{
+public:
+  units::bytes get_header_size(ecpri::message_type msg_type) const override { return units::bytes(8); }
+  void build_control_packet(span<uint8_t> buffer, const ecpri::realtime_control_parameters& msg_params) override {}
+  void build_data_packet(span<uint8_t> buffer, const ecpri::iq_data_parameters& msg_params) override {}
+};
+
+/// Compressor that models an accelerator stall on the region path. The first region call fails while its work is
+/// still queued: a payload handover. Until that work finishes, region and batch calls are refused (the quarantine), so
+/// the transmitter sends the slots through its per-message path. late_write() models the stalled work completing: it
+/// writes the payload buffers of the first call, wherever they are by then.
+class stalled_region_compressor : public iq_compressor
+{
+public:
+  void compress(span<uint8_t> buffer, span<const cbf16_t> iq_data, const ru_compression_params& params) override {}
+
+  bool supports_device_grid_regions(const ru_compression_params& params) const override { return true; }
+
+  bool compress_device_grid_regions(span<const device_grid_compression_region> regions,
+                                    const resource_grid_reader&                grid,
+                                    const ru_compression_params&               params) override
+  {
+    if (handovers == 0) {
+      for (const device_grid_compression_region& region : regions) {
+        stuck_outputs.push_back(region.output);
+      }
+      handovers = 1;
+      return false;
+    }
+    if (!finished) {
+      return false;
+    }
+    for (const device_grid_compression_region& region : regions) {
+      std::fill(region.output.begin(), region.output.end(), fill);
+    }
+    return true;
+  }
+
+  uint64_t get_nof_payload_handovers(const ru_compression_params& params) const override { return handovers; }
+
+  bool payload_handovers_finished(const ru_compression_params& params, uint64_t count) const override
+  {
+    return (count == 0) || finished;
+  }
+
+  /// The stalled work completes: it writes the payload buffers it was given.
+  void late_write()
+  {
+    for (span<uint8_t> output : stuck_outputs) {
+      std::fill(output.begin(), output.end(), late_fill);
+    }
+    finished = true;
+  }
+
+  static constexpr uint8_t   late_fill = 0xee;
+  uint8_t                    fill      = 0;
+  uint64_t                   handovers = 0;
+  bool                       finished  = false;
+  std::vector<span<uint8_t>> stuck_outputs;
+};
+
+/// Builder for the stall test: the per-message (CPU) path writes the whole message with the fill byte of the slot and
+/// records it.
+class filling_uplane_builder_spy : public uplane_header_builder_spy
+{
+public:
+  unsigned build_message(span<uint8_t> buffer, span<const cbf16_t> grid, const uplane_message_params& params) override
+  {
+    const unsigned size    = header_size + params.nof_prb * get_compressed_prb_size(params.compression_params).value();
+    span<uint8_t>  message = buffer.first(size);
+    std::fill(message.begin(), message.end(), fill);
+    messages.push_back(message);
+    return size;
+  }
+
+  uint8_t                    fill = 0;
+  std::vector<span<uint8_t>> messages;
+};
+
+bool overlaps(span<const uint8_t> a, span<const uint8_t> b)
+{
+  return (a.data() < b.data() + b.size()) && (b.data() < a.data() + a.size());
+}
+
+} // namespace
+
+/// A region compression whose accelerator work does not finish hands its payload buffers to that work. The data flow
+/// keeps those frame buffers out of the pool: the slot goes out through the other paths in fresh buffers, later slots
+/// (which reuse the same pool entries) never get them, and the late write of the stalled work cannot reach any payload
+/// that is sent. Once the work has finished, the buffers return to the pool.
+TEST(ofh_data_flow_uplane_downlink_data_impl, slot_regions_keep_the_buffers_of_a_stalled_compression)
+{
+  static constexpr unsigned nof_ports   = 2;
+  static constexpr unsigned nof_symbols = 3;
+  static constexpr unsigned nof_prbs    = 273;
+  static constexpr unsigned frame_prbs  = 150;
+  // The frame pool cycles over 10 slots: slots 0, 10 and 20 use the same pool entries.
+  static constexpr unsigned pool_period = 10;
+
+  data_flow_uplane_downlink_data_impl_config config;
+  config.ru_nof_prbs  = nof_prbs;
+  config.compr_params = {compression_type::BFP, 9};
+
+  data_flow_uplane_downlink_data_impl_dependencies dependencies;
+  dependencies.logger         = &ocudulog::fetch_basic_logger("TEST");
+  auto  compr                 = std::make_unique<stalled_region_compressor>();
+  auto& compressor            = *compr;
+  dependencies.compressor_sel = std::move(compr);
+  auto  up                    = std::make_unique<filling_uplane_builder_spy>();
+  auto& up_builder            = *up;
+  dependencies.up_builder     = std::move(up);
+  auto eth                    = std::make_unique<ether::testing::vlan_frame_builder_spy>(
+      ether::vlan_frame_params{{0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0x11}, {0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0x22}, {}, 0xaabb});
+  auto           ecpri      = std::make_unique<unrecorded_ecpri_builder>();
+  const unsigned frame_size = frame_prbs * get_compressed_prb_size(config.compr_params).value() +
+                              uplane_header_builder_spy::header_size + eth->get_header_size().value() +
+                              ecpri->get_header_size(ecpri::message_type::iq_data).value();
+  dependencies.eth_builder                          = std::move(eth);
+  dependencies.ecpri_builder                        = std::move(ecpri);
+  std::shared_ptr<ether::eth_frame_pool> frame_pool = std::make_shared<ether::eth_frame_pool>(
+      *dependencies.logger, units::bytes(frame_size), 2, message_type::user_plane, data_direction::downlink);
+  dependencies.frame_pool = frame_pool;
+  data_flow_uplane_downlink_data_impl data_flow(config, std::move(dependencies));
+
+  device_grid_reader_spy                rg_reader(nof_ports, nof_symbols, nof_prbs);
+  resource_grid_writer_spy              rg_writer;
+  resource_grid_spy                     rg(rg_reader, rg_writer);
+  shared_resource_grid_spy              shared_rg(rg);
+  const std::array<unsigned, nof_ports> eaxcs = {4, 5};
+
+  auto run_slot = [&](unsigned slot_index) {
+    const uint8_t fill = static_cast<uint8_t>(slot_index + 1);
+    compressor.fill    = fill;
+    up_builder.fill    = fill;
+    data_flow_uplane_resource_grid_context context;
+    context.sector       = 0;
+    context.slot         = slot_point(0, slot_index);
+    context.symbol_range = {0, nof_symbols};
+    data_flow.enqueue_section_type_1_messages(context, 0, eaxcs, shared_rg.get_grid());
+  };
+  // Reserves every free buffer of the pool entry of the first symbol of a slot; returns whether one of them is a
+  // buffer of the stalled call. The buffers go back to the pool when the vector goes out of scope.
+  auto stalled_buffer_is_free = [&](unsigned slot_index) {
+    std::vector<ether::scoped_frame_buffer> reserved;
+    for (;;) {
+      ether::scoped_frame_buffer buffer = frame_pool->reserve(ofh::slot_symbol_point(slot_point(0, slot_index), 0, 14));
+      if (!buffer) {
+        break;
+      }
+      reserved.push_back(std::move(buffer));
+    }
+    return std::any_of(reserved.begin(), reserved.end(), [&](ether::scoped_frame_buffer& buffer) {
+      return std::any_of(compressor.stuck_outputs.begin(), compressor.stuck_outputs.end(), [&](span<uint8_t> output) {
+        return overlaps(buffer->get_buffer(), output);
+      });
+    });
+  };
+
+  // Slot 0: the region call hands its payloads to stalled work; the slot is sent through the per-message path, in
+  // other buffers.
+  run_slot(0);
+  ASSERT_EQ(compressor.handovers, 1U);
+  const unsigned nof_messages = 2 * nof_symbols * nof_ports;
+  ASSERT_EQ(compressor.stuck_outputs.size(), nof_messages);
+  ASSERT_EQ(up_builder.messages.size(), nof_messages);
+
+  // Slots 1 to 10 while the work is stalled. Slot 10 reuses the pool entries of slot 0.
+  for (unsigned slot_index = 1; slot_index <= pool_period; ++slot_index) {
+    run_slot(slot_index);
+  }
+  ASSERT_EQ(up_builder.messages.size(), (pool_period + 1) * nof_messages);
+  for (span<uint8_t> message : up_builder.messages) {
+    for (span<uint8_t> output : compressor.stuck_outputs) {
+      ASSERT_FALSE(overlaps(message, output)) << "a sent message uses a buffer the stalled work still writes";
+    }
+  }
+  EXPECT_FALSE(stalled_buffer_is_free(0)) << "a buffer of the stalled work went back to the pool";
+
+  // The stalled work completes and writes its payloads: no message that was sent changes.
+  compressor.late_write();
+  for (unsigned i = 0, e = up_builder.messages.size(); i != e; ++i) {
+    const uint8_t expected = static_cast<uint8_t>(i / nof_messages + 1);
+    ASSERT_TRUE(std::all_of(up_builder.messages[i].begin(),
+                            up_builder.messages[i].end(),
+                            [expected](uint8_t value) { return value == expected; }))
+        << "message " << i << " was overwritten";
+  }
+
+  // The next call of the data flow gives the buffers back.
+  run_slot(2 * pool_period);
+  EXPECT_TRUE(stalled_buffer_is_free(0)) << "the buffers of the finished work did not return to the pool";
+}
