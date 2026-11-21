@@ -234,7 +234,8 @@ struct class_c_publication_encoder::impl {
                                                                 static_cast<int32_t>(metadata->timing_advance_ns),
                                                                 0,
                                                                 nullptr,
-                                                                observation_time_ns)
+                                                                observation_time_ns,
+                                                                static_cast<uint16_t>(metadata->rnti))
                                .Union();
                          });
   }

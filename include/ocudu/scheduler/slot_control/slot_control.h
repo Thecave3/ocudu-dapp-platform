@@ -66,6 +66,13 @@ public:
   /// Sets the minimum lead of the cell. Values: {1, ..., 20480}.
   virtual void set_minimum_lead_slots(unsigned nof_slots) noexcept = 0;
 
+  /// \brief Returns the largest number of slots between the slot in which the scheduler of the cell decides an uplink
+  /// grant and the slot of that grant on the air (the largest k2 of the cell, plus its NTN offset).
+  ///
+  /// The scheduler publishes it when the cell is created. Zero: the cell has no scheduler yet. A sensing actuation
+  /// whose \c air_offset_slots is at least this value finds no grant already issued for its first slot or a later one.
+  virtual unsigned ul_grant_lead_slots() const noexcept { return 0; }
+
   /// \brief Registers a submitter of actuations and returns its handle.
   ///
   /// The handle is valid as long as the plane. Returns \c no_slot_mailbox_client when no handle is left.
@@ -85,6 +92,27 @@ public:
 
   /// Returns the number of outcomes of a client that were lost because the client did not poll them in time.
   virtual uint64_t nof_lost_outcomes(slot_mailbox_client_id client) const noexcept = 0;
+
+  /// \brief Copies the sensing state that slot actuations set: quiet windows and sensing-slot schedule.
+  /// \return False if the scheduler changed the state during every attempt to copy it.
+  virtual bool read_sensing_state(slot_sensing_state& state) const noexcept = 0;
+
+  /// \brief Marks the uplink RBs that a slot actuation keeps free of new PUSCH in a transmission slot.
+  ///
+  /// For the scheduler thread of the cell only, while it decides a slot. It costs one relaxed load while nothing that
+  /// an actuation of these kinds set holds in the slot that the scheduler decides or in a later one: before the first
+  /// such actuation, and again after the last window and the last schedule ended or were closed.
+  /// \param[in]  transmission_slot Uplink slot that the scheduler allocates, at or after the slot that it decides.
+  /// \param[in]  configured        Sensing-slot schedule of the configuration, which holds unless an actuation
+  ///                               replaced it for the slot.
+  /// \param[in]  merge             Keeps the entries that the method does not mark. Otherwise it clears them, and
+  ///                               only when it marks an RB.
+  /// \param[out] quiet_prbs        One entry per RB of the cell, set to one for a quiet RB.
+  /// \return True if the method marked an RB.
+  virtual bool mark_quiet_prbs(slot_point                         transmission_slot,
+                               const dapp::sensing_slot_schedule& configured,
+                               bool                               merge,
+                               span<uint8_t>                      quiet_prbs) const noexcept = 0;
 
   /// \brief Installs the slot actor of the cell and resets its counters.
   ///

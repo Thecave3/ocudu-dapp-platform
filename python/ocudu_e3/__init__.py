@@ -16,6 +16,7 @@ optional and used to expose complex sample vectors as arrays.
 
 from .data_channel import DataChannelClient, DataChannelError
 from .e3ap import (
+    RawIndication,
     ControlResult,
     E3Client,
     E3Error,
@@ -35,9 +36,13 @@ from .radio_time import RadioTime, TimeAlignment
 from .shared_region import ReadCounters
 from .ran_events import RanEvent, RanEventsIndication, Snssai
 from .rc import PolicyMember, PolicyRatioGroup, SliceQuotaResult
+from . import isac
+from .isac import IsacIndication, ProductConfig, TaskResult
 from .schema import (
+    ISAC_PRODUCT_IDS,
     RAN_EVENTS_IDS,
     RAN_FUNCTION_RAN_EVENTS,
+    RAN_FUNCTION_ISAC,
     RAN_FUNCTION_RC,
     E3AP_CAPABILITIES,
     E3AP_DEFAULT_CAPABILITIES,
@@ -46,6 +51,7 @@ from .schema import (
     RAN_FUNCTION_TELEMETRY,
     SERVICE_MODEL_MANAGEMENT,
     SERVICE_MODEL_RAN_EVENTS,
+    SERVICE_MODEL_ISAC,
     SERVICE_MODEL_RC,
     SERVICE_MODEL_TELEMETRY,
     TELEMETRY_IDS,
@@ -54,17 +60,7 @@ from .schema import (
     load_codec,
     locate_schemas,
 )
-try:  # Class-C decoding needs the optional ``flatbuffers`` runtime.
-    from .classc import SpectrumSnapshot, SrsIsacSnapshot, decode_spectrum, decode_srs_isac
-except ImportError:  # pragma: no cover - flatbuffers not installed
-    SpectrumSnapshot = SrsIsacSnapshot = None  # type: ignore[assignment]
-
-    def decode_spectrum(*_args, **_kwargs):  # type: ignore[no-redef]
-        raise RuntimeError("ocudu_e3.classc requires the 'flatbuffers' package")
-
-    decode_srs_isac = decode_spectrum  # type: ignore[assignment]
 from .telemetry import (
-    ClassCPortableRecord,
     GnbMetricsJsonRecord,
     PuschCrcRecord,
     PuschDmrsChannelRecord,
@@ -87,14 +83,17 @@ __all__ = [
     "Snssai",
     "RAN_EVENTS_IDS",
     "RAN_FUNCTION_RAN_EVENTS",
+    "RAN_FUNCTION_ISAC",
+    "RawIndication",
     "RAN_FUNCTION_RC",
+    "ISAC_PRODUCT_IDS",
+    "isac",
+    "IsacIndication",
+    "ProductConfig",
+    "TaskResult",
     "PolicyMember",
     "PolicyRatioGroup",
     "SliceQuotaResult",
-    "SpectrumSnapshot",
-    "decode_spectrum",
-    "SrsIsacSnapshot",
-    "decode_srs_isac",
     "ControlResult",
     "DataChannelClient",
     "DataChannelError",
@@ -118,6 +117,7 @@ __all__ = [
     "RAN_FUNCTION_TELEMETRY",
     "SERVICE_MODEL_MANAGEMENT",
     "SERVICE_MODEL_RAN_EVENTS",
+    "SERVICE_MODEL_ISAC",
     "SERVICE_MODEL_RC",
     "SERVICE_MODEL_TELEMETRY",
     "TELEMETRY_IDS",
@@ -125,7 +125,6 @@ __all__ = [
     "E3Codec",
     "load_codec",
     "locate_schemas",
-    "ClassCPortableRecord",
     "GnbMetricsJsonRecord",
     "PuschCrcRecord",
     "PuschDmrsChannelRecord",

@@ -59,8 +59,9 @@ TEST(dapp_e3ap_codec, setup_procedure_round_trips_with_ran_functions)
   ASSERT_TRUE(function_back) << function_back.detail;
   ASSERT_EQ(function_back.value->streams.size(), function.streams.size());
   EXPECT_EQ(function_back.value->streams[0].name, "pusch.symbols");
-  EXPECT_EQ(function_back.value->streams[5].interface_id, 0x00010001U);
-  EXPECT_TRUE(function_back.value->streams[5].class_c_portable);
+  // The Class-C snapshots (identifiers 6 and 7) are retired: E3SM-ISAC serves the sensing data.
+  EXPECT_EQ(function_back.value->streams[5].name, "pusch.grid");
+  EXPECT_EQ(function_back.value->streams[5].telemetry_id, telemetry_id_pusch_grid);
   ASSERT_TRUE(function_back.value->streams[2].hard_floor_interval_us);
   EXPECT_EQ(*function_back.value->streams[2].hard_floor_interval_us, 2'000U);
   EXPECT_FALSE(function_back.value->streams[1].hard_floor_interval_us);
@@ -492,18 +493,15 @@ TEST(dapp_e3ap_codec, telemetry_indications_round_trip_every_record_kind)
   ASSERT_TRUE(decoded) << decoded.detail;
   EXPECT_EQ(std::get<gnb_metrics_json_record>(decoded.value->object).json, json.json);
 
-  class_c_portable_record portable;
-  portable.interface_id   = 0x00010001;
-  portable.metadata       = {1, 2, 3};
-  portable.tensor         = std::vector<uint8_t>(300'000, 0x5a);
-  indication.telemetry_id = telemetry_id_class_c_spectrum;
-  indication.object       = portable;
-  encoded                 = e3ap_codec::encode(indication);
+  // An object of several fragments.
+  json.json         = std::vector<uint8_t>(300'000, 'a');
+  indication.object = json;
+  encoded           = e3ap_codec::encode(indication);
   ASSERT_TRUE(encoded) << encoded.detail;
   EXPECT_GT(encoded.value->size(), 300'000U);
   decoded = e3ap_codec::decode_telemetry(*encoded.value);
   ASSERT_TRUE(decoded) << decoded.detail;
-  EXPECT_EQ(std::get<class_c_portable_record>(decoded.value->object).tensor.size(), 300'000U);
+  EXPECT_EQ(std::get<gnb_metrics_json_record>(decoded.value->object).json.size(), 300'000U);
 
   const auto fragments = e3ap_codec::fragment(*encoded.value, e3ap_maximum_fragment_bytes);
   ASSERT_EQ(fragments.size(), (encoded.value->size() + e3ap_maximum_fragment_bytes - 1) / e3ap_maximum_fragment_bytes);
@@ -548,13 +546,9 @@ TEST(dapp_e3ap_codec, converts_packed_store_metadata_into_records)
   EXPECT_FALSE(
       e3ap_codec::from_publication(telemetry_stream_pusch_symbols, 0, 5, 7, 0, {bytes, sizeof(metadata) - 1}, tensor));
 
-  // Class-C portable publications are forwarded verbatim.
+  // The Class-C publications of the store are no telemetry of this function: E3SM-ISAC serves them.
   const std::vector<uint8_t> envelope = {0x4f, 0x43, 0x43, 0x33};
-  auto                       portable = e3ap_codec::from_publication(0x00010002, 1, 9, 3, 2, envelope, tensor);
-  ASSERT_TRUE(portable) << portable.detail;
-  EXPECT_EQ(portable.value->telemetry_id, telemetry_id_class_c_srs_isac);
-  EXPECT_EQ(std::get<class_c_portable_record>(portable.value->object).metadata, envelope);
-  EXPECT_EQ(portable.value->dropped_objects, 2U);
+  EXPECT_FALSE(e3ap_codec::from_publication(0x00010002, 1, 9, 3, 2, envelope, tensor));
 }
 
 TEST(dapp_e3ap_codec, envelope_timestamp_round_trips_and_matches_the_python_golden_vector)

@@ -6,10 +6,7 @@
 #include "ocudu/dapp/e3/embedded_agent.h"
 #include "ocudu/dapp/e3/portable_data_store.h"
 #include "ocudu/dapp/runtime/pusch_route_table.h"
-#include "ocudu/ran/du_cell_index.h"
-#include "ocudu/scheduler/dapp/quiet_reservation.h"
 #include <array>
-#include <chrono>
 #include <cmath>
 #include <cstring>
 #include <exception>
@@ -305,49 +302,6 @@ management_response management_service::handle(const management_request& message
                 record = agent.job(*operation.job_id);
               }
               payload.jobs.push_back(*record);
-            }
-            return {request.transaction_id, result_code::ok, {}, {}, std::move(payload), {}};
-          } else if constexpr (std::is_same_v<operation_type, quiet_reservation_query>) {
-            if (request.expected_instance_generation || request.expected_inventory_generation || request.dry_run ||
-                operation.maximum_records == 0 || operation.maximum_records > 1024 ||
-                (operation.cell_id && *operation.cell_id >= MAX_NOF_DU_CELLS)) {
-              return failure(request, result_code::invalid_request, "quiet-reservation query is invalid");
-            }
-            if (!reservations) {
-              return failure(request, result_code::incompatible, "quiet-reservation authority is unavailable");
-            }
-
-            quiet_reservation_result payload;
-            payload.reservations.reserve(operation.maximum_records);
-            const auto     now        = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
-                                                       std::chrono::steady_clock::now().time_since_epoch())
-                                                       .count());
-            const uint32_t first_cell = operation.cell_id.value_or(0);
-            const uint32_t end_cell   = operation.cell_id ? first_cell + 1 : MAX_NOF_DU_CELLS;
-            std::array<ocudu_dapp_quiet_period_reservation_v1, quiet_reservation_max_records> records{};
-            for (uint32_t cell_id = first_cell; cell_id != end_cell; ++cell_id) {
-              const auto snapshot = reservations->query(cell_id, now, records);
-              if (!snapshot.valid_cell) {
-                continue;
-              }
-              if (snapshot.busy) {
-                return failure(request, result_code::resource_exhausted, "quiet-reservation snapshot is busy");
-              }
-              for (uint32_t index = 0; index != snapshot.count; ++index) {
-                management::identifier source;
-                std::memcpy(source.bytes.data(), records[index].request_source_instance_id, source.bytes.size());
-                if (request.instance_id && source != *request.instance_id) {
-                  continue;
-                }
-                if (payload.reservations.size() == operation.maximum_records) {
-                  payload.truncated = true;
-                  break;
-                }
-                payload.reservations.push_back({cell_id, records[index]});
-              }
-              if (payload.truncated) {
-                break;
-              }
             }
             return {request.transaction_id, result_code::ok, {}, {}, std::move(payload), {}};
           } else if constexpr (std::is_same_v<operation_type, data_subscription_control>) {

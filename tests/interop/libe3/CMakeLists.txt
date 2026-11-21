@@ -188,7 +188,7 @@ function(ocudu_libe3_variant variant patches suffix)
     INTERFACE_LINK_LIBRARIES "${interface_libraries};Threads::Threads;$<$<BOOL:${OCUDU_LIBE3_ZMQ}>:${ZEROMQ_LIBRARIES}>")
   add_dependencies(libe3_${variant}_lib libe3_${variant})
 
-  foreach (tool libe3_interop_dapp libe3_interop_vectors)
+  foreach (tool libe3_interop_dapp libe3_interop_vectors libe3_spectrum_dapp)
     add_executable(${tool}${suffix} ${tool}.cpp)
     target_link_libraries(${tool}${suffix} PRIVATE libe3_${variant}_lib)
     # Third-party headers: keep the project's warning set off them.
@@ -243,6 +243,16 @@ if (DAPP_TEST_PYTHON_EXECUTABLE AND TARGET e3ap_test_server)
       ENVIRONMENT "OCUDU_E3_SCHEMA_DIR=${PROJECT_SOURCE_DIR}/schemas/e3"
       TIMEOUT 300
       SKIP_RETURN_CODE 77
+      LABELS "dapp;e3;python;interop;libe3;sctp")
+    # The Spectrum service model of the OpenAirInterface dApp framework (RAN function 1) through a libe3 dApp:
+    # the agent serves it as a compatibility function over E3SM-ISAC. The sensing ring is one object per host.
+    add_test(NAME ${name}.spectrum_sm
+      COMMAND ${DAPP_TEST_PYTHON_EXECUTABLE} ${PROJECT_SOURCE_DIR}/python/tests/test_spectrum_sm.py
+        --server $<TARGET_FILE:e3ap_test_server> --libe3-dapp $<TARGET_FILE:libe3_spectrum_dapp${suffix}>)
+    set_tests_properties(${name}.spectrum_sm PROPERTIES
+      ENVIRONMENT "OCUDU_E3_SCHEMA_DIR=${PROJECT_SOURCE_DIR}/schemas/e3"
+      TIMEOUT 300
+      RESOURCE_LOCK e3_l2_sensing
       LABELS "dapp;e3;python;interop;libe3;sctp")
   endforeach ()
   # Runs the fail-closed interop gate and renders its report (Markdown, and PDF when pdflatex is

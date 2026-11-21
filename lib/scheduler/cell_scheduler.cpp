@@ -71,6 +71,18 @@ cell_scheduler::cell_scheduler(const scheduler_expert_config&                  s
 {
   // The event manager consumes the UCI timeouts detected by the UCI indication handler.
   uci_timeout_fwd.connect(ev_mng);
+
+  // The submitters of sensing actuations need the distance between the decision of an uplink grant and its slot on
+  // the air: k2 plus the NTN offset of the cell. The time-domain lists of the UEs are generated with the k2 values of
+  // the list of the cell.
+  unsigned max_k2 = 0;
+  if (cell_cfg.params.ul_cfg_common.init_ul_bwp.pusch_cfg_common.has_value()) {
+    for (const pusch_time_domain_resource_allocation& td_res :
+         cell_cfg.params.ul_cfg_common.init_ul_bwp.pusch_cfg_common->pusch_td_alloc_list) {
+      max_k2 = std::max<unsigned>(max_k2, td_res.k2);
+    }
+  }
+  slot_ctrl.set_ul_grant_lead_slots(max_k2 + cell_cfg.ntn_ul_alloc_delay_slots());
 }
 
 void cell_scheduler::handle_pws_si_update_request(const pws_si_scheduling_update_request& msg)
@@ -131,6 +143,10 @@ slot_actuation_result cell_scheduler::apply(const slot_actuation& actuation) noe
       return nof_applied == alloc.nof_slices ? slot_actuation_result::applied
                                              : slot_actuation_result::applied_partially;
     }
+    case slot_actuation_kind::quiet_window:
+    case slot_actuation_kind::sensing_schedule:
+      // The slot control of the cell keeps the sensing state itself; the scheduler policy reads it there.
+      break;
   }
   return slot_actuation_result::applied_partially;
 }
@@ -142,6 +158,9 @@ void cell_scheduler::capture(slot_actuation_kind kind, slot_actuation& baseline)
   switch (kind) {
     case slot_actuation_kind::slice_allocation:
       ue_sched->capture_slice_allocation(baseline.slice_allocation);
+      break;
+    case slot_actuation_kind::quiet_window:
+    case slot_actuation_kind::sensing_schedule:
       break;
   }
 }

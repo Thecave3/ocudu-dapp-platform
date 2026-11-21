@@ -8,6 +8,7 @@
 #include "ocudu/dapp/e3/portable_data_store.h"
 #include "ocudu/dapp/e3/sctp_association_server.h"
 #include "ocudu/dapp/e3/zmq_association_server.h"
+#include "ocudu/dapp/sensing_slots.h"
 #include <chrono>
 #include <functional>
 #include <memory>
@@ -18,6 +19,7 @@
 
 namespace ocudu {
 class slot_control_plane;
+class quiet_reservation_manager;
 namespace seams {
 class seam_drain_worker;
 } // namespace seams
@@ -47,6 +49,65 @@ struct e3ap_rc_control_config {
   unsigned minimum_lead_slots{2};
 };
 
+/// Parameters of RAN function 12, E3SM-ISAC.
+struct e3ap_isac_config {
+  /// What the RAN knows of a cell and of its receive array.
+  struct cell_config {
+    /// DU cell index.
+    uint16_t                cell{};
+    std::optional<uint16_t> pci;
+    /// Centre of the uplink carrier in hertz. Zero: unknown.
+    uint64_t carrier_frequency_hz{};
+    uint32_t subcarrier_spacing_hz{};
+    /// RBs of the uplink bandwidth.
+    uint16_t nof_prbs{};
+    uint16_t nof_rx_ports{1};
+    /// Distance between the elements of a uniform linear receive array, in wavelengths. Absent: the geometry of the
+    /// array is unknown, and the function serves neither angle spectra nor angles of arrival.
+    std::optional<float> element_spacing_wavelengths;
+    /// Ports 2i and 2i+1 are the two polarisations of element i.
+    bool cross_polarised{false};
+    /// Point A of the uplink carrier as an NR-ARFCN, and the first RB of the carrier counted from point A, as per
+    /// TS 38.331 (absoluteFrequencyPointA, offsetToCarrier). For the Spectrum compatibility function.
+    uint32_t ul_point_a_arfcn{0};
+    uint16_t ul_offset_to_carrier{0};
+    /// One character per slot of the TDD period: D, U or S. Empty for an FDD cell.
+    std::string tdd_pattern;
+  };
+
+  /// Whether the function is served.
+  bool                     enabled{false};
+  std::vector<cell_config> cells;
+  /// The store receives the uplink resource grids (interface 0x00010001).
+  bool spectrum_source{false};
+  /// The store receives the SRS channel estimates (interface 0x00010002).
+  bool srs_source{false};
+  /// Interval between two records of a product when a subscription states none, and the shortest it may ask for.
+  std::chrono::microseconds default_interval{100000};
+  std::chrono::microseconds hard_floor_interval{0};
+
+  /// Whether dApps may set sensing tasks: quiet windows and the sensing-slot schedule. It is the authority of the
+  /// tasks: there is no per-dApp role yet. Needs the slot control plane, and a scheduler that enforces its sensing
+  /// state.
+  bool tasks_enabled{false};
+  /// Smallest distance in slots between the slot in which a task reaches the scheduler and the slot at which the
+  /// scheduler takes it up.
+  unsigned minimum_lead_slots{2};
+  /// Slots between the decision of the scheduler and the uplink slot that it allocates, at most. A task is handed
+  /// to the scheduler that many slots before its target, so that no earlier grant falls into a quiet slot.
+  unsigned air_lead_slots{8};
+  /// Slots over which the muted share of the uplink is counted.
+  uint16_t budget_window_slots{100};
+  /// Largest share of the uplink RBs of a budget window that the tasks may mute, in thousandths.
+  uint16_t maximum_muted_permille{100};
+  /// Largest number of RBs that a quiet window may mute in one slot.
+  uint16_t maximum_quiet_prbs{16};
+  /// Sensing-slot schedule of the configuration, which holds until a task replaces it.
+  dapp::sensing_slot_schedule configured_schedule;
+  /// Reservation authority of the in-process applications. The sensing tasks product lists its reservations.
+  std::shared_ptr<quiet_reservation_manager> reservations;
+};
+
 /// \brief Identifiers under which the agent serves its built-in RAN functions.
 ///
 /// They are nonzero and differ from each other. A dApp finds a function by the name that the setup response states,
@@ -56,6 +117,8 @@ struct e3ap_ran_function_identifiers {
   uint16_t management{e3ap_ran_function_management};
   uint16_t rc{e3ap_ran_function_rc};
   uint16_t ran_events{e3ap_ran_function_ran_events};
+  uint16_t isac{e3ap_ran_function_isac};
+  uint16_t spectrum{e3ap_ran_function_spectrum};
 };
 
 struct e3ap_sctp_server_config {
@@ -131,6 +194,11 @@ struct e3ap_sctp_server_config {
   bool ran_events_message_copy{false};
   /// RAN function 15 (E3SM-RC): slot-targeted slice PRB quota through the slot mailbox. Needs \c slot_control.
   e3ap_rc_control_config rc_control;
+  /// RAN function 12 (E3SM-ISAC): sensing products from the sensing publications of the store.
+  e3ap_isac_config isac;
+  /// RAN function 1, the Spectrum service model of the OpenAirInterface dApp framework, as a compatibility function
+  /// over the sources and tasks of E3SM-ISAC. Needs \c isac with its spectrum source; the controls need its tasks.
+  bool spectrum_compatibility{false};
   /// Identifiers of the built-in RAN functions.
   e3ap_ran_function_identifiers ran_function_ids;
   /// RAN functions served in addition to the built-in ones. Their identifiers differ from each other and from the

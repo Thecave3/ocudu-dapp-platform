@@ -10,6 +10,7 @@
 #include <cstdlib>
 #include <getopt.h>
 #include <memory>
+#include <vector>
 
 using namespace ocudu;
 
@@ -67,6 +68,58 @@ double measure(uint64_t nof_slots, unsigned per_slot)
     const auto elapsed = std::chrono::steady_clock::now() - start;
     if (handler.sum != nof_slots * per_slot) {
       std::printf("Unexpected number of applied actuations\n");
+      std::exit(1);
+    }
+    best = std::min(best, std::chrono::duration<double, std::nano>(elapsed).count() / static_cast<double>(nof_slots));
+  }
+  return best;
+}
+
+/// \brief Runs \c nof_slots slot starts, each followed by the question that the scheduler policy asks for an uplink
+/// slot: which RBs do slot actuations keep quiet? Returns the best time per slot in nanoseconds over a few runs.
+/// \param[in] quiet_rbs RBs of a quiet window without an end that is applied before the measurement, or zero for a
+///                      cell that never saw a sensing actuation.
+/// \param[in] renew     Submits, applies and polls one quiet-window actuation in every slot.
+double measure_quiet(uint64_t nof_slots, unsigned quiet_rbs, bool renew)
+{
+  double best = 1e30;
+  for (unsigned run = 0; run != 5; ++run) {
+    auto                              control = std::make_unique<slot_cell_control_impl>(to_du_cell_index(0));
+    counting_handler                  handler;
+    const slot_mailbox_client_id      client = control->open_mailbox_client();
+    slot_point_extended               slot{slot_point{1, 0, 0}, 0};
+    slot_actuation_outcome            outcomes[64];
+    const dapp::sensing_slot_schedule configured;
+    std::vector<uint8_t>              mask(273);
+    slot_actuation                    window;
+    window.kind                    = slot_actuation_kind::quiet_window;
+    window.quiet_window            = {};
+    window.quiet_window.nof_ranges = quiet_rbs != 0 ? 1 : 0;
+    window.quiet_window.ranges[0]  = {40, static_cast<uint16_t>(quiet_rbs)};
+    const auto start               = std::chrono::steady_clock::now();
+    if (quiet_rbs != 0) {
+      control->submit(client, window);
+      control->on_slot_start(slot, start, handler);
+      ++slot;
+      control->poll_outcomes(client, outcomes);
+    }
+    uint64_t   marked = 0;
+    const auto begin  = std::chrono::steady_clock::now();
+    for (uint64_t n = 0; n != nof_slots; ++n) {
+      if (renew) {
+        window.request_id = n;
+        control->submit(client, window);
+      }
+      control->on_slot_start(slot, start, handler);
+      marked += control->mark_quiet_prbs(slot.without_hyper_sfn() + 4, configured, false, mask) ? 1 : 0;
+      ++slot;
+      if (renew) {
+        control->poll_outcomes(client, outcomes);
+      }
+    }
+    const auto elapsed = std::chrono::steady_clock::now() - begin;
+    if (marked != (quiet_rbs != 0 ? nof_slots : 0)) {
+      std::printf("Unexpected number of slots with quiet RBs\n");
       std::exit(1);
     }
     best = std::min(best, std::chrono::duration<double, std::nano>(elapsed).count() / static_cast<double>(nof_slots));
@@ -137,6 +190,9 @@ int main(int argc, char** argv)
   std::printf("  slot start: clock, empty mailbox                  : %8.1f\n", measure(nof_slots, 0));
   std::printf("  submit, apply and poll 1 actuation per slot       : %8.1f\n", measure(nof_slots, 1));
   std::printf("  submit, apply and poll 64 actuations per slot     : %8.1f\n", measure(nof_slots / 16, 64));
+  std::printf("  slot start and quiet-RB check, no sensing actuation : %8.1f\n", measure_quiet(nof_slots, 0, false));
+  std::printf("  slot start and quiet-RB check, 16 RBs quiet        : %8.1f\n", measure_quiet(nof_slots, 16, false));
+  std::printf("  the same, a new quiet window applied in every slot : %8.1f\n", measure_quiet(nof_slots, 16, true));
   std::printf("Slot control memory of one cell: %zu bytes, of which two slot snapshots of %zu bytes each\n",
               sizeof(slot_cell_control_impl),
               sizeof(slot_snapshot));

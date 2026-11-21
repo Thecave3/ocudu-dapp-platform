@@ -162,6 +162,16 @@ void ocudu::app_services::fill_dapp_service_config_in_yaml_schema(YAML::Node&   
     e3ap["rc_minimum_lead_slots"]          = config->e3ap_sctp->rc_minimum_lead_slots;
     e3ap["rc_reports"]                     = config->e3ap_sctp->rc_reports;
     e3ap["message_copy"]                   = config->e3ap_sctp->message_copy;
+    e3ap["isac"]                           = config->e3ap_sctp->isac;
+    e3ap["isac_default_interval_us"]       = config->e3ap_sctp->isac_default_interval.count();
+    e3ap["isac_hard_floor_interval_us"]    = config->e3ap_sctp->isac_hard_floor_interval.count();
+    e3ap["isac_tasks"]                     = config->e3ap_sctp->isac_tasks;
+    e3ap["isac_minimum_lead_slots"]        = config->e3ap_sctp->isac_minimum_lead_slots;
+    e3ap["isac_air_lead_slots"]            = config->e3ap_sctp->isac_air_lead_slots;
+    e3ap["isac_budget_window_slots"]       = config->e3ap_sctp->isac_budget_window_slots;
+    e3ap["isac_maximum_muted_permille"]    = config->e3ap_sctp->isac_maximum_muted_permille;
+    e3ap["isac_maximum_quiet_prbs"]        = config->e3ap_sctp->isac_maximum_quiet_prbs;
+    e3ap["spectrum_sm"]                    = config->e3ap_sctp->spectrum_sm;
     if (!config->e3ap_sctp->allowed_peers.empty()) {
       YAML::Node peers = e3ap["allowed_peers"];
       for (const auto& peer : config->e3ap_sctp->allowed_peers) {

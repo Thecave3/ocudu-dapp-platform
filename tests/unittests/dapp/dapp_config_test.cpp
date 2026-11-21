@@ -73,17 +73,45 @@ TEST(dapp_config, e3ap_ran_function_keys_default_to_observation_only_and_are_bou
   EXPECT_EQ(defaults->e3ap_sctp->seam_poll_period, std::chrono::microseconds(1000));
   EXPECT_FALSE(defaults->e3ap_sctp->rc_control);
   EXPECT_EQ(defaults->e3ap_sctp->rc_minimum_lead_slots, 2U);
+  // The sensing products are served; dApps may not set sensing tasks unless the operator says so.
+  EXPECT_TRUE(defaults->e3ap_sctp->isac);
+  EXPECT_EQ(defaults->e3ap_sctp->isac_default_interval, std::chrono::microseconds(100000));
+  EXPECT_FALSE(defaults->e3ap_sctp->isac_tasks);
+  EXPECT_EQ(defaults->e3ap_sctp->isac_air_lead_slots, 8U);
+  EXPECT_EQ(defaults->e3ap_sctp->isac_maximum_muted_permille, 100U);
 
   auto chosen = parse_config(head + "    ran_events: false\n"
                                     "    seam_poll_period_us: 250\n"
                                     "    rc_control: true\n"
-                                    "    rc_minimum_lead_slots: 4\n");
+                                    "    rc_minimum_lead_slots: 4\n"
+                                    "    isac_default_interval_us: 20000\n"
+                                    "    isac_hard_floor_interval_us: 5000\n"
+                                    "    isac_tasks: true\n"
+                                    "    isac_minimum_lead_slots: 3\n"
+                                    "    isac_air_lead_slots: 12\n"
+                                    "    isac_budget_window_slots: 200\n"
+                                    "    isac_maximum_muted_permille: 50\n"
+                                    "    isac_maximum_quiet_prbs: 24\n");
   ASSERT_TRUE(chosen);
   ASSERT_TRUE(chosen->e3ap_sctp);
   EXPECT_FALSE(chosen->e3ap_sctp->ran_events);
   EXPECT_EQ(chosen->e3ap_sctp->seam_poll_period, std::chrono::microseconds(250));
   EXPECT_TRUE(chosen->e3ap_sctp->rc_control);
   EXPECT_EQ(chosen->e3ap_sctp->rc_minimum_lead_slots, 4U);
+  EXPECT_EQ(chosen->e3ap_sctp->isac_default_interval, std::chrono::microseconds(20000));
+  EXPECT_EQ(chosen->e3ap_sctp->isac_hard_floor_interval, std::chrono::microseconds(5000));
+  EXPECT_TRUE(chosen->e3ap_sctp->isac_tasks);
+  EXPECT_EQ(chosen->e3ap_sctp->isac_minimum_lead_slots, 3U);
+  EXPECT_EQ(chosen->e3ap_sctp->isac_air_lead_slots, 12U);
+  EXPECT_EQ(chosen->e3ap_sctp->isac_budget_window_slots, 200U);
+  EXPECT_EQ(chosen->e3ap_sctp->isac_maximum_muted_permille, 50U);
+  EXPECT_EQ(chosen->e3ap_sctp->isac_maximum_quiet_prbs, 24U);
+  EXPECT_THROW(parse_config(head + "    isac_maximum_muted_permille: 1001\n"), CLI::ValidationError);
+  EXPECT_THROW(parse_config(head + "    isac_air_lead_slots: 1025\n"), CLI::ValidationError);
+  EXPECT_FALSE(parse_config(head + "    isac: false\n")->e3ap_sctp->isac);
+  // The Spectrum compatibility function is served on request only.
+  EXPECT_FALSE(defaults->e3ap_sctp->spectrum_sm);
+  EXPECT_TRUE(parse_config(head + "    spectrum_sm: true\n")->e3ap_sctp->spectrum_sm);
 
   EXPECT_THROW(parse_config(head + "    seam_poll_period_us: 50\n"), CLI::ValidationError);
   EXPECT_THROW(parse_config(head + "    seam_poll_period_us: 200000\n"), CLI::ValidationError);
@@ -104,6 +132,10 @@ TEST(dapp_config, e3ap_ran_function_keys_default_to_observation_only_and_are_bou
   EXPECT_FALSE(reparsed->e3ap_sctp->ran_events);
   EXPECT_TRUE(reparsed->e3ap_sctp->rc_control);
   EXPECT_EQ(reparsed->e3ap_sctp->rc_minimum_lead_slots, 4U);
+  EXPECT_TRUE(reparsed->e3ap_sctp->isac_tasks);
+  EXPECT_EQ(reparsed->e3ap_sctp->isac_default_interval, std::chrono::microseconds(20000));
+  EXPECT_EQ(reparsed->e3ap_sctp->isac_air_lead_slots, 12U);
+  EXPECT_EQ(reparsed->e3ap_sctp->isac_maximum_muted_permille, 50U);
 }
 
 TEST(dapp_config, yaml_roundtrip_preserves_only_operator_controlled_fields)

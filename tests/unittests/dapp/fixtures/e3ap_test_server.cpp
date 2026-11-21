@@ -11,28 +11,30 @@
 // SYNTHETIC RAN (--synthetic-ran 1; off by default). There is no scheduler behind
 // this agent. A synthetic cell (tests/unittests/dapp/fixtures/synthetic_slot_cell.h)
 // stands in for it so that clients can exercise RAN functions 15 (E3SM-RC) and
-// 17 (E3SM-OCUDU-RAN-EVENTS): cell 0, 30 kHz, 51 RBs, two slices
+// 17 (E3SM-OCUDU-RAN-EVENTS), and 12 (E3SM-ISAC) with its sensing tasks over
+// the scene of isac_synthetic_scene (fixtures/isac_test_source.h): cell 0, 30 kHz, 51 RBs, two slices
 // {001/01, SST 1, SD 1} and {001/01, SST 1, SD 2}, one slot every 500 us of
 // wall-clock time from frame 0 slot 0. It publishes the slot clock, applies the
 // slot mailbox, writes the slot snapshot and emits slice.allocation records,
 // and the telemetry producer below also emits fapi.crc records. It schedules
 // nothing: the snapshot has no grant and no UE.
 //
-// RAN FUNCTION NUMBERS (--ran-function-ids T,M,R,E; default 10,11,15,17). The
-// agent serves its service models (telemetry, management, E3SM-RC, RAN events)
+// RAN FUNCTION NUMBERS (--ran-function-ids T,M,R,E[,I]; default 10,11,15,17,12). The
+// agent serves its service models (telemetry, management, E3SM-RC, RAN events, E3SM-ISAC)
 // under these numbers. A client that finds a function by its advertised name
 // works whatever they are.
 
+#include "isac_test_source.h"
+#include "synthetic_slot_cell.h"
 #include "ocudu/dapp/e3/e3_connection_registry.h"
 #include "ocudu/dapp/e3/e3ap_sctp_server.h"
 #include "ocudu/dapp/e3/embedded_agent.h"
 #include "ocudu/dapp/e3/management_service.h"
 #include "ocudu/dapp/e3/telemetry_publisher.h"
-#include "ocudu/instrumentation/seams/seam_drain_worker.h"
-#include "ocudu/scheduler/slot_control/slot_control.h"
-#include "synthetic_slot_cell.h"
 #include "ocudu/dapp/runtime/instance_manager.h"
 #include "ocudu/dapp/runtime/pusch_route_table.h"
+#include "ocudu/instrumentation/seams/seam_drain_worker.h"
+#include "ocudu/scheduler/slot_control/slot_control.h"
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -65,6 +67,8 @@ struct options {
   std::string zmq_encoding{"asn1"};
   /// Synthetic cell behind RAN functions 15 and 17, see the head of this file.
   bool synthetic_ran{false};
+  /// With the synthetic RAN: also serve RAN function 1, the Spectrum service model, which creates /e3_l2_sensing.
+  bool spectrum_sm{false};
   /// Identifiers of the RAN functions: telemetry, management, RC, RAN events.
   e3ap_ran_function_identifiers ran_function_ids;
 };
@@ -94,19 +98,22 @@ options parse(int argc, char** argv)
       }
       result.zmq_encoding = value;
     } else if (option == "--ran-function-ids") {
-      unsigned ids[4] = {};
-      if (std::sscanf(value.c_str(), "%u,%u,%u,%u", &ids[0], &ids[1], &ids[2], &ids[3]) != 4) {
-        std::fprintf(stderr, "--ran-function-ids takes telemetry,management,rc,ran-events\n");
+      unsigned ids[5] = {0, 0, 0, 0, e3ap_ran_function_isac};
+      if (std::sscanf(value.c_str(), "%u,%u,%u,%u,%u", &ids[0], &ids[1], &ids[2], &ids[3], &ids[4]) < 4) {
+        std::fprintf(stderr, "--ran-function-ids takes telemetry,management,rc,ran-events[,isac]\n");
         std::exit(2);
       }
       result.ran_function_ids = {static_cast<uint16_t>(ids[0]),
                                  static_cast<uint16_t>(ids[1]),
                                  static_cast<uint16_t>(ids[2]),
-                                 static_cast<uint16_t>(ids[3])};
+                                 static_cast<uint16_t>(ids[3]),
+                                 static_cast<uint16_t>(ids[4])};
     } else if (option == "--synthetic-ran") {
       result.synthetic_ran = value != "0" && value != "off";
     } else if (option == "--data-channel-path") {
       result.data_channel_path = value;
+    } else if (option == "--spectrum-sm") {
+      result.spectrum_sm = value != "0" && value != "off";
     } else if (option == "--e3dp" || option == "--e3dp-port") {
       // Accepted and ignored: external test launchers pass them.
     } else {
@@ -148,7 +155,7 @@ int main(int argc, char** argv)
   auto               connections = std::make_shared<e3_connection_registry>();
   // Per-UE PUSCH routing with no bound instances: queries, validation and stock/primary routes only.
   auto               pusch_routes = std::make_shared<pusch_route_table>(2);
-  management_service service(agent, {}, store.first, connections, {}, pusch_routes);
+  management_service service(agent, store.first, connections, {}, pusch_routes);
 
   telemetry_publisher_config publisher_config;
   publisher_config.store                          = store.first;
@@ -204,6 +211,25 @@ int main(int argc, char** argv)
     e3ap_config.seams              = seam_worker;
     e3ap_config.rc_control.enabled = true;
     e3ap_config.rc_control.cells   = {{0, synthetic_slot_cell::cell_nof_rbs}};
+    // RAN function 12 over the sensing scene of isac_synthetic_scene, with the tasks that dApps may set.
+    e3ap_config.isac.enabled          = true;
+    e3ap_config.isac.spectrum_source  = true;
+    e3ap_config.isac.srs_source       = true;
+    e3ap_config.isac.default_interval = std::chrono::microseconds(0);
+    e3ap_isac_config::cell_config context;
+    context.cell                        = 0;
+    context.pci                         = 1;
+    context.carrier_frequency_hz        = isac_synthetic_scene::carrier_hz;
+    context.subcarrier_spacing_hz       = 30000;
+    context.nof_prbs                    = isac_synthetic_scene::nof_blocks;
+    context.nof_rx_ports                = isac_synthetic_scene::nof_rx_ports;
+    context.element_spacing_wavelengths = 0.5F;
+    context.ul_point_a_arfcn            = 640000;
+    context.ul_offset_to_carrier        = 0;
+    context.tdd_pattern                 = "DDDSUDDDSU";
+    e3ap_config.isac.cells              = {context};
+    e3ap_config.isac.tasks_enabled      = true;
+    e3ap_config.spectrum_compatibility  = opts.spectrum_sm;
   }
   auto e3ap                          = e3ap_sctp_server::create(&service, store.first, e3ap_config, connections);
   if (!e3ap) {
@@ -242,6 +268,45 @@ int main(int argc, char** argv)
         next += std::chrono::microseconds(500);
         std::this_thread::sleep_until(next);
         synthetic_cell->run_slot();
+      }
+    });
+  }
+  // Sensing scene of the synthetic RAN: it follows the slots of the cell and the sensing state that tasks set.
+  std::thread scene_thread;
+  if (synthetic_cell) {
+    scene_thread = std::thread([&] {
+      isac_synthetic_scene scene(store.first);
+      slot_cell_control*   control = plane->cell(to_du_cell_index(0));
+      uint64_t             last    = 0;
+      std::vector<uint8_t> quiet(isac_synthetic_scene::nof_blocks);
+      while (scene.available() && !stop.load(std::memory_order_acquire)) {
+        std::this_thread::sleep_for(std::chrono::microseconds(200));
+        slot_clock_reading now;
+        slot_sensing_state sensing;
+        if (!control->read_clock(now) || now.slot_count == last || !control->read_sensing_state(sensing)) {
+          continue;
+        }
+        // Every slot since the last look, also when this thread was held up: the scene has one grid per frame.
+        const slot_point current{now.slot.numerology, now.slot.sfn, now.slot.slot};
+        for (uint64_t count = std::max(last + 1, now.slot_count > 64 ? now.slot_count - 64 : 0);
+             count <= now.slot_count;
+             ++count) {
+          const slot_point slot = current - static_cast<int>(now.slot_count - count);
+          std::fill(quiet.begin(), quiet.end(), uint8_t{0});
+          const auto* schedule = sensing.schedule_at(count);
+          if (schedule != nullptr && schedule->schedule.contains(slot)) {
+            std::fill(quiet.begin(), quiet.end(), uint8_t{1});
+          }
+          const auto* window = sensing.quiet_at(count);
+          for (unsigned i = 0; window != nullptr && i != window->nof_ranges; ++i) {
+            const unsigned end = window->ranges[i].first_prb + window->ranges[i].nof_prbs;
+            for (unsigned prb = window->ranges[i].first_prb; prb < quiet.size() && prb != end; ++prb) {
+              quiet[prb] = 1;
+            }
+          }
+          scene.on_slot(static_cast<uint16_t>(slot.sfn()), static_cast<uint16_t>(slot.slot_index()), count, quiet);
+        }
+        last = now.slot_count;
       }
     });
   }
@@ -353,6 +418,9 @@ int main(int argc, char** argv)
   producer.join();
   if (slot_thread.joinable()) {
     slot_thread.join();
+  }
+  if (scene_thread.joinable()) {
+    scene_thread.join();
   }
   const auto metrics = e3ap.server->metrics();
   // The agent releases its subscriptions, and with them the seams, before the drain worker stops.

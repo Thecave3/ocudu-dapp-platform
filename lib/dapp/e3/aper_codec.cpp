@@ -56,10 +56,6 @@ extern "C" {
 #include "PuschRouteTarget.h"
 #include "PuschRouting.h"
 #include "PuschRoutingResult.h"
-#include "QuietReservationQuery.h"
-#include "QuietReservationRecord.h"
-#include "QuietReservationResult.h"
-#include "RadioTime.h"
 #include "RanControl.h"
 #include "RanControlCapabilities.h"
 #include "RequestHeader.h"
@@ -667,22 +663,6 @@ codec_result<std::vector<uint8_t>> aper_codec::encode(const management_request& 
               wire->operation->choice.jobs->jobId = make_asn<Identifier_t>();
               set_identifier(*wire->operation->choice.jobs->jobId, *operation.job_id);
             }
-          } else if constexpr (std::is_same_v<operation_type, quiet_reservation_query>) {
-            wire->operation->present                  = ManagementOperation_PR_quietReservations;
-            wire->operation->choice.quietReservations = make_asn<QuietReservationQuery_t>();
-            auto& value                               = *wire->operation->choice.quietReservations;
-            if (operation.cell_id) {
-              using cell_type = std::remove_pointer_t<decltype(value.cellId)>;
-              value.cellId    = make_asn<cell_type>();
-              *value.cellId   = *operation.cell_id;
-            }
-            if (operation.maximum_records != 100) {
-              if (operation.maximum_records > std::numeric_limits<long>::max()) {
-                throw std::runtime_error("quiet-reservation result bound is too large");
-              }
-              value.maximumRecords  = make_asn<long>();
-              *value.maximumRecords = static_cast<long>(operation.maximum_records);
-            }
           } else if constexpr (std::is_same_v<operation_type, data_subscription_control>) {
             wire->operation->present                  = ManagementOperation_PR_dataSubscriptions;
             wire->operation->choice.dataSubscriptions = make_asn<DataSubscriptionControl_t>();
@@ -909,20 +889,6 @@ codec_result<management_request> aper_codec::decode_request(ocudu::span<const ui
         if (wire.choice.jobs->jobId != nullptr) {
           result.job_id = read_identifier(*wire.choice.jobs->jobId);
         }
-        return {management_request{std::move(result)}, {}};
-      }
-      case ManagementOperation_PR_quietReservations: {
-        if (wire.choice.quietReservations == nullptr) {
-          break;
-        }
-        quiet_reservation_query result;
-        result.header = common;
-        if (wire.choice.quietReservations->cellId != nullptr) {
-          result.cell_id = static_cast<uint32_t>(*wire.choice.quietReservations->cellId);
-        }
-        result.maximum_records = wire.choice.quietReservations->maximumRecords != nullptr
-                                     ? static_cast<std::size_t>(*wire.choice.quietReservations->maximumRecords)
-                                     : 100;
         return {management_request{std::move(result)}, {}};
       }
       case ManagementOperation_PR_dataSubscriptions: {
@@ -2017,114 +1983,6 @@ incident_health_summary read_health_summary(const HealthSummary_t& source)
           read_u64(source.lastIncidentId)};
 }
 
-void set_quiet_reservation_record(QuietReservationRecord_t& destination, const quiet_reservation_record& source)
-{
-  const auto& reservation = source.reservation;
-  if (reservation.start.numerology > 4 || reservation.start.sfn >= 1024 || reservation.start.slot >= 160 ||
-      reservation.duration_slots == 0 || reservation.repeat_count == 0 ||
-      reservation.repeat_count > OCUDU_DAPP_QUIET_RESERVATION_MAX_REPEAT_V1 || reservation.nof_prbs == 0 ||
-      reservation.achieved_level > OCUDU_DAPP_QUIET_RF_SILENCE_REQUEST_V1 ||
-      reservation.status > OCUDU_DAPP_RESERVATION_EXPIRED_V1 ||
-      reservation.reason > OCUDU_DAPP_QUIET_REASON_EXPIRED_V1 || reservation.confidence_q16 > (1U << 16U)) {
-    throw std::runtime_error("invalid quiet-reservation record");
-  }
-  if (reservation.repeat_count > 1 &&
-      (reservation.repeat_period_slots == 0 || reservation.repeat_period_slots < reservation.duration_slots)) {
-    throw std::runtime_error("invalid repeated quiet-reservation record");
-  }
-  set_u64(destination.cellId, source.cell_id);
-  set_identifier(destination.requestId, identifier_from_words(reservation.request_id));
-  set_identifier(destination.reservationId, identifier_from_words(reservation.reservation_id));
-  set_u64(destination.reservationGeneration, reservation.reservation_generation);
-  set_identifier(destination.sourceInstanceId, identifier_from_words(reservation.request_source_instance_id));
-  set_u64(destination.sourceGeneration, reservation.request_source_generation);
-  set_u64(destination.sourceSequence, reservation.request_source_sequence);
-  destination.start = make_asn<RadioTime_t>();
-  set_u64(destination.start->sfn, reservation.start.sfn);
-  set_u64(destination.start->slot, reservation.start.slot);
-  set_u64(destination.start->numerology, reservation.start.numerology);
-  set_u64(destination.durationSlots, reservation.duration_slots);
-  set_u64(destination.repeatPeriodSlots, reservation.repeat_period_slots);
-  set_u64(destination.repeatCount, reservation.repeat_count);
-  set_u64(destination.firstPrb, reservation.first_prb);
-  set_u64(destination.nofPrbs, reservation.nof_prbs);
-  destination.achievedLevel = reservation.achieved_level;
-  destination.status        = reservation.status;
-  destination.reason        = reservation.reason;
-  set_u64(destination.budgetClass, reservation.budget_class);
-  set_u64(destination.confidenceQ16, reservation.confidence_q16);
-  set_u64(destination.expiryMonotonicNs, reservation.expiry_monotonic_ns);
-}
-
-quiet_reservation_record read_quiet_reservation_record(const QuietReservationRecord_t& source)
-{
-  if (source.achievedLevel < 0 || source.achievedLevel > OCUDU_DAPP_QUIET_RF_SILENCE_REQUEST_V1 || source.status < 0 ||
-      source.status > OCUDU_DAPP_RESERVATION_EXPIRED_V1 || source.reason < 0 ||
-      source.reason > OCUDU_DAPP_QUIET_REASON_EXPIRED_V1) {
-    throw std::runtime_error("invalid quiet-reservation enumeration");
-  }
-  quiet_reservation_record result;
-  result.cell_id          = static_cast<uint32_t>(read_u64(source.cellId));
-  auto& reservation       = result.reservation;
-  reservation.struct_size = sizeof(reservation);
-  reservation.abi_major   = OCUDU_DAPP_ABI_MAJOR_V1;
-  reservation.abi_minor   = OCUDU_DAPP_ABI_MINOR_V1;
-  words_from_identifier(reservation.request_id, source.requestId);
-  words_from_identifier(reservation.reservation_id, source.reservationId);
-  reservation.reservation_generation = read_u64(source.reservationGeneration);
-  words_from_identifier(reservation.request_source_instance_id, source.sourceInstanceId);
-  reservation.request_source_generation = read_u64(source.sourceGeneration);
-  reservation.request_source_sequence   = read_u64(source.sourceSequence);
-  if (source.start == nullptr) {
-    throw std::runtime_error("quiet reservation has no radio time");
-  }
-  reservation.start.sfn           = static_cast<uint16_t>(read_u64(source.start->sfn));
-  reservation.start.slot          = static_cast<uint16_t>(read_u64(source.start->slot));
-  reservation.start.numerology    = static_cast<uint16_t>(read_u64(source.start->numerology));
-  reservation.duration_slots      = static_cast<uint16_t>(read_u64(source.durationSlots));
-  reservation.repeat_period_slots = static_cast<uint16_t>(read_u64(source.repeatPeriodSlots));
-  reservation.repeat_count        = static_cast<uint16_t>(read_u64(source.repeatCount));
-  reservation.first_prb           = static_cast<uint16_t>(read_u64(source.firstPrb));
-  reservation.nof_prbs            = static_cast<uint16_t>(read_u64(source.nofPrbs));
-  reservation.achieved_level      = static_cast<uint8_t>(source.achievedLevel);
-  reservation.status              = static_cast<uint8_t>(source.status);
-  reservation.reason              = static_cast<uint16_t>(source.reason);
-  reservation.budget_class        = static_cast<uint16_t>(read_u64(source.budgetClass));
-  reservation.confidence_q16      = static_cast<uint32_t>(read_u64(source.confidenceQ16));
-  reservation.expiry_monotonic_ns = read_u64(source.expiryMonotonicNs);
-  if (reservation.repeat_count > 1 &&
-      (reservation.repeat_period_slots == 0 || reservation.repeat_period_slots < reservation.duration_slots)) {
-    throw std::runtime_error("invalid repeated quiet-reservation record");
-  }
-  return result;
-}
-
-void set_quiet_reservation_result(QuietReservationResult_t& destination, const quiet_reservation_result& source)
-{
-  for (const auto& item : source.reservations) {
-    set_quiet_reservation_record(append_asn<QuietReservationRecord_t>(destination.reservations), item);
-  }
-  destination.truncated = source.truncated ? 1 : 0;
-}
-
-quiet_reservation_result read_quiet_reservation_result(const QuietReservationResult_t& source)
-{
-  if (static_cast<std::size_t>(source.reservations.list.count) > maximum_items ||
-      (source.truncated != 0 && source.truncated != 1)) {
-    throw std::runtime_error("invalid quiet-reservation result");
-  }
-  quiet_reservation_result result;
-  result.reservations.reserve(source.reservations.list.count);
-  for (int index = 0; index != source.reservations.list.count; ++index) {
-    if (source.reservations.list.array[index] == nullptr) {
-      throw std::runtime_error("null quiet-reservation record");
-    }
-    result.reservations.push_back(read_quiet_reservation_record(*source.reservations.list.array[index]));
-  }
-  result.truncated = source.truncated != 0;
-  return result;
-}
-
 void set_data_subscription_record(DataSubscriptionRecord_t& destination, const portable_subscription_record& source)
 {
   const auto& request = source.request;
@@ -2441,10 +2299,6 @@ codec_result<std::vector<uint8_t>> aper_codec::encode(const management_response&
               wire->payload->present     = ManagementPayload_PR_jobs;
               wire->payload->choice.jobs = make_asn<JobResult_t>();
               set_job_result(*wire->payload->choice.jobs, payload);
-            } else if constexpr (std::is_same_v<payload_type, quiet_reservation_result>) {
-              wire->payload->present                  = ManagementPayload_PR_quietReservations;
-              wire->payload->choice.quietReservations = make_asn<QuietReservationResult_t>();
-              set_quiet_reservation_result(*wire->payload->choice.quietReservations, payload);
             } else if constexpr (std::is_same_v<payload_type, data_subscription_result>) {
               wire->payload->present                  = ManagementPayload_PR_dataSubscriptions;
               wire->payload->choice.dataSubscriptions = make_asn<DataSubscriptionResult_t>();
@@ -2538,12 +2392,6 @@ codec_result<management_response> aper_codec::decode_response(ocudu::span<const 
             break;
           }
           throw std::runtime_error("null job payload");
-        case ManagementPayload_PR_quietReservations:
-          if (wire.choice.quietReservations != nullptr) {
-            result.payload = read_quiet_reservation_result(*wire.choice.quietReservations);
-            break;
-          }
-          throw std::runtime_error("null quiet-reservation payload");
         case ManagementPayload_PR_dataSubscriptions:
           if (wire.choice.dataSubscriptions != nullptr) {
             result.payload = read_data_subscription_result(*wire.choice.dataSubscriptions);

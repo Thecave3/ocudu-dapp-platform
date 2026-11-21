@@ -27,7 +27,7 @@ public:
 
   /// Converts one reassembled portable publication (metadata + tensor) into a
   /// telemetry indication. Telemetry streams decode the packed metadata
-  /// record; Class-C portable interfaces are forwarded verbatim.
+  /// record. An interface that is no telemetry stream is refused.
   /// Builds the telemetry record for a store publication. With \c include_bulk
   /// false the record's bulk field is left empty (the bytes travel by
   /// reference) while \c tensor is still used for validation, so no copy of

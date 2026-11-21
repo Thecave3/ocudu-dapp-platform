@@ -4,7 +4,6 @@
 #include "ocudu/dapp/e3/embedded_agent.h"
 #include "ocudu/dapp/e3/local_connector.h"
 #include "ocudu/dapp/e3/management_service.h"
-#include "ocudu/scheduler/dapp/quiet_reservation.h"
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -163,56 +162,6 @@ TEST(dapp_e3_local_connector, enforces_kernel_peer_uid)
       wait_for_metrics(*created.server, [](const auto& value) { return value.rejected_credentials == 1; });
   EXPECT_EQ(metrics.rejected_credentials, 1U);
   EXPECT_EQ(metrics.completed_requests, 0U);
-}
-
-TEST(dapp_e3_local_connector, carries_authoritative_quiet_reservation_snapshots)
-{
-  temporary_endpoint      endpoint;
-  auto                    manager = make_manager();
-  embedded_agent          agent(*manager, 8, 32);
-  std::array<uint16_t, 1> widths{52};
-  auto                    reservations = ocudu::create_quiet_reservation_manager(widths);
-  ASSERT_NE(reservations, nullptr);
-  management_service service(agent, reservations);
-  auto created = local_management_server::create(service, {endpoint.path, ::geteuid(), std::chrono::seconds(1)});
-  ASSERT_TRUE(created) << created.detail;
-
-  const uint64_t now = static_cast<uint64_t>(
-      std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch())
-          .count());
-  ocudu::quiet_reservation_request request{};
-  request.intent.struct_size         = sizeof(request.intent);
-  request.intent.abi_major           = OCUDU_DAPP_ABI_MAJOR_V1;
-  request.intent.request_id[0]       = 1;
-  request.intent.earliest_start      = {1, 8, 0, 0};
-  request.intent.latest_start        = request.intent.earliest_start;
-  request.intent.duration_slots      = 1;
-  request.intent.repeat_count        = 1;
-  request.intent.first_prb           = 4;
-  request.intent.nof_prbs            = 2;
-  request.intent.confidence_q16      = 1U << 15U;
-  request.intent.expiry_monotonic_ns = now + 1'000'000'000;
-  const auto source                  = test_id(9);
-  std::memcpy(request.source_instance_id.data(), source.bytes.data(), source.bytes.size());
-  request.source_generation    = 1;
-  request.source_sequence      = 2;
-  request.observed_slot        = ocudu::slot_point{0, 1, 4};
-  request.publish_monotonic_ns = now;
-  ASSERT_EQ(reservations->submit(request).result, ocudu::quiet_reservation_result::accepted);
-
-  quiet_reservation_query query;
-  query.header.transaction_id = test_id(10);
-  query.header.instance_id    = source;
-  local_management_client client(endpoint.path);
-  auto                    response = client.call(query);
-  ASSERT_TRUE(response) << response.detail;
-  ASSERT_EQ(response.value->code, result_code::ok);
-  const auto& payload = std::get<quiet_reservation_result>(response.value->payload);
-  ASSERT_EQ(payload.reservations.size(), 1U);
-  EXPECT_EQ(payload.reservations[0].reservation.first_prb, 4U);
-  const auto metrics =
-      wait_for_metrics(*created.server, [](const auto& value) { return value.completed_requests == 1; });
-  EXPECT_EQ(metrics.completed_requests, 1U);
 }
 
 TEST(dapp_e3_local_connector, serializes_concurrent_clients_without_crossing_transactions)

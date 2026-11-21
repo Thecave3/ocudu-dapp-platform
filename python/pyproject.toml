@@ -3,12 +3,6 @@
 #
 # pip packaging for the ocudu_e3 Python client.
 #
-# Known issue (deferred): the vendored FlatBuffers bindings live in
-# ocudu_e3/_classc_fbs/Ocudu/... and are put on sys.path by ocudu_e3/classc.py
-# at import time. The generic top-level package name "Ocudu" is not restructured
-# here; the bindings are shipped as package data inside ocudu_e3 so nothing is
-# installed at site-packages top level under that name.
-
 [build-system]
 requires = ["setuptools>=61"]
 build-backend = "setuptools.build_meta"
@@ -24,7 +18,7 @@ authors = [{ name = "DeepSig Inc." }]
 dependencies = ["asn1tools"]
 
 [project.optional-dependencies]
-classc = ["flatbuffers", "numpy"]
+isac = ["numpy"]
 h5 = ["h5py", "numpy"]
 
 [project.scripts]
@@ -40,5 +34,4 @@ include = ["ocudu_e3*"]
 ocudu_e3 = [
     "schema/*.asn1",
     "schema/README.md",
-    "_classc_fbs/**/*.py",
 ]

@@ -8,10 +8,6 @@
 #include <vector>
 
 namespace ocudu {
-class quiet_reservation_manager;
-}
-
-namespace ocudu {
 class ru_gain_controller;
 }
 
@@ -54,14 +50,12 @@ public:
 class management_service
 {
 public:
-  explicit management_service(embedded_agent&                            agent_,
-                              std::shared_ptr<quiet_reservation_manager> reservations_  = {},
-                              std::shared_ptr<portable_data_store>       portable_data_ = {},
-                              std::shared_ptr<e3_connection_registry>    connections_   = {},
-                              std::shared_ptr<ran_control_handler>       ran_control_   = {},
-                              std::shared_ptr<pusch_route_table>         pusch_routes_  = {}) :
+  explicit management_service(embedded_agent&                         agent_,
+                              std::shared_ptr<portable_data_store>    portable_data_ = {},
+                              std::shared_ptr<e3_connection_registry> connections_   = {},
+                              std::shared_ptr<ran_control_handler>    ran_control_   = {},
+                              std::shared_ptr<pusch_route_table>      pusch_routes_  = {}) :
     agent(agent_),
-    reservations(std::move(reservations_)),
     portable_data(std::move(portable_data_)),
     connections(std::move(connections_)),
     ran_actions(std::move(ran_control_)),
@@ -73,7 +67,6 @@ public:
 
 private:
   embedded_agent&                            agent;
-  std::shared_ptr<quiet_reservation_manager> reservations;
   std::shared_ptr<portable_data_store>       portable_data;
   std::shared_ptr<e3_connection_registry>    connections;
   std::shared_ptr<ran_control_handler>       ran_actions;

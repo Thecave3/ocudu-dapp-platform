@@ -308,14 +308,6 @@ def build_request(args, transaction):
             "header": request_header(args, transaction),
             "operation": ("jobs", query),
         }
-    if args.operation == "quiet-reservations":
-        query = {"maximumRecords": args.limit}
-        if args.cell is not None:
-            query["cellId"] = args.cell
-        return {
-            "header": request_header(args, transaction, args.instance),
-            "operation": ("quietReservations", query),
-        }
     if args.operation == "data-subscribe":
         query = {
             "action": "create",
@@ -541,14 +533,6 @@ def make_parser():
         command.add_argument("--job", type=identifier, required=True)
         command.set_defaults(operation=f"jobs-{name}")
 
-    quiet_reservations = commands.add_parser(
-        "quiet-reservations", help="List authoritative bounded quiet reservations"
-    )
-    quiet_reservations.add_argument("--instance", type=identifier)
-    quiet_reservations.add_argument("--cell", type=bounded_integer(0, 65535))
-    quiet_reservations.add_argument("--limit", type=bounded_integer(1, 1024), default=100)
-    quiet_reservations.set_defaults(operation="quiet-reservations")
-
     data = commands.add_parser(
         "data", help="Manage the bounded portable Class-C E3 payload profile"
     ).add_subparsers(required=True)
@@ -711,9 +695,6 @@ IDENTIFIER_FIELDS = {
     "instanceId",
     "packageId",
     "jobId",
-    "requestId",
-    "reservationId",
-    "sourceInstanceId",
     "subscriptionId",
     "instance",
 }
@@ -768,10 +749,6 @@ COUNTER_FIELDS = {
     "quarantined",
     "historyEvictions",
     "sourceRingDrops",
-    "reservationGeneration",
-    "sourceGeneration",
-    "sourceSequence",
-    "expiryMonotonicNs",
     "leaseExpiryNs",
     "queuedChunks",
     "publishedObjects",

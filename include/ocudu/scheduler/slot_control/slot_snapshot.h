@@ -38,7 +38,8 @@ struct slot_snapshot_grant {
   uint8_t harq_id;
   uint8_t rv;
   uint8_t nof_retxs;
-  /// k1 of a PDSCH or k2 of a PUSCH.
+  /// k1 of a PDSCH or k2 of a PUSCH. A PUSCH of a snapshot is on the air in the slot of the snapshot: the scheduler
+  /// decided its grant \c k slots before that slot. The value is not an offset to add to the slot of the snapshot.
   uint8_t  k;
   uint8_t  flags;
   uint16_t reserved;

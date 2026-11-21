@@ -561,7 +561,6 @@ struct radio_slot_reader {
     return record.radio_slot;
   }
   std::optional<telemetry_radio_slot_value> operator()(const gnb_metrics_json_record&) const { return std::nullopt; }
-  std::optional<telemetry_radio_slot_value> operator()(const class_c_portable_record&) const { return std::nullopt; }
 };
 
 /// Streams of the portable data store that one subscription holds.

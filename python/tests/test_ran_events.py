@@ -170,6 +170,34 @@ class RanEventsCodecTests(unittest.TestCase):
         self.assertNotIn("dlMcs", second)
         self.assertNotIn("powerHeadroom", second)
 
+    def test_an_srs_pdu_of_ul_tti_states_its_resource_parameters(self):
+        # Extension additions of RanEvents-FapiUlTtiPdu, see tests/unittests/dapp/e3_ran_events_vectors.h: ul_tti_srs.
+        golden = self.codec.decode("RanEvents-IndicationData", bytes.fromhex(INDICATION_GOLDEN_HEX))
+        header = golden["records"][0]["header"]
+        pdu = {
+            "pduType": "srs", "pduIndex": 2, "rnti": 0x4602, "handle": 7, "bwpStart": 0, "bwpSize": 52, "rbStart": 0,
+            "rbSize": 0, "startSymbolIndex": 13, "nrOfSymbols": 1, "nrOfLayers": 0, "mcsIndex": 0, "mcsTable": 0,
+            "qamModOrder": 0, "rvIndex": 0, "harqProcessId": 0, "newData": False, "puschData": False,
+            "puschUci": False, "tbSize": 0, "formatType": 0, "srFlag": False, "bitLenHarq": 0,
+            "csiPart1BitLength": 0, "numPrachOcas": 0, "indexFdRa": 0, "prachStartPreamble": 0,
+            "numPreambleIndices": 0,
+        }
+        srs = {"srsRepetitions": 1, "srsResourceType": 2, "srsPeriodicitySlots": 40, "srsSlotOffset": 7}
+
+        def records_of(body):
+            payload = self.codec.encode(
+                "RanEvents-IndicationData", {**golden, "records": [{"header": header, "body": ("fapiUlTti", body)}]})
+            return payload, ran_events.decode_records(self.codec, payload)
+
+        plain_octets, plain = records_of(pdu)
+        srs_octets, with_srs = records_of({**pdu, **srs})
+        self.assertEqual(plain[0].stream, "fapi.ul_tti")
+        self.assertNotIn("srsPeriodicitySlots", plain[0].fields)
+        self.assertGreater(len(srs_octets), len(plain_octets))
+        record = with_srs[0]
+        self.assertEqual(
+            (record["srsRepetitions"], record["srsResourceType"], record["srsPeriodicitySlots"], record["srsSlotOffset"]),
+            (1, 2, 40, 7))
     def test_the_appended_streams_decode_field_by_field(self):
         records = ran_events.decode_records(self.codec, bytes.fromhex(APPENDED_GOLDEN_HEX))
         self.assertEqual([record.stream for record in records], ["sched.input"] * 3 + ["sched.harq"] * 2 + ["ue.lifecycle"] * 2 + ["rrc.procedure"] * 2 + ["ngap.procedure"] * 2 + ["e1ap.bearer"] * 2 + ["pdcp.dl", "pdcp.ul", "rlc.dl", "rlc.ul", "pdcp.event", "rlc.event"] + ["bearer.identity"] * 2)
@@ -378,35 +406,6 @@ class RanEventsCodecTests(unittest.TestCase):
         )
         self.assertEqual(ran_events.control_lateness_slots(quiet), 0)
 
-    def test_an_srs_pdu_of_ul_tti_states_its_resource_parameters(self):
-        # Extension additions of RanEvents-FapiUlTtiPdu, see tests/unittests/dapp/e3_ran_events_vectors.h: ul_tti_srs.
-        golden = self.codec.decode("RanEvents-IndicationData", bytes.fromhex(INDICATION_GOLDEN_HEX))
-        header = golden["records"][0]["header"]
-        pdu = {
-            "pduType": "srs", "pduIndex": 2, "rnti": 0x4602, "handle": 7, "bwpStart": 0, "bwpSize": 52, "rbStart": 0,
-            "rbSize": 0, "startSymbolIndex": 13, "nrOfSymbols": 1, "nrOfLayers": 0, "mcsIndex": 0, "mcsTable": 0,
-            "qamModOrder": 0, "rvIndex": 0, "harqProcessId": 0, "newData": False, "puschData": False,
-            "puschUci": False, "tbSize": 0, "formatType": 0, "srFlag": False, "bitLenHarq": 0,
-            "csiPart1BitLength": 0, "numPrachOcas": 0, "indexFdRa": 0, "prachStartPreamble": 0,
-            "numPreambleIndices": 0,
-        }
-        srs = {"srsRepetitions": 1, "srsResourceType": 2, "srsPeriodicitySlots": 40, "srsSlotOffset": 7}
-
-        def records_of(body):
-            payload = self.codec.encode(
-                "RanEvents-IndicationData", {**golden, "records": [{"header": header, "body": ("fapiUlTti", body)}]})
-            return payload, ran_events.decode_records(self.codec, payload)
-
-        plain_octets, plain = records_of(pdu)
-        srs_octets, with_srs = records_of({**pdu, **srs})
-        self.assertEqual(plain[0].stream, "fapi.ul_tti")
-        self.assertNotIn("srsPeriodicitySlots", plain[0].fields)
-        self.assertGreater(len(srs_octets), len(plain_octets))
-        record = with_srs[0]
-        self.assertEqual(
-            (record["srsRepetitions"], record["srsResourceType"], record["srsPeriodicitySlots"], record["srsSlotOffset"]),
-            (1, 2, 40, 7))
-
     def test_what_this_codec_writes_reads_back_the_same(self):
         # Not octet for octet: asn1c and asn1tools write a REAL with different (both valid) mantissa lengths.
         decoded = self.codec.decode("RanEvents-IndicationData", bytes.fromhex(INDICATION_GOLDEN_HEX))
@@ -499,13 +498,17 @@ class LiveRanFunctionTests(unittest.TestCase):
     agent: TestAgent
     #: Numbers under which the agent serves telemetry, management, E3SM-RC and the RAN events.
     function_ids = (RAN_FUNCTION_TELEMETRY, RAN_FUNCTION_MANAGEMENT, RAN_FUNCTION_RC, RAN_FUNCTION_RAN_EVENTS)
+    #: Number under which it serves E3SM-ISAC, which python/tests/test_isac.py covers.
+    isac_id = 12
 
     @classmethod
     def setUpClass(cls):
         if not sctp_available():
             raise unittest.SkipTest("this kernel cannot open an SCTP association over loopback")
         cls.agent = TestAgent(
-            SERVER, extra_arguments=("--synthetic-ran", "1", "--ran-function-ids", ",".join(str(i) for i in cls.function_ids))
+            SERVER,
+            extra_arguments=("--synthetic-ran", "1", "--ran-function-ids",
+                             ",".join(str(i) for i in cls.function_ids + (cls.isac_id,))),
         )
         cls.agent.start()
 
@@ -562,7 +565,7 @@ class LiveRanFunctionTests(unittest.TestCase):
         setup = client.setup_result
         names = ("E3SM-OCUDU-PHY-DATA", "E3SM-DAPP-MGMT", "E3SM-RC", "E3SM-OCUDU-RAN-EVENTS")
         self.assertEqual(tuple(client.ran_function(name).ran_function_id for name in names), self.function_ids)
-        self.assertEqual(sorted(setup.ran_functions), sorted(self.function_ids))
+        self.assertEqual(sorted(setup.ran_functions), sorted(self.function_ids + (self.isac_id,)))
         self.assertEqual((setup.telemetry.ran_function_id, setup.management.ran_function_id), self.function_ids[:2])
         self.assertIs(client.ran_function(self.function_ids[3]), client.ran_function(EVENTS))
         self.assertIs(client.ran_function(EVENTS, version="1"), client.ran_function(EVENTS))
@@ -801,6 +804,7 @@ class RenumberedRanFunctionTests(LiveRanFunctionTests):
     by its advertised name does everything it does under the default numbers."""
 
     function_ids = (40, 41, 45, 47)
+    isac_id = 52
 
 
 def main() -> int:

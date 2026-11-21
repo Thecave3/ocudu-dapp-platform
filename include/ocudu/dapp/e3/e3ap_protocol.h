@@ -36,6 +36,10 @@ constexpr uint16_t    e3ap_default_port           = 36423;
 constexpr uint16_t e3ap_ran_function_telemetry  = 10;
 constexpr uint16_t e3ap_ran_function_management = 11;
 /// Service model E3SM-RC (schemas/e3/e3sm-rc-v1.asn1): selected O-RAN E2SM-RC controls over E3.
+/// Identifier of the Spectrum service model of the OpenAirInterface dApp framework.
+constexpr uint16_t e3ap_ran_function_spectrum = 1;
+/// Default identifier of the RAN function E3SM-ISAC.
+constexpr uint16_t e3ap_ran_function_isac = 12;
 constexpr uint16_t e3ap_ran_function_rc = 15;
 /// Service model E3SM-OCUDU-RAN-EVENTS (schemas/e3/e3sm-ocudu-ran-events-v1.asn1).
 constexpr uint16_t e3ap_ran_function_ran_events = 17;
@@ -491,7 +495,6 @@ struct telemetry_stream_record {
   uint16_t                telemetry_id{};
   std::string             name;
   std::string             description;
-  bool                    class_c_portable{};
   uint32_t                interface_id{};
   std::optional<uint64_t> minimum_interval_us;
   std::vector<uint16_t>   cell_ids;
@@ -540,28 +543,35 @@ struct pusch_grant_parameters {
   /// Redundancy version (0..3).
   uint8_t rv{};
   /// New-data indicator: true for a first transmission.
-  bool    new_data{true};
-  uint8_t ldpc_base_graph{1}; ///< 1 or 2.
+  bool new_data{true};
+  /// 1 or 2.
+  uint8_t ldpc_base_graph{1};
   /// TBS assumed for limited buffer rate matching, in bytes.
-  uint32_t                tbs_lbrm_bytes{};
-  std::optional<uint8_t>  mcs_index; ///< TS 38.214 MCS row; absent when unknown.
-  std::optional<uint8_t>  mcs_table; ///< 0 qam64, 1 qam256, 2 qam64LowSe.
-  bool                    transform_precoding{};
-  std::optional<uint16_t> n_rs_id;         ///< DFT-s-OFDM low-PAPR sequence group id.
-  uint8_t                 cyclic_prefix{}; ///< 0 normal, 1 extended.
+  uint32_t tbs_lbrm_bytes{};
+  /// TS 38.214 MCS row; absent when unknown.
+  std::optional<uint8_t> mcs_index;
+  /// 0 qam64, 1 qam256, 2 qam64LowSe.
+  std::optional<uint8_t> mcs_table;
+  bool                   transform_precoding{};
+  /// DFT-s-OFDM low-PAPR sequence group id.
+  std::optional<uint16_t> n_rs_id;
+  /// 0 normal, 1 extended.
+  uint8_t cyclic_prefix{};
   /// Time allocation: first OFDM symbol and symbol count within the slot.
   uint8_t start_symbol{};
   uint8_t nof_symbols{};
   /// Bit s set when OFDM symbol s of the slot carries DM-RS.
   uint16_t dmrs_symbol_mask{};
-  uint8_t  dmrs_type{1}; ///< DM-RS configuration type, 1 or 2.
+  /// DM-RS configuration type, 1 or 2.
+  uint8_t  dmrs_type{1};
   uint8_t  nof_cdm_groups_without_data{2};
   uint16_t dmrs_scrambling_id{};
   bool     n_scid{};
   /// BWP position as CRB start and size in RBs.
-  uint16_t                bwp_start_rb{};
-  uint16_t                bwp_size_rb{};
-  std::array<uint8_t, 35> prb_mask{}; ///< CRB mask, 275 bits, LSB-first per byte.
+  uint16_t bwp_start_rb{};
+  uint16_t bwp_size_rb{};
+  /// CRB mask, 275 bits, LSB-first per byte.
+  std::array<uint8_t, 35> prb_mask{};
   uint8_t                 nof_rx_ports{};
   uint8_t                 nof_layers{};
   /// Transmitter DC subcarrier position within the grid; absent when unknown.
@@ -577,20 +587,21 @@ struct pusch_grant_parameters {
 };
 
 struct pusch_symbols_record {
-  uint16_t                              rnti{};
-  telemetry_radio_slot_value            radio_slot{};
-  uint16_t                              nof_prb{};
-  uint8_t                               nof_data_symbols{};
-  uint8_t                               nof_layers{};
-  uint8_t                               modulation_bits{};
-  std::optional<double>                 sinr_db;
-  std::optional<double>                 epre_db;
-  std::optional<double>                 rsrp_db;
-  std::optional<double>                 evm;
-  std::optional<double>                 time_alignment_us;
-  std::optional<double>                 cfo_hz;
-  std::optional<double>                 target_code_rate;
-  std::vector<uint8_t>                  equalized_symbols; // interleaved binary32 (re, im)
+  uint16_t                   rnti{};
+  telemetry_radio_slot_value radio_slot{};
+  uint16_t                   nof_prb{};
+  uint8_t                    nof_data_symbols{};
+  uint8_t                    nof_layers{};
+  uint8_t                    modulation_bits{};
+  std::optional<double>      sinr_db;
+  std::optional<double>      epre_db;
+  std::optional<double>      rsrp_db;
+  std::optional<double>      evm;
+  std::optional<double>      time_alignment_us;
+  std::optional<double>      cfo_hz;
+  std::optional<double>      target_code_rate;
+  // interleaved binary32 (re, im)
+  std::vector<uint8_t>                  equalized_symbols;
   std::optional<pusch_grant_parameters> grant;
   std::optional<bool>                   crc_ok;
   bool                                  symbols_truncated{};
@@ -605,7 +616,8 @@ struct pusch_grid_record {
   uint8_t                    start_symbol{};
   uint8_t                    nof_symbols{};
   pusch_grant_parameters     grant;
-  std::vector<uint8_t>       resource_elements; // interleaved binary32 (re, im)
+  // interleaved binary32 (re, im)
+  std::vector<uint8_t> resource_elements;
 };
 
 struct pusch_crc_record {
@@ -682,18 +694,11 @@ struct gnb_metrics_json_record {
   std::vector<uint8_t> json;
 };
 
-struct class_c_portable_record {
-  uint32_t             interface_id{};
-  std::vector<uint8_t> metadata;
-  std::vector<uint8_t> tensor;
-};
-
 using telemetry_object = std::variant<pusch_symbols_record,
                                       pusch_crc_record,
                                       srs_channel_record,
                                       pusch_dmrs_channel_record,
                                       gnb_metrics_json_record,
-                                      class_c_portable_record,
                                       pusch_grid_record>;
 
 struct telemetry_indication {
@@ -724,8 +729,7 @@ constexpr uint16_t telemetry_id_pusch_crc          = 2;
 constexpr uint16_t telemetry_id_srs_channel        = 3;
 constexpr uint16_t telemetry_id_pusch_dmrs_channel = 4;
 constexpr uint16_t telemetry_id_gnb_metrics_json   = 5;
-constexpr uint16_t telemetry_id_class_c_spectrum   = 6;
-constexpr uint16_t telemetry_id_class_c_srs_isac   = 7;
+// Identifiers 6 and 7 are retired: the sensing data is served by E3SM-ISAC.
 constexpr uint16_t telemetry_id_pusch_grid         = 8;
 
 std::optional<uint32_t> telemetry_interface_for(uint16_t telemetry_id) noexcept;

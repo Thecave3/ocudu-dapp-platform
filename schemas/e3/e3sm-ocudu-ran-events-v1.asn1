@@ -526,7 +526,8 @@ RanEvents-SnapshotGrant ::= SEQUENCE {
   rvIndex          RanEvents-U8,
   newData          BOOLEAN,
   nofRetxs         RanEvents-U8,
-  -- k1 of a PDSCH or k2 of a PUSCH.
+  -- k1 of a PDSCH or k2 of a PUSCH. A grant of a snapshot is on the air in the slot of the snapshot: an uplink
+  -- grant was decided k slots before that slot. k is not an offset to add to the slot of the snapshot.
   k                RanEvents-U8,
   -- Transport block size in bytes.
   tbSize           RanEvents-U32,

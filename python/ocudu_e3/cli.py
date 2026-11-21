@@ -11,18 +11,22 @@ import time
 from typing import Optional
 
 from .e3ap import E3Client, E3Error, SubscriptionConfig
-from .schema import E3AP_DEFAULT_CAPABILITIES, E3AP_DEFAULT_PORT, TELEMETRY_IDS
-from .telemetry import ClassCPortableRecord, GnbMetricsJsonRecord, PuschCrcRecord, PuschSymbolsRecord
+from .isac import TaskState
+from .schema import E3AP_DEFAULT_CAPABILITIES, E3AP_DEFAULT_PORT, E3AP_SUPPORTED_CAPABILITIES, TELEMETRY_IDS
+from .telemetry import GnbMetricsJsonRecord, PuschCrcRecord, PuschSymbolsRecord
 
 
-def _client(args, reconnect: bool = False) -> E3Client:
+SERVICE_MODEL_ISAC = "E3SM-ISAC"
+
+
+def _client(args, reconnect: bool = False, capabilities=E3AP_DEFAULT_CAPABILITIES) -> E3Client:
     return E3Client(
         args.host,
         args.port,
         dapp_name=args.dapp_name,
         schema_dir=args.schema_dir,
         timeout=args.timeout,
-        capabilities=None if args.root_grammar else E3AP_DEFAULT_CAPABILITIES,
+        capabilities=None if args.root_grammar else capabilities,
         reconnect=reconnect,
     )
 
@@ -45,8 +49,7 @@ def cmd_catalog(args) -> int:
             for stream in function.streams:
                 interval = f", default floor {stream.minimum_interval_us / 1000:.0f} ms" if stream.minimum_interval_us else ""
                 interval += f", hard floor {stream.hard_floor_interval_us / 1000:.0f} ms" if stream.hard_floor_interval_us else ""
-                kind = "class-C snapshot" if stream.class_c_portable else "telemetry record"
-                print(f"    telemetry {stream.telemetry_id:>2} {stream.name:<20} {kind} (interface 0x{stream.interface_id:08x}{interval})")
+                print(f"    telemetry {stream.telemetry_id:>2} {stream.name:<20} telemetry record (interface 0x{stream.interface_id:08x}{interval})")
                 print(f"       {stream.description}")
     return 0
 
@@ -61,8 +64,6 @@ def _summarize(indication) -> str:
         return f"{prefix} rnti 0x{record.rnti:04x} sfn {record.radio_slot.sfn}.{record.radio_slot.slot} crc {'ok' if record.crc_ok else 'KO'}"
     if isinstance(record, GnbMetricsJsonRecord):
         return f"{prefix} json {len(record.json_bytes)} bytes"
-    if isinstance(record, ClassCPortableRecord):
-        return f"{prefix} interface 0x{record.interface_id:08x} metadata {len(record.metadata)} B tensor {len(record.tensor)} B"
     return f"{prefix} {type(record).__name__} rnti 0x{getattr(record, 'rnti', 0):04x}"
 
 
@@ -140,6 +141,98 @@ def cmd_metrics(args) -> int:
     return 0
 
 
+def _task_state_json(indication) -> dict:
+    state: TaskState = indication.record
+    radio_time = indication.radio_time
+    return {
+        "cell": state.cell,
+        "radio_time": None if radio_time is None else {"frame": radio_time.frame, "slot": radio_time.slot},
+        "generation": state.generation,
+        "sensing_schedule": state.sensing_schedule,
+        "schedule_origin": state.schedule_origin,
+        "quiet_windows": [
+            {
+                "origin": window.origin,
+                "dapp_identifier": window.dapp_identifier,
+                "prb_ranges": [{"first_prb": first, "nof_prbs": count} for first, count in window.prb_ranges],
+                "quietness": window.quietness,
+                "start_frame": window.start_frame,
+                "start_slot": window.start_slot,
+                "duration_slots": window.duration_slots,
+                "remaining_slots": window.remaining_slots,
+                "repeat_period_slots": window.repeat_period_slots,
+                "repeat_count": window.repeat_count,
+            }
+            for window in state.quiet_windows
+        ],
+        "muted_permille": state.muted_permille,
+    }
+
+
+def _task_state_text(indication) -> str:
+    state: TaskState = indication.record
+    radio_time = indication.radio_time
+    at = f" at {radio_time.frame}.{radio_time.slot}" if radio_time is not None else ""
+    lines = [f"cell {state.cell}{at}: muted share {state.muted_permille}/1000"]
+    schedule = state.sensing_schedule
+    if schedule is None:
+        lines.append("  sensing schedule: none")
+    else:
+        lines.append(
+            f"  sensing schedule: origin {state.schedule_origin} period {schedule['periodSlots']} slots"
+            f" offset {schedule['offsetSlots']} duration {schedule['durationSlots']} slots"
+            f" quietness {schedule['quietness']}"
+        )
+    if not state.quiet_windows:
+        lines.append("  quiet windows: none")
+    for window in state.quiet_windows:
+        line = f"  quiet window: origin {window.origin}"
+        if window.dapp_identifier is not None:
+            line += f" dApp {window.dapp_identifier}"
+        line += " PRBs " + ",".join(f"{first}..{first + count - 1}" for first, count in window.prb_ranges)
+        if window.start_frame is not None and window.start_slot is not None:
+            line += f" start {window.start_frame}.{window.start_slot}"
+        if window.duration_slots is not None:
+            line += f" duration {window.duration_slots} slots"
+        if window.remaining_slots is not None:
+            line += f" remaining {window.remaining_slots} slots"
+        if window.repeat_count is not None:
+            line += f" repeat {window.repeat_count} times every {window.repeat_period_slots} slots"
+        lines.append(line + f" quietness {window.quietness}")
+    return "\n".join(lines)
+
+
+def cmd_sensing_tasks(args) -> int:
+    with _client(args, capabilities=E3AP_SUPPORTED_CAPABILITIES) as client:
+        function = client.setup().ran_function(SERVICE_MODEL_ISAC)
+        if function is None:
+            print(f"ocudu_e3: this RAN does not serve {SERVICE_MODEL_ISAC}, whose product sensingTasks lists the "
+                  "sensing-slot schedule and the quiet windows", file=sys.stderr)
+            return 2
+        cells = {cell["cell"] for cell in function.data["cells"]}
+        client.subscribe(["sensingTasks"], ran_function=function)
+        first = {}
+        deadline = time.monotonic() + args.timeout
+        while not (cells and cells <= first.keys()) and time.monotonic() < deadline:
+            indication = client.next_indication(timeout=0.2)
+            if indication is not None and indication.stream == "sensingTasks":
+                first.setdefault(indication.record.cell, indication)
+        try:
+            client.release()
+        except E3Error:
+            pass
+    if not first:
+        print(f"ocudu_e3: no sensingTasks record arrived within {args.timeout:g} s", file=sys.stderr)
+        return 2
+    records = [first[cell] for cell in sorted(first)]
+    if args.json:
+        _print_json([_task_state_json(record) for record in records])
+    else:
+        for record in records:
+            print(_task_state_text(record))
+    return 0
+
+
 def make_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="ocudu_e3", description="OCUDU E3AP client over SCTP")
     parser.add_argument("--host", default="127.0.0.1")
@@ -174,6 +267,13 @@ def make_parser() -> argparse.ArgumentParser:
     metrics.add_argument("instance", help="instance identifier (32 hex digits)")
     metrics.add_argument("--schema", action="store_true")
     metrics.set_defaults(func=cmd_metrics)
+
+    sensing_tasks = commands.add_parser(
+        "sensing-tasks",
+        help="sensing-slot schedule and quiet windows of each cell, from the sensingTasks product of E3SM-ISAC",
+    )
+    sensing_tasks.add_argument("--json", action="store_true", help="print one JSON array with one object per cell")
+    sensing_tasks.set_defaults(func=cmd_sensing_tasks)
     return parser
 
 

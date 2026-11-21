@@ -866,24 +866,6 @@ void print_response(const management_response& response)
               print_operation(*job.result, "  ");
             }
           }
-        } else if constexpr (std::is_same_v<payload_type, quiet_reservation_result>) {
-          std::cout << "quiet-reservations=" << payload.reservations.size() << " truncated=" << std::boolalpha
-                    << payload.truncated << std::noboolalpha << '\n';
-          for (const quiet_reservation_record& record : payload.reservations) {
-            const auto& value = record.reservation;
-            std::cout << "quiet-reservation " << identifier_text(identifier_from_words(value.reservation_id))
-                      << " request=" << identifier_text(identifier_from_words(value.request_id))
-                      << " source=" << identifier_text(identifier_from_words(value.request_source_instance_id))
-                      << " source-generation=" << value.request_source_generation
-                      << " source-sequence=" << value.request_source_sequence << " cell=" << record.cell_id
-                      << " start=" << value.start.sfn << ':' << value.start.slot << ':' << value.start.numerology
-                      << " duration=" << value.duration_slots << " repeat-period=" << value.repeat_period_slots
-                      << " repeats=" << value.repeat_count << " prbs=" << value.first_prb << '+' << value.nof_prbs
-                      << " level=" << static_cast<unsigned>(value.achieved_level)
-                      << " status=" << static_cast<unsigned>(value.status) << " reason=" << value.reason
-                      << " confidence-q16=" << value.confidence_q16 << " expiry-ns=" << value.expiry_monotonic_ns
-                      << '\n';
-          }
         } else if constexpr (std::is_same_v<payload_type, data_subscription_result>) {
           for (const auto& subscription : payload.subscriptions) {
             const auto& request = subscription.request;
@@ -1078,20 +1060,6 @@ int main(int argc, char** argv)
   auto*       jobs_cancel_command = jobs_command->add_subcommand("cancel", "Request cancellation of queued work");
   jobs_cancel_command->add_option("--job", job_cancel_id, "16-byte job ID (hex)")->required();
 
-  struct {
-    std::string  instance;
-    uint32_t     cell{};
-    CLI::Option* cell_option{};
-    std::size_t  limit{100};
-  } quiet_reservations;
-  auto* quiet_reservations_command =
-      app.add_subcommand("quiet-reservations", "List authoritative bounded quiet reservations");
-  quiet_reservations_command->add_option("--instance", quiet_reservations.instance, "Optional source instance ID");
-  quiet_reservations.cell_option =
-      quiet_reservations_command->add_option("--cell", quiet_reservations.cell, "Optional DU cell index");
-  quiet_reservations.cell_option->check(CLI::Range(0, 65535));
-  quiet_reservations_command->add_option("--limit", quiet_reservations.limit)->check(CLI::Range(1, 1024));
-
   auto* data_command = app.add_subcommand("data", "Manage the bounded portable Class-C E3 payload profile");
   data_command->require_subcommand(1);
   struct {
@@ -1285,17 +1253,6 @@ int main(int argc, char** argv)
         operation.action = job_query_action::list;
       }
       request = std::move(operation);
-    } else if (*quiet_reservations_command) {
-      quiet_reservation_query operation;
-      operation.header = common;
-      if (!quiet_reservations.instance.empty()) {
-        operation.header.instance_id = parse_identifier(quiet_reservations.instance);
-      }
-      if (quiet_reservations.cell_option->count() != 0) {
-        operation.cell_id = quiet_reservations.cell;
-      }
-      operation.maximum_records = quiet_reservations.limit;
-      request                   = std::move(operation);
     } else if (*data_subscribe_command) {
       data_subscription_control operation;
       operation.header          = common;

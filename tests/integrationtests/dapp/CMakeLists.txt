@@ -8,6 +8,20 @@ if (ENABLE_ASAN OR ENABLE_UBSAN OR ENABLE_TSAN OR ENABLE_RTSAN OR CMAKE_CXX_FLAG
   return()
 endif ()
 
+# Sensing benchmark without a radio (plan item ISAC-07): a synthetic scene in the uplink grids, the SRS estimator
+# and the Class-C route of the PHY, RAN function 12 over SCTP, and the products scored against the scene. The
+# measured values are the lines of its output that start with "ISAC-BENCH".
+if (TARGET ocudu_dapp_e3_sctp AND TARGET ocudu_phy_dapp_adapters AND TARGET ocudu_doa_estimator AND
+    OCUDU_DAPP_CLASS_C_METADATA)
+  add_executable(isac_sensing_benchmark_test isac_sensing_benchmark_test.cpp)
+  target_include_directories(isac_sensing_benchmark_test PRIVATE ${PROJECT_SOURCE_DIR} ${PROJECT_SOURCE_DIR}/include)
+  target_link_libraries(isac_sensing_benchmark_test
+    ocudu_dapp_e3_sctp ocudu_dapp_e3ap_codec ocudu_dapp_e3_codec ocudu_dapp_runtime
+    ocudu_phy_dapp_adapters ocudu_srs_estimator ocudu_doa_estimator ocudu_phy_support ocudu_sequence_generators
+    ocudu_dft ocudu_slot_control ocudu_support ocudulog GTest::gtest ocudu_gtest_main)
+  gtest_discover_tests(isac_sensing_benchmark_test PROPERTIES LABELS "dapp;e3;isac;benchmark" TIMEOUT 300)
+endif ()
+
 find_program(DAPP_E2E_PYTHON_EXECUTABLE python3)
 if (NOT DAPP_E2E_PYTHON_EXECUTABLE)
   return()

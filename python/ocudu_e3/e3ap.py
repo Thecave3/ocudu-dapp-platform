@@ -41,6 +41,7 @@ from typing import Callable, Dict, Iterable, Iterator, List, Optional, Sequence,
 
 from . import management as mgmt
 from . import ran_events
+from . import isac
 from . import rc as e3rc
 from .radio_time import RadioTime, TimeAlignment, TimeTarget, encode_time_target
 from .schema import (
@@ -54,6 +55,8 @@ from .schema import (
     MANAGEMENT_CONTROL_REQUEST,
     RAN_EVENTS_IDS,
     RC_CONTROL_SLICE_PRB_QUOTA,
+    ISAC_PRODUCT_IDS,
+    SERVICE_MODEL_ISAC,
     SERVICE_MODEL_MANAGEMENT,
     SERVICE_MODEL_RAN_EVENTS,
     SERVICE_MODEL_RC,
@@ -101,6 +104,28 @@ class E3ProtocolError(E3Error):
         self.outcome = outcome
         #: With cause ``targetTimeMissed``: the slot the RAN was in when it found the target passed.
         self.applied_time = applied_time
+        #: For a refused sensing task of E3SM-ISAC: the :class:`ocudu_e3.isac.TaskResult` that the RAN
+        #: sent with the refusal, or ``None`` when it sent none.
+        self.task = None
+
+
+@dataclass
+class RawIndication:
+    """An indication of a RAN function whose service model this package does not decode: the
+    reassembled service-model octets, for the caller's own codec."""
+
+    telemetry_id: Optional[int]
+    ran_function_id: Optional[int]
+    payload: bytes
+    radio_time: Optional[RadioTime] = None
+    subscription_id: Optional[int] = None
+    indication_sequence: Optional[int] = None
+    by_reference: Optional[object] = None
+    record: Optional[object] = None
+
+    @property
+    def stream(self) -> str:
+        return f"function-{self.ran_function_id}"
 
 
 @dataclass
@@ -108,7 +133,6 @@ class TelemetryStream:
     telemetry_id: int
     name: str
     description: str
-    class_c_portable: bool
     interface_id: int
     minimum_interval_us: Optional[int]
     cell_ids: List[int]
@@ -398,7 +422,11 @@ def _telemetry_id(value: Union[int, str], service_model: str = SERVICE_MODEL_TEL
     """The telemetry identifier of a stream name of the given service model."""
     if isinstance(value, int):
         return value
-    names = RAN_EVENTS_IDS if service_model == SERVICE_MODEL_RAN_EVENTS else TELEMETRY_IDS
+    names = (
+        RAN_EVENTS_IDS if service_model == SERVICE_MODEL_RAN_EVENTS
+        else ISAC_PRODUCT_IDS if service_model == SERVICE_MODEL_ISAC
+        else TELEMETRY_IDS
+    )
     try:
         return names[value]
     except KeyError as error:
@@ -954,9 +982,17 @@ class E3Client:
         # grammar names no subscription: there the function number of the message does.
         subscription = self.subscriptions.get(subscription_id) if subscription_id is not None else None
         function_id = subscription.ran_function_id if subscription is not None else body.get("ranFunctionIdentifier")
-        if self._service_model_of(function_id) == SERVICE_MODEL_RAN_EVENTS:
+        service_model = self._service_model_of(function_id)
+        if service_model == SERVICE_MODEL_RAN_EVENTS:
             indication = ran_events.decode_indication(self.codec, payload, body.get("telemetryIdentifier"))
             indication.sequence = sequence
+        elif service_model == SERVICE_MODEL_ISAC:
+            indication = isac.decode_indication(self.codec, payload)
+            indication.indication_sequence = sequence
+        elif service_model not in (SERVICE_MODEL_TELEMETRY, ""):
+            # Another service model, for example a compatibility function: its octets go to the caller.
+            indication = RawIndication(body.get("telemetryIdentifier"), function_id, bytes(payload))
+            indication.indication_sequence = sequence
         else:
             indication = decode_indication(self.codec, payload)
             indication.indication_sequence = sequence
@@ -987,7 +1023,12 @@ class E3Client:
                 complete.radio_time = indication.radio_time
                 complete.by_reference = descriptor
                 return complete
-            attach_bulk(indication.record, data)
+            if isinstance(indication, RawIndication):
+                indication.record = data
+            elif isinstance(indication, isac.IsacIndication):
+                indication.attach_bulk(data)
+            else:
+                attach_bulk(indication.record, data)
         return indication
 
     def _take_indication(self) -> TelemetryIndication:
@@ -1086,7 +1127,6 @@ class E3Client:
                         telemetry_id=stream["telemetryId"],
                         name=stream["name"].decode("utf-8", "replace"),
                         description=stream.get("description", b"").decode("utf-8", "replace"),
-                        class_c_portable=bool(stream.get("classCPortable")),
                         interface_id=stream["interfaceId"],
                         minimum_interval_us=read_u64(stream["minimumIntervalUs"]) if "minimumIntervalUs" in stream else None,
                         cell_ids=list(stream.get("cellIds", [])),
@@ -1101,6 +1141,8 @@ class E3Client:
             function.data = ran_events.decode_function_data(self.codec, data)
         elif function.service_model == SERVICE_MODEL_RC and data:
             function.data = e3rc.decode_function_data(self.codec, data)
+        elif function.service_model == SERVICE_MODEL_ISAC and data:
+            function.data = isac.decode_function_data(self.codec, data)
         return function
 
     def _setup_once(self) -> SetupResult:
@@ -1680,6 +1722,68 @@ class E3Client:
             validity_slots=validity_slots,
         )
         return e3rc.SliceQuotaResult.from_control(self.codec, result)
+
+    def _sensing_task(self, control_id: int, data: bytes, target_time, validity_slots, timeout) -> "isac.TaskResult":
+        if timeout is None:
+            # The answer comes when the scheduler took the task up: wait for it, however far the target is.
+            timeout = max(self.timeout, 15.0)
+        try:
+            result = self.control(SERVICE_MODEL_ISAC, control_id, data, request_ack=True, timeout=timeout,
+                                  target_time=target_time, validity_slots=validity_slots)
+        except E3ProtocolError as error:
+            # A refusal says in the outcome which rule of the service model refused the task.
+            if error.outcome:
+                error.task = isac.TaskResult.from_outcome(self.codec, error.outcome, error.applied_time)
+            raise
+        return isac.TaskResult.from_outcome(self.codec, result.outcome, result.applied_time)
+
+    def quiet_window(
+        self,
+        prb_ranges: Sequence[Tuple[int, int]],
+        *,
+        cell: Optional[int] = None,
+        target_time: Optional[TimeTarget] = None,
+        validity_slots: Optional[int] = None,
+        timeout: Optional[float] = None,
+    ) -> "isac.TaskResult":
+        """Keep uplink resource blocks quiet through the RAN function that serves E3SM-ISAC (12 on
+        OCUDU by default), when the RAN lets dApps set sensing tasks.
+
+        ``prb_ranges`` is the complete set of quiet resource blocks of the cell as ``(first, count)``
+        ranges; it replaces the set in force, and an empty list clears it. ``target_time`` is the
+        first slot on the air that is kept quiet (``"next"``, a number of slots ahead, or a
+        :class:`RadioTime`); without it the window opens at the first slot the RAN can still keep.
+        ``validity_slots`` closes the window that many slots later; without it the window stays
+        until it is replaced.
+
+        The call returns once the scheduler took the task up, with ``applied_time`` equal to the
+        first quiet slot. A refusal raises :class:`E3ProtocolError`: cause ``targetTimeMissed`` (the
+        target is closer than the minimum lead the function data states; ``applied_time`` is the slot
+        the RAN saw), ``resourceExhausted`` (over the budget of the cell) or ``invalidRequest``. Its
+        ``task`` attribute is the :class:`isac.TaskResult` of the refusal when the RAN sent one.
+        """
+        return self._sensing_task(isac.TASK_QUIET_WINDOW, isac.quiet_window_task(self.codec, prb_ranges, cell=cell),
+                                  target_time, validity_slots, timeout)
+
+    def sensing_schedule(
+        self,
+        period_slots: int,
+        offset_slots: int = 0,
+        duration_slots: int = 1,
+        *,
+        cell: Optional[int] = None,
+        target_time: Optional[TimeTarget] = None,
+        validity_slots: Optional[int] = None,
+        timeout: Optional[float] = None,
+    ) -> "isac.TaskResult":
+        """Set the sensing-slot schedule of a cell through E3SM-ISAC: the uplink slots whose count
+        in the hyper frame, modulo ``period_slots``, lies in ``[offset_slots, offset_slots +
+        duration_slots)`` are kept free of new uplink data. A period of zero keeps none. Target,
+        validity, result and refusals are those of :meth:`quiet_window`."""
+        return self._sensing_task(
+            isac.TASK_SENSING_SCHEDULE,
+            isac.sensing_schedule_task(self.codec, period_slots, offset_slots, duration_slots, cell=cell),
+            target_time, validity_slots, timeout)
 
     def management(self, request: dict, timeout: Optional[float] = None) -> dict:
         """Send one ``ManagementRequest`` as a control action that asks for its answer and return
