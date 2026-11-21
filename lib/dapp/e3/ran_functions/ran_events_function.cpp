@@ -86,6 +86,12 @@ int64_t floor_div(int64_t value, int64_t divisor) noexcept
 
 class ran_events_function;
 
+/// Returns the level of the slot snapshots that a subscription needs: the UE rows only with \c snapshotUes.
+slot_snapshot_detail snapshot_detail_of(const ran_events_subscription_data& data) noexcept
+{
+  return data.snapshot_ues ? slot_snapshot_detail::full : slot_snapshot_detail::grants;
+}
+
 class ran_events_subscription final : public e3_subscription
 {
 public:
@@ -903,7 +909,8 @@ e3_subscription_admission ran_events_function::admit(const e3_subscription_conte
     return refuse(e3ap_cause::resource_exhausted, "a seam of the request cannot be armed");
   }
   if (created->alignment) {
-    clock.cell(created->snapshot_cell)->subscribe_snapshot();
+    // The per-UE rows are written only while a subscription asks for them.
+    clock.cell(created->snapshot_cell)->subscribe_snapshot(snapshot_detail_of(created->data));
     if (snapshot_users++ == 0) {
       try {
         start_sampler();
@@ -934,7 +941,7 @@ void ran_events_function::remove(ran_events_subscription& subscription) noexcept
     }
   }
   if (subscription.alignment) {
-    clock.cell(subscription.snapshot_cell)->unsubscribe_snapshot();
+    clock.cell(subscription.snapshot_cell)->unsubscribe_snapshot(snapshot_detail_of(subscription.data));
     if (snapshot_users != 0 && --snapshot_users == 0) {
       stop_sampler();
     }

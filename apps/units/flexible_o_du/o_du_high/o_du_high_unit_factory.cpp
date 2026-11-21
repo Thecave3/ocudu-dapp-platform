@@ -25,6 +25,7 @@
 #include "ocudu/du/du_high/o_du_high_factory.h"
 #include "ocudu/du/du_update_config_helpers.h"
 #include "ocudu/e2/e2_du_metrics_connector.h"
+#include "ocudu/e2/e2sm/kpm_function_core.h"
 #include "ocudu/ran/prach/prach_configuration.h"
 #include "ocudu/ran/prach/prach_frequency_mapping.h"
 #include "ocudu/scheduler/config/pucch_resource_generator.h"
@@ -118,7 +119,8 @@ static rlc_metrics_notifier* build_rlc_du_metrics(std::vector<app_services::metr
                                                   app_services::metrics_notifier&              metrics_notifier,
                                                   app_services::remote_server_metrics_gateway* remote_metrics_gateway,
                                                   const o_du_high_unit_config&                 o_du_high_unit_cfg,
-                                                  e2_du_metrics_notifier&                      e2_notifier)
+                                                  e2_du_metrics_notifier&                      e2_notifier,
+                                                  bool                                         kpm_shared)
 {
   const du_high_unit_config& du_hi_cfg = o_du_high_unit_cfg.du_high_cfg.config;
 
@@ -151,7 +153,8 @@ static rlc_metrics_notifier* build_rlc_du_metrics(std::vector<app_services::metr
     rlc_metrics_cfg.consumers.push_back(std::make_unique<rlc_metrics_consumer_json>(*remote_metrics_gateway));
   }
 
-  if (o_du_high_unit_cfg.e2_cfg.base_cfg.enable_unit_e2) {
+  // The KPM measurements are computed from these metrics, for the E2 agent and for the E3 agent of the node.
+  if (o_du_high_unit_cfg.e2_cfg.base_cfg.enable_unit_e2 or kpm_shared) {
     rlc_metrics_cfg.consumers.push_back(std::make_unique<rlc_metrics_consumer_e2>(e2_notifier));
   }
 
@@ -165,7 +168,8 @@ build_du_metrics(std::vector<app_services::metrics_config>& metrics,
                  app_services::metrics_notifier&              metrics_notifier,
                  app_services::remote_server_metrics_gateway* remote_metrics_gateway,
                  const o_du_high_unit_config&                 o_du_high_unit_cfg,
-                 e2_du_metrics_notifier&                      e2_notifier)
+                 e2_du_metrics_notifier&                      e2_notifier,
+                 bool                                         kpm_shared)
 {
   const du_high_unit_config& du_hi_cfg = o_du_high_unit_cfg.du_high_cfg.config;
 
@@ -204,7 +208,7 @@ build_du_metrics(std::vector<app_services::metrics_config>& metrics,
   }
 
   // Connect E2 agent to DU Scheduler UE metrics.
-  if (o_du_high_unit_cfg.e2_cfg.base_cfg.enable_unit_e2) {
+  if (o_du_high_unit_cfg.e2_cfg.base_cfg.enable_unit_e2 or kpm_shared) {
     du_metrics_cfg.consumers.push_back(std::make_unique<du_metrics_consumer_e2>(e2_notifier));
   }
 
@@ -250,18 +254,29 @@ o_du_high_unit ocudu::make_o_du_high_unit(const o_du_high_unit_config&  o_du_hig
   // DU high metrics.
   o_du_high_unit odu_unit;
 
+  // A KPM core that the application shares with its E3 agent is fed whether or not the DU has an E2 agent. With an
+  // E2 agent that serves E2SM-KPM, the agent connects the core to the metrics itself.
+  const bool kpm_shared = dependencies.o_du_hi_dependencies.kpm_core != nullptr;
+  if (kpm_shared and
+      not(o_du_high_unit_cfg.e2_cfg.base_cfg.enable_unit_e2 and o_du_high_unit_cfg.e2_cfg.base_cfg.e2sm_kpm_enabled)) {
+    dependencies.e2_metric_connectors.get_e2_metrics_interface(0).connect_e2_du_meas_provider(
+        make_kpm_metrics_forwarder(dependencies.o_du_hi_dependencies.kpm_core));
+  }
+
   du_hi_deps.du_notifier = build_du_metrics(odu_unit.metrics,
                                             odu_unit.commands.cmdline.metrics_subcommands,
                                             dependencies.metrics_notifier,
                                             dependencies.remote_metrics_gateway,
                                             o_du_high_unit_cfg,
-                                            dependencies.e2_metric_connectors.get_e2_metric_notifier(0));
+                                            dependencies.e2_metric_connectors.get_e2_metric_notifier(0),
+                                            kpm_shared);
 
   du_hi_deps.rlc_metrics_notif = build_rlc_du_metrics(odu_unit.metrics,
                                                       dependencies.metrics_notifier,
                                                       dependencies.remote_metrics_gateway,
                                                       o_du_high_unit_cfg,
-                                                      dependencies.e2_metric_connectors.get_e2_metric_notifier(0));
+                                                      dependencies.e2_metric_connectors.get_e2_metric_notifier(0),
+                                                      kpm_shared);
 
   // The slice policy core is the one path of the slice-level PRB quota: E2SM-RC, E2SM-CCC, the E3 agent and the
   // operator command below all use it. The unit creates it unless the application did, to share it with its E3 agent.

@@ -110,6 +110,10 @@ asn1::unbounded_octstring<true> e2sm_kpm_asn1_packer::pack_ran_function_descript
       meas_info_action_item_s meas_info_action_item;
       meas_info_action_item.meas_name.from_string(metric);
       meas_info_action_item.meas_id_present = false;
+      // A distribution is advertised with the bins that the node counts.
+      if (const bin_range_definition_s* bins = meas_provider.get_bin_range_definition(metric)) {
+        meas_info_action_item.bin_range_def = asn1::copy_ptr<bin_range_definition_s>(new bin_range_definition_s(*bins));
+      }
       ric_report_style_item.meas_info_action_list.push_back(meas_info_action_item);
     }
     ran_function_desc.ric_report_style_list.push_back(ric_report_style_item);
@@ -127,6 +131,10 @@ asn1::unbounded_octstring<true> e2sm_kpm_asn1_packer::pack_ran_function_descript
       meas_info_action_item_s meas_info_action_item;
       meas_info_action_item.meas_name.from_string(metric);
       meas_info_action_item.meas_id_present = false;
+      // A distribution is advertised with the bins that the node counts.
+      if (const bin_range_definition_s* bins = meas_provider.get_bin_range_definition(metric)) {
+        meas_info_action_item.bin_range_def = asn1::copy_ptr<bin_range_definition_s>(new bin_range_definition_s(*bins));
+      }
       ric_report_style_item.meas_info_action_list.push_back(meas_info_action_item);
     }
     ran_function_desc.ric_report_style_list.push_back(ric_report_style_item);
@@ -142,6 +150,10 @@ asn1::unbounded_octstring<true> e2sm_kpm_asn1_packer::pack_ran_function_descript
       meas_info_action_item_s meas_info_action_item;
       meas_info_action_item.meas_name.from_string(metric);
       meas_info_action_item.meas_id_present = false;
+      // A distribution is advertised with the bins that the node counts.
+      if (const bin_range_definition_s* bins = meas_provider.get_bin_range_definition(metric)) {
+        meas_info_action_item.bin_range_def = asn1::copy_ptr<bin_range_definition_s>(new bin_range_definition_s(*bins));
+      }
       ric_report_style_item.meas_info_action_list.push_back(meas_info_action_item);
     }
     ran_function_desc.ric_report_style_list.push_back(ric_report_style_item);
@@ -157,6 +169,10 @@ asn1::unbounded_octstring<true> e2sm_kpm_asn1_packer::pack_ran_function_descript
       meas_info_action_item_s meas_info_action_item;
       meas_info_action_item.meas_name.from_string(metric);
       meas_info_action_item.meas_id_present = false;
+      // A distribution is advertised with the bins that the node counts.
+      if (const bin_range_definition_s* bins = meas_provider.get_bin_range_definition(metric)) {
+        meas_info_action_item.bin_range_def = asn1::copy_ptr<bin_range_definition_s>(new bin_range_definition_s(*bins));
+      }
       ric_report_style_item.meas_info_action_list.push_back(meas_info_action_item);
     }
     ran_function_desc.ric_report_style_list.push_back(ric_report_style_item);
@@ -172,6 +188,10 @@ asn1::unbounded_octstring<true> e2sm_kpm_asn1_packer::pack_ran_function_descript
       meas_info_action_item_s meas_info_action_item;
       meas_info_action_item.meas_name.from_string(metric);
       meas_info_action_item.meas_id_present = false;
+      // A distribution is advertised with the bins that the node counts.
+      if (const bin_range_definition_s* bins = meas_provider.get_bin_range_definition(metric)) {
+        meas_info_action_item.bin_range_def = asn1::copy_ptr<bin_range_definition_s>(new bin_range_definition_s(*bins));
+      }
       ric_report_style_item.meas_info_action_list.push_back(meas_info_action_item);
     }
     ran_function_desc.ric_report_style_list.push_back(ric_report_style_item);

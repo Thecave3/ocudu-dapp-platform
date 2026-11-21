@@ -4,6 +4,7 @@
 // Portions of this file may implement 3GPP specifications, which may be subject to additional licensing requirements.
 
 #include "cell_scheduler.h"
+#include <algorithm>
 
 using namespace ocudu;
 
@@ -129,7 +130,7 @@ void cell_scheduler::handle_slice_reconfiguration_request(const du_cell_slice_re
                        ? "the target slot is too close or has passed"
                    : result.status == slot_submit_status::mailbox_full ? "the slot mailbox is full"
                                                                        : "the request is invalid");
-    // This method runs on the scheduler thread of the cell, which is the one that writes the outcomes.
+    // The refusal is reported from the scheduler thread of the cell, which is the one that writes the outcomes.
     slot_ctrl.report_refused(client, actuation, result);
   }
 }
@@ -289,6 +290,43 @@ sched_slot_result_reader cell_scheduler::run_slot(slot_point_extended sl_tx_ext)
   return slot_result;
 }
 
+/// Counts the transport blocks of a PDSCH in the header of a snapshot: one per codeword.
+static void count_snapshot_tbs(slot_snapshot& snapshot, const pdsch_information& pdsch)
+{
+  for (const pdsch_codeword& cw : pdsch.codewords) {
+    ++snapshot.nof_dl_tbs;
+    snapshot.nof_dl_new_tbs += cw.new_data ? 1 : 0;
+  }
+}
+
+/// Counts the transport block of a PUSCH in the header of a snapshot.
+static void count_snapshot_tbs(slot_snapshot& snapshot, const pusch_information& pusch)
+{
+  ++snapshot.nof_ul_tbs;
+  snapshot.nof_ul_new_tbs += pusch.new_data ? 1 : 0;
+}
+
+/// Returns the number of RBs of a VRB allocation.
+static uint16_t nof_snapshot_rbs(const vrb_alloc& rbs)
+{
+  return static_cast<uint16_t>(rbs.is_type1() ? rbs.type1().length() : rbs.type0().count());
+}
+
+/// Counts the RBs and the layers of a PDSCH or a PUSCH in the header of a snapshot.
+static void count_snapshot_layers(slot_snapshot& snapshot, bool is_dl, uint16_t nof_rbs, unsigned nof_layers)
+{
+  const uint8_t layers = static_cast<uint8_t>(nof_layers);
+  if (is_dl) {
+    snapshot.dl_rbs_used += nof_rbs;
+    snapshot.dl_layer_rbs += static_cast<uint32_t>(nof_rbs) * layers;
+    snapshot.dl_max_layers = std::max(snapshot.dl_max_layers, layers);
+  } else {
+    snapshot.ul_rbs_used += nof_rbs;
+    snapshot.ul_layer_rbs += static_cast<uint32_t>(nof_rbs) * layers;
+    snapshot.ul_max_layers = std::max(snapshot.ul_max_layers, layers);
+  }
+}
+
 /// Converts a VRB allocation into the plain-data form of a snapshot grant.
 static void fill_snapshot_rbs(slot_snapshot_grant& out, const vrb_alloc& rbs)
 {
@@ -330,8 +368,24 @@ void cell_scheduler::write_slot_snapshot(slot_point                            s
   snapshot.cell_index      = static_cast<uint16_t>(cell_cfg.cell_index);
   snapshot.cell_nof_dl_rbs = static_cast<uint16_t>(cell_cfg.nof_dl_prbs);
   snapshot.cell_nof_ul_rbs = static_cast<uint16_t>(cell_cfg.nof_ul_prbs);
+  snapshot.detail          = slot_ctrl.snapshot_detail();
+
+  if (snapshot.detail == slot_snapshot_detail::summary) {
+    // The readers need the RBs in use and no list: no grant, slice or UE is written.
+    for (const dl_msg_alloc& grant : slot_result.dl().ue_grants()) {
+      count_snapshot_layers(snapshot, true, nof_snapshot_rbs(grant.pdsch_cfg.rbs), grant.pdsch_cfg.nof_layers);
+      count_snapshot_tbs(snapshot, grant.pdsch_cfg);
+    }
+    for (const ul_sched_info& grant : slot_result.ul().puschs()) {
+      count_snapshot_layers(snapshot, false, nof_snapshot_rbs(grant.pusch_cfg.rbs), grant.pusch_cfg.nof_layers);
+      count_snapshot_tbs(snapshot, grant.pusch_cfg);
+    }
+    slot_ctrl.commit_snapshot();
+    return;
+  }
 
   for (const dl_msg_alloc& grant : slot_result.dl().ue_grants()) {
+    count_snapshot_tbs(snapshot, grant.pdsch_cfg);
     if (snapshot.nof_dl_grants == MAX_SLOT_SNAPSHOT_GRANTS) {
       snapshot.flags |= slot_snapshot::flag_grants_truncated;
       break;
@@ -358,10 +412,11 @@ void cell_scheduler::write_slot_snapshot(slot_point                            s
         out.flags |= slot_snapshot_grant::flag_new_data;
       }
     }
-    snapshot.dl_rbs_used += out.nof_rbs;
+    count_snapshot_layers(snapshot, true, out.nof_rbs, out.nof_layers);
   }
 
   for (const ul_sched_info& grant : slot_result.ul().puschs()) {
+    count_snapshot_tbs(snapshot, grant.pusch_cfg);
     if (snapshot.nof_ul_grants == MAX_SLOT_SNAPSHOT_GRANTS) {
       snapshot.flags |= slot_snapshot::flag_grants_truncated;
       break;
@@ -385,10 +440,10 @@ void cell_scheduler::write_slot_snapshot(slot_point                            s
     if (pusch.new_data) {
       out.flags |= slot_snapshot_grant::flag_new_data;
     }
-    snapshot.ul_rbs_used += out.nof_rbs;
+    count_snapshot_layers(snapshot, false, out.nof_rbs, out.nof_layers);
   }
 
-  ue_sched->fill_slot_snapshot(sl_tx, snapshot);
+  ue_sched->fill_slot_snapshot(sl_tx, snapshot, snapshot.detail == slot_snapshot_detail::full);
   slot_ctrl.commit_snapshot();
 }
 

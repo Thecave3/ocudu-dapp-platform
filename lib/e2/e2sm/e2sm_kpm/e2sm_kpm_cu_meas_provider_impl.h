@@ -15,6 +15,7 @@
 #include "ocudu/e2/e2sm/e2sm_kpm.h"
 #include "ocudu/f1u/cu_up/f1u_bearer.h"
 #include "ocudu/pdcp/pdcp_entity.h"
+#include <array>
 #include <deque>
 #include <map>
 #include <mutex>
@@ -22,6 +23,58 @@
 #include <optional>
 
 namespace ocudu {
+
+/// Cumulative counters of the CU-CP that E2SM-KPM measurements report over the period of a report.
+enum class kpm_cu_cp_counter : unsigned {
+  rrc_conn_estab_att,
+  rrc_conn_estab_succ,
+  rrc_conn_estab_fail,
+  rrc_conn_estab_fail_network_reject,
+  uecntx_conn_estab_att,
+  uecntx_conn_estab_succ,
+  rrc_reestab_att,
+  rrc_reestab_succ_with_ue_context,
+  rrc_reestab_succ_without_ue_context,
+  rrc_reestab_fallback_to_setup_att,
+  rrc_resume_att,
+  rrc_resume_succ,
+  rrc_resume_succ_by_fallback,
+  rrc_resume_followed_by_network_release,
+  rrc_resume_followed_by_suspension,
+  rrc_resume_fallback_to_setup_att,
+  pdu_session_setup_req,
+  pdu_session_setup_succ,
+  pdu_session_setup_fail,
+  paging_cn_received,
+  paging_cn_discarded,
+  ho_prep_inter_req,
+  ho_prep_inter_succ,
+  ho_res_allo_inter_req,
+  ho_res_allo_inter_succ,
+  ho_exe_inter_req,
+  ho_exe_inter_succ,
+  ho_exe_intra_req,
+  ho_exe_intra_succ,
+  ho_prep_intra_req,
+  ho_prep_intra_succ,
+  cho_config_inter_ues,
+  cho_config_intra_ues,
+  cho_exe_intra_succ,
+  count
+};
+
+/// Number of counters of \c kpm_cu_cp_counter.
+constexpr size_t nof_kpm_cu_cp_counters = static_cast<size_t>(kpm_cu_cp_counter::count);
+
+/// Values of the counters of \c kpm_cu_cp_counter, with the PDU session counters per S-NSSAI.
+struct kpm_cu_cp_counters {
+  std::array<uint64_t, nof_kpm_cu_cp_counters> values{};
+  /// Requested, successful and failed PDU session setups per S-NSSAI.
+  std::map<s_nssai_t, std::array<uint64_t, 3>> pdu_sessions;
+
+  uint64_t& operator[](kpm_cu_cp_counter c) { return values[static_cast<size_t>(c)]; }
+  uint64_t  operator[](kpm_cu_cp_counter c) const { return values[static_cast<size_t>(c)]; }
+};
 
 class e2sm_kpm_cu_meas_provider_impl : public e2sm_kpm_meas_provider, public e2_cu_metrics_notifier
 {
@@ -63,6 +116,14 @@ public:
                      const std::optional<asn1::e2sm::cgi_c>       cell_global_id,
                      std::vector<asn1::e2sm::meas_record_item_c>& items) override;
 
+  bool start_stream(uint64_t stream_id, e2sm_kpm_metric_level_enum level, span<const std::string> meas_names) override;
+  void stop_stream(uint64_t stream_id) override;
+  void begin_collection(uint64_t stream_id) override;
+  void end_collection(uint64_t stream_id) override;
+
+  /// Returns the cumulative counters of the CU-CP since the provider started, summed over the DUs and the AMFs.
+  const kpm_cu_cp_counters& cu_cp_totals() const { return totals; }
+
 protected:
   typedef bool(metric_meas_getter_func_t)(const asn1::e2sm::label_info_list_l          label_info_list,
                                           const std::vector<asn1::e2sm::ue_id_c>&      ues,
@@ -90,20 +151,56 @@ protected:
   // Measurement getter functions.
   metric_meas_getter_func_t get_pdcp_reordering_delay_ul;
   metric_meas_getter_func_t get_packet_success_rate_ul_gnb_uu;
-  metric_meas_getter_func_t get_rrc_conn_estab_att;
-  metric_meas_getter_func_t get_rrc_conn_estab_succ;
-  metric_meas_getter_func_t get_rrc_conn_estab_fail_cause_network_reject;
-  metric_meas_getter_func_t get_uecntx_conn_estab_att;
-  metric_meas_getter_func_t get_uecntx_conn_estab_succ;
-  metric_meas_getter_func_t get_rrc_reestab_att;
-  metric_meas_getter_func_t get_rrc_reestab_succ_with_ue_context;
   metric_meas_getter_func_t get_rrc_conn_mean;
   metric_meas_getter_func_t get_rrc_conn_max;
+  metric_meas_getter_func_t get_rrc_inactive_conn_mean;
+  metric_meas_getter_func_t get_rrc_inactive_conn_max;
+
+  /// Adds a cumulative counter of the CU-CP as a measurement of the E2 node level.
+  void add_counter(const char* meas_name, kpm_cu_cp_counter counter, uint32_t labels = NO_LABEL);
+
+  /// Appends the value of a counter over the window of the report collected, one record per label.
+  bool get_counter(kpm_cu_cp_counter                            counter,
+                   const asn1::e2sm::label_info_list_l&         label_info_list,
+                   const std::vector<asn1::e2sm::ue_id_c>&      ues,
+                   std::vector<asn1::e2sm::meas_record_item_c>& items);
+
+  /// \brief Appends a number of RRC connections of the last metrics report, one record per label.
+  ///
+  /// A label plmnID selects the DUs whose cells all serve the PLMN.
+  bool get_connections(unsigned (*value)(const rrc_du_metrics&),
+                       bool                                         maximum,
+                       bool                                         real,
+                       const asn1::e2sm::label_info_list_l&         label_info_list,
+                       const std::vector<asn1::e2sm::ue_id_c>&      ues,
+                       std::vector<asn1::e2sm::meas_record_item_c>& items);
+
+  /// Adds the increments of the counters of a metrics report of the CU-CP to the totals.
+  void accumulate(const cu_cp_metrics_report& metrics);
 
   ocudulog::basic_logger& logger;
 
   std::map<std::string, e2sm_kpm_supported_metric_t>           supported_metrics;
-  std::optional<cu_cp_metrics_report>                          cu_cp_metrics;
+  /// Counter of each measurement of \c supported_metrics that a cumulative counter of the CU-CP fills.
+  std::map<std::string, kpm_cu_cp_counter> counter_metrics;
+  std::optional<cu_cp_metrics_report>      cu_cp_metrics;
+
+  /// Report stream of the KPM function core: the totals at its previous report, and the window being collected.
+  struct counter_stream {
+    kpm_cu_cp_counters baseline;
+    kpm_cu_cp_counters collecting_totals;
+    kpm_cu_cp_counters window;
+  };
+  /// Cumulative counters of the CU-CP since the provider started.
+  kpm_cu_cp_counters totals;
+  /// Last values of the counters of each DU and AMF of the metrics reports, by identifier and occurrence.
+  std::map<std::pair<uint64_t, unsigned>, kpm_cu_cp_counters>    last_du_values;
+  std::map<std::pair<std::string, unsigned>, kpm_cu_cp_counters> last_amf_values;
+  kpm_cu_cp_counters                                             last_mobility_values;
+  std::map<uint64_t, counter_stream>                             streams;
+  /// Stream whose report is collected, if any.
+  std::optional<uint64_t> collected_stream;
+
   std::map<uint32_t, std::deque<pdcp_metrics_container>>       ue_aggr_pdcp_metrics;
   std::map<uint32_t, std::deque<ocuup::f1u_metrics_container>> ue_aggr_f1u_metrics;
   const uint32_t                                               max_pdcp_metrics = 10;

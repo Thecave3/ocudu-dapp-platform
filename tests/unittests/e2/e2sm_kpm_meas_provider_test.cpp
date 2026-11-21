@@ -307,7 +307,9 @@ TEST_P(e2sm_kpm_du_meas_provider_test, e2sm_kpm_ind_three_drb_rlc_metrics)
   uint32_t              nof_meas_data = 5;
   uint32_t              nof_records   = 1;
 
-  uint32_t              expected_drop_rate     = 10;
+  // TS 28.552 5.1.3.2.2: dropped SDUs over the SDUs that entered the RLC, multiplied by 1e6. Of 11 SDUs, the RLC
+  // queued 10 and dropped 1.
+  uint32_t              expected_drop_rate     = 1000000 / 11;
   float                 expected_dl_throughput = 10000 / 1e3 * 8;
   float                 expected_ul_throughput = 5000 / 1e3 * 8;
   std::vector<uint32_t> expected_dl_vol;
@@ -429,7 +431,8 @@ TEST_P(e2sm_kpm_du_meas_provider_test, e2sm_kpm_ind_e2_level_rlc_metrics)
   uint32_t              nof_meas_data = 5;
   uint32_t              nof_records   = 3;
 
-  uint32_t expected_drop_rate = 10;
+  // TS 28.552 5.1.3.2.2: dropped SDUs over the SDUs that entered the RLC, multiplied by 1e6.
+  uint32_t expected_drop_rate = 1000000 / 11;
   uint32_t expected_dl_vol    = 0;
   uint32_t expected_ul_vol    = 0;
 
@@ -617,8 +620,215 @@ TEST_P(e2sm_kpm_du_meas_provider_test, e2sm_kpm_ind_e2_level_prb_metrics)
   }
 }
 
+/// Builds a REPORT action of a style with one measurement information item per name, without a label.
+static asn1::e2ap::ric_action_to_be_setup_item_s make_action_of_style(unsigned                        style,
+                                                                      const std::vector<std::string>& names)
+{
+  asn1::e2sm::e2sm_kpm_action_definition_s action_def;
+  action_def.ric_style_type = style;
+  asn1::e2sm::label_info_item_s label_info_item{};
+  label_info_item.meas_label.no_label_present               = true;
+  label_info_item.meas_label.no_label                       = asn1::e2sm::meas_label_s::no_label_opts::true_value;
+  asn1::e2sm::e2sm_kpm_action_definition_format1_s* format1 = nullptr;
+  switch (style) {
+    case 1:
+      format1 = &action_def.action_definition_formats.set_action_definition_format1();
+      break;
+    case 2: {
+      auto& format2                    = action_def.action_definition_formats.set_action_definition_format2();
+      format2.ue_id.set_gnb_du_ue_id() = generate_ueid_gnb_du(1);
+      format1                          = &format2.subscript_info;
+      break;
+    }
+    case 3: {
+      auto& format3         = action_def.action_definition_formats.set_action_definition_format3();
+      format3.granul_period = 100;
+      for (const auto& name : names) {
+        asn1::e2sm::meas_cond_item_s item;
+        item.meas_type.set_meas_name().from_string(name);
+        asn1::e2sm::matching_cond_item_s cond;
+        cond.matching_cond_choice.set_meas_label() = label_info_item.meas_label;
+        item.matching_cond.push_back(cond);
+        format3.meas_cond_list.push_back(item);
+      }
+      return generate_e2sm_kpm_ric_action(action_def);
+    }
+    default: {
+      auto& format5 = action_def.action_definition_formats.set_action_definition_format5();
+      format5.matching_ue_id_list.resize(2);
+      format5.matching_ue_id_list[0].ue_id.set_gnb_du_ue_id() = generate_ueid_gnb_du(1);
+      format5.matching_ue_id_list[1].ue_id.set_gnb_du_ue_id() = generate_ueid_gnb_du(2);
+      format1                                                 = &format5.sub_info;
+      break;
+    }
+  }
+  format1->cell_global_id_present = false;
+  format1->granul_period          = 100;
+  for (const auto& name : names) {
+    asn1::e2sm::meas_info_item_s item;
+    item.meas_type.set_meas_name().from_string(name);
+    item.label_info_list.push_back(label_info_item);
+    format1->meas_info_list.push_back(item);
+  }
+  return generate_e2sm_kpm_ric_action(action_def);
+}
+
+/// Returns true if a name is one of the measurement catalogue of the agent.
+static bool is_catalogue_name(const std::string& name)
+{
+  for (span<const e2sm_kpm_metric_t> catalogue : {get_e2sm_kpm_28_552_metrics(), get_e2sm_kpm_oran_metrics()}) {
+    for (const auto& metric : catalogue) {
+      if (metric.name == name) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+TEST_P(e2sm_kpm_du_meas_provider_test, every_measurement_the_du_offers_is_a_catalogue_name)
+{
+  for (e2sm_kpm_metric_level_enum level : {E2_NODE_LEVEL, UE_LEVEL}) {
+    for (const auto& name : du_meas_provider->get_supported_metric_names(level)) {
+      EXPECT_TRUE(is_catalogue_name(name)) << name;
+    }
+  }
+}
+
+TEST_P(e2sm_kpm_du_meas_provider_test, cqi_is_not_a_catalogue_name_and_is_neither_advertised_nor_admitted)
+{
+  ASSERT_FALSE(is_catalogue_name("CQI"));
+  for (e2sm_kpm_metric_level_enum level : {E2_NODE_LEVEL, UE_LEVEL}) {
+    const auto names = du_meas_provider->get_supported_metric_names(level);
+    EXPECT_EQ(std::find(names.begin(), names.end(), "CQI"), names.end());
+  }
+  for (unsigned style : {1U, 2U, 3U, 5U}) {
+    EXPECT_FALSE(e2sm_iface->action_supported(make_action_of_style(style, {"CQI"}))) << "style " << style;
+    // The same action with a measurement that the DU offers at both levels is admitted.
+    EXPECT_TRUE(e2sm_iface->action_supported(make_action_of_style(style, {"DRB.UEThpDl"}))) << "style " << style;
+  }
+}
+
+TEST_P(e2sm_kpm_du_meas_provider_test, drop_rate_is_the_fraction_of_the_sdus_that_entered_the_rlc_times_1e6)
+{
+  asn1::e2sm::meas_type_c meas_type;
+  meas_type.set_meas_name().from_string("DRB.RlcPacketDropRateDl");
+  asn1::e2sm::label_info_list_l labels;
+  asn1::e2sm::label_info_item_s label{};
+  label.meas_label.no_label_present = true;
+  label.meas_label.no_label         = asn1::e2sm::meas_label_s::no_label_opts::true_value;
+  labels.push_back(label);
+
+  // UE 1 queued 997 SDUs and dropped 3 of 1000; PDCP had it discard 2 of the queued ones. UE 2 dropped none.
+  rlc_metrics ue1                   = generate_rlc_metrics(1, 1);
+  ue1.tx.tx_high.num_sdus           = 997;
+  ue1.tx.tx_high.num_dropped_sdus   = 3;
+  ue1.tx.tx_high.num_discarded_sdus = 2;
+  rlc_metrics ue2                   = generate_rlc_metrics(2, 1);
+  ue2.tx.tx_high.num_sdus           = 3000;
+  ue2.tx.tx_high.num_dropped_sdus   = 0;
+  ue2.tx.tx_high.num_discarded_sdus = 0;
+  metrics->report_metrics(ue1);
+  metrics->report_metrics(ue2);
+
+  std::vector<asn1::e2sm::meas_record_item_c> items;
+  ASSERT_TRUE(du_meas_provider->get_meas_data(meas_type, labels, {}, {}, items));
+  ASSERT_EQ(items.size(), 1);
+  ASSERT_EQ(items[0].type(), asn1::e2sm::meas_record_item_c::types::integer);
+  // 5 of the 4000 SDUs of the DU.
+  EXPECT_EQ(items[0].integer(), 1250);
+
+  items.clear();
+  std::vector<asn1::e2sm::ue_id_c> ues(2);
+  ues[0].set_gnb_du_ue_id() = generate_ueid_gnb_du(1);
+  ues[1].set_gnb_du_ue_id() = generate_ueid_gnb_du(2);
+  ASSERT_TRUE(du_meas_provider->get_meas_data(meas_type, labels, ues, {}, items));
+  ASSERT_EQ(items.size(), 2);
+  EXPECT_EQ(items[0].integer(), 5000);
+  EXPECT_EQ(items[1].integer(), 0);
+}
+
+TEST_P(e2sm_kpm_du_meas_provider_test, the_prbs_available_are_a_count_of_the_cell_and_are_not_admitted_per_ue)
+{
+  for (const char* name : {"RRU.PrbAvailDl", "RRU.PrbAvailUl"}) {
+    EXPECT_TRUE(e2sm_iface->action_supported(make_action_of_style(1, {name}))) << name;
+    for (unsigned style : {2U, 3U, 5U}) {
+      EXPECT_FALSE(e2sm_iface->action_supported(make_action_of_style(style, {name}))) << name << " style " << style;
+    }
+  }
+}
+
+TEST_P(e2sm_kpm_du_meas_provider_test, style5_reports_only_the_listed_ues_that_the_du_has)
+{
+  // The DU has one UE, of index 1 (gNB-CU UE F1AP ID 1 with the translator of the test); the RIC lists UEs 0 and 1.
+  asn1::e2sm::e2sm_kpm_action_definition_s action_def;
+  action_def.ric_style_type = 5;
+  auto& format5             = action_def.action_definition_formats.set_action_definition_format5();
+  format5.matching_ue_id_list.resize(2);
+  format5.matching_ue_id_list[0].ue_id.set_gnb_du_ue_id() = generate_ueid_gnb_du(0);
+  format5.matching_ue_id_list[1].ue_id.set_gnb_du_ue_id() = generate_ueid_gnb_du(1);
+  format5.sub_info.granul_period                          = 100;
+  asn1::e2sm::label_info_item_s label{};
+  label.meas_label.no_label_present = true;
+  label.meas_label.no_label         = asn1::e2sm::meas_label_s::no_label_opts::true_value;
+  for (const char* name : {"RRU.PrbUsedDl", "RRU.PrbTotDl"}) {
+    asn1::e2sm::meas_info_item_s item;
+    item.meas_type.set_meas_name().from_string(name);
+    item.label_info_list.push_back(label);
+    format5.sub_info.meas_info_list.push_back(item);
+  }
+  asn1::e2ap::ric_action_to_be_setup_item_s ric_action = generate_e2sm_kpm_ric_action(action_def);
+  ASSERT_TRUE(e2sm_iface->action_supported(ric_action));
+  auto report_service = e2sm_iface->get_e2sm_report_service(ric_action.ric_action_definition);
+  ASSERT_NE(report_service, nullptr);
+
+  // A UE ID of a type the DU does not resolve is refused.
+  format5.matching_ue_id_list[0].ue_id.set_gnb_ue_id();
+  EXPECT_FALSE(e2sm_iface->action_supported(generate_e2sm_kpm_ric_action(action_def)));
+
+  scheduler_cell_metrics cell;
+  cell.nof_prbs     = 50;
+  cell.nof_dl_slots = 10;
+  cell.nof_ul_slots = 10;
+  scheduler_ue_metrics ue;
+  ue.ue_index            = to_du_ue_index(1);
+  ue.tot_pdsch_prbs_used = 100;
+  cell.ue_metrics.push_back(ue);
+  metrics->report_metrics(cell);
+  ASSERT_TRUE(report_service->collect_measurements());
+  ASSERT_TRUE(report_service->is_ind_msg_ready());
+  byte_buffer ind_msg_bytes = report_service->get_indication_message();
+
+  asn1::e2sm::e2sm_kpm_ind_msg_s ind_msg;
+  asn1::cbit_ref                 bref(ind_msg_bytes);
+  ASSERT_EQ(asn1::unpack(ind_msg, bref), asn1::OCUDUASN_SUCCESS);
+  const auto& reports = ind_msg.ind_msg_formats.ind_msg_format3().ue_meas_report_list;
+  // UE 0 is not a UE of the DU: no report of it. UE 1 is found by its index, not by its place in the cell metrics.
+  ASSERT_EQ(reports.size(), 1U);
+  EXPECT_EQ(reports[0].ue_id.gnb_du_ue_id().gnb_cu_ue_f1ap_id, 1U);
+  const auto& records = reports[0].meas_report.meas_data[0].meas_record;
+  ASSERT_EQ(records.size(), 2U);
+  EXPECT_EQ(records[0].integer(), 10U);
+  EXPECT_EQ(records[1].integer(), 20U);
+}
+
+TEST_P(e2sm_kpm_cu_meas_provider_test, a_measurement_offered_at_the_e2_node_level_only_is_not_admitted_per_ue)
+{
+  const auto node_level = cu_meas_provider->get_supported_metric_names(E2_NODE_LEVEL);
+  ASSERT_FALSE(node_level.empty());
+  ASSERT_TRUE(cu_meas_provider->get_supported_metric_names(UE_LEVEL).empty());
+  for (const auto& name : node_level) {
+    EXPECT_TRUE(e2sm_iface->action_supported(make_action_of_style(1, {name}))) << name;
+    // A UE-level style would report no record for it.
+    for (unsigned style : {2U, 3U, 5U}) {
+      EXPECT_FALSE(e2sm_iface->action_supported(make_action_of_style(style, {name}))) << name << " style " << style;
+    }
+  }
+}
+
 INSTANTIATE_TEST_SUITE_P(e2sm_kpm_du_meas_provider_test, e2_entity_test_with_pcap, testing::Values(g_pcap));
 INSTANTIATE_TEST_SUITE_P(e2sm_kpm_du_meas_provider_test, e2sm_kpm_du_meas_provider_test, testing::Values(g_pcap));
+INSTANTIATE_TEST_SUITE_P(e2sm_kpm_cu_meas_provider_test, e2sm_kpm_cu_meas_provider_test, testing::Values(g_pcap));
 
 int main(int argc, char** argv)
 {

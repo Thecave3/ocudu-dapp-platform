@@ -28,6 +28,7 @@ class scheduler_dapp_interference_cache;
 class quiet_reservation_manager;
 class slot_control_plane;
 namespace ran_functions {
+class ran_function_core;
 class slice_policy_service;
 } // namespace ran_functions
 
@@ -126,6 +127,8 @@ struct dapp_e3ap_sctp_config {
   unsigned llc_delegation_timeout_slots{200};
   /// Smallest distance in slots between the arrival of a control of RAN function 13 and the first slot that it names.
   unsigned llc_minimum_lead_slots{2};
+  /// Serve RAN function 14 (E3SM-KPM): the E2SM-KPM REPORT services of the node for dApps.
+  bool kpm{true};
   /// Serve RAN function 15 (E3SM-RC): dApps may set the PRB quota of slices. It is the authority of the function.
   bool rc_control{false};
   /// Serve the E2SM-RC REPORT services of the node through RAN function 15: call process outcome, UE information and
@@ -308,6 +311,9 @@ struct dapp_service_config {
   /// Core of the slice-level PRB quota of the DU, shared with its E2 agent and its operator commands. RAN function 15
   /// of the E3AP endpoint is its E3 adapter.
   std::shared_ptr<ran_functions::slice_policy_service> slice_policy;
+  /// Core of the KPM Monitor RAN function of the DU, shared with its E2 agent. RAN function 14 of the E3AP endpoint
+  /// is its E3 adapter.
+  std::shared_ptr<ran_functions::ran_function_core> kpm_core;
   /// Worker that drains the seams, when the application created it for the Lower Layers Control core. The service
   /// creates its own otherwise.
   std::shared_ptr<seams::seam_drain_worker>      seam_worker;

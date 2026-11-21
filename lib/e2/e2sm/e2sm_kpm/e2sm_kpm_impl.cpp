@@ -54,6 +54,33 @@ bool e2sm_kpm_impl::action_supported(const asn1::e2ap::ric_action_to_be_setup_it
   return false;
 }
 
+/// Returns whether two lists of bins have the same indexes and integer bounds.
+static bool same_bin_list(const bin_range_list_l& lhs, const bin_range_list_l& rhs)
+{
+  if (lhs.size() != rhs.size()) {
+    return false;
+  }
+  for (unsigned i = 0, e = lhs.size(); i != e; ++i) {
+    const auto is_int = [](const bin_range_value_c& value) {
+      return value.type() == bin_range_value_c::types_opts::value_int;
+    };
+    if (lhs[i].bin_idx != rhs[i].bin_idx or not is_int(lhs[i].start_value) or not is_int(rhs[i].start_value) or
+        not is_int(lhs[i].end_value) or not is_int(rhs[i].end_value) or
+        lhs[i].start_value.value_int() != rhs[i].start_value.value_int() or
+        lhs[i].end_value.value_int() != rhs[i].end_value.value_int()) {
+      return false;
+    }
+  }
+  return true;
+}
+
+static bool same_bin_ranges(const bin_range_definition_s& lhs, const bin_range_definition_s& rhs)
+{
+  return same_bin_list(lhs.bin_range_list_x, rhs.bin_range_list_x) and
+         same_bin_list(lhs.bin_range_list_y, rhs.bin_range_list_y) and
+         same_bin_list(lhs.bin_range_list_z, rhs.bin_range_list_z);
+}
+
 bool e2sm_kpm_impl::process_action_def_meas_info_list(const meas_info_list_l&           meas_info_list,
                                                       const e2sm_kpm_metric_level_enum& level,
                                                       const bool&                       cell_scope)
@@ -68,6 +95,8 @@ bool e2sm_kpm_impl::process_action_def_meas_info_list(const meas_info_list_l&   
       return false;
     }
     std::string meas_identifier = meas_type.meas_name().to_string();
+    // A report holds one record per label of an item, for the node or for each UE: each label selects a sub-counter
+    // (a bin of a distribution, the DRBs of a slice or of a 5QI, ...). Every label of the item has to be served.
     for (uint32_t l = 0; l < meas_info_list[i].label_info_list.size(); l++) {
       const meas_label_s& meas_label = meas_info_list[i].label_info_list[l].meas_label;
       if (du_meas_provider.is_metric_supported(meas_type, meas_label, level, cell_scope)) {
@@ -105,6 +134,20 @@ bool e2sm_kpm_impl::process_action_definition_format1(
     }
   }
 
+  if (action_definition.dist_meas_bin_range_info.is_present()) {
+    // The node counts a distribution in its own bins: a request for other bins is not served.
+    for (const dist_meas_bin_range_item_s& item : *action_definition.dist_meas_bin_range_info) {
+      if (item.meas_type.type() != meas_type_c::types::meas_name) {
+        continue;
+      }
+      const bin_range_definition_s* bins =
+          du_meas_provider.get_bin_range_definition(item.meas_type.meas_name().to_string());
+      if (bins != nullptr and not same_bin_ranges(*bins, item.bin_range_def)) {
+        logger.debug("Bin ranges that differ from those of the node -> do not admit action");
+        return false;
+      }
+    }
+  }
   return process_action_def_meas_info_list(meas_info_list, level, cell_scope);
 }
 
@@ -157,6 +200,27 @@ bool e2sm_kpm_impl::process_action_definition_format3(const e2sm_kpm_action_defi
     const meas_type_c& meas_type = action_definition.meas_cond_list[i].meas_type;
     if (meas_type.type() != meas_type_c::types::meas_name) {
       logger.debug("Only measurement names are supported -> do not admit action");
+      return false;
+    }
+    // The measurement is reported per UE: the node has to offer it at the UE level.
+    meas_label_s no_label;
+    no_label.no_label_present = true;
+    no_label.no_label         = meas_label_s::no_label_opts::true_value;
+    if (not du_meas_provider.is_metric_supported(meas_type, no_label, UE_LEVEL, cell_scope)) {
+      logger.debug("Measurement not offered at the UE level -> do not admit action");
+      return false;
+    }
+    // The label conditions of a measurement select the sub-counter of its one record per UE: a single label other
+    // than noLabel.
+    unsigned nof_labels = 0;
+    for (const matching_cond_item_s& cond : action_definition.meas_cond_list[i].matching_cond) {
+      if (cond.matching_cond_choice.type() == matching_cond_item_choice_c::types_opts::meas_label and
+          not cond.matching_cond_choice.meas_label().no_label_present) {
+        ++nof_labels;
+      }
+    }
+    if (nof_labels > 1) {
+      logger.debug("Several label conditions for one measurement -> do not admit action");
       return false;
     }
     for (uint32_t m = 0; m < action_definition.meas_cond_list[i].matching_cond.size(); ++m) {

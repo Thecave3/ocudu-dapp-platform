@@ -4,7 +4,9 @@
 /// \file
 /// \brief Micro-benchmark of the slot control work that the scheduler thread does at the start of every slot.
 
+#include "lib/scheduler/slot_control/host_time_sync.h"
 #include "lib/scheduler/slot_control/slot_cell_control_impl.h"
+#include "ocudu/instrumentation/seams/seam_registry.h"
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
@@ -169,6 +171,50 @@ double measure_snapshot(uint64_t nof_slots, unsigned nof_ues)
   return best;
 }
 
+/// Visitor that only counts the records of a seam.
+struct counting_visitor final : seams::seam_record_visitor {
+  void     on_record(const seams::seam_record_header&, span<const uint8_t>) noexcept override { ++count; }
+  uint64_t count = 0;
+};
+
+/// \brief Runs \c nof_slots slot starts with seam \c slot.clock armed and returns the best time per slot in
+/// nanoseconds over a few runs. The record of every slot is built, with the TAI of a synchronised host clock, and copied;
+/// the ring is drained every 512 slots, which the time includes.
+double measure_clock_armed(uint64_t nof_slots)
+{
+  seams::seam_registry& registry = seams::seam_registry::instance();
+  if (not registry.arm(seams::seam_id::slot_clock)) {
+    std::printf("Cannot arm seam slot.clock\n");
+    std::exit(1);
+  }
+  host_time_sync::set_for_test(host_time_sync_state{true, true, 37, 10});
+  double best = 1e30;
+  for (unsigned run = 0; run != 5; ++run) {
+    auto                control = std::make_unique<slot_cell_control_impl>(to_du_cell_index(0));
+    counting_handler    handler;
+    counting_visitor    drained;
+    slot_point_extended slot{slot_point{1, 0, 0}, 0};
+    const auto          start = std::chrono::steady_clock::now();
+    for (uint64_t n = 0; n != nof_slots; ++n) {
+      control->on_slot_start(slot, start, handler);
+      ++slot;
+      if ((n & 511U) == 511U) {
+        registry.drain(seams::seam_id::slot_clock, drained);
+      }
+    }
+    registry.drain(seams::seam_id::slot_clock, drained);
+    const auto elapsed = std::chrono::steady_clock::now() - start;
+    if (drained.count != nof_slots) {
+      std::printf("Unexpected number of slot.clock records: %lu\n", static_cast<unsigned long>(drained.count));
+      std::exit(1);
+    }
+    best = std::min(best, std::chrono::duration<double, std::nano>(elapsed).count() / static_cast<double>(nof_slots));
+  }
+  registry.disarm(seams::seam_id::slot_clock);
+  host_time_sync::clear_test_state();
+  return best;
+}
+
 } // namespace
 
 int main(int argc, char** argv)
@@ -188,6 +234,7 @@ int main(int argc, char** argv)
 
   std::printf("Slot control per slot, best of 5 runs of %lu slots, nanoseconds per slot\n", nof_slots);
   std::printf("  slot start: clock, empty mailbox                  : %8.1f\n", measure(nof_slots, 0));
+  std::printf("  slot start with seam slot.clock armed             : %8.1f\n", measure_clock_armed(nof_slots));
   std::printf("  submit, apply and poll 1 actuation per slot       : %8.1f\n", measure(nof_slots, 1));
   std::printf("  submit, apply and poll 64 actuations per slot     : %8.1f\n", measure(nof_slots / 16, 64));
   std::printf("  slot start and quiet-RB check, no sensing actuation : %8.1f\n", measure_quiet(nof_slots, 0, false));

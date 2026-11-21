@@ -12,6 +12,28 @@ using namespace asn1::e2ap;
 using namespace asn1::e2sm;
 using namespace ocudu;
 
+/// Returns the number of records of a measurement information item per UE, or for the node: one per label.
+static size_t nof_records_of(const meas_info_item_s& meas_info)
+{
+  return std::max<size_t>(meas_info.label_info_list.size(), 1);
+}
+
+/// Appends the records of one owner (a UE, or the node) of a measurement, padded with no value to one per label.
+static void
+append_records(meas_record_l& out, const std::vector<meas_record_item_c>& items, size_t owner, size_t nof_records)
+{
+  for (size_t i = 0; i != nof_records; ++i) {
+    const size_t pos = owner * nof_records + i;
+    if (pos < items.size()) {
+      out.push_back(items[pos]);
+    } else {
+      meas_record_item_c no_value;
+      no_value.set_no_value();
+      out.push_back(no_value);
+    }
+  }
+}
+
 static uint64_t get_ntp_timestamp()
 {
   // Offset between Unix and NTP epochs (1900-1970 in seconds).
@@ -140,8 +162,17 @@ bool e2sm_kpm_report_service_style1::collect_measurements()
     meas_records_items.clear();
     if (meas_provider.get_meas_data(
             meas_info.meas_type, meas_info.label_info_list, {}, cell_global_id, meas_records_items)) {
-      // Fill measurements data.
-      meas_data_item.meas_record.push_back(meas_records_items[0]);
+      // Fill measurements data: one record per label of the item (the bins of a distribution), else one.
+      const size_t nof_records = std::max<size_t>(meas_info.label_info_list.size(), 1);
+      for (size_t i = 0; i != nof_records; ++i) {
+        if (i < meas_records_items.size()) {
+          meas_data_item.meas_record.push_back(meas_records_items[i]);
+        } else {
+          meas_record_item_c no_value_item;
+          no_value_item.set_no_value();
+          meas_data_item.meas_record.push_back(no_value_item);
+        }
+      }
     }
   }
   ric_ind_message.meas_data.push_back(meas_data_item);
@@ -190,12 +221,8 @@ bool e2sm_kpm_report_service_style2::collect_measurements()
     meas_records_items.clear();
     meas_provider.get_meas_data(
         meas_info.meas_type, meas_info.label_info_list, {ue_id}, cell_global_id, meas_records_items);
-    if (meas_records_items.empty()) {
-      // Keep the measurement record aligned with the measurement information list.
-      meas_records_items.emplace_back().set_no_value();
-    }
-    // Fill measurements data.
-    meas_data_item.meas_record.push_back(meas_records_items[0]);
+    // Fill measurements data: one record per label of the item, aligned with the measurement information list.
+    append_records(meas_data_item.meas_record, meas_records_items, 0, nof_records_of(meas_info));
   }
   ric_ind_message.meas_data.push_back(meas_data_item);
   if (not is_ind_msg_ready_) {
@@ -263,53 +290,48 @@ void e2sm_kpm_report_service_style3::clear_collect_measurements()
 
 bool e2sm_kpm_report_service_style3::collect_measurements()
 {
+  // Indication message format 2: one measurement data item per granularity period, whose records are, for each
+  // measurement of the condition list in its order, one record per UE of the matching UE list of that measurement.
   std::vector<asn1::e2sm::ue_id_c> all_matching_ues;
   std::vector<asn1::e2sm::ue_id_c> cur_matching_ues;
   std::vector<meas_record_item_c>  meas_records_items;
   meas_data_item_s                 meas_data_item;
+  // Records of the measurements before the current one, in every measurement data item.
+  size_t offset = 0;
 
-  // Copy condition list info from action.
   for (auto& meas_cond_ueid : ric_ind_message.meas_cond_ue_id_list) {
     // Get UEs matching the required conditions.
     all_matching_ues.clear();
     cur_matching_ues.clear();
     meas_provider.get_ues_matching_test_conditions(meas_cond_ueid.matching_cond, cur_matching_ues);
 
-    if (meas_cond_ueid.matching_ue_id_list.size() == 0 and cur_matching_ues.size() > 0) {
-      // First measurement collection is will be now.
-      for (auto& ue : cur_matching_ues) {
-        matching_ue_id_item_s matching_ueid_item;
-        matching_ueid_item.ue_id = ue;
-        meas_cond_ueid.matching_ue_id_list.push_back(matching_ueid_item);
+    // A UE that satisfies the conditions for the first time goes at the end of the matching UE list of the
+    // measurement; the granularity periods collected before it get no value at its place.
+    for (auto& ue : cur_matching_ues) {
+      auto it = std::find_if(meas_cond_ueid.matching_ue_id_list.begin(),
+                             meas_cond_ueid.matching_ue_id_list.end(),
+                             [&ue](const matching_ue_id_item_s& x) { return x.ue_id == ue; });
+      if (it != meas_cond_ueid.matching_ue_id_list.end()) {
+        continue;
       }
-    } else if (meas_cond_ueid.matching_ue_id_list.size() > 0 and cur_matching_ues.size() > 0) {
-      // Check if some new UEs satisfy conditions and add them at the end.
-      for (auto& ue : cur_matching_ues) {
-        auto it = std::find_if(meas_cond_ueid.matching_ue_id_list.begin(),
-                               meas_cond_ueid.matching_ue_id_list.end(),
-                               [&ue](const matching_ue_id_item_s& x) { return x.ue_id == ue; });
-        if (it == meas_cond_ueid.matching_ue_id_list.end()) {
-          matching_ue_id_item_s matching_ueid_item;
-          matching_ueid_item.ue_id = ue;
-
-          // For the new UEs, fill the previous records with NO_VALUE.
-          // New UE is at the end of the matching_ue_id_list, so just add NO_VALUE at the end of each meas_record.
-          meas_record_item_c meas_record_item;
-          meas_record_item.set_no_value();
-          for (auto& meas_data : ric_ind_message.meas_data) {
-            meas_data.meas_record.push_back(meas_record_item);
-          }
-          meas_cond_ueid.matching_ue_id_list.push_back(matching_ueid_item);
-        }
+      meas_record_item_c no_value_item;
+      no_value_item.set_no_value();
+      const size_t position = offset + meas_cond_ueid.matching_ue_id_list.size();
+      for (auto& meas_data : ric_ind_message.meas_data) {
+        // Insert at the position: append, then rotate the appended record into place.
+        meas_data.meas_record.push_back(no_value_item);
+        std::rotate(
+            meas_data.meas_record.begin() + position, meas_data.meas_record.end() - 1, meas_data.meas_record.end());
       }
+      matching_ue_id_item_s matching_ueid_item;
+      matching_ueid_item.ue_id = ue;
+      meas_cond_ueid.matching_ue_id_list.push_back(matching_ueid_item);
     }
 
     if (meas_cond_ueid.matching_ue_id_list.size() == 0) {
       // Skip metric collection as no UE satisfies measurements condition.
       continue;
     }
-    // The added meas_records are for present UEs, so they have valid values and the indication is ready.
-    is_ind_msg_ready_ = true;
 
     // Translate to std::vector<ueid_c> for we can put it to get_meas_data() func.
     all_matching_ues.resize(meas_cond_ueid.matching_ue_id_list.size());
@@ -318,27 +340,36 @@ bool e2sm_kpm_report_service_style3::collect_measurements()
                    all_matching_ues.begin(),
                    [](matching_ue_id_item_s& x) { return x.ue_id; });
 
-    // Get labels from conditions list.
+    // Get the label of the measurement from the conditions list: the one label other than noLabel, if any.
     asn1::e2sm::label_info_list_l label_info_list;
     for (auto& cond : meas_cond_ueid.matching_cond) {
-      if (cond.matching_cond_choice.type() == matching_cond_item_choice_c::types_opts::meas_label) {
+      if (cond.matching_cond_choice.type() == matching_cond_item_choice_c::types_opts::meas_label and
+          not cond.matching_cond_choice.meas_label().no_label_present) {
         label_info_item_s label_info_item;
         label_info_item.meas_label = cond.matching_cond_choice.meas_label();
         label_info_list.push_back(label_info_item);
       }
     }
 
-    // Collect measurements and fill RIC Indication Msg.
+    // Collect the measurements of the matching UEs, one record per UE.
     meas_records_items.clear();
     meas_provider.get_meas_data(
         meas_cond_ueid.meas_type, label_info_list, all_matching_ues, cell_global_id, meas_records_items);
-    // Fill measurements data.
+    meas_records_items.resize(all_matching_ues.size(), [] {
+      meas_record_item_c item;
+      item.set_no_value();
+      return item;
+    }());
     for (auto& record_item : meas_records_items) {
       meas_data_item.meas_record.push_back(record_item);
     }
+    offset += meas_cond_ueid.matching_ue_id_list.size();
+  }
+
+  if (meas_data_item.meas_record.size() != 0) {
     ric_ind_message.meas_data.push_back(meas_data_item);
-    // TODO: currently only single meas_cond_ueid is supported. How to store meas_records of multiple?
-    break;
+    // The added meas_records are for present UEs, so they have valid values and the indication is ready.
+    is_ind_msg_ready_ = true;
   }
   return true;
 }
@@ -404,8 +435,11 @@ bool e2sm_kpm_report_service_style4::collect_measurements()
         ue_meas_report_item.ue_id = ue;
         initialize_ric_ind_msg_format_1(subscription_info.meas_info_list, ue_meas_report_item.meas_report);
 
-        // For the new UEs, fill the previous records with NO_VALUE.
-        uint32_t nof_metrics = action_def.sub_info.meas_info_list.size();
+        // For the new UEs, fill the previous records with NO_VALUE: one per label of each item.
+        uint32_t nof_metrics = 0;
+        for (const auto& meas_info : action_def.sub_info.meas_info_list) {
+          nof_metrics += nof_records_of(meas_info);
+        }
         ue_meas_report_item.meas_report.meas_data.resize(nof_collected_meas_data);
         meas_record_item_c meas_record_item;
         meas_record_item.set_no_value();
@@ -440,17 +474,14 @@ bool e2sm_kpm_report_service_style4::collect_measurements()
     meas_provider.get_meas_data(
         meas_info.meas_type, meas_info.label_info_list, all_matching_ues, cell_global_id, meas_records_items);
 
-    // Put each measurement record into a proper place.
+    // Put the records of each UE, one per label of the item, into a proper place.
+    const size_t nof_records = nof_records_of(meas_info);
     for (unsigned ue_idx = 0; ue_idx < ric_ind_message.ue_meas_report_list.size(); ue_idx++) {
-      if (ric_ind_message.ue_meas_report_list[ue_idx].meas_report.meas_data.size() < nof_collected_meas_data + 1) {
-        meas_data_item_s meas_data_item;
-        meas_data_item.meas_record.push_back(meas_records_items[ue_idx]);
-        ric_ind_message.ue_meas_report_list[ue_idx].meas_report.meas_data.push_back(meas_data_item);
-      } else {
-        ric_ind_message.ue_meas_report_list[ue_idx]
-            .meas_report.meas_data[nof_collected_meas_data]
-            .meas_record.push_back(meas_records_items[ue_idx]);
+      auto& meas_data = ric_ind_message.ue_meas_report_list[ue_idx].meas_report.meas_data;
+      if (meas_data.size() < nof_collected_meas_data + 1) {
+        meas_data.push_back(meas_data_item_s{});
       }
+      append_records(meas_data[nof_collected_meas_data].meas_record, meas_records_items, ue_idx, nof_records);
     }
   }
   nof_collected_meas_data++;
@@ -524,17 +555,14 @@ bool e2sm_kpm_report_service_style5::collect_measurements()
       return false;
     }
 
-    // Put each measurement record into a proper place.
+    // Put the records of each UE, one per label of the item, into a proper place.
+    const size_t nof_records = nof_records_of(meas_info);
     for (unsigned ue_idx = 0; ue_idx < ric_ind_message.ue_meas_report_list.size(); ue_idx++) {
-      if (ric_ind_message.ue_meas_report_list[ue_idx].meas_report.meas_data.size() < nof_collected_meas_data + 1) {
-        meas_data_item_s meas_data_item;
-        meas_data_item.meas_record.push_back(meas_records_items[ue_idx]);
-        ric_ind_message.ue_meas_report_list[ue_idx].meas_report.meas_data.push_back(meas_data_item);
-      } else {
-        ric_ind_message.ue_meas_report_list[ue_idx]
-            .meas_report.meas_data[nof_collected_meas_data]
-            .meas_record.push_back(meas_records_items[ue_idx]);
+      auto& meas_data = ric_ind_message.ue_meas_report_list[ue_idx].meas_report.meas_data;
+      if (meas_data.size() < nof_collected_meas_data + 1) {
+        meas_data.push_back(meas_data_item_s{});
       }
+      append_records(meas_data[nof_collected_meas_data].meas_record, meas_records_items, ue_idx, nof_records);
     }
   }
   nof_collected_meas_data++;

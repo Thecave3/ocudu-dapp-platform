@@ -49,8 +49,12 @@ RAN_FUNCTION_SPECTRUM = 1
 #: The REPORT services of O-RAN E2SM-LLC over E3 (``ocudu_e3.llc``).
 SERVICE_MODEL_LLC = "E3SM-LLC"
 RAN_FUNCTION_LLC = 13
+#: The REPORT services of O-RAN E2SM-KPM over E3 (``ocudu_e3.kpm``).
+SERVICE_MODEL_KPM = "E3SM-KPM"
+RAN_FUNCTION_KPM = 14
 WELL_KNOWN_RAN_FUNCTIONS = {
     RAN_FUNCTION_LLC: SERVICE_MODEL_LLC,
+    RAN_FUNCTION_KPM: SERVICE_MODEL_KPM,
     RAN_FUNCTION_TELEMETRY: SERVICE_MODEL_TELEMETRY,
     RAN_FUNCTION_MANAGEMENT: SERVICE_MODEL_MANAGEMENT,
     RAN_FUNCTION_RC: SERVICE_MODEL_RC,
@@ -83,13 +87,13 @@ RAN_EVENTS_IDS = {
     "ngap.procedure": 18,
     "e1ap.bearer": 19,
     "msg.copy": 20,
-    "pdcp.dl": 20,
-    "pdcp.ul": 21,
-    "rlc.dl": 22,
-    "rlc.ul": 23,
-    "pdcp.event": 24,
-    "rlc.event": 25,
-    "bearer.identity": 26,
+    "pdcp.dl": 21,
+    "pdcp.ul": 22,
+    "rlc.dl": 23,
+    "rlc.ul": 24,
+    "pdcp.event": 25,
+    "rlc.event": 26,
+    "bearer.identity": 27,
     "slot.clock": 28,
     "slot.control_applied": 29,
 }

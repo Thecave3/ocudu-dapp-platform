@@ -933,6 +933,7 @@ if(ENABLE_DAPP)
       ${PROJECT_SOURCE_DIR}/schemas/e3/e3sm-llc-v1.asn1
       ${PROJECT_SOURCE_DIR}/schemas/e3/e3sm-isac-v1.asn1
       ${PROJECT_SOURCE_DIR}/schemas/e3/interop/libe3/e3sm-spectrum-v1.asn1
+      ${PROJECT_SOURCE_DIR}/schemas/e3/e3sm-kpm-v1.asn1
       DESTINATION ${OCUDU_DAPP_SCHEMA_DIR}
       COMPONENT dapp_sdk)
     # The O-RAN modules that E3SM-LLC is read with, under the licence they are distributed with.

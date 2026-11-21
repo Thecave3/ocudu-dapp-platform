@@ -131,6 +131,11 @@ void configure_e3ap_sctp(CLI::App& app, std::optional<dapp_e3ap_sctp_config>& co
       ->capture_default_str()
       ->check(CLI::Range(1U, 20480U));
   add_option(app,
+             "--kpm",
+             config->kpm,
+             "Serve RAN function 14 (E3SM-KPM): the REPORT services of O-RAN E2SM-KPM for subscribed dApps")
+      ->capture_default_str();
+  add_option(app,
              "--rc_control",
              config->rc_control,
              "Serve RAN function 15 (E3SM-RC): dApps may set the PRB quota of slices at a target slot")

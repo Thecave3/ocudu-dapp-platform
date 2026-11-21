@@ -12,6 +12,7 @@
 #include "ocudu/du/du_high/o_du_high_config.h"
 #include "ocudu/du/du_operation_controller.h"
 #include "ocudu/e2/e2.h"
+#include "ocudu/e2/e2sm/kpm_function_core.h"
 #include "ocudu/fapi_adaptor/mac/mac_fapi_fastpath_adaptor.h"
 #include "ocudu/ran_functions/llc/llc_service.h"
 #include "ocudu/ran_functions/slice_policy/slice_policy_service.h"
@@ -70,6 +71,11 @@ public:
   /// The DU high is set before. The core is unbound before the DU high goes.
   void set_slice_policy(std::shared_ptr<ran_functions::slice_policy_service> service);
 
+  /// \brief Connects the KPM core that the node shares to the UE identifiers of this DU.
+  ///
+  /// The DU high is set before. The core is disconnected before the DU high goes.
+  void set_kpm_core(std::shared_ptr<du_kpm_function_core> core);
+
   /// Returns the MAC result notifier of this O-RAN DU high.
   mac_result_notifier& get_mac_result_notifier() { return *du_high_result_notifier; }
 
@@ -89,6 +95,7 @@ private:
   std::unique_ptr<llc::ue_id_resolver>                     llc_ue_id_resolver;
   std::shared_ptr<ran_functions::slice_policy_service>     slice_policy;
   std::unique_ptr<ran_functions::slice_policy_store>       slice_policy_store;
+  std::shared_ptr<du_kpm_function_core>                    kpm_core;
 };
 
 } // namespace odu

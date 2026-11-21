@@ -116,9 +116,26 @@ struct slot_snapshot_ue {
   float ph_db;
 };
 
+/// \brief What the scheduler writes into the snapshot of a slot. Each level includes the levels below it.
+///
+/// The scheduler writes the highest level that a reader of the cell asked for, so that a reader of the header pays
+/// for the header only.
+enum class slot_snapshot_detail : uint8_t {
+  /// The header: slot clock, decision time, RBs of the cell, RBs and transport blocks of the UE data grants. No list.
+  summary = 0,
+  /// The header, the slice list and the grant lists.
+  grants = 1,
+  /// The header, the slice list, the grant lists and the UE list.
+  full = 2
+};
+
+/// Number of levels of \c slot_snapshot_detail.
+constexpr unsigned nof_slot_snapshot_details = 3;
+
 /// \brief State of a cell at the end of the decision of one slot.
 ///
-/// Fixed-capacity plain data. Lists that exceed their capacity are truncated and flagged.
+/// Fixed-capacity plain data. Lists that exceed their capacity are truncated and flagged. The lists that the level of
+/// the snapshot does not include are empty.
 struct slot_snapshot {
   /// Flag of \c flags: the grant lists were truncated.
   static constexpr uint32_t flag_grants_truncated = 1U << 0U;
@@ -141,7 +158,20 @@ struct slot_snapshot {
   uint16_t nof_ul_grants;
   uint16_t nof_slices;
   uint16_t nof_ues;
-  uint16_t reserved[3];
+  /// Transport blocks of the UE data grants of the slot, and those of them that carry new data.
+  uint16_t nof_dl_tbs;
+  uint16_t nof_dl_new_tbs;
+  uint16_t nof_ul_tbs;
+  uint16_t nof_ul_new_tbs;
+  /// Level of the snapshot, see \c slot_snapshot_detail.
+  slot_snapshot_detail detail;
+  /// Largest number of layers of a PDSCH and of a PUSCH with UE data in the slot, or zero.
+  uint8_t dl_max_layers;
+  uint8_t ul_max_layers;
+  uint8_t reserved8;
+  /// Sum over the PDSCHs and the PUSCHs with UE data of the slot of their RBs times their layers.
+  uint32_t dl_layer_rbs;
+  uint32_t ul_layer_rbs;
 
   slot_snapshot_slice slices[MAX_SLOT_SNAPSHOT_SLICES];
   slot_snapshot_grant dl_grants[MAX_SLOT_SNAPSHOT_GRANTS];

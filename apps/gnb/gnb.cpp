@@ -700,6 +700,8 @@ int main(int argc, char** argv)
   odu_dependencies.rlc_p                  = du_pcaps.rlc.get();
   odu_dependencies.e2_client_handler      = e2_gw_du.get();
   odu_dependencies.metrics_notifier       = &metrics_notifier_forwarder;
+  // The CU-UP runs in this process: the O-DU reads its PDCP seams.
+  odu_dependencies.co_located_cu_up       = true;
   odu_dependencies.remote_metrics_gateway = remote_server_gateway;
   odu_dependencies.dapp_metrics_fanout    = &metrics_json_fanout;
   odu_dependencies.dapp_ran_control       = dapp_ran_control;

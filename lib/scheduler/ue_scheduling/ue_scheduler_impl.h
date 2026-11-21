@@ -84,7 +84,7 @@ private:
 
     void stop() override { parent.do_stop_cell(cell_res_alloc->cfg.cell_index); }
 
-    void fill_slot_snapshot(slot_point sl_tx, slot_snapshot& snapshot) override;
+    void fill_slot_snapshot(slot_point sl_tx, slot_snapshot& snapshot, bool with_ues) override;
 
     void fill_lower_layers_snapshot(slot_point sl_tx, slot_lower_layers_snapshot& snapshot) override;
 

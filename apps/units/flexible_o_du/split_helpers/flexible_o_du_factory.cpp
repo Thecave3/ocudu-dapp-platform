@@ -31,6 +31,7 @@
 #include "ocudu/du/o_du_factory.h"
 #include "ocudu/e2/e2_du_metrics_connector.h"
 #include "ocudu/e2/e2sm/e2sm_dapp_bridge_relay.h"
+#include "ocudu/e2/e2sm/kpm_function_core.h"
 #include "ocudu/fapi_adaptor/mac/mac_fapi_fastpath_adaptor.h"
 #include "ocudu/fapi_adaptor/mac/mac_fapi_sector_fastpath_adaptor.h"
 #include "ocudu/fapi_adaptor/mac/p5/mac_fapi_p5_sector_fastpath_adaptor.h"
@@ -294,8 +295,13 @@ o_du_unit flexible_o_du_factory::create_flexible_o_du(const o_du_unit_dependenci
   std::shared_ptr<seams::seam_drain_worker> seam_worker;
   std::shared_ptr<llc::llc_service>         llc_service;
   std::shared_ptr<ran_functions::slice_policy_service> slice_policy;
+  std::shared_ptr<du_kpm_function_core>                kpm_core;
   bool llc_wanted =
       config.odu_high_cfg.e2_cfg.base_cfg.enable_unit_e2 and config.odu_high_cfg.e2_cfg.base_cfg.e2sm_llc_enabled;
+  // The KPM core serves E2SM-KPM through the E2 agent of the DU and E3SM-KPM through the E3AP endpoint: one
+  // collection of the measurements for both.
+  bool kpm_wanted =
+      config.odu_high_cfg.e2_cfg.base_cfg.enable_unit_e2 and config.odu_high_cfg.e2_cfg.base_cfg.e2sm_kpm_enabled;
   std::chrono::microseconds seam_poll_period{1000};
   // The core executes controls when an interface that serves the function is given the authority. Each interface
   // then accepts controls only under its own switch. With both, the shorter watchdog and the longer lead hold.
@@ -309,6 +315,7 @@ o_du_unit flexible_o_du_factory::create_flexible_o_du(const o_du_unit_dependenci
   if (config.dapp and config.dapp->e3ap_sctp) {
     const auto& e3ap = *config.dapp->e3ap_sctp;
     llc_wanted       = llc_wanted or e3ap.llc;
+    kpm_wanted       = kpm_wanted or e3ap.kpm;
     seam_poll_period = e3ap.seam_poll_period;
     if (e3ap.llc and e3ap.llc_control) {
       if (llc_control.enabled) {
@@ -328,14 +335,19 @@ o_du_unit flexible_o_du_factory::create_flexible_o_du(const o_du_unit_dependenci
     }
   }
 #endif
+  // The PDCP measurements of KPM and LLC read the seams of the CU-UP, which only a gNB that hosts it has.
+  const bool pdcp_seams_wanted = dependencies.co_located_cu_up and (llc_wanted or kpm_wanted);
+  if (llc_wanted or pdcp_seams_wanted) {
+    seam_worker = std::make_shared<seams::seam_drain_worker>();
+    seam_worker->start(seam_poll_period);
+  }
   if (llc_wanted) {
     slot_control = create_slot_control_plane();
-    seam_worker  = std::make_shared<seams::seam_drain_worker>();
-    seam_worker->start(seam_poll_period);
     llc::service_config llc_config;
     llc_config.slot_control = slot_control;
     llc_config.seams        = seam_worker;
     llc_config.control      = llc_control;
+    llc_config.co_located_cu_up = dependencies.co_located_cu_up;
     for (unsigned i = 0, e = du_cells.size(); i != e; ++i) {
       llc::cell_config cell;
       cell.cell_index = to_du_cell_index(i);
@@ -345,6 +357,25 @@ o_du_unit flexible_o_du_factory::create_flexible_o_du(const o_du_unit_dependenci
       llc_config.cells.push_back(cell);
     }
     llc_service = llc::create_llc_service(std::move(llc_config));
+  }
+  if (kpm_wanted) {
+    // The core measures the PRB usage and counts the transport blocks from the summary of the slot snapshots of the
+    // DU scheduler. Without a subscription to those measurements the scheduler writes no snapshot for the core.
+    if (slot_control == nullptr) {
+      slot_control = create_slot_control_plane();
+    }
+    kpm_function_core_config kpm_config;
+    kpm_config.timers       = timer_factory{dependencies.timer_ctrl->get_timer_manager(),
+                                      dependencies.workers->get_du_high_executor_mapper().du_e2_executor()};
+    kpm_config.slot_control = slot_control;
+    kpm_config.rlc_metrics  = du_hi.metrics.layers_cfg.enable_rlc;
+    if (pdcp_seams_wanted) {
+      kpm_config.pdcp_seams = seam_worker;
+    }
+    for (unsigned i = 0, e = du_cells.size(); i != e; ++i) {
+      kpm_config.cells.push_back(kpm_cell_config{to_du_cell_index(i), du_cells[i].ran.tdd_cfg});
+    }
+    kpm_core = create_du_kpm_function_core(std::move(kpm_config));
   }
 #ifdef OCUDU_FLEXIBLE_DU_DAPP
   std::unique_ptr<app_services::dapp_service> dapp_service;
@@ -378,6 +409,10 @@ o_du_unit flexible_o_du_factory::create_flexible_o_du(const o_du_unit_dependenci
       slice_policy = ran_functions::create_slice_policy_service(std::move(slice_policy_cfg), &detail);
       report_fatal_error_if_not(slice_policy, "Unable to create the slice policy core: {}", detail);
       dapp_config.slice_policy = slice_policy;
+      // RAN function 14 of the endpoint is the KPM core of the DU, which runs on the E2 executor of the DU.
+      if (dapp_config.e3ap_sctp->kpm) {
+        dapp_config.kpm_core = kpm_core;
+      }
     }
     auto created            = app_services::dapp_service::create(std::move(dapp_config));
     report_fatal_error_if_not(created, "Unable to create dApp service: {}", created.detail);
@@ -428,18 +463,11 @@ o_du_unit flexible_o_du_factory::create_flexible_o_du(const o_du_unit_dependenci
     odu_hi_unit_dependencies.o_du_hi_dependencies.du_hi.dapp_hooks = dapp_service->scheduler_hooks();
   }
 #endif
-  // The readings of the slot clock state where the slot boundaries come from.
-  if (slot_control != nullptr) {
-    for (unsigned i = 0, e = du_cells.size(); i != e; ++i) {
-      if (slot_cell_control* cell = slot_control->cell(to_du_cell_index(i))) {
-        cell->set_timing_source(config.ru_cfg.slot_timing);
-      }
-    }
-  }
   // The scheduler of the DU shares the slot control plane with its readers. It keeps a private one when there is none.
   odu_hi_unit_dependencies.o_du_hi_dependencies.du_hi.slot_control = slot_control;
   odu_hi_unit_dependencies.o_du_hi_dependencies.llc_service        = llc_service;
   odu_hi_unit_dependencies.o_du_hi_dependencies.slice_policy       = slice_policy;
+  odu_hi_unit_dependencies.o_du_hi_dependencies.kpm_core           = kpm_core;
 
   // Bridge the NTN configuration manager of the DU-high to the RU, which is created further below. The adapter is
   // owned by the flexible O-DU, so it outlives both.

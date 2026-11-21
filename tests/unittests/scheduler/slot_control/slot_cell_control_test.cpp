@@ -213,6 +213,31 @@ TEST(slot_cell_control_test, snapshot_readers_arm_the_writer)
   EXPECT_FALSE(control.snapshot_armed());
 }
 
+TEST(slot_cell_control_test, the_writer_writes_the_highest_level_that_a_reader_needs)
+{
+  slot_cell_control_impl control(to_du_cell_index(0));
+  control.subscribe_snapshot(slot_snapshot_detail::summary);
+  EXPECT_TRUE(control.snapshot_armed());
+  EXPECT_EQ(control.snapshot_detail(), slot_snapshot_detail::summary);
+  control.subscribe_snapshot(slot_snapshot_detail::grants);
+  EXPECT_EQ(control.snapshot_detail(), slot_snapshot_detail::grants);
+  // A reader without a level needs the full snapshot.
+  control.subscribe_snapshot();
+  EXPECT_EQ(control.snapshot_detail(), slot_snapshot_detail::full);
+  control.unsubscribe_snapshot();
+  EXPECT_EQ(control.snapshot_detail(), slot_snapshot_detail::grants);
+  control.unsubscribe_snapshot(slot_snapshot_detail::grants);
+  EXPECT_EQ(control.snapshot_detail(), slot_snapshot_detail::summary);
+  EXPECT_TRUE(control.snapshot_armed());
+  control.unsubscribe_snapshot(slot_snapshot_detail::summary);
+  EXPECT_FALSE(control.snapshot_armed());
+  // An unbalanced release of a level is ignored.
+  control.unsubscribe_snapshot(slot_snapshot_detail::grants);
+  EXPECT_FALSE(control.snapshot_armed());
+  control.subscribe_snapshot(slot_snapshot_detail::summary);
+  EXPECT_EQ(control.snapshot_detail(), slot_snapshot_detail::summary);
+}
+
 TEST(slot_cell_control_test, reader_gets_the_last_committed_snapshot)
 {
   auto                    owner   = std::make_unique<slot_cell_control_impl>(to_du_cell_index(0));

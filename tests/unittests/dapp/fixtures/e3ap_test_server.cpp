@@ -19,6 +19,11 @@
 // and the telemetry producer below also emits fapi.crc records. It schedules
 // nothing: the snapshot has no grant and no UE.
 //
+// E3SM-KPM (--kpm 1, with --synthetic-ran 1; off by default). The agent also
+// serves RAN function 14 (E3SM-KPM) from the KPM core of a DU. Its measurements
+// are SYNTHETIC: the core is fed scheduler metrics of a cell of 51 RBs without
+// UEs every 100 ms.
+//
 // E3SM-LLC (--llc 1, with --synthetic-ran 1; off by default). The agent also
 // serves RAN function 13 (E3SM-LLC) from a Lower Layers Control core over the
 // plane and the seams of the synthetic RAN. Its reports are
@@ -38,12 +43,14 @@
 #include "ocudu/dapp/e3/embedded_agent.h"
 #include "ocudu/dapp/e3/management_service.h"
 #include "ocudu/dapp/e3/telemetry_publisher.h"
-#include "ocudu/instrumentation/seams/seam_drain_worker.h"
-#include "ocudu/ran_functions/llc/e3sm_llc_function.h"
-#include "ocudu/scheduler/slot_control/slot_control.h"
-#include "synthetic_slot_cell.h"
 #include "ocudu/dapp/runtime/instance_manager.h"
 #include "ocudu/dapp/runtime/pusch_route_table.h"
+#include "ocudu/e2/e2sm/kpm_function_core.h"
+#include "ocudu/instrumentation/seams/seam_drain_worker.h"
+#include "ocudu/ran_functions/e3_core_function.h"
+#include "ocudu/ran_functions/llc/e3sm_llc_function.h"
+#include "ocudu/scheduler/slot_control/slot_control.h"
+#include "ocudu/support/executors/inline_task_executor.h"
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -89,6 +96,9 @@ struct options {
   /// With the synthetic RAN: also serve RAN function 1, the Spectrum service model, which creates /e3_l2_sensing.
   bool spectrum_sm{false};
   bool llc{false};
+  /// With the synthetic RAN: also serve RAN function 14, E3SM-KPM, over the KPM core of a DU that is fed synthetic
+  /// scheduler metrics.
+  bool kpm{false};
   /// Identifiers of the RAN functions: telemetry, management, RC, RAN events.
   e3ap_ran_function_identifiers ran_function_ids;
 };
@@ -130,6 +140,8 @@ options parse(int argc, char** argv)
                                  static_cast<uint16_t>(ids[4])};
     } else if (option == "--llc") {
       result.llc = value != "0" && value != "off";
+    } else if (option == "--kpm") {
+      result.kpm = value != "0" && value != "off";
     } else if (option == "--synthetic-ran") {
       result.synthetic_ran = value != "0" && value != "off";
     } else if (option == "--spectrum-sm") {
@@ -269,6 +281,18 @@ int main(int argc, char** argv)
     llc_core->set_ue_id_resolver(&llc_ue_ids);
     e3ap_config.ran_functions.push_back(llc::create_e3sm_llc_function({.service = llc_core}));
   }
+  // RAN function 14 over the KPM core of a DU. The core runs on a timer thread of this process; its measurements
+  // come from scheduler metrics that the thread makes up: 51 RBs, a PRB usage that follows a ramp.
+  timer_manager                         kpm_timers;
+  inline_task_executor                  kpm_executor;
+  std::shared_ptr<du_kpm_function_core> kpm_core;
+  if (opts.synthetic_ran && opts.kpm) {
+    kpm_core = create_du_kpm_function_core(kpm_function_core_config{timer_factory{kpm_timers, kpm_executor}, plane});
+    e3ap_config.ran_functions.push_back(
+        ran_functions::create_e3_core_function({.ran_function_id   = e3sm_kpm_ran_function_id,
+                                                .ran_function_name = e3sm_kpm_ran_function_name,
+                                                .core              = kpm_core}));
+  }
   auto e3ap                          = e3ap_sctp_server::create(&service, store.first, e3ap_config, connections);
   if (!e3ap) {
     std::fprintf(stderr, "e3ap: %s\n", e3ap.detail.c_str());
@@ -318,6 +342,26 @@ int main(int argc, char** argv)
         next += std::chrono::microseconds(500);
         std::this_thread::sleep_until(next);
         synthetic_cell->run_slot();
+      }
+    });
+  }
+  // Timers of the KPM core, one tick per millisecond, and the synthetic scheduler metrics every 100 ms.
+  std::thread kpm_thread;
+  if (kpm_core) {
+    kpm_thread = std::thread([&] {
+      auto     next = std::chrono::steady_clock::now();
+      unsigned tick = 0;
+      while (!stop.load(std::memory_order_acquire)) {
+        next += std::chrono::milliseconds(1);
+        std::this_thread::sleep_until(next);
+        if (tick++ % 100 == 0) {
+          scheduler_cell_metrics metrics;
+          metrics.nof_prbs     = synthetic_slot_cell::cell_nof_rbs;
+          metrics.nof_dl_slots = 140;
+          metrics.nof_ul_slots = 60;
+          kpm_core->metrics_notifier().report_metrics(metrics);
+        }
+        kpm_timers.tick();
       }
     });
   }
@@ -470,6 +514,9 @@ int main(int argc, char** argv)
   producer.join();
   if (slot_thread.joinable()) {
     slot_thread.join();
+  }
+  if (kpm_thread.joinable()) {
+    kpm_thread.join();
   }
   if (scene_thread.joinable()) {
     scene_thread.join();

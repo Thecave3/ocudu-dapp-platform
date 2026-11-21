@@ -714,6 +714,100 @@ TEST_P(e2sm_kpm_indication, e2sm_kpm_generates_ric_indication_style3)
   }
 }
 
+TEST_P(e2sm_kpm_indication, style3_reports_every_measurement_of_the_condition_list)
+{
+  // Two measurements with a condition each: the records of a granularity period are those of the first measurement
+  // for its matching UEs, then those of the second for its own, and a UE that matches later gets no value in the
+  // periods before, at its place in the block of each measurement.
+  std::vector<uint32_t> ue_ids = {32, 129, 2, 15, 8};
+  du_meas_provider->set_ue_ids(ue_ids);
+  std::vector<std::vector<uint32_t>> presence = {
+      {1, 1, 1, 0, 1},
+      {1, 1, 1, 0, 1},
+      {1, 1, 1, 0, 1},
+  };
+  std::vector<std::vector<uint32_t>> cond_satisfied = {
+      {0, 1, 0, 0, 0},
+      {1, 1, 0, 0, 0},
+      {1, 1, 0, 0, 1},
+  };
+  std::vector<std::vector<uint32_t>> meas_values = {
+      {1, 2, 3, 0, 5},
+      {11, 12, 13, 0, 15},
+      {21, 22, 23, 0, 25},
+  };
+
+  e2sm_kpm_action_definition_s action_def;
+  action_def.ric_style_type = 3;
+  e2sm_kpm_action_definition_format3_s& action_def_f3 =
+      action_def.action_definition_formats.set_action_definition_format3();
+  for (const char* name : {"DRB.UEThpDl", "DRB.UEThpUl"}) {
+    meas_cond_item_s meas_cond_item;
+    meas_cond_item.meas_type.set_meas_name().from_string(name);
+    matching_cond_item_s matching_cond_item;
+    test_cond_info_s     test_cond_info;
+    test_cond_info.test_type.set_cqi().value                     = test_cond_type_c::cqi_opts::true_value;
+    test_cond_info.test_expr_present                             = true;
+    test_cond_info.test_expr                                     = test_cond_expression_opts::greaterthan;
+    test_cond_info.test_value_present                            = true;
+    test_cond_info.test_value.set_value_int()                    = 0;
+    matching_cond_item.matching_cond_choice.set_test_cond_info() = test_cond_info;
+    meas_cond_item.matching_cond.push_back(matching_cond_item);
+    action_def_f3.meas_cond_list.push_back(meas_cond_item);
+  }
+  action_def_f3.cell_global_id_present = false;
+  action_def_f3.granul_period          = 100;
+
+  asn1::e2ap::ric_action_to_be_setup_item_s ric_action = generate_e2sm_kpm_ric_action(action_def);
+  ASSERT_TRUE(e2sm_kpm_iface->action_supported(ric_action));
+  auto report_service = e2sm_kpm_iface->get_e2sm_report_service(ric_action.ric_action_definition);
+
+  for (unsigned i = 0; i < presence.size(); ++i) {
+    du_meas_provider->push_measurements_int(presence[i], cond_satisfied[i], meas_values[i]);
+    report_service->collect_measurements();
+  }
+  ASSERT_TRUE(report_service->is_ind_msg_ready());
+
+  byte_buffer        ind_msg_bytes = report_service->get_indication_message();
+  e2sm_kpm_ind_msg_s ric_ind_msg;
+  asn1::cbit_ref     ric_ind_bref(ind_msg_bytes);
+  ASSERT_EQ(asn1::unpack(ric_ind_msg, ric_ind_bref), asn1::OCUDUASN_SUCCESS);
+  const auto& format2 = ric_ind_msg.ind_msg_formats.ind_msg_format2();
+
+  // UEs 129 (from period 0), 32 (from period 1), 8 (from period 2), for both measurements.
+  const std::vector<uint32_t> expected_ues = {129, 32, 8};
+  ASSERT_EQ(format2.meas_cond_ue_id_list.size(), 2U);
+  for (const auto& meas_cond : format2.meas_cond_ue_id_list) {
+    ASSERT_EQ(meas_cond.matching_ue_id_list.size(), expected_ues.size());
+    for (unsigned j = 0; j < expected_ues.size(); ++j) {
+      ASSERT_EQ(meas_cond.matching_ue_id_list[j].ue_id.gnb_du_ue_id().gnb_cu_ue_f1ap_id, expected_ues[j]);
+    }
+  }
+
+  ASSERT_EQ(format2.meas_data.size(), presence.size());
+  for (unsigned i = 0; i < presence.size(); ++i) {
+    const auto& records = format2.meas_data[i].meas_record;
+    ASSERT_EQ(records.size(), 2 * expected_ues.size());
+    for (unsigned m = 0; m < 2; ++m) {
+      for (unsigned j = 0; j < expected_ues.size(); ++j) {
+        const unsigned ue_idx = std::distance(ue_ids.begin(), std::find(ue_ids.begin(), ue_ids.end(), expected_ues[j]));
+        const auto&    record = records[m * expected_ues.size() + j];
+        // The UE matches from the period in which its condition is first satisfied.
+        bool matched = false;
+        for (unsigned k = 0; k <= i; ++k) {
+          matched = matched or cond_satisfied[k][ue_idx];
+        }
+        if (matched) {
+          ASSERT_EQ(record.type().value, meas_record_item_c::types_opts::integer) << "period " << i << " meas " << m;
+          ASSERT_EQ(record.integer(), meas_values[i][ue_idx]) << "period " << i << " meas " << m << " ue " << j;
+        } else {
+          ASSERT_EQ(record.type().value, meas_record_item_c::types_opts::no_value) << "period " << i << " meas " << m;
+        }
+      }
+    }
+  }
+}
+
 TEST_P(e2sm_kpm_indication, e2sm_kpm_generates_ric_indication_style4)
 {
   std::vector<uint32_t> ue_ids = {23, 3, 14, 2, 9};

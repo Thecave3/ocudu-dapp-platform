@@ -164,6 +164,7 @@ void ocudu::app_services::fill_dapp_service_config_in_yaml_schema(YAML::Node&   
     e3ap["llc_control"]                    = config->e3ap_sctp->llc_control;
     e3ap["llc_delegation_timeout_slots"]   = config->e3ap_sctp->llc_delegation_timeout_slots;
     e3ap["llc_minimum_lead_slots"]         = config->e3ap_sctp->llc_minimum_lead_slots;
+    e3ap["kpm"]                            = config->e3ap_sctp->kpm;
     e3ap["rc_control"]                     = config->e3ap_sctp->rc_control;
     e3ap["rc_minimum_lead_slots"]          = config->e3ap_sctp->rc_minimum_lead_slots;
     e3ap["rc_reports"]                     = config->e3ap_sctp->rc_reports;

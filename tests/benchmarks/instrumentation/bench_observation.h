@@ -11,6 +11,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <memory>
+#include <optional>
 #include <vector>
 
 namespace ocudu {
@@ -28,6 +29,11 @@ namespace ocudu {
 ///   \c OCUDU_BENCH_LLC_EVERY_SLOTS slots (default 20, which is 10 ms at 30 kHz), and the copies of CSI. The scheduler
 ///   writes its lower layers snapshot at every slot of the grid and the seams \c rlc.dl_buffer_state and
 ///   \c uci.csi_raw are armed. No other seam is armed and the slot snapshot has no reader.
+/// - \c kpm: an xApp or a dApp subscribed to the slot-granularity E2SM-KPM measurements of the DU. The slot snapshot
+///   of cell 0 has a reader of its summary. No seam is armed.
+/// - \c harq: seam \c sched.harq alone is armed.
+/// - \c snapshot_summary, \c snapshot_grants, \c snapshot_full: the slot snapshot of cell 0 alone has a reader of that
+///   level. They break the cost of the other observations down.
 class bench_observation
 {
 public:
@@ -44,12 +50,31 @@ public:
     if (std::strcmp(value, "llc") == 0) {
       subscribe_llc();
     }
+    kpm = std::strcmp(value, "kpm") == 0;
+    if (std::strcmp(value, "harq") == 0) {
+      const seams::seam_id ids[] = {seams::seam_id::sched_harq};
+      worker->add_tap(tap, ids);
+      tapped = true;
+    }
+    if (kpm) {
+      reader = slot_snapshot_detail::summary;
+    } else if (std::strcmp(value, "snapshot_summary") == 0) {
+      reader = slot_snapshot_detail::summary;
+    } else if (std::strcmp(value, "snapshot_grants") == 0) {
+      reader = slot_snapshot_detail::grants;
+    } else if (std::strcmp(value, "snapshot_full") == 0) {
+      reader = slot_snapshot_detail::full;
+    }
+    if (reader.has_value()) {
+      plane->cell(to_du_cell_index(0))->subscribe_snapshot(*reader);
+    }
     if (all) {
       std::vector<seams::seam_id> ids;
       for (size_t id = 0; id != seams::nof_seams; ++id) {
         ids.push_back(static_cast<seams::seam_id>(id));
       }
       worker->add_tap(tap, ids);
+      tapped = true;
       plane->cell(to_du_cell_index(0))->subscribe_snapshot();
     }
   }
@@ -71,14 +96,20 @@ public:
     }
     if (all) {
       plane->cell(to_du_cell_index(0))->unsubscribe_snapshot();
+    }
+    if (reader.has_value()) {
+      plane->cell(to_du_cell_index(0))->unsubscribe_snapshot(*reader);
+    }
+    if (tapped) {
       worker->run_once();
       worker->remove_tap(tap);
     }
     worker->stop();
     std::fprintf(stderr,
-                 "observation=%s seam_records=%llu\n",
-                 all ? "all" : "idle",
-                 static_cast<unsigned long long>(tap.nof_records.load()));
+                 "observation=%s seam_records=%llu snapshots=%llu\n",
+                 std::getenv("OCUDU_BENCH_OBSERVE"),
+                 static_cast<unsigned long long>(tap.nof_records.load()),
+                 static_cast<unsigned long long>(plane->cell(to_du_cell_index(0))->nof_snapshots()));
   }
 
   /// Slot control plane to hand to the scheduler or the DU high. Null when the observation is off.
@@ -142,6 +173,11 @@ private:
   }
 
   bool                                             all = false;
+  bool                                             kpm = false;
+  /// Whether a tap counts the records of armed seams.
+  bool tapped = false;
+  /// Level of the reader of the slot snapshot of cell 0 that the observation adds, besides that of \c all.
+  std::optional<slot_snapshot_detail>              reader;
   counting_tap                                     tap;
   std::shared_ptr<seams::seam_drain_worker>        worker;
   ue_ids                                           llc_ue_ids;
