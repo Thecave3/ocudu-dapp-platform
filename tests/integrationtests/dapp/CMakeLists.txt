@@ -25,7 +25,7 @@ add_test(NAME dapp_dummy_ru_e2e.native_process_restart_and_continuity
   COMMAND ${DAPP_E2E_PYTHON_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/dummy_ru_e2e_test.py
     --odu $<TARGET_FILE:odu>
     --client ${PROJECT_SOURCE_DIR}/apps/tools/dappctl/ocudu_dappctl.py
-    --schema
+    --schema ${PROJECT_SOURCE_DIR}/schemas/e3/e3sm-ocudu-dapp-mgmt-v1.asn1
     --catalog ${OCUDU_DAPP_REFERENCE_BUILD_DIR}
     --preflight-helper $<TARGET_FILE:ocudu-dapp-preflight>)
 set_tests_properties(dapp_dummy_ru_e2e.native_process_restart_and_continuity PROPERTIES
@@ -37,7 +37,7 @@ add_test(NAME dapp_dummy_ru_e2e.declarative_initial_instances
   COMMAND ${DAPP_E2E_PYTHON_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/dummy_ru_e2e_test.py
     --odu $<TARGET_FILE:odu>
     --client ${PROJECT_SOURCE_DIR}/apps/tools/dappctl/ocudu_dappctl.py
-    --schema
+    --schema ${PROJECT_SOURCE_DIR}/schemas/e3/e3sm-ocudu-dapp-mgmt-v1.asn1
     --catalog ${OCUDU_DAPP_REFERENCE_BUILD_DIR}
     --preflight-helper $<TARGET_FILE:ocudu-dapp-preflight>
     --initial-startup)
@@ -50,7 +50,7 @@ add_test(NAME dapp_dummy_ru_e2e.multicell_cpu_six_interface_lifecycle
   COMMAND ${DAPP_E2E_PYTHON_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/dummy_ru_e2e_test.py
     --odu $<TARGET_FILE:odu>
     --client ${PROJECT_SOURCE_DIR}/apps/tools/dappctl/ocudu_dappctl.py
-    --schema
+    --schema ${PROJECT_SOURCE_DIR}/schemas/e3/e3sm-ocudu-dapp-mgmt-v1.asn1
     --catalog ${OCUDU_DAPP_REFERENCE_BUILD_DIR}
     --preflight-helper $<TARGET_FILE:ocudu-dapp-preflight>
     --multicell-cpu)
@@ -64,7 +64,7 @@ add_test(NAME dapp_dummy_ru_e2e.operator_failure_gallery
     --driver ${CMAKE_CURRENT_SOURCE_DIR}/dummy_ru_e2e_test.py
     --odu $<TARGET_FILE:odu>
     --client ${PROJECT_SOURCE_DIR}/apps/tools/dappctl/ocudu_dappctl.py
-    --schema
+    --schema ${PROJECT_SOURCE_DIR}/schemas/e3/e3sm-ocudu-dapp-mgmt-v1.asn1
     --catalog ${OCUDU_DAPP_REFERENCE_BUILD_DIR}
     --preflight-helper $<TARGET_FILE:ocudu-dapp-preflight>
     --report-schema ${PROJECT_SOURCE_DIR}/schemas/dapp/failure-gallery-report-v1.schema.json
@@ -83,7 +83,7 @@ if(NOT DISABLE_MBEDTLS)
       --source-catalog ${OCUDU_DAPP_REFERENCE_BUILD_DIR}
       --odu $<TARGET_FILE:odu>
       --client ${PROJECT_SOURCE_DIR}/apps/tools/dappctl/ocudu_dappctl.py
-      --schema
+      --schema ${PROJECT_SOURCE_DIR}/schemas/e3/e3sm-ocudu-dapp-mgmt-v1.asn1
       --preflight-helper $<TARGET_FILE:ocudu-dapp-preflight>
       --signature-schema ${PROJECT_SOURCE_DIR}/schemas/dapp/package-signature-v1.schema.json
       --trust-schema ${PROJECT_SOURCE_DIR}/schemas/dapp/package-trust-policy-v1.schema.json
@@ -101,7 +101,7 @@ if(NOT DISABLE_MBEDTLS)
       --source-catalog ${OCUDU_DAPP_REFERENCE_BUILD_DIR}
       --odu $<TARGET_FILE:odu>
       --client ${PROJECT_SOURCE_DIR}/apps/tools/dappctl/ocudu_dappctl.py
-      --schema
+      --schema ${PROJECT_SOURCE_DIR}/schemas/e3/e3sm-ocudu-dapp-mgmt-v1.asn1
       --preflight-helper $<TARGET_FILE:ocudu-dapp-preflight>
       --signature-schema ${PROJECT_SOURCE_DIR}/schemas/dapp/package-signature-v1.schema.json
       --trust-schema ${PROJECT_SOURCE_DIR}/schemas/dapp/package-trust-policy-v1.schema.json
@@ -121,7 +121,7 @@ if(NOT DISABLE_MBEDTLS)
       --driver ${CMAKE_CURRENT_SOURCE_DIR}/dummy_ru_e2e_test.py
       --odu $<TARGET_FILE:odu>
       --client ${PROJECT_SOURCE_DIR}/apps/tools/dappctl/ocudu_dappctl.py
-      --e3-schema
+      --e3-schema ${PROJECT_SOURCE_DIR}/schemas/e3/e3sm-ocudu-dapp-mgmt-v1.asn1
       --preflight-helper $<TARGET_FILE:ocudu-dapp-preflight>
       --output ${CMAKE_CURRENT_BINARY_DIR}/release-provisioning-report-v1.json)
   set_tests_properties(dapp_dummy_ru_e2e.installed_release_provisioning_v1 PROPERTIES
@@ -135,7 +135,7 @@ if(CUDA_ACCEL_FOUND AND OCUDU_DAPP_REFERENCE_CUDA_DIR)
     COMMAND ${DAPP_E2E_PYTHON_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/dummy_ru_e2e_test.py
       --odu $<TARGET_FILE:odu>
       --client ${PROJECT_SOURCE_DIR}/apps/tools/dappctl/ocudu_dappctl.py
-      --schema
+      --schema ${PROJECT_SOURCE_DIR}/schemas/e3/e3sm-ocudu-dapp-mgmt-v1.asn1
       --catalog ${OCUDU_DAPP_REFERENCE_CUDA_DIR}
       --preflight-helper $<TARGET_FILE:ocudu-dapp-preflight>
       --cuda-class-a)
@@ -148,7 +148,7 @@ if(CUDA_ACCEL_FOUND AND OCUDU_DAPP_REFERENCE_CUDA_DIR)
     COMMAND ${DAPP_E2E_PYTHON_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/dummy_ru_e2e_test.py
       --odu $<TARGET_FILE:odu>
       --client ${PROJECT_SOURCE_DIR}/apps/tools/dappctl/ocudu_dappctl.py
-      --schema
+      --schema ${PROJECT_SOURCE_DIR}/schemas/e3/e3sm-ocudu-dapp-mgmt-v1.asn1
       --catalog ${OCUDU_DAPP_REFERENCE_CUDA_DIR}
       --preflight-helper $<TARGET_FILE:ocudu-dapp-preflight>
       --cuda-class-a --cuda-class-c --cuda-contention --cuda-contention-cycles 3)
@@ -161,7 +161,7 @@ if(CUDA_ACCEL_FOUND AND OCUDU_DAPP_REFERENCE_CUDA_DIR)
     COMMAND ${DAPP_E2E_PYTHON_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/dummy_ru_e2e_test.py
       --odu $<TARGET_FILE:odu>
       --client ${PROJECT_SOURCE_DIR}/apps/tools/dappctl/ocudu_dappctl.py
-      --schema
+      --schema ${PROJECT_SOURCE_DIR}/schemas/e3/e3sm-ocudu-dapp-mgmt-v1.asn1
       --catalog ${OCUDU_DAPP_REFERENCE_CUDA_DIR}
       --preflight-helper $<TARGET_FILE:ocudu-dapp-preflight>
       --cuda-class-a --cuda-class-c --cuda-contention --multicell-cuda --cuda-contention-cycles 3)

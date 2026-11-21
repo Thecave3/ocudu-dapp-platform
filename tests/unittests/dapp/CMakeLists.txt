@@ -72,6 +72,9 @@ if (ENABLE_E3)
   target_sources(dapp_runtime_test PRIVATE)
   target_compile_definitions(dapp_runtime_test PRIVATE OCUDU_DAPP_TEST_E3=1)
   if (ENABLE_E3_ASN1_CODEC)
+    target_sources(dapp_runtime_test PRIVATE
+      e3_aper_codec_test.cpp
+      e3ap_codec_test.cpp)
     target_link_libraries(dapp_runtime_test
       ocudu_dapp_e3_codec ocudu_dapp_e3_client ocudu_dapp_e3_local ocudu_dapp_e3ap_codec ocudu_dapp_e3_sctp)
     target_compile_definitions(dapp_runtime_test PRIVATE OCUDU_DAPP_TEST_LOCAL_E3=1)
@@ -90,7 +93,7 @@ if (ENABLE_E3)
         RESULT_VARIABLE DAPP_TEST_ASN1TOOLS_RESULT
         OUTPUT_QUIET ERROR_QUIET)
       if (DAPP_TEST_ASN1TOOLS_RESULT EQUAL 0)
-        set(DAPP_E3_SCHEMA)
+        set(DAPP_E3_SCHEMA ${PROJECT_SOURCE_DIR}/schemas/e3/e3sm-ocudu-dapp-mgmt-v1.asn1)
         set(DAPP_PYTHON_CLIENT ${PROJECT_SOURCE_DIR}/apps/tools/dappctl/ocudu_dappctl.py)
         add_test(NAME dapp_e3_python_codec.golden
           COMMAND ${DAPP_TEST_PYTHON_EXECUTABLE} ${DAPP_PYTHON_CLIENT}

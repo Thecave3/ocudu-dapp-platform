@@ -1,0 +1,412 @@
+// SPDX-FileCopyrightText: Copyright (c) 2026 Northeastern University
+// SPDX-License-Identifier: Apache-2.0
+//
+// E3AP, the shared grammar, in Protocol Buffers: the Protobuf counterpart of
+// schemas/e3/e3ap-shared-1.0.0.asn1. It is libe3 0.6.0's
+// messages/proto/V1/e3ap-1.0.0.proto (vendored verbatim in
+// schemas/e3/interop/libe3/e3ap-1.0.0.proto) plus the additions libe3 and
+// OCUDU share, and it is the text proposed to libe3 for that file: only this
+// header and the package name differ, and neither is on the wire.
+//
+// Rules, checked by tests/unittests/dapp/e3ap_protobuf_conformance_test.cpp:
+//  * Every libe3 0.6.0 message, field name, type, label and number, and every
+//    enum value, is here unchanged. Numbers below 100 belong to libe3.
+//  * A field the ASN.1 grammar marks "Shared grammar" takes a number from 100
+//    upwards in its message, in the order the ASN.1 grammar lists the
+//    additions of that message (100, 101, ...). The two new PDU alternatives
+//    are members 100 and 101 of E3Pdu.msg. A field keeps its number for good:
+//    new ones are appended, never inserted.
+//  * Every addition is optional, a message that sets none is the bytes libe3
+//    0.6.0 writes, and a libe3 0.6.0 parser skips the ones it is sent as
+//    unknown fields. Which additions a peer is sent is decided from the
+//    capabilities negotiated at setup, not by the encoding.
+//
+// OCUDU ships no generated code for this file: the agent's codec is
+// hand-written (lib/dapp/e3/e3ap_protobuf_codec.cpp) and is checked byte for
+// byte against libprotobuf built from this schema.
+
+syntax = "proto3";
+
+// libe3 calls it libe3.e3ap.v1; a second name so that both schemas can be
+// linked into one test program. Package names are not on the wire.
+package e3ap.shared.v1;
+
+// Response code shared by setup, subscription, and acknowledgment messages.
+enum ResponseCode {
+  RESPONSE_CODE_POSITIVE = 0;  // Request accepted
+  RESPONSE_CODE_NEGATIVE = 1;  // Request rejected
+}
+
+// Why a RAN refused a request. Values and names follow E3-Cause in the ASN.1
+// grammar. proto3 reads a value it does not know as that number, which the
+// encoder maps to CAUSE_UNSPECIFIED.
+enum Cause {
+  CAUSE_UNSPECIFIED = 0;
+  CAUSE_PROTOCOL_ERROR = 1;
+  CAUSE_SETUP_REQUIRED = 2;
+  CAUSE_SETUP_ALREADY_COMPLETE = 3;
+  CAUSE_UNSUPPORTED_PROTOCOL_VERSION = 4;
+  CAUSE_UNSUPPORTED_RAN_FUNCTION = 5;
+  CAUSE_UNSUPPORTED_IDENTIFIER = 6;
+  CAUSE_INVALID_REQUEST = 7;
+  CAUSE_NOT_FOUND = 8;
+  CAUSE_DUPLICATE = 9;
+  CAUSE_RESOURCE_EXHAUSTED = 10;
+  CAUSE_AUTHORIZATION_REJECTED = 11;
+  CAUSE_PAYLOAD_TOO_LARGE = 12;
+  CAUSE_TRANSPORT_OVERRUN = 13;
+  CAUSE_SHUTTING_DOWN = 14;
+  // Shared grammar: a control arrived after the slot it was to be applied at.
+  CAUSE_TARGET_TIME_MISSED = 15;
+}
+
+// Shared grammar: the features of E3-Capabilities, as bits of the uint64
+// `capabilities` fields below. The value is the bit number of the ASN.1
+// BIT STRING, and the bit of feature n in the field is (1 << n). A bit a peer
+// does not know is ignored.
+enum Capability {
+  CAPABILITY_FRAGMENTATION = 0;
+  CAPABILITY_BY_REFERENCE = 1;
+  CAPABILITY_RADIO_TIME = 2;
+  CAPABILITY_DATA_CHANNEL = 3;
+  CAPABILITY_SUBSCRIPTION_MODIFICATION = 4;
+  CAPABILITY_SERVICE_UPDATE = 5;
+}
+
+// Shared grammar: E3-RadioTime. utc is nanoseconds since the Unix epoch.
+message RadioTime {
+  uint32 frame = 1;
+  uint32 slot = 2;
+  uint32 slots_per_frame = 3;
+  optional uint32 hyper_frame = 4;
+  optional uint64 utc = 5;
+  optional uint32 cell = 6;
+}
+
+// Shared grammar: E3-TimeTarget. `next` is the ASN.1 NULL alternative; its
+// value is not read.
+message TimeTarget {
+  oneof target {
+    bool next = 1;
+    RadioTime absolute = 2;
+    uint32 relative_slots = 3;
+  }
+}
+
+// Shared grammar: E3-TimeAlignment.
+message TimeAlignment {
+  uint32 every_n_slots = 1;
+  uint32 phase = 2;
+  optional uint32 cell = 3;
+}
+
+// Shared grammar: E3-DataChannel. token is 16 bytes.
+message DataChannel {
+  string path = 1;
+  bytes token = 2;
+}
+
+// Shared grammar: E3-DeliveryMode.
+enum DeliveryMode {
+  DELIVERY_MODE_IN_BAND = 0;
+  DELIVERY_MODE_BY_REFERENCE = 1;
+}
+
+// Shared grammar: E3-MemoryDomain.
+enum MemoryDomain {
+  MEMORY_DOMAIN_HOST = 0;
+  MEMORY_DOMAIN_HOST_PINNED = 1;
+  MEMORY_DOMAIN_ACCELERATOR_DEVICE = 2;
+  MEMORY_DOMAIN_MANAGED_COHERENT = 3;
+  MEMORY_DOMAIN_POSIX_SHARED = 4;
+  MEMORY_DOMAIN_ACCELERATOR_IPC_EXPORT = 5;
+  MEMORY_DOMAIN_SHARED_FD = 6;
+}
+
+// Shared grammar: E3-ElementType.
+enum ElementType {
+  ELEMENT_TYPE_INT8 = 0;
+  ELEMENT_TYPE_UINT8 = 1;
+  ELEMENT_TYPE_INT16 = 2;
+  ELEMENT_TYPE_UINT16 = 3;
+  ELEMENT_TYPE_INT32 = 4;
+  ELEMENT_TYPE_FP16 = 5;
+  ELEMENT_TYPE_BF16 = 6;
+  ELEMENT_TYPE_FP32 = 7;
+  ELEMENT_TYPE_COMPLEX_INT16 = 8;
+  ELEMENT_TYPE_COMPLEX_BF16 = 9;
+  ELEMENT_TYPE_COMPLEX_FP16 = 10;
+  ELEMENT_TYPE_COMPLEX_FP32 = 11;
+}
+
+// Shared grammar: E3-SharedRegion.
+message SharedRegion {
+  MemoryDomain memory_domain = 1;
+  string region_name = 2;
+  uint64 region_bytes = 3;
+  uint32 header_bytes = 4;
+  uint64 row_bytes = 5;
+  uint32 nof_rows = 6;
+  uint32 layout_version = 7;
+}
+
+// Shared grammar: E3-TensorLocation.
+message TensorLocation {
+  message PosixShared {
+    string region_name = 1;
+    uint32 row_index = 2;
+    uint64 byte_offset = 3;
+  }
+  message AcceleratorIpc {
+    uint32 device_ordinal = 1;
+    uint64 allocation_id = 2;
+    bytes memory_handle = 3;
+    optional bytes ready_event_handle = 4;
+    uint64 byte_offset = 5;
+  }
+  oneof location {
+    PosixShared posix_shared = 1;
+    AcceleratorIpc accelerator_ipc = 2;
+  }
+}
+
+// Shared grammar: E3-TensorDescriptor.
+message TensorDescriptor {
+  MemoryDomain memory_domain = 1;
+  TensorLocation location = 2;
+  uint64 byte_length = 3;
+  uint64 generation = 4;
+  optional ElementType element_type = 5;
+  repeated uint32 dimensions = 6;
+  repeated uint64 byte_strides = 7;
+  optional uint32 layout_id = 8;
+  optional uint64 lease_expiry_ns = 9;
+}
+
+// E3 Setup Request (dApp -> RAN).
+message SetupRequest {
+  string e3ap_protocol_version = 1;
+  string dapp_name = 2;
+  string dapp_version = 3;
+  string vendor = 4;
+  // Shared grammar, from 100.
+  optional uint64 capabilities = 100;  // bits of Capability
+  optional bytes dapp_instance = 101;  // 16 bytes
+}
+
+// RAN function advertised in a Setup Response.
+message RanFunctionDef {
+  uint32 ran_function_identifier = 1;
+  repeated uint32 telemetry_identifier_list = 2;
+  repeated uint32 control_identifier_list = 3;
+  bytes ran_function_data = 4;
+  // Shared grammar, from 100. The object identifier is in dotted form, for
+  // example "1.3.6.1.4.1.53148.1.1.2.2".
+  optional string ran_function_name = 100;
+  optional string ran_function_version = 101;
+  optional string ran_function_oid = 102;
+}
+
+// E3 Setup Response (RAN -> dApp).
+message SetupResponse {
+  uint32 request_id = 1;
+  ResponseCode response_code = 2;
+  optional string e3ap_protocol_version = 3;
+  optional uint32 dapp_identifier = 4;
+  string ran_identifier = 5;
+  repeated RanFunctionDef ran_function_list = 6;
+  // Why the setup was refused, and a text for it of up to 512 bytes.
+  optional Cause cause = 7;
+  optional string detail = 8;
+  // Shared grammar, from 100.
+  optional uint64 capabilities = 100;  // bits of Capability
+  optional bytes ran_instance = 101;   // 16 bytes
+  optional uint32 maximum_payload_bytes = 102;
+  optional uint32 maximum_fragment_bytes = 103;
+  optional DataChannel data_channel = 104;
+}
+
+// Subscription Request (dApp -> RAN).
+message SubscriptionRequest {
+  uint32 dapp_identifier = 1;
+  uint32 ran_function_identifier = 2;
+  repeated uint32 telemetry_identifier_list = 3;
+  repeated uint32 control_identifier_list = 4;
+  optional uint32 subscription_time = 5;
+  // Microseconds between indications, 0 = every event. ASN.1 limits it to 0..60000000.
+  optional uint32 periodicity = 6;
+  // Shared grammar, from 100.
+  optional bytes subscription_data = 100;
+  optional DeliveryMode delivery_mode = 101;
+  optional uint32 minimum_by_reference_bytes = 102;
+  optional TimeAlignment time_alignment = 103;
+}
+
+// Subscription Delete (dApp -> RAN).
+message SubscriptionDelete {
+  uint32 dapp_identifier = 1;
+  uint32 subscription_id = 2;
+}
+
+// Wrapper so "not reported" (absent) differs from "none granted" (empty).
+message IdentifierList {
+  repeated uint32 id = 1;
+}
+
+// Subscription Response (RAN -> dApp).
+message SubscriptionResponse {
+  uint32 request_id = 1;
+  uint32 dapp_identifier = 2;
+  ResponseCode response_code = 3;
+  optional uint32 subscription_id = 4;
+  IdentifierList telemetry_identifier_list = 5;
+  IdentifierList control_identifier_list = 6;
+  optional uint32 ran_function_identifier = 7;
+  // Least microseconds the RAN keeps between two indications; absent: not reported.
+  optional uint32 periodicity = 8;
+  // Why the subscription was refused, and a text for it of up to 512 bytes.
+  optional Cause cause = 9;
+  optional string detail = 10;
+  // Shared grammar, from 100.
+  optional SharedRegion shared_region = 100;
+}
+
+// Indication Message (RAN -> dApp). protocol_data carries the opaque
+// Service Model payload.
+message IndicationMessage {
+  uint32 dapp_identifier = 1;
+  uint32 ran_function_identifier = 2;
+  bytes protocol_data = 3;
+  // Shared grammar, from 100.
+  optional uint32 subscription_id = 100;
+  optional uint32 telemetry_identifier = 101;
+  optional uint64 sequence = 102;
+  optional uint32 fragment_index = 103;
+  optional uint32 fragment_count = 104;
+  optional uint32 payload_bytes = 105;
+  optional TensorDescriptor by_reference = 106;
+  optional RadioTime radio_time = 107;
+}
+
+// dApp Control Action (dApp -> RAN). action_data is Service Model opaque.
+message DAppControlAction {
+  uint32 dapp_identifier = 1;
+  uint32 ran_function_identifier = 2;
+  uint32 control_identifier = 3;
+  bytes action_data = 4;
+  // Set only when re-issuing a control received as an XAppControlAction; zero
+  // (absent, under proto3 implicit presence) on a control the dApp decided on
+  // its own. Matches the ASN.1 field's OPTIONAL.
+  uint32 sequence_id = 5;
+  // True when the dApp wants a ControlResponse. False is absent, as in ASN.1.
+  bool request_ack = 6;
+  // Shared grammar, from 100.
+  optional uint32 fragment_index = 100;
+  optional uint32 fragment_count = 101;
+  optional uint32 payload_bytes = 102;
+  optional TimeTarget target_time = 103;
+  optional uint32 validity_slots = 104;
+}
+
+// dApp Report (dApp -> RAN). report_data is Service Model opaque.
+message DAppReport {
+  uint32 dapp_identifier = 1;
+  uint32 ran_function_identifier = 2;
+  bytes report_data = 3;
+  // Assigned by the dApp; the head of the E2-E3 loop's correlation chain.
+  // Mandatory in the ASN.1 grammar, so a zero here is an encoder bug, not an
+  // absent field.
+  uint32 sequence_id = 4;
+}
+
+// xApp Control Action (xApp -> dApp via RAN). xapp_control_data is opaque.
+message XAppControlAction {
+  uint32 dapp_identifier = 1;
+  uint32 ran_function_identifier = 2;
+  bytes xapp_control_data = 3;
+  // Copied by the RAN's E2-E3 bridge from the E2SM-DAPP control header's
+  // sequence-id. Mandatory in the ASN.1 grammar.
+  uint32 sequence_id = 4;
+  // True when the RAN wants a ControlResponse. False is absent, as in ASN.1.
+  bool request_ack = 5;
+}
+
+// Release Message (dApp -> RAN).
+message ReleaseMessage {
+  uint32 dapp_identifier = 1;
+}
+
+// Generic message acknowledgment. DEPRECATED TO BE REMOVED: libe3 no longer sends
+// it, the answer to a control is ControlResponse.
+message MessageAck {
+  uint32 request_id = 1;
+  ResponseCode response_code = 2;
+  // Why the request was refused, and a text for it of up to 512 bytes.
+  optional Cause cause = 3;
+  optional string detail = 4;
+}
+
+// The answer to a dApp control or an xApp control that asked for one.
+// control_outcome is Service Model opaque, 1..32768 bytes.
+message ControlResponse {
+  uint32 request_id = 1;
+  uint32 dapp_identifier = 2;
+  uint32 ran_function_identifier = 3;
+  uint32 control_identifier = 4;
+  ResponseCode response_code = 5;
+  // Why the control was refused, and a text for it of up to 512 bytes.
+  optional Cause cause = 6;
+  optional string detail = 7;
+  optional bytes control_outcome = 8;
+  // Shared grammar, from 100.
+  optional uint32 fragment_index = 100;
+  optional uint32 fragment_count = 101;
+  optional uint32 payload_bytes = 102;
+  optional RadioTime applied_time = 103;
+}
+
+// Shared grammar: E3-SubscriptionModification (dApp -> RAN).
+message SubscriptionModification {
+  uint32 dapp_identifier = 1;
+  uint32 subscription_id = 2;
+  optional uint32 subscription_time = 3;
+  optional uint32 periodicity = 4;
+  optional bytes subscription_data = 5;
+  optional DeliveryMode delivery_mode = 6;
+  optional uint32 minimum_by_reference_bytes = 7;
+  optional TimeAlignment time_alignment = 8;
+}
+
+// Shared grammar: E3-ServiceUpdate (RAN -> dApp).
+message ServiceUpdate {
+  uint32 dapp_identifier = 1;
+  repeated RanFunctionDef ran_function_list = 2;
+  repeated uint32 removed_ran_functions = 3;
+}
+
+// Top-level E3AP PDU envelope. The oneof case identifies the PDU type; its
+// ordering matches the E3AP PDU type enumeration (SETUP_REQUEST=0 .. CONTROL_RESPONSE=11).
+message E3Pdu {
+  uint32 id = 1;         // message identifier
+  // Producer timestamp: nanoseconds since the Unix epoch, realtime (UTC)
+  // clock. Zero means "no producer reference", which proto3 implicit
+  // presence already encodes as an absent field.
+  uint64 timestamp = 2;
+  oneof msg {
+    SetupRequest setup_request = 3;
+    SetupResponse setup_response = 4;
+    SubscriptionRequest subscription_request = 5;
+    SubscriptionDelete subscription_delete = 6;
+    SubscriptionResponse subscription_response = 7;
+    IndicationMessage indication_message = 8;
+    DAppControlAction dapp_control_action = 9;
+    DAppReport dapp_report = 10;
+    XAppControlAction xapp_control_action = 11;
+    ReleaseMessage release_message = 12;
+    MessageAck message_ack = 13;  // DEPRECATED TO BE REMOVED
+    ControlResponse control_response = 14;
+    // Shared grammar, from 100.
+    SubscriptionModification subscription_modification = 100;
+    ServiceUpdate service_update = 101;
+  }
+}

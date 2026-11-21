@@ -921,6 +921,9 @@ if(ENABLE_DAPP)
       DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/ocudu/dapp/e3
       COMPONENT dapp_sdk)
     install(FILES
+      ${PROJECT_SOURCE_DIR}/schemas/e3/e3sm-ocudu-dapp-mgmt-v1.asn1
+      ${PROJECT_SOURCE_DIR}/schemas/e3/e3sm-ocudu-telemetry-v1.asn1
+      ${PROJECT_SOURCE_DIR}/schemas/e3/e3sm-ocudu-dapp-mgmt-carrier-v1.asn1
       DESTINATION ${OCUDU_DAPP_SCHEMA_DIR}
       COMPONENT dapp_sdk)
     # Python E3 client: independent dApps import it from
