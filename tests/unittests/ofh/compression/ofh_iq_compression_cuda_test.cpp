@@ -21,12 +21,40 @@
 #include <cstdlib>
 #include <cuda.h>
 #include <cuda_runtime.h>
+#include <fstream>
 #include <functional>
+#include <linux/mempolicy.h>
 #include <optional>
 #include <random>
+#include <sstream>
 #include <string>
+#include <sys/syscall.h>
 #include <thread>
 #include <unistd.h>
+
+/// Number of online NUMA nodes (/sys/devices/system/node/online, a list such as "0" or "0-1,4"); 1 if unknown.
+static unsigned count_online_numa_nodes()
+{
+  std::ifstream file("/sys/devices/system/node/online");
+  std::string   list;
+  if (!std::getline(file, list)) {
+    return 1;
+  }
+  unsigned           count = 0;
+  std::istringstream ranges(list);
+  for (std::string range; std::getline(ranges, range, ',');) {
+    unsigned           first = 0;
+    unsigned           last  = 0;
+    char               dash  = 0;
+    std::istringstream range_stream(range);
+    if (!(range_stream >> first)) {
+      continue;
+    }
+    last = (range_stream >> dash >> last) ? last : first;
+    count += (last >= first) ? (last - first + 1) : 0;
+  }
+  return (count == 0) ? 1 : count;
+}
 
 using namespace ocudu;
 
@@ -2289,6 +2317,21 @@ TEST_P(ofh_iq_compression_cuda_test, cuda_compressor_device_grid_regions_match_c
   const bool registered = (registration != nullptr);
   EXPECT_EQ(registered, ocudu_ofh_compression_device_writes_host_memory() != 0);
 
+  // Registered payload memory is bound to the NUMA nodes with CPUs, which keeps automatic NUMA balancing off it. A
+  // container without CAP_SYS_NICE may neither read nor set memory policies; the probe on memory of its own tells.
+  // Only a host with several NUMA nodes (GH200) keeps the binding: on a single node (DGX Spark) the CUDA driver
+  // replaces the policy of the memory it pins, and NUMA balancing has no other node to move the pages to.
+  int mode = -1;
+  if (registered && (count_online_numa_nodes() > 1) &&
+      (::syscall(SYS_get_mempolicy, &mode, nullptr, 0, payload.get(), MPOL_F_ADDR) == 0)) {
+    std::unique_ptr<uint8_t, decltype(&std::free)> probe(
+        static_cast<uint8_t*>(std::aligned_alloc(page_size, page_size)), std::free);
+    ASSERT_NE(probe, nullptr);
+    unsigned long node_zero = 1;
+    const bool    can_bind  = ::syscall(SYS_mbind, probe.get(), page_size, MPOL_BIND, &node_zero, 2, 0) == 0;
+    EXPECT_EQ(mode == MPOL_BIND, can_bind);
+  }
+
   for (unsigned data_width : {9U, 16U, 11U}) {
     ofh::ru_compression_params params;
     params.type                     = type;
@@ -2402,6 +2445,9 @@ TEST_P(ofh_iq_compression_cuda_test, cuda_grid_batch_matches_cpu_reference)
                                                                        compressed[i],
                                                                        params),
                 ofh::iq_decompression_result::success);
+    }
+    if (!cuda_impl.is_grid_batching_enabled()) {
+      GTEST_SKIP() << "This device does not read mapped host memory coherently, so it does not batch.";
     }
     // Queued, not submitted yet.
     EXPECT_EQ(cuda_impl.get_nof_grid_batches(), batches_before);

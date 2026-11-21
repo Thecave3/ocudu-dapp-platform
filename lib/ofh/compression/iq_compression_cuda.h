@@ -207,6 +207,12 @@ public:
   /// Returns the number of batched resource-grid decompression submissions.
   uint64_t get_nof_grid_batches() const { return nof_grid_batches.load(std::memory_order_relaxed); }
 
+  /// \brief Returns false once resource-grid decompressions are submitted one by one.
+  ///
+  /// Batching needs a device that reads mapped host memory coherently; the first batch that finds otherwise turns it
+  /// off.
+  bool is_grid_batching_enabled() const { return grid_batching.load(std::memory_order_relaxed); }
+
   /// \brief Returns true while the compression path is quarantined.
   ///
   /// The path is quarantined while a failed handle whose stream still had work queued when it failed is waiting for
@@ -339,6 +345,10 @@ private:
   bool                                       host_iq_on_gpu;
   /// Whether the kernels can write host payload buffers directly (pageable memory access), enabling the region path.
   bool                                       direct_payload_writes = false;
+  /// Whether registered payload memory is bound to the NUMA nodes with CPUs, out of automatic NUMA balancing.
+  bool bind_payload_memory = true;
+  /// Whether a failed binding of payload memory has been reported.
+  bool payload_bind_failure_reported = false;
   /// Host memory the region path writes payloads into directly.
   std::shared_ptr<registered_payload_memory> payload_memory = std::make_shared<registered_payload_memory>();
   std::atomic<bool>                          inject_next_gpu_failure;
