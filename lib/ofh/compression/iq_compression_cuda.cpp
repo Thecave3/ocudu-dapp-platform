@@ -19,6 +19,14 @@
 
 #ifdef ENABLE_CUDA
 #include "ofh_compression.h"
+#include <array>
+#include <cerrno>
+#include <fstream>
+#include <linux/mempolicy.h>
+#include <sstream>
+#include <string>
+#include <sys/syscall.h>
+#include <unistd.h>
 #endif
 
 using namespace ocudu;
@@ -103,6 +111,59 @@ private:
   const resource_grid_reader& grid;
   hold_type                   held = hold_type::none;
 };
+
+/// \brief Binds host memory to the NUMA nodes that have CPUs and moves its pages there.
+///
+/// Where the GPU reaches pageable memory through the host page tables (GH200), cudaHostRegister() does not pin the
+/// pages. The driver migrates the pages that the GPU writes into GPU memory, and automatic NUMA balancing migrates them
+/// back when a CPU touches them. A kernel that writes a page under migration waits for it, and every later GPU wait of
+/// the PHY and the Open Fronthaul waits behind it: the device stalls for seconds. A binding without
+/// MPOL_F_NUMA_BALANCING keeps the pages in CPU memory and takes the range out of NUMA balancing.
+/// \return Zero on success, otherwise the error number of the step that failed.
+int bind_to_cpu_nodes(span<uint8_t> memory)
+{
+  // Nodes with CPUs, as a node list such as "0" or "0-1,4".
+  std::ifstream node_file("/sys/devices/system/node/has_cpu");
+  std::string   node_list;
+  if (!std::getline(node_file, node_list)) {
+    return ENOENT;
+  }
+  static constexpr unsigned                                max_nof_nodes = 1024;
+  static constexpr unsigned                                bits_per_word = 8 * sizeof(unsigned long);
+  std::array<unsigned long, max_nof_nodes / bits_per_word> node_mask     = {};
+  bool                                                     any_node      = false;
+  std::istringstream                                       ranges(node_list);
+  for (std::string range; std::getline(ranges, range, ',');) {
+    unsigned           first = 0;
+    unsigned           last  = 0;
+    char               dash  = 0;
+    std::istringstream range_stream(range);
+    if (!(range_stream >> first)) {
+      continue;
+    }
+    last = (range_stream >> dash >> last) ? last : first;
+    for (unsigned node = first; (node <= last) && (node < max_nof_nodes); ++node) {
+      node_mask[node / bits_per_word] |= 1UL << (node % bits_per_word);
+      any_node = true;
+    }
+  }
+  if (!any_node) {
+    return ENOENT;
+  }
+
+  // Whole pages inside the memory only: a page that the memory shares with other objects keeps its policy.
+  const auto      page_size = static_cast<uintptr_t>(::sysconf(_SC_PAGESIZE));
+  const uintptr_t begin     = (reinterpret_cast<uintptr_t>(memory.data()) + page_size - 1) & ~(page_size - 1);
+  const uintptr_t end       = (reinterpret_cast<uintptr_t>(memory.data()) + memory.size()) & ~(page_size - 1);
+  if (end <= begin) {
+    return EINVAL;
+  }
+  // The node mask holds max_nof_nodes bits; the system call reads one bit less than its maxnode argument.
+  if (::syscall(SYS_mbind, begin, end - begin, MPOL_BIND, node_mask.data(), max_nof_nodes + 1, MPOL_MF_MOVE) != 0) {
+    return errno;
+  }
+  return 0;
+}
 
 } // namespace
 #endif // ENABLE_CUDA
@@ -212,6 +273,12 @@ iq_compression_cuda::iq_compression_cuda(compression_type                       
     const char* env_value = std::getenv("OCUDU_OFH_CUDA_DIRECT_PAYLOAD");
     const bool  disabled  = (env_value != nullptr) && (std::strcmp(env_value, "0") == 0);
     direct_payload_writes = !disabled && (ocudu_ofh_compression_device_writes_host_memory() != 0);
+  }
+  // The payload memory is bound to the CPU nodes when it is registered (see bind_to_cpu_nodes()).
+  // OCUDU_OFH_CUDA_PAYLOAD_NUMA_BIND=0 leaves its memory policy as it is.
+  {
+    const char* env_value = std::getenv("OCUDU_OFH_CUDA_PAYLOAD_NUMA_BIND");
+    bind_payload_memory   = (env_value == nullptr) || (std::strcmp(env_value, "0") != 0);
   }
   fallback_decompressor = create_iq_decompressor(type, logger, fs_offset, "cpu_auto");
 
@@ -1224,6 +1291,18 @@ std::shared_ptr<void> iq_compression_cuda::register_payload_memory(span<uint8_t>
 #ifdef ENABLE_CUDA
   if (!direct_payload_writes || memory.empty()) {
     return nullptr;
+  }
+  if (bind_payload_memory) {
+    const int error = bind_to_cpu_nodes(memory);
+    if ((error != 0) && !payload_bind_failure_reported) {
+      payload_bind_failure_reported = true;
+      logger.warning(
+          "CUDA OFH compression: cannot bind {} bytes of payload memory to the NUMA nodes with CPUs: {}. With "
+          "automatic NUMA balancing on, the GPU writes into it can stall the device for seconds; set "
+          "kernel.numa_balancing=0 on this host",
+          memory.size(),
+          ::strerror(error));
+    }
   }
   if (ocudu_ofh_compression_register_host_memory(memory.data(), memory.size()) == 0) {
     logger.warning("CUDA OFH compression: cannot register {} bytes of payload memory; the payloads it holds are "
