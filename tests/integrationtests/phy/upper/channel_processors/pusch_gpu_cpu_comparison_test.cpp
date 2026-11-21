@@ -73,6 +73,12 @@ static std::string delay_profile          = "single-tap";
 static bool        empty_grid             = false;
 // Process exit code that CTest reports as a skipped test (SKIP_RETURN_CODE).
 static constexpr int skip_return_code = 77;
+// Without CUDA the "gpu" PUSCH processor type selects the host processor, which the GPU-only regressions cannot test.
+#ifdef ENABLE_CUDA
+static constexpr bool gpu_build = true;
+#else
+static constexpr bool gpu_build = false;
+#endif
 // Maximum difference between the mean GPU and CPU channel-estimator SINR, in dB.
 static constexpr float       max_estimator_sinr_delta_dB = 0.5F;
 static std::vector<unsigned> prb_allocations             = {3, 4, 5, 6};
@@ -156,7 +162,7 @@ public:
       fmt::print("CFO interpolation regression: PASS (CPU/GPU CRC and payload parity)\n");
     }
     if (empty_grid) {
-      if (gpu_unavailable) {
+      if (gpu_unavailable || !gpu_build) {
         fmt::print("Empty-grid regression: SKIP (GPU PUSCH processor not available)\n");
         std::exit(skip_return_code);
       }
@@ -173,7 +179,7 @@ public:
       fmt::print("Empty-grid regression: PASS (GPU reports no SINR and no decoded transport block)\n");
     }
     if (channel_estimator_sinr) {
-      if (gpu_unavailable) {
+      if (gpu_unavailable || !gpu_build) {
         fmt::print("Channel-estimator SINR regression: SKIP (GPU PUSCH processor not available)\n");
         std::exit(skip_return_code);
       }

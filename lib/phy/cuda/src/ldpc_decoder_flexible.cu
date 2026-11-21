@@ -2185,6 +2185,10 @@ struct FlexibleLdpcDecoder {
     int          shift_slot_current;
     cudaStream_t last_decode_stream;
     int16_t*     h_shifts_staging;
+    // Packed per-Z edge table of the split kernel ({col*Z+shift, Z-shift}): pinned staging per shift slot, uploaded
+    // into the constant-memory snapshot ring d_split_edge_slots[slot]. split_edge_slot < 0: no table uploaded.
+    uint32_t* h_split_edges_staging;
+    int       split_edge_slot;
     // Recorded after each slot upload; decode streams wait on it device-side so
     // a decode issued on a different stream than the upload cannot launch ahead
     // of the table it captured. Waiting is a no-op once the copy has completed.
@@ -2196,6 +2200,11 @@ struct FlexibleLdpcDecoder {
     bool layered_half_shmem_ok;       // true if 1-CB FULL_SHMEM kernel fits
     bool boxplus_half2_shmem_ok;      // true if 2-CB boxplus FULL_SHMEM kernel fits
     bool boxplus_half_shmem_ok;       // true if 1-CB boxplus FULL_SHMEM kernel fits
+    bool last_direct_split;           // last direct decode used the two-CB split kernel
+    int  last_direct_ws_buf;          // its workspace buffer index
+    const int* last_direct_rm_lengths; // its per-codeblock rate-matched lengths (device)
+    int  last_direct_N_cb;            // its circular-buffer length
+    int  last_direct_k0;              // its starting position
     bool layered_half2_shmem_probed;  // true if we've already probed
     int shmem_mode;                   // -1=auto, 0=force low-shmem, 1=prefer full-shmem
     int one_cb_max_cbs;               // >=0 overrides 1-CB/2-CB switch threshold
@@ -3936,6 +3945,21 @@ __device__ __forceinline__ uint32_t reverse_bits_within_bytes_u32(uint32_t v)
     return v;
 }
 
+#include "ldpc_decoder_split_bg1.cuh"
+
+// Host copies of the base-graph column tables (read back from the constant symbols once) for the per-Z packed
+// edge table of the split kernel.
+static int8_t h_bg1_col_host[BG1_NNZ];
+static int8_t h_bg2_col_host[BG2_NNZ];
+static void init_split_host_graph_tables()
+{
+    static bool done = false;
+    if (done) return;
+    cudaMemcpyFromSymbol(h_bg1_col_host, d_bg1_col, sizeof(h_bg1_col_host));
+    cudaMemcpyFromSymbol(h_bg2_col_host, d_bg2_col, sizeof(h_bg2_col_host));
+    done = true;
+}
+
 // BG1/Z384 direct-rate-match 1-CB compressed-C2V kernel.
 // Fuses APP initialization with no-repetition deinterleave/descramble/rate-dematch.
 // ROW_PREFETCH: prefetch the next row's C2V summary during the current row's edge
@@ -5348,6 +5372,7 @@ nr_ldpc_status_t ldpc_decoder_create(ldpc_decoder_handle_t* handle) {
 
     // Initialize CRC24B table for early termination (one-time init, thread-safe)
     init_crc24b_table_ldpc();
+    init_crc_bit_weights_ldpc();
 
     // Initialize Φ LUT for true box-plus (sum-product) decoding
     init_phi_lut();
@@ -5367,6 +5392,13 @@ nr_ldpc_status_t ldpc_decoder_create(ldpc_decoder_handle_t* handle) {
                       cudaHostAllocDefault) != cudaSuccess) {
         dec->h_shifts_staging = nullptr;
     }
+    if (cudaHostAlloc(reinterpret_cast<void**>(&dec->h_split_edges_staging),
+                      (size_t)FlexibleLdpcDecoder::NUM_SHIFT_SLOTS * BG1_NNZ * sizeof(uint32_t),
+                      cudaHostAllocDefault) != cudaSuccess) {
+        dec->h_split_edges_staging = nullptr;
+    }
+    dec->split_edge_slot = -1;
+    init_split_host_graph_tables();
 
     // Detect platform for adaptive kernel selection
     dec->platform_cfg = detect_platform();
@@ -5540,6 +5572,11 @@ nr_ldpc_status_t ldpc_decoder_configure(
 
     // Graph parameters changed - reset layered half2 shmem probe (shmem depends on N and Z)
     dec->layered_half2_shmem_probed = false;
+    dec->last_direct_split = false;
+    dec->last_direct_ws_buf = 0;
+    dec->last_direct_rm_lengths = nullptr;
+    dec->last_direct_N_cb = 0;
+    dec->last_direct_k0 = 0;
 
     // Graph parameters changed: update preallocated shift table in place (no free/malloc).
     if (dec->d_scaled_shifts == nullptr || dec->scaled_shifts_capacity < BG1_NNZ) {
@@ -5595,11 +5632,27 @@ nr_ldpc_status_t ldpc_decoder_configure(
     for (int i = 0; i < dec->nnz; i++) {
         h_scaled_shifts[i] = (int16_t)compute_shift(h_shifts_ref[i], dec->Z, dec->Z_ref);
     }
+    // Packed edge entries of the split kernel for this Z (same slot discipline as the shifts).
+    uint32_t* h_split_edges = (dec->h_split_edges_staging != nullptr)
+                                  ? dec->h_split_edges_staging + (size_t)next * BG1_NNZ
+                                  : nullptr;
+    if (h_split_edges != nullptr) {
+        const int8_t* h_col = (dec->base_graph == 1) ? h_bg1_col_host : h_bg2_col_host;
+        for (int i = 0; i < dec->nnz; i++) {
+            h_split_edges[i] = split_pack_edge(dec->base_graph, dec->Z, h_col[i], h_scaled_shifts[i]);
+        }
+    }
 
     if (dec->last_decode_stream != nullptr) {
         CHECK_NVFAILURE_LDPC(cudaMemcpyAsync(dec->d_shift_slots[next], h_scaled_shifts,
                                              dec->nnz * sizeof(int16_t), cudaMemcpyHostToDevice,
                                              dec->last_decode_stream));
+        if (h_split_edges != nullptr) {
+            CHECK_NVFAILURE_LDPC(cudaMemcpyToSymbolAsync(d_split_edge_slots, h_split_edges,
+                                                         dec->nnz * sizeof(uint32_t),
+                                                         (size_t)next * BG1_NNZ * sizeof(uint32_t),
+                                                         cudaMemcpyHostToDevice, dec->last_decode_stream));
+        }
         if (dec->shift_ready != nullptr) {
             CHECK_NVFAILURE_LDPC(cudaEventRecord(dec->shift_ready, dec->last_decode_stream));
             dec->shift_ready_recorded = true;
@@ -5609,11 +5662,16 @@ nr_ldpc_status_t ldpc_decoder_configure(
     } else {
         CHECK_NVFAILURE_LDPC(cudaMemcpy(dec->d_shift_slots[next], h_scaled_shifts,
                                         dec->nnz * sizeof(int16_t), cudaMemcpyHostToDevice));
+        if (h_split_edges != nullptr) {
+            CHECK_NVFAILURE_LDPC(cudaMemcpyToSymbol(d_split_edge_slots, h_split_edges, dec->nnz * sizeof(uint32_t),
+                                                    (size_t)next * BG1_NNZ * sizeof(uint32_t), cudaMemcpyHostToDevice));
+        }
     }
 
     // Publish the snapshot. Every launch from here on captures this pointer by
     // value; nothing ever rewrites the buffer behind a captured pointer.
     dec->d_scaled_shifts    = dec->d_shift_slots[next];
+    dec->split_edge_slot    = (h_split_edges != nullptr) ? next : -1;
     dec->shift_slot_current = next;
 
     // Update cache
@@ -6324,6 +6382,41 @@ nr_ldpc_status_t ldpc_decoder_decode_batch_half(
     return NR_LDPC_SUCCESS;
 }
 
+// Shared tail of the direct rate-match decode launches: workspace release event and iteration stats.
+static nr_ldpc_status_t ldpc_direct_decode_epilogue(FlexibleLdpcDecoder* dec, int num_codewords, cudaStream_t stream,
+                                                    int ws_buf_idx)
+{
+    cudaEventRecord(dec->workspace_complete[ws_buf_idx], stream);
+
+    // Postpone the iteration-stats D2H (default on; OCUDU_LDPC_STATS_AFTER_DESEG=0 disables) so the caller can
+    // enqueue TB desegmentation/CRC immediately after the decode kernel. On GB10 a D2H
+    // between two kernels adds a large stream-dispatch boundary; moving the copy after
+    // the deseg launch removes it. Caller must invoke ldpc_decoder_flush_iteration_stats.
+    static const bool stats_after_deseg = []() {
+        const char* v = std::getenv("OCUDU_LDPC_STATS_AFTER_DESEG");
+        return (v == nullptr) || (v[0] != '0');
+    }();
+    if (dec->deferred_stats_enabled && stats_after_deseg) {
+        dec->iteration_stats_flush_count = num_codewords;
+    } else if (dec->deferred_stats_enabled) {
+        cudaMemcpyAsync(dec->h_iterations, dec->d_iterations, num_codewords * sizeof(int), cudaMemcpyDeviceToHost, stream);
+        cudaEventRecord(dec->iteration_stats_event, stream);
+        dec->iteration_stats_pending = true;
+        dec->iteration_stats_count = num_codewords;
+    } else if (!dec->params.skip_iteration_stats) {
+        cudaMemcpyAsync(dec->h_iterations, dec->d_iterations, num_codewords * sizeof(int), cudaMemcpyDeviceToHost, stream);
+        cudaStreamSynchronize(stream);
+
+        int total_iterations = 0;
+        for (int i = 0; i < num_codewords; i++) {
+            total_iterations += dec->h_iterations[i];
+        }
+        dec->last_avg_iterations = (float)total_iterations / num_codewords;
+    }
+
+    return NR_LDPC_SUCCESS;
+}
+
 nr_ldpc_status_t ldpc_decoder_decode_batch_half_from_rate_matched(
     ldpc_decoder_handle_t handle,
     const void* d_rate_matched_llrs_half,
@@ -6339,10 +6432,14 @@ nr_ldpc_status_t ldpc_decoder_decode_batch_half_from_rate_matched(
     cudaStream_t stream,
     int workspace_buffer_index,
     const ldpc_fused_tb_output_t* fused_tb,
-    bool* fused_tb_engaged)
+    bool* fused_tb_engaged,
+    bool* tb_crc_engaged)
 {
     if (fused_tb_engaged != nullptr) {
         *fused_tb_engaged = false;
+    }
+    if (tb_crc_engaged != nullptr) {
+        *tb_crc_engaged = false;
     }
     FlexibleLdpcDecoder* dec = reinterpret_cast<FlexibleLdpcDecoder*>(handle);
     if (!dec || !d_rate_matched_llrs_half || !d_output || !d_rm_lengths || !d_rm_offsets ||
@@ -6356,9 +6453,10 @@ nr_ldpc_status_t ldpc_decoder_decode_batch_half_from_rate_matched(
         (void)cudaStreamWaitEvent(stream, dec->shift_ready, 0);
     }
 
-    if (dec->base_graph != 1 || dec->Z != 384 || !dec->params.use_boxplus) {
+    if (!dec->params.use_boxplus) {
         return NR_LDPC_ERROR_INVALID_CONFIG;
     }
+    const bool legacy_direct_ok = (dec->base_graph == 1) && (dec->Z == 384);
 
     const __half* d_rm_half = static_cast<const __half*>(d_rate_matched_llrs_half);
 
@@ -6422,6 +6520,125 @@ nr_ldpc_status_t ldpc_decoder_decode_batch_half_from_rate_matched(
     int filler_count = dec->config.num_filler_bits;
     bool offset_zero_nms = (dec->params.min_sum_offset == 0.0f);
 
+    // OCUDU_LDPC_FUSED_TB=1: let the decode kernel write the TB and compute the TB
+    // CRC (see ldpc_fused_tb_output_t). Engaged only for byte-aligned layouts.
+    static const bool fused_tb_knob = []() {
+        const char* v = std::getenv("OCUDU_LDPC_FUSED_TB");
+        return (v == nullptr) || (v[0] != '0');
+    }();
+    uint8_t* tb_out_ptr = nullptr;
+    int tb_out_bits = 0;
+    int tb_out_cb_bits = 0;
+    if (fused_tb_knob && fused_tb != nullptr && fused_tb->d_tb_output != nullptr &&
+        fused_tb->tb_bits > 0 &&
+        ((fused_tb->cb_info_bits & 7) == 0) && ((fused_tb->tb_bits & 7) == 0)) {
+        tb_out_ptr = fused_tb->d_tb_output;
+        tb_out_bits = fused_tb->tb_bits;
+        tb_out_cb_bits = fused_tb->cb_info_bits;
+    }
+
+    // Split kernel (default): two codeblocks per 384-thread block packed as half2, one thread per lifting
+    // lane (see ldpc_decoder_split_bg1.cuh). OCUDU_LDPC_DIRECT_SPLIT=0 falls back to the 1-CB kernel.
+    static const bool direct_split = []() {
+        const char* v = std::getenv("OCUDU_LDPC_DIRECT_SPLIT");
+        return (v == nullptr) || (v[0] != '0');
+    }();
+    dec->last_direct_split = false;
+    dec->last_direct_ws_buf = ws_buf_idx;
+    static_assert(FlexibleLdpcDecoder::NUM_SHIFT_SLOTS == LDPC_SPLIT_EDGE_SLOTS, "edge snapshot ring must match the shift slots");
+    if (direct_split && dec->split_edge_slot >= 0) {
+        const int nof_pairs = (num_codewords + 1) / 2;
+        const int bg = dec->base_graph;
+        const int Z = dec->Z;
+        const size_t split_shmem = static_cast<size_t>(split_shmem_bytes(bg, Z));
+        const bool split_fits = (static_cast<int>(split_shmem) <= dec->platform_cfg.max_shmem_per_block) &&
+                                (static_cast<size_t>(2 * nof_pairs) * dec->N * Z * sizeof(__half) <=
+                                 dec->app_half_capacity) &&
+                                (static_cast<size_t>(nof_pairs) * split_summary_bytes(bg, Z) <= dec->c2v_half_capacity);
+        if (split_fits) {
+            // Function attributes are set once per kernel instantiation (process-wide, not per decode): the maximum
+            // dynamic shared memory of the largest configuration of that base graph.
+            // Variants: BG1 runtime Z, BG1 Z=384, BG2 runtime Z; times the NMS offset flag.
+            const int variant = (((bg == 1) ? ((Z == LDPC_SPLIT_MAX_Z) ? 1 : 0) : 2) << 1) + (offset_zero_nms ? 1 : 0);
+            const void* split_kernels[6] = {(const void*)ldpc_decode_direct_split_kernel<1, false, 0>,
+                                            (const void*)ldpc_decode_direct_split_kernel<1, true, 0>,
+                                            (const void*)ldpc_decode_direct_split_kernel<1, false, LDPC_SPLIT_MAX_Z>,
+                                            (const void*)ldpc_decode_direct_split_kernel<1, true, LDPC_SPLIT_MAX_Z>,
+                                            (const void*)ldpc_decode_direct_split_kernel<2, false, 0>,
+                                            (const void*)ldpc_decode_direct_split_kernel<2, true, 0>};
+            static bool split_attr_ok[6] = {false, false, false, false, false, false};
+            static bool split_attr_tried[6] = {false, false, false, false, false, false};
+            if (!split_attr_tried[variant]) {
+                split_attr_tried[variant] = true;
+                int max_shmem = split_shmem_bytes(bg, LDPC_SPLIT_MAX_Z);
+                if (max_shmem > dec->platform_cfg.max_shmem_per_block) max_shmem = dec->platform_cfg.max_shmem_per_block;
+                cudaError_t attr_err = cudaFuncSetAttribute(
+                    split_kernels[variant], cudaFuncAttributeMaxDynamicSharedMemorySize, max_shmem);
+                if (attr_err == cudaSuccess) {
+                    // Prefer the largest shared-memory carveout so the driver does not reconfigure the L1/shared
+                    // split around every launch.
+                    (void)cudaFuncSetAttribute(split_kernels[variant], cudaFuncAttributePreferredSharedMemoryCarveout,
+                                               cudaSharedmemCarveoutMaxShared);
+                    split_attr_ok[variant] = true;
+                }
+                (void)cudaGetLastError();
+            }
+            if (split_attr_ok[variant]) {
+                const int threads = split_threads(Z);
+                ldpc_split_results split_results = {nullptr, nullptr, nullptr, nullptr, nullptr, nullptr};
+                bool split_tb_crc = false;
+                if (fused_tb != nullptr) {
+                    const ldpc_decode_result_sinks_t& sinks = fused_tb->results;
+                    split_results.cb_has_info = sinks.d_cb_has_info;
+                    split_results.cb_crc_out = sinks.d_cb_crc;
+                    split_tb_crc = (tb_out_ptr != nullptr) && (sinks.d_tb_shift_mul != nullptr) &&
+                                   (sinks.d_tb_crc_partials != nullptr) && (sinks.d_tb_done_counter != nullptr) &&
+                                   (sinks.d_tb_crc_result != nullptr);
+                    if (split_tb_crc) {
+                        split_results.tb_shift_mul = sinks.d_tb_shift_mul;
+                        split_results.tb_crc_partials = sinks.d_tb_crc_partials;
+                        split_results.tb_done_counter = sinks.d_tb_done_counter;
+                        split_results.tb_crc_result = sinks.d_tb_crc_result;
+                    }
+                }
+#define LAUNCH_SPLIT(BG_VAL, OFFSET_ZERO_VAL, ZT_VAL) \
+    ldpc_decode_direct_split_kernel<BG_VAL, OFFSET_ZERO_VAL, ZT_VAL><<<nof_pairs, threads, split_shmem, stream>>>( \
+        d_rm_half, dec->d_app_half[ws_buf_idx], dec->d_c2v_half[ws_buf_idx], d_output, dec->K_words, \
+        dec->params.max_iterations, scale, offset, clamp, num_codewords, Z, dec->split_edge_slot, Q_m, N_cb, k0, \
+        d_rm_lengths, d_rm_offsets, d_scramble_sequence, scramble_offset, dec->d_iterations, \
+        dec->params.crc_early_termination, crc_bits, crc_type, dec->d_crc_results, filler_start, filler_count, \
+        tb_out_ptr, tb_out_bits, tb_out_cb_bits, split_results)
+                switch (variant) {
+                    case 0: LAUNCH_SPLIT(1, false, 0); break;
+                    case 1: LAUNCH_SPLIT(1, true, 0); break;
+                    case 2: LAUNCH_SPLIT(1, false, LDPC_SPLIT_MAX_Z); break;
+                    case 3: LAUNCH_SPLIT(1, true, LDPC_SPLIT_MAX_Z); break;
+                    case 4: LAUNCH_SPLIT(2, false, 0); break;
+                    default: LAUNCH_SPLIT(2, true, 0); break;
+                }
+#undef LAUNCH_SPLIT
+                cudaError_t split_launch_err = cudaGetLastError();
+                if (split_launch_err != cudaSuccess) {
+                    return NR_LDPC_ERROR_CUDA_FAILED;
+                }
+                if ((tb_out_ptr != nullptr) && (fused_tb_engaged != nullptr)) {
+                    *fused_tb_engaged = true;
+                }
+                if (split_tb_crc && (tb_crc_engaged != nullptr)) {
+                    *tb_crc_engaged = true;
+                }
+                dec->last_direct_split = true;
+                dec->last_direct_rm_lengths = d_rm_lengths;
+                dec->last_direct_N_cb = N_cb;
+                dec->last_direct_k0 = k0;
+                return ldpc_direct_decode_epilogue(dec, num_codewords, stream, ws_buf_idx);
+            }
+        }
+    }
+    if (!legacy_direct_ok) {
+        return NR_LDPC_ERROR_INVALID_CONFIG;
+    }
+
     int cache_cols = 65;
     if (dec->app_cache_cols > 0) {
         cache_cols = dec->app_cache_cols;
@@ -6455,24 +6672,8 @@ nr_ldpc_status_t ldpc_decoder_decode_batch_half_from_rate_matched(
         }
     }
 
-    // OCUDU_LDPC_FUSED_TB=1: let the decode kernel write the TB and compute the TB
-    // CRC (see ldpc_fused_tb_output_t). Engaged only for byte-aligned layouts.
-    static const bool fused_tb_knob = []() {
-        const char* v = std::getenv("OCUDU_LDPC_FUSED_TB");
-        return (v == nullptr) || (v[0] != '0');
-    }();
-    uint8_t* tb_out_ptr = nullptr;
-    int tb_out_bits = 0;
-    int tb_out_cb_bits = 0;
-    if (fused_tb_knob && fused_tb != nullptr && fused_tb->d_tb_output != nullptr &&
-        fused_tb->tb_bits > 0 &&
-        ((fused_tb->cb_info_bits & 7) == 0) && ((fused_tb->tb_bits & 7) == 0)) {
-        tb_out_ptr = fused_tb->d_tb_output;
-        tb_out_bits = fused_tb->tb_bits;
-        tb_out_cb_bits = fused_tb->cb_info_bits;
-        if (fused_tb_engaged != nullptr) {
-            *fused_tb_engaged = true;
-        }
+    if ((tb_out_ptr != nullptr) && (fused_tb_engaged != nullptr)) {
+        *fused_tb_engaged = true;
     }
 
 #define LAUNCH_DIRECT(OFFSET_ZERO_VAL, ROW_PREFETCH_VAL) \
@@ -6503,35 +6704,62 @@ nr_ldpc_status_t ldpc_decoder_decode_batch_half_from_rate_matched(
         return NR_LDPC_ERROR_CUDA_FAILED;
     }
 
-    cudaEventRecord(dec->workspace_complete[ws_buf_idx], stream);
+    return ldpc_direct_decode_epilogue(dec, num_codewords, stream, ws_buf_idx);
+}
 
-    // Postpone the iteration-stats D2H (default on; OCUDU_LDPC_STATS_AFTER_DESEG=0 disables) so the caller can
-    // enqueue TB desegmentation/CRC immediately after the decode kernel. On GB10 a D2H
-    // between two kernels adds a large stream-dispatch boundary; moving the copy after
-    // the deseg launch removes it. Caller must invoke ldpc_decoder_flush_iteration_stats.
-    static const bool stats_after_deseg = []() {
-        const char* v = std::getenv("OCUDU_LDPC_STATS_AFTER_DESEG");
-        return (v == nullptr) || (v[0] != '0');
-    }();
-    if (dec->deferred_stats_enabled && stats_after_deseg) {
-        dec->iteration_stats_flush_count = num_codewords;
-    } else if (dec->deferred_stats_enabled) {
-        cudaMemcpyAsync(dec->h_iterations, dec->d_iterations, num_codewords * sizeof(int), cudaMemcpyDeviceToHost, stream);
-        cudaEventRecord(dec->iteration_stats_event, stream);
-        dec->iteration_stats_pending = true;
-        dec->iteration_stats_count = num_codewords;
-    } else if (!dec->params.skip_iteration_stats) {
-        cudaMemcpyAsync(dec->h_iterations, dec->d_iterations, num_codewords * sizeof(int), cudaMemcpyDeviceToHost, stream);
-        cudaStreamSynchronize(stream);
-
-        int total_iterations = 0;
-        for (int i = 0; i < num_codewords; i++) {
-            total_iterations += dec->h_iterations[i];
-        }
-        dec->last_avg_iterations = (float)total_iterations / num_codewords;
+int ldpc_decoder_get_last_direct_split_export(ldpc_decoder_handle_t handle, const void** d_region)
+{
+    FlexibleLdpcDecoder* dec = reinterpret_cast<FlexibleLdpcDecoder*>(handle);
+    if (d_region != nullptr) {
+        *d_region = nullptr;
     }
+    if (dec == nullptr || !dec->last_direct_split || d_region == nullptr) {
+        return 0;
+    }
+    *d_region = dec->d_app_half[dec->last_direct_ws_buf];
+    return 1;
+}
 
-    return NR_LDPC_SUCCESS;
+nr_ldpc_status_t ldpc_decoder_split_export_int8(ldpc_decoder_handle_t handle, const void* d_region, int nof_cbs,
+                                                int8_t* d_out, cudaStream_t stream)
+{
+    FlexibleLdpcDecoder* dec = reinterpret_cast<FlexibleLdpcDecoder*>(handle);
+    if (dec == nullptr || d_region == nullptr || d_out == nullptr || nof_cbs <= 0) {
+        return NR_LDPC_ERROR_INVALID_CONFIG;
+    }
+    const int per_cb = (dec->N - 2) * dec->Z;
+    constexpr int threads = 256;
+    dim3 grid((per_cb + threads * 4 - 1) / (threads * 4), nof_cbs);
+    // Same received-position arithmetic as the decode kernel's load phase.
+    const int Z = dec->Z;
+    const int filler_count = dec->config.num_filler_bits;
+    const int Kd_cb = dec->config.num_info_bits - 2 * Z;
+    const int Ncb_eff = dec->last_direct_N_cb - filler_count;
+    int k0_eff;
+    if (dec->last_direct_k0 < Kd_cb) {
+        k0_eff = dec->last_direct_k0;
+    } else if (dec->last_direct_k0 >= Kd_cb + filler_count) {
+        k0_eff = dec->last_direct_k0 - filler_count;
+    } else {
+        k0_eff = Kd_cb;
+    }
+    if (dec->last_direct_rm_lengths == nullptr || Ncb_eff <= 0) {
+        return NR_LDPC_ERROR_INVALID_CONFIG;
+    }
+    ldpc_split_export_int8_kernel<<<grid, threads, 0, stream>>>(static_cast<const uint32_t*>(d_region), nof_cbs,
+                                                                dec->N, split_core_cols(dec->base_graph), Z,
+                                                                1.0f / static_cast<float>(Z), dec->last_direct_rm_lengths,
+                                                                filler_count, Ncb_eff, k0_eff, d_out);
+    return (cudaGetLastError() == cudaSuccess) ? NR_LDPC_SUCCESS : NR_LDPC_ERROR_CUDA_FAILED;
+}
+
+int ldpc_decoder_split_read_trace(unsigned long long* out, int max_blocks)
+{
+    int n = (max_blocks < LDPC_SPLIT_TRACE_BLOCKS) ? max_blocks : LDPC_SPLIT_TRACE_BLOCKS;
+    if (cudaMemcpyFromSymbol(out, d_ldpc_split_trace, static_cast<size_t>(n) * LDPC_SPLIT_TRACE_POINTS * sizeof(unsigned long long)) != cudaSuccess) {
+        return 0;
+    }
+    return n;
 }
 
 nr_ldpc_status_t ldpc_decoder_preallocate_workspace(ldpc_decoder_handle_t handle,
@@ -6658,6 +6886,7 @@ void ldpc_decoder_destroy(ldpc_decoder_handle_t handle) {
         }
         if (dec->shift_ready) cudaEventDestroy(dec->shift_ready);
         if (dec->h_shifts_staging) cudaFreeHost(dec->h_shifts_staging);
+        if (dec->h_split_edges_staging) cudaFreeHost(dec->h_split_edges_staging);
         // Free FP32 single-buffer workspace
         if (dec->d_app) cudaFree(dec->d_app);
         if (dec->d_c2v) cudaFree(dec->d_c2v);

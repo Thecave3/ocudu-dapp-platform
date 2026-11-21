@@ -155,9 +155,7 @@ __device__ __forceinline__ uint32_t apply_jump_matrix_local(uint32_t state,
     #pragma unroll
     for (int i = 0; i < LFSR_BITS; i++) {
         uint32_t masked = state & jump[i];
-        if (__popc(masked) & 1) {
-            result |= (1u << i);
-        }
+        result |= (static_cast<uint32_t>(__popc(masked)) & 1u) << i;
     }
     return result;
 }
@@ -491,9 +489,10 @@ __global__ void kernel_mimo_lse_2layer_fp16(
     int words_per_dmrs_sym_stride,
     int dmrs_type)
 {
-    int prb_idx = blockIdx.x;
+    /* Several PRBs per block (blockDim.x = nof_ports * PRBs per block) so warps are not 8 lanes wide. */
+    int prb_idx = blockIdx.x * (blockDim.x / nof_ports) + threadIdx.x / nof_ports;
     int dmrs_sym_idx = blockIdx.y;
-    int port = threadIdx.x;
+    int port = threadIdx.x % nof_ports;
 
     if (prb_idx >= nof_prb || dmrs_sym_idx >= nof_dmrs_symbols || port >= nof_ports) return;
 
@@ -635,9 +634,10 @@ __global__ void kernel_mimo_lse_3layer_fp16(
     int words_per_dmrs_sym_stride,
     int dmrs_type)
 {
-    int prb_idx = blockIdx.x;
+    /* Several PRBs per block (blockDim.x = nof_ports * PRBs per block) so warps are not 8 lanes wide. */
+    int prb_idx = blockIdx.x * (blockDim.x / nof_ports) + threadIdx.x / nof_ports;
     int dmrs_sym_idx = blockIdx.y;
-    int port = threadIdx.x;
+    int port = threadIdx.x % nof_ports;
 
     if (prb_idx >= nof_prb || dmrs_sym_idx >= nof_dmrs_symbols || port >= nof_ports) return;
 
@@ -751,9 +751,10 @@ __global__ void kernel_mimo_lse_4layer_fp16(
     int words_per_dmrs_sym_stride,
     int dmrs_type)
 {
-    int prb_idx = blockIdx.x;
+    /* Several PRBs per block (blockDim.x = nof_ports * PRBs per block) so warps are not 8 lanes wide. */
+    int prb_idx = blockIdx.x * (blockDim.x / nof_ports) + threadIdx.x / nof_ports;
     int dmrs_sym_idx = blockIdx.y;
-    int port = threadIdx.x;
+    int port = threadIdx.x % nof_ports;
 
     if (prb_idx >= nof_prb || dmrs_sym_idx >= nof_dmrs_symbols || port >= nof_ports) return;
 
@@ -888,6 +889,208 @@ __global__ void kernel_mimo_lse_4layer_fp16(
             d_estimates_fp16[layer_base + sc] =
                 interpolate_dmrs_pilots_half2(h_layer[layer], nof_pilots, dmrs_type, cdm_offset, sc);
         }
+    }
+}
+
+/* ============================================================================
+ * FUSED MIMO LSE + OCC DESPREADING + FD SMOOTHING + FREQUENCY INTERPOLATION
+ *
+ * One block per (tile of MIMO_LSE_TILE_PRB PRBs, DMRS symbol) and all ports and
+ * layers. The block also derives the pilots of MIMO_LSE_HALO_PRB PRBs on each
+ * side of the tile, which the smoothing filter needs, so the kernel never reads
+ * the estimates buffer: it writes the final interpolated estimates once.
+ * Arithmetic and operation order match the separate LSE and smoothing kernels
+ * (float LSE and OCC, half2 pilot storage, float filter accumulation, half2
+ * interpolation), so the output is identical.
+ * ============================================================================ */
+#define MIMO_LSE_TILE_PRB 4
+/* ceil(FD_SMOOTH_FILTER_LEN/2 / pilots per PRB) for both DMRS types (6 and 4 pilots per CDM group and PRB). */
+#define MIMO_LSE_HALO_PRB 2
+#define MIMO_LSE_THREADS 512
+#define MIMO_LSE_MAX_PORTS 8
+
+__host__ __device__ __forceinline__ size_t mimo_lse_smooth_shmem_bytes(int nof_ports, int nof_layers, int dmrs_type)
+{
+    const int nof_pilots = pusch_dmrs_pilots_per_cdm(dmrs_type);
+    const int ext_pilots = (MIMO_LSE_TILE_PRB + 2 * MIMO_LSE_HALO_PRB) * nof_pilots;
+    const int tile_pilots = MIMO_LSE_TILE_PRB * nof_pilots;
+    return static_cast<size_t>(nof_ports) * nof_layers * (ext_pilots + tile_pilots) * sizeof(__half2);
+}
+
+template<int NOF_LAYERS>
+__global__ void __launch_bounds__(MIMO_LSE_THREADS) kernel_mimo_lse_smooth_fp16(
+    const unsigned int* __restrict__ d_grid_cbf16,
+    const uint32_t* __restrict__ d_dmrs_seq,       /* Packed Gold sequence bits, per DMRS symbol */
+    const int* __restrict__ dmrs_symbol_indices,
+    __half2* __restrict__ d_estimates_fp16,        /* [dmrs_sym, prb, port, layer, 12] */
+    int nof_prb,
+    int nof_ports,
+    int nof_dmrs_symbols,
+    int grid_stride,
+    int symbol_stride,
+    int start_prb,
+    float dmrs_scaling,
+    int words_per_dmrs_sym_stride,
+    int dmrs_type,
+    int smooth)
+{
+    extern __shared__ __half2 s_mimo_lse[];
+    constexpr int TILE = MIMO_LSE_TILE_PRB;
+    constexpr int HALO = MIMO_LSE_HALO_PRB;
+    constexpr int EXT_PRB = TILE + 2 * HALO;
+    constexpr int NOF_CDM = (NOF_LAYERS > 2) ? 2 : 1;
+    constexpr int HALF_FILTER = FD_SMOOTH_FILTER_LEN / 2;
+
+    const int dmrs_sym_idx = blockIdx.y;
+    if (dmrs_sym_idx >= nof_dmrs_symbols) return;
+    const int tile_prb0 = blockIdx.x * TILE;
+    const int dmrs_symbol = dmrs_symbol_indices[dmrs_sym_idx];
+    const uint32_t* __restrict__ seq = d_dmrs_seq + dmrs_sym_idx * words_per_dmrs_sym_stride;
+
+    const int nof_pilots = pusch_dmrs_pilots_per_cdm(dmrs_type);
+    const int pairs = nof_pilots / 2;
+    const int ext_pilots = EXT_PRB * nof_pilots;
+    const int tile_pilots = TILE * nof_pilots;
+    const int total_pilots = nof_prb * nof_pilots;
+    __half2* s_h = s_mimo_lse;                                   /* [port][layer][ext pilot] */
+    __half2* s_sm = s_h + nof_ports * NOF_LAYERS * ext_pilots;   /* [port][layer][tile pilot] */
+
+    const float inv_sqrt2 = 0.70710678118f;
+    const float h_normalizer = 1.0f / dmrs_scaling;
+
+    /* Step 1: LSE at the pilot positions and OCC despreading, per (port, extended PRB, CDM group, pilot pair).
+     * Every thread first issues the loads of all its items, then computes, so the grid-memory latency is paid
+     * once per thread. */
+    const int nof_items1 = nof_ports * EXT_PRB * NOF_CDM * pairs;
+    constexpr int MAX_ITEMS1 = (MIMO_LSE_MAX_PORTS * EXT_PRB * 2 * 3 + MIMO_LSE_THREADS - 1) / MIMO_LSE_THREADS;
+    {
+        unsigned int y_raw[MAX_ITEMS1][2];
+        uint32_t pilot_word[MAX_ITEMS1];
+        #pragma unroll
+        for (int i = 0; i < MAX_ITEMS1; i++) {
+            const int item = threadIdx.x + i * MIMO_LSE_THREADS;
+            y_raw[i][0] = 0u;
+            y_raw[i][1] = 0u;
+            pilot_word[i] = 0u;
+            if (item < nof_items1) {
+                const int k = item % pairs;
+                int r = item / pairs;
+                const int g = r % NOF_CDM;
+                r /= NOF_CDM;
+                const int e = r % EXT_PRB;
+                const int port = r / EXT_PRB;
+                const int prb = tile_prb0 - HALO + e;
+                if (prb >= 0 && prb < nof_prb) {
+                    const int grid_base = port * grid_stride + dmrs_symbol * symbol_stride + (start_prb + prb) * 12;
+                    y_raw[i][0] = d_grid_cbf16[grid_base + pusch_dmrs_sc_offset(dmrs_type, g, 2 * k)];
+                    y_raw[i][1] = d_grid_cbf16[grid_base + pusch_dmrs_sc_offset(dmrs_type, g, 2 * k + 1)];
+                    /* Both pilots of the pair are in the same 16-pilot word. */
+                    pilot_word[i] = seq[((start_prb + prb) * nof_pilots + 2 * k) / 16];
+                }
+            }
+        }
+        #pragma unroll
+        for (int i = 0; i < MAX_ITEMS1; i++) {
+            const int item = threadIdx.x + i * MIMO_LSE_THREADS;
+            if (item >= nof_items1) break;
+            const int k = item % pairs;
+            int r = item / pairs;
+            const int g = r % NOF_CDM;
+            r /= NOF_CDM;
+            const int e = r % EXT_PRB;
+            const int port = r / EXT_PRB;
+            const int prb = tile_prb0 - HALO + e;
+            if (prb < 0 || prb >= nof_prb) continue;
+
+            cuFloatComplex lse[2];
+            #pragma unroll
+            for (int j = 0; j < 2; j++) {
+                const int d = 2 * k + j;
+                const cuFloatComplex y = cbf16_to_fp32(y_raw[i][j]);
+                const int pilot_idx = (start_prb + prb) * nof_pilots + d;
+                const int bit_offset = (pilot_idx % 16) * 2;
+                const int c_real = (pilot_word[i] >> bit_offset) & 1;
+                const int c_imag = (pilot_word[i] >> (bit_offset + 1)) & 1;
+                const float p_real = (1 - 2 * c_real) * inv_sqrt2;
+                const float p_imag = (1 - 2 * c_imag) * inv_sqrt2;
+                lse[j] = make_cuFloatComplex((y.x * p_real + y.y * p_imag) * h_normalizer,
+                                             (y.y * p_real - y.x * p_imag) * h_normalizer);
+            }
+            const cuFloatComplex h_sum =
+                make_cuFloatComplex((lse[0].x + lse[1].x) * 0.5f, (lse[0].y + lse[1].y) * 0.5f);
+            const cuFloatComplex h_dif =
+                make_cuFloatComplex((lse[0].x - lse[1].x) * 0.5f, (lse[0].y - lse[1].y) * 0.5f);
+            const __half2 h_sum16 = __halves2half2(__float2half(h_sum.x), __float2half(h_sum.y));
+            const __half2 h_dif16 = __halves2half2(__float2half(h_dif.x), __float2half(h_dif.y));
+
+            const int layer_a = 2 * g;
+            __half2* dst_a = s_h + (port * NOF_LAYERS + layer_a) * ext_pilots + e * nof_pilots + 2 * k;
+            dst_a[0] = h_sum16;
+            dst_a[1] = h_sum16;
+            if (layer_a + 1 < NOF_LAYERS) {
+                __half2* dst_b = dst_a + ext_pilots;
+                dst_b[0] = h_dif16;
+                dst_b[1] = h_dif16;
+            }
+        }
+    }
+    __syncthreads();
+
+    /* Step 2: raised-cosine smoothing across pilots, per (port, layer, tile pilot). */
+    const int nof_items2 = nof_ports * NOF_LAYERS * tile_pilots;
+    for (int item = threadIdx.x; item < nof_items2; item += blockDim.x) {
+        const int tp = item % tile_pilots;
+        const int pl = item / tile_pilots; /* port * NOF_LAYERS + layer */
+        const int tprb = tp / nof_pilots;
+        if (tile_prb0 + tprb >= nof_prb) continue;
+        const __half2* src = s_h + pl * ext_pilots + HALO * nof_pilots + tp;
+        __half2 out;
+        if (!smooth) {
+            out = src[0];
+        } else {
+            const int global_pilot = (tile_prb0 + tprb) * nof_pilots + (tp % nof_pilots);
+            float sum_re = 0.0f;
+            float sum_im = 0.0f;
+            float coef_sum = 0.0f;
+            #pragma unroll
+            for (int t = 0; t < FD_SMOOTH_FILTER_LEN; t++) {
+                const int src_pilot = global_pilot + (t - HALF_FILTER);
+                if (src_pilot >= 0 && src_pilot < total_pilots) {
+                    const __half2 h_src = src[t - HALF_FILTER];
+                    sum_re += d_rc_filter[t] * __half2float(__low2half(h_src));
+                    sum_im += d_rc_filter[t] * __half2float(__high2half(h_src));
+                    coef_sum += d_rc_filter[t];
+                }
+            }
+            if (coef_sum > 1e-6f) {
+                const float inv_coef = 1.0f / coef_sum;
+                sum_re *= inv_coef;
+                sum_im *= inv_coef;
+            }
+            out = __halves2half2(__float2half(sum_re), __float2half(sum_im));
+        }
+        s_sm[pl * tile_pilots + tp] = out;
+    }
+    __syncthreads();
+
+    /* Step 3: interpolation to the 12 subcarriers of every PRB, port and layer; subcarrier fastest so the
+     * stores of a (PRB, port, layer) row are contiguous. */
+    const int re_per_port = NOF_LAYERS * 12;
+    const int re_per_prb = nof_ports * re_per_port;
+    const int re_per_dmrs_sym = nof_prb * re_per_prb;
+    const int nof_items3 = nof_ports * NOF_LAYERS * TILE * 12;
+    for (int item = threadIdx.x; item < nof_items3; item += blockDim.x) {
+        const int sc = item % 12;
+        int r = item / 12;
+        const int tprb = r % TILE;
+        r /= TILE;
+        const int layer = r % NOF_LAYERS;
+        const int port = r / NOF_LAYERS;
+        const int prb = tile_prb0 + tprb;
+        if (prb >= nof_prb) continue;
+        const __half2* pilots = s_sm + (port * NOF_LAYERS + layer) * tile_pilots + tprb * nof_pilots;
+        const int out_idx = dmrs_sym_idx * re_per_dmrs_sym + prb * re_per_prb + port * re_per_port + layer * 12 + sc;
+        d_estimates_fp16[out_idx] = interpolate_dmrs_pilots_half2(pilots, nof_pilots, dmrs_type, layer / 2, sc);
     }
 }
 
@@ -1586,7 +1789,8 @@ __device__ __forceinline__ float mimo_dmrs_residual_pilot_sum(
     int prb_idx,
     int port,
     int cdm,
-    int pilot_re)
+    int pilot_re,
+    int d_sel = -1)
 {
     int nof_pilots = pusch_dmrs_pilots_per_cdm(dmrs_type);
     int re_per_layer = 12;
@@ -1602,7 +1806,10 @@ __device__ __forceinline__ float mimo_dmrs_residual_pilot_sum(
     float inv_sqrt2 = 0.70710678118f;
     float cfo_hz = (d_cfo_hz_ptr != nullptr) ? *d_cfo_hz_ptr : 0.0f;
 
-    for (int d = 0; d < nof_dmrs_symbols; d++) {
+    /* d_sel >= 0 restricts the sum to one DMRS symbol so callers can spread the symbols over threads. */
+    const int d_begin = (d_sel >= 0) ? d_sel : 0;
+    const int d_end = (d_sel >= 0) ? (d_sel + 1) : nof_dmrs_symbols;
+    for (int d = d_begin; d < d_end; d++) {
         int dmrs_symbol = d_dmrs_symbol_indices[d];
         int grid_sc = (start_prb + prb_idx) * 12 + sc_in_prb;
         int grid_idx = port * grid_stride + dmrs_symbol * symbol_stride + grid_sc;
@@ -1760,24 +1967,36 @@ __global__ void kernel_mimo_dmrs_residual_noise_variance_wide(
     int prb_idx = blockIdx.x;
     int port = threadIdx.y;
     int local_idx = threadIdx.x;
+    int d_sel = threadIdx.z; /* one DMRS symbol per thread (blockDim.z == nof_dmrs_symbols) */
     int nof_cdm = (nof_layers + 1) / 2;
     int nof_pilots = pusch_dmrs_pilots_per_cdm(dmrs_type);
     int cdm = local_idx / nof_pilots;
     int pilot_re = local_idx % nof_pilots;
 
-    if (prb_idx >= nof_prb || port >= nof_ports || cdm >= nof_cdm) {
+    /* Block-level per-port reduction in shared memory, then one global atomic per port per block: global
+     * atomics on eight addresses serialize at the L2. */
+    __shared__ float s_port_sum[MAX_PORTS];
+    if (threadIdx.x < MAX_PORTS && threadIdx.y == 0 && threadIdx.z == 0) {
+        s_port_sum[threadIdx.x] = 0.0f;
+    }
+    __syncthreads();
+    if (prb_idx >= nof_prb || port >= nof_ports || cdm >= nof_cdm || d_sel >= nof_dmrs_symbols) {
         // Still participate in the block-wide done handshake below.
     } else {
         float residual_sum = mimo_dmrs_residual_pilot_sum(
             d_grid_cbf16, d_dmrs_pilot_bits, d_dmrs_symbol_indices, d_estimates_fp16,
             nof_prb, nof_ports, nof_layers, nof_dmrs_symbols, grid_stride, symbol_stride,
             start_prb, dmrs_scaling, words_per_dmrs_sym, d_cfo_hz_ptr, d_symbol_start_times,
-            d_cfo_phasors, dmrs_type, prb_idx, port, cdm, pilot_re);
-        atomicAdd(&d_noise_var_accum[port], residual_sum);
+            d_cfo_phasors, dmrs_type, prb_idx, port, cdm, pilot_re, d_sel);
+        atomicAdd(&s_port_sum[port], residual_sum);
+    }
+    __syncthreads();
+    if (prb_idx < nof_prb && threadIdx.x == 0 && threadIdx.z == 0 && port < nof_ports) {
+        atomicAdd(&d_noise_var_accum[port], s_port_sum[port]);
     }
     __syncthreads();
 
-    if (threadIdx.x == 0 && threadIdx.y == 0 && d_done_counter != nullptr) {
+    if (threadIdx.x == 0 && threadIdx.y == 0 && threadIdx.z == 0 && d_done_counter != nullptr) {
         __threadfence();
         unsigned int done = atomicAdd(d_done_counter, 1u) + 1;
         if (done == (unsigned int)nof_prb) {
@@ -2247,13 +2466,17 @@ __global__ void kernel_compute_mimo_csi_from_estimates(
     float rsrp_sum = 0.0f;
     float epre_sum = 0.0f;
 
-    for (int pilot = blockIdx.x * blockDim.x + tid; pilot < total_pilots;
-         pilot += blockDim.x * gridDim.x) {
+    /* One thread per (pilot, port) pair: the per-port work of a pilot is independent, so the kernel is wide
+     * (13k threads for 273 PRB x 8 ports) rather than latency bound. All sums are reduced block-wide below. */
+    const int total_work = total_pilots * nof_ports;
+    for (int work = blockIdx.x * blockDim.x + tid; work < total_work; work += blockDim.x * gridDim.x) {
+        int pilot = work / nof_ports;
+        int port = work - pilot * nof_ports;
         int prb = pilot / pilots_per_prb;
         int sc_in_prb = pusch_dmrs_sc_offset(dmrs_type, 0, pilot % pilots_per_prb);
 
         /* TA and CFO from layer 0, accumulated across ports. */
-        for (int port = 0; port < nof_ports; ++port) {
+        {
             int base = prb * re_per_prb + port * re_per_port + sc_in_prb;
 
             float avg_re = 0.0f;
@@ -2309,10 +2532,10 @@ __global__ void kernel_compute_mimo_csi_from_estimates(
             }
         }
 
-        /* RSRP from all layers and ports. */
+        /* RSRP from all layers, this port. */
         for (int d = 0; d < nof_dmrs_symbols; ++d) {
             int dmrs_symbol = d_dmrs_symbol_indices[d];
-            for (int port = 0; port < nof_ports; ++port) {
+            {
                 int grid_sc = (start_prb + prb) * 12 + sc_in_prb;
                 int grid_idx = port * grid_stride + dmrs_symbol * symbol_stride + grid_sc;
                 cuFloatComplex y = cbf16_to_fp32(d_grid_cbf16[grid_idx]);
@@ -2420,14 +2643,19 @@ __global__ void kernel_compute_mimo_csi_from_estimates(
     }
 }
 
+/// Words of the scrambling sequence each generator thread produces.
+#define SCRAMBLING_GEN_WORDS_PER_THREAD 8
+
 /**
  * Pre-generate scrambling sequence kernel.
  *
- * Each thread generates 32 consecutive bits (one uint32_t word).
- * Thread i generates bits [i*32, (i+1)*32).
+ * Each thread generates SCRAMBLING_GEN_WORDS_PER_THREAD consecutive 32-bit words.
  *
- * This eliminates per-RE LFSR advancement in the E2E kernel, replacing
- * O(log N) matrix operations per RE with a single memory load.
+ * The Gold-sequence LFSR state holds the next 31 output bits (bit k of the state is the sequence value k steps
+ * ahead), so a whole 32-bit word is the state itself plus one extra feedback bit: no per-bit stepping.
+ * The jump to the first word runs a lane-uniform loop over the jump powers (every lane reads the same
+ * constant-memory row at every step) so the constant cache broadcasts instead of serialising; lanes that do not
+ * need a power keep their state. The following words each cost one 32-step jump.
  *
  * Memory: ceil(nof_bits / 32) * 4 bytes (e.g., 30 KB for 100 MHz 64-QAM)
  */
@@ -2436,40 +2664,46 @@ __global__ void kernel_generate_scrambling_sequence(
     uint32_t c_init,
     int nof_bits)
 {
-    int word_idx = blockIdx.x * blockDim.x + threadIdx.x;
-    int bit_start = word_idx * 32;
-
-    if (bit_start >= nof_bits) return;
+    const int nof_words = (nof_bits + 31) / 32;
+    const int first_word = (blockIdx.x * blockDim.x + threadIdx.x) * SCRAMBLING_GEN_WORDS_PER_THREAD;
+    if (first_word >= nof_words) return;
 
     /* Initialize LFSRs */
     uint32_t x1 = 1;
     uint32_t x2 = c_init & 0x7FFFFFFF;
 
-    /* Jump to starting position: Nc + word_idx*32 */
-    int total_advance = NC_SKIP + bit_start;
-    x1 = advance_x1_local(x1, total_advance);
-    x2 = advance_x2_local(x2, total_advance);
-
-    /* Generate 32 bits */
-    uint32_t packed = 0;
-    int bits_to_generate = min(32, nof_bits - bit_start);
-
-    #pragma unroll
-    for (int b = 0; b < 32; b++) {
-        if (b < bits_to_generate) {
-            uint32_t scr_bit = (x1 ^ x2) & 1;
-            packed |= (scr_bit << b);
-
-            /* Step LFSRs */
-            uint32_t new_x1 = ((x1 >> 3) ^ x1) & 1;
-            x1 = (x1 >> 1) | (new_x1 << 30);
-
-            uint32_t new_x2 = ((x2 >> 3) ^ (x2 >> 2) ^ (x2 >> 1) ^ x2) & 1;
-            x2 = (x2 >> 1) | (new_x2 << 30);
-        }
+    /* Jump to the first word: Nc + first_word*32, one uniform pass over the jump powers. */
+    const uint32_t total_advance = static_cast<uint32_t>(NC_SKIP) + static_cast<uint32_t>(first_word) * 32u;
+    #pragma unroll 1
+    for (int p = 0; p <= MAX_JUMP_POWER; p++) {
+        if ((total_advance >> p) == 0u) break;
+        const uint32_t j1 = apply_jump_matrix_local(x1, d_pusch_e2e_x1_jump[p]);
+        const uint32_t j2 = apply_jump_matrix_local(x2, d_pusch_e2e_x2_jump[p]);
+        const bool take = ((total_advance >> p) & 1u) != 0u;
+        x1 = take ? j1 : x1;
+        x2 = take ? j2 : x2;
     }
 
-    d_scrambling_seq[word_idx] = packed;
+    #pragma unroll
+    for (int w = 0; w < SCRAMBLING_GEN_WORDS_PER_THREAD; w++) {
+        const int word_idx = first_word + w;
+        if (word_idx < nof_words) {
+            /* Word = 31 state bits + the next feedback bit of each LFSR. */
+            const uint32_t w1 = x1 | ((((x1 >> 3) ^ x1) & 1u) << 31);
+            const uint32_t w2 = x2 | ((((x2 >> 3) ^ (x2 >> 2) ^ (x2 >> 1) ^ x2) & 1u) << 31);
+            uint32_t packed = w1 ^ w2;
+            const int bits_to_generate = nof_bits - word_idx * 32;
+            if (bits_to_generate < 32) {
+                packed &= (1u << bits_to_generate) - 1u;
+            }
+            d_scrambling_seq[word_idx] = packed;
+        }
+        if (w + 1 < SCRAMBLING_GEN_WORDS_PER_THREAD) {
+            /* Advance both LFSRs by 32 (jump power 5). */
+            x1 = apply_jump_matrix_local(x1, d_pusch_e2e_x1_jump[5]);
+            x2 = apply_jump_matrix_local(x2, d_pusch_e2e_x2_jump[5]);
+        }
+    }
 }
 
 /* soft_demod_64qam/256qam_piecewise -> pusch_e2e_qam_demod.cuh */
@@ -3637,6 +3871,281 @@ kernel_mimo_4layer_fp16(
 }
 
 /* ============================================================================
+ * TILED MIMO EQUALISER + LLR DEMAPPER
+ *
+ * One block per PRB, one thread per (data symbol, subcarrier). The block
+ * stages the PRB's channel estimates (every DM-RS symbol, port and layer) and
+ * its received samples (every data symbol and port) in shared memory with
+ * coalesced loads, so no thread issues the 64 scattered estimate loads of the
+ * per-RE kernels. The per-RE arithmetic (DM-RS time averaging with CFO
+ * rotation, Gram matrix, inversion, soft demapping) is the same as the per-RE
+ * kernels; the LLRs of a RE are descrambled and stored as 4, 8 or 16-byte
+ * words.
+ *
+ * The data REs of the slot are enumerated by a per-symbol plan (first linear
+ * RE index of the symbol, 12-bit mask of the data subcarriers of a PRB) that
+ * reproduces the host's RE index list for a contiguous PRB allocation.
+ * ============================================================================ */
+#define MIMO_TILE_THREADS 192 /* 12 subcarriers x up to 16 data symbols */
+#ifndef MIMO_TILE_MIN_BLOCKS
+#define MIMO_TILE_MIN_BLOCKS 4
+#endif
+
+template <int NOF_LAYERS, int Q>
+__device__ __forceinline__ void store_descrambled_llrs_packed_q(
+    __half* __restrict__ llrs_half,
+    const uint32_t* __restrict__ scramble_seq,
+    int bit_start,
+    const float llr_vals[NOF_LAYERS][8])
+{
+    constexpr int N = NOF_LAYERS * Q;
+    constexpr int NOF_BYTES = 2 * N;
+    const int word_idx = bit_start >> 5;
+    const int bit_off = bit_start & 31;
+    const uint64_t scr_window =
+        (static_cast<uint64_t>(scramble_seq[word_idx + 1]) << 32) | static_cast<uint64_t>(scramble_seq[word_idx]);
+    const uint32_t scr_bits = static_cast<uint32_t>(scr_window >> bit_off); /* bit k = scrambling bit of LLR k */
+    uint32_t words[(NOF_BYTES + 3) / 4];
+    #pragma unroll
+    for (int layer = 0; layer < NOF_LAYERS; layer++) {
+        #pragma unroll
+        for (int b = 0; b < Q; b++) {
+            constexpr float LIM = 65504.0f;
+            const int k = layer * Q + b;
+            float llr = ((scr_bits >> k) & 1u) ? -llr_vals[layer][b] : llr_vals[layer][b];
+            llr = fmaxf(-LIM, fminf(LIM, llr));
+            const uint32_t h = static_cast<uint32_t>(__half_as_ushort(__float2half(llr)));
+            if ((k & 1) == 0) {
+                words[k >> 1] = h;
+            } else {
+                words[k >> 1] |= h << 16;
+            }
+        }
+    }
+    /* bit_start is a multiple of N, so the byte offset is a multiple of the RE's byte count. */
+    unsigned char* dst = reinterpret_cast<unsigned char*>(llrs_half + bit_start);
+    if constexpr ((NOF_BYTES & 15) == 0) {
+        #pragma unroll
+        for (int i = 0; i < NOF_BYTES / 16; i++) {
+            *reinterpret_cast<uint4*>(dst + 16 * i) =
+                make_uint4(words[4 * i], words[4 * i + 1], words[4 * i + 2], words[4 * i + 3]);
+        }
+    } else if constexpr ((NOF_BYTES & 7) == 0) {
+        #pragma unroll
+        for (int i = 0; i < NOF_BYTES / 8; i++) {
+            *reinterpret_cast<uint2*>(dst + 8 * i) = make_uint2(words[2 * i], words[2 * i + 1]);
+        }
+    } else {
+        #pragma unroll
+        for (int i = 0; i < NOF_BYTES / 4; i++) {
+            *reinterpret_cast<uint32_t*>(dst + 4 * i) = words[i];
+        }
+    }
+}
+
+template <int NOF_LAYERS>
+__device__ __forceinline__ void store_descrambled_llrs_packed(
+    __half* __restrict__ llrs_half,
+    const uint32_t* __restrict__ scramble_seq,
+    int bit_start,
+    const float llr_vals[NOF_LAYERS][8],
+    int mod_order)
+{
+    switch (mod_order) {
+        case 2: store_descrambled_llrs_packed_q<NOF_LAYERS, 2>(llrs_half, scramble_seq, bit_start, llr_vals); break;
+        case 4: store_descrambled_llrs_packed_q<NOF_LAYERS, 4>(llrs_half, scramble_seq, bit_start, llr_vals); break;
+        case 6: store_descrambled_llrs_packed_q<NOF_LAYERS, 6>(llrs_half, scramble_seq, bit_start, llr_vals); break;
+        default: store_descrambled_llrs_packed_q<NOF_LAYERS, 8>(llrs_half, scramble_seq, bit_start, llr_vals); break;
+    }
+}
+
+template <int NOF_PORTS, int NOF_LAYERS, int ALGORITHM>
+__global__ void __launch_bounds__(MIMO_TILE_THREADS, MIMO_TILE_MIN_BLOCKS)
+kernel_mimo_tiled_fp16(const mimo_equalizer_args args, const mimo_symbol_plan plan)
+{
+    const unsigned int* __restrict__ d_grid_cbf16 = args.d_grid_cbf16;
+    const __half2* __restrict__ d_dmrs_estimates_fp16 = args.d_estimates_fp16;
+    const float* __restrict__ noise_vars = args.d_noise_vars;
+    __half* __restrict__ llrs_half = args.d_llrs_half;
+    const uint32_t* __restrict__ scramble_seq = args.d_scramble_seq;
+    float* __restrict__ d_eq_noise_var_sum = args.d_eq_noise_var_sum;
+    unsigned int* __restrict__ d_eq_noise_var_count = args.d_eq_noise_var_count;
+    float* __restrict__ d_evm_error_sum = args.d_evm_error_sum;
+    unsigned int* __restrict__ d_evm_symbol_count = args.d_evm_symbol_count;
+    const int nof_dmrs_symbols = args.nof_dmrs_symbols;
+    const int nof_prb = args.nof_prb;
+    const int mod_order = args.mod_order;
+    const int grid_stride = args.grid_stride;
+    const int symbol_stride = args.symbol_stride;
+    const int start_symbol = args.start_symbol;
+    const int start_subcarrier = args.start_subcarrier;
+    const float tx_scaling = args.tx_scaling;
+    const int* __restrict__ d_dmrs_indices = args.d_dmrs_indices;
+    const float* __restrict__ d_cfo_hz_ptr = args.d_cfo_hz;
+    const float* __restrict__ d_symbol_start_times = args.d_symbol_start_times;
+    const float2* __restrict__ d_cfo_phasors = args.d_cfo_phasors;
+    float2* __restrict__ d_eq_symbols_out = args.d_eq_symbols_out;
+    float* __restrict__ d_eq_noise_var_out = args.d_eq_noise_var_out;
+    constexpr int RE_PER_LAYER = 12;
+    constexpr int RE_PER_PORT = NOF_LAYERS * RE_PER_LAYER;
+    constexpr int RE_PER_PRB = NOF_PORTS * RE_PER_PORT;
+
+    __shared__ float s_noise_vars[8];
+    __shared__ int s_dmrs_indices[4];
+    __shared__ float s_cfo_hz;
+    __shared__ float s_sym_times[14];
+    __shared__ float2 s_cfo_phasors[MIMO_CFO_DATA_PHASOR_COUNT];
+    __shared__ __half2 s_est[MAX_DMRS_SYMBOLS * RE_PER_PRB];          /* [dmrs][port][layer][sc] */
+    __shared__ unsigned int s_y[MAX_SYMBOLS * NOF_PORTS * 12];         /* [symbol ordinal][port][sc] */
+
+    const int tid = threadIdx.x;
+    const int prb_idx = blockIdx.x;
+    const bool use_cfo_fallback =
+        (d_cfo_hz_ptr != nullptr && d_cfo_phasors == nullptr && d_symbol_start_times != nullptr);
+    if (tid < NOF_PORTS) {
+        s_noise_vars[tid] = noise_vars[tid];
+    }
+    if (use_cfo_fallback && tid < nof_dmrs_symbols && tid < 4) {
+        s_dmrs_indices[tid] = d_dmrs_indices[tid];
+    }
+    if (tid == 0) {
+        s_cfo_hz = (d_cfo_hz_ptr != nullptr) ? *d_cfo_hz_ptr : 0.0f;
+    }
+    if (use_cfo_fallback && tid < 14) {
+        s_sym_times[tid] = d_symbol_start_times[tid];
+    }
+    if (d_cfo_phasors != nullptr) {
+        for (int i = tid; i < MIMO_CFO_DATA_PHASOR_COUNT; i += MIMO_TILE_THREADS) {
+            s_cfo_phasors[i] = d_cfo_phasors[i];
+        }
+    }
+    /* Channel estimates of the PRB: contiguous per DM-RS symbol. */
+    {
+        const int re_per_dmrs_sym = nof_prb * RE_PER_PRB;
+        const int total = nof_dmrs_symbols * RE_PER_PRB;
+        for (int i = tid; i < total; i += MIMO_TILE_THREADS) {
+            const int d = i / RE_PER_PRB;
+            const int r = i - d * RE_PER_PRB;
+            s_est[i] = d_dmrs_estimates_fp16[d * re_per_dmrs_sym + prb_idx * RE_PER_PRB + r];
+        }
+    }
+    /* Received samples of the PRB: 12 contiguous words per (symbol, port). */
+    {
+        const int total = plan.nof_syms * NOF_PORTS * 12;
+        const int sc_base = start_subcarrier + prb_idx * 12;
+        for (int i = tid; i < total; i += MIMO_TILE_THREADS) {
+            const int sc = i % 12;
+            const int rest = i / 12;
+            const int p = rest % NOF_PORTS;
+            const int so = rest / NOF_PORTS;
+            s_y[i] = d_grid_cbf16[p * grid_stride + plan.ofdm_symbol[so] * symbol_stride + sc_base + sc];
+        }
+    }
+    __syncthreads();
+
+    const int so = tid / 12;
+    const int sc_in_prb = tid - so * 12;
+    if (so >= plan.nof_syms) return;
+    const int mask = plan.re_mask[so];
+    if (((mask >> sc_in_prb) & 1) == 0) return;
+    const int ofdm_symbol = plan.ofdm_symbol[so];
+    const int re_idx = plan.re_base[so] + prb_idx * __popc(mask) + __popc(mask & ((1 << sc_in_prb) - 1));
+
+    float noise_var_est = 0.0f;
+    #pragma unroll
+    for (int p = 0; p < NOF_PORTS; p++) {
+        noise_var_est = fmaxf(noise_var_est, s_noise_vars[p]);
+    }
+    const float inv_n = 1.0f / (float)nof_dmrs_symbols;
+
+    /* One port at a time: DM-RS time averaging (with the CFO rotation), then its row of the Gram matrix and
+     * matched filter, so the channel matrix never sits in registers. */
+    mimo_gram_acc<NOF_LAYERS> acc;
+    mimo_gram_init<NOF_LAYERS>(acc);
+    #pragma unroll
+    for (int p = 0; p < NOF_PORTS; p++) {
+        float h_real_sum[NOF_LAYERS];
+        float h_imag_sum[NOF_LAYERS];
+        #pragma unroll
+        for (int layer = 0; layer < NOF_LAYERS; layer++) {
+            h_real_sum[layer] = 0.0f;
+            h_imag_sum[layer] = 0.0f;
+        }
+        #pragma unroll
+        for (int d = 0; d < 4; d++) {
+            if (d < nof_dmrs_symbols) {
+                const int base = d * RE_PER_PRB + p * RE_PER_PORT + sc_in_prb;
+                #pragma unroll
+                for (int layer = 0; layer < NOF_LAYERS; layer++) {
+                    const __half2 h = s_est[base + layer * RE_PER_LAYER];
+                    float hr = __half2float(__low2half(h));
+                    float hi = __half2float(__high2half(h));
+                    if (s_cfo_hz != 0.0f) {
+                        float cos_d = 1.0f;
+                        float sin_d = 0.0f;
+                        if (d_cfo_phasors != nullptr && (unsigned)ofdm_symbol < MAX_SYMBOLS) {
+                            const float2 ph = s_cfo_phasors[ofdm_symbol * MAX_DMRS_SYMBOLS + d];
+                            cos_d = ph.x;
+                            sin_d = ph.y;
+                        } else if (use_cfo_fallback) {
+                            const int dmrs_sym = s_dmrs_indices[d] + start_symbol;
+                            const float dt = s_sym_times[ofdm_symbol] - s_sym_times[dmrs_sym];
+                            sincosf(6.2831853071795864f * s_cfo_hz * dt, &sin_d, &cos_d);
+                        }
+                        const float r2 = hr * cos_d - hi * sin_d;
+                        const float i2 = hr * sin_d + hi * cos_d;
+                        hr = r2;
+                        hi = i2;
+                    }
+                    h_real_sum[layer] += hr;
+                    h_imag_sum[layer] += hi;
+                }
+            }
+        }
+        cuFloatComplex h[NOF_LAYERS];
+        #pragma unroll
+        for (int layer = 0; layer < NOF_LAYERS; layer++) {
+            h[layer] = make_cuFloatComplex(h_real_sum[layer] * inv_n, h_imag_sum[layer] * inv_n);
+        }
+        const cuFloatComplex y = cbf16_to_fp32(s_y[(so * NOF_PORTS + p) * 12 + sc_in_prb]);
+        mimo_gram_accumulate<NOF_LAYERS>(acc, h, y);
+    }
+
+    cuFloatComplex eq_symbols[NOF_LAYERS];
+    float eq_noise_vars[NOF_LAYERS];
+    mimo_equalize_from_gram<NOF_LAYERS, ALGORITHM>(acc, noise_var_est, tx_scaling, eq_symbols, eq_noise_vars);
+
+    float noise_sum = 0.0f;
+    float evm_sum = 0.0f;
+    #pragma unroll
+    for (int layer = 0; layer < NOF_LAYERS; layer++) {
+        noise_sum += eq_noise_vars[layer];
+        evm_sum += evm_error_power(eq_symbols[layer], mod_order);
+    }
+    sinr_accumulate_warp(d_eq_noise_var_sum, d_eq_noise_var_count, noise_sum * (1.0f / (float)NOF_LAYERS));
+    if (d_evm_error_sum && d_evm_symbol_count) {
+        evm_accumulate_warp(d_evm_error_sum, d_evm_symbol_count, evm_sum, (unsigned)NOF_LAYERS);
+    }
+
+    if (d_eq_symbols_out) {
+        const int eq_base = re_idx * NOF_LAYERS;
+        #pragma unroll
+        for (int layer = 0; layer < NOF_LAYERS; layer++) {
+            d_eq_symbols_out[eq_base + layer] = make_float2(eq_symbols[layer].x, eq_symbols[layer].y);
+            d_eq_noise_var_out[eq_base + layer] = eq_noise_vars[layer];
+        }
+    }
+
+    float llr_vals[NOF_LAYERS][8];
+    #pragma unroll
+    for (int layer = 0; layer < NOF_LAYERS; layer++) {
+        soft_demod_symbol_runtime(eq_symbols[layer], eq_noise_vars[layer], mod_order, llr_vals[layer]);
+    }
+    store_descrambled_llrs_packed<NOF_LAYERS>(llrs_half, scramble_seq, re_idx * (NOF_LAYERS * mod_order), llr_vals,
+                                              mod_order);
+}
+
+/* ============================================================================
  * ORIGINAL CUDA Kernels (kept for compatibility)
  * ============================================================================ */
 
@@ -4378,20 +4887,31 @@ __global__ void kernel_mimo_fd_smoothing_fp16(
         float coef_sum = 0.0f;
         int global_pilot = pilot_base + p;
 
+        /* Walk the filter taps with an incremental (PRB, pilot-in-PRB) position: no runtime divisions. */
+        int src_prb = prb_idx;
+        int src_pos = p - HALF_FILTER;
+        while (src_pos < 0) {
+            src_pos += nof_pilots;
+            src_prb--;
+        }
+        const int row_base = dmrs_sym_idx * re_per_dmrs_sym + port * re_per_port + layer * re_per_layer;
+        #pragma unroll
         for (int t = 0; t < FD_SMOOTH_FILTER_LEN; t++) {
             int src_pilot = global_pilot + (t - HALF_FILTER);
-            if (src_pilot < 0 || src_pilot >= total_pilots) continue;
+            if (src_pilot >= 0 && src_pilot < total_pilots) {
+                int src_sc = pusch_dmrs_sc_offset(dmrs_type, cdm_offset, src_pos);
+                int src_idx = row_base + src_prb * re_per_prb + src_sc;
 
-            int src_prb = src_pilot / nof_pilots;
-            int src_pos = src_pilot % nof_pilots;
-            int src_sc = pusch_dmrs_sc_offset(dmrs_type, cdm_offset, src_pos);
-            int src_idx = dmrs_sym_idx * re_per_dmrs_sym +
-                          src_prb * re_per_prb + port * re_per_port + layer * re_per_layer + src_sc;
-
-            __half2 h_src = d_estimates[src_idx];
-            sum_re += d_rc_filter[t] * __half2float(__low2half(h_src));
-            sum_im += d_rc_filter[t] * __half2float(__high2half(h_src));
-            coef_sum += d_rc_filter[t];
+                __half2 h_src = d_estimates[src_idx];
+                sum_re += d_rc_filter[t] * __half2float(__low2half(h_src));
+                sum_im += d_rc_filter[t] * __half2float(__high2half(h_src));
+                coef_sum += d_rc_filter[t];
+            }
+            src_pos++;
+            if (src_pos == nof_pilots) {
+                src_pos = 0;
+                src_prb++;
+            }
         }
 
         if (coef_sum > 1e-6f) {
@@ -4470,20 +4990,31 @@ __global__ void kernel_mimo_fd_smoothing_fp16_wide(
         float coef_sum = 0.0f;
         int global_pilot = pilot_base + p;
 
+        /* Walk the filter taps with an incremental (PRB, pilot-in-PRB) position: no runtime divisions. */
+        int src_prb = prb_idx;
+        int src_pos = p - HALF_FILTER;
+        while (src_pos < 0) {
+            src_pos += nof_pilots;
+            src_prb--;
+        }
+        const int row_base = dmrs_sym_idx * re_per_dmrs_sym + port * re_per_port + layer * re_per_layer;
+        #pragma unroll
         for (int t = 0; t < FD_SMOOTH_FILTER_LEN; t++) {
             int src_pilot = global_pilot + (t - HALF_FILTER);
-            if (src_pilot < 0 || src_pilot >= total_pilots) continue;
+            if (src_pilot >= 0 && src_pilot < total_pilots) {
+                int src_sc = pusch_dmrs_sc_offset(dmrs_type, cdm_offset, src_pos);
+                int src_idx = row_base + src_prb * re_per_prb + src_sc;
 
-            int src_prb = src_pilot / nof_pilots;
-            int src_pos = src_pilot % nof_pilots;
-            int src_sc = pusch_dmrs_sc_offset(dmrs_type, cdm_offset, src_pos);
-            int src_idx = dmrs_sym_idx * re_per_dmrs_sym +
-                          src_prb * re_per_prb + port * re_per_port + layer * re_per_layer + src_sc;
-
-            __half2 h_src = d_estimates[src_idx];
-            sum_re += d_rc_filter[t] * __half2float(__low2half(h_src));
-            sum_im += d_rc_filter[t] * __half2float(__high2half(h_src));
-            coef_sum += d_rc_filter[t];
+                __half2 h_src = d_estimates[src_idx];
+                sum_re += d_rc_filter[t] * __half2float(__low2half(h_src));
+                sum_im += d_rc_filter[t] * __half2float(__high2half(h_src));
+                coef_sum += d_rc_filter[t];
+            }
+            src_pos++;
+            if (src_pos == nof_pilots) {
+                src_pos = 0;
+                src_prb++;
+            }
         }
 
         if (coef_sum > 1e-6f) {
@@ -5455,8 +5986,12 @@ void launch_kernel_generate_low_papr_pilots(dim3 grid, dim3 block, size_t shmem,
     kernel_generate_low_papr_pilots<<<grid, block, shmem, stream>>>(d_pilots, u, M_zc);
 }
 
-void launch_kernel_generate_scrambling_sequence(dim3 grid, dim3 block, size_t shmem, cudaStream_t stream, uint32_t* __restrict__ d_scrambling_seq, uint32_t c_init, int nof_bits) {
-    kernel_generate_scrambling_sequence<<<grid, block, shmem, stream>>>(d_scrambling_seq, c_init, nof_bits);
+void launch_kernel_generate_scrambling_sequence(cudaStream_t stream, uint32_t* __restrict__ d_scrambling_seq, uint32_t c_init, int nof_bits) {
+    const int nof_words = (nof_bits + 31) / 32;
+    const int nof_threads = (nof_words + SCRAMBLING_GEN_WORDS_PER_THREAD - 1) / SCRAMBLING_GEN_WORDS_PER_THREAD;
+    const int block = 128;
+    const int grid = (nof_threads + block - 1) / block;
+    kernel_generate_scrambling_sequence<<<grid, block, 0, stream>>>(d_scrambling_seq, c_init, nof_bits);
 }
 
 void launch_kernel_mimo_dmrs_residual_noise_variance(dim3 grid, dim3 block, size_t shmem, cudaStream_t stream, const unsigned int* __restrict__ d_grid_cbf16, const uint32_t* __restrict__ d_dmrs_pilot_bits, const int* __restrict__ d_dmrs_symbol_indices, const __half2* __restrict__ d_estimates_fp16, float* __restrict__ d_noise_var_accum, int nof_prb, int nof_ports, int nof_layers, int nof_dmrs_symbols, int grid_stride, int symbol_stride, int start_prb, float dmrs_scaling, int words_per_dmrs_sym, float* __restrict__ d_noise_vars_out, unsigned int* __restrict__ d_done_counter, const float* __restrict__ d_cfo_hz_ptr, const float* __restrict__ d_symbol_start_times, const float2* __restrict__ d_cfo_phasors, int dmrs_type) {
@@ -5467,7 +6002,7 @@ void launch_kernel_mimo_dmrs_residual_noise_variance_wide(cudaStream_t stream, c
     int nof_cdm = (nof_layers + 1) / 2;
     int nof_pilots = pusch_dmrs_pilots_per_cdm(dmrs_type);
     dim3 grid(nof_prb);
-    dim3 block(nof_pilots * nof_cdm, nof_ports);
+    dim3 block(nof_pilots * nof_cdm, nof_ports, nof_dmrs_symbols);
     kernel_mimo_dmrs_residual_noise_variance_wide<<<grid, block, 0, stream>>>(d_grid_cbf16, d_dmrs_pilot_bits, d_dmrs_symbol_indices, d_estimates_fp16, d_noise_var_accum, nof_prb, nof_ports, nof_layers, nof_dmrs_symbols, grid_stride, symbol_stride, start_prb, dmrs_scaling, words_per_dmrs_sym, d_noise_vars_out, d_done_counter, d_cfo_hz_ptr, d_symbol_start_times, d_cfo_phasors, dmrs_type);
 }
 
@@ -5480,6 +6015,26 @@ void launch_kernel_mimo_fd_smoothing_fp16_wide(cudaStream_t stream, __half2* __r
     dim3 block(12, nof_ports, nof_layers);
     size_t shmem = static_cast<size_t>(nof_layers) * nof_ports * 6 * sizeof(__half2);
     kernel_mimo_fd_smoothing_fp16_wide<<<grid, block, shmem, stream>>>(d_estimates, nof_prb, nof_ports, nof_layers, nof_dmrs_symbols, dmrs_type);
+}
+
+nr_ldpc_status_t launch_kernel_mimo_lse_smooth_fp16(cudaStream_t stream, const unsigned int* __restrict__ d_grid_cbf16, const uint32_t* __restrict__ d_dmrs_seq, const int* __restrict__ dmrs_symbol_indices, __half2* __restrict__ d_estimates_fp16, int nof_prb, int nof_ports, int nof_layers, int nof_dmrs_symbols, int grid_stride, int symbol_stride, int start_prb, float dmrs_scaling, int words_per_dmrs_sym_stride, int dmrs_type, int smooth) {
+    if (nof_ports < 1 || nof_ports > MIMO_LSE_MAX_PORTS) return NR_LDPC_ERROR_INVALID_CONFIG;
+    dim3 grid((nof_prb + MIMO_LSE_TILE_PRB - 1) / MIMO_LSE_TILE_PRB, nof_dmrs_symbols);
+    const size_t shmem = mimo_lse_smooth_shmem_bytes(nof_ports, nof_layers, dmrs_type);
+    switch (nof_layers) {
+        case 2:
+            kernel_mimo_lse_smooth_fp16<2><<<grid, MIMO_LSE_THREADS, shmem, stream>>>(d_grid_cbf16, d_dmrs_seq, dmrs_symbol_indices, d_estimates_fp16, nof_prb, nof_ports, nof_dmrs_symbols, grid_stride, symbol_stride, start_prb, dmrs_scaling, words_per_dmrs_sym_stride, dmrs_type, smooth);
+            break;
+        case 3:
+            kernel_mimo_lse_smooth_fp16<3><<<grid, MIMO_LSE_THREADS, shmem, stream>>>(d_grid_cbf16, d_dmrs_seq, dmrs_symbol_indices, d_estimates_fp16, nof_prb, nof_ports, nof_dmrs_symbols, grid_stride, symbol_stride, start_prb, dmrs_scaling, words_per_dmrs_sym_stride, dmrs_type, smooth);
+            break;
+        case 4:
+            kernel_mimo_lse_smooth_fp16<4><<<grid, MIMO_LSE_THREADS, shmem, stream>>>(d_grid_cbf16, d_dmrs_seq, dmrs_symbol_indices, d_estimates_fp16, nof_prb, nof_ports, nof_dmrs_symbols, grid_stride, symbol_stride, start_prb, dmrs_scaling, words_per_dmrs_sym_stride, dmrs_type, smooth);
+            break;
+        default:
+            return NR_LDPC_ERROR_INVALID_CONFIG;
+    }
+    return (cudaGetLastError() == cudaSuccess) ? NR_LDPC_SUCCESS : NR_LDPC_ERROR_CUDA_FAILED;
 }
 
 void launch_kernel_mimo_lse_2layer_fp16(dim3 grid, dim3 block, size_t shmem, cudaStream_t stream, const unsigned int* __restrict__ d_grid_cbf16, const uint32_t* __restrict__ d_dmrs_seq, const int* __restrict__ dmrs_symbol_indices, __half2* __restrict__ d_estimates_fp16, int nof_prb, int nof_ports, int nof_dmrs_symbols, int grid_stride, int symbol_stride, int start_prb, float dmrs_scaling, int words_per_dmrs_sym_stride, int dmrs_type) {
@@ -5589,6 +6144,65 @@ nr_ldpc_status_t launch_kernel_pusch_e2e_with_estimates_deprecode(dim3 grid, dim
     #undef LX_kernel_pusch_e2e_with_estimates_deprecode
     #undef DA_kernel_pusch_e2e_with_estimates_deprecode
     return NR_LDPC_SUCCESS;
+}
+
+/* Per-symbol plan of the data REs of a contiguous PRB allocation: must reproduce the host's RE index list
+ * (symbol-major, PRB-major, the data subcarriers of a PRB in order). Returns false when the allocation cannot be
+ * described (too many data symbols, or a total that differs from nof_re). */
+static bool mimo_build_symbol_plan(const mimo_equalizer_args& args, mimo_symbol_plan& plan)
+{
+    plan = mimo_symbol_plan{};
+    int dmrs_mask12 = 0;
+    const int pilots_per_cdm = pusch_dmrs_pilots_per_cdm(args.dmrs_type);
+    for (int g = 0; g < args.nof_cdm_groups_without_data; g++) {
+        for (int d = 0; d < pilots_per_cdm; d++) {
+            dmrs_mask12 |= 1 << pusch_dmrs_sc_offset(args.dmrs_type, g, d);
+        }
+    }
+    int total = 0;
+    for (int sym = args.start_symbol; sym < args.start_symbol + args.nof_symbols; sym++) {
+        if (sym < 0 || sym >= MAX_SYMBOLS) return false;
+        const int mask = ((args.dmrs_symbol_mask >> sym) & 1) ? (~dmrs_mask12 & 0xFFF) : 0xFFF;
+        if (mask == 0) continue;
+        if (plan.nof_syms >= MAX_SYMBOLS) return false;
+        plan.ofdm_symbol[plan.nof_syms] = sym;
+        plan.re_base[plan.nof_syms] = total;
+        plan.re_mask[plan.nof_syms] = mask;
+        total += __builtin_popcount(static_cast<unsigned>(mask)) * args.nof_prb;
+        plan.nof_syms++;
+    }
+    return (total == args.nof_re) && (plan.nof_syms * 12 <= MIMO_TILE_THREADS) &&
+           (args.nof_dmrs_symbols <= MAX_DMRS_SYMBOLS);
+}
+
+nr_ldpc_status_t launch_kernel_mimo_tiled_fp16(cudaStream_t stream, const mimo_equalizer_args& args)
+{
+    mimo_symbol_plan plan;
+    if (!mimo_build_symbol_plan(args, plan)) {
+        return NR_LDPC_ERROR_INVALID_CONFIG;
+    }
+    const dim3 grid(args.nof_prb);
+    const dim3 block(MIMO_TILE_THREADS);
+    #define LX_tiled(PORTS, LAYERS, ALG) kernel_mimo_tiled_fp16<PORTS, LAYERS, ALG><<<grid, block, 0, stream>>>(args, plan)
+    #define DA_tiled(PORTS, LAYERS) \
+        switch (args.equalizer_algorithm) { \
+            case EQUALIZER_ZF: LX_tiled(PORTS, LAYERS, EQUALIZER_ZF); break; \
+            case EQUALIZER_MMSE: LX_tiled(PORTS, LAYERS, EQUALIZER_MMSE); break; \
+            case EQUALIZER_MMSE_IRC: default: LX_tiled(PORTS, LAYERS, EQUALIZER_MMSE_IRC); break; \
+        }
+    switch (args.nof_tx_layers * 16 + args.nof_rx_ports) {
+        case 2 * 16 + 2: DA_tiled(2, 2); break;
+        case 2 * 16 + 4: DA_tiled(4, 2); break;
+        case 2 * 16 + 8: DA_tiled(8, 2); break;
+        case 3 * 16 + 4: DA_tiled(4, 3); break;
+        case 3 * 16 + 8: DA_tiled(8, 3); break;
+        case 4 * 16 + 4: DA_tiled(4, 4); break;
+        case 4 * 16 + 8: DA_tiled(8, 4); break;
+        default: return NR_LDPC_ERROR_INVALID_CONFIG;
+    }
+    #undef LX_tiled
+    #undef DA_tiled
+    return (cudaGetLastError() == cudaSuccess) ? NR_LDPC_SUCCESS : NR_LDPC_ERROR_CUDA_FAILED;
 }
 
 nr_ldpc_status_t launch_kernel_mimo_2layer_fp16(dim3 grid, dim3 block, size_t shmem, cudaStream_t stream,

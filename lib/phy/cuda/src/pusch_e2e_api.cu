@@ -58,6 +58,145 @@ static nr_ldpc_status_t sync_pusch_precompute_stream(cudaStream_t stream, const 
     return (err == cudaSuccess) ? NR_LDPC_SUCCESS : NR_LDPC_ERROR_CUDA_FAILED;
 }
 
+/* ---- Data scrambling sequence ring (see pusch_scrambling_ring) ------------------------------------------------ */
+
+static void pusch_scrambling_ring_init(pusch_scrambling_ring& ring)
+{
+    for (int i = 0; i < pusch_scrambling_ring::NOF_BUFFERS; i++) {
+        ring.buffers[i] = nullptr;
+        ring.last_use[i] = nullptr;
+        ring.last_use_recorded[i] = false;
+    }
+    ring.current = 0;
+    ring.ready = nullptr;
+    ring.ready_recorded = false;
+    ring.capacity_bytes = 0;
+    ring.c_init = UINT32_MAX;
+    ring.nof_bits = 0;
+}
+
+static void pusch_scrambling_ring_destroy(pusch_scrambling_ring& ring)
+{
+    for (int i = 0; i < pusch_scrambling_ring::NOF_BUFFERS; i++) {
+        if (ring.buffers[i]) cudaFree(ring.buffers[i]);
+        if (ring.last_use[i]) cudaEventDestroy(ring.last_use[i]);
+    }
+    if (ring.ready) cudaEventDestroy(ring.ready);
+    pusch_scrambling_ring_init(ring);
+}
+
+/* (Re)allocates every buffer to `bytes` (synchronous; only at configure time or on growth). */
+static nr_ldpc_status_t pusch_scrambling_ring_alloc(pusch_e2e_ctx* handle, size_t bytes)
+{
+    pusch_scrambling_ring& ring = handle->scrambling;
+    if (bytes <= ring.capacity_bytes && handle->d_scrambling_seq != nullptr) {
+        return NR_LDPC_SUCCESS;
+    }
+    /* Growth: nothing may still read the old buffers. */
+    cudaDeviceSynchronize();
+    for (int i = 0; i < pusch_scrambling_ring::NOF_BUFFERS; i++) {
+        if (ring.buffers[i]) cudaFree(ring.buffers[i]);
+        ring.buffers[i] = nullptr;
+        ring.last_use_recorded[i] = false;
+        if (ring.last_use[i] == nullptr) {
+            if (cudaEventCreateWithFlags(&ring.last_use[i], cudaEventDisableTiming) != cudaSuccess) {
+                ring.last_use[i] = nullptr;
+            }
+        }
+    }
+    if (ring.ready == nullptr) {
+        if (cudaEventCreateWithFlags(&ring.ready, cudaEventDisableTiming) != cudaSuccess) {
+            ring.ready = nullptr;
+        }
+    }
+    ring.ready_recorded = false;
+    handle->d_scrambling_seq = nullptr;
+    ring.capacity_bytes = 0;
+    ring.c_init = UINT32_MAX;
+    ring.nof_bits = 0;
+    for (int i = 0; i < pusch_scrambling_ring::NOF_BUFFERS; i++) {
+        if (cudaMalloc(&ring.buffers[i], bytes) != cudaSuccess) {
+            for (int j = 0; j < i; j++) {
+                cudaFree(ring.buffers[j]);
+                ring.buffers[j] = nullptr;
+            }
+            return NR_LDPC_ERROR_ALLOC_FAILED;
+        }
+    }
+    ring.current = 0;
+    handle->d_scrambling_seq = ring.buffers[0];
+    ring.capacity_bytes = bytes;
+    return NR_LDPC_SUCCESS;
+}
+
+/* Generates the sequence for c_init into the next buffer on the precompute stream without blocking the host:
+ * the generation waits (device-side) for the last consumer of that buffer, and the consumers of the new sequence
+ * wait for `ready` (pusch_scrambling_ring_wait). */
+static nr_ldpc_status_t pusch_scrambling_ring_generate_async(pusch_e2e_ctx* handle, uint32_t c_init, int nof_bits)
+{
+    pusch_scrambling_ring& ring = handle->scrambling;
+    const int next = (ring.current + 1) % pusch_scrambling_ring::NOF_BUFFERS;
+    cudaStream_t gen_stream = handle->precompute_stream ? handle->precompute_stream : 0;
+    if (ring.last_use_recorded[next] && ring.last_use[next] != nullptr) {
+        if (cudaStreamWaitEvent(gen_stream, ring.last_use[next], 0) != cudaSuccess) {
+            return NR_LDPC_ERROR_CUDA_FAILED;
+        }
+    }
+    launch_kernel_generate_scrambling_sequence(gen_stream, ring.buffers[next], c_init, nof_bits);
+    if (cudaGetLastError() != cudaSuccess) {
+        return NR_LDPC_ERROR_CUDA_FAILED;
+    }
+    ring.ready_recorded = false;
+    if (ring.ready != nullptr) {
+        if (cudaEventRecord(ring.ready, gen_stream) == cudaSuccess) {
+            ring.ready_recorded = true;
+        }
+    }
+    if (!ring.ready_recorded) {
+        /* No event: fall back to a host wait so consumers never read an unfinished sequence. */
+        nr_ldpc_status_t sync_status = sync_pusch_precompute_stream(gen_stream, "scrambling-sequence generation");
+        if (sync_status != NR_LDPC_SUCCESS) return sync_status;
+    }
+    ring.current = next;
+    handle->d_scrambling_seq = ring.buffers[next];
+    ring.c_init = c_init;
+    ring.nof_bits = nof_bits;
+    return NR_LDPC_SUCCESS;
+}
+
+/* Ensures the current sequence covers (c_init, nof_bits), generating a new one asynchronously when it does not. */
+static nr_ldpc_status_t pusch_scrambling_ring_prepare(pusch_e2e_ctx* handle, uint32_t c_init, int nof_bits)
+{
+    const size_t bytes = static_cast<size_t>((nof_bits + 31) / 32) * sizeof(uint32_t);
+    nr_ldpc_status_t status = pusch_scrambling_ring_alloc(handle, bytes);
+    if (status != NR_LDPC_SUCCESS) return status;
+    if (handle->scrambling.c_init == c_init && handle->scrambling.nof_bits >= nof_bits) {
+        return NR_LDPC_SUCCESS;
+    }
+    return pusch_scrambling_ring_generate_async(handle, c_init, nof_bits);
+}
+
+/* Orders a consumer stream behind the current sequence's generation. */
+static void pusch_scrambling_ring_wait(pusch_e2e_ctx* handle, cudaStream_t stream)
+{
+    const pusch_scrambling_ring& ring = handle->scrambling;
+    if (ring.ready_recorded && ring.ready != nullptr) {
+        (void)cudaStreamWaitEvent(stream, ring.ready, 0);
+    }
+}
+
+/* Marks the current buffer as in use by a consumer stream (its last kernel is already enqueued). */
+static void pusch_scrambling_ring_note_use(pusch_e2e_ctx* handle, cudaStream_t stream)
+{
+    pusch_scrambling_ring& ring = handle->scrambling;
+    const int cur = ring.current;
+    if (ring.last_use[cur] != nullptr) {
+        if (cudaEventRecord(ring.last_use[cur], stream) == cudaSuccess) {
+            ring.last_use_recorded[cur] = true;
+        }
+    }
+}
+
 static bool pusch_e2e_env_flag_disabled(const char* name)
 {
     const char* value = std::getenv(name);
@@ -161,9 +300,7 @@ nr_ldpc_status_t pusch_e2e_create(pusch_e2e_handle_t* handle)
     ctx->dmrs_received_capacity = 0;
     ctx->d_noise_count = nullptr;
     ctx->d_scrambling_seq = nullptr;
-    ctx->scrambling_seq_capacity = 0;
-    ctx->cached_data_scrambling_c_init = UINT32_MAX;
-    ctx->cached_data_scrambling_bits = 0;
+    pusch_scrambling_ring_init(ctx->scrambling);
     ctx->precompute_stream = nullptr;
     ctx->d_dmrs_pilot_bits = nullptr;
     ctx->dmrs_pilot_bits_capacity = 0;
@@ -350,10 +487,9 @@ nr_ldpc_status_t pusch_e2e_create(pusch_e2e_handle_t* handle)
         const int max_scramble_bits = max_data_re * k_max_layers * k_max_mod;
         const size_t scramble_bytes =
             static_cast<size_t>((max_scramble_bits + 31) / 32) * sizeof(uint32_t);
-        if (cudaMalloc(&ctx->d_scrambling_seq, scramble_bytes) != cudaSuccess) {
+        if (pusch_scrambling_ring_alloc(ctx, scramble_bytes) != NR_LDPC_SUCCESS) {
             return fail_prealloc();
         }
-        ctx->scrambling_seq_capacity = scramble_bytes;
 
         // DMRS LSE: max DMRS symbols × ports × pilots/PRB (type1: 6) × PRBs
         const size_t lse_bytes = static_cast<size_t>(k_max_dmrs) * k_max_ports * k_max_prb * 6 *
@@ -623,7 +759,7 @@ void pusch_e2e_destroy(pusch_e2e_handle_t handle)
               (char*)handle->d_noise_count < (char*)handle->d_accum_block + handle->accum_block_size)) {
             cudaFree(handle->d_noise_count);
         }
-        if (handle->d_scrambling_seq) cudaFree(handle->d_scrambling_seq);
+        pusch_scrambling_ring_destroy(handle->scrambling);
         if (handle->d_dmrs_pilot_bits) cudaFree(handle->d_dmrs_pilot_bits);
         if (handle->d_dmrs_mask) cudaFree(handle->d_dmrs_mask);
         if (handle->d_precomputed_dmrs_pilots) cudaFree(handle->d_precomputed_dmrs_pilots);
@@ -731,38 +867,11 @@ nr_ldpc_status_t pusch_e2e_configure(pusch_e2e_handle_t handle,
         constexpr int MAX_MOD_ORDER = 8;
         int scramble_mod_order = cfg->mod_order > MAX_MOD_ORDER ? cfg->mod_order : MAX_MOD_ORDER;
         int nof_scramble_bits = max_data_re * nof_tx_layers * scramble_mod_order;
-        int nof_scramble_words = (nof_scramble_bits + 31) / 32;
-        size_t scramble_seq_size = nof_scramble_words * sizeof(uint32_t);
 
-        /* Allocate if needed */
-        if (scramble_seq_size > handle->scrambling_seq_capacity) {
-            if (handle->d_scrambling_seq) cudaFree(handle->d_scrambling_seq);
-            handle->d_scrambling_seq = nullptr;
-            handle->scrambling_seq_capacity = 0;
-            handle->cached_data_scrambling_c_init = UINT32_MAX;
-            handle->cached_data_scrambling_bits = 0;
-            cudaError_t err = cudaMalloc(&handle->d_scrambling_seq, scramble_seq_size);
-            if (err != cudaSuccess) return NR_LDPC_ERROR_ALLOC_FAILED;
-            handle->scrambling_seq_capacity = scramble_seq_size;
-        }
-
-        /* Pre-generate scrambling sequence when the cached prefix is not sufficient. */
+        /* The scrambling sequence is generated asynchronously; the demodulation kernels wait for it device-side. */
         uint32_t data_c_init = (cfg->rnti << 15) + cfg->n_id;
-        if (handle->cached_data_scrambling_c_init != data_c_init ||
-            handle->cached_data_scrambling_bits < nof_scramble_bits) {
-            int scr_gen_threads = 256;
-            int scr_gen_blocks = (nof_scramble_words + scr_gen_threads - 1) / scr_gen_threads;
-
-            cudaStream_t precompute_stream = handle->precompute_stream;
-            launch_kernel_generate_scrambling_sequence(scr_gen_blocks, scr_gen_threads, 0, precompute_stream,
-                handle->d_scrambling_seq, data_c_init, nof_scramble_bits);
-            nr_ldpc_status_t sync_status =
-                sync_pusch_precompute_stream(precompute_stream, "scrambling-sequence precompute");
-            if (sync_status != NR_LDPC_SUCCESS) return sync_status;
-
-            handle->cached_data_scrambling_c_init = data_c_init;
-            handle->cached_data_scrambling_bits = nof_scramble_bits;
-        }
+        nr_ldpc_status_t scr_status = pusch_scrambling_ring_prepare(handle, data_c_init, nof_scramble_bits);
+        if (scr_status != NR_LDPC_SUCCESS) return scr_status;
     }
 
     /* ================================================================
@@ -993,47 +1102,11 @@ nr_ldpc_status_t pusch_e2e_update_data_params(pusch_e2e_handle_t handle,
     constexpr int MAX_MOD_ORDER = 8;
     int scramble_mod_order      = mod_order > MAX_MOD_ORDER ? mod_order : MAX_MOD_ORDER;
     int nof_scramble_bits       = max_data_re * nof_tx_layers * scramble_mod_order;
-    int nof_scramble_words      = (nof_scramble_bits + 31) / 32;
-    size_t scramble_seq_size    = static_cast<size_t>(nof_scramble_words) * sizeof(uint32_t);
 
-    if (scramble_seq_size > handle->scrambling_seq_capacity) {
-        if (handle->d_scrambling_seq) {
-            cudaFree(handle->d_scrambling_seq);
-        }
-        handle->d_scrambling_seq              = nullptr;
-        handle->scrambling_seq_capacity      = 0;
-        handle->cached_data_scrambling_c_init = UINT32_MAX;
-        handle->cached_data_scrambling_bits   = 0;
-        cudaError_t err = cudaMalloc(&handle->d_scrambling_seq, scramble_seq_size);
-        if (err != cudaSuccess) {
-            return NR_LDPC_ERROR_ALLOC_FAILED;
-        }
-        handle->scrambling_seq_capacity = scramble_seq_size;
-    }
-
+    /* A new RNTI / n_ID (every slot in live traffic) regenerates the sequence asynchronously on the precompute
+     * stream; the host never waits for it, the demodulation kernels do, device-side. */
     uint32_t data_c_init = (static_cast<uint32_t>(rnti) << 15) + static_cast<uint32_t>(n_id);
-    if (handle->cached_data_scrambling_c_init != data_c_init ||
-        handle->cached_data_scrambling_bits < nof_scramble_bits) {
-        int scr_gen_threads = 256;
-        int scr_gen_blocks  = (nof_scramble_words + scr_gen_threads - 1) / scr_gen_threads;
-        cudaStream_t precompute_stream = handle->precompute_stream;
-        launch_kernel_generate_scrambling_sequence(scr_gen_blocks,
-                                                   scr_gen_threads,
-                                                   0,
-                                                   precompute_stream,
-                                                   handle->d_scrambling_seq,
-                                                   data_c_init,
-                                                   nof_scramble_bits);
-        nr_ldpc_status_t sync_status =
-            sync_pusch_precompute_stream(precompute_stream, "scrambling-sequence data-params update");
-        if (sync_status != NR_LDPC_SUCCESS) {
-            return sync_status;
-        }
-        handle->cached_data_scrambling_c_init = data_c_init;
-        handle->cached_data_scrambling_bits   = nof_scramble_bits;
-    }
-
-    return NR_LDPC_SUCCESS;
+    return pusch_scrambling_ring_prepare(handle, data_c_init, nof_scramble_bits);
 }
 
 const void* pusch_e2e_get_estimates(pusch_e2e_handle_t handle)
@@ -2423,11 +2496,15 @@ nr_ldpc_status_t pusch_e2e_process_full_gpu_optimized(
     const uint32_t* data_scramble_seq =
         (enable_scramble_cache && nof_data_re >= static_cast<int>(scramble_cache_min_re) &&
          handle->d_scrambling_seq &&
-         handle->cached_data_scrambling_c_init == data_c_init &&
-         handle->cached_data_scrambling_bits >= nof_data_bits) ? handle->d_scrambling_seq : nullptr;
+         handle->scrambling.c_init == data_c_init &&
+         handle->scrambling.nof_bits >= nof_data_bits) ? handle->d_scrambling_seq : nullptr;
 
     int threads_e2e = 256;
     int blocks_e2e = (nof_data_re + threads_e2e - 1) / threads_e2e;
+
+    if (data_scramble_seq != nullptr) {
+        pusch_scrambling_ring_wait(handle, stream);
+    }
 
     /* d_eq_noise_var_sum and d_eq_noise_var_count already zeroed by d_accum_block memset */
     const float* e2e_cfo_ptr =
@@ -2462,9 +2539,132 @@ nr_ldpc_status_t pusch_e2e_process_full_gpu_optimized(
             handle->d_eq_noise_var_out);
         if (_ls != NR_LDPC_SUCCESS) return _ls;
     }
+    if (data_scramble_seq != nullptr) {
+        pusch_scrambling_ring_note_use(handle, stream);
+    }
 
     err = cudaGetLastError();
     return (err == cudaSuccess) ? NR_LDPC_SUCCESS : NR_LDPC_ERROR_CUDA_FAILED;
+}
+
+/* MIMO channel-estimation chain: LSE at the DM-RS positions, OCC despreading, frequency-domain smoothing and
+ * interpolation to every subcarrier, writing handle->d_estimates_fp16 ([dmrs_sym, prb, port, layer, 12]). */
+static nr_ldpc_status_t pusch_e2e_mimo_estimate_fused(pusch_e2e_ctx* handle,
+                                                      const pusch_e2e_config_t& cfg,
+                                                      cudaStream_t stream,
+                                                      const unsigned int* d_grid_cbf16,
+                                                      const uint32_t* d_pilot_bits_for_slot,
+                                                      int nof_dmrs_symbols,
+                                                      int grid_stride,
+                                                      int symbol_stride,
+                                                      int words_per_dmrs_sym_stride)
+{
+    return launch_kernel_mimo_lse_smooth_fp16(stream,
+        d_grid_cbf16,
+        d_pilot_bits_for_slot,
+        handle->d_dmrs_indices,
+        handle->d_estimates_fp16,
+        cfg.nof_prb,
+        cfg.nof_rx_ports,
+        cfg.nof_tx_layers,
+        nof_dmrs_symbols,
+        grid_stride,
+        symbol_stride,
+        cfg.start_prb,
+        cfg.dmrs_scaling,
+        words_per_dmrs_sym_stride,
+        (int)cfg.dmrs_type,
+        (cfg.nof_prb > 1) ? 1 : 0);
+}
+
+/* The separate LSE and smoothing kernels (OCUDU_MIMO_LSE_FUSED=0, A/B reference). */
+static nr_ldpc_status_t pusch_e2e_mimo_estimate_separate(pusch_e2e_ctx* handle,
+                                                         const pusch_e2e_config_t& cfg,
+                                                         cudaStream_t stream,
+                                                         const unsigned int* d_grid_cbf16,
+                                                         const uint32_t* d_pilot_bits_for_slot,
+                                                         int nof_dmrs_symbols,
+                                                         int grid_stride,
+                                                         int symbol_stride,
+                                                         int words_per_dmrs_sym_stride)
+{
+    /* One PRB per block: the kernel is latency bound and wants many resident warps. */
+    dim3 lse_grid(cfg.nof_prb, nof_dmrs_symbols);
+    int lse_threads = cfg.nof_rx_ports;
+    if (cfg.nof_tx_layers == 2) {
+        launch_kernel_mimo_lse_2layer_fp16(lse_grid, lse_threads, 0, stream, 
+            d_grid_cbf16,
+            d_pilot_bits_for_slot,
+            handle->d_dmrs_indices,
+            handle->d_estimates_fp16,
+            cfg.nof_prb,
+            cfg.nof_rx_ports,
+            nof_dmrs_symbols,
+            grid_stride,
+            symbol_stride,
+            cfg.start_prb,
+            cfg.dmrs_scaling,
+            words_per_dmrs_sym_stride,
+            (int)cfg.dmrs_type);
+    } else if (cfg.nof_tx_layers == 3) {
+        launch_kernel_mimo_lse_3layer_fp16(lse_grid, lse_threads, 0, stream, 
+            d_grid_cbf16,
+            d_pilot_bits_for_slot,
+            handle->d_dmrs_indices,
+            handle->d_estimates_fp16,
+            cfg.nof_prb,
+            cfg.nof_rx_ports,
+            nof_dmrs_symbols,
+            grid_stride,
+            symbol_stride,
+            cfg.start_prb,
+            cfg.dmrs_scaling,
+            words_per_dmrs_sym_stride,
+            (int)cfg.dmrs_type);
+    } else {
+        launch_kernel_mimo_lse_4layer_fp16(lse_grid, lse_threads, 0, stream, 
+            d_grid_cbf16,
+            d_pilot_bits_for_slot,
+            handle->d_dmrs_indices,
+            handle->d_estimates_fp16,
+            cfg.nof_prb,
+            cfg.nof_rx_ports,
+            nof_dmrs_symbols,
+            grid_stride,
+            symbol_stride,
+            cfg.start_prb,
+            cfg.dmrs_scaling,
+            words_per_dmrs_sym_stride,
+            (int)cfg.dmrs_type);
+    }
+
+    if (cfg.nof_prb > 1) {
+        /* Wide-block smoothing variant (same arithmetic, efficient thread mapping).
+         * Enabled by default; set OCUDU_MIMO_FD_SMOOTH_OPT=0 to fall back for A/B. */
+        static const bool fd_smooth_opt = []() {
+            const char* v = std::getenv("OCUDU_MIMO_FD_SMOOTH_OPT");
+            return (v == nullptr) || (v[0] != '0');
+        }();
+        if (fd_smooth_opt) {
+            launch_kernel_mimo_fd_smoothing_fp16_wide(stream,
+                handle->d_estimates_fp16,
+                cfg.nof_prb,
+                cfg.nof_rx_ports,
+                cfg.nof_tx_layers,
+                nof_dmrs_symbols,
+                (int)cfg.dmrs_type);
+        } else {
+            dim3 smooth_grid(cfg.nof_prb, nof_dmrs_symbols, cfg.nof_tx_layers);
+            launch_kernel_mimo_fd_smoothing_fp16(smooth_grid, cfg.nof_rx_ports, 0, stream,
+                handle->d_estimates_fp16,
+                cfg.nof_prb,
+                cfg.nof_rx_ports,
+                cfg.nof_tx_layers,
+                nof_dmrs_symbols,
+                (int)cfg.dmrs_type);
+        }
+    }
+    return (cudaGetLastError() == cudaSuccess) ? NR_LDPC_SUCCESS : NR_LDPC_ERROR_CUDA_FAILED;
 }
 
 nr_ldpc_status_t pusch_e2e_process_full_gpu_optimized_mimo_half(
@@ -2572,80 +2772,18 @@ nr_ldpc_status_t pusch_e2e_process_full_gpu_optimized_mimo_half(
         return NR_LDPC_ERROR_INVALID_CONFIG;
     }
 
-    dim3 lse_grid(cfg.nof_prb, nof_dmrs_symbols);
-    int lse_threads = cfg.nof_rx_ports;
-    if (cfg.nof_tx_layers == 2) {
-        launch_kernel_mimo_lse_2layer_fp16(lse_grid, lse_threads, 0, stream, 
-            static_cast<const unsigned int*>(d_grid_cbf16),
-            d_pilot_bits_for_slot,
-            handle->d_dmrs_indices,
-            handle->d_estimates_fp16,
-            cfg.nof_prb,
-            cfg.nof_rx_ports,
-            nof_dmrs_symbols,
-            grid_stride,
-            symbol_stride,
-            cfg.start_prb,
-            cfg.dmrs_scaling,
-            words_per_dmrs_sym_stride,
-            (int)cfg.dmrs_type);
-    } else if (cfg.nof_tx_layers == 3) {
-        launch_kernel_mimo_lse_3layer_fp16(lse_grid, lse_threads, 0, stream, 
-            static_cast<const unsigned int*>(d_grid_cbf16),
-            d_pilot_bits_for_slot,
-            handle->d_dmrs_indices,
-            handle->d_estimates_fp16,
-            cfg.nof_prb,
-            cfg.nof_rx_ports,
-            nof_dmrs_symbols,
-            grid_stride,
-            symbol_stride,
-            cfg.start_prb,
-            cfg.dmrs_scaling,
-            words_per_dmrs_sym_stride,
-            (int)cfg.dmrs_type);
-    } else {
-        launch_kernel_mimo_lse_4layer_fp16(lse_grid, lse_threads, 0, stream, 
-            static_cast<const unsigned int*>(d_grid_cbf16),
-            d_pilot_bits_for_slot,
-            handle->d_dmrs_indices,
-            handle->d_estimates_fp16,
-            cfg.nof_prb,
-            cfg.nof_rx_ports,
-            nof_dmrs_symbols,
-            grid_stride,
-            symbol_stride,
-            cfg.start_prb,
-            cfg.dmrs_scaling,
-            words_per_dmrs_sym_stride,
-            (int)cfg.dmrs_type);
-    }
-
-    if (cfg.nof_prb > 1) {
-        /* Wide-block smoothing variant (same arithmetic, efficient thread mapping).
-         * Enabled by default; set OCUDU_MIMO_FD_SMOOTH_OPT=0 to fall back for A/B. */
-        static const bool fd_smooth_opt = []() {
-            const char* v = std::getenv("OCUDU_MIMO_FD_SMOOTH_OPT");
-            return (v == nullptr) || (v[0] != '0');
-        }();
-        if (fd_smooth_opt) {
-            launch_kernel_mimo_fd_smoothing_fp16_wide(stream,
-                handle->d_estimates_fp16,
-                cfg.nof_prb,
-                cfg.nof_rx_ports,
-                cfg.nof_tx_layers,
-                nof_dmrs_symbols,
-                (int)cfg.dmrs_type);
-        } else {
-            dim3 smooth_grid(cfg.nof_prb, nof_dmrs_symbols, cfg.nof_tx_layers);
-            launch_kernel_mimo_fd_smoothing_fp16(smooth_grid, cfg.nof_rx_ports, 0, stream,
-                handle->d_estimates_fp16,
-                cfg.nof_prb,
-                cfg.nof_rx_ports,
-                cfg.nof_tx_layers,
-                nof_dmrs_symbols,
-                (int)cfg.dmrs_type);
-        }
+    /* Channel estimation: the fused kernel by default, the separate kernels for A/B. */
+    static const bool mimo_lse_fused = !pusch_e2e_env_flag_disabled("OCUDU_MIMO_LSE_FUSED");
+    {
+        const unsigned int* grid_words = static_cast<const unsigned int*>(d_grid_cbf16);
+        nr_ldpc_status_t est_status =
+            mimo_lse_fused ? pusch_e2e_mimo_estimate_fused(handle, cfg, stream, grid_words, d_pilot_bits_for_slot,
+                                                           nof_dmrs_symbols, grid_stride, symbol_stride,
+                                                           words_per_dmrs_sym_stride)
+                           : pusch_e2e_mimo_estimate_separate(handle, cfg, stream, grid_words, d_pilot_bits_for_slot,
+                                                              nof_dmrs_symbols, grid_stride, symbol_stride,
+                                                              words_per_dmrs_sym_stride);
+        if (est_status != NR_LDPC_SUCCESS) return est_status;
     }
 
     /* Reset the contiguous MIMO accumulator tail once:
@@ -2695,7 +2833,8 @@ nr_ldpc_status_t pusch_e2e_process_full_gpu_optimized_mimo_half(
         int pilots_per_prb_csi = dmrs_get_re_per_prb(cfg.dmrs_type);
         int total_pilots_csi = cfg.nof_prb * pilots_per_prb_csi;
         int csi_threads = 256;
-        int csi_blocks = (total_pilots_csi + csi_threads - 1) / csi_threads;
+        /* One thread per (pilot, port) pair. */
+        int csi_blocks = (total_pilots_csi * cfg.nof_rx_ports + csi_threads - 1) / csi_threads;
         if (csi_blocks < 1) {
             csi_blocks = 1;
         }
@@ -2783,11 +2922,52 @@ nr_ldpc_status_t pusch_e2e_process_full_gpu_optimized_mimo_half(
     }
 
     if (!handle->d_scrambling_seq) return NR_LDPC_ERROR_INVALID_CONFIG;
+    pusch_scrambling_ring_wait(handle, stream);
 
     int threads_e2e = 256;
     int blocks_e2e = (nof_data_re + threads_e2e - 1) / threads_e2e;
 
-    {
+    /* Tiled equaliser (one block per PRB, estimates staged in shared memory) by default; it declines
+     * allocations its per-symbol RE plan cannot describe, and OCUDU_MIMO_EQ_TILED=0 disables it for A/B. */
+    static const bool mimo_eq_tiled = !pusch_e2e_env_flag_disabled("OCUDU_MIMO_EQ_TILED");
+    nr_ldpc_status_t tiled_status = NR_LDPC_ERROR_INVALID_CONFIG;
+    if (mimo_eq_tiled) {
+        mimo_equalizer_args eq = {};
+        eq.nof_rx_ports = cfg.nof_rx_ports;
+        eq.nof_tx_layers = cfg.nof_tx_layers;
+        eq.equalizer_algorithm = cfg.equalizer_algorithm;
+        eq.dmrs_symbol_mask = cfg.dmrs_symbol_mask;
+        eq.start_symbol = cfg.start_symbol;
+        eq.nof_symbols = cfg.nof_symbols;
+        eq.dmrs_type = (int)cfg.dmrs_type;
+        eq.nof_cdm_groups_without_data = cfg.nof_cdm_groups_without_data;
+        eq.nof_re = nof_data_re;
+        eq.nof_dmrs_symbols = nof_dmrs_symbols;
+        eq.nof_prb = cfg.nof_prb;
+        eq.mod_order = cfg.mod_order;
+        eq.grid_stride = grid_stride;
+        eq.symbol_stride = symbol_stride;
+        eq.start_subcarrier = cfg.start_prb * 12;
+        eq.tx_scaling = cfg.tx_scaling;
+        eq.d_grid_cbf16 = static_cast<const unsigned int*>(d_grid_cbf16);
+        eq.d_estimates_fp16 = handle->d_estimates_fp16;
+        eq.d_noise_vars = handle->d_noise_vars;
+        eq.d_scramble_seq = handle->d_scrambling_seq;
+        eq.d_dmrs_indices = handle->d_dmrs_indices;
+        eq.d_cfo_hz = mimo_cfo_ptr;
+        eq.d_symbol_start_times = handle->d_symbol_start_times;
+        eq.d_cfo_phasors = mimo_cfo_phasors;
+        eq.d_llrs_half = static_cast<__half*>(d_llrs_half);
+        eq.d_eq_noise_var_sum = handle->d_eq_noise_var_sum;
+        eq.d_eq_noise_var_count = handle->d_eq_noise_var_count;
+        eq.d_evm_error_sum = cfg.enable_evm_metric ? handle->d_evm_error_sum : nullptr;
+        eq.d_evm_symbol_count = cfg.enable_evm_metric ? handle->d_evm_symbol_count : nullptr;
+        eq.d_eq_symbols_out = handle->d_eq_symbols_out;
+        eq.d_eq_noise_var_out = handle->d_eq_noise_var_out;
+        tiled_status = launch_kernel_mimo_tiled_fp16(stream, eq);
+        if (tiled_status == NR_LDPC_ERROR_CUDA_FAILED) return tiled_status;
+    }
+    if (tiled_status != NR_LDPC_SUCCESS) {
         nr_ldpc_status_t _ls;
         if (cfg.nof_tx_layers == 2) {
             _ls = launch_kernel_mimo_2layer_fp16(
@@ -2831,6 +3011,7 @@ nr_ldpc_status_t pusch_e2e_process_full_gpu_optimized_mimo_half(
         }
         if (_ls != NR_LDPC_SUCCESS) return _ls;
     }
+    pusch_scrambling_ring_note_use(handle, stream);
 
     err = cudaGetLastError();
     if (err != cudaSuccess) {
