@@ -71,6 +71,8 @@ static bool        sync_sinr_regression   = false;
 static bool        channel_estimator_sinr = false;
 static std::string delay_profile          = "single-tap";
 static bool        empty_grid             = false;
+// Fail when a configuration's mean SINR or BLER of the GPU is not within the tolerance of the CPU's.
+static bool enforce_tolerances = false;
 // Process exit code that CTest reports as a skipped test (SKIP_RETURN_CODE).
 static constexpr int skip_return_code = 77;
 // Without CUDA the "gpu" PUSCH processor type selects the host processor, which the GPU-only regressions cannot test.
@@ -80,13 +82,17 @@ static constexpr bool gpu_build = true;
 static constexpr bool gpu_build = false;
 #endif
 // Maximum difference between the mean GPU and CPU channel-estimator SINR, in dB.
-static constexpr float       max_estimator_sinr_delta_dB = 0.5F;
-static std::vector<unsigned> prb_allocations             = {3, 4, 5, 6};
-static std::vector<float>    sinr_values_dB              = {5.0F, 10.0F, 15.0F, 20.0F, 25.0F, 30.0F};
-static std::vector<unsigned> rx_port_counts              = {1, 2};
-static unsigned              test_nof_layers             = 1;
-static pusch_mcs_table       mcs_table                   = pusch_mcs_table::qam64;
-static sch_mcs_index         mcs_index                   = 0; // QPSK for reliable decoding
+static constexpr float max_estimator_sinr_delta_dB = 0.5F;
+// Tolerances of the per-configuration report ([OK] / [WARN]) and of -T.
+static constexpr float       max_sinr_delta_dB  = 1.0F;
+static constexpr float       max_bler_delta_pct = 5.0F;
+static std::vector<unsigned> prb_allocations    = {3, 4, 5, 6};
+static std::vector<float>    sinr_values_dB     = {5.0F, 10.0F, 15.0F, 20.0F, 25.0F, 30.0F};
+static std::vector<unsigned> rx_port_counts     = {1, 2};
+static unsigned              test_nof_layers    = 1;
+static pusch_mcs_table       mcs_table          = pusch_mcs_table::qam64;
+// QPSK for reliable decoding
+static sch_mcs_index mcs_index = 0;
 
 namespace {
 
@@ -116,7 +122,8 @@ struct comparison_results {
   sample_statistics<float> gpu_epre_stats;
 
   // Track decode agreement
-  unsigned decode_agreement = 0; // Both paths agree on CRC result
+  // Both paths agree on CRC result
+  unsigned decode_agreement = 0;
 };
 
 class pusch_gpu_cpu_comparison_test
@@ -131,6 +138,10 @@ public:
 
     // Run tests for each configuration
     for (unsigned nof_rx_ports : rx_port_counts) {
+      // Each transmission layer needs a receive port.
+      if (nof_rx_ports < test_nof_layers) {
+        continue;
+      }
       for (unsigned nof_prb : prb_allocations) {
         fmt::print("\n--- PRB={}, Rx Ports={} ---\n", nof_prb, nof_rx_ports);
 
@@ -143,6 +154,37 @@ public:
     }
 
     print_summary();
+    if (enforce_tolerances) {
+      if (gpu_unavailable || !gpu_build) {
+        fmt::print("GPU/CPU tolerance check: SKIP (GPU PUSCH processor not available)\n");
+        std::exit(skip_return_code);
+      }
+      report_error_if_not(!all_results.empty(), "GPU/CPU tolerance check has no results");
+      for (const auto& r : all_results) {
+        report_error_if_not(r.cpu_sinr_stats.get_nof_observations() == r.total_transmissions &&
+                                r.gpu_sinr_stats.get_nof_observations() == r.total_transmissions,
+                            "SINR missing at {} PRB, {} Rx ports, {} dB: CPU {} and GPU {} of {} observations",
+                            r.nof_prb,
+                            r.nof_rx_ports,
+                            r.target_sinr_dB,
+                            r.cpu_sinr_stats.get_nof_observations(),
+                            r.gpu_sinr_stats.get_nof_observations(),
+                            r.total_transmissions);
+        float sinr_delta = r.gpu_sinr_stats.get_mean() - r.cpu_sinr_stats.get_mean();
+        float bler_delta = 100.0F * (static_cast<float>(r.gpu_crc_errors) - static_cast<float>(r.cpu_crc_errors)) /
+                           static_cast<float>(r.total_transmissions);
+        report_error_if_not(std::abs(sinr_delta) < max_sinr_delta_dB && std::abs(bler_delta) < max_bler_delta_pct,
+                            "GPU/CPU mismatch at {} PRB, {} Rx ports, {} dB: SINR delta {:.1f} dB, BLER delta {:.1f}%",
+                            r.nof_prb,
+                            r.nof_rx_ports,
+                            r.target_sinr_dB,
+                            sinr_delta,
+                            bler_delta);
+      }
+      fmt::print("GPU/CPU tolerance check: PASS (SINR within {} dB, BLER within {}%)\n",
+                 max_sinr_delta_dB,
+                 max_bler_delta_pct);
+    }
     if (live_cfo_regression) {
       report_error_if_not(!all_results.empty(), "CFO regression has no results");
       for (const auto& r : all_results) {
@@ -452,8 +494,12 @@ private:
     auto emulator = std::make_unique<channel_emulator>(delay_profile,
                                                        (delay_profile == "single-tap") ? "uniform-phase" : "rayleigh",
                                                        sinr_dB,
-                                                       live_cfo_regression ? 400.0F : 0.0F, // CFO
-                                                       0,                                   // corrupted RE
+                                                       // CFO
+                                                       live_cfo_regression ? 400.0F : 0.0F,
+                                                       0.0F, // No Doppler
+                                                       // No MIMO correlation
+                                                       "low",
+                                                       0, // corrupted RE
                                                        test_nof_layers,
                                                        nof_rx_ports,
                                                        MAX_NOF_SUBCARRIERS,
@@ -483,7 +529,7 @@ private:
       if (empty_grid) {
         rx_grid->set_all_zero();
       } else {
-        emulator->run(rx_grid->get_writer(), tx_grid->get_reader());
+        emulator->run(rx_grid->get_writer(), tx_grid->get_reader(), n);
       }
 
       // Get CPU receive buffer
@@ -511,7 +557,8 @@ private:
         results.cpu_sinr_stats.update(*cpu_result.csi.get_sinr_dB());
       }
       if (cpu_result.csi.get_total_evm().has_value()) {
-        results.cpu_evm_stats.update(*cpu_result.csi.get_total_evm() * 100.0F); // Convert to percentage
+        // Convert to percentage
+        results.cpu_evm_stats.update(*cpu_result.csi.get_total_evm() * 100.0F);
       }
       if (cpu_result.csi.get_time_alignment().has_value()) {
         results.cpu_ta_stats_us.update(cpu_result.csi.get_time_alignment()->to_seconds() * 1e6F);
@@ -532,7 +579,8 @@ private:
         results.gpu_sinr_stats.update(*gpu_result.csi.get_sinr_dB());
       }
       if (gpu_result.csi.get_total_evm().has_value()) {
-        results.gpu_evm_stats.update(*gpu_result.csi.get_total_evm() * 100.0F); // Convert to percentage
+        // Convert to percentage
+        results.gpu_evm_stats.update(*gpu_result.csi.get_total_evm() * 100.0F);
       }
       if (gpu_result.csi.get_time_alignment().has_value()) {
         results.gpu_ta_stats_us.update(gpu_result.csi.get_time_alignment()->to_seconds() * 1e6F);
@@ -600,8 +648,8 @@ private:
     float evm_delta  = r.gpu_evm_stats.get_mean() - r.cpu_evm_stats.get_mean();
 
     // Determine if within tolerance
-    bool sinr_ok = std::abs(sinr_delta) < 1.0F;
-    bool bler_ok = std::abs(bler_delta) < 5.0F; // Allow 5% BLER difference
+    bool sinr_ok = std::abs(sinr_delta) < max_sinr_delta_dB;
+    bool bler_ok = std::abs(bler_delta) < max_bler_delta_pct;
 
     std::string status = (sinr_ok && bler_ok) ? "[OK]" : "[WARN]";
 
@@ -674,7 +722,7 @@ private:
     fmt::print("  Max BLER delta: {:.1f}%\n", max_bler_delta);
     fmt::print("  Decode agreement: {:.1f}% (both paths agree on decode success/fail)\n", decode_agreement_pct);
 
-    bool all_ok = (max_sinr_delta < 1.0F) && (max_bler_delta < 5.0F);
+    bool all_ok = (max_sinr_delta < max_sinr_delta_dB) && (max_bler_delta < max_bler_delta_pct);
     fmt::print("  All metrics within tolerance: {}\n", all_ok ? "YES" : "NO");
   }
 
@@ -692,9 +740,12 @@ static void usage(std::string_view prog)
   fmt::print("\t-P       Comma-separated list of PRB allocations. [Default 3,4,5,6]\n");
   fmt::print("\t-S       Comma-separated list of SINR values in dB. [Default 5,10,15,20,25,30]\n");
   fmt::print("\t-N       Comma-separated list of Rx port counts. [Default 1,2]\n");
+  fmt::print("\t-l       Number of transmission layers; Rx port counts below it are skipped. [Default {}]\n",
+             test_nof_layers);
   fmt::print("\t-H       Exercise synchronous GPU SINR reporting with host-visible decoding (requires -L).\n");
   fmt::print("\t-L       Live-style CFO decoding regression (15 kHz, offset PRB, interpolation, MMSE).\n");
   fmt::print("\t-C       Compare the DM-RS channel-estimator SINR instead of the post-equalization SINR.\n");
+  fmt::print("\t-T       Fail if a configuration's GPU SINR or BLER is not within the tolerance of the CPU's.\n");
   fmt::print("\t-Z       Receive an empty grid, as when nothing arrives; the GPU must report no SINR and no data.\n");
   fmt::print("\t-D       Number of DM-RS CDM groups without data: 1 or 2. [Default {}]\n", nof_cdm_groups_without_data);
   fmt::print("\t-F       Delay profile: single-tap, TDLA, TDLB, or TDLC (Rayleigh fading). [Default single-tap]\n");
@@ -728,7 +779,7 @@ static std::vector<float> parse_float_list(const char* str)
 static void parse_args(int argc, char** argv)
 {
   int opt = 0;
-  while ((opt = getopt(argc, argv, "R:P:S:N:F:D:CZLHh")) != -1) {
+  while ((opt = getopt(argc, argv, "R:P:S:N:F:D:l:CZLHTh")) != -1) {
     switch (opt) {
       case 'H':
         sync_sinr_regression = true;
@@ -738,6 +789,9 @@ static void parse_args(int argc, char** argv)
         break;
       case 'Z':
         empty_grid = true;
+        break;
+      case 'T':
+        enforce_tolerances = true;
         break;
       case 'F':
         delay_profile = optarg;
@@ -762,6 +816,9 @@ static void parse_args(int argc, char** argv)
         break;
       case 'N':
         rx_port_counts = parse_unsigned_list(optarg);
+        break;
+      case 'l':
+        test_nof_layers = std::strtoul(optarg, nullptr, 10);
         break;
       case 'h':
       default:

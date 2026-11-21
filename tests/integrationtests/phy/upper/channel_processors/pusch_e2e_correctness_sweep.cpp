@@ -37,6 +37,7 @@
 #include <random>
 #include <sstream>
 #include <stdexcept>
+#include <string>
 #include <thread>
 #include <vector>
 
@@ -124,6 +125,9 @@ static channel_equalizer_algorithm_type equalizer_algorithm         = channel_eq
 // Test sweep parameters - fewer iterations per config since we test many configs
 static unsigned nof_iterations = 10;
 static float    sinr_offset_dB = 0.0f;
+// Fading of the single-tap channel: uniform-phase (unit gain, random phase per path) or butler (an orthogonal DFT
+// matrix, well conditioned for as many layers as receive ports).
+static std::string fading_distribution = "uniform-phase";
 
 namespace {
 
@@ -213,9 +217,12 @@ struct test_results {
   latency_stats gpu_crc_check;
   latency_stats gpu_d2h_transfer;
   latency_stats gpu_extract_bits;
-  latency_stats gpu_decoder_e2e;  // total decoder pipeline (CUDA events)
-  latency_stats gpu_grid_staging; // CPU grid staging memcpy
-  latency_stats gpu_demod_sync;   // cudaEventSync for E2E demod kernel
+  // total decoder pipeline (CUDA events)
+  latency_stats gpu_decoder_e2e;
+  // CPU grid staging memcpy
+  latency_stats gpu_grid_staging;
+  // cudaEventSync for E2E demod kernel
+  latency_stats gpu_demod_sync;
 #endif
 };
 
@@ -263,9 +270,12 @@ test_results run_single_config(unsigned         nof_prb,
   // Channel emulator
   unsigned         max_nof_threads = std::min(8U, std::thread::hardware_concurrency());
   channel_emulator emulator("single-tap",
-                            "uniform-phase",
+                            fading_distribution,
                             sinr_dB,
                             0.0f,
+                            0.0F, // No Doppler
+                            // No MIMO correlation
+                            "low",
                             0,
                             test_nof_layers,
                             nof_rx_ports,
@@ -323,7 +333,7 @@ test_results run_single_config(unsigned         nof_prb,
     tx_notifier.wait_for_completion();
 
     // Apply channel
-    emulator.run(rx_grid.get_writer(), tx_grid.get_reader());
+    emulator.run(rx_grid.get_writer(), tx_grid.get_reader(), iter);
 
     // PUSCH PDU
     static_vector<uint8_t, MAX_PORTS> rx_ports(nof_rx_ports);
@@ -460,6 +470,8 @@ int main(int argc, char** argv)
       nof_iterations = std::stoi(argv[++i]);
     } else if (arg == "--sinr-offset" && i + 1 < argc) {
       sinr_offset_dB = std::stof(argv[++i]);
+    } else if (arg == "--fading" && i + 1 < argc) {
+      fading_distribution = argv[++i];
     } else if (arg == "--equalizer" && i + 1 < argc) {
       std::string equalizer = argv[++i];
       if (equalizer == "zf" || equalizer == "ZF") {
@@ -485,6 +497,8 @@ int main(int argc, char** argv)
       fmt::print("  --iterations N     Iterations per config (default: 10)\n");
       fmt::print("  --sinr-offset F    Add F dB to each built-in correctness SNR point (default: 0)\n");
       fmt::print("  --equalizer STR    zf or mmse (default: mmse)\n");
+      fmt::print("  --fading STR       uniform-phase or butler (orthogonal, for as many layers as ports; default: "
+                 "uniform-phase)\n");
       return 0;
     }
   }
@@ -512,7 +526,7 @@ int main(int argc, char** argv)
   fmt::print("  {}\n", fmt::format("Equalizer: {}", to_string(equalizer_algorithm)));
   fmt::print("================================================================\n\n");
 
-  // Create shared resources once — processors pre-allocate to max size internally,
+  // Create shared resources once: processors pre-allocate to max size internally,
   // so the same instances handle any config without reallocation.
   unsigned max_nof_threads = std::min(8U, std::thread::hardware_concurrency());
   auto     worker_pool =
@@ -566,17 +580,23 @@ int main(int argc, char** argv)
   };
 
   std::vector<test_config> configs = {
-      // QAM64 table tests (20dB — comfortably above waterfall)
+      // QAM64 table tests (20dB: comfortably above waterfall)
       {5,
        pusch_mcs_table::qam64,
        20.0f,
        {
-           static_cast<sch_mcs_index>(0),  // QPSK low
-           static_cast<sch_mcs_index>(4),  // QPSK mid
-           static_cast<sch_mcs_index>(11), // 16QAM low
-           static_cast<sch_mcs_index>(16), // 16QAM/64QAM boundary
-           static_cast<sch_mcs_index>(22), // 64QAM mid
-           static_cast<sch_mcs_index>(27), // 64QAM max
+           // QPSK low
+           static_cast<sch_mcs_index>(0),
+           // QPSK mid
+           static_cast<sch_mcs_index>(4),
+           // 16QAM low
+           static_cast<sch_mcs_index>(11),
+           // 16QAM/64QAM boundary
+           static_cast<sch_mcs_index>(16),
+           // 64QAM mid
+           static_cast<sch_mcs_index>(22),
+           // 64QAM max
+           static_cast<sch_mcs_index>(27),
        },
        "Tiny (BG2)"},
 
@@ -622,7 +642,7 @@ int main(int argc, char** argv)
        },
        "FullBW (100MHz)"},
 
-      // QAM256 table tests (28dB — above 256QAM waterfall ~26dB)
+      // QAM256 table tests (28dB: above 256QAM waterfall ~26dB)
       {106,
        pusch_mcs_table::qam256,
        28.0f,

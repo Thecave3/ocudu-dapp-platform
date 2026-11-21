@@ -49,6 +49,7 @@ if(CUDA_ACCEL_FOUND)
             ocudu_support
             ocudu_phy_support
             ocudu_channel_modulation
+            ocudu_ran
     )
 
     # Set CUDA-specific compile options

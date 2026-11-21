@@ -20,7 +20,7 @@ add_test(gpu_demod_llr_sign_test gpu_demod_llr_sign_test)
 add_executable(pusch_decoder_capacity_test pusch_decoder_capacity_test.cpp)
 target_include_directories(pusch_decoder_capacity_test PRIVATE
     ${CMAKE_SOURCE_DIR}/lib/phy/upper/channel_coding/ldpc/cuda)
-target_link_libraries(pusch_decoder_capacity_test gtest gtest_main)
+target_link_libraries(pusch_decoder_capacity_test ocudu_ran gtest gtest_main)
 add_test(pusch_decoder_capacity_test pusch_decoder_capacity_test)
 
 if(CUDA_ACCEL_FOUND)

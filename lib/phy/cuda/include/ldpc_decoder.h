@@ -36,47 +36,65 @@ typedef struct ldpc_decoder_ctx* ldpc_decoder_handle_t;
  * - CRC24B: Multi-CB (always attached to each code block)
  */
 typedef enum {
-  LDPC_CRC_NONE = 0, // No CRC check (confidence-only termination)
-  LDPC_CRC_16   = 1, // CRC16 for single-CB small TB
-  LDPC_CRC_24A  = 2, // CRC24A for single-CB large TB
-  LDPC_CRC_24B  = 3  // CRC24B for multi-CB (default)
+  // No CRC check (confidence-only termination)
+  LDPC_CRC_NONE = 0,
+  // CRC16 for single-CB small TB
+  LDPC_CRC_16   = 1,
+  // CRC24A for single-CB large TB
+  LDPC_CRC_24A  = 2,
+  // CRC24B for multi-CB (default)
+  LDPC_CRC_24B  = 3
 } ldpc_crc_type_t;
 
 /**
  * @brief Decoder configuration
  */
 typedef struct {
-  int   max_iterations;           // Maximum number of decoder iterations (default: 10)
-  float min_sum_scale;            // Min-sum normalization factor (default: 0.75, ignored if auto_scale=true)
-  float min_sum_offset;           // Min-sum offset (default: 0, set >0 for offset min-sum)
-  float llr_clamp;                // LLR clipping value (default: 32.0)
-  bool  early_termination;        // Enable early termination on parity check (default: true)
-  bool  output_soft;              // Output soft decisions (LLRs) instead of hard
-  bool  auto_scale;               // Use rate-adaptive scaling per cuPHY tables (default: true)
-  bool  skip_iteration_stats;     // DEPRECATED: use deferred_iteration_stats instead
-  bool  deferred_iteration_stats; // Enable async iteration tracking without blocking decode (default: false)
-  int   syndrome_tolerance;       // Number of failing parity rows to tolerate for early termination (default: 0)
-                                  // When > 0, allows early exit when <= tolerance rows fail parity check.
-                                  // Useful for FP16 decoder where parity columns may not fully converge
-                                  // even when information bits are correct (CRC will still validate).
-  bool crc_early_termination;     // Enable CRC-based early termination (default: true)
-                                  // When enabled, uses hybrid confidence + CRC check:
-                                  // 1. Fast confidence check (|APP| > threshold) on info bits
-                                  // 2. If confident, compute CRC to verify correctness
-                                  // 3. Terminate early only if CRC passes
-                                  // This matches CPU decoder behavior and achieves Iter=1-2 at high SNR.
-  ldpc_crc_type_t crc_type;       // CRC type to check (default: LDPC_CRC_24B)
-                                  // LDPC_CRC_NONE: Confidence-only (no CRC check)
-                                  // LDPC_CRC_16:   Single-CB, TB <= 3824 bits
-                                  // LDPC_CRC_24A:  Single-CB, TB > 3824 bits
-                                  // LDPC_CRC_24B:  Multi-CB (CRC24B per code block)
-  float confidence_threshold;     // Confidence threshold for CRC early termination (default: 0.25)
-                                  // Lower values trigger more CRC checks but catch convergence earlier.
-                                  // 0.25-0.5 recommended for FP16 decoder.
-  bool use_boxplus;               // Use box-plus algorithm instead of min-sum (default: false)
-                                  // Box-plus: single-pass with prefix products (faster, more stable)
-                                  // Min-sum: two-pass with min finding (standard, well-tested)
-                                  // Box-plus can be 10-15% faster but needs BLER validation.
+  // Maximum number of decoder iterations (default: 10)
+  int   max_iterations;
+  // Min-sum normalization factor (default: 0.75, ignored if auto_scale=true)
+  float min_sum_scale;
+  // Min-sum offset (default: 0, set >0 for offset min-sum)
+  float min_sum_offset;
+  // LLR clipping value (default: 32.0)
+  float llr_clamp;
+  // Enable early termination on parity check (default: true)
+  bool  early_termination;
+  // Output soft decisions (LLRs) instead of hard
+  bool  output_soft;
+  // Use rate-adaptive scaling per cuPHY tables (default: true)
+  bool  auto_scale;
+  // DEPRECATED: use deferred_iteration_stats instead
+  bool  skip_iteration_stats;
+  // Enable async iteration tracking without blocking decode (default: false)
+  bool  deferred_iteration_stats;
+  // Number of failing parity rows to tolerate for early termination (default: 0)
+  // When > 0, allows early exit when <= tolerance rows fail parity check.
+  // Useful for FP16 decoder where parity columns may not fully converge
+  // even when information bits are correct (CRC will still validate).
+  int   syndrome_tolerance;
+  // Enable CRC-based early termination (default: true)
+  // When enabled, uses hybrid confidence + CRC check:
+  // 1. Fast confidence check (|APP| > threshold) on info bits
+  // 2. If confident, compute CRC to verify correctness
+  // 3. Terminate early only if CRC passes
+  // This matches CPU decoder behavior and achieves Iter=1-2 at high SNR.
+  bool crc_early_termination;
+  // CRC type to check (default: LDPC_CRC_24B)
+  // LDPC_CRC_NONE: Confidence-only (no CRC check)
+  // LDPC_CRC_16:   Single-CB, TB <= 3824 bits
+  // LDPC_CRC_24A:  Single-CB, TB > 3824 bits
+  // LDPC_CRC_24B:  Multi-CB (CRC24B per code block)
+  ldpc_crc_type_t crc_type;
+  // Confidence threshold for CRC early termination (default: 0.25)
+  // Lower values trigger more CRC checks but catch convergence earlier.
+  // 0.25-0.5 recommended for FP16 decoder.
+  float confidence_threshold;
+  // Use box-plus algorithm instead of min-sum (default: false)
+  // Box-plus: single-pass with prefix products (faster, more stable)
+  // Min-sum: two-pass with min finding (standard, well-tested)
+  // Box-plus can be 10-15% faster but needs BLER validation.
+  bool use_boxplus;
 } ldpc_decoder_params_t;
 
 /**
@@ -131,13 +149,6 @@ nr_ldpc_status_t ldpc_decoder_decode_batch_half(ldpc_decoder_handle_t handle,
                                                 int                   workspace_buffer_index = -1);
 
 /**
- * @brief Decode BG1/Z384 codeblocks directly from rate-matched fp16 LLRs.
- *
- * This latency path fuses deinterleave, descrambling, de-rate matching and
- * LDPC APP initialization for no-repetition PUSCH codeblocks. It is intended
- * for wideband high-MCS PUSCH where E <= Ncb - F for every codeblock.
- */
-/**
  * @brief Optional fused TB output for the direct decode path (OCUDU_LDPC_FUSED_TB).
  *
  * When provided (and the env knob allows it), the direct decode kernel writes each
@@ -155,21 +166,38 @@ nr_ldpc_status_t ldpc_decoder_decode_batch_half(ldpc_decoder_handle_t handle,
  * passes. The tb_crc_engaged output of the decode call reports whether the kernel did it.
  */
 typedef struct {
-  int*            d_cb_has_info;     // [num_cbs] 1 when the codeblock's soft bits carry information
-  int*            d_cb_crc;          // [num_cbs] per-codeblock CRC status (0 = pass)
-  const uint32_t* d_tb_shift_mul;    // [num_cbs]
-  uint32_t*       d_tb_crc_partials; // [num_cbs]
+  // [num_cbs] 1 when the codeblock's soft bits carry information
+  int*            d_cb_has_info;
+  // [num_cbs] per-codeblock CRC status (0 = pass)
+  int*            d_cb_crc;
+  // [num_cbs]
+  const uint32_t* d_tb_shift_mul;
+  // [num_cbs]
+  uint32_t*       d_tb_crc_partials;
   unsigned int*   d_tb_done_counter;
   int*            d_tb_crc_result;
 } ldpc_decode_result_sinks_t;
 
 typedef struct {
-  uint8_t* d_tb_output;  // Device TB byte stream (payload + TB CRC bytes)
-  int      tb_bits;      // Total TB bits including TB CRC (byte-aligned)
-  int      cb_info_bits; // Info bits contributed per CB (byte-aligned)
+  // Device TB byte stream (payload + TB CRC bytes)
+  uint8_t* d_tb_output;
+  // Total TB bits including TB CRC (byte-aligned)
+  int      tb_bits;
+  // Info bits contributed per CB (byte-aligned)
+  int      cb_info_bits;
   ldpc_decode_result_sinks_t results;
 } ldpc_fused_tb_output_t;
 
+/**
+ * @brief Decode codeblocks directly from rate-matched fp16 LLRs.
+ *
+ * This latency path fuses deinterleave, descrambling, de-rate matching and
+ * LDPC APP initialization for no-repetition PUSCH codeblocks. It is intended
+ * for wideband high-MCS PUSCH where E <= Ncb - F for every codeblock.
+ *
+ * The LLRs are read in aligned 16-byte chunks: the buffer must start on a 16-byte boundary and extend to the 16-byte
+ * boundary after its last LLR. The extra LLRs are not used.
+ */
 nr_ldpc_status_t ldpc_decoder_decode_batch_half_from_rate_matched(ldpc_decoder_handle_t handle,
                                                                   const void*           d_rate_matched_llrs_half,
                                                                   uint32_t*             d_output,
@@ -321,7 +349,7 @@ nr_ldpc_status_t ldpc_decoder_split_export_int8(ldpc_decoder_handle_t handle, co
  * @brief Get CRC results on host
  *
  * Copies CRC results from device to host and returns pointer to host buffer.
- * This function blocks until the copy completes.
+ * Blocks until the copy completes.
  *
  * @param handle Decoder handle
  * @param num_cbs Number of codeblocks to copy

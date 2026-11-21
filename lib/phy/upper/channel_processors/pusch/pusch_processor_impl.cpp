@@ -621,8 +621,15 @@ void pusch_processor_impl::process_data(span<uint8_t>                          d
   // Prepares HARQ-ACK notifier and buffer.
   if (ue.uci.nof_harq_ack != 0) {
     harq_ack_notifier = &notifier_adaptor.get_harq_ack_notifier();
-    harq_ack_buffer   = dependencies->get_harq_ack_decoder().new_transmission(
-        ue.uci.nof_harq_ack, ue.mcs_descr.modulation, *harq_ack_notifier);
+    // The short-block detector's validity test is not scale-invariant: soft bits saturated harder compress the QAM
+    // magnitude spread and keep it from rejecting correct payloads. A gain of 4 on top of the 6 (software demappers)
+    // to 8 (device) steps per nat lowers the SNR for 1 % HARQ-ACK error by 1.6 dB at 64QAM and 2.5 dB at 256QAM
+    // (4 bits, 5 PRB, TDL-B, beta offset index 6), is neutral at QPSK and leaves DTX detection unchanged. The 1-2 bit
+    // and polar codebooks are insensitive to the scale and keep it.
+    constexpr int short_block_harq_ack_gain = 4;
+    const bool    short_block               = (ue.uci.nof_harq_ack >= 3) && (ue.uci.nof_harq_ack <= 11);
+    harq_ack_buffer                         = dependencies->get_harq_ack_decoder().new_transmission(
+        ue.uci.nof_harq_ack, ue.mcs_descr.modulation, *harq_ack_notifier, short_block ? short_block_harq_ack_gain : 1);
   }
 
   // Prepares CSI Part 1 notifier and buffer.

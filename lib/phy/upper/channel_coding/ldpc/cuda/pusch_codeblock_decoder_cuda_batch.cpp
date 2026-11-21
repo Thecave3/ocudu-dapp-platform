@@ -165,7 +165,8 @@ static crc_type_t to_crc_type(crc_generator_poly poly)
     case crc_generator_poly::CRC16:
       return CRC_TYPE_16;
     default:
-      return CRC_TYPE_24B; // Default to CRC24B for codeblocks
+      // Default to CRC24B for codeblocks
+      return CRC_TYPE_24B;
   }
 }
 
@@ -175,7 +176,8 @@ pusch_codeblock_decoder_cuda_batch::pusch_codeblock_decoder_cuda_batch(
     int                                       nvcuda_device_id,
     unsigned                                  max_nof_prb,
     unsigned                                  max_nof_layers,
-    std::shared_ptr<cuda_gpu_wait_quarantine> gpu_wait_quarantine_) :
+    std::shared_ptr<cuda_gpu_wait_quarantine> gpu_wait_quarantine_,
+    modulation_scheme                         max_modulation) :
   dematcher_(std::move(rate_dematcher)),
   crc_set_({std::move(crcs.crc16), std::move(crcs.crc24A), std::move(crcs.crc24B)}),
   gpu_wait_quarantine(gpu_wait_quarantine_ ? std::move(gpu_wait_quarantine_)
@@ -186,9 +188,12 @@ pusch_codeblock_decoder_cuda_batch::pusch_codeblock_decoder_cuda_batch(
   ocudu_assert(crc_set_.crc24A, "Invalid CRC24A calculator.");
   ocudu_assert(crc_set_.crc24B, "Invalid CRC24B calculator.");
 
-  const auto capacity = make_pusch_decoder_capacity(max_nof_prb, max_nof_layers);
-  report_fatal_error_if_not(
-      capacity.has_value(), "Invalid CUDA PUSCH decoder capacity: {} PRBs, {} layers", max_nof_prb, max_nof_layers);
+  const auto capacity = make_pusch_decoder_capacity(max_nof_prb, max_nof_layers, max_modulation);
+  report_fatal_error_if_not(capacity.has_value(),
+                            "Invalid CUDA PUSCH decoder capacity: {} PRBs, {} layers, {}",
+                            max_nof_prb,
+                            max_nof_layers,
+                            to_string(max_modulation));
   capacity_ = *capacity;
 
   // Bind to the configured device so all decoder allocations land on the right GPU, independent of thread state.
@@ -358,18 +363,25 @@ pusch_codeblock_decoder_cuda_batch::pusch_codeblock_decoder_cuda_batch(
 
   // Configure decoder with worst-case parameters (BG1, Z=384) to enable pre-allocation
   // for maximum possible buffer sizes. This will be reconfigured on first actual use.
-  constexpr unsigned WORST_CASE_Z = 384;               // Maximum lifting size
-  constexpr int      WORST_CASE_K = 22 * WORST_CASE_Z; // BG1 info bits
+  // Maximum lifting size
+  constexpr unsigned WORST_CASE_Z = 384;
+  // BG1 info bits
+  constexpr int WORST_CASE_K = 22 * WORST_CASE_Z;
 
-  nr_ldpc_config_t worst_case_cfg   = {};
-  worst_case_cfg.base_graph         = 1; // BG1 (larger than BG2)
-  worst_case_cfg.lifting_size       = WORST_CASE_Z;
-  worst_case_cfg.lifting_set_index  = nr_ldpc_get_lifting_set_index(WORST_CASE_Z);
-  worst_case_cfg.num_info_bits      = WORST_CASE_K;      // Maximum info bits (no filler)
-  worst_case_cfg.num_parity_bits    = 46 * WORST_CASE_Z; // BG1 parity
-  worst_case_cfg.max_parity_nodes   = 46;                // BG1
-  worst_case_cfg.num_codeword_bits  = WORST_CASE_K + worst_case_cfg.num_parity_bits;
-  worst_case_cfg.num_filler_bits    = 0; // No filler for worst-case sizing
+  nr_ldpc_config_t worst_case_cfg = {};
+  // BG1 (larger than BG2)
+  worst_case_cfg.base_graph        = 1;
+  worst_case_cfg.lifting_size      = WORST_CASE_Z;
+  worst_case_cfg.lifting_set_index = nr_ldpc_get_lifting_set_index(WORST_CASE_Z);
+  // Maximum info bits (no filler)
+  worst_case_cfg.num_info_bits = WORST_CASE_K;
+  // BG1 parity
+  worst_case_cfg.num_parity_bits = 46 * WORST_CASE_Z;
+  // BG1
+  worst_case_cfg.max_parity_nodes  = 46;
+  worst_case_cfg.num_codeword_bits = WORST_CASE_K + worst_case_cfg.num_parity_bits;
+  // No filler for worst-case sizing
+  worst_case_cfg.num_filler_bits    = 0;
   worst_case_cfg.puncture           = true;
   worst_case_cfg.redundancy_version = 0;
 
@@ -383,7 +395,8 @@ pusch_codeblock_decoder_cuda_batch::pusch_codeblock_decoder_cuda_batch(
   worst_case_params.crc_type              = LDPC_CRC_24B;
   // Conservative confidence threshold for the warmup configuration.
   worst_case_params.confidence_threshold = 0.15f;
-  worst_case_params.use_boxplus          = false; // Default to min-sum, can be overridden via env var
+  // Default to min-sum, can be overridden via env var
+  worst_case_params.use_boxplus = false;
 
   // Configure with worst-case parameters (will be reconfigured on first use with actual parameters)
   status = ldpc_decoder_configure(decoder_handle_, &worst_case_cfg, &worst_case_params);
@@ -409,11 +422,16 @@ pusch_codeblock_decoder_cuda_batch::pusch_codeblock_decoder_cuda_batch(
   // Configure rate matcher with worst-case parameters for pre-allocation
   nr_rate_match_config_t worst_case_rm_cfg = {};
   // Set worst-case rate matching parameters (maximum E for max capacity)
-  worst_case_rm_cfg.E              = static_cast<int>(capacity_.codeword_llrs); // Also bounds a single repeated CB.
-  worst_case_rm_cfg.Q_m            = 8;     // 256QAM modulation order
-  worst_case_rm_cfg.rv             = 0;     // Redundancy version
-  worst_case_rm_cfg.N_cb           = 25344; // BG1 circular buffer (N=66*Z=66*384)
-  worst_case_rm_cfg.k0             = 0;     // Starting position in circular buffer
+  // Also bounds a single repeated CB.
+  worst_case_rm_cfg.E = static_cast<int>(capacity_.codeword_llrs);
+  // 256QAM modulation order
+  worst_case_rm_cfg.Q_m = 8;
+  // Redundancy version
+  worst_case_rm_cfg.rv = 0;
+  // BG1 circular buffer (N=66*Z=66*384)
+  worst_case_rm_cfg.N_cb = 25344;
+  // Starting position in circular buffer
+  worst_case_rm_cfg.k0             = 0;
   worst_case_rm_cfg.limited_buffer = false;
 
   status = rate_matcher_configure_rx(rate_matcher_handle_, &worst_case_cfg, &worst_case_rm_cfg);
@@ -700,24 +718,29 @@ bool pusch_codeblock_decoder_cuda_batch::configure_decoder(ldpc_base_graph_type 
   // The library internally computes K = num_info_bits + num_filler_bits.
   int K;
   if (bg == 1) {
-    K                         = 22 * ldpc_cfg.lifting_size;
-    ldpc_cfg.num_info_bits    = K - static_cast<int>(nof_filler_bits); // Kd
+    K = 22 * ldpc_cfg.lifting_size;
+    // Kd
+    ldpc_cfg.num_info_bits    = K - static_cast<int>(nof_filler_bits);
     ldpc_cfg.num_parity_bits  = 46 * ldpc_cfg.lifting_size;
     ldpc_cfg.max_parity_nodes = 46;
     llr_stride_               = 68 * lifting_size;
-    output_stride_            = (K + 31) / 32; // Output stride based on K (full systematic)
+    // Output stride based on K (full systematic)
+    output_stride_ = (K + 31) / 32;
   } else {
-    K                         = 10 * ldpc_cfg.lifting_size;
-    ldpc_cfg.num_info_bits    = K - static_cast<int>(nof_filler_bits); // Kd
+    K = 10 * ldpc_cfg.lifting_size;
+    // Kd
+    ldpc_cfg.num_info_bits    = K - static_cast<int>(nof_filler_bits);
     ldpc_cfg.num_parity_bits  = 42 * ldpc_cfg.lifting_size;
     ldpc_cfg.max_parity_nodes = 42;
     llr_stride_               = 52 * lifting_size;
-    output_stride_            = (K + 31) / 32; // Output stride based on K (full systematic)
+    // Output stride based on K (full systematic)
+    output_stride_ = (K + 31) / 32;
   }
-  ldpc_cfg.num_codeword_bits  = K + ldpc_cfg.num_parity_bits;
-  ldpc_cfg.num_filler_bits    = static_cast<int>(nof_filler_bits);
-  ldpc_cfg.puncture           = true;
-  ldpc_cfg.redundancy_version = 0; // Not used for decode
+  ldpc_cfg.num_codeword_bits = K + ldpc_cfg.num_parity_bits;
+  ldpc_cfg.num_filler_bits   = static_cast<int>(nof_filler_bits);
+  ldpc_cfg.puncture          = true;
+  // Not used for decode
+  ldpc_cfg.redundancy_version = 0;
 
   // Configure decoder parameters.
   ldpc_decoder_params_t dec_params;
@@ -729,8 +752,9 @@ bool pusch_codeblock_decoder_cuda_batch::configure_decoder(ldpc_base_graph_type 
   dec_params.auto_scale    = false;
   dec_params.min_sum_scale = 0.75f;
   // A small offset compensates the fully resident FP16 LLR handoff without adding work.
-  dec_params.min_sum_offset           = 0.10f;
-  dec_params.deferred_iteration_stats = true; // Enable async iteration tracking
+  dec_params.min_sum_offset = 0.10f;
+  // Enable async iteration tracking
+  dec_params.deferred_iteration_stats = true;
   // LLR clamp for the min-sum decoder.
   dec_params.llr_clamp = 127.0f;
   // Syndrome tolerance for early termination (default: 0 = strict parity check).
@@ -915,13 +939,15 @@ void pusch_codeblock_decoder_cuda_batch::configure_rate_dematcher(const codebloc
   // This tells the rate dematcher where the filler "hole" starts in the codeword.
   // The filler kernel will place filler LLRs at positions [puncture_offset + Kd, puncture_offset + Kd + F).
   if (bg == 1) {
-    int K                     = 22 * ldpc_cfg.lifting_size;
-    ldpc_cfg.num_info_bits    = K - static_cast<int>(nof_filler); // Kd = K - F
+    int K = 22 * ldpc_cfg.lifting_size;
+    // Kd = K - F
+    ldpc_cfg.num_info_bits    = K - static_cast<int>(nof_filler);
     ldpc_cfg.num_parity_bits  = 46 * ldpc_cfg.lifting_size;
     ldpc_cfg.max_parity_nodes = 46;
   } else {
-    int K                     = 10 * ldpc_cfg.lifting_size;
-    ldpc_cfg.num_info_bits    = K - static_cast<int>(nof_filler); // Kd = K - F
+    int K = 10 * ldpc_cfg.lifting_size;
+    // Kd = K - F
+    ldpc_cfg.num_info_bits    = K - static_cast<int>(nof_filler);
     ldpc_cfg.num_parity_bits  = 42 * ldpc_cfg.lifting_size;
     ldpc_cfg.max_parity_nodes = 42;
   }
@@ -1051,26 +1077,27 @@ bool pusch_codeblock_decoder_cuda_batch::export_resident_softbits(span<span<log_
   return true;
 }
 
-bool pusch_codeblock_decoder_cuda_batch::export_pair_layout_softbits(const resident_export_state&   state,
+bool pusch_codeblock_decoder_cuda_batch::export_pair_layout_softbits(const resident_export_state&     state,
                                                                      span<span<log_likelihood_ratio>> rm_buffers)
 {
   // The fused kernel kept the channel LLRs in its pair regions (see ldpc_decoder_get_last_direct_split_export). A
   // device kernel converts them to the host int8 layout (per codeblock, from the first non-punctured bit), so the host
   // only copies bytes: converting 1.2 M soft bits on the host took milliseconds.
-  const unsigned Z      = state.lifting_size;
-  const unsigned per_cb = state.stride - 2U * Z; // (N - 2) * Z soft bits per codeblock
+  const unsigned Z = state.lifting_size;
+  // (N - 2) * Z soft bits per codeblock
+  const unsigned per_cb = state.stride - 2U * Z;
   if (state.d_pair_region == nullptr || Z == 0 || state.stride <= 2U * Z || d_export_i8_ == nullptr ||
       h_export_i8_ == nullptr || state.nof_cbs > MAX_BATCH_SIZE || per_cb > 66U * 384U) {
     return false;
   }
-  if (ldpc_decoder_split_export_int8(decoder_handle_, state.d_pair_region, static_cast<int>(state.nof_cbs), d_export_i8_,
-                                     state.stream) != NR_LDPC_SUCCESS) {
+  if (ldpc_decoder_split_export_int8(
+          decoder_handle_, state.d_pair_region, static_cast<int>(state.nof_cbs), d_export_i8_, state.stream) !=
+      NR_LDPC_SUCCESS) {
     static_cast<void>(cudaGetLastError());
     return false;
   }
-  const size_t total = static_cast<size_t>(state.nof_cbs) * per_cb;
-  cudaError_t  cuda_status =
-      cudaMemcpyAsync(h_export_i8_, d_export_i8_, total, cudaMemcpyDeviceToHost, state.stream);
+  const size_t total       = static_cast<size_t>(state.nof_cbs) * per_cb;
+  cudaError_t  cuda_status = cudaMemcpyAsync(h_export_i8_, d_export_i8_, total, cudaMemcpyDeviceToHost, state.stream);
   if (cuda_status != cudaSuccess) {
     static_cast<void>(cudaGetLastError());
     return false;
@@ -1094,7 +1121,7 @@ void pusch_codeblock_decoder_cuda_batch::extract_decoded_bits(bit_buffer& output
 {
   // Get pointer to this CB's output in the batch buffer.
   // LDPC kernel writes hard decisions in MSB-first-per-byte order directly.
-  // Just extract bytes — no bit reversal needed.
+  // Just extract bytes: no bit reversal needed.
   const uint32_t* cb_output = h_output_batch_.data() + cb_idx * output_stride_;
 
   unsigned nof_full_bytes = nof_bits / 8;
@@ -1370,10 +1397,12 @@ pusch_codeblock_decoder_cuda_batch::decode_batch(span<const described_rx_codeblo
   }
 
   // Get actual average iterations from the decoder (tracks early termination).
-  float    avg_iters    = ldpc_decoder_get_avg_iterations(decoder_handle_);
-  unsigned actual_iters = static_cast<unsigned>(avg_iters + 0.5f); // Round to nearest
+  float avg_iters = ldpc_decoder_get_avg_iterations(decoder_handle_);
+  // Round to nearest
+  unsigned actual_iters = static_cast<unsigned>(avg_iters + 0.5f);
   if (actual_iters == 0) {
-    actual_iters = nof_ldpc_iterations; // Fallback if not tracked
+    // Fallback if not tracked
+    actual_iters = nof_ldpc_iterations;
   }
 
   // Phase 7: Extract decoded bits and check CRCs (common to both paths).
@@ -1454,13 +1483,16 @@ pusch_codeblock_decoder_cuda_batch::tb_decode_result pusch_codeblock_decoder_cud
   result.nof_iterations = nof_ldpc_iterations;
 
   // Get common parameters.
-  unsigned       lifting_size      = static_cast<unsigned>(tb_common.lifting_size);
-  unsigned       bg_K              = (tb_common.base_graph == ldpc_base_graph_type::BG1) ? 22 : 10;
-  unsigned       msg_length        = bg_K * lifting_size;
-  const size_t   payload_bytes     = tb_output.size();
-  const size_t   payload_bits      = payload_bytes * 8;               // TB size in bits (excluding CRC).
-  const unsigned tb_crc_bits       = (payload_bits > 3824) ? 24 : 16; // CRC-24A for large TBs, CRC-16 for small.
-  const unsigned cb_crc_bits       = (nof_cbs > 1) ? 24 : 0;          // CB CRC only for multi-CB.
+  unsigned     lifting_size  = static_cast<unsigned>(tb_common.lifting_size);
+  unsigned     bg_K          = (tb_common.base_graph == ldpc_base_graph_type::BG1) ? 22 : 10;
+  unsigned     msg_length    = bg_K * lifting_size;
+  const size_t payload_bytes = tb_output.size();
+  // TB size in bits (excluding CRC).
+  const size_t payload_bits = payload_bytes * 8;
+  // CRC-24A for large TBs, CRC-16 for small.
+  const unsigned tb_crc_bits = (payload_bits > 3824) ? 24 : 16;
+  // CB CRC only for multi-CB.
+  const unsigned cb_crc_bits       = (nof_cbs > 1) ? 24 : 0;
   const unsigned cb_info_bits      = msg_length - cb_specific[0].nof_filler_bits - cb_crc_bits;
   const size_t   tb_with_crc_bytes = (payload_bits + tb_crc_bits + 7) / 8;
 
@@ -1532,12 +1564,14 @@ pusch_codeblock_decoder_cuda_batch::tb_decode_result pusch_codeblock_decoder_cud
         status == NR_LDPC_SUCCESS, "Failed to generate scrambling sequence: {}", nr_ldpc_get_error_string(status));
 
     // Get sequence pointer for fused descramble+rate dematch (no separate descramble kernel).
-    scramble_seq_ptr    = scrambler_get_sequence_ptr(scrambler_handle_);
-    scramble_bit_offset = 0; // Sequence is already generated at the correct offset.
+    scramble_seq_ptr = scrambler_get_sequence_ptr(scrambler_handle_);
+    // Sequence is already generated at the correct offset.
+    scramble_bit_offset = 0;
   }
 
   if (timing_enabled_) {
-    cudaEventRecord(timing_events_[1], stream); // End scramble seq gen
+    // End scramble seq gen
+    cudaEventRecord(timing_events_[1], stream);
   }
 
   // Fused rate-match → LDPC path (any base graph and lifting size, boxplus,
@@ -1586,8 +1620,10 @@ pusch_codeblock_decoder_cuda_batch::tb_decode_result pusch_codeblock_decoder_cud
   // Set when the direct decode kernel wrote the TB and its CRC itself
   // (OCUDU_LDPC_FUSED_TB); Phase 4's desegment+CRC pass is then skipped.
   bool fused_tb_written = false;
-  bool tb_crc_in_kernel  = false; // The fused decode kernel also computed the TB CRC.
-  bool results_in_kernel = false; // The fused decode kernel filled the result header.
+  // The fused decode kernel also computed the TB CRC.
+  bool tb_crc_in_kernel = false;
+  // The fused decode kernel filled the result header.
+  bool results_in_kernel = false;
   if (direct_rm_ldpc_path) {
     bool direct_metadata_on_device =
         cached_direct_rm_metadata_valid_ && (cached_direct_rm_nof_cbs_ == nof_cbs) &&
@@ -1619,7 +1655,8 @@ pusch_codeblock_decoder_cuda_batch::tb_decode_result pusch_codeblock_decoder_cud
     }
 
     if (timing_enabled_) {
-      cudaEventRecord(timing_events_[2], stream); // End direct metadata setup.
+      // End direct metadata setup.
+      cudaEventRecord(timing_events_[2], stream);
     }
 
     unsigned Q_m = get_mod_order(tb_common.mod);
@@ -1670,7 +1707,8 @@ pusch_codeblock_decoder_cuda_batch::tb_decode_result pusch_codeblock_decoder_cud
       results_in_kernel = tb_crc_in_kernel;
 
       if (timing_enabled_) {
-        cudaEventRecord(timing_events_[3], stream); // End LDPC decode
+        // End LDPC decode
+        cudaEventRecord(timing_events_[3], stream);
       }
     } else if (status == NR_LDPC_ERROR_INVALID_CONFIG || status == NR_LDPC_ERROR_CUDA_FAILED) {
       direct_rm_ldpc_path = false;
@@ -1712,7 +1750,8 @@ pusch_codeblock_decoder_cuda_batch::tb_decode_result pusch_codeblock_decoder_cud
         status == NR_LDPC_SUCCESS, "CUDA fused deinterleave+dematch failed: {}", nr_ldpc_get_error_string(status));
 
     if (timing_enabled_) {
-      cudaEventRecord(timing_events_[2], stream); // End rate dematch
+      // End rate dematch
+      cudaEventRecord(timing_events_[2], stream);
     }
 
     // Batch LDPC decode (FP16 - stable with erasures).
@@ -1722,7 +1761,8 @@ pusch_codeblock_decoder_cuda_batch::tb_decode_result pusch_codeblock_decoder_cud
     capture_decoder_crc_results();
 
     if (timing_enabled_) {
-      cudaEventRecord(timing_events_[3], stream); // End LDPC decode
+      // End LDPC decode
+      cudaEventRecord(timing_events_[3], stream);
     }
 
   } else if (!direct_rm_ldpc_path) {
@@ -1797,7 +1837,8 @@ pusch_codeblock_decoder_cuda_batch::tb_decode_result pusch_codeblock_decoder_cud
     }
 
     if (timing_enabled_) {
-      cudaEventRecord(timing_events_[2], stream); // End rate dematch
+      // End rate dematch
+      cudaEventRecord(timing_events_[2], stream);
     }
 
     status = ldpc_decoder_decode_batch_half(
@@ -1806,11 +1847,12 @@ pusch_codeblock_decoder_cuda_batch::tb_decode_result pusch_codeblock_decoder_cud
     capture_decoder_crc_results();
 
     if (timing_enabled_) {
-      cudaEventRecord(timing_events_[3], stream); // End LDPC decode
+      // End LDPC decode
+      cudaEventRecord(timing_events_[3], stream);
     }
   }
 
-  // Phase 4: GPU TB desegmentation (no mid-pipeline sync — always deseg,
+  // Phase 4: GPU TB desegmentation (no mid-pipeline sync: always deseg,
   // check CRCs on CPU after single sync at end).
 
   // Validate F is uniform across all CBs (5G NR invariant required for deseg).
@@ -1863,7 +1905,8 @@ pusch_codeblock_decoder_cuda_batch::tb_decode_result pusch_codeblock_decoder_cud
   ldpc_decoder_flush_iteration_stats(decoder_handle_, stream);
 
   if (timing_enabled_) {
-    cudaEventRecord(timing_events_[4], stream); // End deseg + TB CRC
+    // End deseg + TB CRC
+    cudaEventRecord(timing_events_[4], stream);
   }
 
   // Phase 5: D2H transfer of the results (single sync at the end).
@@ -1880,7 +1923,8 @@ pusch_codeblock_decoder_cuda_batch::tb_decode_result pusch_codeblock_decoder_cud
                         stream);
 
   if (timing_enabled_) {
-    cudaEventRecord(timing_events_[5], stream); // End D2H
+    // End D2H
+    cudaEventRecord(timing_events_[5], stream);
   }
 
   cudaError_t wait_status = cudaSuccess;
@@ -1914,13 +1958,15 @@ pusch_codeblock_decoder_cuda_batch::tb_decode_result pusch_codeblock_decoder_cud
   if (timing_enabled_) {
     float ms;
     cudaEventElapsedTime(&ms, timing_events_[0], timing_events_[1]);
-    last_timing_stats_.deinterleave_us = ms * 1000.0f; // Scramble seq gen
+    // Scramble seq gen
+    last_timing_stats_.deinterleave_us = ms * 1000.0f;
     cudaEventElapsedTime(&ms, timing_events_[1], timing_events_[2]);
     last_timing_stats_.rate_dematch_us = ms * 1000.0f;
     cudaEventElapsedTime(&ms, timing_events_[2], timing_events_[3]);
     last_timing_stats_.ldpc_decode_us = ms * 1000.0f;
     cudaEventElapsedTime(&ms, timing_events_[3], timing_events_[4]);
-    last_timing_stats_.crc_check_us = ms * 1000.0f; // Deseg + TB CRC
+    // Deseg + TB CRC
+    last_timing_stats_.crc_check_us = ms * 1000.0f;
     cudaEventElapsedTime(&ms, timing_events_[4], timing_events_[5]);
     last_timing_stats_.d2h_transfer_us = ms * 1000.0f;
     cudaEventElapsedTime(&ms, timing_events_[0], timing_events_[5]);
@@ -1956,7 +2002,7 @@ pusch_codeblock_decoder_cuda_batch::tb_decode_result pusch_codeblock_decoder_cud
 
   // Remember where the dematched LLRs live so a failed first transmission can seed the host HARQ soft buffers
   // (export_resident_softbits). The two-codeblock fused kernel keeps the channel LLRs of every pair in its
-  // workspace; the older one-codeblock fused kernel never materialises them.
+  // workspace.
   const void* d_pair_region = nullptr;
   const bool  pair_export =
       direct_rm_ldpc_path && (ldpc_decoder_get_last_direct_split_export(decoder_handle_, &d_pair_region) != 0);

@@ -15,8 +15,10 @@
 #include "ocudu/adt/bit_buffer.h"
 #include "ocudu/phy/upper/channel_coding/channel_coding_factories.h"
 #include "ocudu/phy/upper/channel_coding/ldpc/ldpc.h"
+#include "ocudu/phy/upper/channel_coding/ldpc/ldpc_segmenter_buffer.h"
 #include "ocudu/phy/upper/codeblock_metadata.h"
 #include "ocudu/phy/upper/log_likelihood_ratio.h"
+#include <algorithm>
 #include <chrono>
 #include <cuda.h>
 #include <cuda_fp16.h>
@@ -64,10 +66,12 @@ protected:
         dematcher_factory->create(), std::move(crcs), 0, max_prb, 1, std::move(quarantine));
   }
 
-  /// Uploads host int8 LLRs as device fp16 LLRs on the demodulator scale (host = 4 x device).
+  /// \brief Uploads host int8 LLRs as device fp16 LLRs on the demodulator scale (host = 4 x device).
+  ///
+  /// The buffer is padded with zeros to a multiple of 16 bytes, as the resident decoder reads 16-byte chunks.
   static void* upload_as_half(const std::vector<log_likelihood_ratio>& llrs)
   {
-    std::vector<__half> half(llrs.size());
+    std::vector<__half> half((llrs.size() + 7) / 8 * 8, __float2half(0.0F));
     for (size_t i = 0; i != llrs.size(); ++i) {
       half[i] = __float2half(static_cast<float>(llrs[i].to_int()) / 4.0F);
     }
@@ -118,10 +122,11 @@ TEST_P(PuschCodeblockDecoderCudaBatchExportTest, ExportMatchesHostDematcherAndCo
   ASSERT_NE(host_dematcher, nullptr);
 
   // Single codeblock, no filler bits, RV 0, unlimited buffer.
-  const unsigned bg_K        = (params.bg == ldpc_base_graph_type::BG1) ? 22 : 10;
-  const unsigned K           = bg_K * params.Z;
-  const unsigned N_full      = ldpc::compute_full_codeblock_size(params.bg, units::bits(K)).value();
-  const unsigned N_short     = N_full - 2 * params.Z; // Codeword without the punctured systematic bits.
+  const unsigned bg_K   = (params.bg == ldpc_base_graph_type::BG1) ? 22 : 10;
+  const unsigned K      = bg_K * params.Z;
+  const unsigned N_full = ldpc::compute_full_codeblock_size(params.bg, units::bits(K)).value();
+  // Codeword without the punctured systematic bits.
+  const unsigned N_short     = N_full - 2 * params.Z;
   const unsigned Qm          = get_bits_per_symbol(params.mod);
   unsigned       E           = (N_short * params.E_percent) / 100;
   E                          = (E / Qm) * Qm;
@@ -240,7 +245,7 @@ TEST_P(PuschCodeblockDecoderCudaBatchExportTest, ExportMatchesHostDematcherAndCo
   expect_host_rejected();
 
   // Recover on the same instance. The usual numerical export/HARQ checks below
-  // now also prove a rejected grant did not corrupt the subsequent valid decode.
+  // also prove that a rejected grant does not corrupt the subsequent valid decode.
   result = decoder->decode_resident_softbits(
       d_llrs, E, nullptr, cfg.tb_common, cb_specific, tb, crc_generator_poly::CRC24A, 6, nullptr, -1);
   EXPECT_FALSE(result.tb_crc_ok);
@@ -346,6 +351,132 @@ INSTANTIATE_TEST_SUITE_P(
                       export_test_params{ldpc_base_graph_type::BG2, 384, modulation_scheme::QPSK, 100},
                       export_test_params{ldpc_base_graph_type::BG2, 160, modulation_scheme::QAM256, 50}),
     ::testing::PrintToStringParamName());
+
+namespace {
+
+/// Single-codeblock transport block encoded on the host, with its codeword LLRs on the device.
+struct encoded_transport_block {
+  codeblock_metadata   cfg = {};
+  std::vector<uint8_t> payload;
+  crc_generator_poly   crc_poly = crc_generator_poly::CRC24A;
+  unsigned             E        = 0;
+  void*                d_llrs   = nullptr;
+
+  encoded_transport_block()                                          = default;
+  encoded_transport_block(const encoded_transport_block&)            = delete;
+  encoded_transport_block& operator=(const encoded_transport_block&) = delete;
+  ~encoded_transport_block()
+  {
+    if (d_llrs != nullptr) {
+      cudaFree(d_llrs);
+    }
+  }
+};
+
+/// \brief Encodes a random single-codeblock transport block on the host and uploads noiseless codeword LLRs.
+///
+/// The payload size selects the lifting size: the segmenter picks the smallest one that fits the payload and its CRC.
+std::unique_ptr<encoded_transport_block>
+encode_transport_block(ldpc_base_graph_type bg, unsigned tbs_bytes, modulation_scheme mod, unsigned seed)
+{
+  auto tb = std::make_unique<encoded_transport_block>();
+
+  std::shared_ptr<crc_calculator_factory> crc_factory = create_crc_calculator_factory_sw("auto");
+  auto                                    segmenter   = create_ldpc_segmenter_tx_factory_sw(crc_factory)->create();
+  auto                                    encoder     = create_ldpc_encoder_factory_sw("auto")->create();
+  auto                                    matcher     = create_ldpc_rate_matcher_factory_sw()->create();
+
+  std::mt19937 rng(seed);
+  tb->payload.resize(tbs_bytes);
+  std::generate(tb->payload.begin(), tb->payload.end(), [&rng]() { return static_cast<uint8_t>(rng() & 0xff); });
+
+  // One channel symbol per payload bit: about half rate for QPSK.
+  const segmenter_config seg_cfg = {.transport_block_size = units::bytes(tbs_bytes),
+                                    .base_graph           = bg,
+                                    .rv                   = 0,
+                                    .mod                  = mod,
+                                    .Nref                 = 0,
+                                    .nof_layers           = 1,
+                                    .nof_ch_symbols       = 8 * tbs_bytes};
+
+  const ldpc_segmenter_buffer& segments = segmenter->new_transmission(seg_cfg);
+  if (segments.get_nof_codeblocks() != 1) {
+    return nullptr;
+  }
+  tb->cfg      = segments.get_cb_metadata(0);
+  tb->E        = segments.get_rm_length(0);
+  tb->crc_poly = (8 * tbs_bytes > 3824) ? crc_generator_poly::CRC24A : crc_generator_poly::CRC16;
+
+  dynamic_bit_buffer message(segments.get_segment_length().value());
+  segments.read_codeblock(message, tb->payload, 0);
+  const ldpc_encoder_buffer& codeword =
+      encoder->encode(message, {.base_graph = bg, .lifting_size = tb->cfg.tb_common.lifting_size});
+  dynamic_bit_buffer matched(tb->E);
+  matcher->rate_match(matched, codeword, tb->cfg);
+
+  std::vector<log_likelihood_ratio> llrs(tb->E);
+  for (unsigned i = 0; i != tb->E; ++i) {
+    llrs[i] = log_likelihood_ratio(static_cast<int8_t>(matched.extract(i, 1) ? -40 : 40));
+  }
+  tb->d_llrs = PuschCodeblockDecoderCudaBatchExportTest_upload_as_half(llrs);
+  return tb;
+}
+
+/// Decodes the transport block on the resident path and reports whether the payload came back intact.
+bool decodes_intact(pusch_codeblock_decoder_cuda_batch& decoder, const encoded_transport_block& tb)
+{
+  static constexpr unsigned max_ldpc_iterations = 6;
+  static constexpr int      no_buffer_index     = -1;
+
+  std::vector<uint8_t>                                  payload(tb.payload.size(), 0);
+  std::vector<codeblock_metadata::cb_specific_metadata> cb_specific = {tb.cfg.cb_specific};
+
+  const pusch_codeblock_decoder_cuda_batch::tb_decode_result result =
+      decoder.decode_resident_softbits(tb.d_llrs,
+                                       tb.E,
+                                       nullptr,
+                                       tb.cfg.tb_common,
+                                       cb_specific,
+                                       payload,
+                                       tb.crc_poly,
+                                       max_ldpc_iterations,
+                                       nullptr,
+                                       no_buffer_index);
+  return result.tb_crc_ok && (payload == tb.payload);
+}
+
+} // namespace
+
+// Each decoder keeps the LDPC graph of its current lifting size for the device. Decoding with one lifting size on one
+// decoder must not change what another decoder decodes.
+TEST(PuschCodeblockDecoderCudaBatchSharingTest, DecodersWithDifferentLiftingSizesStayIndependent)
+{
+  auto decoder_a = PuschCodeblockDecoderCudaBatchExportTest_make_decoder(nullptr);
+  auto decoder_b = PuschCodeblockDecoderCudaBatchExportTest_make_decoder(nullptr);
+  ASSERT_NE(decoder_a, nullptr);
+  ASSERT_NE(decoder_b, nullptr);
+
+  // Lifting sizes 384 and 208 of base graph 1, and 160 of base graph 2.
+  auto tb_a = encode_transport_block(ldpc_base_graph_type::BG1, 1053, modulation_scheme::QPSK, 0xa11ce);
+  auto tb_b = encode_transport_block(ldpc_base_graph_type::BG1, 569, modulation_scheme::QPSK, 0xb0b);
+  auto tb_c = encode_transport_block(ldpc_base_graph_type::BG2, 198, modulation_scheme::QPSK, 0xc0de);
+  ASSERT_TRUE(tb_a && tb_b && tb_c);
+  ASSERT_NE(tb_a->d_llrs, nullptr);
+  ASSERT_NE(tb_b->d_llrs, nullptr);
+  ASSERT_NE(tb_c->d_llrs, nullptr);
+  ASSERT_EQ(tb_a->cfg.tb_common.lifting_size, ldpc::LS384);
+  ASSERT_EQ(tb_b->cfg.tb_common.lifting_size, ldpc::LS208);
+  ASSERT_EQ(tb_c->cfg.tb_common.lifting_size, ldpc::LS160);
+
+  // Decoder A keeps its lifting size throughout. Decoder B changes lifting size on every decode, often enough to cycle
+  // through every graph it keeps for the device.
+  ASSERT_TRUE(decodes_intact(*decoder_a, *tb_a));
+  for (unsigned i = 0; i != 20; ++i) {
+    SCOPED_TRACE(i);
+    EXPECT_TRUE(decodes_intact(*decoder_b, (i % 2 == 0) ? *tb_b : *tb_c));
+    EXPECT_TRUE(decodes_intact(*decoder_a, *tb_a));
+  }
+}
 
 namespace {
 
