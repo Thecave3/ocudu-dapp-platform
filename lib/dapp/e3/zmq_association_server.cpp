@@ -352,7 +352,8 @@ private:
       only = association.get();
       if (association->sent_recently(pdu_id)) {
         if (match != nullptr) {
-          return nullptr; // ambiguous: two sessions used the same id recently
+          // ambiguous: two sessions used the same id recently
+          return nullptr;
         }
         match = association.get();
       }
@@ -488,12 +489,22 @@ private:
   void run() noexcept
   {
     auto next_timer = clock_type::now();
+    // The carrier may have a descriptor of its own to watch, such as the data channel of the E3 agent.
+    const int carrier_event = carrier.event_descriptor();
     while (running.load(std::memory_order_relaxed)) {
-      zmq_pollitem_t items[] = {{rep, 0, ZMQ_POLLIN, 0}, {sub, 0, ZMQ_POLLIN, 0}};
-      const auto     wait_ms = std::max<long>(
+      zmq_pollitem_t items[] = {
+          {rep, 0, ZMQ_POLLIN, 0}, {sub, 0, ZMQ_POLLIN, 0}, {nullptr, carrier_event, ZMQ_POLLIN, 0}};
+      const auto wait_ms = std::max<long>(
           0, std::chrono::duration_cast<std::chrono::milliseconds>(next_timer - clock_type::now()).count());
-      if (zmq_poll(items, 2, std::min<long>(wait_ms, 50)) < 0 && zmq_errno() != EINTR) {
+      if (zmq_poll(items, carrier_event >= 0 ? 3 : 2, std::min<long>(wait_ms, 50)) < 0 && zmq_errno() != EINTR) {
         ++metrics.transport_failures;
+      }
+      if (carrier_event >= 0 && (items[2].revents & ZMQ_POLLIN) != 0) {
+        try {
+          carrier.on_event();
+        } catch (...) {
+          ++metrics.transport_failures;
+        }
       }
       if ((items[0].revents & ZMQ_POLLIN) != 0) {
         handle_setup_socket();

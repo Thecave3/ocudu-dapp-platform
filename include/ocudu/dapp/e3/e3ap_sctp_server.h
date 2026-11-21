@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include "ocudu/dapp/e3/data_channel.h"
 #include "ocudu/dapp/e3/e3ap_protocol.h"
 #include "ocudu/dapp/e3/portable_data_store.h"
 #include "ocudu/dapp/e3/sctp_association_server.h"
@@ -45,14 +46,21 @@ struct e3ap_sctp_server_config {
   std::vector<telemetry_stream_record> streams;
   /// Cells advertised for every stream (informational).
   std::vector<uint16_t> cell_ids;
-  /// By-reference delivery: rows per shared region (each row holds one object
-  /// of up to \c maximum_payload_bytes), the region file mode, and the name
-  /// prefix; regions are named "<prefix>-<pid>-<dApp>-<subscription>".
-  uint16_t    shared_region_rows{4};
-  mode_t      shared_region_mode{0640};
-  std::string shared_region_name_prefix{"/ocudu-e3"};
-  /// Aggregate mapping admission budget, separate from portable queue storage.
+  /// Rows of a shared region. Each row holds one object.
+  uint16_t shared_region_rows{8};
+  /// Shortest time for which a row keeps the object that a descriptor names (\c leaseExpiryNs). Zero gives no such
+  /// guarantee.
+  std::chrono::microseconds shared_region_row_retention{1000};
+  /// Memory of all shared regions together, separate from portable queue storage.
   uint64_t maximum_shared_region_bytes{128ULL * 1024 * 1024};
+  /// Shared regions that one dApp may hold at a time.
+  uint32_t maximum_shared_regions_per_dapp{8};
+  /// Memory of the shared regions that one dApp may hold at a time.
+  uint64_t maximum_shared_region_bytes_per_dapp{64ULL * 1024 * 1024};
+  /// Serves the data channel on which dApps of the same host receive the descriptors of their shared regions. Without
+  /// it neither \c dataChannel nor \c byReference is granted.
+  bool                   data_channel_enabled{true};
+  e3_data_channel_config data_channel;
   /// Objects smaller than this stay in band unless the subscriber asks otherwise.
   uint32_t default_minimum_by_reference_bytes{e3ap_maximum_fragment_bytes};
   /// Wire: the shared E3AP grammar (schemas/e3/e3ap-shared-1.0.0.asn1), in APER or in Protobuf
@@ -115,6 +123,12 @@ struct e3ap_sctp_server_metrics {
   /// Finite-duration subscriptions removed at their monotonic deadline.
   /// Also included in subscriptions_removed.
   uint64_t subscriptions_expired{};
+  /// Shared regions that exist, and their memory.
+  uint32_t shared_regions{};
+  uint64_t shared_region_bytes{};
+  /// By-reference subscriptions refused because the dApp had not connected its data channel.
+  uint64_t                subscriptions_without_data_channel{};
+  e3_data_channel_metrics data_channel;
 };
 
 /// One E3-DAppReport received from a dApp, handed to the report handler on the
@@ -212,6 +226,8 @@ private:
   void on_closed(sctp_association& association) override;
   bool retain_idle_association(sctp_association& association) noexcept override;
   void on_timer(std::vector<sctp_association*>& associations) override;
+  int                       event_descriptor() noexcept override;
+  void                      on_event() override;
 
   std::unique_ptr<implementation> state;
 };

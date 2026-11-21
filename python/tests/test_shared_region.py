@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
 # SPDX-License-Identifier: BSD-3-Clause-Clear
-"""Adversarial descriptor/layout tests; no radio or /dev/shm writes required."""
+"""Adversarial descriptor/layout tests; no radio required."""
 import dataclasses
 import os
 from pathlib import Path
@@ -19,16 +19,17 @@ class SharedRegionTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.path = Path(self.tmp.name) / "region"
-        self.region = SharedRegion("posixShared", "/region", 320, 64, 128, 2, 1)
+        self.region = SharedRegion("sharedFd", "region", 320, 64, 128, 2, 1)
         self.data = bytearray(320)
         REGION_HEADER.pack_into(self.data, 0, REGION_MAGIC, 1, 64, 64, 2, 128, 0, 2)
         ROW_HEADER.pack_into(self.data, 64, 2, 1, 4, 1, 0, 0, 0, 1)
         self.data[128:132] = b"data"
         self.path.write_bytes(self.data)
-        self.desc = TensorDescriptor("posixShared", PosixSharedLocation("/region", 0, 128), 4, 2)
+        self.desc = TensorDescriptor("sharedFd", PosixSharedLocation("region", 0, 128), 4, 2)
 
     def reader(self, region=None, **kwargs):
-        return SharedRegionReader(region or self.region, self.tmp.name, **kwargs)
+        # The reader takes the descriptor as it arrives on the data channel, and owns it.
+        return SharedRegionReader(region or self.region, os.open(self.path, os.O_RDONLY | os.O_CLOEXEC), **kwargs)
 
     def test_valid_copy_and_generation_recheck(self):
         with self.reader() as reader:
@@ -47,7 +48,7 @@ class SharedRegionTests(unittest.TestCase):
         with self.reader() as reader:
             for row, offset, length in ((-1, 128, 4), (2, 384, 4), (0, 256, 4),
                                         (0, 64, 4), (0, 128, 65), (0, 128, 0), (0, -1, 4)):
-                bad = dataclasses.replace(self.desc, location=PosixSharedLocation("/region", row, offset), byte_length=length)
+                bad = dataclasses.replace(self.desc, location=PosixSharedLocation("region", row, offset), byte_length=length)
                 with self.subTest(row=row, offset=offset, length=length), self.assertRaises(SharedRegionError):
                     reader.read(bad)
             self.assertIsNone(reader.read(dataclasses.replace(self.desc, byte_length=5)))
@@ -56,7 +57,7 @@ class SharedRegionTests(unittest.TestCase):
         with self.reader() as reader:
             for changes in ({"memory_domain": "host"}, {"dimensions": [-1]},
                             {"dimensions": [2], "byte_strides": [4, 8]},
-                            {"location": PosixSharedLocation("/other", 0, 128)}):
+                            {"location": PosixSharedLocation("other", 0, 128)}, {"memory_domain": "posixShared"}):
                 with self.subTest(changes=changes), self.assertRaises(SharedRegionError):
                     reader.view(dataclasses.replace(self.desc, **changes))
 
@@ -73,15 +74,13 @@ class SharedRegionTests(unittest.TestCase):
             with self.assertRaises(SharedRegionError):
                 reader.view(dataclasses.replace(self.desc, byte_length=5))
 
-    def test_rejects_names_symlinks_and_bad_geometry_before_mapping(self):
-        for name in ("/../region", "/nested/region", "/..", "region", "/bad\0name"):
+    def test_rejects_names_and_bad_geometry_before_mapping(self):
+        for name in ("/region", "../region", "nested/region", "", "bad\0name", "x" * 64):
             with self.subTest(name=name), self.assertRaises(SharedRegionError):
                 self.reader(dataclasses.replace(self.region, region_name=name))
-        os.symlink(self.path, Path(self.tmp.name) / "link")
-        with self.assertRaises(OSError):
-            self.reader(dataclasses.replace(self.region, region_name="/link"))
         for changes in ({"row_bytes": 64}, {"nof_rows": 0}, {"header_bytes": 0},
-                        {"region_bytes": 319}, {"layout_version": 2}, {"memory_domain": "host"}):
+                        {"region_bytes": 319}, {"layout_version": 2}, {"memory_domain": "host"},
+                        {"memory_domain": "posixShared"}):
             with self.subTest(changes=changes), self.assertRaises(SharedRegionError):
                 self.reader(dataclasses.replace(self.region, **changes))
         with self.assertRaises(SharedRegionError):
@@ -96,17 +95,44 @@ class SharedRegionTests(unittest.TestCase):
         with self.assertRaises(SharedRegionError):
             self.reader()
 
-    def test_borrowed_view_must_be_released_before_close(self):
+    def test_a_closed_region_fails_every_read_and_leaves_no_descriptor(self):
+        before = len(os.listdir("/proc/self/fd"))
         reader = self.reader()
+        # The received descriptor is closed as soon as it is mapped; Python's mmap holds one of its own.
+        self.assertEqual(len(os.listdir("/proc/self/fd")), before + 1)
         view = reader.view(self.desc)
-        try:
-            with self.assertRaises(BufferError):
-                reader.close()
-        finally:
-            view.release()
-            reader.close()
+        self.assertEqual(bytes(view), b"data")
+        # A revocation may arrive while a view is borrowed: closing does not raise.
+        reader.close()
+        view.release()
+        del view
+        self.assertTrue(reader.closed)
+        self.assertIsNone(reader.read(self.desc))
         with self.assertRaises(SharedRegionError):
-            reader.read(self.desc)
+            reader.view(self.desc)
+        # A descriptor that cannot be mapped is closed as well.
+        for _ in range(8):
+            with self.assertRaises(SharedRegionError):
+                self.reader(dataclasses.replace(self.region, region_bytes=319))
+        self.assertEqual(len(os.listdir("/proc/self/fd")), before)
+
+    @unittest.skipUnless(hasattr(os, "memfd_create"), "needs memfd_create")
+    def test_a_sealed_memory_file_is_mapped_read_only(self):
+        import fcntl
+        import mmap
+        fd = os.memfd_create("ocudu-e3:test", os.MFD_CLOEXEC | os.MFD_ALLOW_SEALING)
+        os.write(fd, bytes(self.data))
+        fcntl.fcntl(fd, fcntl.F_ADD_SEALS, fcntl.F_SEAL_SHRINK | fcntl.F_SEAL_GROW | 0x0010 | fcntl.F_SEAL_SEAL)
+        consumer = os.open(f"/proc/self/fd/{fd}", os.O_RDONLY | os.O_CLOEXEC)
+        with self.assertRaises(OSError):
+            mmap.mmap(consumer, 320, mmap.MAP_SHARED, mmap.PROT_READ | mmap.PROT_WRITE)
+        with self.assertRaises(OSError):
+            os.ftruncate(consumer, 0)
+        with SharedRegionReader(self.region, consumer) as reader:
+            self.assertEqual(reader.read(self.desc), b"data")
+            with self.assertRaises(TypeError):
+                reader._map[0] = 1
+        os.close(fd)
 
 
 if __name__ == "__main__":

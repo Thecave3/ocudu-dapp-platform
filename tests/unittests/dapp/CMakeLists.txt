@@ -87,7 +87,8 @@ if (ENABLE_E3)
       e3ap_codec_test.cpp
       e3ap_asn1_codec_test.cpp
       telemetry_publisher_test.cpp
-      e3ap_sctp_server_test.cpp)
+      e3ap_sctp_server_test.cpp
+      e3_data_channel_test.cpp)
     target_link_libraries(dapp_runtime_test
       ocudu_dapp_e3_codec ocudu_dapp_e3_client ocudu_dapp_e3_local ocudu_dapp_e3ap_codec ocudu_dapp_e3_sctp)
     target_compile_definitions(dapp_runtime_test PRIVATE OCUDU_DAPP_TEST_LOCAL_E3=1)

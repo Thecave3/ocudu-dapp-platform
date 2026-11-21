@@ -251,10 +251,17 @@ private:
   void run() noexcept
   {
     std::vector<pollfd> descriptors;
+    // The carrier may have a descriptor of its own to watch, such as the data channel of the E3 agent.
+    const int         carrier_event = carrier.event_descriptor();
+    const std::size_t fixed         = carrier_event >= 0 ? 4 : 3;
     while (!stopping.load(std::memory_order_acquire)) {
       descriptors.clear();
       descriptors.push_back({listener.value(), POLLIN, 0});
       descriptors.push_back({stop_event.value(), POLLIN, 0});
+      descriptors.push_back({wake_event.value(), POLLIN, 0});
+      if (carrier_event >= 0) {
+        descriptors.push_back({carrier_event, POLLIN, 0});
+      }
       for (const auto& item : associations) {
         short events = POLLIN;
         if (item->wants_write()) {
@@ -277,9 +284,16 @@ private:
       }
       // Service only the associations that were polled: accepting first would
       // append entries with no pollfd behind them and read stale revents.
-      const std::size_t polled = descriptors.size() - 2;
+      const std::size_t polled = descriptors.size() - fixed;
       for (std::size_t index = 0; index != polled && index != associations.size(); ++index) {
-        service(*associations[index], descriptors[index + 2].revents);
+        service(*associations[index], descriptors[index + fixed].revents);
+      }
+      if (carrier_event >= 0 && (descriptors[3].revents & POLLIN) != 0) {
+        try {
+          carrier.on_event();
+        } catch (...) {
+          failures.fetch_add(1, std::memory_order_relaxed);
+        }
       }
       if ((descriptors[0].revents & POLLIN) != 0) {
         accept_pending();

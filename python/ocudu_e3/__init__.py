@@ -14,6 +14,7 @@ Only the Python standard library and ``asn1tools`` are required; ``numpy`` is
 optional and used to expose complex sample vectors as arrays.
 """
 
+from .data_channel import DataChannelClient, DataChannelError
 from .e3ap import (
     ControlResult,
     E3Client,
@@ -72,6 +73,8 @@ __all__ = [
     "SrsIsacSnapshot",
     "decode_srs_isac",
     "ControlResult",
+    "DataChannelClient",
+    "DataChannelError",
     "E3Client",
     "E3Error",
     "E3ProtocolError",
@@ -109,4 +112,4 @@ __all__ = [
     "decode_store_publication",
 ]
 
-__version__ = "0.2.0"
+__version__ = "0.4.0"

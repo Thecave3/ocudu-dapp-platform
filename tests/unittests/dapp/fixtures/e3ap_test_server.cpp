@@ -36,6 +36,7 @@ namespace {
 struct options {
   std::string catalog{"/tmp"};
   std::string bind_address{"127.0.0.1"};
+  std::string data_channel_path;
   uint16_t    e3ap_port{0};
   unsigned    period_ms{10};
   /// libe3 ZMQ link layer instead of SCTP: an ipc directory (setup/e3_socket/dapp_socket inside it) or
@@ -70,6 +71,8 @@ options parse(int argc, char** argv)
         std::exit(2);
       }
       result.zmq_encoding = value;
+    } else if (option == "--data-channel-path") {
+      result.data_channel_path = value;
     } else if (option == "--e3dp" || option == "--e3dp-port") {
       // Accepted and ignored: external test launchers pass them.
     } else {
@@ -130,6 +133,8 @@ int main(int argc, char** argv)
   e3ap_config.transport.timer_period = std::chrono::milliseconds(2);
   e3ap_config.ran_identifier         = "ocudu-e3-test-agent";
   e3ap_config.cell_ids               = {0};
+  // Empty: an abstract address of the network namespace. A path serves a dApp in another container.
+  e3ap_config.data_channel.path      = opts.data_channel_path;
   const bool zmq                     = !opts.zmq_ipc_dir.empty() || opts.zmq_tcp_port != 0;
   if (!opts.zmq_ipc_dir.empty()) {
     zmq_carrier_config zmq_config;

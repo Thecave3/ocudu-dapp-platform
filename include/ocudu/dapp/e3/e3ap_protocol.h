@@ -70,6 +70,7 @@ public:
 
   constexpr bool     has(e3ap_capability capability) const noexcept { return (bits & mask(capability)) != 0; }
   constexpr void     set(e3ap_capability capability) noexcept { bits |= mask(capability); }
+  constexpr void     reset(e3ap_capability capability) noexcept { bits &= ~mask(capability); }
   constexpr uint64_t to_bits() const noexcept { return bits; }
   constexpr bool     empty() const noexcept { return bits == 0; }
 
@@ -149,11 +150,11 @@ enum class e3ap_element_type : uint8_t {
   complex_fp32
 };
 
-/// One POSIX shared-memory region mapped by the RAN for a by-reference
-/// subscription and advertised once in the subscription response.
+/// One shared-memory region that the RAN writes for by-reference subscriptions, stated in the
+/// subscription response. Its descriptor reaches the dApp on the data channel.
 struct e3ap_shared_region {
-  e3ap_memory_domain memory_domain{e3ap_memory_domain::posix_shared};
-  /// POSIX shared-memory name (\c shm_open), e.g. "/ocudu-e3-1234-1-1".
+  e3ap_memory_domain memory_domain{e3ap_memory_domain::shared_fd};
+  /// Key of the region on the data channel, e.g. "e3r-1".
   std::string region_name;
   uint64_t    region_bytes{};
   uint16_t    header_bytes{64};
