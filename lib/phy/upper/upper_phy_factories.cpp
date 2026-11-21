@@ -1498,6 +1498,12 @@ ocudu::create_downlink_processor_factory_sw(const downlink_processor_factory_sw_
     if (use_pdsch_acceleration) {
       auto accelerated_factory = create_pdsch_block_processor_factory_accelerated(config.nvcuda_device_id);
       report_fatal_error_if_not(accelerated_factory, "Invalid accelerated PDSCH block processor factory.");
+      // The DM-RS of a device-mapped grid is generated and mapped on the device as well.
+      if (device_grid_mapping) {
+        dmrs_pdsch_proc_factory =
+            create_dmrs_pdsch_processor_factory_cuda(dmrs_pdsch_proc_factory, config.nvcuda_device_id);
+        report_fatal_error_if_not(dmrs_pdsch_proc_factory, "Invalid CUDA DMRS PDSCH factory.");
+      }
       // Pure GPU is the production path. Optional hybrid host-for-small-TB is a debug escape
       // hatch only (OCUDU_PDSCH_HYBRID_HOST_SMALL_TB=1) — not the default fix for OTA regressions.
       const char* hybrid_env = std::getenv("OCUDU_PDSCH_HYBRID_HOST_SMALL_TB");

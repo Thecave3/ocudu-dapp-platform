@@ -37,7 +37,7 @@ extern "C" {
  * @param d_scramble_seq Scrambling sequence (packed uint32)
  * @param d_symbols_half Output FP16 complex symbols (__half2*)
  * @param num_bits Number of input bits
- * @param mod_order Modulation order (2=QPSK, 4=16QAM, 6=64QAM, 8=256QAM)
+ * @param mod_order Modulation order (2=QPSK, 4=16QAM, 6=64QAM, 8=256QAM, 10=1024QAM)
  * @param stream CUDA stream
  * @return 0 on success
  */
@@ -57,9 +57,9 @@ int pdsch_fused_scramble_modulate_half(const uint32_t* d_bits,
  * @param d_scramble_seq Scrambling sequence (packed uint32)
  * @param d_symbols Output FP32 complex symbols (cuFloatComplex)
  * @param num_bits Number of input bits
- * @param mod_order Modulation order
+ * @param mod_order Modulation order (only 2=QPSK and 6=64QAM are fused)
  * @param stream CUDA stream
- * @return 0 on success
+ * @return 0 on success, -1 for any other modulation order (the caller must use separate scramble + modulate)
  */
 int pdsch_fused_scramble_modulate(const uint32_t* d_bits,
                                   const uint32_t* d_scramble_seq,
@@ -72,19 +72,32 @@ int pdsch_fused_scramble_modulate(const uint32_t* d_bits,
  * @brief Configuration for fused LDPC→Symbol TX pipeline
  */
 typedef struct {
-  int N_cb;            ///< Circular buffer size
-  int N_full;          ///< Full codeword size
-  int k0;              ///< Starting position in circular buffer
-  int Kd;              ///< Payload bits in CB coordinates
-  int F;               ///< Filler bits
-  int puncture_offset; ///< Offset for punctured bits (2*Z)
-  int encoded_stride;  ///< Words per CB in encoded buffer
-  int nof_short;       ///< Number of short CBs
-  int E_short;         ///< Bits per short CB
-  int E_long;          ///< Bits per long CB
-  int num_cbs;         ///< Number of code blocks
-  int mod_order;       ///< Modulation order (2, 4, 6, 8)
-  int total_symbols;   ///< Total output symbols
+  /// Circular buffer size
+  int N_cb;
+  /// Full codeword size
+  int N_full;
+  /// Starting position in circular buffer
+  int k0;
+  /// Payload bits in CB coordinates
+  int Kd;
+  /// Filler bits
+  int F;
+  /// Offset for punctured bits (2*Z)
+  int puncture_offset;
+  /// Words per CB in encoded buffer
+  int encoded_stride;
+  /// Number of short CBs
+  int nof_short;
+  /// Bits per short CB
+  int E_short;
+  /// Bits per long CB
+  int E_long;
+  /// Number of code blocks
+  int num_cbs;
+  /// Modulation order (2, 4, 6, 8, 10)
+  int mod_order;
+  /// Total output symbols
+  int total_symbols;
 } pdsch_fused_tx_config_t;
 
 /// Maximum number of output ports of a PDSCH precoding matrix mapped on the device.
@@ -247,7 +260,7 @@ int pdsch_fused_encode_to_symbols_int8_precomputed_batch(const uint32_t*        
  * @param nof_short Number of short CBs
  * @param E_short Bits per short CB
  * @param E_long Bits per long CB
- * @param mod_order Modulation order (2, 4, 6, 8)
+ * @param mod_order Modulation order (2, 4, 6, 8, 10)
  * @param total_symbols Total output symbols
  * @param stream CUDA stream
  * @return 0 on success

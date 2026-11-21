@@ -449,6 +449,15 @@ public:
                                              8, // 256QAM
                                              stream_);
 
+        // Warmup 1024QAM (Qm=10)
+        modulator_scramble_and_modulate_int8(modulator_,
+                                             reinterpret_cast<uint32_t*>(d_coded_bits_),
+                                             d_scramble_seq,
+                                             d_symbols_int8_,
+                                             WARMUP_N_CODED_BITS,
+                                             10, // 1024QAM
+                                             stream_);
+
         // Wait for all warmup kernels to complete
         cudaStreamSynchronize(stream_);
 
@@ -1228,6 +1237,9 @@ private:
 
     // Shape change: reconfigure in place (no create, no buffer grow when RT-locked).
     if (tb_encoder_configure(resident_tb_encoder_, &tb_cfg) != NR_LDPC_SUCCESS) {
+      // A failed configure leaves the resident encoder partially reconfigured: the cached shape no longer describes
+      // it, so the next transmission must configure it again instead of hitting the exact/shape fast paths.
+      resident_cfg_valid_ = false;
       ocudulog::fetch_basic_logger("PHY").error(
           "CUDA PDSCH resident configure failed rnti=0x{:x} n_id={} Z={} F={} G={} (shape exceeds max or RT lock)",
           cfg.n_rnti,

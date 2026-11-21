@@ -57,10 +57,14 @@ void pdsch_processor_flexible_impl::process(resource_grid_writer&               
 
     l1_dl_tracer << trace_event("sync_pdsch_cb_processing", process_pdsch_tp);
   } else {
+    map_dmrs_after_data = false;
     if (grid->device_grid_mapping_aliases_host_grid()) {
       // Host-generated reference signals must be in the grid before GPU PDSCH data mapping starts. This avoids a
-      // host-after-device sync when the device destination aliases the host-visible resource grid.
-      if (!map_reference_signals()) {
+      // host-after-device sync when the device destination aliases the host-visible resource grid. A DM-RS
+      // generated on the device is enqueued after the data: the grid orders device producers itself, and the
+      // enqueue stays off the slot's host writes.
+      map_dmrs_after_data = dmrs_maps_on_device();
+      if (!map_ptrs() || (!map_dmrs_after_data && !map_dmrs())) {
         for (unsigned i_cw = 0; i_cw != nof_codewords; ++i_cw) {
           processor_context[i_cw].data.release();
         }
@@ -310,11 +314,11 @@ void pdsch_processor_flexible_impl::sync_pdsch_cb_processing()
         data.get_buffer(), 0, codeword_context.block_config, *segment_buffer, 0, codeword_context.nof_cb);
   }();
 
-  // If the device destination aliases the host grid, reference signals must be written before the data mapping so the
-  // data mapper excludes them. Other writers preserve the original data-first order.
-  const bool map_ref_signals_before_data = grid->device_grid_mapping_aliases_host_grid();
-
-  if (map_ref_signals_before_data && !map_reference_signals()) {
+  // If the device destination aliases the host grid, host-written reference signals must precede the data mapping
+  // and a device-written DM-RS must follow it. Other writers preserve the original data-first order.
+  const bool aliases        = grid->device_grid_mapping_aliases_host_grid();
+  const bool dmrs_on_device = aliases && dmrs_maps_on_device();
+  if (aliases && (!map_ptrs() || (!dmrs_on_device && !map_dmrs()))) {
     return;
   }
 
@@ -324,35 +328,49 @@ void pdsch_processor_flexible_impl::sync_pdsch_cb_processing()
     mapper->map(*grid, grid_buffer, allocation, reserved, codeword_context.precoding_and_beamforming);
   }
 
-  if (!map_ref_signals_before_data) {
+  if (!aliases) {
     (void)map_reference_signals();
+  } else if (dmrs_on_device) {
+    (void)map_dmrs();
   }
 }
 
 bool pdsch_processor_flexible_impl::map_reference_signals()
 {
-  // Prepare PT-RS configuration and generate.
-  if (config.ptrs) {
-    auto ptrs_generator = ptrs_generator_pool->get();
-    if (!ptrs_generator) {
-      logger.error("Failed to retrieve PT-RS generator.");
-      return false;
-    }
+  return map_ptrs() && map_dmrs();
+}
 
-    auto ptrs_scope = make_scoped_trace(l1_dl_tracer, "L1.DL.PDSCH.ptrs");
-    pdsch_process_ptrs(*grid, *ptrs_generator, config);
+bool pdsch_processor_flexible_impl::map_ptrs()
+{
+  if (!config.ptrs) {
+    return true;
   }
+  auto ptrs_generator = ptrs_generator_pool->get();
+  if (!ptrs_generator) {
+    logger.error("Failed to retrieve PT-RS generator.");
+    return false;
+  }
+  auto ptrs_scope = make_scoped_trace(l1_dl_tracer, "L1.DL.PDSCH.ptrs");
+  pdsch_process_ptrs(*grid, *ptrs_generator, config);
+  return true;
+}
 
-  // Process DM-RS.
+bool pdsch_processor_flexible_impl::map_dmrs()
+{
   auto dmrs_generator = dmrs_generator_pool->get();
   if (!dmrs_generator) {
     logger.error("Failed to retrieve DM-RS generator.");
     return false;
   }
-
   auto dmrs_scope = make_scoped_trace(l1_dl_tracer, "L1.DL.PDSCH.dmrs");
   pdsch_process_dmrs(*grid, *dmrs_generator, config);
   return true;
+}
+
+bool pdsch_processor_flexible_impl::dmrs_maps_on_device()
+{
+  auto dmrs_generator = dmrs_generator_pool->get();
+  return dmrs_generator && dmrs_generator->maps_on_device(*grid, make_pdsch_dmrs_config(config));
 }
 
 void pdsch_processor_flexible_impl::fork_reference_signal_tasks()
@@ -439,6 +457,9 @@ void pdsch_processor_flexible_impl::fork_codeword_processing(unsigned i_cw)
           codeword_ctx.data.release();
           // Decrement asynchronous task counter.
           if (async_task_counter.fetch_sub(1) == 1) {
+            if (map_dmrs_after_data) {
+              (void)map_dmrs();
+            }
             // Notify end of the processing.
             notifier->on_finish_processing();
           }

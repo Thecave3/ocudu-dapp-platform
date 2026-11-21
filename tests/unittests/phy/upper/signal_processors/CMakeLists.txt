@@ -52,3 +52,21 @@ if(CUDA_ACCEL_FOUND)
     # exclusive device contexts are active, which surfaces as intermittent failures rather than real defects.
     gtest_discover_tests(srs_estimator_cuda_test PROPERTIES RESOURCE_LOCK ocudu_cuda_device)
 endif()
+
+if(CUDA_ACCEL_FOUND)
+    add_executable(dmrs_pdsch_processor_cuda_test pdsch/dmrs_pdsch_processor_cuda_test.cpp)
+    target_include_directories(dmrs_pdsch_processor_cuda_test PRIVATE ${PROJECT_SOURCE_DIR}/lib/phy/upper)
+    target_link_libraries(dmrs_pdsch_processor_cuda_test
+            ocudu_dmrs_pdsch
+            ocudu_upper_phy
+            ocudu_phy_support
+            ocudu_sequence_generators
+            ocudu_channel_precoder
+            ocudu_ran
+            ocudulog
+            CUDA::cudart
+            GTest::gtest
+            GTest::gtest_main)
+    add_test(dmrs_pdsch_processor_cuda_test dmrs_pdsch_processor_cuda_test)
+    set_tests_properties(dmrs_pdsch_processor_cuda_test PROPERTIES RESOURCE_LOCK ocudu_cuda_device)
+endif()

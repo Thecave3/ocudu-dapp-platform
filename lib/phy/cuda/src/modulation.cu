@@ -8,7 +8,7 @@
  * @brief CUDA-accelerated Modulation and Soft Demodulation for 5G NR
  *
  * High-performance implementation of:
- * - BPSK, QPSK, 16QAM, 64QAM, 256QAM modulation
+ * - BPSK, QPSK, 16QAM, 64QAM, 256QAM, 1024QAM modulation (1024QAM: TX only)
  * - Soft demodulation with exact LLR computation
  * - AWGN channel simulation
  */
@@ -27,7 +27,8 @@
 // QPSK constellation: 1/sqrt(2), Gray coded
 // bits = b1b0 (LSB first): b0 determines I sign, b1 determines Q sign
 // b0=0 -> I+, b0=1 -> I-, b1=0 -> Q+, b1=1 -> Q-
-__device__ __constant__ float QPSK_I[4] = { 0.7071068f, -0.7071068f,  0.7071068f, -0.7071068f};  // bits: 00, 01, 10, 11
+// bits: 00, 01, 10, 11
+__device__ __constant__ float QPSK_I[4] = { 0.7071068f, -0.7071068f,  0.7071068f, -0.7071068f};
 __device__ __constant__ float QPSK_Q[4] = { 0.7071068f,  0.7071068f, -0.7071068f, -0.7071068f};
 
 // 16QAM constellation (normalized by 1/sqrt(10))
@@ -103,6 +104,38 @@ __device__ __constant__ int8_t QAM256_I8[16] = {
      7, -7,   9,  -9,   1, -1,  15, -15
 };
 
+// 1024QAM (TS 38.211 Section 5.1.7): 32-PAM per axis, levels ±1, ±3, ..., ±31 (unnormalised).
+// Indexed by b0 | b2 << 1 | b4 << 2 | b6 << 3 | b8 << 4 for I (odd bits for Q), as the 256QAM table.
+// Normalised outputs scale the level by 1/sqrt(682); the values equal the host modulation_mapper_lut_impl table.
+// 1/sqrt(682)
+#define QAM1024_NORM 0.0382919790533742f
+__device__ __constant__ int8_t QAM1024_I8[32] = {
+    11, -11, 21, -21,  5,  -5, 27, -27, 13, -13, 19, -19,  3,  -3, 29, -29,
+     9,  -9, 23, -23,  7,  -7, 25, -25, 15, -15, 17, -17,  1,  -1, 31, -31
+};
+
+/// Gathers bits 0, 2, 4, 6, 8 of a 1024QAM bit group into a 5-bit per-axis index.
+__device__ __forceinline__ int qam1024_axis_index(uint32_t bits) {
+    return static_cast<int>((bits & 0x1u) | ((bits >> 1) & 0x2u) | ((bits >> 2) & 0x4u) | ((bits >> 3) & 0x8u) |
+                            ((bits >> 4) & 0x10u));
+}
+
+/// Normalised 1024QAM symbol for ten bits (b0 in bit 0).
+__device__ __forceinline__ cuFloatComplex qam1024_symbol(uint32_t bits) {
+    return make_cuFloatComplex(static_cast<float>(QAM1024_I8[qam1024_axis_index(bits)]) * QAM1024_NORM,
+                               static_cast<float>(QAM1024_I8[qam1024_axis_index(bits >> 1)]) * QAM1024_NORM);
+}
+
+/// Reads a 10-bit LSB-first group starting at bit_idx of a packed word buffer.
+__device__ __forceinline__ uint32_t read_bits10_lsb(const uint32_t* __restrict__ words, int bit_idx) {
+    int word_idx = bit_idx / 32;
+    int bit_pos = bit_idx % 32;
+    if (bit_pos <= 22) {
+        return (words[word_idx] >> bit_pos) & 0x3FFu;
+    }
+    return ((words[word_idx] >> bit_pos) | (words[word_idx + 1] << (32 - bit_pos))) & 0x3FFu;
+}
+
 // ============================================================================
 // CPU-Compatible Interval-Based Soft Demodulation Constants
 // These match the srsRAN CPU implementation exactly for numerical compatibility
@@ -113,11 +146,13 @@ __device__ __constant__ int8_t QAM256_I8[16] = {
 
 // 16QAM Constants (from demodulation_mapper_qam16.cpp)
 // Square root of 1/10
-#define M_SQRT1_10 0.316227766f  // 1/sqrt(10)
+// 1/sqrt(10)
+#define M_SQRT1_10 0.316227766f
 
 // 64QAM Constants (from demodulation_mapper_qam64.cpp)
 // Square root of 1/42
-#define M_SQRT1_42 0.154303350f  // 1/sqrt(42)
+// 1/sqrt(42)
+#define M_SQRT1_42 0.154303350f
 
 // 64QAM Interval parameters
 __device__ __constant__ float INTERVAL_WIDTH_64QAM_01 = 2.0f * M_SQRT1_42;
@@ -150,7 +185,8 @@ __device__ __constant__ float INTERCEPT_64QAM_45[4] = {
 
 // 256QAM Constants (from demodulation_mapper_qam256.cpp)
 // Square root of 1/170
-#define M_SQRT1_170 0.076696499f  // 1/sqrt(170)
+// 1/sqrt(170)
+#define M_SQRT1_170 0.076696499f
 
 // 256QAM Interval parameters for bits 0,1
 __device__ __constant__ float INTERVAL_WIDTH_256QAM_01 = 2.0f * M_SQRT1_170;
@@ -239,9 +275,11 @@ __device__ __forceinline__ float interval_function_8(
  */
 __device__ __forceinline__ float soft_demod_16qam_01_cpu(float x, float rcp_noise) {
     // GAIN_FIRST = 4 * M_SQRT1_10
-    const float GAIN_FIRST = 4.0f * M_SQRT1_10;  // 1.264911...
+    // 1.264911...
+    const float GAIN_FIRST = 4.0f * M_SQRT1_10;
     // THRESHOLD = 2 * M_SQRT1_10
-    const float THRESHOLD = 2.0f * M_SQRT1_10;   // 0.632455...
+    // 0.632455...
+    const float THRESHOLD = 2.0f * M_SQRT1_10;
     // CONST_0_8 = 0.8
     const float CONST_0_8 = 0.8f;
 
@@ -415,8 +453,10 @@ __global__ void modulate_16qam_kernel(
 
     // cuPHY exact convention: index = bits & 0x05 (keeps bits 0 and 2 in place)
     // This gives indices 0, 1, 4, or 5
-    int i_idx = bits & 0x5;           // bits 0 and 2 for I
-    int q_idx = (bits >> 1) & 0x5;    // bits 1 and 3 for Q (shifted to positions 0 and 2)
+    // bits 0 and 2 for I
+    int i_idx = bits & 0x5;
+    // bits 1 and 3 for Q (shifted to positions 0 and 2)
+    int q_idx = (bits >> 1) & 0x5;
 
     d_symbols[idx] = make_cuFloatComplex(QAM16_TABLE[i_idx], QAM16_TABLE[q_idx]);
 }
@@ -483,6 +523,21 @@ __global__ void modulate_256qam_kernel(
     int q_idx = ((bits >> 1) & 0x1) | (((bits >> 1) & 0x4) >> 1) | (((bits >> 1) & 0x10) >> 2) | (((bits >> 1) & 0x40) >> 3);
 
     d_symbols[idx] = make_cuFloatComplex(QAM256_TABLE[i_idx], QAM256_TABLE[q_idx]);
+}
+
+/**
+ * @brief 1024QAM modulation: 10 bits -> symbol (TS 38.211 Section 5.1.7)
+ * I uses bits 0,2,4,6,8; Q uses bits 1,3,5,7,9
+ */
+__global__ void modulate_1024qam_kernel(
+    const uint32_t* __restrict__ d_bits,
+    cuFloatComplex* __restrict__ d_symbols,
+    int num_symbols
+) {
+    int idx = blockIdx.x * blockDim.x + threadIdx.x;
+    if (idx >= num_symbols) return;
+
+    d_symbols[idx] = qam1024_symbol(read_bits10_lsb(d_bits, idx * 10));
 }
 
 // ============================================================================
@@ -597,6 +652,22 @@ __global__ void modulate_256qam_int8_kernel(
 
     d_symbols[idx * 2]     = QAM256_I8[i_idx];
     d_symbols[idx * 2 + 1] = QAM256_I8[q_idx];
+}
+
+/**
+ * @brief 1024QAM modulation to INT8: 10 bits -> ci8_t symbol (unnormalised levels ±1..±31)
+ */
+__global__ void modulate_1024qam_int8_kernel(
+    const uint32_t* __restrict__ d_bits,
+    int8_t* __restrict__ d_symbols,
+    int num_symbols
+) {
+    int idx = blockIdx.x * blockDim.x + threadIdx.x;
+    if (idx >= num_symbols) return;
+
+    uint32_t bits = read_bits10_lsb(d_bits, idx * 10);
+    d_symbols[idx * 2]     = QAM1024_I8[qam1024_axis_index(bits)];
+    d_symbols[idx * 2 + 1] = QAM1024_I8[qam1024_axis_index(bits >> 1)];
 }
 
 // ============================================================================
@@ -1095,9 +1166,11 @@ __global__ void soft_demod_descramble_qpsk_half_kernel(
 
     int bit_base = idx * 2;
     int word0 = bit_base / 32;
-    int bit0 = 31 - (bit_base % 32);  // MSB-first: bit 0 at position 31
+    // MSB-first: bit 0 at position 31
+    int bit0 = 31 - (bit_base % 32);
     int word1 = (bit_base + 1) / 32;
-    int bit1 = 31 - ((bit_base + 1) % 32);  // MSB-first
+    // MSB-first
+    int bit1 = 31 - ((bit_base + 1) % 32);
     int scr0 = (d_scramble_seq[word0] >> bit0) & 1;
     int scr1 = (d_scramble_seq[word1] >> bit1) & 1;
 
@@ -1154,7 +1227,8 @@ __global__ void soft_demod_descramble_16qam_half_kernel(
     for (int i = 0; i < 4; i++) {
         int bit_idx = bit_base + i;
         int word = bit_idx / 32;
-        int bit = 31 - (bit_idx % 32);  // MSB-first
+        // MSB-first
+        int bit = 31 - (bit_idx % 32);
         int scr = (d_scramble_seq[word] >> bit) & 1;
         d_llrs[bit_idx] = descramble_to_half(llrs[i], scr);
     }
@@ -1199,7 +1273,8 @@ __global__ void soft_demod_descramble_64qam_half_kernel(
     for (int i = 0; i < 6; i++) {
         int bit_idx = bit_base + i;
         int word = bit_idx / 32;
-        int bit = 31 - (bit_idx % 32);  // MSB-first
+        // MSB-first
+        int bit = 31 - (bit_idx % 32);
         int scr = (d_scramble_seq[word] >> bit) & 1;
         d_llrs[bit_idx] = descramble_to_half(llrs[i], scr);
     }
@@ -1246,7 +1321,8 @@ __global__ void soft_demod_descramble_256qam_half_kernel(
     for (int i = 0; i < 8; i++) {
         int bit_idx = bit_base + i;
         int word = bit_idx / 32;
-        int bit = 31 - (bit_idx % 32);  // MSB-first
+        // MSB-first
+        int bit = 31 - (bit_idx % 32);
         int scr = (d_scramble_seq[word] >> bit) & 1;
         d_llrs[bit_idx] = descramble_to_half(llrs[i], scr);
     }
@@ -1288,20 +1364,29 @@ int modulator_modulate(modulator_handle_t handle,
     int num_blocks = (num_symbols + block_size - 1) / block_size;
 
     switch (mod_order) {
-        case 1:  // BPSK
+        // BPSK
+        case 1:
             modulate_bpsk_kernel<<<num_blocks, block_size, 0, stream>>>(d_bits, d_symbols, num_bits);
             break;
-        case 2:  // QPSK
+        // QPSK
+        case 2:
             modulate_qpsk_kernel<<<num_blocks, block_size, 0, stream>>>(d_bits, d_symbols, num_symbols);
             break;
-        case 4:  // 16QAM
+        // 16QAM
+        case 4:
             modulate_16qam_kernel<<<num_blocks, block_size, 0, stream>>>(d_bits, d_symbols, num_symbols);
             break;
-        case 6:  // 64QAM
+        // 64QAM
+        case 6:
             modulate_64qam_kernel<<<num_blocks, block_size, 0, stream>>>(d_bits, d_symbols, num_symbols);
             break;
-        case 8:  // 256QAM
+        // 256QAM
+        case 8:
             modulate_256qam_kernel<<<num_blocks, block_size, 0, stream>>>(d_bits, d_symbols, num_symbols);
+            break;
+        // 1024QAM
+        case 10:
+            modulate_1024qam_kernel<<<num_blocks, block_size, 0, stream>>>(d_bits, d_symbols, num_symbols);
             break;
         default:
             return -1;
@@ -1323,17 +1408,25 @@ int modulator_modulate_int8(modulator_handle_t handle,
     int num_blocks = (num_symbols + block_size - 1) / block_size;
 
     switch (mod_order) {
-        case 2:  // QPSK
+        // QPSK
+        case 2:
             modulate_qpsk_int8_kernel<<<num_blocks, block_size, 0, stream>>>(d_bits, d_symbols_int8, num_symbols);
             break;
-        case 4:  // 16QAM
+        // 16QAM
+        case 4:
             modulate_16qam_int8_kernel<<<num_blocks, block_size, 0, stream>>>(d_bits, d_symbols_int8, num_symbols);
             break;
-        case 6:  // 64QAM
+        // 64QAM
+        case 6:
             modulate_64qam_int8_kernel<<<num_blocks, block_size, 0, stream>>>(d_bits, d_symbols_int8, num_symbols);
             break;
-        case 8:  // 256QAM
+        // 256QAM
+        case 8:
             modulate_256qam_int8_kernel<<<num_blocks, block_size, 0, stream>>>(d_bits, d_symbols_int8, num_symbols);
+            break;
+        // 1024QAM
+        case 10:
+            modulate_1024qam_int8_kernel<<<num_blocks, block_size, 0, stream>>>(d_bits, d_symbols_int8, num_symbols);
             break;
         default:
             // BPSK not supported for INT8
@@ -1384,23 +1477,28 @@ int modulator_soft_demod(modulator_handle_t handle,
     int num_blocks = (num_symbols + block_size - 1) / block_size;
 
     switch (mod_order) {
-        case 1:  // BPSK
+        // BPSK
+        case 1:
             soft_demod_bpsk_kernel<<<num_blocks, block_size, 0, stream>>>(
                 d_symbols, d_llrs, num_symbols, noise_var);
             break;
-        case 2:  // QPSK
+        // QPSK
+        case 2:
             soft_demod_qpsk_kernel<<<num_blocks, block_size, 0, stream>>>(
                 d_symbols, d_llrs, num_symbols, noise_var);
             break;
-        case 4:  // 16QAM
+        // 16QAM
+        case 4:
             soft_demod_16qam_kernel<<<num_blocks, block_size, 0, stream>>>(
                 d_symbols, d_llrs, num_symbols, noise_var);
             break;
-        case 6:  // 64QAM
+        // 64QAM
+        case 6:
             soft_demod_64qam_kernel<<<num_blocks, block_size, 0, stream>>>(
                 d_symbols, d_llrs, num_symbols, noise_var);
             break;
-        case 8:  // 256QAM
+        // 256QAM
+        case 8:
             soft_demod_256qam_kernel<<<num_blocks, block_size, 0, stream>>>(
                 d_symbols, d_llrs, num_symbols, noise_var);
             break;
@@ -1460,7 +1558,8 @@ float snr_to_noise_std(float snr_db, float code_rate, int mod_order) {
     float snr_linear = powf(10.0f, snr_db / 10.0f);
     float es_n0 = snr_linear * mod_order * code_rate;
     float noise_var = 1.0f / es_n0;
-    return sqrtf(noise_var / 2.0f);  // Per-dimension std dev
+    // Per-dimension std dev
+    return sqrtf(noise_var / 2.0f);
 }
 
 int modulator_soft_demod_per_symbol(modulator_handle_t handle,
@@ -1476,23 +1575,28 @@ int modulator_soft_demod_per_symbol(modulator_handle_t handle,
     int num_blocks = (num_symbols + block_size - 1) / block_size;
 
     switch (mod_order) {
-        case 1:  // BPSK
+        // BPSK
+        case 1:
             soft_demod_bpsk_per_symbol_kernel<<<num_blocks, block_size, 0, stream>>>(
                 d_symbols, d_noise_vars, d_llrs, num_symbols);
             break;
-        case 2:  // QPSK
+        // QPSK
+        case 2:
             soft_demod_qpsk_per_symbol_kernel<<<num_blocks, block_size, 0, stream>>>(
                 d_symbols, d_noise_vars, d_llrs, num_symbols);
             break;
-        case 4:  // 16QAM
+        // 16QAM
+        case 4:
             soft_demod_16qam_per_symbol_kernel<<<num_blocks, block_size, 0, stream>>>(
                 d_symbols, d_noise_vars, d_llrs, num_symbols);
             break;
-        case 6:  // 64QAM
+        // 64QAM
+        case 6:
             soft_demod_64qam_per_symbol_kernel<<<num_blocks, block_size, 0, stream>>>(
                 d_symbols, d_noise_vars, d_llrs, num_symbols);
             break;
-        case 8:  // 256QAM
+        // 256QAM
+        case 8:
             soft_demod_256qam_per_symbol_kernel<<<num_blocks, block_size, 0, stream>>>(
                 d_symbols, d_noise_vars, d_llrs, num_symbols);
             break;
@@ -1518,19 +1622,23 @@ int modulator_soft_demod_per_symbol_half(modulator_handle_t handle,
     int num_blocks = (num_symbols + block_size - 1) / block_size;
 
     switch (mod_order) {
-        case 2:  // QPSK
+        // QPSK
+        case 2:
             soft_demod_qpsk_half_per_symbol_kernel<<<num_blocks, block_size, 0, stream>>>(
                 d_symbols, d_noise_vars, d_llrs, num_symbols);
             break;
-        case 4:  // 16QAM
+        // 16QAM
+        case 4:
             soft_demod_16qam_half_per_symbol_kernel<<<num_blocks, block_size, 0, stream>>>(
                 d_symbols, d_noise_vars, d_llrs, num_symbols);
             break;
-        case 6:  // 64QAM
+        // 64QAM
+        case 6:
             soft_demod_64qam_half_per_symbol_kernel<<<num_blocks, block_size, 0, stream>>>(
                 d_symbols, d_noise_vars, d_llrs, num_symbols);
             break;
-        case 8:  // 256QAM
+        // 256QAM
+        case 8:
             soft_demod_256qam_half_per_symbol_kernel<<<num_blocks, block_size, 0, stream>>>(
                 d_symbols, d_noise_vars, d_llrs, num_symbols);
             break;
@@ -1670,6 +1778,22 @@ __global__ void scramble_modulate_256qam_kernel(
     d_symbols[idx] = make_cuFloatComplex(QAM256_TABLE[i_idx], QAM256_TABLE[q_idx]);
 }
 
+/**
+ * @brief Fused scramble + 1024QAM modulation
+ */
+__global__ void scramble_modulate_1024qam_kernel(
+    const uint32_t* __restrict__ d_bits,
+    const uint32_t* __restrict__ d_scramble_seq,
+    cuFloatComplex* __restrict__ d_symbols,
+    int num_symbols
+) {
+    int idx = blockIdx.x * blockDim.x + threadIdx.x;
+    if (idx >= num_symbols) return;
+
+    uint32_t bits = read_bits10_lsb(d_bits, idx * 10) ^ read_bits10_lsb(d_scramble_seq, idx * 10);
+    d_symbols[idx] = qam1024_symbol(bits);
+}
+
 // ============================================================================
 // Fused Scramble+Modulate → INT8 Kernels (single kernel for max efficiency)
 // ============================================================================
@@ -1707,7 +1831,8 @@ __global__ void scramble_modulate_qpsk_int8_kernel(
 
         // Read scrambling bit from GPU MSB-first format
         int scr_word_idx = out_bit_idx / 32;
-        int scr_bit_pos = 31 - (out_bit_idx % 32);  // MSB-first
+        // MSB-first
+        int scr_bit_pos = 31 - (out_bit_idx % 32);
         uint32_t scr_bit = (d_scramble_seq[scr_word_idx] >> scr_bit_pos) & 1u;
 
         bit ^= scr_bit;
@@ -1751,18 +1876,20 @@ __global__ void scramble_modulate_16qam_int8_kernel(
 
         // Read scrambling bit from GPU MSB-first format
         int scr_word_idx = out_bit_idx / 32;
-        int scr_bit_pos = 31 - (out_bit_idx % 32);  // MSB-first
+        // MSB-first
+        int scr_bit_pos = 31 - (out_bit_idx % 32);
         uint32_t scr_bit = (d_scramble_seq[scr_word_idx] >> scr_bit_pos) & 1u;
 
         bit ^= scr_bit;
         scrambled_bits |= (bit << b);
     }
 
-    int i_idx = scrambled_bits & 0x3;
-    int q_idx = (scrambled_bits >> 2) & 0x3;
+    // I uses bits 0,2; Q uses bits 1,3 (TS 38.211 Section 5.1.4)
+    int i_idx = (scrambled_bits & 0x1) | ((scrambled_bits & 0x4) >> 1);
+    int q_idx = ((scrambled_bits >> 1) & 0x1) | (((scrambled_bits >> 1) & 0x4) >> 1);
 
     d_symbols_int8[idx * 2]     = QAM16_I8[i_idx];
-    d_symbols_int8[idx * 2 + 1] = QAM16_I8[q_idx];
+    d_symbols_int8[idx * 2 + 1] = QAM16_Q8[q_idx];
 }
 
 /**
@@ -1798,7 +1925,8 @@ __global__ void scramble_modulate_64qam_int8_kernel(
 
         // Read scrambling bit from GPU MSB-first format
         int scr_word_idx = out_bit_idx / 32;
-        int scr_bit_pos = 31 - (out_bit_idx % 32);  // MSB-first
+        // MSB-first
+        int scr_bit_pos = 31 - (out_bit_idx % 32);
         uint32_t scr_bit = (d_scramble_seq[scr_word_idx] >> scr_bit_pos) & 1u;
 
         bit ^= scr_bit;
@@ -1845,7 +1973,8 @@ __global__ void scramble_modulate_256qam_int8_kernel(
 
         // Read scrambling bit from GPU MSB-first format
         int scr_word_idx = out_bit_idx / 32;
-        int scr_bit_pos = 31 - (out_bit_idx % 32);  // MSB-first
+        // MSB-first
+        int scr_bit_pos = 31 - (out_bit_idx % 32);
         uint32_t scr_bit = (d_scramble_seq[scr_word_idx] >> scr_bit_pos) & 1u;
 
         bit ^= scr_bit;
@@ -1859,6 +1988,51 @@ __global__ void scramble_modulate_256qam_int8_kernel(
     d_symbols_int8[idx * 2 + 1] = QAM256_I8[q_idx];
 }
 
+/**
+ * @brief Fused scramble + 1024QAM modulation → INT8 output
+ *
+ * Same bit ordering as the 256QAM variant:
+ * - Input bits (d_bits): MSB-first within each byte (from tb_encoder)
+ * - Scramble sequence: MSB-first within each word
+ */
+__global__ void scramble_modulate_1024qam_int8_kernel(
+    const uint32_t* __restrict__ d_bits,
+    const uint32_t* __restrict__ d_scramble_seq,
+    int8_t* __restrict__ d_symbols_int8,
+    int num_symbols
+) {
+    int idx = blockIdx.x * blockDim.x + threadIdx.x;
+    if (idx >= num_symbols) return;
+
+    int out_bit_base = idx * 10;
+    uint32_t scrambled_bits = 0;
+
+    #pragma unroll
+    for (int b = 0; b < 10; b++) {
+        int out_bit_idx = out_bit_base + b;
+
+        // Read input bit (MSB-first within each byte)
+        int in_word = out_bit_idx / 32;
+        int in_bit_in_word = out_bit_idx % 32;
+        int in_byte_in_word = in_bit_in_word / 8;
+        int in_bit_in_byte = 7 - (in_bit_in_word % 8);
+        int in_bit_pos = in_byte_in_word * 8 + in_bit_in_byte;
+        uint32_t bit = (d_bits[in_word] >> in_bit_pos) & 1u;
+
+        // Read scrambling bit from GPU MSB-first format
+        int scr_word_idx = out_bit_idx / 32;
+        // MSB-first
+        int scr_bit_pos = 31 - (out_bit_idx % 32);
+        uint32_t scr_bit = (d_scramble_seq[scr_word_idx] >> scr_bit_pos) & 1u;
+
+        bit ^= scr_bit;
+        scrambled_bits |= (bit << b);
+    }
+
+    d_symbols_int8[idx * 2]     = QAM1024_I8[qam1024_axis_index(scrambled_bits)];
+    d_symbols_int8[idx * 2 + 1] = QAM1024_I8[qam1024_axis_index(scrambled_bits >> 1)];
+}
+
 // ============================================================================
 // Batch Fused Scramble+Modulate Kernels (process all CBs in one launch)
 // ============================================================================
@@ -1867,7 +2041,8 @@ __global__ void scramble_modulate_256qam_int8_kernel(
  * @brief Batch fused scramble + 64QAM modulation (all CBs in one kernel)
  */
 __global__ void batch_scramble_modulate_64qam_kernel(
-    const uint32_t* __restrict__ d_bits,      // All CBs, with stride
+    // All CBs, with stride
+    const uint32_t* __restrict__ d_bits,
     const uint32_t* __restrict__ d_scramble_seq,
     cuFloatComplex* __restrict__ d_symbols,
     int symbols_per_cb,
@@ -2000,8 +2175,9 @@ __global__ void batch_scramble_modulate_16qam_kernel(
 
     bits ^= scr_bits;
 
-    int i_idx = (bits & 0x1) | ((bits & 0x4) >> 1);
-    int q_idx = ((bits >> 1) & 0x1) | (((bits >> 1) & 0x4) >> 1);
+    // QAM16_TABLE is indexed with the axis bits kept in place (bits 0 and 2), as in modulate_16qam_kernel.
+    int i_idx = bits & 0x5;
+    int q_idx = (bits >> 1) & 0x5;
 
     d_symbols[idx] = make_cuFloatComplex(QAM16_TABLE[i_idx], QAM16_TABLE[q_idx]);
 }
@@ -2057,6 +2233,28 @@ __global__ void batch_scramble_modulate_256qam_kernel(
     d_symbols[idx] = make_cuFloatComplex(QAM256_TABLE[i_idx], QAM256_TABLE[q_idx]);
 }
 
+/**
+ * @brief Batch fused scramble + 1024QAM modulation
+ */
+__global__ void batch_scramble_modulate_1024qam_kernel(
+    const uint32_t* __restrict__ d_bits,
+    const uint32_t* __restrict__ d_scramble_seq,
+    cuFloatComplex* __restrict__ d_symbols,
+    int symbols_per_cb,
+    int words_per_cb,
+    int total_symbols
+) {
+    int idx = blockIdx.x * blockDim.x + threadIdx.x;
+    if (idx >= total_symbols) return;
+
+    int cb_idx = idx / symbols_per_cb;
+    int local_sym = idx % symbols_per_cb;
+
+    uint32_t bits = read_bits10_lsb(d_bits + cb_idx * words_per_cb, local_sym * 10) ^
+                    read_bits10_lsb(d_scramble_seq, idx * 10);
+    d_symbols[idx] = qam1024_symbol(bits);
+}
+
 int modulator_scramble_and_modulate_batch(modulator_handle_t handle,
                                           const uint32_t* d_bits,
                                           const uint32_t* d_scramble_seq,
@@ -2074,20 +2272,29 @@ int modulator_scramble_and_modulate_batch(modulator_handle_t handle,
     int num_blocks = (total_symbols + block_size - 1) / block_size;
 
     switch (mod_order) {
-        case 2:  // QPSK
+        // QPSK
+        case 2:
             batch_scramble_modulate_qpsk_kernel<<<num_blocks, block_size, 0, stream>>>(
                 d_bits, d_scramble_seq, d_symbols, symbols_per_cb, words_per_cb, total_symbols);
             break;
-        case 4:  // 16QAM
+        // 16QAM
+        case 4:
             batch_scramble_modulate_16qam_kernel<<<num_blocks, block_size, 0, stream>>>(
                 d_bits, d_scramble_seq, d_symbols, symbols_per_cb, words_per_cb, total_symbols);
             break;
-        case 6:  // 64QAM
+        // 64QAM
+        case 6:
             batch_scramble_modulate_64qam_kernel<<<num_blocks, block_size, 0, stream>>>(
                 d_bits, d_scramble_seq, d_symbols, symbols_per_cb, words_per_cb, total_symbols);
             break;
-        case 8:  // 256QAM
+        // 256QAM
+        case 8:
             batch_scramble_modulate_256qam_kernel<<<num_blocks, block_size, 0, stream>>>(
+                d_bits, d_scramble_seq, d_symbols, symbols_per_cb, words_per_cb, total_symbols);
+            break;
+        // 1024QAM
+        case 10:
+            batch_scramble_modulate_1024qam_kernel<<<num_blocks, block_size, 0, stream>>>(
                 d_bits, d_scramble_seq, d_symbols, symbols_per_cb, words_per_cb, total_symbols);
             break;
         default:
@@ -2111,20 +2318,29 @@ int modulator_scramble_and_modulate(modulator_handle_t handle,
     int num_blocks = (num_symbols + block_size - 1) / block_size;
 
     switch (mod_order) {
-        case 2:  // QPSK
+        // QPSK
+        case 2:
             scramble_modulate_qpsk_kernel<<<num_blocks, block_size, 0, stream>>>(
                 d_bits, d_scramble_seq, d_symbols, num_symbols);
             break;
-        case 4:  // 16QAM
+        // 16QAM
+        case 4:
             scramble_modulate_16qam_kernel<<<num_blocks, block_size, 0, stream>>>(
                 d_bits, d_scramble_seq, d_symbols, num_symbols);
             break;
-        case 6:  // 64QAM
+        // 64QAM
+        case 6:
             scramble_modulate_64qam_kernel<<<num_blocks, block_size, 0, stream>>>(
                 d_bits, d_scramble_seq, d_symbols, num_symbols);
             break;
-        case 8:  // 256QAM
+        // 256QAM
+        case 8:
             scramble_modulate_256qam_kernel<<<num_blocks, block_size, 0, stream>>>(
+                d_bits, d_scramble_seq, d_symbols, num_symbols);
+            break;
+        // 1024QAM
+        case 10:
+            scramble_modulate_1024qam_kernel<<<num_blocks, block_size, 0, stream>>>(
                 d_bits, d_scramble_seq, d_symbols, num_symbols);
             break;
         default:
@@ -2149,20 +2365,29 @@ int modulator_scramble_and_modulate_int8(modulator_handle_t handle,
     int num_blocks = (num_symbols + block_size - 1) / block_size;
 
     switch (mod_order) {
-        case 2:  // QPSK
+        // QPSK
+        case 2:
             scramble_modulate_qpsk_int8_kernel<<<num_blocks, block_size, 0, stream>>>(
                 d_bits, d_scramble_seq, d_symbols_int8, num_symbols);
             break;
-        case 4:  // 16QAM
+        // 16QAM
+        case 4:
             scramble_modulate_16qam_int8_kernel<<<num_blocks, block_size, 0, stream>>>(
                 d_bits, d_scramble_seq, d_symbols_int8, num_symbols);
             break;
-        case 6:  // 64QAM
+        // 64QAM
+        case 6:
             scramble_modulate_64qam_int8_kernel<<<num_blocks, block_size, 0, stream>>>(
                 d_bits, d_scramble_seq, d_symbols_int8, num_symbols);
             break;
-        case 8:  // 256QAM
+        // 256QAM
+        case 8:
             scramble_modulate_256qam_int8_kernel<<<num_blocks, block_size, 0, stream>>>(
+                d_bits, d_scramble_seq, d_symbols_int8, num_symbols);
+            break;
+        // 1024QAM
+        case 10:
+            scramble_modulate_1024qam_int8_kernel<<<num_blocks, block_size, 0, stream>>>(
                 d_bits, d_scramble_seq, d_symbols_int8, num_symbols);
             break;
         default:
