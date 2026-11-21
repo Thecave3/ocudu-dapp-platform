@@ -831,6 +831,7 @@ if (BUILD_TESTING)
         add_subdirectory(tests/test_doubles)
         add_subdirectory(tests/unittests)
         add_subdirectory(tests/integrationtests)
+        add_subdirectory(tests/conformance)
         add_subdirectory(tests/benchmarks)
         if (TEST_GDB_PRINTERS)
             add_subdirectory(tests/utils/gdb/pretty_printers)
@@ -930,9 +931,9 @@ if(ENABLE_DAPP)
       ${PROJECT_SOURCE_DIR}/schemas/e3/e3sm-ocudu-dapp-mgmt-carrier-v1.asn1
       ${PROJECT_SOURCE_DIR}/schemas/e3/e3sm-ocudu-ran-events-v1.asn1
       ${PROJECT_SOURCE_DIR}/schemas/e3/e3sm-rc-v1.asn1
-      ${PROJECT_SOURCE_DIR}/schemas/e3/e3sm-llc-v1.asn1
       ${PROJECT_SOURCE_DIR}/schemas/e3/e3sm-isac-v1.asn1
       ${PROJECT_SOURCE_DIR}/schemas/e3/interop/libe3/e3sm-spectrum-v1.asn1
+      ${PROJECT_SOURCE_DIR}/schemas/e3/e3sm-llc-v1.asn1
       ${PROJECT_SOURCE_DIR}/schemas/e3/e3sm-kpm-v1.asn1
       DESTINATION ${OCUDU_DAPP_SCHEMA_DIR}
       COMPONENT dapp_sdk)
