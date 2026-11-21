@@ -24,6 +24,8 @@ struct e2_config {
   std::vector<std::string> bind_addrs = {"127.0.0.1"};
   /// Configuration for SCTP socket parameters.
   sctp_appconfig sctp;
+  /// Whether the E2 node sends an E2 REMOVAL REQUEST before it closes the E2 TNL association on shutdown.
+  bool e2_removal_on_stop = false;
   /// Whether to enable KPM service module.
   bool e2sm_kpm_enabled = false;
   /// Whether to enable RC service module.

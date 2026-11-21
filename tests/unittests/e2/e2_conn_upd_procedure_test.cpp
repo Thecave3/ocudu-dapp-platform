@@ -69,7 +69,7 @@ protected:
   }
 };
 
-TEST_P(e2_agent_test_with_pcap, e2_connection_update_failure)
+TEST_P(e2_agent_test_with_pcap, e2_connection_update_of_a_second_association_is_listed_as_failed)
 {
   // We need this test to generate E2 Setup Request, so Wireshark can decode the following RIC indication messages.
   test_logger.info("Launch e2 setup request procedure with task worker...");
@@ -119,10 +119,15 @@ TEST_P(e2_agent_test_with_pcap, e2_connection_update_failure)
     packer->handle_message(msg);
   }
 
-  // Currently, E2 Connection Update is not implemented, so always return failure.
-  ASSERT_EQ(msg.pdu.type().value, asn1::e2ap::e2ap_pdu_c::types_opts::unsuccessful_outcome);
-  ASSERT_EQ(msg.pdu.unsuccessful_outcome().value.type().value,
-            asn1::e2ap::e2ap_elem_procs_o::unsuccessful_outcome_c::types_opts::e2conn_upd_fail);
+  // The node keeps one TNL association to the RIC: the association to add is listed as failed.
+  ASSERT_EQ(msg.pdu.type().value, asn1::e2ap::e2ap_pdu_c::types_opts::successful_outcome);
+  ASSERT_EQ(msg.pdu.successful_outcome().value.type().value,
+            asn1::e2ap::e2ap_elem_procs_o::successful_outcome_c::types_opts::e2conn_upd_ack);
+  const asn1::e2ap::e2conn_upd_ack_s& ack = msg.pdu.successful_outcome().value.e2conn_upd_ack();
+  ASSERT_TRUE(ack->e2conn_setup_failed_present);
+  ASSERT_EQ(ack->e2conn_setup_failed.size(), 1U);
+  EXPECT_EQ(ack->e2conn_setup_failed[0]->e2conn_setup_failed_item().cause.transport().value,
+            asn1::e2ap::cause_transport_e::transport_res_unavailable);
 }
 
 INSTANTIATE_TEST_SUITE_P(e2_agent_test_with_pcap, e2_agent_test_with_pcap, testing::Values(g_pcap));

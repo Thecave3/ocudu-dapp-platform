@@ -14,6 +14,12 @@
 
 namespace ocudu {
 
+/// \brief E2 Connection Update procedure, as per O-RAN.WG3.TS.E2AP, Section 8.3.6, for a node with one TNL
+/// association to the Near-RT RIC.
+///
+/// The association carries both the RIC services and the support functions. A modification to that usage is
+/// acknowledged. An association to add, or a modification to another usage, is listed as failed: the node keeps one
+/// association per RIC. A request that removes an association is refused, since it would remove the only one.
 class e2ap_connection_update_procedure
 {
 public:

@@ -23,11 +23,13 @@ public:
   e2ap_indication_sender(e2_message_notifier&          notif_,
                          const e2_subscription_info_t& subscription_info_,
                          const ric_action_t&           action_,
-                         ocudulog::basic_logger&       logger_);
+                         ocudulog::basic_logger&       logger_,
+                         e2_subscription_end_notifier* end_notifier_ = nullptr);
 
   // See interface for documentation.
   void send_report(const byte_buffer& ind_hdr, const byte_buffer& ind_msg) override;
   void count_dropped() noexcept override;
+  void end_reports(const asn1::e2ap::cause_c& cause) noexcept override;
 
 private:
   e2_message_notifier&         notifier;
@@ -37,6 +39,8 @@ private:
   ocudulog::basic_logger&      logger;
   /// Counters of the subscription, shared by its actions.
   std::shared_ptr<ran_functions::subscription_counter> counter;
+  /// Receiver of the end of the action, if any.
+  e2_subscription_end_notifier* end_notifier;
 };
 
 /// E2 INDICATION procedure will be used to send the measurement data to the RIC in response to the E2 SUBSCRIPTION

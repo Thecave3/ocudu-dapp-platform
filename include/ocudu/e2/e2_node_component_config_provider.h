@@ -7,6 +7,7 @@
 
 #include "ocudu/e2/e2_node_component_config.h"
 #include "ocudu/support/async/async_task.h"
+#include <functional>
 #include <vector>
 
 namespace ocudu {
@@ -25,6 +26,13 @@ public:
   /// Called by e2_entity's timeout timer (on the E2 executor) when the deadline fires
   /// before all expected pairs have arrived.  Fires the event with whatever was collected.
   virtual void on_timeout() = 0;
+
+  /// Receiver of a node component configuration delivered after the first E2 Setup, and whether it replaces a
+  /// configuration of the same component.
+  using update_handler = std::function<void(e2_node_component_config cfg, bool is_update)>;
+
+  /// Sets the receiver of the configurations delivered after the first E2 Setup. It is called from the E2 executor.
+  virtual void set_update_handler(update_handler handler) {}
 };
 
 } // namespace ocudu

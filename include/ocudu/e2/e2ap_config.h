@@ -51,6 +51,8 @@ struct e2ap_config {
   std::optional<gnb_cu_up_id_t> gnb_cu_up_id;
   unsigned                      max_setup_retries           = 5;
   std::chrono::milliseconds     ric_reconnection_retry_time = std::chrono::milliseconds{1000};
+  /// Whether the E2 node sends an E2 REMOVAL REQUEST before it closes the E2 TNL association on shutdown.
+  bool                          e2_removal_on_stop          = false;
   bool                          e2sm_kpm_enabled            = false;
   bool                          e2sm_rc_enabled             = false;
   bool                          e2sm_ccc_enabled            = false;

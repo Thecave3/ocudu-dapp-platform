@@ -54,6 +54,28 @@ public:
                          e2_event_manager&                           ev_mng,
                          const asn1::e2ap::ric_sub_delete_request_s& msg) override;
 
+  // See interface for documentation.
+  void remove_all_subscriptions(e2_event_manager& ev_mng) override;
+
+  // See interface for documentation.
+  e2_subscription_modification_outcome handle_subscription_modification(const asn1::e2ap::ric_sub_mod_request_s& msg,
+                                                                        e2_event_manager&                        ev_mng,
+                                                                        e2_message_notifier& tx_pdu_notifier) override;
+
+  // See interface for documentation.
+  void set_end_notifier(e2_subscription_end_notifier* notifier) override { end_notifier = notifier; }
+
+  // See interface for documentation.
+  e2_subscription_required_message handle_action_ended(const asn1::e2ap::ric_request_id_s& ric_request_id,
+                                                       uint16_t                            ric_action_id,
+                                                       const asn1::e2ap::cause_c&          cause) override;
+
+  // See interface for documentation.
+  e2_subscription_required_message
+  withdraw_subscriptions(uint16_t                                           ran_function_id,
+                         const std::optional<asn1::e2ap::ric_request_id_s>& ric_request_id,
+                         const asn1::e2ap::cause_c&                         cause) override;
+
   /// \brief checks whether the given action is supported.
   /// \param[in] action The action to check.
   /// \param[in] ran_func_id The ran function id.
@@ -95,6 +117,8 @@ private:
   std::map<uint16_t, std::string>                        supported_ran_functions;
   e2sm_manager&                                          e2sm_mngr;
   ocudulog::basic_logger&                                logger;
+  /// Receiver of the ends of actions, if any.
+  e2_subscription_end_notifier* end_notifier = nullptr;
 };
 
 } // namespace ocudu

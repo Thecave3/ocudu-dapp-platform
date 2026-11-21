@@ -7,6 +7,7 @@
 
 #include "ocudu/asn1/e2ap/e2ap.h"
 #include "ocudu/asn1/e2ap/e2ap_pdu_contents.h"
+#include "ocudu/e2/e2_node_component_config.h"
 #include <optional>
 #include <string>
 #include <vector>
@@ -56,6 +57,23 @@ struct e2_subscribe_delete_response_message {
   bool                              success = false;
 };
 
+/// Answer of the E2 node to a RIC SUBSCRIPTION MODIFICATION REQUEST.
+struct e2_subscription_modification_outcome {
+  asn1::e2ap::ric_sub_mod_resp_s response;
+  asn1::e2ap::ric_sub_mod_fail_s failure;
+  bool                           success = false;
+};
+
+/// Message that the E2 node owes the Near-RT RIC once it can no longer serve a subscription in full.
+struct e2_subscription_required_message {
+  enum class kind { none, modification, deletion };
+  kind type = kind::none;
+  /// RIC SUBSCRIPTION MODIFICATION REQUIRED, for a subscription that keeps some of its actions.
+  asn1::e2ap::ric_sub_mod_required_s modification;
+  /// RIC SUBSCRIPTION DELETE REQUIRED, for subscriptions that keep no action.
+  asn1::e2ap::ric_sub_delete_required_s deletion;
+};
+
 struct e2_indication_message {
   asn1::e2ap::ric_request_id_s request_id;
   asn1::e2ap::ric_ind_s        indication;
@@ -69,9 +87,24 @@ struct e2_ran_function_update {
   byte_buffer definition;
 };
 
+/// Identifier and revision of a RAN function.
+struct e2_ran_function_id_revision {
+  uint16_t ran_function_id = 0;
+  uint16_t revision        = 0;
+};
+
 /// RIC Service Update initiated by the E2 node.
 struct e2_ric_service_update_message {
-  std::vector<e2_ran_function_update> modified;
+  std::vector<e2_ran_function_update>      added;
+  std::vector<e2_ran_function_update>      modified;
+  std::vector<e2_ran_function_id_revision> deleted;
+};
+
+/// E2 Node Configuration Update initiated by the E2 node.
+struct e2_node_configuration_update_message {
+  std::vector<e2_node_component_config> additions;
+  std::vector<e2_node_component_config> updates;
+  std::vector<e2_node_component_config> removals;
 };
 
 struct e2_ric_control_request {

@@ -73,6 +73,58 @@ inline asn1::e2ap::e2node_component_interface_type_e map_interface_type(e2_node_
   }
 }
 
+/// Fills the E2 Node Component ID of a node component configuration.
+inline void fill_e2node_component_id(asn1::e2ap::e2node_component_id_c& id, const e2_node_component_config& cfg_item)
+{
+  switch (cfg_item.interface_type) {
+    case e2_node_component_interface_type::f1: {
+      auto& f1_id = id.set_e2node_component_interface_type_f1();
+      if (std::holds_alternative<gnb_du_id_t>(cfg_item.component_id)) {
+        f1_id.gnb_du_id = to_underlying(std::get<gnb_du_id_t>(cfg_item.component_id));
+      }
+      break;
+    }
+    case e2_node_component_interface_type::e1: {
+      auto& e1_id = id.set_e2node_component_interface_type_e1();
+      if (std::holds_alternative<gnb_cu_up_id_t>(cfg_item.component_id)) {
+        e1_id.gnb_cu_up_id = to_underlying(std::get<gnb_cu_up_id_t>(cfg_item.component_id));
+      }
+      break;
+    }
+    case e2_node_component_interface_type::ng: {
+      const std::string* amf = std::get_if<std::string>(&cfg_item.component_id);
+      id.set_e2node_component_interface_type_ng().amf_name.from_string((amf != nullptr && !amf->empty()) ? *amf
+                                                                                                         : "unknown");
+      break;
+    }
+    default:
+      // The node reports NG, E1 and F1 components only: no Xn, W1, S1 or X2 component reaches this point.
+      break;
+  }
+}
+
+/// Fills the E2 Node Component Configuration, the request and response parts of a setup exchange.
+inline void fill_e2node_component_cfg(ocudulog::basic_logger&             logger,
+                                      asn1::e2ap::e2node_component_cfg_s& cfg,
+                                      const e2_node_component_config&     cfg_item)
+{
+  // Copy request/response bytes.
+  byte_buffer req_copy  = cfg_item.request_part.copy();
+  byte_buffer resp_copy = cfg_item.response_part.copy();
+
+  logger.debug("E2 node component config interface_type={} req_bytes={} resp_bytes={}",
+               static_cast<int>(cfg_item.interface_type),
+               req_copy.length(),
+               resp_copy.length());
+
+  if (cfg.e2node_component_request_part.resize(req_copy.length())) {
+    std::copy(req_copy.begin(), req_copy.end(), cfg.e2node_component_request_part.begin());
+  }
+  if (cfg.e2node_component_resp_part.resize(resp_copy.length())) {
+    std::copy(resp_copy.begin(), resp_copy.end(), cfg.e2node_component_resp_part.begin());
+  }
+}
+
 inline void fill_asn1_e2ap_setup_request(ocudulog::basic_logger&                      logger,
                                          asn1::e2ap::e2setup_request_s&               setup,
                                          const e2ap_config&                           e2ap_config,
@@ -184,52 +236,8 @@ inline void fill_asn1_e2ap_setup_request(ocudulog::basic_logger&                
     e2node_component_cfg_addition_item_s& e2node_cfg_item = list[i].value().e2node_component_cfg_addition_item();
 
     e2node_cfg_item.e2node_component_interface_type = map_interface_type(cfg_item.interface_type);
-
-    // Set the component ID based on interface type.
-    switch (cfg_item.interface_type) {
-      case e2_node_component_interface_type::f1: {
-        auto& f1_id = e2node_cfg_item.e2node_component_id.set_e2node_component_interface_type_f1();
-        if (std::holds_alternative<gnb_du_id_t>(cfg_item.component_id)) {
-          f1_id.gnb_du_id = to_underlying(std::get<gnb_du_id_t>(cfg_item.component_id));
-        }
-        break;
-      }
-      case e2_node_component_interface_type::e1: {
-        auto& e1_id = e2node_cfg_item.e2node_component_id.set_e2node_component_interface_type_e1();
-        if (std::holds_alternative<gnb_cu_up_id_t>(cfg_item.component_id)) {
-          e1_id.gnb_cu_up_id = to_underlying(std::get<gnb_cu_up_id_t>(cfg_item.component_id));
-        }
-        break;
-      }
-      case e2_node_component_interface_type::ng: {
-        const std::string* amf = std::get_if<std::string>(&cfg_item.component_id);
-        e2node_cfg_item.e2node_component_id.set_e2node_component_interface_type_ng().amf_name.from_string(
-            (amf != nullptr && !amf->empty()) ? *amf : "unknown");
-        break;
-      }
-      default:
-        // TODO: add xn/w1/s1/x2 when available.
-        break;
-    }
-
-    // Copy request/response bytes.
-    byte_buffer req_copy  = cfg_item.request_part.copy();
-    byte_buffer resp_copy = cfg_item.response_part.copy();
-
-    logger.debug("E2 Setup: node component config [{}] interface_type={} req_bytes={} resp_bytes={}",
-                 i,
-                 static_cast<int>(cfg_item.interface_type),
-                 req_copy.length(),
-                 resp_copy.length());
-
-    if (e2node_cfg_item.e2node_component_cfg.e2node_component_request_part.resize(req_copy.length())) {
-      std::copy(
-          req_copy.begin(), req_copy.end(), e2node_cfg_item.e2node_component_cfg.e2node_component_request_part.begin());
-    }
-    if (e2node_cfg_item.e2node_component_cfg.e2node_component_resp_part.resize(resp_copy.length())) {
-      std::copy(
-          resp_copy.begin(), resp_copy.end(), e2node_cfg_item.e2node_component_cfg.e2node_component_resp_part.begin());
-    }
+    fill_e2node_component_id(e2node_cfg_item.e2node_component_id, cfg_item);
+    fill_e2node_component_cfg(logger, e2node_cfg_item.e2node_component_cfg, cfg_item);
   }
 }
 

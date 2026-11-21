@@ -166,6 +166,10 @@ public:
     if (admitted.admitted == nullptr) {
       logger.error(
           "{}: the reports of a subscribed action cannot start: {}", core->definition().short_name, admitted.detail);
+      // The E2 node asks the RIC to remove the action, or the subscription if it has no other.
+      asn1::e2ap::cause_c cause;
+      cause.set_ric_request().value = asn1::e2ap::cause_ric_request_opts::unspecified;
+      sender->end_reports(cause);
     }
     core_subscription = std::move(admitted.admitted);
     return true;

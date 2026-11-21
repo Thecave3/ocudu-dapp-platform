@@ -1539,6 +1539,22 @@ public:
     });
   }
 
+  async_task<bool> handle_e2_node_initiated_reset(const asn1::e2ap::cause_c& /*cause*/) override
+  {
+    return launch_async([](coro_context<async_task<bool>>& ctx) {
+      CORO_BEGIN(ctx);
+      CORO_RETURN(true);
+    });
+  }
+
+  async_task<bool> handle_e2_node_configuration_update(const e2_node_configuration_update_message& /*request*/) override
+  {
+    return launch_async([](coro_context<async_task<bool>>& ctx) {
+      CORO_BEGIN(ctx);
+      CORO_RETURN(true);
+    });
+  }
+
   e2_message last_msg;
 
 private:

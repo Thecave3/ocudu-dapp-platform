@@ -36,6 +36,7 @@ e2_entity::e2_entity(const e2ap_config& cfg_, e2_agent_dependencies dependencies
     interface->set_ran_function_update_notifier(this);
     e2sm_mngr->add_e2sm_service(oid, std::move(interface));
     subscription_mngr->add_ran_function_oid(ran_func_id, oid);
+    node_ran_functions.emplace_back(ran_func_id, oid);
   }
 
   e2ap = std::make_unique<e2_impl>(e2_impl_dependencies{.logger            = logger,
@@ -45,6 +46,34 @@ e2_entity::e2_entity(const e2ap_config& cfg_, e2_agent_dependencies dependencies
                                                         .subscription_mngr = *subscription_mngr,
                                                         .e2sm_mngr         = *e2sm_mngr,
                                                         .task_exec         = dependencies.task_exec});
+
+  node_component_config_provider->set_update_handler([this](e2_node_component_config node_cfg, bool is_update) {
+    on_node_component_config_change(std::move(node_cfg), is_update);
+  });
+}
+
+void e2_entity::on_node_component_config_change(e2_node_component_config node_cfg, bool is_update)
+{
+  // The RIC learns the configuration in force from the E2 Setup of the next connection.
+  if (stopped or not ric_connected) {
+    return;
+  }
+  e2_node_configuration_update_message request;
+  if (is_update) {
+    request.updates.push_back(std::move(node_cfg));
+  } else {
+    request.additions.push_back(std::move(node_cfg));
+  }
+  if (not main_ctrl_loop.schedule([this, request = std::move(request)](coro_context<async_task<void>>& ctx) mutable {
+        CORO_BEGIN(ctx);
+        if (stopped or not ric_connected) {
+          CORO_EARLY_RETURN();
+        }
+        CORO_AWAIT(e2ap->handle_e2_node_configuration_update(request));
+        CORO_RETURN();
+      })) {
+    logger.error("Failed to schedule an E2 Node Configuration Update");
+  }
 }
 
 void e2_entity::start()
@@ -176,9 +205,75 @@ void e2_entity::on_ran_function_definition_update(const std::string& oid)
   }
 }
 
+e2_ric_service_update_message e2_entity::make_service_update(const std::vector<e2_ran_function_id_revision>& accepted)
+{
+  e2_ric_service_update_message request;
+  for (const auto& [ran_function_id, oid] : node_ran_functions) {
+    e2sm_interface* e2sm = e2sm_mngr->get_e2sm_interface(oid);
+    if (e2sm == nullptr) {
+      continue;
+    }
+    e2_ran_function_update function;
+    function.ran_function_id = ran_function_id;
+    function.oid             = oid;
+    function.definition      = e2sm->get_e2sm_packer().pack_ran_function_description();
+    function.revision        = e2sm->get_e2sm_packer().get_ran_function_revision();
+    if (function.definition.empty()) {
+      logger.error("Failed to pack the description of the RAN function with OID {}", oid);
+      continue;
+    }
+    auto known = std::find_if(accepted.begin(), accepted.end(), [id = ran_function_id](const auto& item) {
+      return item.ran_function_id == id;
+    });
+    if (known == accepted.end()) {
+      request.added.push_back(std::move(function));
+    } else if (known->revision != function.revision) {
+      request.modified.push_back(std::move(function));
+    }
+  }
+  for (const e2_ran_function_id_revision& item : accepted) {
+    if (std::none_of(node_ran_functions.begin(), node_ran_functions.end(), [&item](const auto& function) {
+          return function.first == item.ran_function_id;
+        })) {
+      request.deleted.push_back(item);
+    }
+  }
+  return request;
+}
+
+void e2_entity::on_e2_removal_by_ric()
+{
+  // The E2 interface stays down until the node restarts: the TNL association goes without a connection loss, so no
+  // reconnection follows.
+  logger.warning("The Near-RT RIC removed the E2 interface");
+  ric_connected = false;
+}
+
+void e2_entity::on_ric_service_query(const std::vector<e2_ran_function_id_revision>& accepted)
+{
+  if (stopped or not ric_connected) {
+    return;
+  }
+  // The answer waits for the RIC Service Updates that are scheduled before it, so that it describes the RAN functions
+  // as they are when it is sent.
+  if (not main_ctrl_loop.schedule(
+          [this, accepted, request = e2_ric_service_update_message{}](coro_context<async_task<void>>& ctx) mutable {
+            CORO_BEGIN(ctx);
+            if (stopped or not ric_connected) {
+              CORO_EARLY_RETURN();
+            }
+            request = make_service_update(accepted);
+            CORO_AWAIT(e2ap->handle_ric_service_update_request(request));
+            CORO_RETURN();
+          })) {
+    logger.error("Failed to schedule the RIC Service Update that answers a RIC Service Query");
+  }
+}
+
 async_task<void> e2_entity::disconnect_ric()
 {
-  return launch_async<ric_connection_removal_routine>(*e2ap, *subscription_mngr, ric_connected, logger);
+  return launch_async<ric_connection_removal_routine>(
+      *e2ap, *subscription_mngr, ric_connected, cfg.e2_removal_on_stop, logger);
 }
 
 void e2_entity::reconnect_to_ric()

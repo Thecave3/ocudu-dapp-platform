@@ -14,14 +14,27 @@ using namespace asn1::e2ap;
 e2ap_indication_sender::e2ap_indication_sender(e2_message_notifier&          notif_,
                                                const e2_subscription_info_t& subscription_info_,
                                                const ric_action_t&           action_,
-                                               ocudulog::basic_logger&       logger_) :
+                                               ocudulog::basic_logger&       logger_,
+                                               e2_subscription_end_notifier* end_notifier_) :
   notifier(notif_),
   request_id(subscription_info_.request_id),
   ran_function_id(subscription_info_.ran_function_id),
   ric_action_id(action_.ric_action_id),
   logger(logger_),
-  counter(subscription_info_.counter)
+  counter(subscription_info_.counter),
+  end_notifier(end_notifier_)
 {
+}
+
+void e2ap_indication_sender::end_reports(const cause_c& cause) noexcept
+{
+  logger.warning("The service model can no longer serve action {} of subscription (Requestor: {}, Instance: {})",
+                 ric_action_id,
+                 request_id.ric_requestor_id,
+                 request_id.ric_instance_id);
+  if (end_notifier != nullptr) {
+    end_notifier->on_action_ended(request_id, ric_action_id, cause);
+  }
 }
 
 void e2ap_indication_sender::count_dropped() noexcept
@@ -77,6 +90,12 @@ void e2ap_indication_procedure::operator()(coro_context<eager_async_task<void>>&
         subscription.report_period);
 
     CORO_AWAIT(transaction_sink);
+    if (subscription.reschedule and transaction_sink.protocol_transaction_failed() and
+        not transaction_sink.timeout_expired()) {
+      // The report period changed: the wait restarts with the new period.
+      subscription.reschedule = false;
+      continue;
+    }
     if (!transaction_sink.timeout_expired()) {
       logger.info("Subscription deleted");
       running = false;

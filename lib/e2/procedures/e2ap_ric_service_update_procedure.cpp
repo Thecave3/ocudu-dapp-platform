@@ -14,8 +14,14 @@ e2ap_ric_service_update_procedure::e2ap_ric_service_update_procedure(const e2_ri
                                                                      uint8_t                 transaction_id_,
                                                                      e2_message_notifier&    notif_,
                                                                      e2_event_manager&       ev_mng_,
+                                                                     e2sm_manager&           e2sm_mngr_,
                                                                      ocudulog::basic_logger& logger_) :
-  request(request_), transaction_id(transaction_id_), notifier(notif_), ev_mng(ev_mng_), logger(logger_)
+  request(request_),
+  transaction_id(transaction_id_),
+  notifier(notif_),
+  ev_mng(ev_mng_),
+  e2sm_mngr(e2sm_mngr_),
+  logger(logger_)
 {
 }
 
@@ -50,8 +56,28 @@ void e2ap_ric_service_update_procedure::operator()(coro_context<async_task<bool>
                      get_cause_str(rejected.value().ran_function_i_ecause_item().cause));
     }
   }
+  apply_accepted_functions();
   logger.info("\"{}\" finished successfully", name());
   CORO_RETURN(true);
+}
+
+void e2ap_ric_service_update_procedure::apply_accepted_functions()
+{
+  const ric_service_upd_ack_s& ack = transaction_sink.response();
+  if (ack->ran_functions_accepted_present) {
+    for (const auto& accepted : ack->ran_functions_accepted) {
+      uint16_t id = accepted.value().ran_function_id_item().ran_function_id;
+      for (const e2_ran_function_update& added : request.added) {
+        if (added.ran_function_id == id) {
+          e2sm_mngr.add_supported_ran_function(id, added.oid);
+          logger.info("The RIC accepted the added RAN function {} with OID {}", id, added.oid);
+        }
+      }
+    }
+  }
+  for (const e2_ran_function_id_revision& deleted : request.deleted) {
+    e2sm_mngr.remove_supported_ran_function(deleted.ran_function_id);
+  }
 }
 
 void e2ap_ric_service_update_procedure::send_ric_service_update()
@@ -61,18 +87,39 @@ void e2ap_ric_service_update_procedure::send_ric_service_update()
   msg.pdu.init_msg().load_info_obj(ASN1_E2AP_ID_RIC_SERVICE_UPD);
   ric_service_upd_s& update              = msg.pdu.init_msg().value.ric_service_upd();
   update->transaction_id                 = transaction_id;
-  update->ran_functions_modified_present = true;
-  update->ran_functions_modified.resize(request.modified.size());
-  for (unsigned i = 0, e = request.modified.size(); i != e; ++i) {
-    update->ran_functions_modified[i].load_info_obj(ASN1_E2AP_ID_RAN_FUNCTION_ITEM);
-    ran_function_item_s& item    = update->ran_functions_modified[i].value().ran_function_item();
-    item.ran_function_id         = request.modified[i].ran_function_id;
-    item.ran_function_revision   = request.modified[i].revision;
-    item.ran_function_definition = request.modified[i].definition.copy();
-    item.ran_function_o_id.from_string(request.modified[i].oid);
+  auto fill_functions = [](ran_functions_list_l& list, const std::vector<e2_ran_function_update>& functions) {
+    list.resize(functions.size());
+    for (unsigned i = 0, e = functions.size(); i != e; ++i) {
+      list[i].load_info_obj(ASN1_E2AP_ID_RAN_FUNCTION_ITEM);
+      ran_function_item_s& item    = list[i].value().ran_function_item();
+      item.ran_function_id         = functions[i].ran_function_id;
+      item.ran_function_revision   = functions[i].revision;
+      item.ran_function_definition = functions[i].definition.copy();
+      item.ran_function_o_id.from_string(functions[i].oid);
+    }
+  };
+  if (not request.added.empty()) {
+    update->ran_functions_added_present = true;
+    fill_functions(update->ran_functions_added, request.added);
   }
-  logger.info("Sending RIC Service Update of {} modified RAN function(s), transaction id={}",
+  if (not request.modified.empty()) {
+    update->ran_functions_modified_present = true;
+    fill_functions(update->ran_functions_modified, request.modified);
+  }
+  if (not request.deleted.empty()) {
+    update->ran_functions_deleted_present = true;
+    update->ran_functions_deleted.resize(request.deleted.size());
+    for (unsigned i = 0, e = request.deleted.size(); i != e; ++i) {
+      update->ran_functions_deleted[i].load_info_obj(ASN1_E2AP_ID_RAN_FUNCTION_ID_ITEM);
+      ran_function_id_item_s& item = update->ran_functions_deleted[i].value().ran_function_id_item();
+      item.ran_function_id         = request.deleted[i].ran_function_id;
+      item.ran_function_revision   = request.deleted[i].revision;
+    }
+  }
+  logger.info("Sending RIC Service Update of {} added, {} modified and {} deleted RAN function(s), transaction id={}",
+              request.added.size(),
               request.modified.size(),
+              request.deleted.size(),
               transaction_id);
   notifier.on_new_message(msg);
 }

@@ -32,6 +32,8 @@ public:
 
   void on_new_message(const e2_message& msg) override { msg_handler.handle_message(msg); }
 
+  void on_undecodable_message() override { msg_handler.handle_undecodable_message(); }
+
 private:
   e2_message_handler&   msg_handler;
   std::function<void()> on_connection_loss;

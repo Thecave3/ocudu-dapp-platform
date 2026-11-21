@@ -148,6 +148,11 @@ target_link_libraries(e2sm_core_adapter_test ocudu_e2 ocudu_ran_function_core oc
 target_include_directories(e2sm_core_adapter_test PRIVATE ${CMAKE_SOURCE_DIR})
 gtest_discover_tests(e2sm_core_adapter_test)
 
+add_executable(e2ap_procedures_test e2ap_procedures_test.cpp)
+target_link_libraries(e2ap_procedures_test ocudu_e2 ocudu_ran_function_core ocudu_support ocudulog e2ap_asn1 ocudu_ran e2_test_helpers GTest::gtest GTest::gtest_main)
+target_include_directories(e2ap_procedures_test PRIVATE ${CMAKE_SOURCE_DIR})
+gtest_discover_tests(e2ap_procedures_test)
+
 if (TARGET ocudu_e3_core_function)
   add_executable(kpm_function_core_test kpm_function_core_test.cpp)
   target_link_libraries(kpm_function_core_test ocudu_e2 ocudu_e3_core_function ocudu_ran_function_core ocudu_slot_control ocudu_support ocudulog e2ap_asn1 e2sm_llc_asn1 ocudu_ran e2_test_helpers GTest::gtest GTest::gtest_main)

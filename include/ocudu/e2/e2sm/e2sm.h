@@ -147,6 +147,11 @@ public:
   virtual void send_report(const byte_buffer& ind_hdr, const byte_buffer& ind_msg) = 0;
   /// Counts a report that the service model made and could not hand to the E2 executor. Safe from any thread.
   virtual void count_dropped() noexcept {}
+  /// \brief Tells that the service model can no longer serve the action. Safe from any thread.
+  ///
+  /// The E2 node removes the action, or the whole subscription if no action is left, and asks the Near-RT RIC to do the
+  /// same. The report service of the action is destroyed later, on the E2 executor.
+  virtual void end_reports(const asn1::e2ap::cause_c& cause) noexcept {}
 };
 
 class e2sm_report_service

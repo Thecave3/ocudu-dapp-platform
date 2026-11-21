@@ -27,8 +27,12 @@ public:
 
   async_task<std::vector<e2_node_component_config>> get_configs() override;
   void                                              on_timeout() override;
+  void                                              set_update_handler(update_handler handler_) override;
 
-  /// Called by protocol adapters (from any thread); dispatches to e2_exec before storing.
+  /// \brief Called by protocol adapters (from any thread); dispatches to e2_exec before storing.
+  ///
+  /// A configuration delivered after the collection completed replaces the configuration of the same component, or
+  /// adds the component, for later E2 Setups, and goes to the update handler.
   /// \param iface_type    Protocol interface that completed setup.
   /// \param req           Packed setup-request PDU bytes.
   /// \param resp          Packed setup-response PDU bytes.
@@ -42,8 +46,14 @@ private:
   task_executor& e2_exec;
   size_t         expected;
 
+  /// Stores a configuration delivered after the collection completed.
+  void handle_late_config(e2_node_component_config cfg);
+
   // Only accessed on e2_exec thread.
   std::vector<e2_node_component_config>               collected;
+  /// Configurations in force, one per component.
+  std::vector<e2_node_component_config>               current;
+  update_handler                                      handler;
   manual_event<std::vector<e2_node_component_config>> event;
 };
 

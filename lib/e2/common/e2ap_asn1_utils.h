@@ -24,6 +24,19 @@ inline expected<uint8_t> get_transaction_id(const asn1::e2ap::init_msg_s& out)
       return out.value.e2_removal_request()->transaction_id;
     case e2ap_elem_procs_o::init_msg_c::types_opts::ric_service_upd:
       return out.value.ric_service_upd()->transaction_id;
+    case e2ap_elem_procs_o::init_msg_c::types_opts::ric_service_query:
+      return out.value.ric_service_query()->transaction_id;
+    case e2ap_elem_procs_o::init_msg_c::types_opts::reset_request:
+      return out.value.reset_request()->transaction_id;
+    case e2ap_elem_procs_o::init_msg_c::types_opts::e2node_cfg_upd:
+      return out.value.e2node_cfg_upd()->transaction_id;
+    case e2ap_elem_procs_o::init_msg_c::types_opts::e2conn_upd:
+      return out.value.e2conn_upd()->transaction_id;
+    case e2ap_elem_procs_o::init_msg_c::types_opts::error_ind:
+      if (out.value.error_ind()->transaction_id_present) {
+        return out.value.error_ind()->transaction_id;
+      }
+      break;
     default:
       break;
   }
@@ -41,6 +54,12 @@ inline expected<uint8_t> get_transaction_id(const asn1::e2ap::successful_outcome
       return out.value.e2_removal_resp()->transaction_id;
     case e2ap_elem_procs_o::successful_outcome_c::types_opts::ric_service_upd_ack:
       return out.value.ric_service_upd_ack()->transaction_id;
+    case e2ap_elem_procs_o::successful_outcome_c::types_opts::reset_resp:
+      return out.value.reset_resp()->transaction_id;
+    case e2ap_elem_procs_o::successful_outcome_c::types_opts::e2node_cfg_upd_ack:
+      return out.value.e2node_cfg_upd_ack()->transaction_id;
+    case e2ap_elem_procs_o::successful_outcome_c::types_opts::e2conn_upd_ack:
+      return out.value.e2conn_upd_ack()->transaction_id;
     default:
       break;
   }
@@ -58,6 +77,10 @@ inline expected<uint8_t> get_transaction_id(const asn1::e2ap::unsuccessful_outco
       return out.value.e2_removal_fail()->transaction_id;
     case e2ap_elem_procs_o::unsuccessful_outcome_c::types_opts::ric_service_upd_fail:
       return out.value.ric_service_upd_fail()->transaction_id;
+    case e2ap_elem_procs_o::unsuccessful_outcome_c::types_opts::e2node_cfg_upd_fail:
+      return out.value.e2node_cfg_upd_fail()->transaction_id;
+    case e2ap_elem_procs_o::unsuccessful_outcome_c::types_opts::e2conn_upd_fail:
+      return out.value.e2conn_upd_fail()->transaction_id;
     default:
       break;
   }

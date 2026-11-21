@@ -18,6 +18,9 @@ public:
 
   /// Handle the incoming E2 message.
   virtual void handle_message(const e2_message& msg) = 0;
+
+  /// Handle an E2AP PDU that was received and could not be decoded (transfer syntax error).
+  virtual void handle_undecodable_message() {}
 };
 
 /// Interface used by E2 to inform about events.
@@ -36,6 +39,9 @@ public:
 
   /// This callback is invoked on each received E2 message.
   virtual void on_new_message(const e2_message& msg) = 0;
+
+  /// This callback is invoked on each received E2AP PDU that could not be decoded.
+  virtual void on_undecodable_message() {}
 };
 
 class e2_connection_manager
@@ -66,9 +72,18 @@ public:
   virtual void start()    = 0;
   virtual void stop()     = 0;
 
-  /// \brief Sends a RIC SERVICE UPDATE with the modified RAN functions and awaits the answer of the RIC.
+  /// \brief Sends a RIC SERVICE UPDATE with the added, modified and deleted RAN functions and awaits the answer of the
+  /// RIC. The RAN functions that the RIC accepts serve subscriptions; the deleted ones no longer do.
   /// \return Returns true if the RIC acknowledged the update.
   virtual async_task<bool> handle_ric_service_update_request(const e2_ric_service_update_message& request) = 0;
+
+  /// \brief Removes every subscription, sends a RESET REQUEST and awaits the answer of the RIC.
+  /// \return Returns true if the RIC answered with a RESET RESPONSE.
+  virtual async_task<bool> handle_e2_node_initiated_reset(const asn1::e2ap::cause_c& cause) = 0;
+
+  /// \brief Sends an E2 NODE CONFIGURATION UPDATE and awaits the answer of the RIC.
+  /// \return Returns true if the RIC acknowledged the update.
+  virtual async_task<bool> handle_e2_node_configuration_update(const e2_node_configuration_update_message& request) = 0;
 };
 
 /// E2AP notifier to the E2 Agent.
@@ -79,6 +94,13 @@ public:
 
   /// \brief Notify that the TNL connection to the RIC was lost.
   virtual void on_e2_disconnection() = 0;
+
+  /// \brief Notifies a RIC SERVICE QUERY: the E2 node answers with a RIC SERVICE UPDATE of the differences between
+  /// its RAN functions and the given RAN functions that the RIC has accepted.
+  virtual void on_ric_service_query(const std::vector<e2_ran_function_id_revision>& accepted) {}
+
+  /// \brief Notifies that the RIC removed the E2 interface: the node does not connect to the RIC again by itself.
+  virtual void on_e2_removal_by_ric() {}
 };
 
 /// \brief Public interface for a E2 Agent instance.
