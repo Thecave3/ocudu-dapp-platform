@@ -22,11 +22,9 @@ namespace ocudu {
 /// \param[out] grid Resource grid writer interface.
 /// \param[out] dmrs DM-RS PDSCH processor interface.
 /// \param[in]  pdu  Provides the PDSCH processor PDU.
-inline void
-pdsch_process_dmrs(resource_grid_writer& grid, dmrs_pdsch_processor& dmrs, const pdsch_processor::pdu_t& pdu)
+/// Builds the DM-RS configuration of a PDSCH transmission.
+inline dmrs_pdsch_processor::config_t make_pdsch_dmrs_config(const pdsch_processor::pdu_t& pdu)
 {
-  trace_point process_dmrs_tp = l1_dl_tracer.now();
-
   crb_bitmap rb_mask_bitset = pdu.freq_alloc.get_crb_mask(pdu.bwp_start_rb, pdu.bwp_size_rb);
 
   // Select the DM-RS reference point.
@@ -35,22 +33,25 @@ pdsch_process_dmrs(resource_grid_writer& grid, dmrs_pdsch_processor& dmrs, const
     dmrs_reference_point_k_rb = pdu.bwp_start_rb;
   }
 
-  // Prepare DM-RS configuration.
-  dmrs_pdsch_processor::config_t dmrs_config = {
-      .slot                      = pdu.slot,
-      .reference_point_k_rb      = dmrs_reference_point_k_rb,
-      .type                      = pdu.dmrs,
-      .scrambling_id             = pdu.scrambling_id,
-      .n_scid                    = pdu.n_scid,
-      .amplitude                 = convert_dB_to_amplitude(-pdu.ratio_pdsch_dmrs_to_sss_dB),
-      .symbols_mask              = pdu.dmrs_symbol_mask,
-      .rb_mask                   = rb_mask_bitset,
-      .dmrs_ports                = pdu.dmrs_ports,
-      .precoding_and_beamforming = pdu.precoding_and_beamforming,
-  };
+  return {.slot                      = pdu.slot,
+          .reference_point_k_rb      = dmrs_reference_point_k_rb,
+          .type                      = pdu.dmrs,
+          .scrambling_id             = pdu.scrambling_id,
+          .n_scid                    = pdu.n_scid,
+          .amplitude                 = convert_dB_to_amplitude(-pdu.ratio_pdsch_dmrs_to_sss_dB),
+          .symbols_mask              = pdu.dmrs_symbol_mask,
+          .rb_mask                   = rb_mask_bitset,
+          .dmrs_ports                = pdu.dmrs_ports,
+          .precoding_and_beamforming = pdu.precoding_and_beamforming};
+}
+
+inline void
+pdsch_process_dmrs(resource_grid_writer& grid, dmrs_pdsch_processor& dmrs, const pdsch_processor::pdu_t& pdu)
+{
+  trace_point process_dmrs_tp = l1_dl_tracer.now();
 
   // Put DM-RS.
-  dmrs.map(grid, dmrs_config);
+  dmrs.map(grid, make_pdsch_dmrs_config(pdu));
 
   l1_dl_tracer << trace_event("process_dmrs", process_dmrs_tp);
 }

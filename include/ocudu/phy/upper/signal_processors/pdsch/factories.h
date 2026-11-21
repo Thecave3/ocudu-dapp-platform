@@ -22,4 +22,13 @@ std::shared_ptr<dmrs_pdsch_processor_factory>
 create_dmrs_pdsch_processor_factory_sw(std::shared_ptr<pseudo_random_generator_factory> prg_factory,
                                        std::shared_ptr<resource_grid_mapper_factory>    rg_mapper_factory);
 
+/// \brief Creates a factory of PDSCH DM-RS processors that generate and map on a CUDA device.
+///
+/// The processors write grids with a device destination and fall back to a processor of \c host_factory for any
+/// other grid or transmission. OCUDU_PDSCH_DMRS_GPU=0 makes the factory return \c host_factory itself. Returns
+/// \c host_factory when the build has no CUDA support.
+std::shared_ptr<dmrs_pdsch_processor_factory>
+create_dmrs_pdsch_processor_factory_cuda(std::shared_ptr<dmrs_pdsch_processor_factory> host_factory,
+                                         int                                           nvcuda_device_id);
+
 } // namespace ocudu

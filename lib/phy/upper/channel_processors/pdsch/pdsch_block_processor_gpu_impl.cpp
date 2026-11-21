@@ -7,10 +7,14 @@
 #include "../../phy_acceleration_runtime_options.h"
 #include "cuda/cuda_rt_utils.h"
 #include "cuda/pdsch_resource_grid_mapper_cuda.h"
+#include "ocudu/ocudulog/ocudulog.h"
 #include "ocudu/phy/upper/channel_coding/ldpc/ldpc_segmenter_buffer.h"
 #include "ocudu/ran/cyclic_prefix.h"
 #include "ocudu/ran/resource_block.h"
+#include "ocudu/support/error_handling.h"
 #include "ocudu/support/ocudu_assert.h"
+#include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -105,6 +109,19 @@ bool is_encode_cache_disabled()
   return disabled;
 }
 
+/// \brief Returns true unless OCUDU_PDSCH_DEVICE_PRECODING is set to 0.
+///
+/// When disabled, PDSCH with a precoding matrix other than a single real weight is mapped by the host mapper, which
+/// precodes it, rather than by the precoded device mappers.
+bool is_device_precoding_enabled()
+{
+  static const bool enabled = []() {
+    const char* value = std::getenv("OCUDU_PDSCH_DEVICE_PRECODING");
+    return (value == nullptr) || (std::strcmp(value, "0") != 0);
+  }();
+  return enabled;
+}
+
 bool is_gpu_mapper_disabled(int device_id)
 {
   static const bool disabled = [device_id]() {
@@ -164,11 +181,20 @@ bool is_direct_grid_encode_enabled()
   return enabled;
 }
 
+/// CB batches produced by the host fallback, over all instances.
+std::atomic<uint64_t> nof_host_fallbacks = {0};
+
 } // namespace
 
-pdsch_block_processor_gpu_impl::pdsch_block_processor_gpu_impl(std::unique_ptr<pdsch_tb_encoder_gpu> tb_encoder_,
-                                                               int                                   nvcuda_device_id) :
-  tb_encoder(std::move(tb_encoder_)), device_id_(nvcuda_device_id)
+uint64_t pdsch_block_processor_gpu_impl::get_nof_host_fallbacks()
+{
+  return nof_host_fallbacks.load(std::memory_order_relaxed);
+}
+
+pdsch_block_processor_gpu_impl::pdsch_block_processor_gpu_impl(std::unique_ptr<pdsch_tb_encoder_gpu>  tb_encoder_,
+                                                               int                                    nvcuda_device_id,
+                                                               std::unique_ptr<pdsch_block_processor> host_fallback_) :
+  tb_encoder(std::move(tb_encoder_)), device_id_(nvcuda_device_id), host_fallback(std::move(host_fallback_))
 {
   ocudu_assert(tb_encoder, "Invalid GPU TB encoder.");
   ocudu_assert(tb_encoder->is_gpu_available(), "GPU not available.");
@@ -229,6 +255,7 @@ pdsch_block_processor_gpu_impl::configure_new_transmission(span<const uint8_t>  
                                                            unsigned                     cb_batch_len)
 {
   // Store configuration for deferred processing.
+  current_config  = config;
   transport_block = data;
   segment_buffer  = &segment_buffer_;
   modulation      = config.modulation;
@@ -253,6 +280,7 @@ pdsch_block_processor_gpu_impl::configure_new_transmission(span<const uint8_t>  
   current_slice_symbol_offset     = 0;
   current_slice_uses_symbol_cache = false;
   device_grid_mapping_requested   = false;
+  host_fallback_active            = false;
 
   const unsigned mod_order = get_bits_per_symbol(modulation);
   for (unsigned cb = start_i_cb; cb <= last_i_cb; ++cb) {
@@ -277,6 +305,45 @@ bool pdsch_block_processor_gpu_impl::supports_device_grid_mapping() const
 
 bool pdsch_block_processor_gpu_impl::map_to_device_grid(span<const uint32_t>           re_offsets,
                                                         void*                          d_grid_bf16,
+                                                        span<const unsigned>           grid_ports,
+                                                        unsigned                       mapped_nof_layers,
+                                                        unsigned                       nof_grid_re_per_port,
+                                                        const precoding_weight_matrix& weights)
+{
+  unsigned mapped_nof_ports = grid_ports.size();
+  if ((mapped_nof_ports == 0) || (mapped_nof_ports > PDSCH_PRECODING_MAX_PORTS)) {
+    return false;
+  }
+
+  // Ports that already sit at their position in the grid are mapped in place, and so is the scratch grid.
+  bool ports_in_order = true;
+  for (unsigned i_port = 0; i_port != mapped_nof_ports; ++i_port) {
+    ports_in_order = ports_in_order && (grid_ports[i_port] == i_port);
+  }
+  if (ports_in_order || (d_grid_bf16 == nullptr)) {
+    return map_ports_in_order(
+        re_offsets, d_grid_bf16, mapped_nof_ports, mapped_nof_layers, nof_grid_re_per_port, weights);
+  }
+
+  // Otherwise, map the ports in order into the scratch grid, then place each one in its grid port. The scratch grid
+  // has the same layout as the destination, so the RE offsets apply to both.
+  if (!map_ports_in_order(re_offsets, nullptr, mapped_nof_ports, mapped_nof_layers, nof_grid_re_per_port, weights)) {
+    return false;
+  }
+  pdsch_grid_port_map port_map = {};
+  port_map.nof_ports           = mapped_nof_ports;
+  std::copy(grid_ports.begin(), grid_ports.end(), port_map.grid_ports);
+  return pdsch_place_ports_bf16_grid(static_cast<const uint16_t*>(d_mapper_grid_bf16),
+                                     static_cast<const uint32_t*>(d_mapper_re_offsets),
+                                     static_cast<uint16_t*>(d_grid_bf16),
+                                     re_offsets.size(),
+                                     nof_grid_re_per_port,
+                                     port_map,
+                                     get_device_grid_mapping_stream());
+}
+
+bool pdsch_block_processor_gpu_impl::map_ports_in_order(span<const uint32_t>           re_offsets,
+                                                        void*                          d_grid_bf16,
                                                         unsigned                       mapped_nof_ports,
                                                         unsigned                       mapped_nof_layers,
                                                         unsigned                       nof_grid_re_per_port,
@@ -291,6 +358,9 @@ bool pdsch_block_processor_gpu_impl::map_to_device_grid(span<const uint32_t>    
   // A single real weight keeps the scalar mappers. Any other matrix is applied in full, as the host precoder does.
   float                     weight_real    = 0.0F;
   bool                      scalar_weight  = get_scalar_weight(weights, weight_real);
+  if (!scalar_weight && !is_device_precoding_enabled()) {
+    return false;
+  }
   pdsch_precoding_weights_t device_weights = {};
   if (!scalar_weight) {
     device_weights = to_device_weights(weights);
@@ -418,6 +488,11 @@ bool pdsch_block_processor_gpu_impl::map_to_device_grid(span<const uint32_t>    
 
   if (!batch_processed) {
     process_batch_gpu();
+  }
+
+  // Symbols produced by the host fallback are not device resident: let the caller map them on the host.
+  if (host_fallback_active) {
+    return false;
   }
 
   bool timing_enabled = is_gpu_mapper_timing_enabled();
@@ -566,6 +641,12 @@ void pdsch_block_processor_gpu_impl::process_batch_gpu()
     // Cache-disabled reference path: preserve one encode/download per configured CB batch.
     tb_encoder->set_defer_symbol_download(device_grid_mapping_requested);
     unsigned result_symbols = tb_encoder->encode(transport_block, cfg);
+    if (first_symbol_offset + total_symbols > result_symbols) {
+      cached_encode_valid = false;
+      cached_symbols_left = 0;
+      process_batch_host_fallback();
+      return;
+    }
 
     ocudu_assert(first_symbol_offset + total_symbols <= result_symbols,
                  "GPU TB encoder returned {} symbols, but requested slice [{}:{})",
@@ -587,6 +668,13 @@ void pdsch_block_processor_gpu_impl::process_batch_gpu()
     // Encode entire TB on GPU (CRC + Segment + LDPC + RM + Scramble + Modulate).
     tb_encoder->set_defer_symbol_download(device_grid_mapping_requested);
     result_symbols = tb_encoder->encode(transport_block, cfg);
+    if (first_symbol_offset + total_symbols > result_symbols) {
+      // The GPU encoder rejected the transmission (zero symbols): never serve stale symbols.
+      cached_encode_valid = false;
+      cached_symbols_left = 0;
+      process_batch_host_fallback();
+      return;
+    }
 
     cached_symbols_buffer.resize(result_symbols);
     cached_symbols_host_valid = false;
@@ -619,6 +707,50 @@ void pdsch_block_processor_gpu_impl::process_batch_gpu()
   }
 
   batch_processed = true;
+}
+
+void pdsch_block_processor_gpu_impl::process_batch_host_fallback()
+{
+  if (!host_fallback) {
+    report_fatal_error("CUDA PDSCH: GPU encoder rejected the transmission (modulation={}, tbs={} bytes, layers={}) and "
+                       "no host fallback block processor is available",
+                       to_string(modulation),
+                       transport_block.size(),
+                       nof_layers);
+  }
+
+  nof_host_fallbacks.fetch_add(1, std::memory_order_relaxed);
+
+  static std::atomic<bool> warned = {false};
+  if (!warned.exchange(true)) {
+    ocudulog::fetch_basic_logger("PHY").warning(
+        "CUDA PDSCH: GPU encoder rejected a transmission (modulation={}, tbs={} bytes, layers={}); producing its "
+        "symbols on the host. Further fallbacks are not logged.",
+        to_string(modulation),
+        transport_block.size(),
+        nof_layers);
+  }
+
+  resource_grid_mapper::symbol_buffer& host_symbols = host_fallback->configure_new_transmission(
+      transport_block, codeword_index, current_config, *segment_buffer, start_i_cb, last_i_cb - start_i_cb + 1);
+
+  symbols_buffer.resize(total_symbols);
+  unsigned offset = 0;
+  while ((offset != total_symbols) && !host_symbols.empty()) {
+    unsigned          block_size = std::min(host_symbols.get_max_block_size(), total_symbols - offset);
+    span<const ci8_t> block      = host_symbols.pop_symbols(block_size);
+    std::copy(block.begin(), block.end(), symbols_buffer.begin() + offset);
+    offset += block_size;
+  }
+  ocudu_assert(offset == total_symbols,
+               "The host fallback produced {} symbols, but the CB batch has {}.",
+               offset,
+               total_symbols);
+
+  current_slice_symbol_offset     = 0;
+  current_slice_uses_symbol_cache = false;
+  host_fallback_active            = true;
+  batch_processed                 = true;
 }
 
 span<const ci8_t> pdsch_block_processor_gpu_impl::pop_symbols(unsigned block_size)

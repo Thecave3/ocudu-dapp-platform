@@ -111,6 +111,12 @@ private:
 
   /// Maps host-generated reference signals before any PDSCH data device-grid writes.
   bool map_reference_signals();
+  /// Maps the PT-RS when configured; false when no generator is available.
+  bool map_ptrs();
+  /// Maps the DM-RS; false when no generator is available.
+  bool map_dmrs();
+  /// True when the DM-RS generator writes the grid on the device, which must follow the host writes of the slot.
+  bool dmrs_maps_on_device();
 
   /// Creates reference signal tasks for host-only grids.
   void fork_reference_signal_tasks();
@@ -145,6 +151,8 @@ private:
   unsigned nof_cb_per_batch;
   /// Indicates whether the current transmission is concurrent (true) or not.
   bool async_proc = false;
+  /// Set when the DM-RS is mapped on the device after the asynchronous codeblock tasks complete.
+  bool map_dmrs_after_data = false;
   /// Indicates the number of codewords of the current transmission - one or two.
   uint8_t nof_codewords;
   /// PDSCH transmission allocation pattern.

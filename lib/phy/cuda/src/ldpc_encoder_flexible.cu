@@ -3953,6 +3953,26 @@ int ldpc_encoder_get_input_words(ldpc_encoder_handle_t handle) {
     return enc ? enc->input_words : 0;
 }
 
+nr_ldpc_status_t ldpc_encoder_get_graph(ldpc_encoder_handle_t handle, ldpc_encoder_graph_t* graph) {
+    FlexibleLdpcEncoder* enc = reinterpret_cast<FlexibleLdpcEncoder*>(handle);
+    if ((enc == nullptr) || (graph == nullptr) || (enc->d_row_ptr == nullptr) || (enc->d_col_idx == nullptr) ||
+        (enc->d_shifts == nullptr)) {
+        return NR_LDPC_ERROR_INVALID_CONFIG;
+    }
+    graph->d_row_ptr       = enc->d_row_ptr;
+    graph->d_col_idx       = enc->d_col_idx;
+    graph->d_shifts        = enc->d_shifts;
+    graph->base_graph      = enc->base_graph;
+    graph->lifting_set_idx = enc->lifting_set_idx;
+    graph->Z               = enc->Z;
+    graph->Kb              = enc->Kb;
+    graph->N               = enc->N;
+    graph->M               = enc->M;
+    graph->input_words     = enc->input_words;
+    graph->output_words    = enc->output_words;
+    return NR_LDPC_SUCCESS;
+}
+
 int ldpc_encoder_get_output_words(ldpc_encoder_handle_t handle) {
     FlexibleLdpcEncoder* enc = reinterpret_cast<FlexibleLdpcEncoder*>(handle);
     return enc ? enc->output_words : 0;

@@ -511,6 +511,8 @@ int main(int argc, char** argv)
   pdsch_pdu.ratio_pdsch_dmrs_to_sss_dB  = get_sch_to_dmrs_ratio_dB(nof_cdm_groups_without_data);
   pdsch_pdu.precoding_and_beamforming =
       precoding_beamforming_configuration::make_wideband(make_identity(test_nof_layers));
+  pdsch_pdu.dmrs_ports = dmrs_port_mask(DMRS_MAX_NPORTS);
+  pdsch_pdu.dmrs_ports.fill(0, pdsch_pdu.precoding_and_beamforming.get_nof_layers());
   pdsch_pdu.codewords.emplace_back(pdsch_processor::codeword_description{mcs_descr.modulation, 0, ldpc_base_graph});
 
   pdsch_notifier_adaptor pdsch_notifier;

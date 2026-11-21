@@ -53,6 +53,12 @@ public:
   /// \param [out] grid  Resource grid writer interface.
   /// \param [in] config PT-RS configuration.
   virtual void map(resource_grid_writer& grid, const config_t& config) = 0;
+
+  /// Tells whether map() would write the grid through its device mapping.
+  virtual bool maps_on_device(const resource_grid_writer& /*grid*/, const config_t& /*config*/) const
+  {
+    return false;
+  }
 };
 
 } // namespace ocudu

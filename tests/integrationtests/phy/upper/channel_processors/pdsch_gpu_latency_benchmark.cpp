@@ -187,6 +187,8 @@ pdsch_processor::pdu_t build_pdsch_pdu(const sch_mcs_description& mcs_descr,
   pdu.ratio_pdsch_data_to_sss_dB  = 0.0F;
   pdu.ratio_pdsch_dmrs_to_sss_dB  = get_sch_to_dmrs_ratio_dB(nof_cdm_groups_without_data);
   pdu.precoding_and_beamforming   = precoding_beamforming_configuration::make_wideband(make_identity(nof_layers));
+  pdu.dmrs_ports                  = dmrs_port_mask(DMRS_MAX_NPORTS);
+  pdu.dmrs_ports.fill(0, pdu.precoding_and_beamforming.get_nof_layers());
   pdu.codewords.emplace_back(pdsch_processor::codeword_description{
       mcs_descr.modulation, rv, get_ldpc_base_graph(mcs_descr.get_normalised_target_code_rate(), units::bits(tbs))});
 
@@ -379,14 +381,18 @@ public:
 
   bool map_to_device_grid(span<const uint32_t>           re_offsets,
                           void*                          d_grid_bf16,
-                          unsigned                       mapped_nof_ports,
+                          span<const unsigned>           grid_ports,
                           unsigned                       mapped_nof_layers,
                           unsigned                       nof_grid_re_per_port,
                           const precoding_weight_matrix& weights) override
   {
-    if (consumed || (d_symbols == nullptr) || (d_grid_bf16 == nullptr) || re_offsets.empty() ||
-        (mapped_nof_ports != nof_ports) || (mapped_nof_layers != nof_layers) ||
-        (re_offsets.size() * nof_layers != nof_symbols)) {
+    // The benchmark grid carries one port per antenna, in order.
+    bool ports_in_order = (grid_ports.size() == nof_ports);
+    for (unsigned i_port = 0; ports_in_order && (i_port != nof_ports); ++i_port) {
+      ports_in_order = (grid_ports[i_port] == i_port);
+    }
+    if (consumed || (d_symbols == nullptr) || (d_grid_bf16 == nullptr) || re_offsets.empty() || !ports_in_order ||
+        (mapped_nof_layers != nof_layers) || (re_offsets.size() * nof_layers != nof_symbols)) {
       return false;
     }
 
@@ -601,6 +607,8 @@ int main(int argc, char** argv)
                                                    nof_cdm_groups,
                                                    tbs);
       pdu.precoding_and_beamforming = precoding_beamforming_configuration::make_wideband(precoding_weights);
+      pdu.dmrs_ports                = dmrs_port_mask(DMRS_MAX_NPORTS);
+      pdu.dmrs_ports.fill(0, pdu.precoding_and_beamforming.get_nof_layers());
       pdus.push_back(std::move(pdu));
     }
 

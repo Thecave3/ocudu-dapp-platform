@@ -380,6 +380,7 @@ private:
         parent.log_host_access_failure("read");
         return symbols;
       }
+      parent.log_host_access_failure("read, served from the host snapshot");
       symb                      = symb.subspan(k_init, mask.size());
       const unsigned mask_count = mask.count();
       if (mask_count && mask.is_contiguous()) {
@@ -407,6 +408,7 @@ private:
         parent.log_host_access_failure("read");
         return symbols;
       }
+      parent.log_host_access_failure("read, served from the host snapshot");
       symb                      = symb.subspan(k_init, mask.size());
       const unsigned mask_count = mask.count();
       if (mask_count && mask.is_contiguous()) {
@@ -432,6 +434,7 @@ private:
         parent.log_host_access_failure("read");
         return;
       }
+      parent.log_host_access_failure("read, served from the host snapshot");
       if (stride == 1) {
         ocuduvec::convert(symbols, rg_symbol.subspan(k_init, symbols.size()));
       } else {
@@ -463,9 +466,8 @@ private:
         return resource_grid_reader_impl::get_view(port, l);
       }
       span<const cbf16_t> shadow = parent.host_snapshot_symbol(port, l);
-      if (shadow.empty()) {
-        parent.log_host_access_failure("read");
-      }
+      // A snapshot is not this slot's grid on a downlink or live grid: say so, since what it returns goes on air.
+      parent.log_host_access_failure(shadow.empty() ? "read" : "read, served from the host snapshot");
       return shadow;
     }
 
@@ -578,6 +580,15 @@ private:
       for (unsigned port = 0; port != parent.nof_ports; ++port) {
         mark_port_allocated(port);
       }
+      return true;
+    }
+
+    bool on_device_grid_mapping_enqueued(void* stream, const device_grid_mapping_region& region) override
+    {
+      if (!parent.record_device_mapping(stream)) {
+        return false;
+      }
+      mark_region_allocated(region);
       return true;
     }
 
