@@ -8,6 +8,7 @@
 #include <cstddef>
 #include <cstring>
 #include <new>
+#include <type_traits>
 
 using namespace ocudu;
 
@@ -170,9 +171,10 @@ void slot_cell_control_impl::unsubscribe_snapshot() noexcept
 
 void slot_cell_control_impl::subscribe_snapshot(slot_snapshot_detail detail) noexcept
 {
-  // The level is counted first: the scheduler reads it only when the snapshot is armed.
+  // The level is counted first: the scheduler reads it only when the snapshot is armed, and the release makes the level
+  // visible to a scheduler that sees the snapshot armed by this reader.
   detail_readers[static_cast<unsigned>(detail)].fetch_add(1, std::memory_order_relaxed);
-  snapshot_readers.fetch_add(1, std::memory_order_relaxed);
+  snapshot_readers.fetch_add(1, std::memory_order_release);
 }
 
 void slot_cell_control_impl::unsubscribe_snapshot(slot_snapshot_detail detail) noexcept
@@ -189,6 +191,25 @@ bool slot_cell_control_impl::read_snapshot(slot_snapshot& snapshot) const noexce
       return false;
     }
     if (read_snapshot(seq, snapshot)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+bool slot_cell_control_impl::read_sensing_state(slot_sensing_state& state) const noexcept
+{
+  static_assert(std::is_trivially_copyable_v<slot_sensing_state>, "the sensing state is copied bytewise");
+  for (unsigned attempt = 0; attempt != 8; ++attempt) {
+    const uint64_t before = sensing_seq.load(std::memory_order_acquire);
+    if ((before & 1U) != 0) {
+      continue;
+    }
+    // The scheduler may be changing the state: the count below rejects a torn copy.
+    racy_copy(&state, &sensing, sizeof(state));
+    // The check below must not run ahead of the copy. Pairs with the fence of change_sensing().
+    std::atomic_thread_fence(std::memory_order_acquire);
+    if (sensing_seq.load(std::memory_order_relaxed) == before) {
       return true;
     }
   }
@@ -249,6 +270,9 @@ bool slot_cell_control_impl::read_lower_layers_snapshot(uint64_t                
 
 slot_lower_layers_snapshot& slot_cell_control_impl::begin_lower_layers_snapshot() noexcept
 {
+  // The owner of the period creates the ring on its own thread before it stores the period, and
+  // lower_layers_snapshot_due() reads the period relaxed: this load makes the ring and its entries visible here.
+  (void)lower_layers_period.load(std::memory_order_acquire);
   slot_lower_layers_snapshot& entry =
       lower_layers_snapshots[(lower_layers_seq.load(std::memory_order_relaxed) + 1) & lower_layers_ring_mask];
   std::memset(static_cast<void*>(&entry), 0, offsetof(slot_lower_layers_snapshot, ues));
@@ -258,6 +282,9 @@ slot_lower_layers_snapshot& slot_cell_control_impl::begin_lower_layers_snapshot(
 void slot_cell_control_impl::commit_lower_layers_snapshot() noexcept
 {
   lower_layers_seq.store(lower_layers_seq.load(std::memory_order_relaxed) + 1);
+  // The next write to the entry of the oldest snapshot must not become visible before this publication, as in
+  // commit_snapshot(). Pairs with the fence of read_lower_layers_snapshot().
+  std::atomic_thread_fence(std::memory_order_release);
 }
 
 slot_snapshot& slot_cell_control_impl::begin_snapshot() noexcept

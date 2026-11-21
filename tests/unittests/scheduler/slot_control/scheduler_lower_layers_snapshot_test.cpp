@@ -59,6 +59,12 @@ protected:
     });
   }
 
+  ~scheduler_lower_layers_snapshot_test() override
+  {
+    // The simulator runs slots while it stops: its feedback does not reach the members of the test any more.
+    register_uci_handler([](uci_indication&) {});
+  }
+
   /// Adds a UE with the given DRBs. LCID 4 has the QoS of 5QI 9 and the other DRBs that of 5QI 1.
   rnti_t add_ue_with_drbs(std::initializer_list<lcid_t> drbs)
   {

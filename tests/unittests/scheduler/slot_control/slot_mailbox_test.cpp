@@ -1030,3 +1030,140 @@ TEST_F(slot_mailbox_test, control_applied_seam_states_the_kind_of_a_sensing_actu
   EXPECT_EQ(records.records[1].result, static_cast<uint8_t>(slot_actuation_result::reverted));
   EXPECT_EQ(records.records[1].slot_count, base + 5);
 }
+
+// The scheduler thread changes the sensing state while a reader on another thread copies it: every copy that the
+// reader accepts is one state, never a mix of two.
+TEST_F(slot_mailbox_test, sensing_state_reader_on_another_thread_never_sees_a_torn_state)
+{
+  // Every field of window g derives from g, the generation that applies it.
+  const auto ranges_of = [](uint64_t generation) { return 1U + static_cast<unsigned>(generation % 16); };
+  const auto range_of  = [](uint64_t generation, unsigned i) {
+    return quiet_prb_range{static_cast<uint16_t>((generation + i) % 200), static_cast<uint16_t>(1 + generation % 50)};
+  };
+
+  std::atomic<bool>     stop{false};
+  std::atomic<uint64_t> nof_reads{0};
+  std::atomic<uint64_t> nof_torn{0};
+  std::thread           reader([&]() {
+    slot_sensing_state state;
+    while (not stop.load(std::memory_order_relaxed)) {
+      if (not control.read_sensing_state(state) or state.generation == 0) {
+        continue;
+      }
+      const slot_quiet_window& window = state.quiet[0];
+      bool torn = window.applied != state.generation or window.nof_ranges != ranges_of(state.generation) or
+                  window.owner != static_cast<uint16_t>(state.generation);
+      for (unsigned i = 0; i < window.nof_ranges and i < MAX_QUIET_WINDOW_RANGES and not torn; ++i) {
+        const quiet_prb_range expected = range_of(state.generation, i);
+        torn = window.ranges[i].first_prb != expected.first_prb or window.ranges[i].nof_prbs != expected.nof_prbs;
+      }
+      if (torn) {
+        nof_torn.fetch_add(1, std::memory_order_relaxed);
+      }
+      nof_reads.fetch_add(1, std::memory_order_relaxed);
+    }
+  });
+
+  run_slot();
+  const auto deadline   = std::chrono::steady_clock::now() + std::chrono::milliseconds(300);
+  uint64_t   generation = 0;
+  while (std::chrono::steady_clock::now() < deadline or nof_reads.load() < 100) {
+    ++generation;
+    slot_actuation actuation;
+    actuation.request_id                    = generation;
+    actuation.target                        = slot_target::next();
+    actuation.kind                          = slot_actuation_kind::quiet_window;
+    actuation.quiet_window                  = {};
+    actuation.quiet_window.nof_ranges       = ranges_of(generation);
+    actuation.quiet_window.air_offset_slots = 4;
+    actuation.quiet_window.owner            = static_cast<uint16_t>(generation);
+    for (unsigned i = 0; i != actuation.quiet_window.nof_ranges; ++i) {
+      actuation.quiet_window.ranges[i] = range_of(generation, i);
+    }
+    const slot_submit_status status = control.submit(client, actuation).status;
+    EXPECT_EQ(status, slot_submit_status::queued);
+    if (status != slot_submit_status::queued) {
+      break;
+    }
+    run_slot();
+    poll();
+  }
+  stop.store(true);
+  reader.join();
+
+  slot_sensing_state state;
+  ASSERT_TRUE(control.read_sensing_state(state));
+  EXPECT_EQ(state.generation, generation);
+  EXPECT_GE(nof_reads.load(), 100U);
+  EXPECT_EQ(nof_torn.load(), 0U);
+}
+
+// A client that polls while the scheduler applies a replacing actuation (another controller of the same core, on its
+// own thread) must not learn that the actuation in force was superseded before the replacement is applied: it would
+// then report the state that the timed actuation replaced, which is not in force.
+TEST(slot_mailbox_order_test, superseded_is_reported_once_the_replacement_is_applied)
+{
+  /// Handler that polls the outcomes of the client while it applies an actuation, as a poll on another thread can.
+  struct polling_handler final : slot_actuation_handler {
+    slot_actuation_result apply(const slot_actuation& actuation) noexcept override
+    {
+      slot_actuation_outcome outcomes[8];
+      const size_t           count = control->poll_outcomes(client, outcomes);
+      for (size_t i = 0; i != count; ++i) {
+        seen_during_apply.push_back({actuation.request_id, outcomes[i].request_id, outcomes[i].result});
+      }
+      return slot_actuation_result::applied;
+    }
+    void capture(slot_actuation_kind kind, slot_actuation& baseline) noexcept override
+    {
+      baseline                             = slot_actuation{};
+      baseline.kind                        = kind;
+      baseline.slice_allocation.nof_slices = 1;
+    }
+
+    struct seen_outcome {
+      uint64_t              applying;
+      uint64_t              request_id;
+      slot_actuation_result result;
+    };
+    slot_cell_control_impl*   control = nullptr;
+    slot_mailbox_client_id    client  = no_slot_mailbox_client;
+    std::vector<seen_outcome> seen_during_apply;
+  };
+
+  auto                   control = std::make_unique<slot_cell_control_impl>(to_du_cell_index(0));
+  polling_handler        handler;
+  slot_point_extended    slot{slot_point{1, 0, 0}, 0};
+  slot_mailbox_client_id client = control->open_mailbox_client();
+  handler.control               = control.get();
+  handler.client                = client;
+  control->on_slot_start(slot, std::chrono::steady_clock::now(), handler);
+
+  // A timed actuation, another timed one before it expires (2 supersedes 1), then a persistent one (3 supersedes 2).
+  ASSERT_EQ(control->submit(client, make_actuation(1, 60, slot_target::after(1), 10)).status,
+            slot_submit_status::queued);
+  ASSERT_EQ(control->submit(client, make_actuation(2, 61, slot_target::after(2), 10)).status,
+            slot_submit_status::queued);
+  ASSERT_EQ(control->submit(client, make_actuation(3, 62, slot_target::after(3))).status, slot_submit_status::queued);
+  for (unsigned i = 0; i != 4; ++i) {
+    slot += 1;
+    control->on_slot_start(slot, std::chrono::steady_clock::now(), handler);
+  }
+
+  using r = slot_actuation_result;
+  std::vector<std::pair<uint64_t, r>> seen;
+  for (const auto& outcome : handler.seen_during_apply) {
+    EXPECT_FALSE(outcome.result == r::superseded and outcome.request_id + 1 == outcome.applying)
+        << "request " << outcome.request_id << " reported superseded while request " << outcome.applying
+        << " was being applied";
+    seen.emplace_back(outcome.request_id, outcome.result);
+  }
+  slot_actuation_outcome outcomes[8];
+  const size_t           count = control->poll_outcomes(client, outcomes);
+  for (size_t i = 0; i != count; ++i) {
+    seen.emplace_back(outcomes[i].request_id, outcomes[i].result);
+  }
+  EXPECT_EQ(seen,
+            (std::vector<std::pair<uint64_t, r>>{
+                {1, r::applied}, {1, r::superseded}, {2, r::applied}, {2, r::superseded}, {3, r::applied}}));
+}

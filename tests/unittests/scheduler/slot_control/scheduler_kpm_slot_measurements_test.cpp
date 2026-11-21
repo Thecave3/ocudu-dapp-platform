@@ -273,6 +273,8 @@ protected:
 
   ~scheduler_kpm_slot_test() override
   {
+    // The simulator runs slots while it stops: its feedback does not reach the members of the test any more.
+    register_uci_handler([](uci_indication&) {});
     e2agent.reset();
     ocudulog::flush();
   }

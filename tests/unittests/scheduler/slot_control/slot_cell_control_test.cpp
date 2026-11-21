@@ -238,6 +238,48 @@ TEST(slot_cell_control_test, the_writer_writes_the_highest_level_that_a_reader_n
   EXPECT_EQ(control.snapshot_detail(), slot_snapshot_detail::summary);
 }
 
+// A reader subscribes on its own thread while the scheduler checks every slot whether the snapshot is armed: the
+// first snapshot that the scheduler writes for the reader has the level that the reader asked for.
+TEST(slot_cell_control_test, the_writer_sees_the_level_of_a_reader_from_its_first_snapshot)
+{
+  slot_cell_control_impl control(to_du_cell_index(0));
+  std::atomic<unsigned>  acknowledged{0};
+  std::atomic<bool>      stop{false};
+  std::thread            subscriber([&]() {
+    for (unsigned round = 1; not stop.load(std::memory_order_relaxed); ++round) {
+      control.subscribe_snapshot(slot_snapshot_detail::full);
+      while (acknowledged.load(std::memory_order_acquire) != 2 * round - 1 and not stop.load()) {
+      }
+      control.unsubscribe_snapshot(slot_snapshot_detail::full);
+      while (acknowledged.load(std::memory_order_acquire) != 2 * round and not stop.load()) {
+      }
+    }
+  });
+
+  uint64_t   nof_rounds = 0;
+  uint64_t   nof_lower  = 0;
+  const auto deadline   = now() + std::chrono::milliseconds(300);
+  while (now() < deadline) {
+    // The slots of the scheduler, which looks at the level only when the snapshot is armed.
+    while (not control.snapshot_armed() and now() < deadline) {
+    }
+    if (not control.snapshot_armed()) {
+      break;
+    }
+    nof_lower += control.snapshot_detail() != slot_snapshot_detail::full ? 1 : 0;
+    acknowledged.fetch_add(1, std::memory_order_release);
+    while (control.snapshot_armed() and now() < deadline) {
+    }
+    acknowledged.fetch_add(1, std::memory_order_release);
+    ++nof_rounds;
+  }
+  stop.store(true);
+  subscriber.join();
+
+  EXPECT_GE(nof_rounds, 100U);
+  EXPECT_EQ(nof_lower, 0U);
+}
+
 TEST(slot_cell_control_test, reader_gets_the_last_committed_snapshot)
 {
   auto                    owner   = std::make_unique<slot_cell_control_impl>(to_du_cell_index(0));
@@ -444,6 +486,135 @@ TEST(slot_cell_control_test, reader_at_full_speed_never_sees_a_torn_snapshot)
   EXPECT_GE(nof_reads.load(), 100U);
   EXPECT_EQ(nof_torn.load(), 0U);
   EXPECT_EQ(nof_backwards.load(), 0U);
+}
+
+// The owner of the period creates the ring of the lower layers snapshots on its own thread while the scheduler runs
+// its slots: the scheduler writes its first snapshot into the ring as constructed, and the owner reads it back.
+TEST(slot_cell_control_test, lower_layers_ring_that_another_thread_creates_is_visible_to_the_scheduler)
+{
+  for (unsigned round = 0; round != 50; ++round) {
+    auto                    owner   = std::make_unique<slot_cell_control_impl>(to_du_cell_index(0));
+    slot_cell_control_impl& control = *owner;
+    slot_point_extended     slot{slot_point{1, 0, 0}, 0};
+    control.on_slot_start(slot, now(), no_actuation);
+
+    std::thread subscriber([&control]() { ASSERT_TRUE(control.set_lower_layers_snapshot_period(1)); });
+    const auto  deadline = now() + std::chrono::seconds(5);
+    while (control.nof_lower_layers_snapshots() == 0 and now() < deadline) {
+      slot += 1;
+      control.on_slot_start(slot, now(), no_actuation);
+      if (control.lower_layers_snapshot_due()) {
+        slot_lower_layers_snapshot& snapshot = control.begin_lower_layers_snapshot();
+        snapshot.clock.slot_count            = control.current_slot_count();
+        snapshot.nof_ues                     = 1;
+        snapshot.ues[0].ue_index             = static_cast<uint16_t>(round);
+        control.commit_lower_layers_snapshot();
+      }
+    }
+    subscriber.join();
+
+    auto snapshot = std::make_unique<slot_lower_layers_snapshot>();
+    ASSERT_TRUE(control.read_lower_layers_snapshot(1, *snapshot));
+    EXPECT_EQ(snapshot->nof_ues, 1U);
+    EXPECT_EQ(snapshot->ues[0].ue_index, round);
+  }
+}
+
+// The scheduler starts slots back to back while a reader on another thread reads the clock: every reading that the
+// reader accepts is one slot, never the slot of one start with the count or the time of another.
+TEST(slot_cell_control_test, clock_reader_on_another_thread_never_sees_a_torn_reading)
+{
+  auto                    owner   = std::make_unique<slot_cell_control_impl>(to_du_cell_index(0));
+  slot_cell_control_impl& control = *owner;
+  std::atomic<bool>       stop{false};
+  std::atomic<uint64_t>   nof_reads{0};
+  std::atomic<uint64_t>   nof_torn{0};
+
+  // Start n is slot n of numerology 1 with count n, at n microseconds of the steady clock.
+  const std::chrono::steady_clock::time_point origin{};
+  const slot_point_extended                   first{slot_point{1, 0, 0}, 0};
+  std::thread                                 reader([&]() {
+    while (not stop.load(std::memory_order_relaxed)) {
+      slot_clock_reading reading;
+      if (not control.read_clock(reading)) {
+        continue;
+      }
+      const uint64_t n = reading.slot_count;
+      if (to_slot_point_extended(reading.slot) != first + static_cast<int>(n) or reading.monotonic_ns != n * 1000) {
+        nof_torn.fetch_add(1, std::memory_order_relaxed);
+      }
+      nof_reads.fetch_add(1, std::memory_order_relaxed);
+    }
+  });
+
+  // The scheduler starts far more than one slot per 500 us, which stresses the reader more than a live cell.
+  const auto deadline = now() + std::chrono::milliseconds(300);
+  uint64_t   n        = 0;
+  while (now() < deadline or nof_reads.load() < 100) {
+    control.on_slot_start(first + static_cast<int>(n), origin + std::chrono::microseconds(n), no_actuation);
+    ++n;
+  }
+  stop.store(true);
+  reader.join();
+
+  EXPECT_GE(nof_reads.load(), 100U);
+  EXPECT_EQ(nof_torn.load(), 0U);
+}
+
+// The scheduler writes lower layers snapshots back to back while a reader on another thread copies the oldest one
+// that it may still read, whose entry the scheduler overwrites next: every copy that the reader accepts is one
+// snapshot.
+TEST(slot_cell_control_test, lower_layers_reader_of_the_oldest_snapshot_never_sees_a_torn_snapshot)
+{
+  auto                    owner   = std::make_unique<slot_cell_control_impl>(to_du_cell_index(0));
+  slot_cell_control_impl& control = *owner;
+  ASSERT_TRUE(control.set_lower_layers_snapshot_period(1));
+  std::atomic<bool>     stop{false};
+  std::atomic<uint64_t> nof_reads{0};
+  std::atomic<uint64_t> nof_torn{0};
+
+  // Every field of snapshot n derives from n.
+  std::thread reader([&]() {
+    auto snapshot = std::make_unique<slot_lower_layers_snapshot>();
+    while (not stop.load(std::memory_order_relaxed)) {
+      const uint64_t last = control.nof_lower_layers_snapshots();
+      if (last < SLOT_LOWER_LAYERS_HISTORY) {
+        continue;
+      }
+      const uint64_t number = last - SLOT_LOWER_LAYERS_HISTORY + 1;
+      if (not control.read_lower_layers_snapshot(number, *snapshot)) {
+        continue;
+      }
+      bool torn = snapshot->clock.slot_count != number or snapshot->flags != static_cast<uint32_t>(number) or
+                  snapshot->nof_ues != 1 + number % MAX_SLOT_LOWER_LAYERS_UES;
+      for (unsigned i = 0; i < snapshot->nof_ues and not torn; ++i) {
+        torn = snapshot->ues[i].dl_harq_acks != static_cast<uint32_t>(number + i);
+      }
+      if (torn) {
+        nof_torn.fetch_add(1, std::memory_order_relaxed);
+      }
+      nof_reads.fetch_add(1, std::memory_order_relaxed);
+    }
+  });
+
+  const auto deadline = now() + std::chrono::milliseconds(300);
+  uint64_t   n        = 0;
+  while (now() < deadline or nof_reads.load() < 100) {
+    ++n;
+    slot_lower_layers_snapshot& snapshot = control.begin_lower_layers_snapshot();
+    snapshot.clock.slot_count            = n;
+    snapshot.flags                       = static_cast<uint32_t>(n);
+    snapshot.nof_ues                     = static_cast<uint16_t>(1 + n % MAX_SLOT_LOWER_LAYERS_UES);
+    for (unsigned i = 0; i != snapshot.nof_ues; ++i) {
+      snapshot.ues[i].dl_harq_acks = static_cast<uint32_t>(n + i);
+    }
+    control.commit_lower_layers_snapshot();
+  }
+  stop.store(true);
+  reader.join();
+
+  EXPECT_GE(nof_reads.load(), 100U);
+  EXPECT_EQ(nof_torn.load(), 0U);
 }
 
 } // namespace
