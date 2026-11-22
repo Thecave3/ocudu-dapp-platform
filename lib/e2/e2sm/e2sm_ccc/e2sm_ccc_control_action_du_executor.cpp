@@ -520,6 +520,9 @@ cause_opts::options to_cause(odu::du_cell_admin_state_response::result_t result)
       return cause_opts::incompatible_state;
     case odu::du_cell_admin_state_response::result_t::not_supported:
       return cause_opts::not_supported;
+    case odu::du_cell_admin_state_response::result_t::not_confirmed_by_cu:
+      // The cell took the state in the DU: the reports of the configuration state it.
+      return cause_opts::unspecified;
     default:
       break;
   }
@@ -654,6 +657,14 @@ e2sm_ccc_control_o_nr_cell_du_executor::execute_ric_control_action(const e2sm_ri
             logger.info("E2SM-CCC: O-NRCellDU administrativeState applied in {} us", admin_resp.duration.count());
           } else {
             result.cause.value = to_cause(admin_resp.result);
+            if (admin_resp.result == odu::du_cell_admin_state_response::result_t::not_confirmed_by_cu) {
+              logger.warning("E2SM-CCC: O-NRCellDU administrativeState of nci={:#x} is {} in the DU, and the CU-CP did "
+                             "not acknowledge the new service state of the cell",
+                             admin_req.nr_cgi.nci.value(),
+                             admin_resp.state == odu::du_cell_admin_state::locked          ? "LOCKED"
+                             : admin_resp.state == odu::du_cell_admin_state::shutting_down ? "SHUTTING DOWN"
+                                                                                           : "UNLOCKED");
+            }
           }
         }
       }

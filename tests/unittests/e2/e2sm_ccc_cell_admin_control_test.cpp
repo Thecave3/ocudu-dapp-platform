@@ -220,7 +220,8 @@ TEST_F(e2sm_ccc_cell_admin_control_test, the_refusal_of_the_du_is_the_cause_of_t
       {odu::du_cell_admin_state_response::result_t::incompatible_state, cause_opts::incompatible_state},
       {odu::du_cell_admin_state_response::result_t::no_such_cell, cause_opts::not_available},
       {odu::du_cell_admin_state_response::result_t::not_supported, cause_opts::not_supported},
-      {odu::du_cell_admin_state_response::result_t::failed, cause_opts::unspecified}};
+      {odu::du_cell_admin_state_response::result_t::failed, cause_opts::unspecified},
+      {odu::du_cell_admin_state_response::result_t::not_confirmed_by_cu, cause_opts::unspecified}};
   for (const auto& [result, cause] : results) {
     du_configurator.next_result = result;
     const e2sm_ric_control_response resp =

@@ -117,6 +117,15 @@ void f1c_du_test_mode_adapter::handle_tx_init(const f1ap_message& msg)
       logger.info("TEST_MODE: Injected F1 Setup Response");
       rx_notifier->on_new_message(resp);
     } break;
+    case f1ap_elem_procs_o::init_msg_c::types_opts::gnb_du_cfg_upd: {
+      // The DU states the service state of its cells, as after a lock or an unlock, and waits for the answer.
+      f1ap_message resp;
+      resp.pdu.set_successful_outcome().load_info_obj(ASN1_F1AP_ID_GNB_DU_CFG_UPD);
+      resp.pdu.successful_outcome().value.gnb_du_cfg_upd_ack()->transaction_id =
+          init.value.gnb_du_cfg_upd()->transaction_id;
+      logger.info("TEST_MODE: Injected gNB-DU Configuration Update Acknowledge");
+      rx_notifier->on_new_message(resp);
+    } break;
     case f1ap_elem_procs_o::init_msg_c::types_opts::init_ul_rrc_msg_transfer: {
       // Add UE context.
       const auto&  ie       = msg.pdu.init_msg().value.init_ul_rrc_msg_transfer();

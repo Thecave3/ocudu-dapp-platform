@@ -121,6 +121,9 @@ struct gnbdu_config_update_request {
   std::vector<f1ap_cell_to_be_modified> cells_to_mod;
   /// Cells Status List: the service status of cells whose status changed.
   std::vector<f1ap_cell_status> cells_status;
+  /// [Implementation-defined] Time to wait for the answer of the gNB-CU before the procedure fails. TS 38.473,
+  /// Section 8.2.4 sets no timer: the value is the default wait of the F1 Setup.
+  std::chrono::milliseconds response_timeout{3000};
 };
 
 struct gnbdu_config_update_response {

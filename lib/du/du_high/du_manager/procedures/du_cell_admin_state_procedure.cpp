@@ -51,12 +51,15 @@ void du_cell_admin_state_procedure::operator()(coro_context<async_task<du_cell_a
       cell_mng.resume_accepting_ues(cell_index);
       CORO_AWAIT_VALUE(f1_resp, notify_cu(true, false));
     } else if (cell_mng.get_cell_state(cell_index) == du_cell_context::state_t::inactive) {
+      // The state is unlocked before the cell starts, so that no parameter report states an active cell that is
+      // locked.
+      cell_mng.set_admin_state(cell_index, du_cell_admin_state::unlocked);
       CORO_AWAIT_VALUE(started, cell_mng.start(cell_index));
       if (not started) {
+        cell_mng.set_admin_state(cell_index, du_cell_admin_state::locked);
         proc_logger.log_proc_failure("cell={} did not start", fmt::underlying(cell_index));
         CORO_EARLY_RETURN(make_response(result_t::failed));
       }
-      cell_mng.set_admin_state(cell_index, du_cell_admin_state::unlocked);
       metrics.handle_cell_start(cell_index);
       CORO_AWAIT_VALUE(f1_resp, notify_cu(true, false));
     } else {
@@ -85,6 +88,14 @@ void du_cell_admin_state_procedure::operator()(coro_context<async_task<du_cell_a
       metrics.handle_cell_stop(cell_index);
       CORO_AWAIT_VALUE(f1_resp, notify_cu(false, false));
     }
+  }
+
+  if (not f1_resp.result) {
+    // The DU does not undo the change: the UEs of a locked cell are gone. The response states the state of the cell
+    // as it is.
+    proc_logger.log_proc_failure("cell={} took the state, the CU-CP did not acknowledge its service state",
+                                 fmt::underlying(cell_index));
+    CORO_EARLY_RETURN(make_response(result_t::not_confirmed_by_cu));
   }
 
   proc_logger.log_proc_completed();

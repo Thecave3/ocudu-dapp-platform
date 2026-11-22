@@ -133,6 +133,8 @@ public:
   std::optional<f1ap_ue_context_release_request>                 last_ue_release_req;
   wait_manual_event_tester<f1ap_ue_context_modification_confirm> wait_ue_mod;
   std::optional<gnbdu_config_update_request>                     last_du_cfg_req;
+  /// Whether the gNB-CU acknowledges the next gNB-DU Configuration Updates.
+  bool du_cfg_update_acknowledged = true;
 
   bool             connect_to_cu_cp() override { return true; }
   async_task<void> disconnect_from_cu_cp() override { return wait_tnl_shutdown.launch(); }
@@ -152,7 +154,7 @@ public:
   async_task<gnbdu_config_update_response> handle_du_config_update(const gnbdu_config_update_request& request) override
   {
     last_du_cfg_req = gnbdu_config_update_request{request};
-    return launch_no_op_task(gnbdu_config_update_response{true});
+    return launch_no_op_task(gnbdu_config_update_response{du_cfg_update_acknowledged});
   }
 
   bool is_f1_setup() const override { return true; }
@@ -458,8 +460,11 @@ public:
                                                        const ue_capability_summary*          reestablished_ue_caps) override;
     void                                        config_applied() override {}
     const du_ue_resource_config&                get() override;
-    void                                        set_cs_rnti(rnti_t cs_rnti) override {}
-    void                                        clear_cs_rnti() override {}
+    void                                        set_cs_rnti(rnti_t cs_rnti) override
+    {
+      parent.ue_resource_pool[ue_index].cell_group.pcg_cfg.cs_rnti = cs_rnti;
+    }
+    void clear_cs_rnti() override { parent.ue_resource_pool[ue_index].cell_group.pcg_cfg.cs_rnti.reset(); }
     const std::optional<ue_capability_summary>& ue_capabilities() const override;
     expected<du_ue_resource_config, std::string> prepare_ric_rrc_config(const du_ue_ric_rrc_config& ric_cfg) override;
     void                                         commit_ric_rrc_config() override;
@@ -507,10 +512,16 @@ public:
 class dummy_du_param_report_notifier : public du_param_report_notifier
 {
 public:
-  void on_new_param_report(const du_param_report& report) override { last_report = report; }
+  void on_new_param_report(const du_param_report& report) override
+  {
+    last_report = report;
+    reports.push_back(report);
+  }
 
   /// Parameters of the last notification.
   std::optional<du_param_report> last_report;
+  /// Parameters of every notification, in order.
+  std::vector<du_param_report> reports;
 };
 
 f1ap_ue_context_update_request create_f1ap_ue_context_update_request(du_ue_index_t                   ue_idx,

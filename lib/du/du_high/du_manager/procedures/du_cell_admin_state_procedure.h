@@ -22,12 +22,14 @@ class du_manager_metrics_aggregator_impl;
 ///
 /// - LOCKED: the cell is barred, its UEs are released (F1AP UE Context Release Request, removed after a timeout), and
 ///   the cell is stopped, as when the gNB-CU deactivates it.
-/// - SHUTTING DOWN: the cell is barred and admits no new UE, and keeps serving its UEs. The DU manager locks it once its
+/// - SHUTTING DOWN: the cell is barred and admits no new UE, and keeps serving its UEs. The DU manager locks it once
+/// its
 ///   last UE is gone. Shutting down a locked cell is refused.
 /// - UNLOCKED: a stopped cell is started; a cell that is shutting down is unbarred and admits UEs again.
 ///
 /// A change of the service state of the cell is stated to the gNB-CU in a gNB-DU Configuration Update (Cells Status
-/// List, TS 38.473, Section 9.3.1.68). The MAC stops and starts the cell at a slot boundary.
+/// List, TS 38.473, Section 9.3.1.68). The MAC stops and starts the cell at a slot boundary. A gNB-CU that does not
+/// acknowledge the update fails the request; the cell keeps the state that it took.
 class du_cell_admin_state_procedure
 {
 public:
@@ -58,7 +60,7 @@ private:
 
   du_cell_index_t                       cell_index = INVALID_DU_CELL_INDEX;
   bool                                  started    = false;
-  gnbdu_config_update_response          f1_resp{};
+  gnbdu_config_update_response          f1_resp{true};
   std::chrono::steady_clock::time_point start_time;
 };
 
