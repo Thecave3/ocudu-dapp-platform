@@ -91,6 +91,9 @@ void e2_setup_routine::handle_e2_setup_response(const e2_setup_response_message&
       if (msg.failure->time_to_wait_present) {
         logger.info("RIC signaled retry after {}", msg.failure->time_to_wait.to_string());
       }
+    } else if (msg.cancelled) {
+      logger.warning(
+          "E2 Setup ended before an answer of the Near-RT RIC: the TNL association went down or the agent stops");
     } else if (msg.no_answer) {
       logger.error("E2 Setup failed: no answer from the Near-RT RIC within {} s ({} E2 SETUP REQUESTs sent)",
                    e2ap_setup_procedure::response_timeout.count(),

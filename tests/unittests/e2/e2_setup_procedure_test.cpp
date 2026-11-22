@@ -470,6 +470,101 @@ TEST_F(e2_test, when_e2_stops_while_awaiting_the_e2_setup_answer_then_it_is_not_
   ASSERT_EQ(get_transaction_id(e2_client->last_tx_e2_pdu.pdu).value(), transaction_id);
 }
 
+/// The loss of the TNL association ends an E2 Setup that awaits the answer of the RIC at once, without another attempt.
+TEST_F(e2_test, when_the_association_is_lost_while_awaiting_the_e2_setup_answer_then_the_setup_ends_at_once)
+{
+  report_fatal_error_if_not(e2->handle_e2_tnl_connection_request(), "Unable to establish dummy SCTP connection");
+
+  e2_setup_request_message                      request;
+  async_task<e2_setup_response_message>         t = e2->handle_e2_setup_request(request);
+  lazy_task_launcher<e2_setup_response_message> t_launcher(t);
+  unsigned transaction_id = get_transaction_id(e2_client->last_tx_e2_pdu.pdu).value();
+
+  for (unsigned i = 0; i != 1000; ++i) {
+    tick();
+  }
+  ASSERT_FALSE(t.ready());
+  e2->handle_connection_loss();
+  ASSERT_TRUE(t.ready());
+  ASSERT_FALSE(t.get().success);
+  ASSERT_TRUE(t.get().cancelled);
+  ASSERT_FALSE(t.get().no_answer);
+  ASSERT_EQ(t.get().nof_attempts, 1);
+  ASSERT_EQ(get_transaction_id(e2_client->last_tx_e2_pdu.pdu).value(), transaction_id);
+}
+
+/// The loss of the TNL association ends the back-off of an E2 Setup between two unanswered requests at once.
+TEST_F(e2_test, when_the_association_is_lost_during_the_e2_setup_back_off_then_the_setup_ends_at_once)
+{
+  report_fatal_error_if_not(e2->handle_e2_tnl_connection_request(), "Unable to establish dummy SCTP connection");
+
+  e2_setup_request_message                      request;
+  async_task<e2_setup_response_message>         t = e2->handle_e2_setup_request(request);
+  lazy_task_launcher<e2_setup_response_message> t_launcher(t);
+  unsigned transaction_id = get_transaction_id(e2_client->last_tx_e2_pdu.pdu).value();
+
+  // The RIC leaves the request unanswered for 5 s: the procedure waits 1 s before the next request.
+  for (unsigned i = 0; i != 5500; ++i) {
+    tick();
+  }
+  ASSERT_FALSE(t.ready());
+  ASSERT_EQ(get_transaction_id(e2_client->last_tx_e2_pdu.pdu).value(), transaction_id);
+  e2->handle_connection_loss();
+  ASSERT_TRUE(t.ready());
+  ASSERT_FALSE(t.get().success);
+  ASSERT_TRUE(t.get().cancelled);
+  ASSERT_EQ(t.get().nof_attempts, 1);
+
+  // No request follows the end of the back-off.
+  for (unsigned i = 0; i != 2000; ++i) {
+    tick();
+  }
+  ASSERT_EQ(get_transaction_id(e2_client->last_tx_e2_pdu.pdu).value(), transaction_id);
+}
+
+/// A RIC that closes the TNL association while the E2 SETUP REQUEST waits for its answer makes the E2 agent connect
+/// again after the reconnection wait, not after the retries of the E2 Setup.
+TEST_F(e2_entity_test, when_the_ric_closes_the_association_during_the_e2_setup_then_the_agent_reconnects_at_once)
+{
+  node_component_config_collector->deliver(e2_node_component_interface_type::f1, byte_buffer{}, byte_buffer{});
+  task_worker.run_pending_tasks();
+  e2agent->start();
+  ASSERT_EQ(e2_client->nof_connection_requests, 1);
+
+  for (unsigned i = 0; i != 2000; ++i) {
+    tick();
+  }
+  e2_client->close_association_by_ric();
+  tick();
+  ASSERT_EQ(e2_client->nof_disconnections, 1);
+
+  // One reconnection wait of 1 s after the loss, then a new association and a new E2 SETUP REQUEST.
+  for (unsigned i = 0; i != 1010; ++i) {
+    tick();
+  }
+  ASSERT_EQ(e2_client->nof_connection_requests, 2);
+  ASSERT_EQ(e2_client->last_tx_e2_pdu.pdu.init_msg().value.type().value,
+            asn1::e2ap::e2ap_elem_procs_o::init_msg_c::types_opts::e2setup_request);
+
+  // The RIC answers the E2 SETUP REQUEST sent over the new association.
+  unsigned   transaction_id    = get_transaction_id(e2_client->last_tx_e2_pdu.pdu).value();
+  e2_message e2_setup_response = generate_e2_setup_response(transaction_id);
+  e2_setup_response.pdu.successful_outcome()
+      .value.e2setup_resp()
+      ->ran_functions_accepted[0]
+      ->ran_function_id_item()
+      .ran_function_id = e2sm_kpm_asn1_packer::ran_func_id;
+  e2agent->get_e2_interface().handle_message(e2_setup_response);
+  ASSERT_TRUE(e2agent->is_ric_connected());
+
+  // The reconnection that the loss scheduled finds the agent connected and leaves the association up.
+  for (unsigned i = 0; i != 3000; ++i) {
+    tick();
+  }
+  ASSERT_EQ(e2_client->nof_connection_requests, 2);
+  ASSERT_TRUE(e2agent->is_ric_connected());
+}
+
 /// Without an answer of the RIC, the E2 agent closes the TNL association once the E2 Setup retries are exhausted and
 /// sends a new E2 SETUP REQUEST over a new association.
 TEST_F(e2_entity_test, when_e2_setup_gets_no_answer_then_the_agent_reconnects_and_sets_up_again)

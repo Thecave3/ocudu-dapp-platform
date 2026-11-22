@@ -4,7 +4,6 @@
 #include "e2ap_e2_node_configuration_update_procedure.h"
 #include "../common/e2ap_asn1_helpers.h"
 #include "../common/e2ap_asn1_utils.h"
-#include "ocudu/support/async/async_timer.h"
 
 using namespace ocudu;
 using namespace asn1::e2ap;
@@ -17,13 +16,8 @@ e2ap_e2_node_configuration_update_procedure::e2ap_e2_node_configuration_update_p
     uint8_t                                     transaction_id_,
     e2_message_notifier&                        notif_,
     e2_event_manager&                           ev_mng_,
-    timer_factory                               timers_,
     ocudulog::basic_logger&                     logger_) :
-  transaction_id(transaction_id_),
-  notifier(notif_),
-  ev_mng(ev_mng_),
-  logger(logger_),
-  retry_timer(timers_.create_timer())
+  transaction_id(transaction_id_), notifier(notif_), ev_mng(ev_mng_), logger(logger_)
 {
   auto copy_all = [](const std::vector<e2_node_component_config>& from, std::vector<e2_node_component_config>& to) {
     for (const e2_node_component_config& item : from) {
@@ -48,7 +42,13 @@ void e2ap_e2_node_configuration_update_procedure::operator()(coro_context<async_
     if (not retry_required()) {
       break;
     }
-    CORO_AWAIT(async_wait_for(retry_timer, time_to_wait));
+    // The loss of the association, or a reset, ends the wait and the procedure.
+    retry_observer.subscribe_to(ev_mng.e2node_cfg_upd_retry, time_to_wait, true);
+    CORO_AWAIT_VALUE(retry_now, retry_observer);
+    if (not retry_now) {
+      logger.info("\"{}\" was cancelled before it was sent again", name());
+      CORO_EARLY_RETURN(false);
+    }
   }
 
   if (transaction_sink.timeout_expired()) {

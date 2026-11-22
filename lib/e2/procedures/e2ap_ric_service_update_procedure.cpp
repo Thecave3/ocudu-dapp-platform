@@ -4,7 +4,6 @@
 #include "e2ap_ric_service_update_procedure.h"
 #include "../common/e2ap_asn1_utils.h"
 #include "../common/e2ap_pdu_length_check.h"
-#include "ocudu/support/async/async_timer.h"
 
 using namespace ocudu;
 using namespace asn1::e2ap;
@@ -17,7 +16,6 @@ e2ap_ric_service_update_procedure::e2ap_ric_service_update_procedure(const e2_ri
                                                                      e2_message_notifier&    notif_,
                                                                      e2_event_manager&       ev_mng_,
                                                                      e2sm_manager&           e2sm_mngr_,
-                                                                     timer_factory           timers_,
                                                                      ocudulog::basic_logger& logger_,
                                                                      uint32_t                max_pdu_length_) :
   request(request_),
@@ -26,8 +24,7 @@ e2ap_ric_service_update_procedure::e2ap_ric_service_update_procedure(const e2_ri
   ev_mng(ev_mng_),
   e2sm_mngr(e2sm_mngr_),
   logger(logger_),
-  max_pdu_length(max_pdu_length_),
-  retry_timer(timers_.create_timer())
+  max_pdu_length(max_pdu_length_)
 {
 }
 
@@ -58,7 +55,13 @@ void e2ap_ric_service_update_procedure::operator()(coro_context<async_task<bool>
       break;
     }
     // As per O-RAN.WG3.TS.E2AP, Section 8.3.4.3, the update is sent again no sooner than the time to wait.
-    CORO_AWAIT(async_wait_for(retry_timer, time_to_wait));
+    // The loss of the association, or a reset, ends the wait and the procedure.
+    retry_observer.subscribe_to(ev_mng.ric_service_update_retry, time_to_wait, true);
+    CORO_AWAIT_VALUE(retry_now, retry_observer);
+    if (not retry_now) {
+      logger.info("\"{}\" was cancelled before it was sent again", name());
+      CORO_EARLY_RETURN(false);
+    }
   }
 
   if (transaction_sink.timeout_expired()) {

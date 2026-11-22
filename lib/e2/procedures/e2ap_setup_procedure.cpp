@@ -67,6 +67,7 @@ void e2ap_setup_procedure::operator()(coro_context<async_task<e2_setup_response_
                                true /* value set when timer fires */);
     CORO_AWAIT_VALUE(timer_expired, wait_observer);
     if (not timer_expired) {
+      wait_cancelled = true;
       break;
     }
   }
@@ -188,7 +189,10 @@ e2_setup_response_message e2ap_setup_procedure::create_e2_setup_result()
   e2_setup_response_message res{};
   res.nof_attempts = nof_attempts;
 
-  if (transaction_sink.successful() and transaction_id_matches(transaction_sink, transaction_id)) {
+  if (wait_cancelled or transaction_sink.cancelled()) {
+    res.cancelled = true;
+    logger.info("E2 Setup procedure cancelled before an answer of the Near-RT RIC.");
+  } else if (transaction_sink.successful() and transaction_id_matches(transaction_sink, transaction_id)) {
     res.success  = true;
     res.response = transaction_sink.response();
     logger.info("E2 Setup procedure successful.");

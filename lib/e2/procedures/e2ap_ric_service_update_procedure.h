@@ -26,7 +26,6 @@ public:
                                     e2_message_notifier&                 notif_,
                                     e2_event_manager&                    ev_mng_,
                                     e2sm_manager&                        e2sm_mngr_,
-                                    timer_factory                        timers_,
                                     ocudulog::basic_logger&              logger_,
                                     uint32_t                             max_pdu_length_ = SCTP_MAX_PDU_LENGTH);
 
@@ -52,9 +51,11 @@ private:
   ocudulog::basic_logger&             logger;
   /// Largest PDU that the connection to the RIC sends.
   const uint32_t            max_pdu_length;
-  unique_timer              retry_timer;
   unsigned                  nof_retries = 0;
   std::chrono::milliseconds time_to_wait{0};
+  bool                      retry_now = false;
+
+  async_single_event_observer<bool> retry_observer;
 
   protocol_transaction_outcome_observer<asn1::e2ap::ric_service_upd_ack_s, asn1::e2ap::ric_service_upd_fail_s>
       transaction_sink;
