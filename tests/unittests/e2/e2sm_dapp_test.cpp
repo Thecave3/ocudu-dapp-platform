@@ -398,6 +398,28 @@ TEST_F(e2sm_dapp_test, e2_setup_announces_revision_1_with_the_reference_names_an
   ASSERT_TRUE(ctrls[0].dapp_e3_subscriptions_present);
 }
 
+TEST_F(e2sm_dapp_test, every_name_of_the_definition_is_a_printable_string)
+{
+  create_du_agent();
+  e2_message                 setup = start_agent();
+  const ran_function_item_s* item  = find_dapp_function(setup);
+  ASSERT_NE(nullptr, item);
+  auto                     def   = unpack_dapp<e2sm_dapp_ran_function_definition_s>(item->ran_function_definition);
+  std::vector<std::string> names = {item->ran_function_o_id.to_string(),
+                                    def.ran_function_name.ran_function_short_name.to_string(),
+                                    def.ran_function_name.ran_function_e2sm_o_id.to_string(),
+                                    def.ran_function_name.ran_function_description.to_string()};
+  for (const auto& style : def.ran_function_definition_report.ric_report_style_list) {
+    names.push_back(style.ric_report_style_name.to_string());
+  }
+  for (const auto& style : def.ran_function_definition_ctrl.ric_ctrl_style_list) {
+    names.push_back(style.ric_ctrl_style_name.to_string());
+  }
+  for (const auto& name : names) {
+    EXPECT_TRUE(is_printable_string(name)) << name;
+  }
+}
+
 TEST_F(e2sm_dapp_test, definition_leaves_the_map_out_when_no_dapp_has_a_function)
 {
   // A dApp without subscribed functions has no item, and an empty list is not sent.

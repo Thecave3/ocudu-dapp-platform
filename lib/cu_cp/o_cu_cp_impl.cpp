@@ -86,7 +86,8 @@ static std::unique_ptr<e2_agent> create_e2_agent(const o_cu_cp_config&          
                                timer_factory{dependencies.cu_cp_deps.timers, dependencies.cu_cp_deps.cu_cp_executor},
                                dependencies.cu_cp_deps.cu_cp_executor,
                                std::make_unique<e2_node_component_config_provider_proxy>(*collector),
-                               dependencies.e2sm_dapp_bridge);
+                               dependencies.e2sm_dapp_bridge,
+                               dependencies.rc_report_core);
 }
 
 o_cu_cp_impl::o_cu_cp_impl(const o_cu_cp_config& config, o_cu_cp_dependencies& dependencies) :

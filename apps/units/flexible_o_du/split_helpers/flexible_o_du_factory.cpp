@@ -32,6 +32,7 @@
 #include "ocudu/e2/e2_du_metrics_connector.h"
 #include "ocudu/e2/e2sm/e2sm_dapp_bridge_relay.h"
 #include "ocudu/e2/e2sm/kpm_function_core.h"
+#include "ocudu/e2/e2sm/rc_report_function_core.h"
 #include "ocudu/fapi_adaptor/mac/mac_fapi_fastpath_adaptor.h"
 #include "ocudu/fapi_adaptor/mac/mac_fapi_sector_fastpath_adaptor.h"
 #include "ocudu/fapi_adaptor/mac/p5/mac_fapi_p5_sector_fastpath_adaptor.h"
@@ -291,7 +292,7 @@ o_du_unit flexible_o_du_factory::create_flexible_o_du(const o_du_unit_dependenci
   // created here when either interface asks for the function. Without a subscription the scheduler writes no
   // snapshot for it and no seam is armed.
   std::shared_ptr<slot_control_plane>       slot_control;
-  std::shared_ptr<seams::seam_drain_worker> seam_worker;
+  std::shared_ptr<seams::seam_drain_worker>            seam_worker = dependencies.seam_worker;
   std::shared_ptr<llc::llc_service>         llc_service;
   std::shared_ptr<ran_functions::slice_policy_service> slice_policy;
   std::shared_ptr<du_kpm_function_core>                kpm_core;
@@ -336,7 +337,8 @@ o_du_unit flexible_o_du_factory::create_flexible_o_du(const o_du_unit_dependenci
 #endif
   // The PDCP measurements of KPM and LLC read the seams of the CU-UP, which only a gNB that hosts it has.
   const bool pdcp_seams_wanted = dependencies.co_located_cu_up and (llc_wanted or kpm_wanted);
-  if (llc_wanted or pdcp_seams_wanted) {
+  // One drain worker serves the process: the one of the application, if it has one.
+  if ((llc_wanted or pdcp_seams_wanted) and seam_worker == nullptr) {
     seam_worker = std::make_shared<seams::seam_drain_worker>();
     seam_worker->start(seam_poll_period);
   }
@@ -372,7 +374,8 @@ o_du_unit flexible_o_du_factory::create_flexible_o_du(const o_du_unit_dependenci
       kpm_config.pdcp_seams = seam_worker;
     }
     for (unsigned i = 0, e = du_cells.size(); i != e; ++i) {
-      kpm_config.cells.push_back(kpm_cell_config{to_du_cell_index(i), du_cells[i].ran.tdd_cfg});
+      kpm_config.cells.push_back(
+          kpm_cell_config{to_du_cell_index(i), du_cells[i].ran.tdd_cfg, du_cells[i].nr_cgi.plmn_id});
     }
     kpm_core = create_du_kpm_function_core(std::move(kpm_config));
   }
@@ -395,6 +398,20 @@ o_du_unit flexible_o_du_factory::create_flexible_o_du(const o_du_unit_dependenci
       }
       dapp_config.slot_control = slot_control;
       dapp_config.llc_service  = llc_service;
+      // The REPORT services of E2SM-RC: the core of the CU-CP of the application, or one of the O-DU for its E3 agent.
+      if (dapp_config.e3ap_sctp->rc_reports) {
+        dapp_config.rc_report_core = dependencies.rc_report_core;
+        if (dapp_config.rc_report_core == nullptr) {
+          if (seam_worker == nullptr) {
+            seam_worker = std::make_shared<seams::seam_drain_worker>();
+            seam_worker->start(dapp_config.e3ap_sctp->seam_poll_period);
+          }
+          rc_report_function_core_config rc_config;
+          rc_config.seams            = seam_worker;
+          rc_config.message_copy     = dapp_config.e3ap_sctp->message_copy;
+          dapp_config.rc_report_core = create_rc_report_function_core(std::move(rc_config));
+        }
+      }
       dapp_config.seam_worker  = seam_worker;
       // The slice policy core is shared by RAN function 15 of the endpoint, the E2 agent of the DU and its operator
       // command. The endpoint is the one submitter that needs a lead for its transport.
@@ -464,6 +481,14 @@ o_du_unit flexible_o_du_factory::create_flexible_o_du(const o_du_unit_dependenci
     odu_hi_unit_dependencies.dapp_hooks = dapp_service->scheduler_hooks();
   }
 #endif
+  // The readings of the slot clock state where the slot boundaries come from.
+  if (slot_control != nullptr) {
+    for (unsigned i = 0, e = du_cells.size(); i != e; ++i) {
+      if (slot_cell_control* cell = slot_control->cell(to_du_cell_index(i))) {
+        cell->set_timing_source(config.ru_cfg.slot_timing);
+      }
+    }
+  }
   // The scheduler of the DU shares the slot control plane with its readers. It keeps a private one when there is none.
   odu_hi_unit_dependencies.slot_control = slot_control;
   odu_hi_unit_dependencies.llc_service  = llc_service;

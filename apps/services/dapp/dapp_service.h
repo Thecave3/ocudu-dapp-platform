@@ -314,6 +314,9 @@ struct dapp_service_config {
   /// Core of the KPM Monitor RAN function of the DU, shared with its E2 agent. RAN function 14 of the E3AP endpoint
   /// is its E3 adapter.
   std::shared_ptr<ran_functions::ran_function_core> kpm_core;
+  /// Core of the REPORT services of E2SM-RC, shared with the E2 agent of the CU-CP when the application has one. RAN
+  /// function 15 of the E3AP endpoint serves it with \c rc_reports.
+  std::shared_ptr<ran_functions::ran_function_core> rc_report_core;
   /// Worker that drains the seams, when the application created it for the Lower Layers Control core. The service
   /// creates its own otherwise.
   std::shared_ptr<seams::seam_drain_worker>      seam_worker;

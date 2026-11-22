@@ -1818,11 +1818,18 @@ dapp_service_create_result dapp_service::create(dapp_service_config config) noex
           e3ap.ran_functions.push_back(std::move(function));
         }
       }
-      if (config.e3ap_sctp->rc_control) {
+      const bool rc_reports = config.e3ap_sctp->rc_reports && config.rc_report_core != nullptr;
+      if (config.e3ap_sctp->rc_control || rc_reports) {
         if (!config.slot_control) {
-          return {{}, "e3ap_sctp.rc_control needs the slot control plane of the DU scheduler"};
+          return {{}, "e3ap_sctp.rc_control and rc_reports need the slot control plane of the DU scheduler"};
         }
-        e3ap.rc_control.enabled            = true;
+        e3ap.rc_control.enabled = config.e3ap_sctp->rc_control;
+        if (rc_reports) {
+          // The REPORT services of RAN function 15: the E3 adapter of the core that the E2 agent of the CU-CP serves.
+          e3ap.rc_control.reports = ran_functions::create_e3_core_function({.ran_function_id = e3ap.ran_function_ids.rc,
+                                                                            .ran_function_name = "E3SM-RC",
+                                                                            .core = config.rc_report_core});
+        }
         e3ap.rc_control.minimum_lead_slots = config.e3ap_sctp->rc_minimum_lead_slots;
         e3ap.rc_control.slice_policy       = config.slice_policy;
         for (const auto& cell : config.cells) {

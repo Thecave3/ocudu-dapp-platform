@@ -31,6 +31,10 @@ class e2_metric_connector_manager;
 class e2_connection_client;
 class e2sm_dapp_e3_bridge;
 
+namespace ran_functions {
+class ran_function_core;
+} // namespace ran_functions
+
 /// O-RAN CU-CP build dependencies.
 struct o_cu_cp_unit_dependencies {
   ocucp::cu_cp_executor_mapper&                executor_mapper;
@@ -42,6 +46,8 @@ struct o_cu_cp_unit_dependencies {
   std::vector<ocucp::xnc_connection_gateway*>  xnc_gws;
   /// E3 side of the E2SM-DAPP service model, in an application that hosts an E3 agent next to the CU-CP.
   std::shared_ptr<e2sm_dapp_e3_bridge> e2sm_dapp_bridge = nullptr;
+  /// Core of the REPORT services of E2SM-RC, shared with the E3 agent of the application.
+  std::shared_ptr<ran_functions::ran_function_core> rc_report_core = nullptr;
 };
 
 /// O-RAN CU-CP unit.

@@ -30,6 +30,8 @@ struct o_cu_cp_dependencies {
   e2_cu_metrics_interface* e2_cu_metric_iface = nullptr;
   /// E3 side of the E2SM-DAPP service model. Null if the node of the CU-CP hosts no E3 agent.
   std::shared_ptr<e2sm_dapp_e3_bridge> e2sm_dapp_bridge = nullptr;
+  /// Core of the REPORT services of E2SM-RC, shared with the E3 agent of the node. Null: E2SM-RC serves no REPORT.
+  std::shared_ptr<ran_functions::ran_function_core> rc_report_core = nullptr;
   // E2 CU configurator.
   cu_configurator* cu_cfg = nullptr;
   /// CU-CP dependencies.

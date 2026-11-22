@@ -51,6 +51,14 @@ void e2ap_ric_control_procedure::operator()(coro_context<async_task<void>>& ctx)
     CORO_EARLY_RETURN();
   }
 
+  if (!control_service->control_action_served(ric_ctrl_req)) {
+    logger.info("RIC Control Request names an action that the RAN function does not serve");
+    send_e2_ric_control_failure(e2_request,
+                                make_ric_request_failure(cause_ric_request_e::options::action_not_supported));
+    count_control(false, std::nullopt);
+    CORO_EARLY_RETURN();
+  }
+
   if (!control_service->control_request_supported(ric_ctrl_req)) {
     logger.error("RIC Control Request not supported");
     send_e2_ric_control_failure(e2_request, make_ric_request_failure(cause_ric_request_e::options::ctrl_msg_invalid));

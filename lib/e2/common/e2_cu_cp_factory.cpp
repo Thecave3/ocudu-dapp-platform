@@ -30,7 +30,8 @@ ocudu::create_e2_cu_cp_agent(const e2ap_config&                                 
                              timer_factory                                      timers_,
                              task_executor&                                     e2_exec_,
                              std::unique_ptr<e2_node_component_config_provider> node_component_config_provider_,
-                             std::shared_ptr<e2sm_dapp_e3_bridge>               dapp_e3_bridge_)
+                             std::shared_ptr<e2sm_dapp_e3_bridge>               dapp_e3_bridge_,
+                             std::shared_ptr<ran_functions::ran_function_core>  rc_report_core_)
 {
   ocudulog::basic_logger& logger = ocudulog::fetch_basic_logger("E2-CU-CP");
   e2_agent_dependencies   dependencies{.logger                         = logger,
@@ -58,6 +59,11 @@ ocudu::create_e2_cu_cp_agent(const e2ap_config&                                 
     rc_control_service_style->add_e2sm_rc_control_action_executor(std::move(rc_control_action_executor));
     e2sm_rc_packer->add_e2sm_control_service(rc_control_service_style.get());
     e2sm_rc_iface->add_e2sm_control_service(std::move(rc_control_service_style));
+    // The REPORT services of E2SM-RC are those of the report core, which the E3 agent of the node may also serve.
+    if (rc_report_core_ != nullptr) {
+      e2sm_rc_packer->set_report_core(rc_report_core_);
+      e2sm_rc_iface->set_report_core(std::move(rc_report_core_), e2_exec_);
+    }
     dependencies.e2sm_modules.emplace_back(e2sm_module{e2sm_rc_asn1_packer::ran_func_id,
                                                        e2sm_rc_asn1_packer::oid,
                                                        std::move(e2sm_rc_packer),

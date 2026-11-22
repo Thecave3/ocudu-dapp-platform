@@ -39,6 +39,12 @@ static void configure_cli11_e2_args(CLI::App&          app,
       ->capture_default_str();
   add_option(app, "--e2sm_kpm_enabled", e2_params.e2sm_kpm_enabled, "Enable KPM service module")->capture_default_str();
   add_option(app, "--e2sm_rc_enabled", e2_params.e2sm_rc_enabled, "Enable RC service module")->capture_default_str();
+  add_option(app,
+             "--e2sm_rc_message_copy",
+             e2_params.e2sm_rc_message_copy,
+             "Serve E2SM-RC REPORT style 1 (Message Copy) on the CU-CP: copies of the RRC, F1AP, NGAP, E1AP and XnAP "
+             "messages, which carry UE identities and NAS messages")
+      ->capture_default_str();
   add_option(app, "--e2sm_ccc_enabled", e2_params.e2sm_ccc_enabled, "Enable CCC service module")->capture_default_str();
   add_option(app,
              "--e2sm_dapp_enabled",

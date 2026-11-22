@@ -26,7 +26,10 @@ public:
   rc_function(std::shared_ptr<slot_control_plane> slot_control,
               const e3ap_rc_control_config&       config,
               uint16_t                            ran_function_id) :
-    clock(slot_control), service(config.slice_policy), state(std::make_shared<shared_state>())
+    clock(slot_control),
+    service(config.slice_policy),
+    control_enabled(config.enabled),
+    state(std::make_shared<shared_state>())
   {
     if (!clock.available()) {
       throw std::runtime_error("the E3SM-RC function needs the slot control plane");
@@ -66,6 +69,12 @@ public:
                             cell.nof_prbs,
                             static_cast<uint16_t>(service->minimum_lead_slots(cell.cell_index))});
     }
+    if (config.reports != nullptr) {
+      // The REPORT services are those of the core, through the E3 adapter of the cores: the octets of E2.
+      reports                        = config.reports;
+      data.report_definition         = reports->definition().ran_function_data;
+      function.telemetry_identifiers = reports->definition().telemetry_identifiers;
+    }
     auto encoded = e3rc_codec::encode(data);
     if (!encoded) {
       throw std::runtime_error("cannot encode the E3SM-RC function data: " + encoded.detail);
@@ -86,11 +95,25 @@ public:
     return result;
   }
 
+  e3_subscription_admission admit(const e3_subscription_context&   context,
+                                  const e3ap_subscription_request& request) override
+  {
+    if (reports == nullptr) {
+      return e3_subscription_admission::refuse(e3ap_cause::unsupported_identifier,
+                                               "the function serves no REPORT service of E2SM-RC");
+    }
+    return reports->admit(context, request);
+  }
+
   std::optional<e3_control_outcome> execute(const e3_control_request& request) override
   {
     const auto refuse = [](e3ap_cause cause, std::string detail) {
       return e3_control_outcome::refuse(cause, std::move(detail));
     };
+    if (!control_enabled) {
+      return refuse(e3ap_cause::authorization_rejected,
+                    "the node does not give dApps the authority over the PRB quota of slices (e3ap_sctp.rc_control)");
+    }
     auto decoded = e3rc_codec::decode_control(request.data);
     if (!decoded) {
       return e3_control_outcome::refuse(
@@ -273,6 +296,9 @@ private:
 
   radio_clock                           clock;
   std::shared_ptr<slice_policy_service> service;
+  bool                                  control_enabled;
+  /// E3 adapter of the core of the REPORT services, or null.
+  std::shared_ptr<e3_ran_function>      reports;
   e3ap_ran_function_definition          function;
   std::shared_ptr<shared_state>         state;
 };

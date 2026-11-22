@@ -25,6 +25,14 @@ namespace dapp::e3 {
 class ran_control_handler;
 }
 
+namespace seams {
+class seam_drain_worker;
+} // namespace seams
+
+namespace ran_functions {
+class ran_function_core;
+} // namespace ran_functions
+
 namespace odu {
 class f1u_du_gateway;
 class f1c_connection_client;
@@ -69,6 +77,12 @@ struct o_du_unit_dependencies {
   std::shared_ptr<dapp::e3::ran_control_handler> dapp_ran_control;
   /// Optional relay through which E2 agents created before the O-DU reach the E3 side of E2SM-DAPP.
   std::shared_ptr<e2sm_dapp_e3_bridge_relay> e2sm_dapp_relay;
+  /// Worker that drains the seams of the process, when the application made one before the O-DU. The O-DU uses it
+  /// instead of making its own: a seam has one consumer per process.
+  std::shared_ptr<seams::seam_drain_worker> seam_worker;
+  /// Core of the REPORT services of E2SM-RC, when the application made one for its CU-CP. The E3 agent of the O-DU
+  /// serves it through RAN function 15.
+  std::shared_ptr<ran_functions::ran_function_core> rc_report_core;
   /// Whether the CU-UP runs in the process of the O-DU. Then the O-DU reads the PDCP seams of the CU-UP for its
   /// E2SM-KPM and E2SM-LLC measurements.
   bool co_located_cu_up = false;

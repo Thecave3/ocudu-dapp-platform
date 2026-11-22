@@ -19,6 +19,7 @@
 #include "ocudu/support/async/async_event_source.h"
 #include "ocudu/support/async/fifo_async_task_scheduler.h"
 #include "ocudu/support/executors/task_executor.h"
+#include <map>
 #include <memory>
 
 namespace ocudu {
@@ -170,6 +171,11 @@ private:
   /// Lanes of those procedures, created with the first such control.
   std::vector<std::unique_ptr<fifo_async_task_scheduler>> concurrent_control_tasks;
   unsigned                                                next_control_lane = 0;
+  /// [Implementation-defined] Number of controls that wait behind the one in progress in the lane of a service model
+  /// whose controls keep their order.
+  static constexpr size_t ordered_control_lane_size = 16;
+  /// Lane of each RAN function whose controls wait for the scheduler and keep their order, by RAN function identifier.
+  std::map<uint16_t, std::unique_ptr<fifo_async_task_scheduler>> ordered_control_tasks;
 
   e2_connection_handler                connection_handler;
   std::unique_ptr<e2_message_notifier> tx_pdu_notifier;

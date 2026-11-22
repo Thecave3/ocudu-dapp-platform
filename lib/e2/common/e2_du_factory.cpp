@@ -20,6 +20,7 @@
 #include "e2sm/e2sm_rc/e2sm_rc_control_action_du_executor.h"
 #include "e2sm/e2sm_rc/e2sm_rc_control_service_impl.h"
 #include "e2sm/e2sm_rc/e2sm_rc_impl.h"
+#include "e2sm/e2sm_rc/e2sm_rc_node_info_report.h"
 #include "ocudu/e2/e2_agent_dependencies.h"
 #include "ocudu/e2/e2sm/e2sm_core_adapter.h"
 #include "ocudu/e2/e2sm/kpm_function_core.h"
@@ -72,6 +73,14 @@ std::unique_ptr<e2_agent> ocudu::create_e2_du_agent(const e2ap_config& e2ap_cfg_
     rc_control_service_style->add_e2sm_rc_control_action_executor(std::move(rc_control_action_executor));
     e2sm_rc_packer->add_e2sm_control_service(rc_control_service_style.get());
     e2sm_rc_iface->add_e2sm_control_service(std::move(rc_control_service_style));
+    // The slice-level PRB quota waits for its target slot: the RIC Control procedures do not hold up the agent, and
+    // keep their order.
+    e2sm_rc_iface->set_slot_controls(true);
+    // REPORT style 3: the served cells of the DU, as its F1 Setup stated them.
+    if (dependencies.rc_node_info != nullptr) {
+      e2sm_rc_packer->add_report_style(e2sm_rc_node_info_report_style(), e2sm_rc_node_info_event_trigger_style());
+      e2sm_rc_iface->set_node_info_source(dependencies.rc_node_info, dependencies.e2_exec);
+    }
 
     agent_dependencies.e2sm_modules.emplace_back(e2sm_module{e2sm_rc_asn1_packer::ran_func_id,
                                                              e2sm_rc_asn1_packer::oid,

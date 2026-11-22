@@ -35,7 +35,9 @@
 #include "ocudu/ran_functions/slice_policy/slice_policy_service.h"
 #include "ocudu/support/executors/manual_task_worker.h"
 #include "ocudu/support/timers.h"
+#include <algorithm>
 #include <gtest/gtest.h>
+#include <string_view>
 
 namespace ocudu {
 
@@ -875,6 +877,16 @@ inline e2_message generate_e2_removal_failure(unsigned transaction_id)
   fail->transaction_id = transaction_id;
   fail->cause.set_misc();
   return msg;
+}
+
+/// Returns whether a string holds only characters of the PrintableString type (ITU-T X.680, Section 41.4): letters,
+/// digits, space and ' ( ) + , - . / : = ?. A decoder that checks the permitted alphabet refuses any other character.
+inline bool is_printable_string(std::string_view value)
+{
+  return std::all_of(value.begin(), value.end(), [](char c) {
+    return (c >= 'A' and c <= 'Z') or (c >= 'a' and c <= 'z') or (c >= '0' and c <= '9') or
+           std::string_view(" '()+,-./:=?").find(c) != std::string_view::npos;
+  });
 }
 
 inline asn1::e2sm::ue_id_gnb_du_s generate_ueid_gnb_du(uint32_t ue_idx)

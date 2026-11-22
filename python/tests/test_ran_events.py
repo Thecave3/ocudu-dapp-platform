@@ -78,18 +78,18 @@ APPENDED_GOLDEN_HEX = (
     "8000000001000000020000000123456789004d1009c43000026002010011001300041861684accc3cd15000000e5f4c8f368c0ee6b280100"
     "0000000000000c850c0000000000010000000200293000026002010011001300041861684accc3cd15000000e5f4c8f368c0ee6b28010000"
     "00000000000c8514728000000001000000020029c0ee6b28001003203000026002010011001300041861684accc3cd15000000e5f4c8f368"
-    "c0ee6b2801000000000000000c865a70011170400248280a006490032c00000000001295d000034003290004000000000012a57000010005"
+    "c0ee6b2801000000000000000c875a70011170400248280a006490032c00000000001295d000034003290004000000000012a57000010005"
     "0000000000001d4c4008340000000002e4a9604002bc0064000000000000000900000000001f40b5a40000123456789abc30000260020100"
-    "11001300041861684accc3cd15000000e5f4c8f368c0ee6b2801000000000000000c874240011170400228277440780002000000000000ea"
+    "11001300041861684accc3cd15000000e5f4c8f368c0ee6b2801000000000000000c884240011170400228277440780002000000000000ea"
     "600076000000000000e67800010000000100014050140000000001d905c00075000000000000000000000000000130000260020100110013"
-    "00041861684accc3cd15000000e5f4c8f368c0ee6b2801000000000000000c885200000340014a2724000000000000000000000000000000"
+    "00041861684accc3cd15000000e5f4c8f368c0ee6b2801000000000000000c895200000340014a2724000000000000000000000000000000"
     "0040019000060000000000094ed000000000000023280002000540018e00004012c00000000017b8ff8000000000000040012c0062000000"
-    "0000003000026002010011001300041861684accc3cd15000000e5f4c8f368c0ee6b2801000000000000000c893d00000340012827130040"
+    "0000003000026002010011001300041861684accc3cd15000000e5f4c8f368c0ee6b2801000000000000000c8a3d00000340012827130040"
     "00000000000000007d00003c00000000000079180002000140038400000000005b8d8000000000003c000000000000000000003000026002"
-    "010011001300041861684accc3cd15000000e5f4c8f368c0ee6b2801000000000000000c8a144001117040020d000400064011948001879a"
-    "00033000026002010011001300041861684accc3cd15000000e5f4c8f368c0ee6b2801000000000000000c8b100000034001412404054005"
-    "e3000000023000026002010011001300041861684accc3cd15000000e5f4c8f368c0ee6b2801000000000000000c8c146800030104800100"
-    "0280020001000980801234563000026002010011001300041861684accc3cd15000000e5f4c8f368c0ee6b2801000000000000000c8c0e00"
+    "010011001300041861684accc3cd15000000e5f4c8f368c0ee6b2801000000000000000c8b144001117040020d000400064011948001879a"
+    "00033000026002010011001300041861684accc3cd15000000e5f4c8f368c0ee6b2801000000000000000c8c100000034001412404054005"
+    "e3000000023000026002010011001300041861684accc3cd15000000e5f4c8f368c0ee6b2801000000000000000c8d146800030104800100"
+    "0280020001000980801234563000026002010011001300041861684accc3cd15000000e5f4c8f368c0ee6b2801000000000000000c8d0e00"
     "80011170018001000200090080"
 )
 
@@ -278,28 +278,6 @@ class RanEventsCodecTests(unittest.TestCase):
             },
         )
 
-    def test_message_copies_decode_with_their_octets(self):
-        records = ran_events.decode_records(self.codec, bytes.fromhex(MSG_COPY_GOLDEN_HEX))
-        self.assertEqual([record.stream for record in records], ["msg.copy"] * 2)
-        self.assertEqual(records[0].telemetry_id, 20)
-        self.assertEqual(
-            records[0].fields,
-            {
-                "interface": "rrc", "direction": "incoming", "messageType": 5, "procedureCode": 0, "messageBytes": 6,
-                "truncated": False, "cuCpUeIndex": 0x100000002, "cRnti": 0x4601, "srb": 0,
-                "message": bytes([0x1D, 0xEC, 0x89, 0xD0, 0x57, 0x66]),
-            },
-        )
-        self.assertEqual(
-            records[1].fields,
-            {
-                "interface": "ngap", "direction": "outgoing", "messageType": 1, "procedureCode": 14,
-                "messageBytes": 9000, "truncated": True, "cuCpUeIndex": 0x100000002, "gnbCuUeF1apId": 3,
-                "gnbDuUeF1apId": 4000000001, "amfUeNgapId": 0x0123456789, "ranUeNgapId": 77, "gnbCuCpUeE1apId": 41,
-                "gnbCuUpUeE1apId": 4000000000, "message": bytes([0x20, 0x0E, 0x00, 0x0F]),
-            },
-        )
-
         self.assertEqual(records[13].telemetry_id, RAN_EVENTS_IDS["pdcp.dl"])
         self.assertEqual(
             records[13].fields,
@@ -406,6 +384,28 @@ class RanEventsCodecTests(unittest.TestCase):
         )
         self.assertEqual(ran_events.control_lateness_slots(quiet), 0)
 
+    def test_message_copies_decode_with_their_octets(self):
+        records = ran_events.decode_records(self.codec, bytes.fromhex(MSG_COPY_GOLDEN_HEX))
+        self.assertEqual([record.stream for record in records], ["msg.copy"] * 2)
+        self.assertEqual(records[0].telemetry_id, 20)
+        self.assertEqual(
+            records[0].fields,
+            {
+                "interface": "rrc", "direction": "incoming", "messageType": 5, "procedureCode": 0, "messageBytes": 6,
+                "truncated": False, "cuCpUeIndex": 0x100000002, "cRnti": 0x4601, "srb": 0,
+                "message": bytes([0x1D, 0xEC, 0x89, 0xD0, 0x57, 0x66]),
+            },
+        )
+        self.assertEqual(
+            records[1].fields,
+            {
+                "interface": "ngap", "direction": "outgoing", "messageType": 1, "procedureCode": 14,
+                "messageBytes": 9000, "truncated": True, "cuCpUeIndex": 0x100000002, "gnbCuUeF1apId": 3,
+                "gnbDuUeF1apId": 4000000001, "amfUeNgapId": 0x0123456789, "ranUeNgapId": 77, "gnbCuCpUeE1apId": 41,
+                "gnbCuUpUeE1apId": 4000000000, "message": bytes([0x20, 0x0E, 0x00, 0x0F]),
+            },
+        )
+
     def test_what_this_codec_writes_reads_back_the_same(self):
         # Not octet for octet: asn1c and asn1tools write a REAL with different (both valid) mantissa lengths.
         decoded = self.codec.decode("RanEvents-IndicationData", bytes.fromhex(INDICATION_GOLDEN_HEX))
@@ -446,6 +446,15 @@ class RcCodecTests(unittest.TestCase):
         decoded = self.codec.decode("E3RC-ControlMessage", bytes.fromhex(RC_CONTROL_GOLDEN_HEX))
         self.assertEqual(decoded["header"], {"ricStyleType": 2, "ricControlActionID": 6, "cell": 0})
         self.assertEqual(decoded["message"][0], "sliceLevelPrbQuota")
+
+    def test_the_function_data_carries_the_definition_of_the_report_services(self):
+        data = {"actions": [{"controlIdentifier": 1, "ricStyleType": 2, "ricControlActionID": 6,
+                             "name": b"Slice-level PRB quota", "slotTargeted": True}],
+                "cells": [], "reportDefinition": bytes([0xDE, 0xF1, 0x9E])}
+        decoded = rc.decode_function_data(self.codec, self.codec.encode("E3RC-RanFunctionData", data))
+        self.assertEqual(bytes(decoded["reportDefinition"]), bytes([0xDE, 0xF1, 0x9E]))
+        header, message = rc.report_octets(rc.report_subscription_data(b"\x01\x02", b"\x03"))
+        self.assertEqual((header, message), (b"\x01\x02", b"\x03"))
 
     def test_the_outcome_is_what_the_agent_writes(self):
         outcome = self.codec.decode("E3RC-ControlOutcome", bytes.fromhex(RC_OUTCOME_GOLDEN_HEX))
@@ -545,8 +554,13 @@ class LiveRanFunctionTests(unittest.TestCase):
         events = client.ran_function(EVENTS)
         self.assertIs(events, setup.ran_functions[self.function_ids[3]])
         self.assertEqual((events.name, events.version, events.control_ids), ("E3SM-OCUDU-RAN-EVENTS", "1.0.0", []))
-        self.assertEqual(events.telemetry_ids, sorted(RAN_EVENTS_IDS.values()))
-        self.assertEqual({stream["name"]: stream["telemetryId"] for stream in events.data["streams"]}, RAN_EVENTS_IDS)
+        # msg.copy carries UE identities and NAS messages: the loopback agent, as a gNB, offers it only when configured.
+        offered = sorted(value for name, value in RAN_EVENTS_IDS.items() if name != "msg.copy")
+        self.assertEqual(events.telemetry_ids, offered)
+        self.assertEqual(
+            {stream["name"]: stream["telemetryId"] for stream in events.data["streams"]},
+            {name: value for name, value in RAN_EVENTS_IDS.items() if name != "msg.copy"},
+        )
         self.assertEqual([stream["name"] for stream in events.data["streams"] if stream["slotAligned"]], ["slot.snapshot"])
         control = client.ran_function("E3SM-RC")
         self.assertIs(control, setup.ran_functions[self.function_ids[2]])

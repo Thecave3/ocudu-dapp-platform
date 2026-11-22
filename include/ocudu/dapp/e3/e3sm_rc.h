@@ -76,6 +76,8 @@ struct e3rc_cell {
 struct e3rc_function_data {
   std::vector<e3rc_control_action> actions;
   std::vector<e3rc_cell>           cells;
+  /// E2SM-RC RAN function definition of the REPORT services. Empty: the function serves none.
+  std::vector<uint8_t> report_definition;
 };
 
 /// APER codec of the service model E3SM-RC.
