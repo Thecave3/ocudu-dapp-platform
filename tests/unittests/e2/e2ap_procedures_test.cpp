@@ -361,16 +361,18 @@ TEST_F(e2ap_procedures_test, an_undecodable_pdu_is_answered_with_an_error_indica
 
 TEST_F(e2ap_procedures_test, an_unserved_procedure_is_answered_with_an_error_indication_with_its_diagnostics)
 {
-  e2_message audit;
-  audit.pdu.set_init_msg().load_info_obj(ASN1_E2AP_ID_RIC_SUB_AUDIT);
-  audit.pdu.init_msg().value.ric_sub_audit_request()->ric_request_id.ric_requestor_id = 4;
+  // RIC Assistance Halt is not planned.
+  e2_message halt;
+  halt.pdu.set_init_msg().load_info_obj(ASN1_E2AP_ID_RIC_ASSIST_HALT);
+  halt.pdu.init_msg().crit                                                     = asn1::crit_opts::reject;
+  halt.pdu.init_msg().value.ric_assist_halt()->ric_request_id.ric_requestor_id = 4;
 
-  const e2_message   answer = rx_answer(audit);
+  const e2_message   answer = rx_answer(halt);
   const error_ind_s& ind    = as_error_indication(answer);
   ASSERT_TRUE(ind->cause_present);
   EXPECT_EQ(ind->cause.protocol().value, cause_protocol_e::abstract_syntax_error_reject);
   ASSERT_TRUE(ind->crit_diagnostics_present);
-  EXPECT_EQ(ind->crit_diagnostics.proc_code, ASN1_E2AP_ID_RIC_SUB_AUDIT);
+  EXPECT_EQ(ind->crit_diagnostics.proc_code, ASN1_E2AP_ID_RIC_ASSIST_HALT);
   EXPECT_EQ(ind->crit_diagnostics.trigger_msg.value, trigger_msg_opts::init_msg);
   EXPECT_EQ(ind->crit_diagnostics.proc_crit.value, asn1::crit_opts::reject);
 }

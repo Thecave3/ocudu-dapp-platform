@@ -13,6 +13,7 @@
 
 namespace ocudu {
 
+class e2_bulk_plane;
 class e2_connection_client;
 class e2_node_component_config_provider;
 
@@ -32,6 +33,8 @@ struct e2_agent_dependencies {
   task_executor&                                     task_exec;
   std::unique_ptr<e2_node_component_config_provider> node_component_config_provider;
   std::vector<e2sm_module>                           e2sm_modules;
+  /// Bulk plane of the node for co-located Near-RT RICs, or nullptr.
+  std::shared_ptr<e2_bulk_plane> bulk_plane = {};
 };
 
 } // namespace ocudu

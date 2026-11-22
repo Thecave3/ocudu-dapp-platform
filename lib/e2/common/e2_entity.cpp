@@ -32,8 +32,11 @@ e2_entity::e2_entity(const e2ap_config& cfg_, e2_agent_dependencies dependencies
   node_cfg_timeout(timers.create_timer()),
   node_component_config_provider(std::move(dependencies.node_component_config_provider))
 {
+  bulk_link          = std::make_unique<e2_bulk_link>(dependencies.bulk_plane, cfg.ric_index);
   e2sm_mngr         = std::make_unique<e2sm_manager>(logger);
-  subscription_mngr = std::make_unique<e2_subscription_manager_impl>(*e2sm_mngr);
+  auto subscriptions = std::make_unique<e2_subscription_manager_impl>(*e2sm_mngr, cfg.ric_index);
+  subscriptions->set_bulk_link(bulk_link.get());
+  subscription_mngr = std::move(subscriptions);
 
   for (auto& e2sm_module : dependencies.e2sm_modules) {
     auto [ran_func_id, oid, packer, interface] = std::move(e2sm_module);
@@ -53,11 +56,16 @@ e2_entity::e2_entity(const e2ap_config& cfg_, e2_agent_dependencies dependencies
                                                         .subscription_mngr = *subscription_mngr,
                                                         .e2sm_mngr         = *e2sm_mngr,
                                                         .task_exec         = dependencies.task_exec,
-                                                        .authority         = &ric_authority});
+                                                        .authority         = &ric_authority,
+                                                        .bulk_link         = bulk_link.get()});
 
   node_component_config_provider->set_update_handler([this](e2_node_component_config node_cfg, bool is_update) {
     on_node_component_config_change(std::move(node_cfg), is_update);
   });
+  node_component_config_provider->set_removal_handler(
+      [this](e2_node_component_interface_type interface_type, e2_node_component_id id) {
+        on_node_component_removal(interface_type, std::move(id));
+      });
 }
 
 /// Returns the RAN function short name of the service model of an OID, or the OID when the node does not know it.
@@ -79,7 +87,12 @@ static std::string e2_function_name(const std::string& oid)
 
 void e2_entity::resolve_ric_authority()
 {
-  ric_authority.peer = cfg.ric_identity.describe();
+  ric_authority.ric_index = cfg.ric_index;
+  ric_authority.peer      = cfg.ric_identity.describe();
+  if (cfg.ric_identities.size() > 1) {
+    // The audit names the RIC among the RICs of the node.
+    ric_authority.peer = fmt::format("ric{} {}", cfg.ric_index, ric_authority.peer);
+  }
   // The row of the RIC is listed in the inventory from its first audit record on.
   ric_authority.counters = ran_functions::function_counter_table::instance().open_peer(
       ran_functions::counted_interface::e2, cfg.ric_identity.key());
@@ -136,6 +149,33 @@ void e2_entity::on_node_component_config_change(e2_node_component_config node_cf
       })) {
     logger.error("Failed to schedule an E2 Node Configuration Update");
   }
+}
+
+void e2_entity::on_node_component_removal(e2_node_component_interface_type interface_type, e2_node_component_id id)
+{
+  // The RIC learns the configuration in force from the E2 Setup of the next connection.
+  if (stopped or not ric_connected) {
+    return;
+  }
+  e2_node_configuration_update_message request;
+  // A removal item names the component by its interface and identifier: the octets of its configuration are not sent.
+  request.removals.push_back(e2_node_component_config{interface_type, {}, {}, std::move(id)});
+  if (not main_ctrl_loop.schedule([this, request = std::move(request)](coro_context<async_task<void>>& ctx) mutable {
+        CORO_BEGIN(ctx);
+        if (stopped or not ric_connected) {
+          CORO_EARLY_RETURN();
+        }
+        CORO_AWAIT(e2ap->handle_e2_node_configuration_update(request));
+        CORO_RETURN();
+      })) {
+    logger.error("Failed to schedule an E2 Node Configuration Update of a removed component");
+  }
+}
+
+void e2_entity::release_ric_controls()
+{
+  // What the RIC held through its controls returns to the node, or to another RIC, at once.
+  e2sm_mngr->for_each_e2sm([](e2sm_interface& e2sm) { e2sm.on_ric_disconnected(); });
 }
 
 void e2_entity::start()
@@ -210,6 +250,9 @@ void e2_entity::on_e2_disconnection()
   }
   ric_connected = false;
   ric_authority.audit(ran_functions::audit_event::association_down, 0, 0, true, "connection lost");
+  release_ric_controls();
+  // The associations that E2 Connection Update added go down with the first one.
+  e2ap->handle_connection_loss();
   if (not main_ctrl_loop.schedule([this](coro_context<async_task<void>>& ctx) {
         CORO_BEGIN(ctx);
         CORO_AWAIT(launch_async<ric_connection_loss_routine>(*subscription_mngr, logger));
@@ -310,6 +353,7 @@ void e2_entity::on_e2_removal_by_ric()
   // reconnection follows.
   logger.warning("The Near-RT RIC removed the E2 interface");
   ric_connected = false;
+  release_ric_controls();
 }
 
 void e2_entity::on_ric_service_query(const std::vector<e2_ran_function_id_revision>& accepted)
@@ -335,6 +379,7 @@ void e2_entity::on_ric_service_query(const std::vector<e2_ran_function_id_revisi
 
 async_task<void> e2_entity::disconnect_ric()
 {
+  release_ric_controls();
   return launch_async<ric_connection_removal_routine>(
       *e2ap, *subscription_mngr, ric_connected, cfg.e2_removal_on_stop, logger);
 }

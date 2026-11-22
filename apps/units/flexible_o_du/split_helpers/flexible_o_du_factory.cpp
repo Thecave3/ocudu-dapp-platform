@@ -15,6 +15,7 @@
 #include "ocudu/ran/subcarrier_spacing.h"
 #include "ocudu/scheduler/slot_control/slot_control.h"
 #endif
+#include "apps/helpers/e2/e2_config_translators.h"
 #include "apps/helpers/e2/e2_metric_connector_manager.h"
 #include "apps/helpers/ntn/ntn_config_update_remote_command.h"
 #include "apps/services/worker_manager/worker_manager.h"
@@ -494,6 +495,19 @@ o_du_unit flexible_o_du_factory::create_flexible_o_du(const o_du_unit_dependenci
   odu_hi_unit_dependencies.llc_service  = llc_service;
   odu_hi_unit_dependencies.slice_policy = slice_policy;
   odu_hi_unit_dependencies.kpm_core     = kpm_core;
+  // The bulk plane delivers large reports by reference to the Near-RT RICs on the host (E2M-06).
+  if (config.odu_high_cfg.e2_cfg.base_cfg.enable_unit_e2 and config.odu_high_cfg.e2_cfg.base_cfg.bulk.enabled) {
+#ifdef OCUDU_FLEXIBLE_DU_DAPP
+    std::string detail;
+    odu_hi_unit_dependencies.bulk_plane =
+        create_e2_bulk_plane(generate_e2_bulk_plane_config(config.odu_high_cfg.e2_cfg.base_cfg), &detail);
+    report_fatal_error_if_not(odu_hi_unit_dependencies.bulk_plane, "Unable to create the E2 bulk plane: {}", detail);
+    fmt::print("E2: bulk plane for co-located Near-RT RICs on data channel {}\n",
+               odu_hi_unit_dependencies.bulk_plane->path());
+#else
+    report_fatal_error("e2.bulk needs a build with the dApp library (ENABLE_DAPP)");
+#endif
+  }
 
   // Bridge the NTN configuration manager of the DU-high to the RU, which is created further below. The adapter is
   // owned by the flexible O-DU, so it outlives both.

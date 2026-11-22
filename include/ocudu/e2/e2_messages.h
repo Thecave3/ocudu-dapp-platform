@@ -121,11 +121,21 @@ struct e2_ric_service_update_message {
   std::vector<e2_ran_function_id_revision> deleted;
 };
 
+/// TNL association between the E2 node and the Near-RT RIC that the node removed or lost.
+struct e2_tnl_association_removal {
+  /// E2 node endpoint.
+  asn1::e2ap::tnl_info_s node;
+  /// Near-RT RIC endpoint.
+  asn1::e2ap::tnl_info_s ric;
+};
+
 /// E2 Node Configuration Update initiated by the E2 node.
 struct e2_node_configuration_update_message {
   std::vector<e2_node_component_config> additions;
   std::vector<e2_node_component_config> updates;
   std::vector<e2_node_component_config> removals;
+  /// TNL associations to the RIC beyond the first that are gone, as per O-RAN.WG3.TS.E2AP, Section 8.3.5.
+  std::vector<e2_tnl_association_removal> tnl_removals;
 };
 
 struct e2_ric_control_request {

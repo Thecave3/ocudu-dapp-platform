@@ -390,13 +390,15 @@ e2sm_ccc_control_o_rrm_policy_ratio_executor::execute_ric_control_action(const e
                        next_cell   = size_t{0}](coro_context<async_task<e2sm_ric_control_response>>& ctx) mutable {
     CORO_BEGIN(ctx);
     for (; next_cell != ctrl_config.cells.size(); ++next_cell) {
-      CORO_AWAIT_VALUE(outcome, e2sm_execute_slice_policy(slice_policy, make_request(next_cell, ctrl_config), timers));
+      CORO_AWAIT_VALUE(
+          outcome,
+          e2sm_execute_slice_policy(slice_policy, with_e2_origin(make_request(next_cell, ctrl_config), req), timers));
       if (not ran_functions::is_applied(outcome.status)) {
         logger.info("E2SM-CCC: O-RRMPolicyRatio not applied: {}", outcome.detail);
       }
       outcomes.push_back(outcome);
     }
-    CORO_RETURN(convert_to_e2sm_response(req, outcomes));
+    CORO_RETURN(with_slice_policy_detail(convert_to_e2sm_response(req, outcomes), outcomes));
   });
 }
 

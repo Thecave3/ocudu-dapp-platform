@@ -352,6 +352,8 @@ e2sm_rc_control_action_2_6_du_executor::execute_ric_control_action(const e2sm_ri
 
   ran_functions::slice_policy_request request;
   request.origin.interface = ran_functions::control_interface::e2;
+  // Several RICs of the node control the same slices: the core names the RIC whose limits a control replaces.
+  request.origin.peer      = req.ric_index;
   request.groups           = ctrl_config.rrm_policy_ratio_list;
   request.validity_slots   = ctrl_config.validity_slots.value_or(0);
   if (ctrl_config.target_relative_slots.has_value()) {
@@ -382,7 +384,7 @@ e2sm_rc_control_action_2_6_du_executor::execute_ric_control_action(const e2sm_ri
                           coro_context<async_task<e2sm_ric_control_response>>& ctx) mutable {
     CORO_BEGIN(ctx);
     CORO_AWAIT_VALUE(outcome, e2sm_execute_slice_policy(slice_policy, std::move(request), timers));
-    CORO_RETURN(convert_to_e2sm_response(outcome));
+    CORO_RETURN(with_slice_policy_detail(convert_to_e2sm_response(outcome), outcome));
   });
 }
 

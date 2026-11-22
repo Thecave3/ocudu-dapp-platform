@@ -220,7 +220,8 @@ static odu::o_du_high_dependencies build_o_du_high_dependencies(const o_du_high_
       .e2sm_dapp_bridge   = dependencies.e2sm_dapp_bridge,
       .llc_service        = dependencies.llc_service,
       .slice_policy       = dependencies.slice_policy,
-      .kpm_core           = dependencies.kpm_core};
+      .kpm_core           = dependencies.kpm_core,
+      .bulk_plane         = dependencies.bulk_plane};
 }
 
 /// Creates the E2AP configuration if it is enabled.

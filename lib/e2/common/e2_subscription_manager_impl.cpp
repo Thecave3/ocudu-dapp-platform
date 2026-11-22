@@ -55,13 +55,74 @@ cause_c ric_request_cause(cause_ric_request_e::options value)
   return cause;
 }
 
+/// Returns true if the octets start as an OCUDU-BulkActionDefinition does: the extension bit, its padding and the
+/// magic.
+bool marked_as_bulk(span<const uint8_t> octets)
+{
+  return octets.size() >= 1 + e2_bulk_magic.size() and octets[0] == 0 and
+         std::equal(e2_bulk_magic.begin(), e2_bulk_magic.end(), octets.begin() + 1);
+}
+
+/// \brief Takes the action definition of the service model out of an OCUDU-BulkActionDefinition (E2M-06).
+/// \return The smallest indication message to deliver by reference, or nullopt when the definition is not wrapped. An
+/// error when the definition carries the magic of the wrapper and does not decode as one: the action is refused, as
+/// its octets are not the action definition of the service model either.
+expected<std::optional<uint32_t>> unwrap_bulk(byte_buffer& definition)
+{
+  std::vector<uint8_t>                     octets(definition.begin(), definition.end());
+  std::optional<e2_bulk_action_definition> bulk = decode_e2_bulk_action_definition(octets);
+  if (not bulk.has_value()) {
+    if (marked_as_bulk(octets)) {
+      return make_unexpected(default_error_t{});
+    }
+    return std::optional<uint32_t>{};
+  }
+  auto inner = byte_buffer::create(bulk->action_definition);
+  if (not inner.has_value()) {
+    return make_unexpected(default_error_t{});
+  }
+  definition = std::move(inner.value());
+  return std::optional<uint32_t>{bulk->minimum_bytes};
+}
+
 } // namespace
+
+std::unique_ptr<e2sm_indication_sender> e2_subscription_manager_impl::make_sender(e2_message_notifier& notifier,
+                                                                                  const e2_subscription_info_t& info,
+                                                                                  const ric_action_t&           action)
+{
+  std::unique_ptr<e2sm_bulk_delivery> delivery;
+  if (action.bulk_minimum_bytes.has_value()) {
+    // A node without a bulk plane serves the action in band, and says why in the header of each indication.
+    e2_bulk_link no_plane(nullptr, ric_index);
+    delivery =
+        (bulk_link != nullptr ? *bulk_link : no_plane).make_delivery(info.ran_function_id, *action.bulk_minimum_bytes);
+  }
+  return std::make_unique<e2ap_indication_sender>(notifier, info, action, logger, end_notifier, std::move(delivery));
+}
 
 #define E2SM_IFACE(ran_function_id_value) e2sm_iface_list[supported_ran_functions[ran_function_id_value]]
 
-e2_subscription_manager_impl::e2_subscription_manager_impl(e2sm_manager& e2sm_mngr_) :
-  e2sm_mngr(e2sm_mngr_), logger(ocudulog::fetch_basic_logger("E2-SUBSCRIBER"))
+e2_subscription_manager_impl::e2_subscription_manager_impl(e2sm_manager& e2sm_mngr_, unsigned ric_index_) :
+  e2sm_mngr(e2sm_mngr_), logger(ocudulog::fetch_basic_logger("E2-SUBSCRIBER")), ric_index(ric_index_)
 {
+}
+
+std::vector<e2_subscription_record> e2_subscription_manager_impl::list_subscriptions() const
+{
+  std::vector<e2_subscription_record> records;
+  records.reserve(subscriptions.size());
+  for (const auto& [key, subscription] : subscriptions) {
+    const e2_subscription_info_t& info = subscription.subscription_info;
+    e2_subscription_record        record;
+    record.request_id      = info.request_id;
+    record.ran_function_id = info.ran_function_id;
+    for (const ric_action_t& action : info.action_list) {
+      record.action_ids.push_back(action.ric_action_id);
+    }
+    records.push_back(std::move(record));
+  }
+  return records;
 }
 
 void e2_subscription_manager_impl::stop()
@@ -147,18 +208,32 @@ e2_subscription_manager_impl::handle_subscription_modification(const ric_sub_mod
   std::set<uint16_t>          removed;
   std::set<uint16_t>          modified;
   // Prepares the report service of an action. Returns false if the service model does not serve it.
-  auto plan = [&](uint16_t action_id, ric_action_type_e type, const byte_buffer& definition, bool replaces) {
+  auto plan = [&](uint16_t                action_id,
+                  ric_action_type_e       type,
+                  const byte_buffer&      requested,
+                  bool                    replaces,
+                  std::optional<uint32_t> kept_bulk) {
     if (type != ric_action_type_e::report) {
       return false;
     }
+    auto def_buf = requested.deep_copy();
+    if (not def_buf.has_value()) {
+      return false;
+    }
+    // An action that asks for delivery by reference carries the action definition of the service model inside.
+    std::optional<uint32_t> bulk = kept_bulk;
+    if (not bulk.has_value()) {
+      expected<std::optional<uint32_t>> unwrapped = unwrap_bulk(def_buf.value());
+      if (not unwrapped.has_value()) {
+        return false;
+      }
+      bulk = unwrapped.value();
+    }
+    const byte_buffer&            definition = def_buf.value();
     ric_action_to_be_setup_item_s item;
     item.ric_action_id         = action_id;
     item.ric_action_type       = type;
     item.ric_action_definition = definition.copy();
-    auto def_buf               = definition.deep_copy();
-    if (not def_buf.has_value()) {
-      return false;
-    }
     if (not e2sm->action_supported(item, trigger)) {
       return false;
     }
@@ -166,7 +241,9 @@ e2_subscription_manager_impl::handle_subscription_modification(const ric_sub_mod
     if (service == nullptr) {
       return false;
     }
-    planned.push_back({ric_action_t{std::move(def_buf.value()), action_id, type, std::move(service)}, replaces});
+    ric_action_t action{std::move(def_buf.value()), action_id, type, std::move(service)};
+    action.bulk_minimum_bytes = bulk;
+    planned.push_back({std::move(action), replaces});
     return true;
   };
 
@@ -194,7 +271,8 @@ e2_subscription_manager_impl::handle_subscription_modification(const ric_sub_mod
       if (action_it != info.action_list.end() and removed.count(request.ric_action_id) == 0 and
           modified.count(request.ric_action_id) == 0) {
         byte_buffer definition = request.ric_action_definition.copy();
-        done = not definition.empty() and plan(request.ric_action_id, action_it->ric_action_type, definition, true);
+        done                   = not definition.empty() and
+               plan(request.ric_action_id, action_it->ric_action_type, definition, true, std::nullopt);
       }
       if (done) {
         modified.insert(request.ric_action_id);
@@ -217,7 +295,11 @@ e2_subscription_manager_impl::handle_subscription_modification(const ric_sub_mod
       if (removed.count(action.ric_action_id) != 0 or modified.count(action.ric_action_id) != 0) {
         continue;
       }
-      if (not plan(action.ric_action_id, action.ric_action_type, action.action_definition, true)) {
+      if (not plan(action.ric_action_id,
+                   action.ric_action_type,
+                   action.action_definition,
+                   true,
+                   action.bulk_minimum_bytes)) {
         logger.warning("RIC Subscription Modification refused: action {} cannot follow the new event trigger",
                        action.ric_action_id);
         return refuse(ric_request_cause(cause_ric_request_e::event_trigger_not_supported));
@@ -234,7 +316,8 @@ e2_subscription_manager_impl::handle_subscription_modification(const ric_sub_mod
         cause = ric_request_cause(cause_ric_request_e::duplicate_action);
       } else {
         byte_buffer definition = request.ric_action_definition.copy();
-        if (definition.empty() or not plan(request.ric_action_id, request.ric_action_type, definition, false)) {
+        if (definition.empty() or
+            not plan(request.ric_action_id, request.ric_action_type, definition, false, std::nullopt)) {
           cause = ric_request_cause(cause_ric_request_e::action_not_supported);
         }
       }
@@ -262,8 +345,8 @@ e2_subscription_manager_impl::handle_subscription_modification(const ric_sub_mod
   // The new report services start before the services that they replace stop, so that a service model that groups
   // identical reports loses none.
   for (planned_action& next : planned) {
-    next.action.event_driven = next.action.report_service->start_event_driven_reports(
-        std::make_unique<e2ap_indication_sender>(tx_pdu_notifier, info, next.action, logger, end_notifier));
+    next.action.event_driven =
+        next.action.report_service->start_event_driven_reports(make_sender(tx_pdu_notifier, info, next.action));
   }
   for (planned_action& next : planned) {
     if (next.replaces) {
@@ -512,7 +595,7 @@ bool e2_subscription_manager_impl::start_subscription(const asn1::e2ap::ric_requ
     subscription.subscription_info.counter = ran_functions::function_counter_table::instance().open_subscription(
         {ran_functions::counted_interface::e2,
          ran_func_id,
-         static_cast<uint32_t>(ric_request_id.ric_requestor_id),
+         ran_functions::e2_counter_peer(ric_index, ric_request_id.ric_requestor_id),
          static_cast<uint32_t>(ric_request_id.ric_instance_id)});
   } catch (...) {
     // Without its row the subscription is served and not counted.
@@ -527,8 +610,8 @@ bool e2_subscription_manager_impl::start_subscription(const asn1::e2ap::ric_requ
         subscriptions.erase(it);
         return false;
       }
-      action.event_driven = action.report_service->start_event_driven_reports(std::make_unique<e2ap_indication_sender>(
-          tx_pdu_notifier, subscription.subscription_info, action, logger, end_notifier));
+      action.event_driven = action.report_service->start_event_driven_reports(
+          make_sender(tx_pdu_notifier, subscription.subscription_info, action));
     }
   }
 
@@ -585,13 +668,28 @@ bool e2_subscription_manager_impl::action_supported(const ric_action_to_be_setup
     logger.warning("Failed to deep copy a byte_buffer");
     return false;
   }
+  // An action that asks for delivery by reference carries the action definition of the service model inside, which
+  // the service model admits as any other (E2M-06).
+  const expected<std::optional<uint32_t>> unwrapped = unwrap_bulk(action_def_buf.value());
+  if (not unwrapped.has_value()) {
+    logger.info("Action {} not supported: its OCUDU-BulkActionDefinition does not decode", action.ric_action_id);
+    return false;
+  }
+  const std::optional<uint32_t> bulk = unwrapped.value();
+  ric_action_to_be_setup_item_s inner;
+  if (bulk.has_value()) {
+    inner                       = action;
+    inner.ric_action_definition = action_def_buf.value().copy();
+    logger.info("Action {} asks for delivery by reference above {} octets", action.ric_action_id, *bulk);
+  }
 
   e2_subscription_info_t& info =
       subscriptions[{ric_request_id.ric_requestor_id, ric_request_id.ric_instance_id}].subscription_info;
-  if (e2sm->action_supported(action, info.event_trigger_definition)) {
+  if (e2sm->action_supported(bulk.has_value() ? inner : action, info.event_trigger_definition)) {
+    ric_action_t admitted{std::move(action_def_buf.value()), action.ric_action_id, action.ric_action_type};
+    admitted.bulk_minimum_bytes = bulk;
     subscriptions[{ric_request_id.ric_requestor_id, ric_request_id.ric_instance_id}]
-        .subscription_info.action_list.push_back(
-            {std::move(action_def_buf.value()), action.ric_action_id, action.ric_action_type});
+        .subscription_info.action_list.push_back(std::move(admitted));
     return true;
   }
 

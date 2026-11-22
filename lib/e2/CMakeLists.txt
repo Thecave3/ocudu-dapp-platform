@@ -28,7 +28,11 @@ set(SOURCES
         common/e2_du_factory.cpp
         common/e2_impl.cpp
         common/e2ap_pdu_length_check.cpp
+        common/e2_association_set.cpp
+        common/e2_bulk_codec.cpp
+        common/e2_bulk_link.cpp
         common/e2_entity.cpp
+        common/e2_multi_ric_agent.cpp
         common/e2_subscription_manager_impl.cpp
         common/e2_du_metrics_connector.cpp
         common/e2_cu_metrics_connector.cpp
@@ -38,6 +42,7 @@ set(SOURCES
         e2sm/e2sm_ccc/e2sm_ccc_control_service_impl.cpp
         e2sm/e2sm_ccc/e2sm_ccc_control_action_du_executor.cpp
         e2sm/e2sm_ccc/e2sm_ccc_du_cfg_provider_impl.cpp
+        e2sm/e2sm_ccc/e2sm_ccc_cfg_provider_view.cpp
         e2sm/e2sm_ccc/e2sm_ccc_report_service_impl.cpp
         e2sm/e2sm_ccc/e2sm_ccc_utils.cpp
         e2sm/e2sm_dapp/e2sm_dapp_asn1_packer.cpp
@@ -76,3 +81,9 @@ add_library(ocudu_e2 STATIC ${SOURCES})
 target_link_libraries(ocudu_e2 e2ap_asn1 e2sm_ccc_asn1 f1ap_asn1 ocudu_llc_service ocudu_ran_function_core ocudu_slice_policy ocudu_slot_control ocudu_seams ocudu_support)
 
 target_include_directories(ocudu_e2 PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+
+# Bulk plane of the E2 agent for co-located Near-RT RICs (E2M-06): the regions and the data channel of the dApp library.
+if (ENABLE_DAPP)
+  add_library(ocudu_e2_bulk STATIC bulk/e2_bulk_plane.cpp)
+  target_link_libraries(ocudu_e2_bulk ocudu_dapp_data_channel ocudu_support)
+endif ()

@@ -80,7 +80,13 @@ public:
 
   /// \brief Adds a receiver of the changes of the cells or of the structures that the E2 node holds, which change the
   /// RAN Function Definition. It is called from the E2 executor.
-  virtual void set_definition_change_listener(std::function<void()> listener) {}
+  ///
+  /// The agent of each Near-RT RIC adds its own.
+  /// \return Identifier of the receiver, or zero if the provider reports no change of the definition.
+  virtual uint64_t add_definition_change_listener(std::function<void()> listener) { return 0; }
+
+  /// Removes a receiver of the changes of the definition. Once it returns, the receiver is not called any more.
+  virtual void remove_definition_change_listener(uint64_t listener_id) {}
 };
 
 /// Provider of the RAN Configuration Structures of a DU, which takes them from the parameters that the DU notifies.

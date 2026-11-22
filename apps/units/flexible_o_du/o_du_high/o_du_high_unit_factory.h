@@ -36,6 +36,7 @@ class e2_du_metrics_connector;
 class e2_du_metrics_notifier;
 class e2_du_metrics_interface;
 class du_kpm_function_core;
+class e2_bulk_plane;
 class e2_connection_client;
 class e2sm_dapp_e3_bridge;
 class mac_pcap;
@@ -78,6 +79,7 @@ struct o_du_high_unit_dependencies {
   std::shared_ptr<llc::llc_service>                    llc_service;
   std::shared_ptr<ran_functions::slice_policy_service> slice_policy;
   std::shared_ptr<du_kpm_function_core>                kpm_core;
+  std::shared_ptr<e2_bulk_plane>                       bulk_plane;
 };
 
 /// Creates the O-RAN DU high unit with the given configuration.

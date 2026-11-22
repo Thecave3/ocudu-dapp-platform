@@ -4,6 +4,7 @@
 // Portions of this file may implement 3GPP specifications, which may be subject to additional licensing requirements.
 
 #include "e2ap_connection_update_procedure.h"
+#include "../common/e2_association_set.h"
 
 using namespace ocudu;
 using namespace asn1::e2ap;
@@ -11,8 +12,9 @@ using namespace asn1::e2ap;
 e2ap_connection_update_procedure::e2ap_connection_update_procedure(const e2conn_upd_s&     request_,
                                                                    e2_message_notifier&    ric_notif_,
                                                                    timer_factory           timers_,
-                                                                   ocudulog::basic_logger& logger_) :
-  request(request_), logger(logger_), ric_notif(ric_notif_), timers(timers_)
+                                                                   ocudulog::basic_logger& logger_,
+                                                                   e2_association_set*     associations_) :
+  request(request_), logger(logger_), ric_notif(ric_notif_), timers(timers_), associations(associations_)
 {
 }
 
@@ -21,11 +23,34 @@ void e2ap_connection_update_procedure::operator()(coro_context<async_task<void>>
   CORO_BEGIN(ctx);
   logger.debug("\"{}\" initialized", name());
 
-  if (request->e2conn_upd_rem_present and request->e2conn_upd_rem.size() != 0) {
-    logger.warning("\"{}\": the RIC removes a TNL association, and the node has only one", name());
-    send_e2_connection_update_failure();
-  } else {
-    send_e2_connection_update_ack();
+  {
+    bool refused = false;
+    if (request->e2conn_upd_rem_present and request->e2conn_upd_rem.size() != 0) {
+      if (associations == nullptr) {
+        logger.warning("\"{}\": the RIC removes a TNL association, and the node has only one", name());
+        refused = true;
+      } else {
+        // The first association is the E2 interface itself: the RIC removes it with E2 Removal. A request that names
+        // it changes nothing.
+        for (const auto& ie : request->e2conn_upd_rem) {
+          if (not associations->has(ie.value().e2conn_upd_rem_item().tnl_info)) {
+            logger.warning("\"{}\": the RIC removes the first TNL association, or one that the node does not have",
+                           name());
+            refused = true;
+          }
+        }
+        if (not refused) {
+          for (const auto& ie : request->e2conn_upd_rem) {
+            associations->remove(ie.value().e2conn_upd_rem_item().tnl_info);
+          }
+        }
+      }
+    }
+    if (refused) {
+      send_e2_connection_update_failure();
+    } else {
+      send_e2_connection_update_ack();
+    }
   }
 
   logger.debug("\"{}\" finalized", name());
@@ -47,15 +72,33 @@ void e2ap_connection_update_procedure::send_e2_connection_update_ack()
     item.tnl_info                    = tnl_info;
     item.cause.set_transport().value = cause_transport_e::transport_res_unavailable;
   };
+  auto add_setup = [&ack](const e2conn_upd_item_s& item) {
+    ack->e2conn_setup_present = true;
+    ack->e2conn_setup.resize(ack->e2conn_setup.size() + 1);
+    ack->e2conn_setup.back().load_info_obj(ASN1_E2AP_ID_E2CONN_UPD_ITEM);
+    ack->e2conn_setup.back().value().e2conn_upd_item() = item;
+  };
   if (request->e2conn_upd_add_present) {
-    // A second association to the RIC is not set up (E2M-02).
     for (const auto& ie : request->e2conn_upd_add) {
-      add_failed(ie.value().e2conn_upd_item().tnl_info);
+      const e2conn_upd_item_s& item = ie.value().e2conn_upd_item();
+      if (associations != nullptr and associations->add(item.tnl_info, item.tnl_usage)) {
+        add_setup(item);
+      } else {
+        add_failed(item.tnl_info);
+      }
     }
   }
   if (request->e2conn_upd_modify_present) {
     for (const auto& ie : request->e2conn_upd_modify) {
       const e2conn_upd_item_s& item = ie.value().e2conn_upd_item();
+      if (associations != nullptr) {
+        if (associations->modify(item.tnl_info, item.tnl_usage)) {
+          add_setup(item);
+        } else {
+          add_failed(item.tnl_info);
+        }
+        continue;
+      }
       if (item.tnl_usage.value != tnl_usage_e::both) {
         // The only association carries both the RIC services and the support functions.
         add_failed(item.tnl_info);

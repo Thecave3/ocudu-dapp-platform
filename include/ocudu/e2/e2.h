@@ -121,8 +121,17 @@ public:
   /// \brief Stop the E2 Agent operation.
   virtual void stop() = 0;
 
-  /// \brief Returns true if E2 Setup has completed successfully and the RIC connection is up.
+  /// \brief Returns true if E2 Setup has completed successfully and the RIC connection is up. An agent of several
+  /// RICs returns true while one of them is connected.
   virtual bool is_ric_connected() const = 0;
+
+  /// Returns the number of Near-RT RICs that the agent connects to.
+  virtual unsigned nof_rics() const { return 1; }
+
+  /// \brief Returns the agent of the Near-RT RIC of the given index, from zero to \c nof_rics() - 1.
+  ///
+  /// Each RIC has its own TNL association, E2 Setup, subscriptions, role and counters. An agent of one RIC is its own.
+  virtual e2_agent& ric_agent(unsigned index) { return *this; }
 };
 
 } // namespace ocudu

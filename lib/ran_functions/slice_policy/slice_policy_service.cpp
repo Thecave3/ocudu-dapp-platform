@@ -3,10 +3,12 @@
 
 #include "ocudu/ran_functions/slice_policy/slice_policy_service.h"
 #include "ocudu/scheduler/slot_control/slot_control.h"
+#include "fmt/format.h"
 #include <algorithm>
 #include <atomic>
 #include <map>
 #include <mutex>
+#include <utility>
 
 using namespace ocudu;
 using namespace ocudu::ran_functions;
@@ -109,6 +111,7 @@ public:
     refused.cell = targets.front()->info.cell_index;
 
     pending_request pending;
+    pending.origin       = request.origin;
     pending.completion   = std::move(on_outcome);
     pending.validity     = request.validity_slots;
     for (const rrm_policy_ratio_group& group : request.groups) {
@@ -338,6 +341,18 @@ private:
     slice_policy_ratios ratios;
   };
 
+  /// Last request applied to a member.
+  struct member_writer {
+    rrm_policy_member member;
+    control_origin    origin;
+    slot_time         slot;
+  };
+
+  static bool same_origin(const control_origin& lhs, const control_origin& rhs)
+  {
+    return lhs.interface == rhs.interface and lhs.peer == rhs.peer;
+  }
+
   struct cell_state {
     slice_policy_cell      info;
     slot_cell_control*     control = nullptr;
@@ -355,6 +370,10 @@ private:
     std::vector<member_ratios> applied_ratios;
     std::vector<member_ratios> override_ratios;
     std::vector<member_ratios> reported_ratios;
+    /// Origin and slot of the last request applied to each member.
+    std::vector<member_writer> writers;
+    /// Origin of the last request applied since the last change was reported.
+    std::optional<control_origin> last_origin;
   };
 
   static void merge_ratios(std::vector<member_ratios>& into, const std::vector<member_ratios>& from)
@@ -424,6 +443,8 @@ private:
     }
     cell.reported        = std::move(now);
     cell.reported_ratios = std::move(now_ratios);
+    // A change without a request since the last one is the end of a validity.
+    std::optional<control_origin> origin = std::exchange(cell.last_origin, std::nullopt);
     if (change.members.empty()) {
       return;
     }
@@ -431,6 +452,7 @@ private:
     change.nr_cgi            = cell.info.nr_cgi;
     change.nof_prbs          = cell.info.nof_prbs;
     change.override_in_force = not cell.override_limits.empty();
+    change.origin            = origin;
     change.slot              = last.slot;
     change.slot_count        = last.slot_count;
     change.utc_ns            = utc_of(cell, last.monotonic_ns);
@@ -438,6 +460,7 @@ private:
   }
 
   struct pending_request {
+    control_origin          origin;
     slice_policy_completion completion;
     /// Cells whose scheduler has not answered yet.
     unsigned outstanding = 0;
@@ -453,6 +476,30 @@ private:
     slice_policy_outcome                                        outcome;
     std::chrono::steady_clock::time_point                       deadline;
   };
+
+  /// Records the origin of a request applied to a cell and lists the members whose limits another origin had set.
+  /// Called with the mutex held.
+  static void record_writers(cell_state&                         cell,
+                             const pending_request&              pending,
+                             const slot_time&                    slot,
+                             std::vector<slice_policy_override>* overrides)
+  {
+    for (const member_ratios& item : pending.ratios) {
+      auto writer = std::find_if(cell.writers.begin(), cell.writers.end(), [&item](const member_writer& other) {
+        return other.member == item.member;
+      });
+      if (writer == cell.writers.end()) {
+        cell.writers.push_back({item.member, pending.origin, slot});
+        continue;
+      }
+      if (overrides != nullptr and not same_origin(writer->origin, pending.origin)) {
+        overrides->push_back({item.member, writer->origin, writer->slot});
+      }
+      writer->origin = pending.origin;
+      writer->slot   = slot;
+    }
+    cell.last_origin = pending.origin;
+  }
 
   static bool validate(const slice_policy_request& request, std::string& detail)
   {
@@ -580,6 +627,12 @@ private:
         }
         cell.last_slot       = outcome.slot;
         cell.last_slot_count = outcome.slot_count;
+        // The last request applied to a member holds it, whichever origin sent it. The outcome of the first cell of
+        // the request names the origins that it overrode.
+        record_writers(cell,
+                       pending,
+                       outcome.slot,
+                       pending.outcome.cell == cell.info.cell_index ? &pending.outcome.overrides : nullptr);
         if (not pending.refused) {
           if (outcome.result == slot_actuation_result::applied_partially or not pending.applied) {
             pending.outcome.status = outcome.result == slot_actuation_result::applied_partially
@@ -685,4 +738,32 @@ std::shared_ptr<slice_policy_service> ocudu::ran_functions::create_slice_policy_
     return fail("the slot mailbox of a cell has no client handle left");
   }
   return service;
+}
+
+std::string ocudu::ran_functions::describe_origin(const control_origin& origin)
+{
+  switch (origin.interface) {
+    case control_interface::e2:
+      return "E2 RIC " + std::to_string(origin.peer);
+    case control_interface::e3:
+      return "E3 dApp " + std::to_string(origin.peer);
+    case control_interface::local:
+    default:
+      return "local";
+  }
+}
+
+std::string ocudu::ran_functions::describe_overrides(const std::vector<slice_policy_override>& overrides)
+{
+  std::string text;
+  for (const slice_policy_override& item : overrides) {
+    text += text.empty() ? "overrides " : "; ";
+    text += fmt::format("the limits of SST {}{} that {} set at {}.{}",
+                        item.member.s_nssai.sst.value(),
+                        item.member.s_nssai.sd.is_set() ? fmt::format(" SD {}", item.member.s_nssai.sd.value()) : "",
+                        describe_origin(item.overridden),
+                        item.slot.sfn,
+                        item.slot.slot);
+  }
+  return text;
 }

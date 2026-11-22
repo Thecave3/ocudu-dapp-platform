@@ -26,6 +26,13 @@ namespace ran_functions {
 /// Interface over which a RAN function is served.
 enum class counted_interface : uint8_t { e2 = 0, e3 = 1 };
 
+/// \brief Peer of a row of E2: the RIC Requestor ID (0..65535) of the RIC of the given index among the Near-RT RICs of
+/// the node. A node of one RIC counts the RIC Requestor ID alone.
+constexpr uint32_t e2_counter_peer(unsigned ric_index, uint64_t ric_requestor_id)
+{
+  return (static_cast<uint32_t>(ric_index) << 16U) | static_cast<uint32_t>(ric_requestor_id & 0xffffU);
+}
+
 /// \brief What a row of the table counts.
 ///
 /// A row of a subscription counts indications. A row without a subscription counts the controls of one peer of one
@@ -33,7 +40,8 @@ enum class counted_interface : uint8_t { e2 = 0, e3 = 1 };
 struct counter_key {
   counted_interface interface       = counted_interface::e2;
   uint16_t          ran_function_id = 0;
-  /// Peer on its interface: the RIC Requestor ID over E2, the dApp identifier over E3.
+  /// Peer on its interface: over E2 the RIC Requestor ID, with the index of the RIC above it (\c e2_counter_peer()),
+  /// over E3 the dApp identifier.
   uint32_t peer = 0;
   /// Subscription: the RIC Instance ID over E2, the subscription identifier over E3. Absent for a row of controls.
   std::optional<uint32_t> subscription;

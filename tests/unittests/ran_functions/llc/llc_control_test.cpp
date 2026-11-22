@@ -520,3 +520,36 @@ TEST_F(llc_control_two_cell_test, the_cell_of_a_ue_comes_from_its_identifier_or_
 }
 
 } // namespace
+
+// Two Near-RT RICs are two controllers (the E2 agent gives the RIC of index i the controller 1 + i). The first
+// that delegates a channel holds it; the refusal of the other names the holder; the channel returns when the holder's
+// association goes.
+TEST_F(llc_control_test, a_channel_that_one_ric_holds_is_refused_to_another_ric_by_name)
+{
+  constexpr uint64_t ric_0 = 1;
+  constexpr uint64_t ric_1 = 2;
+  ASSERT_TRUE(wait(send(hold(100, {5}, slot_after(4), {1}, slot_after(4)), ric_0)).success);
+
+  auto waiter = send(hold(100, {5}, slot_after(4), {1}, slot_after(4)), ric_1);
+  ASSERT_TRUE(waiter->done());
+  control_outcome refused = waiter->take();
+  EXPECT_EQ(refused.cause, control_cause::not_owner);
+  EXPECT_NE(refused.detail.find("Near-RT RIC 0 of E2"), std::string::npos) << refused.detail;
+
+  // A dApp is named by its association.
+  constexpr uint64_t dapp_association_3 = (uint64_t{1} << 32U) + 3;
+  waiter                                = send(hold(100, {5}, slot_after(4), {1}, slot_after(4)), dapp_association_3);
+  ASSERT_TRUE(waiter->done());
+  EXPECT_EQ(waiter->take().cause, control_cause::not_owner);
+
+  // RIC 0 loses its association: the agent releases its controller and RIC 1 takes the channel.
+  service->release_controller(ric_0);
+  run_slots(2);
+  EXPECT_EQ(service->get_control_stats().nof_delegated_channels, 0U);
+  ASSERT_TRUE(wait(send(hold(100, {5}, slot_after(4), {1}, slot_after(4)), ric_1)).success);
+  waiter = send(hold(100, {5}, slot_after(4), {1}, slot_after(4)), ric_0);
+  ASSERT_TRUE(waiter->done());
+  refused = waiter->take();
+  EXPECT_EQ(refused.cause, control_cause::not_owner);
+  EXPECT_NE(refused.detail.find("Near-RT RIC 1 of E2"), std::string::npos) << refused.detail;
+}

@@ -76,6 +76,8 @@ struct control_result {
   bool      positive = false;
   slot_time applied_slot;
   uint64_t  applied_utc_ns = 0;
+  /// Text of the outcome for the audit log.
+  std::string detail;
 };
 
 /// \brief Scheduler of the test bench with the slice policy core, its three adapters and a stored configuration.
@@ -181,11 +183,13 @@ public:
   }
 
   /// Sends the quota of slice {1, 1} as E2SM-RC CONTROL style 2 action 6 and returns the answer.
-  control_result control_over_e2_rc(unsigned minimum, unsigned maximum, std::optional<slot_time> target)
+  control_result
+  control_over_e2_rc(unsigned minimum, unsigned maximum, std::optional<slot_time> target, unsigned ric_index = 0)
   {
     e2_message message = generate_ric_control_request_style2_action6(logger, {group(1, minimum, maximum)});
     e2sm_ric_control_request request =
         rc_packer.handle_packed_ric_control_request(message.pdu.init_msg().value.ric_ctrl_request());
+    request.ric_index = ric_index;
     if (target.has_value()) {
       auto& list = std::get<asn1::e2sm::e2sm_rc_ctrl_msg_s>(request.request_ctrl_msg)
                        .ric_ctrl_msg_formats.ctrl_msg_format1()
@@ -214,6 +218,7 @@ public:
     }
     const e2sm_ric_control_response response = task.get();
     result.positive                          = response.success;
+    result.detail                            = response.detail;
     // The outcome is read from the octets that the RIC receives.
     const e2_ric_control_response packed = rc_packer.pack_ric_control_response(response);
     const auto& octets = response.success ? packed.ack->ric_ctrl_outcome : packed.failure->ric_ctrl_outcome;
@@ -827,6 +832,77 @@ TEST_F(slice_policy_test, a_change_is_reported_once_the_scheduler_applied_it_and
   service->remove_change_listener(id);
   ASSERT_EQ(apply(group(1, 20, 50)).status, control_status::applied);
   EXPECT_EQ(changes.size(), 3U) << "a removed listener is not called";
+}
+
+// E2M-02: the last request applied to a slice holds it, whichever RIC, dApp or operator sent it. The outcome of a
+// request names the origins whose limits it replaced; the change names the origin that made it.
+TEST_F(slice_policy_test, the_last_request_applied_holds_the_slice_and_its_outcome_names_what_it_overrode)
+{
+  std::vector<slice_policy_change> changes;
+  const uint64_t                   id =
+      service->add_change_listener([&changes](const slice_policy_change& item) { changes.push_back(item); });
+  const auto apply_from = [this](control_origin origin, rrm_policy_ratio_group quota) {
+    std::optional<slice_policy_outcome> outcome;
+    slice_policy_request                request;
+    request.origin = origin;
+    request.groups = {std::move(quota)};
+    service->execute(request, [&outcome](const slice_policy_outcome& result) { outcome = result; });
+    for (unsigned i = 0; i != 64 and not outcome.has_value(); ++i) {
+      step();
+      service->poll();
+    }
+    EXPECT_TRUE(outcome.has_value());
+    return outcome.value_or(slice_policy_outcome{});
+  };
+  const control_origin ric_0{control_interface::e2, 0};
+  const control_origin ric_1{control_interface::e2, 1};
+
+  // RIC 0 sets the slice: nothing is overridden.
+  slice_policy_outcome first = apply_from(ric_0, group(1, 10, 40));
+  ASSERT_EQ(first.status, control_status::applied);
+  EXPECT_TRUE(first.overrides.empty());
+  ASSERT_EQ(changes.size(), 1U);
+  ASSERT_TRUE(changes[0].origin.has_value());
+  EXPECT_EQ(changes[0].origin->peer, 0U);
+
+  // RIC 0 again: its own limits are not an override.
+  EXPECT_TRUE(apply_from(ric_0, group(1, 10, 45)).overrides.empty());
+
+  // RIC 1 replaces them: the outcome names RIC 0 and the slot of its limits; the scheduler has those of RIC 1.
+  slice_policy_outcome second = apply_from(ric_1, group(1, 20, 60));
+  ASSERT_EQ(second.status, control_status::applied);
+  ASSERT_EQ(second.overrides.size(), 1U);
+  EXPECT_EQ(second.overrides[0].member, get_rrm_policy(1, 1));
+  EXPECT_EQ(second.overrides[0].overridden.interface, control_interface::e2);
+  EXPECT_EQ(second.overrides[0].overridden.peer, 0U);
+  EXPECT_TRUE(second.overrides[0].slot.valid());
+  EXPECT_EQ(last.slice1.max_rbs, rbs_of(60));
+  ASSERT_FALSE(changes.empty());
+  ASSERT_TRUE(changes.back().origin.has_value());
+  EXPECT_EQ(changes.back().origin->peer, 1U);
+  const std::string text = describe_overrides(second.overrides);
+  EXPECT_NE(text.find("E2 RIC 0"), std::string::npos) << text;
+  EXPECT_NE(text.find("SST 1"), std::string::npos) << text;
+
+  // The operator replaces RIC 1.
+  slice_policy_outcome third = apply_from(control_origin{control_interface::local, 0}, group(1, 5, 50));
+  ASSERT_EQ(third.overrides.size(), 1U);
+  EXPECT_EQ(describe_origin(third.overrides[0].overridden), "E2 RIC 1");
+  service->remove_change_listener(id);
+}
+
+// E2M-02: over E2SM-RC, the control of RIC 1 that replaces the slice limits of RIC 0 says so in its outcome text, which
+// the RIC Control procedure writes to the audit log.
+TEST_F(slice_policy_test, an_e2sm_rc_control_that_overrides_another_ric_names_it_for_the_audit)
+{
+  const control_result first = control_over_e2_rc(10, 40, std::nullopt, 0);
+  ASSERT_TRUE(first.positive);
+  EXPECT_TRUE(first.detail.empty()) << first.detail;
+  const control_result second = control_over_e2_rc(20, 60, std::nullopt, 1);
+  ASSERT_TRUE(second.positive);
+  EXPECT_NE(second.detail.find("overrides the limits of SST 1 SD 1 that E2 RIC 0 set at"), std::string::npos)
+      << second.detail;
+  EXPECT_EQ(last.slice1.max_rbs, rbs_of(60));
 }
 
 namespace {

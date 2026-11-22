@@ -60,8 +60,10 @@ void e2ap_ric_control_procedure::operator()(coro_context<async_task<void>>& ctx)
     CORO_EARLY_RETURN();
   }
 
-  ric_ctrl_req    = e2sm_iface->get_e2sm_packer().handle_packed_ric_control_request(e2_request.request);
-  control_service = e2sm_iface->get_e2sm_control_service(ric_ctrl_req);
+  ric_ctrl_req = e2sm_iface->get_e2sm_packer().handle_packed_ric_control_request(e2_request.request);
+  // The cores tell the controls of several RICs apart by the index of the RIC (E2M-02).
+  ric_ctrl_req.ric_index = authority.ric_index;
+  control_service        = e2sm_iface->get_e2sm_control_service(ric_ctrl_req);
 
   if (!control_service) {
     logger.error("RIC Control Service not supported");
@@ -117,7 +119,9 @@ void e2ap_ric_control_procedure::operator()(coro_context<async_task<void>>& ctx)
                   static_cast<uint16_t>(e2_request.request->ran_function_id),
                   static_cast<uint16_t>(control_service->get_style_type()),
                   e2sm_response.success,
-                  e2sm_response.success ? "applied" : "failed",
+                  e2sm_response.detail.empty()
+                      ? std::string(e2sm_response.success ? "applied" : "failed")
+                      : std::string(e2sm_response.success ? "applied: " : "failed: ") + e2sm_response.detail,
                   e2sm_response.applied_slot);
   e2_response = e2sm_iface->get_e2sm_packer().pack_ric_control_response(e2sm_response);
   if (!e2_response.success) {
@@ -187,7 +191,7 @@ void e2ap_ric_control_procedure::count_control(bool executed, std::optional<slot
     ran_functions::function_counter_table::instance().count_control(
         ran_functions::counted_interface::e2,
         static_cast<uint16_t>(e2_request.request->ran_function_id),
-        static_cast<uint32_t>(e2_request.request->ric_request_id.ric_requestor_id),
+        ran_functions::e2_counter_peer(authority.ric_index, e2_request.request->ric_request_id.ric_requestor_id),
         executed,
         applied_slot);
   } catch (...) {

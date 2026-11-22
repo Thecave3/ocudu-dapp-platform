@@ -35,17 +35,21 @@ static bool is_cell_level_report(const ric_action_definition_s& definition)
          definition.action_definition_format.type() == action_definition_format_c::types::action_definition_format2;
 }
 
-e2sm_ccc_impl::e2sm_ccc_impl(ocudulog::basic_logger& logger_,
-                             e2sm_handler&           e2sm_packer_,
-                             e2sm_ccc_cfg_provider*  cfg_provider_) :
-  logger(logger_), e2sm_packer(e2sm_packer_), cfg_provider(cfg_provider_)
+e2sm_ccc_impl::e2sm_ccc_impl(ocudulog::basic_logger&                logger_,
+                             e2sm_handler&                          e2sm_packer_,
+                             e2sm_ccc_cfg_provider*                 cfg_provider_,
+                             std::unique_ptr<e2sm_ccc_cfg_provider> owned_cfg_provider_) :
+  logger(logger_),
+  e2sm_packer(e2sm_packer_),
+  owned_cfg_provider(std::move(owned_cfg_provider_)),
+  cfg_provider(owned_cfg_provider != nullptr ? owned_cfg_provider.get() : cfg_provider_)
 {
 }
 
 e2sm_ccc_impl::~e2sm_ccc_impl()
 {
-  if (cfg_provider != nullptr) {
-    cfg_provider->set_definition_change_listener(nullptr);
+  if (cfg_provider != nullptr and definition_listener_id != 0) {
+    cfg_provider->remove_definition_change_listener(definition_listener_id);
   }
 }
 
@@ -211,12 +215,17 @@ void e2sm_ccc_impl::set_ran_function_update_notifier(e2sm_ran_function_update_no
   if (cfg_provider == nullptr) {
     return;
   }
-  // A change of the cells of the provider changes the definition, which a RIC Service Update gives to the RIC.
-  cfg_provider->set_definition_change_listener([notifier]() {
-    if (notifier != nullptr) {
-      notifier->on_ran_function_definition_update(e2sm_ccc_asn1_packer::oid);
-    }
-  });
+  if (definition_listener_id != 0) {
+    cfg_provider->remove_definition_change_listener(definition_listener_id);
+    definition_listener_id = 0;
+  }
+  if (notifier == nullptr) {
+    return;
+  }
+  // A change of the cells of the provider changes the definition, which a RIC Service Update gives to the RIC of this
+  // agent. The agent of every other RIC that is offered the function has its own receiver.
+  definition_listener_id = cfg_provider->add_definition_change_listener(
+      [notifier]() { notifier->on_ran_function_definition_update(e2sm_ccc_asn1_packer::oid); });
 }
 
 /// Checks if an event trigger definition is of Format 3, the periodic trigger of Event Trigger Style 2.

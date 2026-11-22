@@ -14,11 +14,40 @@
 #include "ocudu/asn1/e2ap/e2ap_pdu_contents.h"
 #include "ocudu/e2/e2.h"
 #include "ocudu/e2/gateways/e2_connection_client.h"
+#include <algorithm>
 #include <memory>
 
 using namespace ocudu;
 using namespace asn1::e2ap;
 using namespace asn1;
+
+namespace {
+
+/// \brief Sender to the RIC that owns the first association and routes each PDU to the association of its usage.
+///
+/// Destroying it takes the first association down, and the others with it.
+class routed_tx_notifier final : public e2_message_notifier
+{
+public:
+  routed_tx_notifier(std::unique_ptr<e2_message_notifier> primary_, e2_association_set& associations_) :
+    primary(std::move(primary_)), associations(associations_)
+  {
+    associations.set_primary(primary.get());
+  }
+  ~routed_tx_notifier() override
+  {
+    associations.clear();
+    associations.set_primary(nullptr);
+  }
+
+  void on_new_message(const e2_message& msg) override { associations.send(msg); }
+
+private:
+  std::unique_ptr<e2_message_notifier> primary;
+  e2_association_set&                  associations;
+};
+
+} // namespace
 
 e2_impl::e2_impl(const e2_impl_dependencies& dependencies) :
   logger(dependencies.logger),
@@ -32,10 +61,38 @@ e2_impl::e2_impl(const e2_impl_dependencies& dependencies) :
   events(std::make_unique<e2_event_manager>(timers)),
   async_tasks(10),
   node_subscription_tasks(16),
+  node_config_tasks(4),
   connection_handler(dependencies.e2_client, *this, dependencies.agent_notifier, dependencies.task_exec),
+  associations(dependencies.e2_client, *this, dependencies.task_exec, dependencies.logger),
+  bulk_link(dependencies.bulk_link),
+  client(dependencies.e2_client),
   max_pdu_length(dependencies.e2_client.max_pdu_length())
 {
   subscription_proc.set_end_notifier(this);
+  associations.set_loss_handler([this](const tnl_info_s& ric_endpoint) { report_lost_association(ric_endpoint); });
+}
+
+void e2_impl::report_lost_association(const tnl_info_s& ric_endpoint)
+{
+  if (tx_pdu_notifier == nullptr) {
+    return;
+  }
+  std::optional<std::string> local = client.local_address();
+  std::optional<tnl_info_s>  node  = local.has_value() ? tnl_info_from_address(*local) : std::nullopt;
+  if (not node.has_value()) {
+    // The E2 node endpoint is mandatory in the item: a node that binds no address cannot state it.
+    logger.warning("E2: an additional association is lost and the node binds no address to report it with");
+    return;
+  }
+  e2_node_configuration_update_message request;
+  request.tnl_removals.push_back({*node, ric_endpoint});
+  if (not node_config_tasks.schedule([this, request = std::move(request)](coro_context<async_task<void>>& ctx) {
+        CORO_BEGIN(ctx);
+        CORO_AWAIT(handle_e2_node_configuration_update(request));
+        CORO_RETURN();
+      })) {
+    logger.warning("E2: too many E2 Node Configuration Updates wait to report a lost association");
+  }
 }
 
 e2_impl::~e2_impl()
@@ -90,9 +147,16 @@ bool e2_impl::handle_e2_tnl_connection_request()
   // Reset the old channel first so its destructor does not clobber the new connection's
   // internal notifier inside e2_connection_handler.
   tx_pdu_notifier.reset();
-  tx_pdu_notifier = connection_handler.connect_to_ric();
+  std::unique_ptr<e2_message_notifier> primary = connection_handler.connect_to_ric();
+  if (primary != nullptr) {
+    tx_pdu_notifier = std::make_unique<routed_tx_notifier>(std::move(primary), associations);
+  }
   if (tx_pdu_notifier != nullptr) {
     authority.audit(ran_functions::audit_event::association_up, 0, 0, true, "TNL association up");
+    if (bulk_link != nullptr) {
+      // A session of the bulk plane per association: a new token, no region of the previous association.
+      bulk_link->open(authority.grant.by_reference(), authority.grant.data_channel_uid());
+    }
   }
   return tx_pdu_notifier != nullptr;
 }
@@ -108,8 +172,17 @@ async_task<void> e2_impl::handle_e2_node_initiated_removal_request()
   return launch_async<e2ap_removal_procedure>(*tx_pdu_notifier, *events, logger);
 }
 
+void e2_impl::handle_connection_loss()
+{
+  associations.clear();
+  if (bulk_link != nullptr) {
+    bulk_link->close();
+  }
+}
+
 async_task<void> e2_impl::handle_e2_disconnection_request()
 {
+  handle_connection_loss();
   return connection_handler.handle_tnl_association_removal();
 }
 
@@ -281,7 +354,8 @@ void e2_impl::handle_ric_subscription_modification_request(const ric_sub_mod_req
 void e2_impl::handle_e2_connection_update(const asn1::e2ap::e2conn_upd_s& msg)
 {
   logger.info("Received E2 Connection Update");
-  async_tasks.schedule(launch_async<e2ap_connection_update_procedure>(msg, *tx_pdu_notifier, timers, logger));
+  async_tasks.schedule(
+      launch_async<e2ap_connection_update_procedure>(msg, *tx_pdu_notifier, timers, logger, &associations));
 }
 
 void e2_impl::handle_message(const e2_message& msg)
@@ -374,6 +448,7 @@ void e2_impl::handle_e2_removal_request(const e2_removal_request_s& msg)
   events->cancel_node_initiated_procedures();
   subscription_proc.remove_all_subscriptions(*events);
   agent_notifier.on_e2_removal_by_ric();
+  handle_connection_loss();
   // The node removes the TNL association once the procedures before it in the queue are done.
   async_tasks.schedule(connection_handler.handle_tnl_association_removal());
 }
@@ -406,6 +481,108 @@ void e2_impl::handle_ric_query_request(const ric_query_request_s& msg)
   }
   logger.info("Sending RIC QUERY FAILURE: cause={}", get_cause_str(fail->cause));
   tx_pdu_notifier->on_new_message(answer);
+}
+
+void e2_impl::handle_ric_subscription_audit_request(const ric_sub_audit_request_s& msg)
+{
+  if (tx_pdu_notifier == nullptr) {
+    return;
+  }
+  // The audit answers with the subscriptions as they are once the subscription procedures that arrived before it are
+  // done: it runs in their queue.
+  async_tasks.schedule([this, msg](coro_context<async_task<void>>& ctx) {
+    CORO_BEGIN(ctx);
+    if (tx_pdu_notifier == nullptr) {
+      CORO_EARLY_RETURN();
+    }
+    {
+      const bool listed_only = msg->ric_sub_audit_flag_present and msg->ric_sub_audit_flag.listed_records_only_present;
+      std::vector<e2_subscription_record> held = subscription_proc.list_subscriptions();
+      // A subscription without an action that the node serves is one that waits for its deletion: the audit treats it
+      // as gone.
+      held.erase(std::remove_if(held.begin(), held.end(), [](const auto& record) { return record.action_ids.empty(); }),
+                 held.end());
+      const auto same = [](const ric_request_id_s& lhs, const ric_request_id_s& rhs) {
+        return lhs.ric_requestor_id == rhs.ric_requestor_id and lhs.ric_instance_id == rhs.ric_instance_id;
+      };
+      std::vector<const e2_subscription_record*> confirmed;
+      std::vector<ric_sub_audit_item_s>          unknown;
+      std::vector<bool>                          listed(held.size(), false);
+      if (msg->ric_sub_audit_list_present) {
+        for (const auto& ie : msg->ric_sub_audit_list) {
+          const ric_sub_audit_item_s& item  = ie.value().ric_sub_audit_item();
+          auto                        found = std::find_if(held.begin(), held.end(), [&](const auto& record) {
+            return same(record.request_id, item.ric_request_id) and record.ran_function_id == item.ran_function_id;
+          });
+          if (found == held.end()) {
+            unknown.push_back(item);
+            continue;
+          }
+          const size_t index = static_cast<size_t>(found - held.begin());
+          if (not listed[index]) {
+            listed[index] = true;
+            confirmed.push_back(&*found);
+          }
+        }
+      }
+      const auto fill_actions = [](ric_sub_audit_action_item_s& out, const e2_subscription_record& record) {
+        out.ric_request_id  = record.request_id;
+        out.ran_function_id = record.ran_function_id;
+        for (uint16_t action_id : record.action_ids) {
+          out.ric_action_admitted_list.resize(out.ric_action_admitted_list.size() + 1);
+          out.ric_action_admitted_list.back().load_info_obj(ASN1_E2AP_ID_RIC_ACTION_ADMITTED_ITEM);
+          out.ric_action_admitted_list.back().value().ric_action_admitted_item().ric_action_id = action_id;
+        }
+      };
+
+      e2_message answer;
+      if (confirmed.empty()) {
+        // The confirmed list of RIC SUBSCRIPTION AUDIT RESPONSE holds at least one item: the node holds none of the
+        // subscriptions that the RIC listed, and says so with a failure.
+        answer.pdu.set_unsuccessful_outcome().load_info_obj(ASN1_E2AP_ID_RIC_SUB_AUDIT);
+        ric_sub_audit_fail_s& fail    = answer.pdu.unsuccessful_outcome().value.ric_sub_audit_fail();
+        fail->ric_request_id          = msg->ric_request_id;
+        fail->cause.set_ric_request() = cause_ric_request_e::request_id_unknown;
+        logger.info(
+            "Sending RIC SUBSCRIPTION AUDIT FAILURE: the node holds none of the {} listed subscription(s) and {} "
+            "of its own",
+            msg->ric_sub_audit_list_present ? msg->ric_sub_audit_list.size() : 0,
+            held.size());
+      } else {
+        answer.pdu.set_successful_outcome().load_info_obj(ASN1_E2AP_ID_RIC_SUB_AUDIT);
+        ric_sub_audit_resp_s& resp = answer.pdu.successful_outcome().value.ric_sub_audit_resp();
+        resp->ric_request_id       = msg->ric_request_id;
+        for (const e2_subscription_record* record : confirmed) {
+          resp->ric_sub_audit_confirmed_list.resize(resp->ric_sub_audit_confirmed_list.size() + 1);
+          resp->ric_sub_audit_confirmed_list.back().load_info_obj(ASN1_E2AP_ID_RIC_SUB_AUDIT_ACTION_ITEM);
+          fill_actions(resp->ric_sub_audit_confirmed_list.back().value().ric_sub_audit_action_item(), *record);
+        }
+        for (const ric_sub_audit_item_s& item : unknown) {
+          resp->ric_sub_audit_unkown_list_present = true;
+          resp->ric_sub_audit_unkown_list.resize(resp->ric_sub_audit_unkown_list.size() + 1);
+          resp->ric_sub_audit_unkown_list.back().load_info_obj(ASN1_E2AP_ID_RIC_SUB_AUDIT_ITEM);
+          resp->ric_sub_audit_unkown_list.back().value().ric_sub_audit_item() = item;
+        }
+        if (not listed_only) {
+          for (size_t i = 0; i != held.size(); ++i) {
+            if (listed[i]) {
+              continue;
+            }
+            resp->ric_sub_audit_missing_list_present = true;
+            resp->ric_sub_audit_missing_list.resize(resp->ric_sub_audit_missing_list.size() + 1);
+            resp->ric_sub_audit_missing_list.back().load_info_obj(ASN1_E2AP_ID_RIC_SUB_AUDIT_ACTION_ITEM);
+            fill_actions(resp->ric_sub_audit_missing_list.back().value().ric_sub_audit_action_item(), held[i]);
+          }
+        }
+        logger.info("Sending RIC SUBSCRIPTION AUDIT RESPONSE: {} confirmed, {} unknown, {} missing",
+                    resp->ric_sub_audit_confirmed_list.size(),
+                    resp->ric_sub_audit_unkown_list.size(),
+                    resp->ric_sub_audit_missing_list.size());
+      }
+      tx_pdu_notifier->on_new_message(answer);
+    }
+    CORO_RETURN();
+  });
 }
 
 void e2_impl::handle_initiating_message(const e2ap_pdu_c& pdu)
@@ -441,6 +618,9 @@ void e2_impl::handle_initiating_message(const e2ap_pdu_c& pdu)
       break;
     case e2ap_elem_procs_o::init_msg_c::types_opts::options::ric_query_request:
       handle_ric_query_request(msg.value.ric_query_request());
+      break;
+    case e2ap_elem_procs_o::init_msg_c::types_opts::options::ric_sub_audit_request:
+      handle_ric_subscription_audit_request(msg.value.ric_sub_audit_request());
       break;
     default:
       // The procedure is known to the ASN.1 of the node and not served by it, as per O-RAN.WG3.TS.E2AP, Section 10.

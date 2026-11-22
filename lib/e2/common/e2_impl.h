@@ -10,6 +10,8 @@
 #include "../procedures/e2ap_subscription_delete_procedure.h"
 #include "../procedures/e2ap_subscription_modification_required_procedure.h"
 #include "../procedures/e2ap_subscription_setup_procedure.h"
+#include "e2_association_set.h"
+#include "e2_bulk_link.h"
 #include "e2_connection_handler.h"
 #include "e2_ric_authority.h"
 #include "ocudu/asn1/e2ap/e2ap.h"
@@ -38,6 +40,8 @@ struct e2_impl_dependencies {
   task_executor&           task_exec;
   /// Authority of the Near-RT RIC, which outlives the agent. Null: the RIC holds every RAN function.
   const e2_ric_authority* authority = nullptr;
+  /// Link to the bulk plane of the node, which outlives the agent, or nullptr (E2M-06).
+  e2_bulk_link* bulk_link = nullptr;
 };
 
 /// E2 implementation.
@@ -79,8 +83,8 @@ public:
   // See interface for documentation.
   async_task<bool> handle_e2_node_configuration_update(const e2_node_configuration_update_message& request) override;
 
-  // See interface for documentation.
-  void handle_connection_loss() override {}
+  /// Takes the associations beyond the first, and the session of the bulk plane, down with the first one.
+  void handle_connection_loss() override;
 
   // See interface for documentation.
   void handle_message(const e2_message& msg) override;
@@ -150,8 +154,19 @@ private:
   /// Answers a RIC QUERY REQUEST with RIC QUERY FAILURE: no service model of the node has a query service.
   void handle_ric_query_request(const asn1::e2ap::ric_query_request_s& msg);
 
+  /// \brief Answers a RIC SUBSCRIPTION AUDIT REQUEST with the subscriptions that the node holds for the RIC, as per
+  /// O-RAN.WG3.TS.E2AP, Section 8.2.
+  ///
+  /// The confirmed list names the subscriptions that the RIC listed and the node holds, with their actions; the
+  /// unknown list those that the RIC listed and the node does not hold; the missing list those that the node holds
+  /// and the RIC did not list, unless the RIC asked for its listed records only. The node changes no subscription.
+  void handle_ric_subscription_audit_request(const asn1::e2ap::ric_sub_audit_request_s& msg);
+
   /// Answers a received message of a procedure that the node does not serve, as per O-RAN.WG3.TS.E2AP, Section 10.
   void handle_unserved_message(const asn1::e2ap::e2ap_pdu_c& pdu, asn1::e2ap::cause_protocol_e::options cause);
+
+  /// Tells the RIC, with an E2 Node Configuration Update, that an association beyond the first is gone.
+  void report_lost_association(const asn1::e2ap::tnl_info_s& ric_endpoint);
 
   /// Sends an ERROR INDICATION, if the TNL association is up.
   void send_error_indication(const e2ap_error_indication_info& info);
@@ -168,6 +183,8 @@ private:
   fifo_async_task_scheduler         async_tasks;
   /// Procedures that the node initiates about subscriptions and that wait for the RIC.
   fifo_async_task_scheduler node_subscription_tasks;
+  /// E2 Node Configuration Updates that the agent starts itself, for the associations that it loses.
+  fifo_async_task_scheduler node_config_tasks;
   /// [Implementation-defined] Number of RIC Control procedures that run at a time for the service models whose
   /// controls wait for the scheduler, and number of controls that wait behind each.
   static constexpr unsigned nof_concurrent_control_lanes = 32;
@@ -181,7 +198,14 @@ private:
   /// Lane of each RAN function whose controls wait for the scheduler and keep their order, by RAN function identifier.
   std::map<uint16_t, std::unique_ptr<fifo_async_task_scheduler>> ordered_control_tasks;
 
-  e2_connection_handler                connection_handler;
+  e2_connection_handler connection_handler;
+  /// Associations to the RIC beyond the first, which E2 Connection Update sets up.
+  e2_association_set associations;
+  /// Link to the bulk plane, or nullptr.
+  e2_bulk_link* bulk_link;
+  /// Connection to the RIC, which states the E2 node endpoint of the associations.
+  e2_connection_client& client;
+  /// Sender to the RIC: the first association, and the others by the usage of each.
   std::unique_ptr<e2_message_notifier> tx_pdu_notifier;
   /// Largest PDU that the connection to the RIC sends, which E2 SETUP REQUEST and RIC SERVICE UPDATE are checked
   /// against.

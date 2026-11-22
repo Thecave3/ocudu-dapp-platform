@@ -22,16 +22,16 @@ bool ocudu::check_e2ap_request_length(const asn1::e2ap::e2ap_pdu_c& pdu,
   const size_t length = packed.length();
   if (length > max_pdu_length) {
     const char* transport = max_pdu_length <= SCTP_DTLS_MAX_PDU_LENGTH ? "SCTP over DTLS" : "SCTP";
-    logger.error(
-        "{} of {} bytes exceeds the maximum PDU length of {} bytes of {} and is not sent. Set "
-        "e2.e2sm_ccc_cell_structures: false to announce O-RRMPolicyRatio alone in E2SM-CCC, or enable fewer E2 "
-        "service models",
-        what,
-        length,
-        max_pdu_length,
-        transport);
-    fmt::print("{} of {} bytes exceeds the maximum PDU length of {} bytes of {} and is not sent. Set "
-               "e2.e2sm_ccc_cell_structures: false, or enable fewer E2 service models\n",
+    logger.error("{} of {} bytes exceeds the maximum PDU length of {} bytes of {} and is not sent. Offer fewer RAN "
+                 "functions to the RIC (e2.functions, e2.rics[].functions) or, if E2SM-CCC lists the cells, set "
+                 "e2.e2sm_ccc_cell_structures: false to announce O-RRMPolicyRatio alone",
+                 what,
+                 length,
+                 max_pdu_length,
+                 transport);
+    fmt::print("{} of {} bytes exceeds the maximum PDU length of {} bytes of {} and is not sent. Offer fewer RAN "
+               "functions to the RIC (e2.functions, e2.rics[].functions) or, if E2SM-CCC lists the cells, set "
+               "e2.e2sm_ccc_cell_structures: false\n",
                what,
                length,
                max_pdu_length,
@@ -41,8 +41,8 @@ bool ocudu::check_e2ap_request_length(const asn1::e2ap::e2ap_pdu_c& pdu,
   if (length > e2ap_legacy_ric_max_pdu_length) {
     logger.warning(
         "{} of {} bytes exceeds {} bytes: the E2 termination of older Near-RT RICs (O-RAN SC e2term up to "
-        "6.0.8) does not read it. Set e2.e2sm_ccc_cell_structures: false, or enable fewer E2 service models, "
-        "for such a RIC",
+        "6.0.8) does not read it. Offer fewer RAN functions to such a RIC (e2.functions, e2.rics[].functions) or, "
+        "if E2SM-CCC lists the cells, set e2.e2sm_ccc_cell_structures: false",
         what,
         length,
         e2ap_legacy_ric_max_pdu_length);

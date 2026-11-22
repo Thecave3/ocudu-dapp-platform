@@ -25,6 +25,7 @@ e2ap_config ocudu::generate_e2_config(const e2_config&              config,
   out_cfg.e2sm_rc_enabled  = config.e2sm_rc_enabled;
   out_cfg.e2sm_ccc_enabled = false;
   fill_e2_ric_authority(out_cfg, config);
+  fill_e2_ric_offers(out_cfg, config);
 
   return out_cfg;
 }

@@ -4,6 +4,7 @@
 // Portions of this file may implement 3GPP specifications, which may be subject to additional licensing requirements.
 
 #include "e2sm_kpm_asn1_packer.h"
+#include "ocudu/e2/e2sm/e2sm_core_adapter.h"
 
 using namespace asn1::e2ap;
 using namespace asn1::e2sm;
@@ -207,4 +208,42 @@ asn1::unbounded_octstring<true> e2sm_kpm_asn1_packer::pack_ran_function_descript
 
   asn1::unbounded_octstring<true> ran_function_description(std::move(buf));
   return ran_function_description;
+}
+
+std::vector<uint8_t> ocudu::e2sm_kpm_definition_without_bin_ranges(span<const uint8_t> definition)
+{
+  e2sm_kpm_ra_nfunction_description_s description;
+  byte_buffer                         input = byte_buffer::create(definition).value();
+  asn1::cbit_ref                      in_ref(input);
+  if (asn1::unpack(description, in_ref) != asn1::OCUDUASN_SUCCESS) {
+    return {};
+  }
+  for (ric_report_style_item_s& style : description.ric_report_style_list) {
+    for (meas_info_action_item_s& item : style.meas_info_action_list) {
+      item.bin_range_def.reset();
+    }
+  }
+  byte_buffer   output;
+  asn1::bit_ref out_ref(output);
+  if (asn1::pack(out_ref, description) != asn1::OCUDUASN_SUCCESS) {
+    return {};
+  }
+  return std::vector<uint8_t>(output.begin(), output.end());
+}
+
+e2sm_module ocudu::create_e2sm_kpm_core_module(const e2ap_config&                                cfg,
+                                               std::shared_ptr<ran_functions::ran_function_core> core,
+                                               task_executor&                                    e2_exec,
+                                               ocudulog::basic_logger&                           logger)
+{
+  std::optional<std::vector<uint8_t>> announced;
+  if (not cfg.e2sm_kpm_advertise_bin_ranges and core != nullptr) {
+    // Encoded once, when the agent of the RIC is made: the definition of the core does not change.
+    announced = e2sm_kpm_definition_without_bin_ranges(core->definition().encoded);
+    if (announced->empty()) {
+      logger.error("E2SM-KPM: the definition of the core does not decode. It is announced with its bins");
+      announced.reset();
+    }
+  }
+  return create_e2sm_core_module(e2sm_kpm_asn1_packer::ran_func_id, std::move(core), e2_exec, logger, announced);
 }

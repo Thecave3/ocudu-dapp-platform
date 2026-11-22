@@ -71,6 +71,21 @@ std::pair<int64_t, const char*> describe(slot_dl_grant_status status) noexcept
 }
 
 /// Returns true if two rectangles of VRBs and symbols share a resource element.
+/// \brief Names a controller in the text of an outcome: the RIC of an E2 agent or the association of a dApp.
+///
+/// The E2 agent gives the RIC of index i the controller 1 + i, the E3 agent the association a the controller 2^32 + a.
+std::string describe_controller(uint64_t controller)
+{
+  constexpr uint64_t first_e3_controller = uint64_t{1} << 32U;
+  if (controller >= first_e3_controller) {
+    return "the dApp of E3 association " + std::to_string(controller - first_e3_controller);
+  }
+  if (controller >= 1) {
+    return "Near-RT RIC " + std::to_string(controller - 1) + " of E2";
+  }
+  return "controller 0";
+}
+
 bool overlap(const pdsch_smg_item_s& a, const pdsch_smg_item_s& b) noexcept
 {
   return a.nof_rbs > 0 and b.nof_rbs > 0 and a.nof_symbols > 0 and b.nof_symbols > 0 and
@@ -399,7 +414,8 @@ bool control_executor::execute_lc_handling(const control_request&    request,
       const auto owner = owners.find(channel_key(cell_pos, *ue_index, lc.lc_id));
       if (owner != owners.end() and owner->second != request.controller) {
         return refuse(control_cause::not_owner,
-                      "logical channel " + std::to_string(lc.lc_id) + " of the UE is held by another controller");
+                      "logical channel " + std::to_string(lc.lc_id) + " of the UE is held by another controller, " +
+                          describe_controller(owner->second));
       }
       group_of(cell_pos, lc.start_slot_num).ue(static_cast<uint16_t>(*ue_index)).add |= uint64_t{1} << lc.lc_id;
     }
@@ -413,7 +429,8 @@ bool control_executor::execute_lc_handling(const control_request&    request,
       const auto owner = owners.find(channel_key(cell_pos, *ue_index, lc.lc_id));
       if (owner != owners.end() and owner->second != request.controller) {
         return refuse(control_cause::not_owner,
-                      "logical channel " + std::to_string(lc.lc_id) + " of the UE is held by another controller");
+                      "logical channel " + std::to_string(lc.lc_id) + " of the UE is held by another controller, " +
+                          describe_controller(owner->second));
       }
       if (lc.lc_id < first_drb_lcid) {
         // A signalling bearer is never delegated: its release changes nothing. The grammar asks every UE of a control
@@ -934,7 +951,7 @@ bool control_executor::execute_dl_scheduling(const control_request& request,
           precoder.precoder_coeff_list[0].precoder_coeff_i != 0 or
           precoder.precoder_coeff_list[0].precoder_coeff_q != 0) {
         return refuse(control_cause::not_supported,
-                      "explicit precoders are not served (LLC-13): the node takes the precoder of one coefficient "
+                      "explicit precoders are not served: the node takes the precoder of one coefficient "
                       "(0, 0), which leaves the precoding to the DU");
       }
     }
@@ -946,7 +963,7 @@ bool control_executor::execute_dl_scheduling(const control_request& request,
       for (size_t b = a + 1; b != slot.pdsch_smg_list.size(); ++b) {
         if (overlap(slot.pdsch_smg_list[a], slot.pdsch_smg_list[b])) {
           return refuse(control_cause::not_supported,
-                        "spatial multiplexing groups that share resources are not served (LLC-12): the node "
+                        "spatial multiplexing groups that share resources are not served: the node "
                         "schedules one UE on a resource");
         }
       }
@@ -1062,12 +1079,12 @@ bool control_executor::execute_dl_scheduling(const control_request& request,
         continue;
       }
       if (std::holds_alternative<semi_persistence_s>(in.dl_ctrl_info_type)) {
-        skip(cause_other, "semi-persistent scheduling is not served (LLC-15)");
+        skip(cause_other, "semi-persistent scheduling is not served");
         continue;
       }
       if (const auto* dci = std::get_if<dci_10_s>(&in.dl_ctrl_info_type)) {
         if (dci->use_csi_rnti.has_value()) {
-          skip(cause_other, "activation of semi-persistent scheduling with the CS-RNTI is not served (LLC-15)");
+          skip(cause_other, "activation of semi-persistent scheduling with the CS-RNTI is not served");
           continue;
         }
         if (dci->freq_domain_res < 0 or dci->freq_domain_res > std::numeric_limits<uint32_t>::max()) {
@@ -1083,7 +1100,7 @@ bool control_executor::execute_dl_scheduling(const control_request& request,
       } else {
         const dci_11_s& dci11 = std::get<dci_11_s>(in.dl_ctrl_info_type);
         if (dci11.use_csi_rnti.has_value()) {
-          skip(cause_other, "activation of semi-persistent scheduling with the CS-RNTI is not served (LLC-15)");
+          skip(cause_other, "activation of semi-persistent scheduling with the CS-RNTI is not served");
           continue;
         }
         if (dci11.mcs_tb2.has_value() or dci11.redundancy_version_tb2.has_value()) {
@@ -1128,9 +1145,13 @@ bool control_executor::execute_dl_scheduling(const control_request& request,
         skip(cause_other, "a grant serves 1 to 4 logical channels");
         continue;
       }
-      bool valid = true;
+      bool                    valid = true;
+      std::optional<uint64_t> holder;
       for (const lc_item_s& lc : in.lc_list) {
         const auto owner = owners.find(channel_key(cell_pos, *ue_index, lc.lc_id));
+        if (owner != owners.end() and owner->second != request.controller) {
+          holder = owner->second;
+        }
         if (lc.lc_id < first_drb_lcid or lc.lc_id > last_lcid or lc.nof_bytes_tb1 < 0 or lc.nof_bytes_tb2.has_value() or
             owner == owners.end() or owner->second != request.controller) {
           valid = false;
@@ -1140,6 +1161,14 @@ bool control_executor::execute_dl_scheduling(const control_request& request,
         out_lc.lcid              = lc.lc_id;
         out_lc.nof_bytes =
             static_cast<uint32_t>(std::min<int64_t>(lc.nof_bytes_tb1, std::numeric_limits<uint32_t>::max()));
+      }
+      if (not valid and holder.has_value()) {
+        // Another controller holds the channel: the grant of this one does not reach the scheduler.
+        grant.done   = true;
+        grant.cause  = cause_other;
+        grant.reason = nullptr;
+        grant.holder = holder;
+        continue;
       }
       if (not valid) {
         skip(cause_other,
@@ -1360,15 +1389,19 @@ void control_executor::conclude_dl_scheduling(pending_control& control)
         }
         out.execution_level = std::move(partial);
         if (not grant.executed and not_executed.size() < 400) {
-          not_executed += (not_executed.empty() ? "grant " : "; grant ") + std::to_string(grant.grant_id) +
-                          " of slot " + std::to_string(slot.slot.sfn) + "." + std::to_string(slot.slot.slot_index) +
-                          ": " + (grant.reason != nullptr ? grant.reason : "the scheduler did not report on its slot");
+          not_executed +=
+              (not_executed.empty() ? "grant " : "; grant ") + std::to_string(grant.grant_id) + " of slot " +
+              std::to_string(slot.slot.sfn) + "." + std::to_string(slot.slot.slot_index) + ": " +
+              (grant.holder.has_value()
+                   ? "a logical channel of the grant is held by another controller, " +
+                         describe_controller(*grant.holder)
+                   : std::string(grant.reason != nullptr ? grant.reason : "the scheduler did not report on its slot"));
         }
       }
       item.dl_grant_outcome_list.push_back(std::move(out));
     }
     item.add_dl_alloc_list = slot.additional;
-    // CSI-RS precoding bands are not served (LLC-14): each is listed as not executed, cause "other".
+    // CSI-RS precoding bands are not served: each is listed as not executed, cause "other".
     for (unsigned band = 0; band != slot.nof_csi_rs_bands; ++band) {
       item.csi_rs_precoding_bands_not_executed_list.push_back({static_cast<uint8_t>(band), cause_other});
     }

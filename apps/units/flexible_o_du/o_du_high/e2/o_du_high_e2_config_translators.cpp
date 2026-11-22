@@ -29,6 +29,7 @@ e2ap_config ocudu::generate_e2_config(const o_du_high_e2_config& config,
   out_cfg.e2sm_llc_enabled  = config.base_cfg.e2sm_llc_enabled;
   out_cfg.e2sm_llc_control_enabled = config.base_cfg.e2sm_llc_enabled and config.base_cfg.e2sm_llc_control_enabled;
   fill_e2_ric_authority(out_cfg, config.base_cfg);
+  fill_e2_ric_offers(out_cfg, config.base_cfg);
 
   return out_cfg;
 }

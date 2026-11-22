@@ -52,6 +52,11 @@ struct e2sm_ric_control_request {
   std::vector<uint8_t> ctrl_hdr_octets;
   /// Encoded RIC Control Message, for a service model whose core decodes it.
   std::vector<uint8_t> ctrl_msg_octets;
+  /// \brief Index of the Near-RT RIC that sent the control, among the RICs of the node (E2M-02).
+  ///
+  /// The RIC Control procedure sets it. An executor names the RIC with it in the control that it hands to a core, so
+  /// that the core tells the controls of several RICs apart (\c ran_functions::control_origin::peer).
+  unsigned ric_index = 0;
 };
 
 struct e2sm_ric_control_response {
@@ -69,6 +74,9 @@ struct e2sm_ric_control_response {
   std::vector<uint8_t> ctrl_outcome_octets;
   /// Slot at which the control took effect, for a service model that applies its controls at a slot.
   std::optional<slot_time> applied_slot;
+  /// \brief What the core said of the outcome, for the audit log: the reason of a refusal, or the controls of other
+  /// peers that the control overrode or that hold what it named (E2M-02). Empty: nothing to add.
+  std::string detail;
 };
 
 /// RIC control action executor maps an control action request to the proper stack functions.
@@ -137,6 +145,30 @@ protected:
 /// message takes less than the remainder.
 constexpr size_t e2sm_maximum_report_bytes = 65535 - 512;
 
+/// What became of one report of an action that asked for delivery by reference (E2M-06).
+struct e2sm_bulk_outcome {
+  /// RIC Indication Header to send: OCUDU-BulkIndicationHeader around the header of the service model. Empty when it
+  /// cannot be encoded.
+  std::vector<uint8_t> header;
+  /// True when the indication message went to a row of the bulk plane: the RIC Indication Message is then empty.
+  bool by_reference = false;
+};
+
+/// \brief Delivery by reference of the reports of one action (E2M-06).
+///
+/// Safe from any thread but a radio one. The service model calls it from the thread that makes its reports.
+class e2sm_bulk_delivery
+{
+public:
+  virtual ~e2sm_bulk_delivery() = default;
+
+  /// Returns the largest indication message, in octets, that the action delivers in band or by reference.
+  virtual size_t maximum_report_bytes() const noexcept = 0;
+
+  /// Writes the indication message to a row when it can, and returns the header to send.
+  virtual e2sm_bulk_outcome deliver(span<const uint8_t> header, span<const uint8_t> message) noexcept = 0;
+};
+
 /// Sender of the RIC Indications of one action of a RIC subscription.
 class e2sm_indication_sender
 {
@@ -157,6 +189,20 @@ public:
   }
   /// Counts a report that the service model made and could not hand to the E2 executor. Safe from any thread.
   virtual void count_dropped() noexcept {}
+  /// \brief Returns the delivery by reference of the action, or nullptr when the RIC did not ask for it (E2M-06).
+  ///
+  /// A service model that delivers by reference hands each report to it and sends what it returns with
+  /// \c send_bulk_report_made_at(). Any other report of such an action travels in band, its header wrapped by the
+  /// sender.
+  virtual e2sm_bulk_delivery* bulk_delivery() noexcept { return nullptr; }
+  /// \brief Sends a RIC Indication whose header \c e2sm_bulk_delivery::deliver() returned. It is called from the E2
+  /// executor.
+  virtual void send_bulk_report_made_at(const byte_buffer&                    ind_hdr,
+                                        const byte_buffer&                    ind_msg,
+                                        std::chrono::steady_clock::time_point produced)
+  {
+    send_report_made_at(ind_hdr, ind_msg, produced);
+  }
   /// \brief Tells that the service model can no longer serve the action. Safe from any thread.
   ///
   /// The E2 node removes the action, or the whole subscription if no action is left, and asks the Near-RT RIC to do the
@@ -334,5 +380,12 @@ public:
 
   /// Sets the receiver of the changes to the description of the RAN function, for a service model that makes any.
   virtual void set_ran_function_update_notifier(e2sm_ran_function_update_notifier* notifier) {}
+
+  /// \brief Notifies that the TNL association to the Near-RT RIC of the agent went down, or that the RIC removed the
+  /// E2 interface. It is called from the E2 executor.
+  ///
+  /// A service model releases what the RIC held through its controls, for example the logical channels that the
+  /// RIC scheduled, so that another RIC or the node can take them at once.
+  virtual void on_ric_disconnected() {}
 };
 } // namespace ocudu

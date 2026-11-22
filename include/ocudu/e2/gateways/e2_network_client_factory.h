@@ -8,6 +8,7 @@
 #include "ocudu/e2/gateways/e2_connection_client.h"
 #include "ocudu/gateways/sctp_network_gateway.h"
 #include <chrono>
+#include <vector>
 
 namespace ocudu {
 
@@ -55,5 +56,11 @@ struct e2_sctp_gateway_config {
 
 /// \brief Create an E2AP gateway connector that the DU can use to connect to the Near-RT RIC.
 std::unique_ptr<e2_connection_client> create_e2_gateway_client(const e2_sctp_gateway_config& params);
+
+/// \brief Creates the E2AP gateway connector of an E2 node that connects to several Near-RT RICs.
+///
+/// Each configuration is the connection to one RIC, in the order of the RIC indexes. With one configuration the
+/// connector is that of \c create_e2_gateway_client().
+std::unique_ptr<e2_connection_client> create_e2_gateway_client(const std::vector<e2_sctp_gateway_config>& params);
 
 } // namespace ocudu

@@ -998,3 +998,67 @@ TEST_F(e2sm_kpm_labels_core_test, a_label_that_is_not_served_is_refused)
   refused(style4);
   EXPECT_EQ(core->stats().nof_streams, 0U);
 }
+
+/// Returns the measurements of the REPORT styles of an encoded E2SM-KPM RAN Function Definition, with whether each
+/// states its bins.
+static std::vector<std::pair<std::string, bool>> measurements_of(const std::vector<uint8_t>& definition)
+{
+  e2sm_kpm_ra_nfunction_description_s description;
+  byte_buffer                         buffer = byte_buffer::create(definition).value();
+  asn1::cbit_ref                      bref(buffer);
+  EXPECT_EQ(asn1::unpack(description, bref), asn1::OCUDUASN_SUCCESS);
+  std::vector<std::pair<std::string, bool>> out;
+  for (const auto& style : description.ric_report_style_list) {
+    for (const auto& item : style.meas_info_action_list) {
+      out.emplace_back(item.meas_name.to_string(), item.bin_range_def.is_present());
+    }
+  }
+  return out;
+}
+
+// F-2, e2.e2sm_kpm_advertise_bin_ranges: false leaves the bins of the distributions out of the definition that the
+// module announces, and nothing else; a RIC still subscribes to a distribution by its bin labels. True announces the
+// definition of the core.
+TEST_F(e2sm_kpm_labels_core_test, without_advertised_bins_a_distribution_is_still_served_by_its_bin_labels)
+{
+  const std::vector<std::pair<std::string, bool>> full = measurements_of(core->definition().encoded);
+  ASSERT_TRUE(std::any_of(full.begin(), full.end(), [](const auto& item) { return item.second; }));
+
+  e2ap_config with_bins;
+  ASSERT_TRUE(with_bins.e2sm_kpm_advertise_bin_ranges);
+  e2sm_module announced =
+      create_e2sm_kpm_core_module(with_bins, core, task_worker, ocudulog::fetch_basic_logger("TEST"));
+  const auto with_octets = announced.e2sm_packer->pack_ran_function_description();
+  EXPECT_EQ(std::vector<uint8_t>(with_octets.begin(), with_octets.end()), core->definition().encoded);
+
+  e2ap_config without_bins;
+  without_bins.e2sm_kpm_advertise_bin_ranges = false;
+  e2sm_module module =
+      create_e2sm_kpm_core_module(without_bins, core, task_worker, ocudulog::fetch_basic_logger("TEST"));
+  const auto                                      octets = module.e2sm_packer->pack_ran_function_description();
+  const std::vector<std::pair<std::string, bool>> stripped =
+      measurements_of(std::vector<uint8_t>(octets.begin(), octets.end()));
+  ASSERT_EQ(stripped.size(), full.size());
+  for (unsigned i = 0; i != full.size(); ++i) {
+    EXPECT_EQ(stripped[i].first, full[i].first);
+    EXPECT_FALSE(stripped[i].second) << stripped[i].first;
+  }
+  EXPECT_EQ(module.e2sm_packer->get_ran_function_revision(), core->definition().revision);
+  // A definition that does not decode has nothing to strip.
+  EXPECT_TRUE(e2sm_kpm_definition_without_bin_ranges(std::vector<uint8_t>{0xff, 0xff}).empty());
+
+  // The distribution, by its bin labels, alone and with a slice.
+  e2sm_kpm_action_definition_s action;
+  action.ric_style_type = 1;
+  auto& format1         = action.action_definition_formats.set_action_definition_format1();
+  format1.granul_period = 100;
+  meas_info_item_s dist;
+  dist.meas_type.set_meas_name().from_string("DRB.PdcpSduDelayDlDist");
+  dist.label_info_list = labels_of({bin_label(4), bin_label(5, slice_label(embb))});
+  format1.meas_info_list.push_back(dist);
+  ric_action_to_be_setup_item_s item;
+  item.ric_action_id         = 1;
+  item.ric_action_type       = ric_action_type_e::report;
+  item.ric_action_definition = byte_buffer::create(pack_e2sm(action)).value();
+  EXPECT_TRUE(module.e2sm_iface->action_supported(item, byte_buffer::create(trigger_of(20)).value()));
+}

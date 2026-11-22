@@ -15,10 +15,14 @@ namespace ocudu {
 class e2sm_ccc_impl : public e2sm_interface
 {
 public:
-  /// Creates the service model, which reports the RAN Configuration Structures of a provider, if any.
-  e2sm_ccc_impl(ocudulog::basic_logger& logger_,
-                e2sm_handler&           e2sm_packer_,
-                e2sm_ccc_cfg_provider*  cfg_provider_ = nullptr);
+  /// \brief Creates the service model, which reports the RAN Configuration Structures of a provider, if any.
+  ///
+  /// The service model uses \c owned_cfg_provider_ when it is given one, a view of the provider of the node for the
+  /// Near-RT RIC of the agent; otherwise \c cfg_provider_, which outlives it.
+  e2sm_ccc_impl(ocudulog::basic_logger&                logger_,
+                e2sm_handler&                          e2sm_packer_,
+                e2sm_ccc_cfg_provider*                 cfg_provider_       = nullptr,
+                std::unique_ptr<e2sm_ccc_cfg_provider> owned_cfg_provider_ = nullptr);
 
   /// Stops the provider from calling the receiver of the RAN Function Definition updates, which goes with this object.
   ~e2sm_ccc_impl() override;
@@ -63,7 +67,11 @@ private:
 
   ocudulog::basic_logger&                                   logger;
   e2sm_handler&                                             e2sm_packer;
+  /// Provider that the service model owns, if any.
+  std::unique_ptr<e2sm_ccc_cfg_provider>                    owned_cfg_provider;
   e2sm_ccc_cfg_provider*                                    cfg_provider;
+  /// Identifier of the receiver of the changes of the definition at the provider, zero without one.
+  uint64_t                                                  definition_listener_id = 0;
   std::map<uint32_t, std::unique_ptr<e2sm_control_service>> control_services;
   std::optional<e2sm_ccc_report_source>                     report_source;
   bool                                                      ordered_controls = false;
