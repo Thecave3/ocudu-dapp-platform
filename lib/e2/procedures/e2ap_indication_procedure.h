@@ -27,6 +27,7 @@ public:
 
   // See interface for documentation.
   void send_report(const byte_buffer& ind_hdr, const byte_buffer& ind_msg) override;
+  void count_dropped() noexcept override;
 
 private:
   e2_message_notifier&         notifier;
@@ -34,6 +35,8 @@ private:
   uint16_t                     ran_function_id;
   uint16_t                     ric_action_id;
   ocudulog::basic_logger&      logger;
+  /// Counters of the subscription, shared by its actions.
+  std::shared_ptr<ran_functions::subscription_counter> counter;
 };
 
 /// E2 INDICATION procedure will be used to send the measurement data to the RIC in response to the E2 SUBSCRIPTION

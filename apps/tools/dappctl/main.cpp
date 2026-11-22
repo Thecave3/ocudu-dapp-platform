@@ -791,6 +791,23 @@ void print_response(const management_response& response)
               std::cout << '\n';
             }
           }
+          for (const ran_function_counter_record& row : payload.function_counters) {
+            std::cout << "ran-function-counters interface=" << (row.interface == 0 ? "e2" : "e3")
+                      << " ran-function=" << row.ran_function_id << " peer=" << row.peer;
+            if (row.subscription_id) {
+              std::cout << " subscription=" << *row.subscription_id << " indications-sent=" << row.indications_sent
+                        << " indications-dropped=" << row.indications_dropped;
+            } else {
+              std::cout << " controls-executed=" << row.controls_executed
+                        << " controls-refused=" << row.controls_refused;
+              if (row.last_applied_slot) {
+                std::cout << " last-applied-slot=" << row.last_applied_slot->hyper_frame << '.'
+                          << row.last_applied_slot->frame << '.' << row.last_applied_slot->slot << '/'
+                          << row.last_applied_slot->slots_per_frame;
+              }
+            }
+            std::cout << '\n';
+          }
         } else if constexpr (std::is_same_v<payload_type, config_result>) {
           if (payload.generation) {
             std::cout << "config-generation=" << *payload.generation << '\n';

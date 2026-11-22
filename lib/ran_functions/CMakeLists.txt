@@ -20,7 +20,7 @@ if (TARGET ocudu_dapp_e3_sctp)
 endif ()
 
 # Common interface of the RAN function cores and the codec of the containers that carry E2SM octets over E3.
-add_library(ocudu_ran_function_core STATIC core/octet_pair.cpp)
+add_library(ocudu_ran_function_core STATIC core/octet_pair.cpp core/function_counters.cpp)
 set_target_properties(ocudu_ran_function_core PROPERTIES POSITION_INDEPENDENT_CODE ON)
 target_link_libraries(ocudu_ran_function_core PUBLIC ocudu_ran ocudu_support PRIVATE asn1_utils)
 add_to_exported_libs(ocudu_ran_function_core)

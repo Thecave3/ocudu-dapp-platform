@@ -11,6 +11,7 @@
 #include "ocudu/e2/e2.h"
 #include "ocudu/e2/e2_event_manager.h"
 #include "ocudu/e2/e2sm/e2sm.h"
+#include "ocudu/ran_functions/function_counters.h"
 #include "ocudu/support/async/eager_async_task.h"
 #include "ocudu/support/timers.h"
 #include <chrono>
@@ -35,6 +36,9 @@ struct e2_subscription_info_t {
   std::chrono::milliseconds    report_period;
   /// RIC Event Trigger Definition of the subscription, as received.
   byte_buffer event_trigger_definition;
+  /// Indications sent and dropped, in the counters of the RAN functions of the node. Opened when the subscription
+  /// starts.
+  std::shared_ptr<ran_functions::subscription_counter> counter;
 };
 
 struct e2_subscription_t {

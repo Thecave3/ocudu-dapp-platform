@@ -167,6 +167,15 @@ bool e2_subscription_manager_impl::start_subscription(const asn1::e2ap::ric_requ
     subscriptions.erase(it);
     return false;
   }
+  try {
+    subscription.subscription_info.counter = ran_functions::function_counter_table::instance().open_subscription(
+        {ran_functions::counted_interface::e2,
+         ran_func_id,
+         static_cast<uint32_t>(ric_request_id.ric_requestor_id),
+         static_cast<uint32_t>(ric_request_id.ric_instance_id)});
+  } catch (...) {
+    // Without its row the subscription is served and not counted.
+  }
   for (auto& action : subscription.subscription_info.action_list) {
     auto& action_def = action.action_definition;
     if (action.ric_action_type == asn1::e2ap::ric_action_type_e::report) {

@@ -96,6 +96,10 @@ COUNTER_FIELDS = {
     "associationId",
     "openedNs",
     "controlRequests",
+    "indicationsSent",
+    "indicationsDropped",
+    "controlsExecuted",
+    "controlsRefused",
     "unavailableLookups",
 }
 SIGNED_FIELDS = {"signedValue", "cellFrequencyOffsetHz"}

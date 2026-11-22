@@ -441,6 +441,9 @@ e2sm_rc_control_action_2_6_du_executor::convert_to_e2sm_response(const ran_funct
 {
   e2sm_ric_control_response e2sm_response;
   e2sm_response.success = ran_functions::is_applied(outcome.status);
+  if (e2sm_response.success and outcome.slot.valid()) {
+    e2sm_response.applied_slot = outcome.slot;
+  }
   if (not e2sm_response.success) {
     switch (outcome.status) {
       case ran_functions::control_status::invalid_request:

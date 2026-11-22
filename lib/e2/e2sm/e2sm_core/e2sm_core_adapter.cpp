@@ -186,7 +186,7 @@ public:
     auto header  = byte_buffer::create(indication.indication_header);
     auto message = byte_buffer::create(indication.indication_message);
     if (not header.has_value() or not message.has_value()) {
-      shared->nof_dropped.fetch_add(1, std::memory_order_relaxed);
+      count_drop();
       return;
     }
     if (not e2_exec.defer(
@@ -196,11 +196,20 @@ public:
                 state->nof_sent.fetch_add(1, std::memory_order_relaxed);
               }
             })) {
-      shared->nof_dropped.fetch_add(1, std::memory_order_relaxed);
+      count_drop();
     }
   }
 
 private:
+  /// Counts a report that did not reach the E2 executor. The sender exists while the core may call the sink.
+  void count_drop() noexcept
+  {
+    shared->nof_dropped.fetch_add(1, std::memory_order_relaxed);
+    if (sender != nullptr) {
+      sender->count_dropped();
+    }
+  }
+
   /// State that the tasks dispatched to the E2 executor share with the service, and that outlives it.
   struct shared_state {
     /// Sender of the action, or null once the service is destroyed. Read and written by the E2 executor.
@@ -316,6 +325,8 @@ private:
     response.ctrl_outcome_octets         = outcome.outcome;
     if (not response.success) {
       response.cause = to_e2ap_cause(outcome.status);
+    } else if (outcome.slot.valid()) {
+      response.applied_slot = outcome.slot;
     }
     return response;
   }

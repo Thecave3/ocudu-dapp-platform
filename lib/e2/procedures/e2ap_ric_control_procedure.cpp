@@ -4,6 +4,7 @@
 // Portions of this file may implement 3GPP specifications, which may be subject to additional licensing requirements.
 
 #include "e2ap_ric_control_procedure.h"
+#include "ocudu/ran_functions/function_counters.h"
 
 using namespace ocudu;
 using namespace asn1::e2ap;
@@ -35,6 +36,7 @@ void e2ap_ric_control_procedure::operator()(coro_context<async_task<void>>& ctx)
     logger.error("RAN function ID not supported");
     send_e2_ric_control_failure(e2_request,
                                 make_ric_request_failure(cause_ric_request_e::options::ran_function_id_invalid));
+    count_control(false, std::nullopt);
     CORO_EARLY_RETURN();
   }
 
@@ -45,16 +47,19 @@ void e2ap_ric_control_procedure::operator()(coro_context<async_task<void>>& ctx)
     logger.error("RIC Control Service not supported");
     send_e2_ric_control_failure(e2_request,
                                 make_ric_request_failure(cause_ric_request_e::options::action_not_supported));
+    count_control(false, std::nullopt);
     CORO_EARLY_RETURN();
   }
 
   if (!control_service->control_request_supported(ric_ctrl_req)) {
     logger.error("RIC Control Request not supported");
     send_e2_ric_control_failure(e2_request, make_ric_request_failure(cause_ric_request_e::options::ctrl_msg_invalid));
+    count_control(false, std::nullopt);
     CORO_EARLY_RETURN();
   }
 
   CORO_AWAIT_VALUE(e2sm_response, control_service->execute_control_request(ric_ctrl_req));
+  count_control(e2sm_response.success, e2sm_response.applied_slot);
   e2_response = e2sm_iface->get_e2sm_packer().pack_ric_control_response(e2sm_response);
   if (!e2_response.success) {
     // The RIC Control Ack Request IE does not affect the failure.
@@ -115,4 +120,18 @@ void e2ap_ric_control_procedure::send_e2_ric_control_failure(const e2_ric_contro
     fail->ric_ctrl_outcome         = ctrl_response.failure->ric_ctrl_outcome;
   }
   ric_notif.on_new_message(msg);
+}
+
+void e2ap_ric_control_procedure::count_control(bool executed, std::optional<slot_time> applied_slot) const noexcept
+{
+  try {
+    ran_functions::function_counter_table::instance().count_control(
+        ran_functions::counted_interface::e2,
+        static_cast<uint16_t>(e2_request.request->ran_function_id),
+        static_cast<uint32_t>(e2_request.request->ric_request_id.ric_requestor_id),
+        executed,
+        applied_slot);
+  } catch (...) {
+    // The control is answered whether or not it is counted.
+  }
 }

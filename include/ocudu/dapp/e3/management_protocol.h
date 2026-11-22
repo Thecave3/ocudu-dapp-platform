@@ -51,9 +51,36 @@ struct e3_connection_record {
   uint64_t                            control_requests{};
 };
 
+/// Slot at which a control took effect.
+struct applied_slot_record {
+  uint16_t hyper_frame{};
+  uint16_t frame{};
+  uint16_t slot{};
+  uint16_t slots_per_frame{10};
+};
+
+/// \brief Counters of a RAN function of the node for one peer and one subscription.
+///
+/// A row with a subscription counts indications; a row without one counts the controls of the peer.
+struct ran_function_counter_record {
+  /// Interface: 0 for E2, 1 for E3.
+  uint8_t  interface{};
+  uint16_t ran_function_id{};
+  /// The RIC Requestor ID over E2, the dApp identifier over E3.
+  uint32_t                           peer{};
+  std::optional<uint32_t>            subscription_id;
+  uint64_t                           indications_sent{};
+  uint64_t                           indications_dropped{};
+  uint64_t                           controls_executed{};
+  uint64_t                           controls_refused{};
+  std::optional<applied_slot_record> last_applied_slot;
+};
+
 struct inventory_result {
   management::inventory_snapshot    inventory;
   std::vector<e3_connection_record> connections;
+  /// Counters of the RAN functions of the E2 and E3 agents of the node.
+  std::vector<ran_function_counter_record> function_counters;
 };
 
 enum class lifecycle_action : uint8_t {

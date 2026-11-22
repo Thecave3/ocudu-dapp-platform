@@ -17,6 +17,7 @@
 #include "ocudu/dapp/e3/management_service.h"
 #include "ocudu/dapp/e3/shared_region.h"
 #include "ocudu/dapp/e3/zmq_association_server.h"
+#include "ocudu/ran_functions/function_counters.h"
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -82,6 +83,8 @@ struct subscription_state {
   std::unique_ptr<e3_subscription>               handle;
   /// Number of the last indication of each telemetry of the subscription, by telemetry identifier.
   std::vector<std::pair<uint16_t, uint64_t>> sequences;
+  /// Indications sent and dropped, in the counters of the RAN functions of the node.
+  std::shared_ptr<ocudu::ran_functions::subscription_counter> counter;
 
   /// Returns the number of the next indication of a telemetry. A number is used once, whether the indication leaves
   /// or not, so that the dApp sees a gap for every indication that it did not get.
@@ -294,6 +297,42 @@ struct e3ap_sctp_server::implementation {
   implementation(e3ap_sctp_server_config config_, std::shared_ptr<e3_connection_registry> connections_) :
     config(std::move(config_)), connections(std::move(connections_))
   {
+    if (connections) {
+      // The inventory states the counters of the RAN functions of the process, those of the E2 agents included.
+      connections->set_function_counters_source(&function_counter_records);
+    }
+  }
+
+  ~implementation()
+  {
+    if (connections) {
+      connections->set_function_counters_source({});
+    }
+  }
+
+  /// Returns the counters of the RAN functions of the process as the management inventory states them.
+  static std::vector<ran_function_counter_record> function_counter_records()
+  {
+    std::vector<ran_function_counter_record> rows;
+    for (const ocudu::ran_functions::counter_record& row :
+         ocudu::ran_functions::function_counter_table::instance().snapshot()) {
+      ran_function_counter_record out;
+      out.interface           = static_cast<uint8_t>(row.key.interface);
+      out.ran_function_id     = row.key.ran_function_id;
+      out.peer                = row.key.peer;
+      out.subscription_id     = row.key.subscription;
+      out.indications_sent    = row.indications_sent;
+      out.indications_dropped = row.indications_dropped;
+      out.controls_executed   = row.controls_executed;
+      out.controls_refused    = row.controls_refused;
+      if (row.last_applied_slot.has_value()) {
+        const slot_time& slot = *row.last_applied_slot;
+        out.last_applied_slot =
+            applied_slot_record{slot.hyper_sfn, slot.sfn, slot.slot, static_cast<uint16_t>(10U << slot.numerology)};
+      }
+      rows.push_back(out);
+    }
+    return rows;
   }
 
   // ------------------------------------------------------------------------
@@ -894,6 +933,32 @@ struct e3ap_sctp_server::implementation {
     send_reply(association, session, request_id, reply);
   }
 
+  /// Counts a control of a dApp that set up, in the counters of the RAN functions of the node.
+  static void count_control(const dapp_session&                   session,
+                            uint16_t                              ran_function,
+                            bool                                  executed,
+                            const std::optional<e3ap_radio_time>& applied) noexcept
+  {
+    if (!session.setup_done) {
+      return;
+    }
+    std::optional<slot_time> slot;
+    if (executed && applied && applied->slots_per_frame >= 10 && applied->slot < applied->slots_per_frame) {
+      slot_time value;
+      value.hyper_sfn  = applied->hyper_frame.value_or(0);
+      value.sfn        = applied->frame;
+      value.slot       = applied->slot;
+      value.numerology = static_cast<uint8_t>(__builtin_ctz(applied->slots_per_frame / 10));
+      slot             = value;
+    }
+    try {
+      ocudu::ran_functions::function_counter_table::instance().count_control(
+          ocudu::ran_functions::counted_interface::e3, ran_function, session.dapp_id, executed, slot);
+    } catch (...) {
+      // The control is answered whether or not it is counted.
+    }
+  }
+
   /// The one answer to a dApp control: sent when the control asked for it, and always when it is refused.
   void respond_control(sctp_association&         association,
                        dapp_session&             session,
@@ -903,6 +968,9 @@ struct e3ap_sctp_server::implementation {
                        std::optional<e3ap_cause> refusal,
                        std::string               detail = {}) noexcept
   {
+    if (refusal) {
+      count_control(session, ran_function, false, std::nullopt);
+    }
     e3ap_control_response response;
     response.request_id              = request_id;
     response.dapp_identifier         = session.setup_done ? session.dapp_id : uint16_t{1};
@@ -1137,6 +1205,15 @@ struct e3ap_sctp_server::implementation {
     subscription_state created;
     created.subscription_id = subscription_id;
     created.ran_function    = request.ran_function_identifier;
+    try {
+      created.counter = ocudu::ran_functions::function_counter_table::instance().open_subscription(
+          {ocudu::ran_functions::counted_interface::e3,
+           request.ran_function_identifier,
+           session.dapp_id,
+           subscription_id});
+    } catch (...) {
+      // Without its row the subscription is served and not counted.
+    }
     created.control_ids     = request.control_identifiers;
     created.request         = request;
     created.request_key     = request_key(request);
@@ -1320,8 +1397,10 @@ struct e3ap_sctp_server::implementation {
     // over where its predecessor stopped: nothing is lost in between, nothing sent twice.
     drain_subscription(association, session, current);
     admitted.created->handle->succeed(*current.handle);
-    // The streams go on under the same subscription identifier, so their indications go on being numbered.
+    // The streams go on under the same subscription identifier, so their indications go on being numbered and
+    // counted.
     admitted.created->sequences = std::move(current.sequences);
+    admitted.created->counter   = std::move(current.counter);
     // The new subscription holds its regions already: one that both use stays with the dApp.
     release_regions(session, current.regions);
     current = std::move(*admitted.created);
@@ -1567,6 +1646,7 @@ struct e3ap_sctp_server::implementation {
     if (!accepted) {
       control_failures.fetch_add(1, std::memory_order_relaxed);
     }
+    count_control(session, control.ran_function, accepted, result.applied_time);
     if (accepted && !control.request_ack) {
       return;
     }
@@ -1712,7 +1792,13 @@ struct e3ap_sctp_server::implementation {
       return owner.send_indication(association, session, subscription, indication);
     }
     void count_filtered() noexcept override { owner.indications_filtered.fetch_add(1, std::memory_order_relaxed); }
-    void count_dropped() noexcept override { owner.indications_dropped.fetch_add(1, std::memory_order_relaxed); }
+    void count_dropped() noexcept override
+    {
+      owner.indications_dropped.fetch_add(1, std::memory_order_relaxed);
+      if (subscription.counter) {
+        subscription.counter->count_dropped();
+      }
+    }
 
     implementation&     owner;
     sctp_association&   association;
@@ -1738,23 +1824,23 @@ struct e3ap_sctp_server::implementation {
     try {
       sequence = subscription.take_sequence(indication.telemetry_id);
     } catch (...) {
-      indications_dropped.fetch_add(1, std::memory_order_relaxed);
+      count_indication_dropped(subscription);
       return false;
     }
     if (indication.payload.size() > config.maximum_payload_bytes) {
-      indications_dropped.fetch_add(1, std::memory_order_relaxed);
+      count_indication_dropped(subscription);
       return false;
     }
     // Without the fragmentation capability a peer takes whole payloads of at most 32 KiB.
     if (!session.grants(e3ap_capability::fragmentation) &&
         indication.payload.size() > e3ap_asn1_codec::maximum_payload_bytes) {
       indications_not_representable.fetch_add(1, std::memory_order_relaxed);
-      indications_dropped.fetch_add(1, std::memory_order_relaxed);
+      count_indication_dropped(subscription);
       return false;
     }
     const auto fragments = e3ap_codec::fragment(indication.payload, fragment_bytes_for(session));
     if (fragments.empty() || fragments.size() > 65536 || association.queue_capacity_remaining() < fragments.size()) {
-      indications_dropped.fetch_add(1, std::memory_order_relaxed);
+      count_indication_dropped(subscription);
       return false;
     }
     e3ap_indication_message message;
@@ -1778,12 +1864,24 @@ struct e3ap_sctp_server::implementation {
       message.fragment_index = static_cast<uint16_t>(index);
       message.protocol_data.assign(fragments[index].begin(), fragments[index].end());
       if (!send_pdu(association, session, message, e3ap_indication_stream)) {
-        indications_dropped.fetch_add(1, std::memory_order_relaxed);
+        count_indication_dropped(subscription);
         return false;
       }
     }
     indications_sent.fetch_add(1, std::memory_order_relaxed);
+    if (subscription.counter) {
+      subscription.counter->count_sent();
+    }
     return true;
+  }
+
+  /// Counts an indication that the agent made and could not send, in the agent and in its subscription.
+  void count_indication_dropped(subscription_state& subscription) noexcept
+  {
+    indications_dropped.fetch_add(1, std::memory_order_relaxed);
+    if (subscription.counter) {
+      subscription.counter->count_dropped();
+    }
   }
 
   e3ap_sctp_server_config                  config;

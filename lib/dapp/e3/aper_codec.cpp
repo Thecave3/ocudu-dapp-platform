@@ -45,6 +45,7 @@ extern "C" {
 #include "MetricQuery.h"
 #include "MetricResult.h"
 #include "MetricSample.h"
+#include "MgmtAppliedSlot.h"
 #include "ModelControl.h"
 #include "OperationResult.h"
 #include "PackageRecord.h"
@@ -58,6 +59,7 @@ extern "C" {
 #include "PuschRoutingResult.h"
 #include "RanControl.h"
 #include "RanControlCapabilities.h"
+#include "RanFunctionCounterRecord.h"
 #include "RequestHeader.h"
 #include "Signed64.h"
 #include "SrsProfile.h"
@@ -1394,6 +1396,53 @@ e3_subscription_record read_e3_subscription_record(const E3SubscriptionRecord_t&
   return result;
 }
 
+/// [Implementation-defined] Largest number of rows of counters of RAN functions in an inventory.
+constexpr std::size_t maximum_function_counter_rows = 1024;
+
+void set_function_counter_record(RanFunctionCounterRecord_t& destination, const ran_function_counter_record& source)
+{
+  destination.ranInterface  = source.interface;
+  destination.ranFunctionId = source.ran_function_id;
+  destination.peer          = static_cast<long>(source.peer & 0xffffU);
+  if (source.subscription_id) {
+    destination.subscriptionId  = make_asn<long>();
+    *destination.subscriptionId = static_cast<long>(*source.subscription_id & 0xffffU);
+  }
+  set_u64(destination.indicationsSent, source.indications_sent);
+  set_u64(destination.indicationsDropped, source.indications_dropped);
+  set_u64(destination.controlsExecuted, source.controls_executed);
+  set_u64(destination.controlsRefused, source.controls_refused);
+  if (source.last_applied_slot) {
+    destination.lastAppliedSlot                = make_asn<MgmtAppliedSlot_t>();
+    destination.lastAppliedSlot->hyperFrame    = source.last_applied_slot->hyper_frame;
+    destination.lastAppliedSlot->frame         = source.last_applied_slot->frame;
+    destination.lastAppliedSlot->slot          = source.last_applied_slot->slot;
+    destination.lastAppliedSlot->slotsPerFrame = source.last_applied_slot->slots_per_frame;
+  }
+}
+
+ran_function_counter_record read_function_counter_record(const RanFunctionCounterRecord_t& source)
+{
+  ran_function_counter_record result;
+  result.interface       = static_cast<uint8_t>(source.ranInterface);
+  result.ran_function_id = static_cast<uint16_t>(source.ranFunctionId);
+  result.peer            = static_cast<uint32_t>(source.peer);
+  if (source.subscriptionId != nullptr) {
+    result.subscription_id = static_cast<uint32_t>(*source.subscriptionId);
+  }
+  result.indications_sent    = read_u64(source.indicationsSent);
+  result.indications_dropped = read_u64(source.indicationsDropped);
+  result.controls_executed   = read_u64(source.controlsExecuted);
+  result.controls_refused    = read_u64(source.controlsRefused);
+  if (source.lastAppliedSlot != nullptr) {
+    result.last_applied_slot = applied_slot_record{static_cast<uint16_t>(source.lastAppliedSlot->hyperFrame),
+                                                   static_cast<uint16_t>(source.lastAppliedSlot->frame),
+                                                   static_cast<uint16_t>(source.lastAppliedSlot->slot),
+                                                   static_cast<uint16_t>(source.lastAppliedSlot->slotsPerFrame)};
+  }
+  return result;
+}
+
 void set_e3_connection_record(E3ConnectionRecord_t& destination, const e3_connection_record& source)
 {
   set_u64(destination.associationId, source.association_id);
@@ -1580,6 +1629,15 @@ void set_inventory_result(InventoryResult_t& destination, const inventory_result
       set_e3_connection_record(append_asn<E3ConnectionRecord_t>(*destination.connections), connection);
     }
   }
+  if (!source.function_counters.empty()) {
+    using counter_list              = std::remove_pointer_t<decltype(destination.ranFunctionCounters)>;
+    destination.ranFunctionCounters = make_asn<counter_list>();
+    const std::size_t nof_rows      = std::min(source.function_counters.size(), maximum_function_counter_rows);
+    for (std::size_t index = 0; index != nof_rows; ++index) {
+      set_function_counter_record(append_asn<RanFunctionCounterRecord_t>(*destination.ranFunctionCounters),
+                                  source.function_counters[index]);
+    }
+  }
 }
 
 inventory_result read_inventory_result(const InventoryResult_t& source)
@@ -1620,6 +1678,18 @@ inventory_result read_inventory_result(const InventoryResult_t& source)
         throw std::runtime_error("null E3 connection record");
       }
       result.connections.push_back(read_e3_connection_record(*source.connections->list.array[index]));
+    }
+  }
+  if (source.ranFunctionCounters != nullptr) {
+    if (static_cast<std::size_t>(source.ranFunctionCounters->list.count) > maximum_function_counter_rows) {
+      throw std::runtime_error("RAN function counters exceed bound");
+    }
+    result.function_counters.reserve(source.ranFunctionCounters->list.count);
+    for (int index = 0; index != source.ranFunctionCounters->list.count; ++index) {
+      if (source.ranFunctionCounters->list.array[index] == nullptr) {
+        throw std::runtime_error("null RAN function counter record");
+      }
+      result.function_counters.push_back(read_function_counter_record(*source.ranFunctionCounters->list.array[index]));
     }
   }
   return result;

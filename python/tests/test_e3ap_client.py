@@ -1642,6 +1642,13 @@ class LiveAgentTests(LiveCase):
         inventory = client.inventory()
         self.assertEqual(inventory["code"], "success")
         self.assertIn("inventory", inventory["payload"])
+        # The second query sees the first among the controls of this dApp, in the counters of the RAN functions.
+        again = client.inventory()["payload"]["inventory"]
+        rows = [row for row in again.get("ranFunctionCounters", [])
+                if row["ranInterface"] == "e3" and row["peer"] == client.dapp_id and "subscriptionId" not in row]
+        self.assertTrue(rows, again)
+        self.assertGreaterEqual(rows[0]["controlsExecuted"], 1)
+        self.assertIsInstance(rows[0]["controlsRefused"], int)
         health = client.health()
         self.assertEqual(health["code"], "success")
         self.assertIn("total", health["payload"]["health"])
@@ -1728,12 +1735,17 @@ class LiveAgentTests(LiveCase):
             "interfaceId": ocudu_e3.schema.STORE_INTERFACES["pusch.symbols"]})})
         self.assertIn(created["code"], management.SUCCESS_CODES, created)
         chunks = []
+        polled = {}
         deadline = time.monotonic() + 5
         while not chunks and time.monotonic() < deadline:
             polled = client.management({"header": management.header(), "operation": ("dataPoll", {
                 "subscriptionId": subscription_id, "maximumChunks": 4})})
+            if "payload" not in polled:
+                # A slow host answers the first polls before the subscription has published: poll again.
+                time.sleep(0.05)
+                continue
             chunks = polled["payload"][1]["chunks"]
-        self.assertTrue(chunks, "no publication within 5 s")
+        self.assertTrue(chunks, f"no publication within 5 s, last answer {polled}")
         self.assertGreater(sum(len(chunk["tensorChunk"]) for chunk in chunks), 32768)
         self.assertGreaterEqual(received[-1][1], 2, "the outcome arrived in fragments")
         self.assertGreater(received[-1][2], 32768)
@@ -1912,7 +1924,7 @@ class LiveAgentTests(LiveCase):
 
 @live
 class LiveReconnectTests(LiveCase):
-    """E3-121 against the real agent: an association that drops, and a RAN that restarts."""
+    """Reconnection against the real agent: an association that drops, and a RAN that restarts."""
 
     FAST = ReconnectPolicy(initial_delay_s=0.2, maximum_delay_s=1.0)
 

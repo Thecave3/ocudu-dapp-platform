@@ -34,6 +34,9 @@ public:
   void send_e2_ric_control_failure(const e2_ric_control_request&, const e2_ric_control_response& ctrl_response);
 
 private:
+  /// Counts the control in the counters of the RAN functions of the node.
+  void count_control(bool executed, std::optional<slot_time> applied_slot) const noexcept;
+
   ocudulog::basic_logger&      logger;
   e2_message_notifier&         ric_notif;
   e2sm_manager&                e2sm_mng;

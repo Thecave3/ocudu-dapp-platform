@@ -291,7 +291,7 @@ if (ENABLE_E3)
     target_include_directories(ocudu_dapp_e3_sctp PUBLIC ${PROJECT_SOURCE_DIR}/include)
     target_link_libraries(ocudu_dapp_e3_sctp
       PUBLIC ocudu_dapp_e3ap_codec ocudu_dapp_e3_codec ocudu_dapp_data_channel ocudu_slot_control ocudu_seams ocudu_slice_policy ocudu_ran_function_core
-      PRIVATE ocudu_dapp_runtime ocudu_gateway)
+      PRIVATE ocudu_dapp_runtime)
     # libe3's ZMQ link layer (RAN side), for libe3 dApps that do not speak SCTP. Compiled in only with
     # libzmq; instantiated only when the E3AP server configuration asks for it.
     if (ZEROMQ_FOUND)

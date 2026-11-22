@@ -184,12 +184,39 @@ E3ConnectionRecord ::= SEQUENCE {
   ...
 }
 
+-- Counters of a RAN function of the node, served over E2 or over E3, for one
+-- peer and one subscription. A row with a subscription counts the indications
+-- of that subscription; a row without one counts the controls of the peer.
+-- peer: the RIC Requestor ID over E2, the dApp identifier over E3.
+-- subscriptionId: the RIC Instance ID over E2, the subscription identifier over E3.
+MgmtAppliedSlot ::= SEQUENCE {
+  hyperFrame    INTEGER (0..1023),
+  frame         INTEGER (0..1023),
+  slot          INTEGER (0..319),
+  slotsPerFrame INTEGER (10..320),
+  ...
+}
+RanFunctionCounterRecord ::= SEQUENCE {
+  ranInterface       ENUMERATED { e2(0), e3(1), ... },
+  ranFunctionId      INTEGER (0..65535),
+  peer               INTEGER (0..65535),
+  subscriptionId     INTEGER (0..65535) OPTIONAL,
+  indicationsSent    Counter,
+  indicationsDropped Counter,
+  controlsExecuted   Counter,
+  controlsRefused    Counter,
+  -- Slot at which the last control that took effect was applied.
+  lastAppliedSlot    MgmtAppliedSlot OPTIONAL,
+  ...
+}
+
 InventoryResult ::= SEQUENCE {
   generation Generation,
   packages  SEQUENCE (SIZE (0..maxItems)) OF PackageRecord OPTIONAL,
   instances SEQUENCE (SIZE (0..maxItems)) OF InstanceRecord OPTIONAL,
   ...,
-  connections SEQUENCE (SIZE (0..64)) OF E3ConnectionRecord OPTIONAL
+  connections SEQUENCE (SIZE (0..64)) OF E3ConnectionRecord OPTIONAL,
+  ranFunctionCounters SEQUENCE (SIZE (0..1024)) OF RanFunctionCounterRecord OPTIONAL
 }
 
 LifecycleAction ::= ENUMERATED {
