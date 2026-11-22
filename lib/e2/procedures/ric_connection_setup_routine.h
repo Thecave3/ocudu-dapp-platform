@@ -17,9 +17,9 @@ namespace ocudu {
 
 /// Establishes the initial E2 connection to the RIC, retrying persistently.
 ///
-/// Unlike ric_reconnection_routine (which is used post-loss), this routine loops on BOTH
-/// TNL failure and E2 Setup rejection - the RIC may not be available at gnb startup.
-/// Checks stopped at each iteration so e2_entity::stop() can unblock promptly.
+/// Loops on TNL failure and on a failed E2 Setup, since the RIC may not be available at gNB startup. After a failed
+/// E2 Setup it closes the TNL association and opens a new one. Checks stopped at each iteration so e2_entity::stop()
+/// can unblock promptly.
 class ric_connection_setup_routine
 {
 public:
@@ -46,8 +46,10 @@ private:
   const std::atomic<bool>&           stopped;
   std::atomic<bool>&                 ric_connected;
 
-  unique_timer retry_timer;
-  bool         setup_ok = false;
+  unique_timer              retry_timer;
+  bool                      setup_ok          = false;
+  unsigned                  nof_failed_setups = 0;
+  std::chrono::milliseconds retry_wait{0};
 };
 
 } // namespace ocudu

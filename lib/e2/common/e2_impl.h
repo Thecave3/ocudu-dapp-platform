@@ -40,7 +40,7 @@ struct e2_impl_dependencies {
   task_executor&           task_exec;
   /// Authority of the Near-RT RIC, which outlives the agent. Null: the RIC holds every RAN function.
   const e2_ric_authority* authority = nullptr;
-  /// Link to the bulk plane of the node, which outlives the agent, or nullptr (E2M-06).
+  /// Link to the bulk plane of the node, which outlives the agent, or nullptr.
   e2_bulk_link* bulk_link = nullptr;
 };
 
@@ -66,7 +66,12 @@ public:
   void start() override {}
 
   // See interface for documentation.
-  void stop() override { cancel_event.set(false); }
+  void stop() override
+  {
+    cancel_event.set(false);
+    // An E2 Setup that awaits the answer of the RIC ends without a further attempt.
+    events->e2_setup_outcome.stop();
+  }
 
   // See interface for documentation.
   bool handle_e2_tnl_connection_request() override;

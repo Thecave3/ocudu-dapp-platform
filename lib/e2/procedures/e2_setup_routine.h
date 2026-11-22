@@ -31,6 +31,10 @@ public:
 
   static const char* name() { return "E2 Setup Routine"; }
 
+  /// [Implementation-defined] Returns the wait before a new TNL association once \c nof_failed_setups E2 Setups in a
+  /// row failed: \c retry_time, doubled at each further failure, at most 30 s unless \c retry_time is longer.
+  static std::chrono::milliseconds reconnection_wait(std::chrono::milliseconds retry_time, unsigned nof_failed_setups);
+
 private:
   async_task<e2_setup_response_message> start_e2_setup_request();
   void                                  handle_e2_setup_response(const e2_setup_response_message& msg);

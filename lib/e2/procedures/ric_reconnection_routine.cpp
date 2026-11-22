@@ -41,7 +41,20 @@ void ric_reconnection_routine::operator()(coro_context<async_task<bool>>& ctx)
     if (e2_conn_mng.handle_e2_tnl_connection_request()) {
       CORO_AWAIT_VALUE(reconnected,
                        launch_async<e2_setup_routine>(cfg, node_cfg_provider, e2sm_mngr, e2_conn_mng, timers, logger));
-      break;
+      if (reconnected or stopped.load()) {
+        break;
+      }
+
+      // An association without a successful E2 Setup carries no E2 procedure: the E2 Setup starts again over a new
+      // association.
+      ++nof_failed_setups;
+      CORO_AWAIT(e2_conn_mng.handle_e2_disconnection_request());
+      retry_wait = e2_setup_routine::reconnection_wait(cfg.ric_reconnection_retry_time, nof_failed_setups);
+      logger.warning("E2 Setup failed ({} in a row). Closed the TNL association to the RIC. Reconnecting in {}ms.",
+                     nof_failed_setups,
+                     retry_wait.count());
+      CORO_AWAIT(async_wait_for(retry_timer, retry_wait));
+      continue;
     }
 
     logger.info("TNL connection to RIC failed. Retrying in {}ms.", cfg.ric_reconnection_retry_time.count());
@@ -52,7 +65,7 @@ void ric_reconnection_routine::operator()(coro_context<async_task<bool>>& ctx)
     ric_connected = true;
     logger.info("\"{}\" finished successfully.", name());
   } else {
-    logger.info("\"{}\" failed - RIC rejected E2 Setup.", name());
+    logger.info("\"{}\" stopped before an E2 Setup succeeded.", name());
   }
 
   CORO_RETURN(reconnected);

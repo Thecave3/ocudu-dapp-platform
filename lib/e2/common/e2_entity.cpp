@@ -178,6 +178,18 @@ void e2_entity::release_ric_controls()
   e2sm_mngr->for_each_e2sm([](e2sm_interface& e2sm) { e2sm.on_ric_disconnected(); });
 }
 
+e2_entity::~e2_entity()
+{
+  // An agent destroyed without stop() can still hold procedures that wait for the Near-RT RIC, and the destruction of
+  // their event sources resumes them after members they use are gone. They end here, while the agent is whole, and
+  // the routines that awaited them see the stop and make no further attempt.
+  stopped = true;
+  if (e2ap != nullptr) {
+    e2ap->stop();
+    e2ap->handle_connection_loss();
+  }
+}
+
 void e2_entity::start()
 {
   // Start a 5-second timeout so that the setup coroutine is not blocked indefinitely waiting for
@@ -391,6 +403,11 @@ void e2_entity::reconnect_to_ric()
   }
   if (not main_ctrl_loop.schedule([this, success = false](coro_context<async_task<void>>& ctx) mutable {
         CORO_BEGIN(ctx);
+        // The routine that sets up the connection reconnects by itself when the association goes down during its E2
+        // Setup, and may have connected again before this task runs.
+        if (ric_connected) {
+          CORO_EARLY_RETURN();
+        }
         CORO_AWAIT_VALUE(
             success,
             launch_async<ric_reconnection_routine>(
@@ -398,7 +415,7 @@ void e2_entity::reconnect_to_ric()
         if (success) {
           logger.info("RIC reconnection successful.");
         } else {
-          logger.info("RIC reconnection failed - E2 Setup rejected.");
+          logger.info("RIC reconnection ended without an E2 Setup: the E2 agent is stopping.");
         }
         CORO_RETURN();
       })) {

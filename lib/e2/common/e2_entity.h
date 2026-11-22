@@ -23,6 +23,7 @@ class e2_entity final : public e2_agent, public e2sm_ran_function_update_notifie
 {
 public:
   e2_entity(const e2ap_config& cfg_, e2_agent_dependencies dependencies);
+  ~e2_entity() override;
 
   // E2 Agent interface.
   void          start() override;

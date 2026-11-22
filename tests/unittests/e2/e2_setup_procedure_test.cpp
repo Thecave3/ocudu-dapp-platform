@@ -364,6 +364,144 @@ TEST_F(e2_test, when_e2_setup_succeeds_after_retry_then_result_is_success)
   ASSERT_TRUE(t.get().success);
 }
 
+/// An E2 SETUP REQUEST that the RIC leaves unanswered is sent again with a new transaction ID after a back-off of 1 s,
+/// then 2 s, as many times as max_setup_retries allows. The procedure then fails and reports that the RIC did not
+/// answer, not an E2 SETUP FAILURE.
+TEST_F(e2_test, when_e2_setup_gets_no_answer_then_it_is_retried_with_a_new_transaction_id)
+{
+  report_fatal_error_if_not(e2->handle_e2_tnl_connection_request(), "Unable to establish dummy SCTP connection");
+
+  e2_setup_request_message request;
+  request.max_setup_retries = 2;
+
+  async_task<e2_setup_response_message>         t = e2->handle_e2_setup_request(request);
+  lazy_task_launcher<e2_setup_response_message> t_launcher(t);
+
+  std::vector<unsigned> transaction_ids = {get_transaction_id(e2_client->last_tx_e2_pdu.pdu).value()};
+  auto                  advance_ms      = [this](unsigned ms) {
+    for (unsigned i = 0; i < ms; ++i) {
+      tick();
+    }
+  };
+
+  // The RIC does not answer within 5 s, and the procedure waits 1 s before the second request, at about 6 s.
+  advance_ms(5900);
+  ASSERT_FALSE(t.ready());
+  ASSERT_EQ(get_transaction_id(e2_client->last_tx_e2_pdu.pdu).value(), transaction_ids.back());
+  advance_ms(200);
+  transaction_ids.push_back(get_transaction_id(e2_client->last_tx_e2_pdu.pdu).value());
+  ASSERT_NE(transaction_ids[1], transaction_ids[0]);
+
+  // No answer again: the third request comes 2 s after the time-out, at about 13 s.
+  advance_ms(6800);
+  ASSERT_EQ(get_transaction_id(e2_client->last_tx_e2_pdu.pdu).value(), transaction_ids.back());
+  advance_ms(200);
+  transaction_ids.push_back(get_transaction_id(e2_client->last_tx_e2_pdu.pdu).value());
+  ASSERT_NE(transaction_ids[2], transaction_ids[1]);
+  ASSERT_NE(transaction_ids[2], transaction_ids[0]);
+
+  // After the last retry, at about 18 s, the procedure fails and states that the RIC did not answer.
+  advance_ms(4800);
+  ASSERT_FALSE(t.ready());
+  advance_ms(200);
+  ASSERT_TRUE(t.ready());
+  ASSERT_FALSE(t.get().success);
+  ASSERT_TRUE(t.get().no_answer);
+  ASSERT_FALSE(t.get().failure_present);
+  ASSERT_EQ(t.get().nof_attempts, 3);
+}
+
+/// A RIC that answers the retry of an unanswered E2 SETUP REQUEST sets up the connection.
+TEST_F(e2_test, when_e2_setup_retry_after_no_answer_is_answered_then_result_is_success)
+{
+  report_fatal_error_if_not(e2->handle_e2_tnl_connection_request(), "Unable to establish dummy SCTP connection");
+
+  e2_setup_request_message                      request;
+  async_task<e2_setup_response_message>         t = e2->handle_e2_setup_request(request);
+  lazy_task_launcher<e2_setup_response_message> t_launcher(t);
+  unsigned initial_transaction_id = get_transaction_id(e2_client->last_tx_e2_pdu.pdu).value();
+
+  for (unsigned i = 0; i < 6001; ++i) {
+    tick();
+  }
+  unsigned retry_transaction_id = get_transaction_id(e2_client->last_tx_e2_pdu.pdu).value();
+  ASSERT_NE(retry_transaction_id, initial_transaction_id);
+
+  // A late answer to the first request does not complete the retry.
+  e2->handle_message(generate_e2_setup_response(initial_transaction_id));
+  ASSERT_FALSE(t.ready());
+
+  e2->handle_message(generate_e2_setup_response(retry_transaction_id));
+  ASSERT_TRUE(t.ready());
+  ASSERT_TRUE(t.get().success);
+  ASSERT_EQ(t.get().nof_attempts, 2);
+}
+
+/// A RIC that rejects the E2 Setup is reported with its cause.
+TEST_F(e2_test, when_e2_setup_failure_received_then_the_result_carries_the_failure)
+{
+  report_fatal_error_if_not(e2->handle_e2_tnl_connection_request(), "Unable to establish dummy SCTP connection");
+
+  e2_setup_request_message                      request;
+  async_task<e2_setup_response_message>         t = e2->handle_e2_setup_request(request);
+  lazy_task_launcher<e2_setup_response_message> t_launcher(t);
+
+  e2->handle_message(generate_e2_setup_failure(get_transaction_id(e2_client->last_tx_e2_pdu.pdu).value()));
+  ASSERT_TRUE(t.ready());
+  ASSERT_FALSE(t.get().success);
+  ASSERT_TRUE(t.get().failure_present);
+  ASSERT_FALSE(t.get().no_answer);
+}
+
+/// Stopping the E2 interface while it awaits the answer of the RIC ends the E2 Setup without another attempt.
+TEST_F(e2_test, when_e2_stops_while_awaiting_the_e2_setup_answer_then_it_is_not_retried)
+{
+  report_fatal_error_if_not(e2->handle_e2_tnl_connection_request(), "Unable to establish dummy SCTP connection");
+
+  e2_setup_request_message                      request;
+  async_task<e2_setup_response_message>         t = e2->handle_e2_setup_request(request);
+  lazy_task_launcher<e2_setup_response_message> t_launcher(t);
+  unsigned transaction_id = get_transaction_id(e2_client->last_tx_e2_pdu.pdu).value();
+
+  e2->stop();
+  ASSERT_TRUE(t.ready());
+  ASSERT_FALSE(t.get().success);
+  ASSERT_FALSE(t.get().no_answer);
+  ASSERT_EQ(get_transaction_id(e2_client->last_tx_e2_pdu.pdu).value(), transaction_id);
+}
+
+/// Without an answer of the RIC, the E2 agent closes the TNL association once the E2 Setup retries are exhausted and
+/// sends a new E2 SETUP REQUEST over a new association.
+TEST_F(e2_entity_test, when_e2_setup_gets_no_answer_then_the_agent_reconnects_and_sets_up_again)
+{
+  node_component_config_collector->deliver(e2_node_component_interface_type::f1, byte_buffer{}, byte_buffer{});
+  task_worker.run_pending_tasks();
+  e2agent->start();
+  ASSERT_EQ(e2_client->nof_connection_requests, 1);
+  ASSERT_EQ(e2_client->last_tx_e2_pdu.pdu.init_msg().value.type().value,
+            asn1::e2ap::e2ap_elem_procs_o::init_msg_c::types_opts::e2setup_request);
+
+  // Default configuration: 1 request and 5 retries, each waiting 5 s for an answer, with back-offs of 1, 2, 4, 8 and
+  // 16 s, then the reconnection wait of 1 s.
+  for (unsigned i = 0; i < 6 * 5000 + 31000 + 1000 + 10; ++i) {
+    tick();
+  }
+  ASSERT_EQ(e2_client->nof_connection_requests, 2);
+  ASSERT_EQ(e2_client->nof_disconnections, 1);
+  ASSERT_FALSE(e2agent->is_ric_connected());
+
+  // The RIC answers the E2 SETUP REQUEST sent over the new association.
+  unsigned   transaction_id    = get_transaction_id(e2_client->last_tx_e2_pdu.pdu).value();
+  e2_message e2_setup_response = generate_e2_setup_response(transaction_id);
+  e2_setup_response.pdu.successful_outcome()
+      .value.e2setup_resp()
+      ->ran_functions_accepted[0]
+      ->ran_function_id_item()
+      .ran_function_id = e2sm_kpm_asn1_packer::ran_func_id;
+  e2agent->get_e2_interface().handle_message(e2_setup_response);
+  ASSERT_TRUE(e2agent->is_ric_connected());
+}
+
 /// fill_asn1_e2ap_setup_request: with a vector containing a real node_cfg entry the component
 /// bytes in the ASN.1 struct equal those provided; with an empty vector no entries are created.
 TEST_F(e2_test, fill_e2ap_setup_request_uses_real_bytes_when_node_cfg_vector_provided)
