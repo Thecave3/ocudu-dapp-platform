@@ -4,14 +4,15 @@
 // Portions of this file may implement 3GPP specifications, which may be subject to additional licensing requirements.
 
 /// \file
-/// \brief E2E PUSCH Sensitivity Sweep — finds target BLER threshold SNR for CPU vs GPU pipelines.
+/// \brief E2E PUSCH Sensitivity Sweep: finds target BLER threshold SNR for CPU vs GPU pipelines.
 ///
 /// Two-phase adaptive sweep:
 ///   Phase 1 (coarse): Few frames per SNR point to quickly locate the waterfall region.
 ///   Phase 2 (refine): Top-up with full frames only at SNR points near the BLER crossing.
-/// All config-specific state (TBS, pools, etc.) is precomputed once per PRB/MCS — no
+/// All config-specific state (TBS, pools, etc.) is precomputed once per PRB/MCS: no
 /// reallocation between SNR points or between phases.
 
+#include "pusch_test_pooled_processor.h"
 #include "pxsch_bler_test_channel_emulator.h"
 #include "pxsch_bler_test_factories.h"
 #include "ocudu/phy/support/resource_grid.h"
@@ -199,7 +200,7 @@ private:
 };
 
 // ---------------------------------------------------------------------------
-// Per-config precomputed state — created once, reused across all SNR points.
+// Per-config precomputed state: created once, reused across all SNR points.
 // ---------------------------------------------------------------------------
 struct config_state {
   sch_mcs_description  mcs_descr;
@@ -249,7 +250,7 @@ struct config_state {
 };
 
 // ---------------------------------------------------------------------------
-// Per-SNR BLER accumulator — supports incremental frame addition.
+// Per-SNR BLER accumulator: supports incremental frame addition.
 // ---------------------------------------------------------------------------
 struct snr_bler_point {
   float    snr_dB    = 0;
@@ -262,27 +263,28 @@ struct snr_bler_point {
 };
 
 /// Run additional frames at a single SNR point, accumulating into \c point.
-/// No allocation — uses pre-created config_state pools.
+/// No allocation: uses pre-created config_state pools.
 /// CPU and GPU decode run concurrently on separate threads.
-void run_frames(snr_bler_point&  point,
-                unsigned         num_frames,
-                unsigned&        slot_counter,
-                config_state&    ctx,
-                pdsch_processor& pdsch_proc,
-                pusch_processor& cpu_proc,
-                pusch_processor& gpu_proc,
-                resource_grid&   tx_grid,
-                resource_grid&   rx_grid,
-                task_executor&   executor,
-                std::mt19937&    rgen)
+void run_frames(snr_bler_point&              point,
+                unsigned                     num_frames,
+                unsigned&                    slot_counter,
+                config_state&                ctx,
+                pdsch_processor&             pdsch_proc,
+                pusch_test_pooled_processor& cpu_proc,
+                pusch_test_pooled_processor& gpu_proc,
+                resource_grid&               tx_grid,
+                resource_grid&               rx_grid,
+                task_executor&               executor,
+                std::mt19937&                rgen)
 {
   unsigned         max_nof_threads = std::min(8U, std::thread::hardware_concurrency());
   channel_emulator emulator(channel_profile,
                             fading_dist,
                             point.snr_dB,
                             0.0f,
-                            0.0F,  // No Doppler
-                            "low", // No MIMO correlation
+                            0.0F, // No Doppler
+                            // No MIMO correlation
+                            "low",
                             0,
                             test_nof_layers,
                             nof_rx_ports,
@@ -296,7 +298,7 @@ void run_frames(snr_bler_point&  point,
   std::vector<uint8_t> cpu_rx_data(ctx.tbs / 8);
   std::vector<uint8_t> gpu_rx_data(ctx.tbs / 8);
 
-  // Build PDU templates once — only slot changes per frame.
+  // Build PDU templates once: only slot changes per frame.
   pdsch_processor::pdu_t pdsch_pdu;
   pdsch_pdu.context                     = std::nullopt;
   pdsch_pdu.rnti                        = to_rnti(rnti);
@@ -371,10 +373,17 @@ void run_frames(snr_bler_point&  point,
     emulator.run(rx_grid.get_writer(), tx_grid.get_reader(), f);
 
     // --- RX: CPU and GPU concurrently ---
+    // Every frame reserves the buffers of the same identifiers: the previous frame must have given them back.
     unique_rx_buffer cpu_buffer =
         ctx.cpu_pool->get_pool().reserve(slot, trx_buffer_identifier(to_rnti(rnti), 0), ctx.nof_codeblocks, true);
     unique_rx_buffer gpu_buffer =
         ctx.gpu_pool->get_pool().reserve(slot, trx_buffer_identifier(to_rnti(rnti), 1), ctx.nof_codeblocks, true);
+    if (!cpu_buffer.is_valid() || !gpu_buffer.is_valid()) {
+      throw std::runtime_error(fmt::format("Failed to reserve the {} receive buffer of frame {} (slot {}).",
+                                           cpu_buffer.is_valid() ? "GPU" : "CPU",
+                                           f,
+                                           slot_idx));
+    }
 
     pusch_processor_notifier_adaptor cpu_notifier;
     pusch_processor_notifier_adaptor gpu_notifier;
@@ -392,6 +401,11 @@ void run_frames(snr_bler_point&  point,
     const auto& gpu_result = gpu_notifier.wait_for_completion();
 
     cpu_thread.join();
+
+    // The SCH result alone does not release the processors: wait until both returned their processing loans before
+    // the grid, the payloads and the notifiers of this frame are reused or destroyed.
+    cpu_proc.wait_until_idle();
+    gpu_proc.wait_until_idle();
 
     if (!cpu_crc_ok) {
       point.cpu_fails++;
@@ -617,7 +631,7 @@ int main(int argc, char** argv)
 
   // Without a usable CUDA device the "GPU" factory silently degrades to the CPU implementation: the sweep would run
   // the same pipeline twice, cost twice the time and report a meaningless delta of exactly 0.0dB. Bail out early
-  // instead — there is nothing to compare.
+  // instead: there is nothing to compare.
   if (!is_pusch_demodulator_acceleration_available()) {
     fmt::print("CUDA acceleration not available, skipping CPU vs GPU sensitivity sweep\n");
     return 0;
@@ -658,8 +672,9 @@ int main(int argc, char** argv)
   }
 
   auto pdsch_proc = pdsch_factory->create();
-  auto cpu_proc   = cpu_factory->create();
-  auto gpu_proc   = gpu_factory->create();
+  // Pooled as in the gNB (and pusch_e2e_pipeline_test): the processing loan tells when a frame is over.
+  auto cpu_proc = std::make_unique<pusch_test_pooled_processor>(cpu_factory->create());
+  auto gpu_proc = std::make_unique<pusch_test_pooled_processor>(gpu_factory->create());
 
   auto tx_grid = grid_factory->create(test_nof_layers, MAX_NSYMB_PER_SLOT, MAX_NOF_SUBCARRIERS);
   auto rx_grid = grid_factory->create(nof_rx_ports, MAX_NSYMB_PER_SLOT, MAX_NOF_SUBCARRIERS);
@@ -676,7 +691,7 @@ int main(int argc, char** argv)
 
   // --- Sweep each config ---
   for (const auto& cfg : configs) {
-    // Precompute config state (TBS, pools, etc.) — one allocation per config.
+    // Precompute config state (TBS, pools, etc.): one allocation per config.
     auto ctx = config_state::create(cfg.nof_prb, cfg.mcs_index, cfg.mcs_table);
 
     std::string config_label =
@@ -691,12 +706,12 @@ int main(int argc, char** argv)
     unsigned slot_counter = 0;
 
     // ---------------------------------------------------------------
-    // Phase 1: Coarse scan — wide steps, few frames, to locate waterfall.
+    // Phase 1: Coarse scan: wide steps, few frames, to locate waterfall.
     // ---------------------------------------------------------------
     std::vector<snr_bler_point> coarse_curve;
     unsigned                    consecutive_zero = 0;
 
-    // Probe the starting SNR — if it's not 100% BLER, step backwards to find it.
+    // Probe the starting SNR: if it's not 100% BLER, step backwards to find it.
     float effective_start = snr_start;
     {
       snr_bler_point probe{};
@@ -848,7 +863,8 @@ int main(int argc, char** argv)
         first_interesting = i;
         break;
       }
-      first_interesting = i; // will be last all-fail if none transitions
+      // will be last all-fail if none transitions
+      first_interesting = i;
     }
     unsigned print_start = (first_interesting > 0) ? first_interesting - 1 : 0;
 

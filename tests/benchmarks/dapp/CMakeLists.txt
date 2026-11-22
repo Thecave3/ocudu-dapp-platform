@@ -41,9 +41,28 @@ if(TARGET ocudu_dapp_e3_sctp)
   add_test(NAME isac_product_benchmark COMMAND isac_product_benchmark 20)
 
   # Replaces the allocator of the benchmarks that link it, to count their heap allocations.
+  add_library(dapp_bench_allocation_counter STATIC allocation_counter.cpp)
 
+  add_executable(e3ap_codec_benchmark e3ap_codec_benchmark.cpp)
+  target_link_libraries(e3ap_codec_benchmark PRIVATE
+    dapp_bench_allocation_counter
+    ocudu_dapp_e3ap_codec
+    ocudu_support)
   add_test(NAME e3ap_codec_benchmark COMMAND e3ap_codec_benchmark -R 200)
 
+  add_executable(e3_agent_benchmark e3_agent_benchmark.cpp)
+  target_link_libraries(e3_agent_benchmark PRIVATE
+    dapp_bench_allocation_counter
+    ocudu_dapp_e3_sctp
+    ocudu_dapp_e3ap_codec
+    ocudu_dapp_e3_codec
+    ocudu_dapp_runtime
+    ocudu_support
+    Threads::Threads
+    rt)
+  target_compile_definitions(e3_agent_benchmark PRIVATE
+    DAPP_TEST_CATALOG="$<TARGET_FILE_DIR:dapp_class_c_fixture>")
+  add_dependencies(e3_agent_benchmark dapp_class_c_fixture)
   add_test(NAME e3_agent_benchmark.indication
     COMMAND e3_agent_benchmark -m indication -r 0 -n 2000)
   add_test(NAME e3_agent_benchmark.by_reference

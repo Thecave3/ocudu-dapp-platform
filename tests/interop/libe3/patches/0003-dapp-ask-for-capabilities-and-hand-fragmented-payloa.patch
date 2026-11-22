@@ -1,4 +1,4 @@
-From 0b99d7a2887e746ba3e8bb5cc939c912e7462f50 Mon Sep 17 00:00:00 2001
+From d3a26f09ada4b360bbe15cbd1b760e970e977fed Mon Sep 17 00:00:00 2001
 From: Tim O'Shea <tim@deepsig.ai>
 Date: Wed, 18 Nov 2026 03:35:20 +0000
 Subject: [PATCH 3/4] dapp: ask for capabilities, and hand fragmented payloads

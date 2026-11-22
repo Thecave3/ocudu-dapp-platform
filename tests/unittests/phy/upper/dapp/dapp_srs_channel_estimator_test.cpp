@@ -223,6 +223,7 @@ TEST(srs_dapp_channel_estimator, measurements_the_module_does_not_provide_are_ab
   EXPECT_FALSE(result.rsrp_dB.has_value());
   EXPECT_EQ(result.time_alignment.time_alignment, 0.0);
   EXPECT_EQ(result.time_alignment.max, std::numeric_limits<double>::max());
+  EXPECT_EQ(result.time_alignment.min, std::numeric_limits<double>::lowest());
 }
 
 TEST(srs_dapp_channel_estimator, an_invalid_output_falls_back_to_the_host_estimator)

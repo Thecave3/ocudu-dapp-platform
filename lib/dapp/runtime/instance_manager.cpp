@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <cstdio>
 #include <cstring>
 #include <filesystem>
 #include <random>
@@ -498,6 +499,7 @@ query_result<std::vector<metric_sample>> instance_manager::metrics(const identif
   refresh(found->second);
   auto standard = host_metric_samples(
       health, has_class_a_interface(found->second.record), has_class_b_scheduler(found->second.record));
+  append_module_counter_samples(found->second.runtime->module_counters(), standard);
   if ((found->second.record.management_capabilities & OCUDU_DAPP_MANAGEMENT_METRICS_V1) == 0) {
     return {result_code::ok, std::move(standard), {}};
   }
@@ -661,8 +663,22 @@ std::size_t instance_manager::refresh(managed_instance& managed)
   const uint64_t latest_incident  = related.empty() ? managed.record.last_incident_id : related.back().incident_id;
   const bool     state_changed    = runtime_state != managed.record.state;
   const bool     incident_changed = latest_incident != managed.record.last_incident_id;
-  const bool     incident_advances_generation =
-      incident_changed && !related.empty() && related.back().action != incident_action::observed;
+  // An incident advances the instance generation unless it was only observed or is a fallback of the data path (an
+  // invocation, its completion or a process result that fell back). Such a fallback changes nothing an operator
+  // manages; counting it would make the generation of a failing instance advance every slot, and a lifecycle mutation,
+  // which names the generation it read, could never land to stop that instance. A failed management call (configure,
+  // model, lifecycle) still advances it.
+  const auto data_path_fallback = [](const incident_record& incident) {
+    return incident.action == incident_action::invocation_fallback &&
+           (incident.context.phase == incident_phase::invoke || incident.context.phase == incident_phase::completion ||
+            incident.context.phase == incident_phase::report);
+  };
+  const bool incident_advances_generation =
+      incident_changed &&
+      std::any_of(related.begin(), related.end(), [&managed, &data_path_fallback](const incident_record& incident) {
+        return incident.incident_id > managed.record.last_incident_id && incident.action != incident_action::observed &&
+               !data_path_fallback(incident);
+      });
   managed.record.state            = runtime_state;
   managed.record.last_incident_id = latest_incident;
   if (state_changed || incident_advances_generation) {

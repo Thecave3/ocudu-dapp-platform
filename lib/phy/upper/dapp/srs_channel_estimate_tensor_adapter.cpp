@@ -68,7 +68,7 @@ public:
       return make_impl(grid, config, lease);
     } catch (...) {
       // Class-C: skip instead of INTERNAL_ERROR (immediate breaker open).
-      // Do not release here — a launched kernel may still be reading.
+      // Do not release here: a launched kernel may still be reading.
       return {OCUDU_DAPP_BYPASS_V1, {}, false};
     }
   }
@@ -126,17 +126,14 @@ private:
       }
       cuda_config.first_subcarrier[tx] = information[tx].mapping_initial_subcarrier;
     }
+    // Staging reuses the current snapshot when nothing was written to the grid after it, and copies the grid otherwise.
+    if (!grid.stage_owned_snapshot_from_host()) {
+      return {OCUDU_DAPP_BYPASS_V1, {}, false};
+    }
     const void* owned_grid  = grid.get_owned_device_snapshot_cbf16();
     void*       owned_ready = grid.get_owned_device_snapshot_ready_event();
     if (owned_grid == nullptr || owned_ready == nullptr) {
-      if (!grid.stage_owned_snapshot_from_host()) {
-        return {OCUDU_DAPP_BYPASS_V1, {}, false};
-      }
-      owned_grid  = grid.get_owned_device_snapshot_cbf16();
-      owned_ready = grid.get_owned_device_snapshot_ready_event();
-      if (owned_grid == nullptr || owned_ready == nullptr) {
-        return {OCUDU_DAPP_BYPASS_V1, {}, false};
-      }
+      return {OCUDU_DAPP_BYPASS_V1, {}, false};
     }
     if (cudaStreamWaitEvent(static_cast<cudaStream_t>(lease.execution_stream),
                             static_cast<cudaEvent_t>(owned_ready),

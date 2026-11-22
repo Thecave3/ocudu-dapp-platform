@@ -79,6 +79,16 @@ TEST(dapp_config, e3ap_ran_function_keys_default_to_observation_only_and_are_bou
   EXPECT_FALSE(defaults->e3ap_sctp->isac_tasks);
   EXPECT_EQ(defaults->e3ap_sctp->isac_air_lead_slots, 8U);
   EXPECT_EQ(defaults->e3ap_sctp->isac_maximum_muted_permille, 100U);
+  // The data channel is served at an abstract address, for every user that reaches it.
+  EXPECT_TRUE(defaults->e3ap_sctp->data_channel);
+  EXPECT_TRUE(defaults->e3ap_sctp->data_channel_path.empty());
+  EXPECT_EQ(defaults->e3ap_sctp->data_channel_mode, 0660U);
+  EXPECT_FALSE(defaults->e3ap_sctp->data_channel_uid);
+  EXPECT_EQ(defaults->e3ap_sctp->shared_region_rows, 8U);
+  EXPECT_EQ(defaults->e3ap_sctp->shared_region_row_retention, std::chrono::microseconds(1000));
+  EXPECT_EQ(defaults->e3ap_sctp->shared_region_budget_mib, 128U);
+  EXPECT_EQ(defaults->e3ap_sctp->shared_regions_per_dapp, 8U);
+  EXPECT_EQ(defaults->e3ap_sctp->shared_region_budget_per_dapp_mib, 64U);
 
   auto chosen = parse_config(head + "    ran_events: false\n"
                                     "    seam_poll_period_us: 250\n"
@@ -91,7 +101,15 @@ TEST(dapp_config, e3ap_ran_function_keys_default_to_observation_only_and_are_bou
                                     "    isac_air_lead_slots: 12\n"
                                     "    isac_budget_window_slots: 200\n"
                                     "    isac_maximum_muted_permille: 50\n"
-                                    "    isac_maximum_quiet_prbs: 24\n");
+                                    "    isac_maximum_quiet_prbs: 24\n"
+                                    "    data_channel_path: /run/ocudu/e3-data.sock\n"
+                                    "    data_channel_mode: \"0666\"\n"
+                                    "    data_channel_uid: 1000\n"
+                                    "    shared_region_rows: 4\n"
+                                    "    shared_region_row_retention_us: 2000\n"
+                                    "    shared_region_budget_mib: 256\n"
+                                    "    shared_regions_per_dapp: 2\n"
+                                    "    shared_region_budget_per_dapp_mib: 32\n");
   ASSERT_TRUE(chosen);
   ASSERT_TRUE(chosen->e3ap_sctp);
   EXPECT_FALSE(chosen->e3ap_sctp->ran_events);
@@ -112,11 +130,23 @@ TEST(dapp_config, e3ap_ran_function_keys_default_to_observation_only_and_are_bou
   // The Spectrum compatibility function is served on request only.
   EXPECT_FALSE(defaults->e3ap_sctp->spectrum_sm);
   EXPECT_TRUE(parse_config(head + "    spectrum_sm: true\n")->e3ap_sctp->spectrum_sm);
+  EXPECT_EQ(chosen->e3ap_sctp->data_channel_path, "/run/ocudu/e3-data.sock");
+  EXPECT_EQ(chosen->e3ap_sctp->data_channel_mode, 0666U);
+  EXPECT_EQ(chosen->e3ap_sctp->data_channel_uid, std::optional<uint32_t>(1000));
+  EXPECT_EQ(chosen->e3ap_sctp->shared_region_rows, 4U);
+  EXPECT_EQ(chosen->e3ap_sctp->shared_region_row_retention, std::chrono::microseconds(2000));
+  EXPECT_EQ(chosen->e3ap_sctp->shared_region_budget_mib, 256U);
+  EXPECT_EQ(chosen->e3ap_sctp->shared_regions_per_dapp, 2U);
+  EXPECT_EQ(chosen->e3ap_sctp->shared_region_budget_per_dapp_mib, 32U);
+  EXPECT_FALSE(parse_config(head + "    data_channel: false\n")->e3ap_sctp->data_channel);
 
   EXPECT_THROW(parse_config(head + "    seam_poll_period_us: 50\n"), CLI::ValidationError);
   EXPECT_THROW(parse_config(head + "    seam_poll_period_us: 200000\n"), CLI::ValidationError);
   EXPECT_THROW(parse_config(head + "    rc_minimum_lead_slots: 0\n"), CLI::ValidationError);
   EXPECT_THROW(parse_config(head + "    rc_minimum_lead_slots: 20481\n"), CLI::ValidationError);
+  EXPECT_THROW(parse_config(head + "    data_channel_mode: \"0888\"\n"), CLI::ValidationError);
+  EXPECT_THROW(parse_config(head + "    shared_region_rows: 0\n"), CLI::ValidationError);
+  EXPECT_THROW(parse_config(head + "    shared_region_budget_mib: 2048\n"), CLI::ValidationError);
 
   // The keys survive the YAML writer.
   YAML::Node output;
@@ -136,6 +166,11 @@ TEST(dapp_config, e3ap_ran_function_keys_default_to_observation_only_and_are_bou
   EXPECT_EQ(reparsed->e3ap_sctp->isac_default_interval, std::chrono::microseconds(20000));
   EXPECT_EQ(reparsed->e3ap_sctp->isac_air_lead_slots, 12U);
   EXPECT_EQ(reparsed->e3ap_sctp->isac_maximum_muted_permille, 50U);
+  EXPECT_EQ(reparsed->e3ap_sctp->data_channel_path, "/run/ocudu/e3-data.sock");
+  EXPECT_EQ(reparsed->e3ap_sctp->data_channel_mode, 0666U);
+  EXPECT_EQ(reparsed->e3ap_sctp->data_channel_uid, std::optional<uint32_t>(1000));
+  EXPECT_EQ(reparsed->e3ap_sctp->shared_region_rows, 4U);
+  EXPECT_EQ(reparsed->e3ap_sctp->shared_region_budget_per_dapp_mib, 32U);
 }
 
 TEST(dapp_config, yaml_roundtrip_preserves_only_operator_controlled_fields)

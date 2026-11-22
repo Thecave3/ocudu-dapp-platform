@@ -215,6 +215,13 @@ struct dapp_session {
   std::vector<held_region>               regions;
   std::optional<control_assembly>        control;
   uint64_t                               control_requests{};
+  /// A control in fragments that was refused before its last fragment arrived.
+  struct refused_control {
+    uint32_t pdu_id{};
+    uint64_t refused_ns{};
+  };
+  /// The last such control. Its remaining fragments are dropped without an answer: a control is answered once.
+  std::optional<refused_control> refused;
 
   uint32_t take_pdu_id() noexcept
   {
@@ -1201,7 +1208,24 @@ struct e3ap_sctp_server::implementation {
                       const e3ap_dapp_control_action& action) noexcept
   {
     ++session.control_requests;
+    // A control is answered once. The fragments that follow one that was refused belong to a control that already
+    // has its answer, and are dropped. One record per association and a deadline bound what that costs.
+    if (session.refused) {
+      const bool follows = session.refused->pdu_id == pdu_id && action.fragment_index != 0 &&
+                           action.fragment_count != 1 &&
+                           monotonic_ns() - session.refused->refused_ns <= control_assembly_timeout_ns();
+      if (!follows || action.fragment_index + 1U >= action.fragment_count) {
+        session.refused.reset();
+      }
+      if (follows) {
+        control_fragments_discarded.fetch_add(1, std::memory_order_relaxed);
+        return;
+      }
+    }
     const auto refuse_control = [&](e3ap_cause cause, std::string detail) {
+      if (action.fragment_count != 1 && action.fragment_index + 1U < action.fragment_count) {
+        session.refused = dapp_session::refused_control{pdu_id, monotonic_ns()};
+      }
       respond_control(association,
                       session,
                       pdu_id,
@@ -1313,6 +1337,12 @@ struct e3ap_sctp_server::implementation {
       return;
     }
     finish_control(association, session, pending, std::move(*outcome));
+  }
+
+  uint64_t control_assembly_timeout_ns() const noexcept
+  {
+    return static_cast<uint64_t>(
+        std::chrono::duration_cast<std::chrono::nanoseconds>(config.control_assembly_timeout).count());
   }
 
   /// A control whose outcome its RAN function has not produced yet.
@@ -1599,6 +1629,7 @@ struct e3ap_sctp_server::implementation {
   std::atomic<uint64_t>                    sessions_restored{0};
   std::atomic<uint64_t>                    releases_sent{0};
   std::atomic<uint64_t>                    control_responses_sent{0};
+  std::atomic<uint64_t>                    control_fragments_discarded{0};
   std::atomic<uint64_t>                    xapp_control_responses_received{0};
   std::atomic<uint32_t>                    live_subscriptions{0};
 };
@@ -1834,10 +1865,13 @@ void e3ap_sctp_server::on_timer(std::vector<sctp_association*>& associations)
       continue;
     }
     // A stalled control reassembly must not be pinned forever by keepalives
-    // that defeat the idle timer; drop it after 10 s and let the peer retry.
-    constexpr uint64_t assembly_timeout_ns = 10ULL * 1000 * 1000 * 1000;
+    // that defeat the idle timer; drop it after the timeout and let the peer retry.
+    const uint64_t assembly_timeout_ns = state->control_assembly_timeout_ns();
     if (session->control && now - session->control->started_ns > assembly_timeout_ns) {
       session->control.reset();
+    }
+    if (session->refused && now - session->refused->refused_ns > assembly_timeout_ns) {
+      session->refused.reset();
     }
     state->expire_subscriptions(*session);
     state->drain(*association, *session);
@@ -1854,6 +1888,10 @@ std::chrono::microseconds e3ap_sctp_server::wanted_timer_interval() noexcept
     if (function->has_deferred_controls()) {
       return state->config.deferred_control_interval;
     }
+  }
+  // Something may be waiting in the store for a subscriber: drain at the indication interval.
+  if (state->live_subscriptions.load(std::memory_order_relaxed) != 0) {
+    return state->config.indication_interval;
   }
   return std::chrono::microseconds(0);
 }
@@ -1908,7 +1946,7 @@ e3ap_sctp_server_create_result e3ap_sctp_server::create(management_service*     
       config.maximum_shared_region_bytes > 1024ULL * 1024 * 1024 || config.shared_region_row_retention.count() < 0 ||
       config.shared_region_row_retention > std::chrono::seconds(1) || config.maximum_shared_regions_per_dapp == 0 ||
       config.maximum_shared_region_bytes_per_dapp == 0 || config.identifier_quarantine.count() < 0 ||
-      config.restore_grace.count() < 0) {
+      config.restore_grace.count() < 0 || config.control_assembly_timeout.count() <= 0) {
     return {nullptr, "invalid E3AP SCTP server bounds"};
   }
   try {
@@ -2115,6 +2153,7 @@ e3ap_sctp_server_metrics e3ap_sctp_server::metrics() const noexcept
   result.sessions_restored             = state->sessions_restored.load(std::memory_order_relaxed);
   result.releases_sent                 = state->releases_sent.load(std::memory_order_relaxed);
   result.control_responses_sent        = state->control_responses_sent.load(std::memory_order_relaxed);
+  result.control_fragments_discarded   = state->control_fragments_discarded.load(std::memory_order_relaxed);
   result.xapp_control_responses_received =
       state->xapp_control_responses_received.load(std::memory_order_relaxed);
   return result;

@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
 // SPDX-License-Identifier: BSD-3-Clause-Clear
 //
-// Free helpers for class_c_process_supervisor (split TU — no behavior change).
+// Free helpers for class_c_process_supervisor (split TU: no behavior change).
 
 #include "class_c_process_supervisor_support.h"
 #include "ocudu/dapp/process/v1/cuda_export.h"
@@ -10,6 +10,7 @@
 #include <array>
 #include <cerrno>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <fcntl.h>
 #include <iterator>
@@ -54,19 +55,38 @@ process_security_state read_process_security_state(pid_t process) noexcept
   if (count <= 0) {
     return {};
   }
-  return {std::strstr(status.data(), "NoNewPrivs:\t1") != nullptr,
-          std::strstr(status.data(), "Seccomp:\t2") != nullptr};
+  process_security_state state{std::strstr(status.data(), "NoNewPrivs:\t1") != nullptr,
+                               std::strstr(status.data(), "Seccomp:\t2") != nullptr};
+  if (const char* filters = std::strstr(status.data(), "Seccomp_filters:\t")) {
+    state.seccomp_filters = std::atoi(filters + std::strlen("Seccomp_filters:\t"));
+  }
+  return state;
 }
+
+namespace {
+
+/// A filter that the process inherited (from the supervisor, or from the container runtime that confines every
+/// process) does not count: the process must have installed one of its own on top of what the supervisor has.
+bool installed_own_seccomp_filter(const process_security_state& process, const process_security_state& supervisor)
+{
+  if (process.seccomp_filters >= 0 && supervisor.seccomp_filters >= 0) {
+    return process.seccomp_filters > supervisor.seccomp_filters;
+  }
+  return process.seccomp_filter && !supervisor.seccomp_filter;
+}
+
+} // namespace
 
 bool wait_for_process_security(pid_t                     process,
                                bool                      require_seccomp_filter,
                                std::chrono::milliseconds timeout,
                                std::string&              failure) noexcept
 {
-  const auto deadline = std::chrono::steady_clock::now() + timeout;
+  const auto deadline   = std::chrono::steady_clock::now() + timeout;
+  const auto supervisor = read_process_security_state(::getpid());
   do {
     const auto state = read_process_security_state(process);
-    if (state.no_new_privileges && (!require_seccomp_filter || state.seccomp_filter)) {
+    if (state.no_new_privileges && (!require_seccomp_filter || installed_own_seccomp_filter(state, supervisor))) {
       return true;
     }
     if (::kill(process, 0) != 0 && errno == ESRCH) {

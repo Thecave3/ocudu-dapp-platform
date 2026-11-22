@@ -6,7 +6,9 @@
 #include "ocudu/dapp/ipc/class_c_publication_encoder.h"
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <gtest/gtest.h>
+#include <limits>
 #include <utility>
 #include <vector>
 
@@ -411,6 +413,33 @@ TEST(dapp_class_c_publication_encoder, reuses_encoder_for_srs_metadata_and_rejec
   EXPECT_EQ(envelope->tensor()->element_type(), schema::ElementType::ComplexFp32);
   ASSERT_NE(envelope->metadata_as_SrsIsacMetadata(), nullptr);
   EXPECT_EQ(envelope->metadata_as_SrsIsacMetadata()->timing_advance_ns(), 2000);
+
+  // An occasion that the host did not measure: NaN and the delay sentinel travel, and read back as not measured.
+  {
+    ocudu_dapp_srs_isac_metadata_v1 unmeasured = metadata;
+    unmeasured.noise_variance                  = std::numeric_limits<float>::quiet_NaN();
+    unmeasured.rsrp_db                         = std::numeric_limits<float>::quiet_NaN();
+    unmeasured.epre_db                         = std::numeric_limits<float>::quiet_NaN();
+    unmeasured.timing_advance_ns               = OCUDU_DAPP_SRS_ISAC_TA_NOT_MEASURED_V1;
+    ocudu_dapp_srs_isac_input_v1 other         = input;
+    other.srs_metadata                         = typed(OCUDU_DAPP_METADATA_SRS_ISAC_V1, unmeasured);
+    auto not_measured                          = encoder.encoder->encode(other, 4, 2000);
+    ASSERT_TRUE(not_measured) << to_string(not_measured.error);
+    class_c_srs_view view;
+    ASSERT_TRUE(read_class_c_srs(not_measured.metadata, view));
+    EXPECT_TRUE(std::isnan(view.noise_variance));
+    EXPECT_TRUE(std::isnan(view.rsrp_db));
+    EXPECT_TRUE(std::isnan(view.epre_db));
+    EXPECT_EQ(view.timing_advance_ns, class_c_srs_ta_not_measured);
+    // An infinity is not a way of saying "not measured", and a delay that would read as the sentinel is refused.
+    unmeasured.rsrp_db = -std::numeric_limits<float>::infinity();
+    other.srs_metadata = typed(OCUDU_DAPP_METADATA_SRS_ISAC_V1, unmeasured);
+    EXPECT_EQ(encoder.encoder->encode(other, 4, 2000).error, class_c_encode_error::invalid_input);
+    unmeasured.rsrp_db           = -8.0F;
+    unmeasured.timing_advance_ns = std::numeric_limits<int32_t>::min();
+    other.srs_metadata           = typed(OCUDU_DAPP_METADATA_SRS_ISAC_V1, unmeasured);
+    EXPECT_EQ(encoder.encoder->encode(other, 4, 2000).error, class_c_encode_error::invalid_input);
+  }
 
   input.channel_estimates.domain = OCUDU_DAPP_MEM_ACCELERATOR_DEVICE_V1;
   EXPECT_EQ(encoder.encoder->encode(input, 4, 2001).error, class_c_encode_error::invalid_input);

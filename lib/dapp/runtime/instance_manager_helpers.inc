@@ -434,6 +434,26 @@ constexpr std::array<class_a_metric_definition, nof_class_a_fallback_reasons> cl
   return result;
 }
 
+/// Appends the counters that a native module pushed with metric_add. Their ids are vendor-private, so they are named by
+/// id and not described in the metric schema; an instance without such counters adds nothing.
+[[maybe_unused]] void append_module_counter_samples(const module_counter_snapshot& snapshot,
+                                                    std::vector<metric_sample>&    samples)
+{
+  if (snapshot.counters.empty() && snapshot.dropped == 0) {
+    return;
+  }
+  const auto timestamp = static_cast<uint64_t>(
+      std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch())
+          .count());
+  for (const module_counter_sample& counter : snapshot.counters) {
+    char suffix[9];
+    std::snprintf(suffix, sizeof(suffix), "%08x", static_cast<unsigned>(counter.id));
+    samples.push_back(
+        {std::string(OCUDU_DAPP_METRIC_HOST_MODULE_COUNTER_PREFIX_V1) + suffix, uint64_t{counter.value}, timestamp});
+  }
+  samples.push_back({OCUDU_DAPP_METRIC_HOST_MODULE_COUNTERS_DROPPED_V1, uint64_t{snapshot.dropped}, timestamp});
+}
+
 [[maybe_unused]] std::vector<metric_sample> host_metric_samples(const instance_health_snapshot& health, bool class_a, bool class_b)
 {
   const auto timestamp = static_cast<uint64_t>(

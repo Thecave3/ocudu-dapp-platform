@@ -797,6 +797,10 @@ def normalize(value, field=None):
     return value
 
 
+class AgentRefusal(Exception):
+    """The agent refused the request over E3AP without a ManagementResponse to print."""
+
+
 def exchange_sctp(endpoint, dapp_name, timeout_ms, request):
     """Carry the same ManagementRequest as an E3AP dApp control action over SCTP."""
     candidates = [
@@ -815,9 +819,16 @@ def exchange_sctp(endpoint, dapp_name, timeout_ms, request):
     host, _, port = endpoint.rpartition(":")
     if not host or not port.isdigit():
         raise ValueError("--sctp expects HOST:PORT")
-    with ocudu_e3.E3Client(host, int(port), dapp_name=dapp_name, timeout=timeout_ms / 1000) as client:
-        client.setup()
-        return client.management(request)
+    try:
+        with ocudu_e3.E3Client(host, int(port), dapp_name=dapp_name, timeout=timeout_ms / 1000) as client:
+            client.setup()
+            return client.management(request)
+    except ocudu_e3.E3TransportError as error:
+        # No association, or it was lost before the answer: a transport failure, as on the local socket.
+        raise ConnectionError(str(error)) from error
+    except ocudu_e3.E3ProtocolError as error:
+        # The agent refused the setup or the control and attached no ManagementResponse.
+        raise AgentRefusal(str(error)) from error
 
 
 def exchange(codec, path, expected_uid, timeout_ms, request):
@@ -862,6 +873,9 @@ def main():
         #   0 = operation accepted, 1 = transport failure, 2 = invalid input,
         #   3 = the agent refused the operation.
         return 0 if response.get("code") in ("success", "dryRunSuccess", "accepted") else 3
+    except AgentRefusal as error:
+        print(f"ocudu-dappctl.py: refused: {error}", file=sys.stderr)
+        return 3
     except (ConnectionError, TimeoutError, OSError) as error:
         print(f"ocudu-dappctl.py: transport: {error}", file=sys.stderr)
         return 1

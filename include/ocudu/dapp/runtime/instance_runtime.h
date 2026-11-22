@@ -4,6 +4,7 @@
 #pragma once
 
 #include "circuit_breaker.h"
+#include "module_counter_table.h"
 #include "quiescence_tracker.h"
 #include "ocudu/dapp/abi/v1/management.h"
 #include <array>
@@ -185,6 +186,8 @@ public:
   virtual management_call_result describe_metrics(ocudu_dapp_metric_descriptor_v1* descriptors, uint32_t capacity)  = 0;
   virtual management_call_result read_metrics(ocudu_dapp_metric_sample_v1* samples, uint32_t capacity)              = 0;
   virtual management_call_result manage_model(const ocudu_dapp_model_request_v1& request)                           = 0;
+  /// Counters that the module pushed through the metric_add callback of the host; none for a placement without it.
+  virtual module_counter_snapshot module_counters() const { return {}; }
 
   virtual ocudu_dapp_lifecycle_state_v1 state() const                                = 0;
   virtual std::size_t                   drain_incidents(incident_store& destination) = 0;

@@ -54,6 +54,9 @@ public:
   /// Gets the number of estimates handed to the software estimator instead of the GPU.
   unsigned get_nof_host_fallbacks() const { return nof_host_fallbacks; }
 
+  /// Gets the number of estimates that read a device snapshot of a CUDA-visible grid instead of the live grid.
+  unsigned get_nof_snapshot_reads() const { return nof_snapshot_reads; }
+
   /// Gets the number of estimates the forced GPU path dropped because the GPU could not produce them.
   unsigned get_nof_dropped_estimates() const { return nof_dropped_estimates; }
 
@@ -103,6 +106,7 @@ private:
   /// number of first estimates to trace. Estimates without a delay or a sounding power are always traced.
   unsigned trace_id             = 0;
   unsigned nof_gpu_estimates    = 0;
+  unsigned nof_snapshot_reads   = 0;
   unsigned nof_traced_estimates = 0;
   /// Logs what the device held for the last GPU estimate.
   void trace_gpu_estimate(const void* d_grid_cbf16, const srs_estimator_result& result);

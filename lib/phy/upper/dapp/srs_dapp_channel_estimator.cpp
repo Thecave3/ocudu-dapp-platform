@@ -471,10 +471,9 @@ private:
     }
 
     // Read the owned device snapshot of the grid, never the live managed grid, like the CUDA SRS estimator.
-    bool held = grid.prepare_owned_device_snapshot_reading(device.stream);
-    if (!held && grid.stage_owned_snapshot_from_host()) {
-      held = grid.prepare_owned_device_snapshot_reading(device.stream);
-    }
+    // Staging reuses the current snapshot when nothing was written to the grid after it, and copies the grid otherwise.
+    const bool held =
+        grid.stage_owned_snapshot_from_host() && grid.prepare_owned_device_snapshot_reading(device.stream);
     const void* snapshot = held ? grid.get_owned_device_snapshot_cbf16() : nullptr;
     if (snapshot == nullptr) {
       if (held) {
@@ -623,10 +622,10 @@ private:
     }
     result.noise_variance = noise;
     // Without a measurement the time alignment reads as the host estimator's "no measurement" value.
-    result.time_alignment = ta_complete
-                                ? time_alignment_measurement{*ta, *resolution, *ta_min, *ta_max}
-                                : time_alignment_measurement{
-                                      0.0, 0.0, std::numeric_limits<double>::min(), std::numeric_limits<double>::max()};
+    result.time_alignment =
+        ta_complete ? time_alignment_measurement{*ta, *resolution, *ta_min, *ta_max}
+                    : time_alignment_measurement{
+                          0.0, 0.0, std::numeric_limits<double>::lowest(), std::numeric_limits<double>::max()};
     return result;
   }
 

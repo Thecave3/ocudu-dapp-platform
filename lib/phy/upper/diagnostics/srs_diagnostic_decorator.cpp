@@ -88,7 +88,11 @@ private:
     event.rsrp_dB                    = result.rsrp_dB.value_or(std::numeric_limits<float>::quiet_NaN());
     event.epre_dB                    = result.epre_dB.value_or(std::numeric_limits<float>::quiet_NaN());
     event.noise_variance             = result.noise_variance.value_or(std::numeric_limits<float>::quiet_NaN());
-    event.time_alignment_ns          = static_cast<float>(result.time_alignment.time_alignment * 1e9);
+    // Without a received sounding power the estimator measured no delay: the delay is stated as not measured (NaN),
+    // as the powers are, and not as zero.
+    const bool sounded      = result.rsrp_dB.has_value() && std::isfinite(*result.rsrp_dB);
+    event.time_alignment_ns = sounded ? static_cast<float>(result.time_alignment.time_alignment * 1e9)
+                                      : std::numeric_limits<float>::quiet_NaN();
     event.start_symbol               = config.resource.start_symbol.value();
     event.nof_symbols                = static_cast<uint8_t>(nof_symbols);
     event.mapping_initial_subcarrier = static_cast<uint16_t>(info.mapping_initial_subcarrier);

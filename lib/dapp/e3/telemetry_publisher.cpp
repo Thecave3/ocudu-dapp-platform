@@ -166,8 +166,9 @@ struct telemetry_publisher::implementation {
     }
   }
 
+  /// Publishes one object, counts its outcome and returns it.
   template <typename Metadata>
-  void
+  portable_publish_result
   publish(uint32_t interface_id, uint16_t cell_id, Metadata& metadata, const void* tensor, std::size_t bytes) noexcept
   {
     header_of(metadata).monotonic_ns = monotonic_ns();
@@ -178,7 +179,9 @@ struct telemetry_publisher::implementation {
     source.route_epoch          = route_epoch;
     source.metadata             = {reinterpret_cast<const uint8_t*>(&metadata), sizeof(metadata)};
     source.tensor               = {static_cast<const uint8_t*>(tensor), bytes};
-    account(config.store->publish(source));
+    const portable_publish_result result = config.store->publish(source);
+    account(result);
+    return result;
   }
 
   void account(portable_publish_result result) noexcept
@@ -481,9 +484,10 @@ bool telemetry_publisher::publish_metrics_json(std::string_view json) noexcept
     return false;
   }
   gnb_metrics_json_metadata_v1 metadata;
-  const uint64_t               before = state->published.load(std::memory_order_relaxed);
-  state->publish(telemetry_stream_gnb_metrics_json, state->config.default_cell_id, metadata, json.data(), json.size());
-  return state->published.load(std::memory_order_relaxed) != before;
+  // The outcome of this publication: the counter of the publications also counts those of the other publishers.
+  return state->publish(
+             telemetry_stream_gnb_metrics_json, state->config.default_cell_id, metadata, json.data(), json.size()) ==
+         portable_publish_result::published;
 }
 
 bool telemetry_publisher::metrics_json_active() const noexcept

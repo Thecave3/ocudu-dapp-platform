@@ -27,6 +27,11 @@ if (NOT DAPP_E2E_PYTHON_EXECUTABLE)
   return()
 endif ()
 
+# The drivers below read the metrics of packages through dappctl: every kind of metric value must be readable.
+add_test(NAME dapp_dummy_ru_e2e.metric_value_kinds
+  COMMAND ${DAPP_E2E_PYTHON_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/metric_value_test.py)
+set_tests_properties(dapp_dummy_ru_e2e.metric_value_kinds PROPERTIES LABELS "dapp;integration;python" TIMEOUT 30)
+
 # Slot timing over E3 against the scheduler of a real DU (dummy RU, test-mode UE): slot-aligned snapshots, the
 # slice.allocation seam, a slice quota applied at exactly its target slot, and the control latency. It needs no
 # reference package.
@@ -46,7 +51,20 @@ if (DAPP_E3_SLOT_ASN1TOOLS_RESULT EQUAL 0 AND TARGET odu AND TARGET ocudu-dapp-p
     TIMEOUT 120)
 endif ()
 
+# The remaining dummy-RU cases load the reference dApps of the standalone OCUDU dApp SDK. Build the SDK against the
+# dapp_sdk component of this build and point these cache variables at its build tree (see "Reference dApp
+# end-to-end tests" in docs/doxygen/dapp_operations.dox):
+#   OCUDU_DAPP_REFERENCE_BUILD_DIR  the seven CPU cases (catalog of the reference packages);
+#   OCUDU_DAPP_REFERENCE_CUDA_DIR   the three CUDA cases (the same tree when the SDK was built with CUDA);
+#   OCUDU_DAPP_REFERENCE_INCLUDE_DIR  the SDK headers (tests/benchmarks/dapp), unless they are in ../include of the tree.
+# Without them only the four cases above run, which is easy to mistake for full coverage: say so.
+set(OCUDU_DAPP_REFERENCE_BUILD_DIR "${OCUDU_DAPP_REFERENCE_BUILD_DIR}" CACHE PATH
+    "Build tree of the OCUDU dApp SDK whose reference dApps the dummy-RU end-to-end tests load")
+set(OCUDU_DAPP_REFERENCE_CUDA_DIR "${OCUDU_DAPP_REFERENCE_CUDA_DIR}" CACHE PATH
+    "Build tree of the OCUDU dApp SDK with the CUDA reference dApps (the CUDA dummy-RU end-to-end tests)")
 if (NOT OCUDU_DAPP_REFERENCE_BUILD_DIR)
+  message(STATUS "dApp dummy-RU end-to-end tests: 10 reference-dApp cases skipped "
+                 "(OCUDU_DAPP_REFERENCE_BUILD_DIR is not set)")
   return()
 endif ()
 execute_process(
@@ -54,7 +72,13 @@ execute_process(
   RESULT_VARIABLE DAPP_E2E_ASN1TOOLS_RESULT
   OUTPUT_QUIET ERROR_QUIET)
 if (NOT DAPP_E2E_ASN1TOOLS_RESULT EQUAL 0)
+  message(STATUS "dApp dummy-RU end-to-end tests: 10 reference-dApp cases skipped "
+                 "(${DAPP_E2E_PYTHON_EXECUTABLE} cannot import asn1tools and jsonschema)")
   return()
+endif ()
+if (NOT (CUDA_ACCEL_FOUND AND OCUDU_DAPP_REFERENCE_CUDA_DIR))
+  message(STATUS "dApp dummy-RU end-to-end tests: 3 CUDA reference-dApp cases skipped "
+                 "(needs CUDA and OCUDU_DAPP_REFERENCE_CUDA_DIR)")
 endif ()
 
 add_custom_target(dapp_dummy_ru_e2e_dependencies DEPENDS odu ocudu-dappctl ocudu-dapp-preflight)

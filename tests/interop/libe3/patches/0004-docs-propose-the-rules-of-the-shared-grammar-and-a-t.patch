@@ -1,4 +1,4 @@
-From 7eda8ea45450632fb325d1349a3c8439b3342fe5 Mon Sep 17 00:00:00 2001
+From 2eb8988099896397aed2147e38171ff22a984ce6 Mon Sep 17 00:00:00 2001
 From: Tim O'Shea <tim@deepsig.ai>
 Date: Wed, 18 Nov 2026 03:36:40 +0000
 Subject: [PATCH 4/4] docs: propose the rules of the shared grammar and a table
@@ -54,7 +54,7 @@ index 02308f8..010c91e 100644
  * [../e2sm-dapp/README.md](../e2sm-dapp/README.md): how a RIC reaches a dApp through the E2 interface.
 diff --git a/docs/e3ap/shared-grammar.md b/docs/e3ap/shared-grammar.md
 new file mode 100644
-index 0000000..4938902
+index 0000000..fa8999a
 --- /dev/null
 +++ b/docs/e3ap/shared-grammar.md
 @@ -0,0 +1,124 @@
@@ -152,7 +152,7 @@ index 0000000..4938902
 +| 14 | Measurements, the information elements of E2SM-KPM | OCUDU | planned | `E3SM-KPM` |
 +| 15 | RAN control mirror, selected information elements of E2SM-RC and E2SM-CCC | OCUDU | planned | `E3SM-RC-CCC` |
 +| 16 | dApp configuration, the E3 side of E2SM-DAPP | OCUDU | planned | `E3SM-DAPP-CONFIG` |
-+| 17 | RAN events: UE identity, the FAPI messages, slice allocation and a slot snapshot, with the slot each was taken in | OCUDU | being implemented | `E3SM-OCUDU-RAN-EVENTS` |
++| 17 | RAN events: UE identity, the FAPI messages, slice allocation and a slot snapshot, with the slot each was taken in | OCUDU | in use | `E3SM-OCUDU-RAN-EVENTS` |
 +
 +The names are proposals for their owners to confirm. No object identifier is assigned yet: each
 +owner assigns them under its own arc.

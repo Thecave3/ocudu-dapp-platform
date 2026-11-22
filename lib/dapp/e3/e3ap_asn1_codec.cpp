@@ -691,7 +691,12 @@ void set_descriptor(E3AP_E3_TensorDescriptor_t& destination, const e3ap_tensor_d
     destination.byteStrides = make_asn<std::remove_pointer_t<decltype(destination.byteStrides)>>();
     for (const uint64_t stride : source.byte_strides) {
       auto* item = make_asn<E3AP_E3_Unsigned64_t>();
-      set_u64(*item, stride);
+      try {
+        set_u64(*item, stride);
+      } catch (...) {
+        ASN_STRUCT_FREE(asn_DEF_E3AP_E3_Unsigned64, item);
+        throw;
+      }
       if (ASN_SEQUENCE_ADD(&destination.byteStrides->list, item) != 0) {
         ASN_STRUCT_FREE(asn_DEF_E3AP_E3_Unsigned64, item);
         throw std::bad_alloc();
@@ -1105,8 +1110,10 @@ void set_message(E3AP_E3_PDU_t& pdu, const e3ap_service_update& source)
     throw std::runtime_error("removed RAN function list exceeds its bound");
   }
   for (const uint16_t removed : source.removed_ran_functions) {
-    long* item = make_asn<long>();
-    *item      = identifier(removed, "removed RAN function identifier");
+    // Checked before the allocation: an entry out of range throws, and the entry is not yet in the PDU that frees it.
+    const long value = identifier(removed, "removed RAN function identifier");
+    long*      item  = make_asn<long>();
+    *item            = value;
     if (ASN_SEQUENCE_ADD(&destination.removedRanFunctions.list, item) != 0) {
       std::free(item);
       throw std::bad_alloc();

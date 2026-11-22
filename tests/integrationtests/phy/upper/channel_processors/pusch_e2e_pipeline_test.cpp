@@ -1050,8 +1050,9 @@ void run_e2e_pipeline_test(unsigned nof_prb, float sinr_dB, sch_mcs_index mcs_id
     gpu_proc->process(gpu_rx_data->as_span(), std::move(gpu_buffer), gpu_notifier, gpu_grid_reader, pusch_pdu);
     const auto& gpu_result     = gpu_notifier.wait_for_completion();
     // Both baseline and receiver must return the real processing lease before
-    // this iteration's payload, input grid and notifier can be reused/destroyed.
-    gpu_proc->require_idle();
+    // this iteration's payload, input grid and notifier can be reused/destroyed. The lease returns when the
+    // notification unwinds, which may be just after this thread wakes up: wait for it, with a bound.
+    gpu_proc->wait_until_idle();
     auto        gpu_end        = std::chrono::steady_clock::now();
     double      gpu_us         = std::chrono::duration<double, std::micro>(gpu_end - gpu_start).count();
     auto        gpu_rx_payload = gpu_rx_data->payload_vector();

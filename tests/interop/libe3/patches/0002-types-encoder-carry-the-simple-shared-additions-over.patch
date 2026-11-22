@@ -1,4 +1,4 @@
-From 6835a63567194aa9a900eb3643b7505538d62953 Mon Sep 17 00:00:00 2001
+From fda0036e85effd96a822a66a5f8122fe309a6f7b Mon Sep 17 00:00:00 2001
 From: Tim O'Shea <tim@deepsig.ai>
 Date: Wed, 18 Nov 2026 03:21:09 +0000
 Subject: [PATCH 2/4] types, encoder: carry the simple shared additions over

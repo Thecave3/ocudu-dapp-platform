@@ -3,6 +3,8 @@
 
 #include "fixture_common.h"
 #include "ocudu/dapp/use_cases/v1/srs_isac.h"
+#include <cmath>
+#include <limits>
 #include <new>
 
 namespace {
@@ -41,6 +43,10 @@ ocudu_dapp_status_v1 publish(void* context, const ocudu_dapp_srs_isac_input_v1* 
     return OCUDU_DAPP_INVALID_INPUT_V1;
   }
   worker->control->data_invocations.fetch_add(1, std::memory_order_relaxed);
+  // A vendor-private counter of the invocations, pushed to the host.
+  if (const auto& host = worker->control->host_api; host.metric_add != nullptr) {
+    host.metric_add(host.host_context, srs_fixture_invocation_metric_id, 1);
+  }
   if (!worker->control->publish_srs_preview.load(std::memory_order_relaxed)) {
     return OCUDU_DAPP_OK_V1;
   }
@@ -69,7 +75,12 @@ ocudu_dapp_status_v1 publish(void* context, const ocudu_dapp_srs_isac_input_v1* 
   output.tap_count               = 2;
   output.peak_delay_bin          = 1;
   output.mean_channel_power      = 2.0F;
-  output.noise_corrected_power   = 1.75F;
+  // Without a measured noise the corrected power is unknown as well.
+  output.noise_corrected_power =
+      std::isnan(metadata->noise_variance) &&
+              !worker->control->srs_preview_corrects_unmeasured_noise.load(std::memory_order_relaxed)
+          ? std::numeric_limits<float>::quiet_NaN()
+          : 1.75F;
   output.peak_cir_power          = 1.0F;
   output.noise_variance          = metadata->noise_variance;
   output.tap_power[0]            = 0.25F;

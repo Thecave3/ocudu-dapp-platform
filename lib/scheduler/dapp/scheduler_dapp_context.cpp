@@ -106,7 +106,7 @@ public:
     }
     uint32_t selected = no_active_snapshot;
     for (uint32_t index = 0; index != cell.snapshots.size(); ++index) {
-      if (index != active && cell.snapshots[index].readers.load(std::memory_order_acquire) == 0) {
+      if (index != active && cell.snapshots[index].readers.load(std::memory_order_seq_cst) == 0) {
         selected = index;
         break;
       }
@@ -147,7 +147,7 @@ public:
     destination.tensor.layout_id             = OCUDU_DAPP_SCHEDULER_LAYOUT_PRB_INTERFERENCE_U8_V1;
     destination.tensor.layout_version        = 1;
     destination.tensor.lease_token           = generation;
-    cell.active.store(selected, std::memory_order_release);
+    cell.active.store(selected, std::memory_order_seq_cst);
     return scheduler_dapp_context_result::accepted;
   }
 
@@ -160,7 +160,7 @@ public:
     if (cell.publishing.test_and_set(std::memory_order_acquire)) {
       return scheduler_dapp_context_result::busy;
     }
-    cell.active.store(no_active_snapshot, std::memory_order_release);
+    cell.active.store(no_active_snapshot, std::memory_order_seq_cst);
     cell.publishing.clear(std::memory_order_release);
     return scheduler_dapp_context_result::accepted;
   }
@@ -181,8 +181,10 @@ public:
         return {};
       }
       snapshot& source = cell.snapshots[index];
-      source.readers.fetch_add(1, std::memory_order_acquire);
-      if (cell.active.load(std::memory_order_acquire) != index) {
+      // The count and the check below pair with the publication and the count check of the writer: unless all four are
+      // sequentially consistent, the writer may miss this reader while this reader misses the new publication.
+      source.readers.fetch_add(1, std::memory_order_seq_cst);
+      if (cell.active.load(std::memory_order_seq_cst) != index) {
         source.readers.fetch_sub(1, std::memory_order_release);
         continue;
       }

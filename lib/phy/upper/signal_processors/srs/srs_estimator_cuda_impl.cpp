@@ -159,6 +159,39 @@ bool is_success(nr_ldpc_status_t status)
   return status == NR_LDPC_SUCCESS;
 }
 
+/// \brief Live device read of a resource grid, from its acceptance to the end of the estimation.
+///
+/// On destruction the read is recorded on the stream, so that a later host access or producer of the grid waits for
+/// it. If no record can be made, the stream is drained before the hold is released, so that a host access cannot move
+/// the pages of the grid while the estimation still reads them.
+class live_grid_reading
+{
+public:
+  live_grid_reading()                                    = default;
+  live_grid_reading(const live_grid_reading&)            = delete;
+  live_grid_reading& operator=(const live_grid_reading&) = delete;
+  ~live_grid_reading()
+  {
+    if (grid == nullptr) {
+      return;
+    }
+    if (!grid->on_device_grid_reading_enqueued(stream)) {
+      static_cast<void>(cudaStreamSynchronize(static_cast<cudaStream_t>(stream)));
+      static_cast<void>(cudaGetLastError());
+    }
+  }
+
+  void arm(const resource_grid_reader& grid_, void* stream_)
+  {
+    grid   = &grid_;
+    stream = stream_;
+  }
+
+private:
+  const resource_grid_reader* grid   = nullptr;
+  void*                       stream = nullptr;
+};
+
 } // namespace
 
 srs_estimator_cuda_impl::srs_estimator_cuda_impl(std::unique_ptr<low_papr_sequence_generator> sequence_generator_,
@@ -385,26 +418,35 @@ srs_estimator_result srs_estimator_cuda_impl::estimate(const resource_grid_reade
     gpu_configured        = true;
   }
 
-  const void* d_grid_cbf16 = nullptr;
+  const void*       d_grid_cbf16 = nullptr;
+  live_grid_reading live_reading;
   if (grid.supports_device_grid_reading()) {
-    // Class-C / ISAC already consume the owned fade snapshot. A CUDA-visible managed grid must do
-    // the same: a GPU load of the live managed UL VA Xid 31's FAULT_PTE @ 0x140000 on GB10 after
-    // any host migrate (or even without one, on a late stream).
-    const void* owned       = grid.get_owned_device_snapshot_cbf16();
-    void*       owned_ready = grid.get_owned_device_snapshot_ready_event();
-    if (owned == nullptr || owned_ready == nullptr) {
+    // Read the live grid when the grid allows it: its stream waits for the grid producers (the fronthaul
+    // decompression), so the read sees every symbol written so far, with no copy. The grid refuses a live read when a
+    // host access moved its pages to the host since its last GPU producer (a GPU load of the live managed grid then
+    // faults on GB10, Xid 31); the estimator reads a device snapshot of the grid then.
+    if (grid.prepare_device_grid_reading(stream)) {
+      live_reading.arm(grid, stream);
+      d_grid_cbf16 = grid.get_device_grid_cbf16();
+    } else {
+      // Staging reuses the current snapshot when nothing was written to the grid after it, and copies the grid
+      // otherwise. A snapshot that exists is not enough, as it may hold an earlier symbol range or a previous slot of a
+      // pooled grid.
+      const void* owned       = nullptr;
+      void*       owned_ready = nullptr;
       if (grid.stage_owned_snapshot_from_host()) {
         owned       = grid.get_owned_device_snapshot_cbf16();
         owned_ready = grid.get_owned_device_snapshot_ready_event();
       }
-    }
-    if (owned != nullptr && owned_ready != nullptr &&
-        cudaStreamWaitEvent(static_cast<cudaStream_t>(stream), static_cast<cudaEvent_t>(owned_ready), 0) ==
-            cudaSuccess) {
-      d_grid_cbf16 = owned;
-    } else {
-      static_cast<void>(cudaGetLastError());
-      return estimate_without_gpu(grid, config, "no device snapshot of the CUDA-visible grid is available");
+      if (owned != nullptr && owned_ready != nullptr &&
+          cudaStreamWaitEvent(static_cast<cudaStream_t>(stream), static_cast<cudaEvent_t>(owned_ready), 0) ==
+              cudaSuccess) {
+        d_grid_cbf16 = owned;
+        ++nof_snapshot_reads;
+      } else {
+        static_cast<void>(cudaGetLastError());
+        return estimate_without_gpu(grid, config, "no device snapshot of the CUDA-visible grid is available");
+      }
     }
   } else {
     // Host and pinned grids implement no snapshot API, so there is no live managed allocation to

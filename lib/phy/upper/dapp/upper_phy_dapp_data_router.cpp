@@ -257,14 +257,17 @@ int64_t seconds_to_nanoseconds(double seconds) noexcept
   return static_cast<int64_t>(std::round(nanoseconds));
 }
 
-float finite_or_zero(std::optional<float> value) noexcept
+/// A measurement of the SRS estimator, or NaN when the estimator gave none (absent or not finite).
+float measured_or_nan(std::optional<float> value) noexcept
 {
-  return value.has_value() && std::isfinite(*value) ? *value : 0.0F;
+  return value.has_value() && std::isfinite(*value) ? *value : std::numeric_limits<float>::quiet_NaN();
 }
 
-float finite_nonnegative_or_zero(std::optional<float> value) noexcept
+/// A variance of the SRS estimator, or NaN when it gave none or a negative one.
+float measured_variance_or_nan(std::optional<float> value) noexcept
 {
-  return value.has_value() && std::isfinite(*value) && *value >= 0.0F ? *value : 0.0F;
+  return value.has_value() && std::isfinite(*value) && *value >= 0.0F ? *value
+                                                                      : std::numeric_limits<float>::quiet_NaN();
 }
 
 bool get_common_srs_information(const resource_grid_reader&        grid,
@@ -379,7 +382,7 @@ public:
       }
       if (target->uses_accelerator_spectrum()) {
         // GPU-native only: owned cudaMalloc snapshot. Never prefetch-home the
-        // live UL grid for Class-C — that migrates pages and Xid 31's the
+        // live UL grid for Class-C: that migrates pages and Xid 31's the
         // next fade/PUSCH GPU load.
         target->publish_accelerator_spectrum(input, grid, lease);
         continue;
@@ -446,10 +449,18 @@ public:
     metadata.first_subcarrier      = information.mapping_initial_subcarrier;
     metadata.subcarrier_spacing_hz = scs_to_khz(config.slot.scs()) * 1000U;
     metadata.frequency_points      = information.sequence_length;
-    metadata.noise_variance        = finite_nonnegative_or_zero(result.noise_variance);
-    metadata.rsrp_db               = finite_or_zero(result.rsrp_dB);
-    metadata.epre_db               = finite_or_zero(result.epre_dB);
-    metadata.timing_advance_ns     = seconds_to_nanoseconds(result.time_alignment.time_alignment);
+    // An occasion without a measured sounding power is not a measurement: the estimate of a grid that does not hold
+    // the sounding gives a received power of minus infinity, no noise and a delay of zero. Its values are stated as
+    // not measured, never as zero (ocudu_dapp_srs_isac_metadata_v1).
+    const bool received = result.rsrp_dB.has_value() && std::isfinite(*result.rsrp_dB);
+    metadata.noise_variance =
+        received ? measured_variance_or_nan(result.noise_variance) : std::numeric_limits<float>::quiet_NaN();
+    metadata.rsrp_db = measured_or_nan(result.rsrp_dB);
+    metadata.epre_db = received ? measured_or_nan(result.epre_dB) : std::numeric_limits<float>::quiet_NaN();
+    metadata.timing_advance_ns =
+        received && std::isfinite(result.time_alignment.time_alignment)
+            ? seconds_to_nanoseconds(result.time_alignment.time_alignment)
+            : OCUDU_DAPP_SRS_ISAC_TA_NOT_MEASURED_V1;
     // Per-UE attribution for multi-UE ISAC stream demux; 0 = unknown (see ABI header).
     metadata.rnti = config.context.has_value() ? to_underlying(config.context->get_rnti()) : 0U;
 

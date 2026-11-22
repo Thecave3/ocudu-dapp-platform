@@ -5,8 +5,10 @@
 #include "lib/phy/upper/channel_processors/pusch/pusch_processor_pool.h"
 #include "ocudu/phy/upper/unique_rx_buffer.h"
 #include <array>
+#include <chrono>
 #include <exception>
 #include <stdexcept>
+#include <thread>
 
 namespace ocudu {
 
@@ -53,6 +55,22 @@ public:
   {
     if (!processors->get()) {
       throw std::runtime_error("Test PUSCH result arrived before all processing loans returned.");
+    }
+  }
+
+  /// \brief Waits until every processing loan has returned.
+  ///
+  /// The SCH result is delivered while the processor still holds its loan: the loan returns when the notification
+  /// call unwinds, which may be shortly after the waiting thread wakes up. A loop that reuses its buffers after the
+  /// result waits here, with a bound; a loan that does not return within the bound is a test failure.
+  void wait_until_idle(std::chrono::milliseconds timeout = std::chrono::milliseconds(5000))
+  {
+    const auto deadline = std::chrono::steady_clock::now() + timeout;
+    while (!processors->get()) {
+      if (std::chrono::steady_clock::now() >= deadline) {
+        throw std::runtime_error("Test PUSCH processing loans did not return after the result.");
+      }
+      std::this_thread::sleep_for(std::chrono::microseconds(10));
     }
   }
 

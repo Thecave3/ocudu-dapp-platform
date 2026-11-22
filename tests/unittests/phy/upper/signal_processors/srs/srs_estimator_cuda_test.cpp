@@ -214,9 +214,12 @@ void populate_srs_grid(resource_grid&                     grid,
                        float                              snr_db,
                        unsigned                           seed,
                        float                              gain    = 1.0F,
-                       double                             delay_s = 0.0)
+                       double                             delay_s = 0.0,
+                       bool                               clear   = true)
 {
-  grid.set_all_zero();
+  if (clear) {
+    grid.set_all_zero();
+  }
 
   unsigned nof_rx_ports     = config.ports.size();
   unsigned nof_tx_ports     = static_cast<unsigned>(config.resource.nof_antenna_ports);
@@ -745,6 +748,143 @@ TEST(srs_estimator_cuda_test, forced_gpu_measures_every_comb_offset)
   EXPECT_EQ(gpu->get_nof_host_fallbacks(), 0);
 }
 
+// The uplink grids come from a pool and are reused slot after slot, not always cleared, and other readers (the dApp
+// taps, the fronthaul) may take a device snapshot of the grid before its SRS symbol arrives. The GPU must read the
+// SRS of the current slot: its delay, and the comb offset of a UE that attached again.
+TEST(srs_estimator_cuda_test, forced_gpu_reads_the_current_slot_of_a_reused_cuda_visible_grid)
+{
+  if (!is_srs_estimator_acceleration_available()) {
+    GTEST_SKIP() << "CUDA SRS estimator is not available.";
+  }
+
+  std::unique_ptr<srs_estimator>           cpu = create_test_srs_factory("disabled")->create();
+  std::unique_ptr<srs_estimator_cuda_impl> gpu = create_cuda_estimator(/*force_gpu_path=*/true);
+  ASSERT_TRUE(gpu->is_gpu_available());
+
+  std::vector<srs_estimator_configuration> configs;
+  for (unsigned comb_offset : {0U, 1U}) {
+    srs_test_profile profile;
+    profile.comb_size    = tx_comb_size::n4;
+    profile.comb_offset  = comb_offset;
+    profile.start_symbol = 13;
+    profile.sequence_id  = 1;
+    for (unsigned c_srs = 0; c_srs != 64; ++c_srs) {
+      profile.configuration_index = c_srs;
+      if (get_srs_information(make_srs_config(profile).resource, 0).sequence_length == 288) {
+        break;
+      }
+    }
+    configs.push_back(make_srs_config(profile));
+  }
+
+  std::unique_ptr<resource_grid> grid = create_test_grid(configs[0], grid_mode::cuda_visible);
+  ASSERT_TRUE(grid->get_reader().supports_device_grid_reading());
+  const double delays[] = {0.0, 260.4167e-9, 0.0, 97.0e-9, 260.4167e-9, -130.2e-9};
+  for (unsigned i_slot = 0; i_slot != 6; ++i_slot) {
+    const srs_estimator_configuration& config = configs[i_slot < 3 ? 0 : 1];
+    // An earlier reader of the slot takes a snapshot before the SRS symbol is written.
+    ASSERT_TRUE(grid->get_reader().stage_owned_snapshot_from_host());
+    populate_srs_grid(*grid, config, 45.0F, 40U + i_slot, 1.0F, delays[i_slot], /*clear=*/false);
+
+    SCOPED_TRACE(fmt::format("slot {}, comb offset {}, delay {} ns",
+                             i_slot,
+                             static_cast<unsigned>(config.resource.comb_offset.value()),
+                             delays[i_slot] * 1e9));
+    srs_estimator_result cpu_result = cpu->estimate(grid->get_reader(), config);
+    srs_estimator_result gpu_result = gpu->estimate(grid->get_reader(), config);
+    ASSERT_TRUE(cpu_result.rsrp_dB.has_value());
+    ASSERT_TRUE(gpu_result.rsrp_dB.has_value());
+    EXPECT_TRUE(std::isfinite(*gpu_result.rsrp_dB));
+    EXPECT_NEAR(*gpu_result.rsrp_dB, *cpu_result.rsrp_dB, 2.0e-2F);
+    EXPECT_NEAR(cpu_result.time_alignment.time_alignment, delays[i_slot], 10.0e-9);
+    EXPECT_NEAR(gpu_result.time_alignment.time_alignment, delays[i_slot], 10.0e-9);
+  }
+  EXPECT_EQ(gpu->get_nof_host_fallbacks(), 0);
+}
+
+namespace {
+
+/// Writes the content of \c source into the CUDA-visible \c grid from the device, as the fronthaul decompression does.
+::testing::AssertionResult
+write_grid_from_device(resource_grid& grid, const resource_grid_reader& source, cudaStream_t stream)
+{
+  resource_grid_writer& writer      = grid.get_writer();
+  const unsigned        nof_ports   = source.get_nof_ports();
+  const unsigned        nof_symbols = source.get_nof_symbols();
+  const unsigned        nof_subc    = source.get_nof_subc();
+  std::vector<cbf16_t>  payload(static_cast<size_t>(nof_ports) * nof_symbols * nof_subc);
+  for (unsigned port = 0; port != nof_ports; ++port) {
+    for (unsigned symbol = 0; symbol != nof_symbols; ++symbol) {
+      span<const cbf16_t> view = source.get_view(port, symbol);
+      std::copy(
+          view.begin(), view.end(), payload.begin() + (static_cast<size_t>(port) * nof_symbols + symbol) * nof_subc);
+    }
+  }
+  if (!writer.prepare_device_grid_mapping(stream)) {
+    return ::testing::AssertionFailure() << "prepare_device_grid_mapping failed";
+  }
+  if (cudaMemcpyAsync(writer.get_device_grid_bf16(),
+                      payload.data(),
+                      payload.size() * sizeof(cbf16_t),
+                      cudaMemcpyHostToDevice,
+                      stream) != cudaSuccess ||
+      !writer.on_device_grid_mapping_enqueued(stream)) {
+    return ::testing::AssertionFailure() << "device write failed";
+  }
+  // The pageable source is read by the copy: wait for it before it goes out of scope.
+  if (cudaStreamSynchronize(stream) != cudaSuccess) {
+    return ::testing::AssertionFailure() << "device write did not complete";
+  }
+  return ::testing::AssertionSuccess();
+}
+
+} // namespace
+
+// A grid written by a GPU producer (the fronthaul decompression) is read in place: no copy, and every slot written
+// into the reused grid is measured.
+TEST(srs_estimator_cuda_test, forced_gpu_reads_a_device_written_grid_in_place)
+{
+  if (!is_srs_estimator_acceleration_available()) {
+    GTEST_SKIP() << "CUDA SRS estimator is not available.";
+  }
+
+  std::unique_ptr<srs_estimator>           cpu = create_test_srs_factory("disabled")->create();
+  std::unique_ptr<srs_estimator_cuda_impl> gpu = create_cuda_estimator(/*force_gpu_path=*/true);
+  ASSERT_TRUE(gpu->is_gpu_available());
+
+  srs_test_profile profile;
+  profile.comb_size    = tx_comb_size::n4;
+  profile.start_symbol = 13;
+  profile.sequence_id  = 1;
+  for (unsigned c_srs = 0; c_srs != 64; ++c_srs) {
+    profile.configuration_index = c_srs;
+    if (get_srs_information(make_srs_config(profile).resource, 0).sequence_length == 288) {
+      break;
+    }
+  }
+  const srs_estimator_configuration config = make_srs_config(profile);
+
+  cudaStream_t producer_stream = nullptr;
+  ASSERT_EQ(cudaStreamCreateWithFlags(&producer_stream, cudaStreamNonBlocking), cudaSuccess);
+  std::unique_ptr<resource_grid> source   = create_test_grid(config, grid_mode::host);
+  std::unique_ptr<resource_grid> grid     = create_test_grid(config, grid_mode::cuda_visible);
+  const double                   delays[] = {260.4167e-9, 0.0, -130.2e-9, 97.0e-9};
+  for (unsigned i_slot = 0; i_slot != 4; ++i_slot) {
+    populate_srs_grid(*source, config, 45.0F, 60U + i_slot, 1.0F, delays[i_slot]);
+    ASSERT_TRUE(write_grid_from_device(*grid, source->get_reader(), producer_stream));
+    SCOPED_TRACE(fmt::format("slot {}, delay {} ns", i_slot, delays[i_slot] * 1e9));
+    srs_estimator_result cpu_result = cpu->estimate(source->get_reader(), config);
+    srs_estimator_result gpu_result = gpu->estimate(grid->get_reader(), config);
+    ASSERT_TRUE(cpu_result.rsrp_dB.has_value());
+    ASSERT_TRUE(gpu_result.rsrp_dB.has_value());
+    EXPECT_NEAR(*gpu_result.rsrp_dB, *cpu_result.rsrp_dB, 2.0e-2F);
+    EXPECT_NEAR(gpu_result.time_alignment.time_alignment, delays[i_slot], 10.0e-9);
+  }
+  EXPECT_EQ(gpu->get_nof_snapshot_reads(), 0);
+  EXPECT_EQ(gpu->get_nof_host_fallbacks(), 0);
+  ASSERT_EQ(cudaStreamDestroy(producer_stream), cudaSuccess);
+}
+
 // The uplink processors share a pool of estimators, which start together on the first sounding of a cell. Every
 // estimator of the pool must report the delay, however their first calls interleave.
 TEST(srs_estimator_cuda_test, forced_gpu_estimators_that_start_together_all_report_the_delay)
@@ -847,8 +987,8 @@ TEST(srs_estimator_cuda_test, forced_gpu_multi_port_matches_cpu_below_snr_floor)
   run_srs_gpu_correctness_case(make_multi_port_profile(), grid_mode::host, 30.0F);
 }
 
-// Below the workload threshold, a host grid is estimated by the software estimator. The GPU estimator used to return
-// an empty estimate here instead.
+// Below the workload threshold, a host grid is estimated by the software estimator, not answered with an empty
+// estimate.
 TEST(srs_estimator_cuda_test, auto_host_grid_below_threshold_falls_back_to_software)
 {
   run_srs_auto_below_threshold_case(grid_mode::host, /*expect_gpu=*/false);
@@ -911,6 +1051,9 @@ TEST(srs_estimator_cuda_test, forced_gpu_unsupported_configuration_is_dropped)
 // it cannot produce, so the result comes from the GPU.
 TEST(srs_estimator_cuda_test, forced_gpu_estimates_the_direction_of_arrival_like_cpu)
 {
+#ifndef OCUDU_SRS_TEST_HAS_DOA
+  GTEST_SKIP() << "Built without Eigen: no DOA estimator to compare with.";
+#endif
   if (!is_srs_estimator_acceleration_available()) {
     GTEST_SKIP() << "CUDA SRS estimator is not available.";
   }
@@ -925,6 +1068,9 @@ TEST(srs_estimator_cuda_test, forced_gpu_estimates_the_direction_of_arrival_like
 // The samples of each receive port come from the grid port the request names, in request order.
 TEST(srs_estimator_cuda_test, forced_gpu_direction_of_arrival_follows_the_requested_ports)
 {
+#ifndef OCUDU_SRS_TEST_HAS_DOA
+  GTEST_SKIP() << "Built without Eigen: no DOA estimator to compare with.";
+#endif
   if (!is_srs_estimator_acceleration_available()) {
     GTEST_SKIP() << "CUDA SRS estimator is not available.";
   }

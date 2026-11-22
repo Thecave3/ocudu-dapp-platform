@@ -241,6 +241,20 @@ void expect_all_active(const configured_process& process, bool expected)
   }
 }
 
+/// The supervisor counts a result only once the sink has returned from it, so a test that the sink
+/// has woken can still see the count before the increment.
+template <typename Supervisor>
+auto snapshot_after_results(Supervisor& supervisor, uint64_t accepted)
+{
+  const auto deadline = std::chrono::steady_clock::now() + 1s;
+  auto       snapshot = supervisor.snapshot();
+  while (snapshot.accepted_results < accepted && std::chrono::steady_clock::now() < deadline) {
+    std::this_thread::sleep_for(1ms);
+    snapshot = supervisor.snapshot();
+  }
+  return snapshot;
+}
+
 } // namespace
 
 TEST(dapp_class_c_process_instance, aggregates_route_cell_coverage_into_placement_neutral_health)
@@ -420,7 +434,7 @@ TEST(dapp_class_c_process_supervisor, applies_kernel_resource_bounds_before_admi
   auto configured                           = make_config();
   configured.config.maximum_open_files      = 64;
   configured.config.maximum_core_file_bytes = 32 * 1024 * 1024;
-#if !defined(__SANITIZE_ADDRESS__)
+#if !defined(__SANITIZE_ADDRESS__) && !defined(__SANITIZE_THREAD__)
   configured.config.maximum_address_space_bytes = 512 * 1024 * 1024;
 #endif
   auto created = class_c_process_supervisor::create(std::move(configured.config));
@@ -431,12 +445,17 @@ TEST(dapp_class_c_process_supervisor, applies_kernel_resource_bounds_before_admi
   ASSERT_GT(process, 0);
   rlimit limit{};
   ASSERT_EQ(::prlimit(process, RLIMIT_CORE, nullptr, &limit), 0);
+#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
+  // The sanitizer runtime of the worker lowers its own soft limit to 0 when it starts (disable_coredump).
+  EXPECT_LE(limit.rlim_cur, 32U * 1024U * 1024U);
+#else
   EXPECT_EQ(limit.rlim_cur, 32U * 1024U * 1024U);
+#endif
   EXPECT_EQ(limit.rlim_max, 32U * 1024U * 1024U);
   ASSERT_EQ(::prlimit(process, RLIMIT_NOFILE, nullptr, &limit), 0);
   EXPECT_EQ(limit.rlim_cur, 64U);
   EXPECT_EQ(limit.rlim_max, 64U);
-#if !defined(__SANITIZE_ADDRESS__)
+#if !defined(__SANITIZE_ADDRESS__) && !defined(__SANITIZE_THREAD__)
   ASSERT_EQ(::prlimit(process, RLIMIT_AS, nullptr, &limit), 0);
   EXPECT_EQ(limit.rlim_cur, 512U * 1024U * 1024U);
   EXPECT_EQ(limit.rlim_max, 512U * 1024U * 1024U);
@@ -588,7 +607,7 @@ TEST(dapp_class_c_process_supervisor, authenticates_and_correlates_bounded_spect
     EXPECT_EQ(sink->received_result.source_grid_sequence, 77U);
     EXPECT_EQ(sink->received_result.prb_confidence[0], UINT8_MAX);
   }
-  const auto snapshot = created.supervisor->snapshot();
+  const auto snapshot = snapshot_after_results(*created.supervisor, 1);
   EXPECT_EQ(snapshot.accepted_results, 1U);
   EXPECT_EQ(snapshot.rejected_results, 0U);
   EXPECT_EQ(snapshot.result_protocol_failures, 0U);
@@ -642,7 +661,7 @@ TEST(dapp_class_c_process_supervisor, authenticates_and_correlates_bounded_srs_r
     EXPECT_EQ(sink->received_srs_result.preview.peak_delay_bin, 1U);
     EXPECT_FLOAT_EQ(sink->received_srs_result.preview.peak_cir_power, 1.0F);
   }
-  const auto snapshot = created.supervisor->snapshot();
+  const auto snapshot = snapshot_after_results(*created.supervisor, 1);
   EXPECT_EQ(snapshot.accepted_results, 1U);
   EXPECT_EQ(snapshot.rejected_results, 0U);
   EXPECT_EQ(snapshot.result_protocol_failures, 0U);
@@ -669,7 +688,7 @@ TEST(dapp_class_c_process_supervisor, authenticates_and_correlates_bounded_quiet
     EXPECT_EQ(sink->received_quiet_result.source_grid_sequence, 77U);
     EXPECT_EQ(sink->received_quiet_result.intent.first_prb, 5U);
   }
-  const auto snapshot = created.supervisor->snapshot();
+  const auto snapshot = snapshot_after_results(*created.supervisor, 1);
   EXPECT_EQ(snapshot.accepted_results, 1U);
   EXPECT_EQ(snapshot.rejected_results, 0U);
   EXPECT_EQ(snapshot.result_protocol_failures, 0U);

@@ -26,10 +26,12 @@
 #include "ocudu/scheduler/dapp/quiet_reservation.h"
 #include "ocudu/scheduler/dapp/scheduler_dapp_context.h"
 #include <atomic>
+#include <cmath>
 #include <condition_variable>
 #include <filesystem>
 #include <fstream>
 #include <gtest/gtest.h>
+#include <limits>
 #include <mutex>
 #include <nlohmann/json.hpp>
 #include <random>
@@ -1497,8 +1499,46 @@ TEST(dapp_package_manifest, native_srs_output_is_normalized_and_report_sink_exce
     EXPECT_EQ(sink->report.peak_delay_bin, 1U);
   }
 
+  // An occasion whose noise the host did not measure: the preview states the noise and the corrected power as NaN.
+  input                   = srs_input(samples.data(), 4, metadata);
+  metadata.noise_variance = std::numeric_limits<float>::quiet_NaN();
+  published               = hook->publish(0, input);
+  ASSERT_TRUE(published);
+  {
+    std::lock_guard<std::mutex> lock(sink->mutex);
+    ASSERT_EQ(sink->count, 2U);
+    EXPECT_EQ(sink->report.source_srs_sequence, 4U);
+    EXPECT_TRUE(std::isnan(sink->report.noise_variance));
+    EXPECT_TRUE(std::isnan(sink->report.noise_corrected_power));
+  }
+  // A corrected power without a measured noise is refused.
+  fixture.srs_preview_corrects_unmeasured_noise.store(true, std::memory_order_relaxed);
+  input                   = srs_input(samples.data(), 5, metadata);
+  metadata.noise_variance = std::numeric_limits<float>::quiet_NaN();
+  published               = hook->publish(0, input);
+  EXPECT_EQ(published.status, OCUDU_DAPP_INVALID_OUTPUT_V1);
+  {
+    std::lock_guard<std::mutex> lock(sink->mutex);
+    EXPECT_EQ(sink->count, 2U);
+  }
+  fixture.srs_preview_corrects_unmeasured_noise.store(false, std::memory_order_relaxed);
+
+  // The fixture adds one to a vendor-private counter per invocation; the host reports it with the instance.
+  auto metrics = created.service->instances().metrics(*loaded.instance_id);
+  ASSERT_TRUE(metrics) << metrics.detail;
+  const auto find_metric = [&](const std::string& name) {
+    return std::find_if(
+        metrics.value.begin(), metrics.value.end(), [&](const auto& metric) { return metric.name == name; });
+  };
+  const auto invocations = find_metric(OCUDU_DAPP_METRIC_HOST_MODULE_COUNTER_PREFIX_V1 "7e000001");
+  ASSERT_NE(invocations, metrics.value.end());
+  EXPECT_EQ(std::get<uint64_t>(invocations->sample_value), 3U);
+  const auto dropped = find_metric(OCUDU_DAPP_METRIC_HOST_MODULE_COUNTERS_DROPPED_V1);
+  ASSERT_NE(dropped, metrics.value.end());
+  EXPECT_EQ(std::get<uint64_t>(dropped->sample_value), 0U);
+
   sink->throw_on_publish.store(true, std::memory_order_relaxed);
-  input     = srs_input(samples.data(), 4, metadata);
+  input     = srs_input(samples.data(), 6, metadata);
   published = hook->publish(0, input);
   EXPECT_EQ(published.status, OCUDU_DAPP_EXCEPTION_V1);
 

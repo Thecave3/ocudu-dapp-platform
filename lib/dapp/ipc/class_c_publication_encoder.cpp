@@ -31,6 +31,12 @@ static_assert(static_cast<uint8_t>(schema::UlUseCategory::PrachOrCommon) == OCUD
 static_assert(static_cast<uint8_t>(schema::UlUseCategory::ReferenceSignal) == OCUDU_DAPP_UL_USE_REFERENCE_SIGNAL_V1);
 static_assert(static_cast<uint8_t>(schema::UlUseCategory::ReservedQuiet) == OCUDU_DAPP_UL_USE_RESERVED_QUIET_V1);
 
+/// A value of the SRS metadata: finite, or NaN for a quantity that the host did not measure. Infinities are refused.
+static bool finite_or_not_measured(float value) noexcept
+{
+  return std::isfinite(value) || std::isnan(value);
+}
+
 template <typename T>
 const T* get_metadata(const ocudu_dapp_typed_metadata_v1& wrapper, uint32_t schema_id) noexcept
 {
@@ -197,10 +203,12 @@ struct class_c_publication_encoder::impl {
         (metadata->comb_size != 2 && metadata->comb_size != 4 && metadata->comb_size != 8) ||
         metadata->comb_offset >= metadata->comb_size || metadata->comb_offset > std::numeric_limits<uint8_t>::max() ||
         metadata->subcarrier_spacing_hz == 0 || metadata->frequency_points == 0 ||
-        !std::isfinite(metadata->noise_variance) || metadata->noise_variance < 0.0F ||
-        !std::isfinite(metadata->rsrp_db) || !std::isfinite(metadata->epre_db) ||
-        metadata->timing_advance_ns < std::numeric_limits<int32_t>::min() ||
-        metadata->timing_advance_ns > std::numeric_limits<int32_t>::max() || input.channel_estimates.rank != 3 ||
+        !finite_or_not_measured(metadata->noise_variance) || metadata->noise_variance < 0.0F ||
+        !finite_or_not_measured(metadata->rsrp_db) || !finite_or_not_measured(metadata->epre_db) ||
+        (metadata->timing_advance_ns != OCUDU_DAPP_SRS_ISAC_TA_NOT_MEASURED_V1 &&
+         (metadata->timing_advance_ns <= std::numeric_limits<int32_t>::min() ||
+          metadata->timing_advance_ns > std::numeric_limits<int32_t>::max())) ||
+        input.channel_estimates.rank != 3 ||
         input.channel_estimates.dimensions[0] != metadata->rx_ports ||
         input.channel_estimates.dimensions[1] != metadata->tx_ports ||
         input.channel_estimates.dimensions[2] != metadata->frequency_points ||
@@ -231,7 +239,10 @@ struct class_c_publication_encoder::impl {
                                                                 metadata->noise_variance,
                                                                 metadata->rsrp_db,
                                                                 metadata->epre_db,
-                                                                static_cast<int32_t>(metadata->timing_advance_ns),
+                                                                metadata->timing_advance_ns ==
+                                                                        OCUDU_DAPP_SRS_ISAC_TA_NOT_MEASURED_V1
+                                                                    ? class_c_srs_ta_not_measured
+                                                                    : static_cast<int32_t>(metadata->timing_advance_ns),
                                                                 0,
                                                                 nullptr,
                                                                 observation_time_ns,

@@ -333,6 +333,7 @@ void run_profile(const profile& scenario, const options& args, const std::shared
   f1_params.nof_cyc_shifts          = pucch_nof_cyclic_shifts::twelve;
   f1_params.occ_supported           = true;
   cell.ran.init_bwp.pucch.resources = pucch_params;
+  cell.rrm                          = make_cell_rrm_config(cell.ran);
   simulator.add_cell(cell);
   require(simulator.cell_cfg().params.dl_cfg_common.init_dl_bwp.generic_params.crbs.length() == scenario.expected_prbs,
           "unexpected cell PRB width");
@@ -340,13 +341,13 @@ void run_profile(const profile& scenario, const options& args, const std::shared
   // Upstream replaced the pucch_res_builder_test_helper test double with the
   // production pucch_resource_manager; same role, per-cell registration.
   pucch_resource_manager pucch_builder{MAX_PUCCH_PDUS_PER_SLOT};
-  pucch_builder.add_cell(to_du_cell_index(0), simulator.cell_cfg().params);
+  pucch_builder.add_cell(to_du_cell_index(0), simulator.cell_cfg().params, cell.rrm);
   for (uint32_t index = 0; index != scenario.candidates; ++index) {
     auto ue =
         sched_config_helper::create_default_sched_ue_creation_request(simulator.cell_cfg().params, {LCID_MIN_DRB});
     ue.ue_index = to_du_ue_index(index);
     ue.crnti    = to_rnti(0x4601 + index);
-    require(pucch_builder.alloc_resources(ue.cfg.cells.value()[0]), "PUCCH resource allocation");
+    require(pucch_builder.alloc_resources(*ue.cfg.cells.value()[0].ded), "PUCCH resource allocation");
     simulator.add_ue(ue, true);
   }
 

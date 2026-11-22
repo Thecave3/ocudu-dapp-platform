@@ -13,6 +13,7 @@
 #include <cmath>
 #include <gtest/gtest.h>
 #include <initializer_list>
+#include <limits>
 #include <thread>
 #include <vector>
 
@@ -1868,6 +1869,67 @@ TEST(dapp_native_instance, in_process_srs_records_only_valid_callback_input_cell
   input.srs_metadata.metadata_schema_id = OCUDU_DAPP_METADATA_SPECTRUM_SLOT_V1;
   EXPECT_EQ(worker.worker->publish(input).status, OCUDU_DAPP_INVALID_INPUT_V1);
   EXPECT_EQ(created.instance->health().input_cell_bitmap, uint32_t{1} << 11U);
+
+  worker.worker.reset();
+  EXPECT_TRUE(created.instance->drain(std::chrono::steady_clock::now() + 100ms));
+  EXPECT_TRUE(created.instance->unload());
+}
+
+TEST(dapp_native_instance, in_process_srs_accepts_an_occasion_that_the_host_did_not_measure)
+{
+  // The router states an occasion without received sounding power with NaN powers and noise and the delay sentinel
+  // (ocudu_dapp_srs_isac_metadata_v1): the worker hands it to the package, which decides what to do with it.
+  fixture_control control;
+  auto            created = create_class_c_srs_fixture(control);
+  ASSERT_TRUE(created);
+  advance_to_active(*created.instance);
+  auto worker = created.instance->create_worker(OCUDU_DAPP_INTERFACE_SRS_ISAC_V1, 9);
+  ASSERT_TRUE(worker) << worker.detail;
+
+  const std::array<complex32, 4> response{};
+  auto                           tensor = make_tensor(response.data());
+  tensor.rank                           = 3;
+  tensor.dimensions[0]                  = 1;
+  tensor.dimensions[1]                  = 1;
+  tensor.dimensions[2]                  = response.size();
+  tensor.byte_strides[0]                = sizeof(response);
+  tensor.byte_strides[1]                = sizeof(response);
+  tensor.byte_strides[2]                = sizeof(complex32);
+  ocudu_dapp_srs_isac_metadata_v1 metadata{};
+  metadata.struct_size           = sizeof(metadata);
+  metadata.abi_major             = OCUDU_DAPP_ABI_MAJOR_V1;
+  metadata.rx_ports              = 1;
+  metadata.tx_ports              = 1;
+  metadata.comb_size             = 2;
+  metadata.subcarrier_spacing_hz = 30'000;
+  metadata.frequency_points      = response.size();
+  metadata.noise_variance        = std::numeric_limits<float>::quiet_NaN();
+  metadata.rsrp_db               = std::numeric_limits<float>::quiet_NaN();
+  metadata.epre_db               = std::numeric_limits<float>::quiet_NaN();
+  metadata.timing_advance_ns     = OCUDU_DAPP_SRS_ISAC_TA_NOT_MEASURED_V1;
+  ocudu_dapp_srs_isac_input_v1 input{};
+  input.invocation.struct_size               = sizeof(input.invocation);
+  input.invocation.abi_major                 = OCUDU_DAPP_ABI_MAJOR_V1;
+  input.invocation.abi_minor                 = OCUDU_DAPP_ABI_MINOR_V1;
+  input.invocation.invocation_id             = 110;
+  input.invocation.cell_id                   = 11;
+  input.invocation.worker_id                 = 9;
+  input.invocation.input_generation          = 110;
+  input.channel_estimates                    = tensor;
+  input.srs_metadata.struct_size             = sizeof(input.srs_metadata);
+  input.srs_metadata.abi_major               = OCUDU_DAPP_ABI_MAJOR_V1;
+  input.srs_metadata.metadata_schema_id      = OCUDU_DAPP_METADATA_SRS_ISAC_V1;
+  input.srs_metadata.metadata_schema_version = 1;
+  input.srs_metadata.metadata                = {&metadata, sizeof(metadata), 0};
+  input.source_sequence                      = 110;
+  EXPECT_TRUE(worker.worker->publish(input));
+
+  // An infinity is not a value the host states; it stays refused.
+  metadata.rsrp_db                  = -std::numeric_limits<float>::infinity();
+  input.invocation.invocation_id    = 111;
+  input.invocation.input_generation = 111;
+  input.source_sequence             = 111;
+  EXPECT_EQ(worker.worker->publish(input).status, OCUDU_DAPP_INVALID_INPUT_V1);
 
   worker.worker.reset();
   EXPECT_TRUE(created.instance->drain(std::chrono::steady_clock::now() + 100ms));

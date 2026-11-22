@@ -13,18 +13,21 @@ namespace {
 
 std::mutex quarantine_mutex;
 struct quarantine_entry {
-  std::shared_ptr<native_module_library> library;
-  std::shared_ptr<quiescence_tracker>    activity;
+  std::shared_ptr<native_module_library>  library;
+  std::shared_ptr<quiescence_tracker>     activity;
   std::shared_ptr<native_control_context> control_context;
+  std::shared_ptr<native_host_shim>       host_shim;
 };
 std::vector<quarantine_entry> resident_quarantine;
 
-void retain_until_process_exit(std::shared_ptr<native_module_library> library,
-                               std::shared_ptr<quiescence_tracker>    activity,
-                               std::shared_ptr<native_control_context> control_context)
+void retain_until_process_exit(std::shared_ptr<native_module_library>  library,
+                               std::shared_ptr<quiescence_tracker>     activity,
+                               std::shared_ptr<native_control_context> control_context,
+                               std::shared_ptr<native_host_shim>       host_shim)
 {
   std::lock_guard<std::mutex> lock(quarantine_mutex);
-  resident_quarantine.push_back({std::move(library), std::move(activity), std::move(control_context)});
+  resident_quarantine.push_back(
+      {std::move(library), std::move(activity), std::move(control_context), std::move(host_shim)});
 }
 
 uint64_t deadline_to_ns(std::chrono::steady_clock::time_point deadline)
@@ -35,22 +38,85 @@ uint64_t deadline_to_ns(std::chrono::steady_clock::time_point deadline)
 
 } // namespace
 
+/// \brief Host API of one native instance.
+///
+/// The module receives a copy of the host API whose context is this shim. Every callback forwards to the host with the
+/// host's own context, except metric_add, which the host API offers per service: the shim adds the counter to the
+/// table of this instance, so that the management plane can report it with the instance.
+struct ocudu::dapp::native_host_shim {
+  ocudu_dapp_host_api_v1 outer{};
+  module_counter_table   counters;
+
+  static native_host_shim& from(void* context) noexcept { return *static_cast<native_host_shim*>(context); }
+
+  static uint64_t monotonic_ns(void* context) noexcept
+  {
+    const auto& host = from(context).outer;
+    return host.monotonic_ns(host.host_context);
+  }
+  static void metric_add(void* context, uint32_t metric_id, uint64_t value) noexcept
+  {
+    from(context).counters.add(metric_id, value);
+  }
+  static void incident_token(void* context, uint32_t cause, uint64_t detail_hash) noexcept
+  {
+    const auto& host = from(context).outer;
+    host.incident_token(host.host_context, cause, detail_hash);
+  }
+  static ocudu_dapp_status_v1 publish_prepared(void*       context,
+                                               uint32_t    output_port_id,
+                                               uint32_t    schema_id,
+                                               const void* typed_object,
+                                               uint32_t    object_size) noexcept
+  {
+    const auto& host = from(context).outer;
+    return host.publish_prepared(host.host_context, output_port_id, schema_id, typed_object, object_size);
+  }
+  static ocudu_dapp_status_v1
+  query_extension(void* context, uint32_t extension_id, uint16_t extension_major, const void** extension) noexcept
+  {
+    const auto& host = from(context).outer;
+    return host.query_extension(host.host_context, extension_id, extension_major, extension);
+  }
+
+  /// The API that the module sees. A callback that the host does not offer stays absent.
+  ocudu_dapp_host_api_v1 module_api() noexcept
+  {
+    ocudu_dapp_host_api_v1 result = outer;
+    result.host_context           = this;
+    result.monotonic_ns           = outer.monotonic_ns != nullptr ? &native_host_shim::monotonic_ns : nullptr;
+    result.metric_add             = &native_host_shim::metric_add;
+    result.incident_token         = outer.incident_token != nullptr ? &native_host_shim::incident_token : nullptr;
+    result.publish_prepared       = outer.publish_prepared != nullptr ? &native_host_shim::publish_prepared : nullptr;
+    result.query_extension        = outer.query_extension != nullptr ? &native_host_shim::query_extension : nullptr;
+    return result;
+  }
+};
+
 native_instance::native_instance(std::shared_ptr<native_module_library> library_,
                                  const ocudu_dapp_host_api_v1&          host_api_,
                                  uint32_t                               selected_backend_) :
   library(std::move(library_)),
   module(library->descriptor()),
-  host_api(host_api_),
+  host_shim(std::make_shared<native_host_shim>()),
   activity(std::make_shared<quiescence_tracker>()),
   selected_backend_id(selected_backend_)
 {
+  host_shim->outer = host_api_;
+  host_api         = host_shim->module_api();
+}
+
+module_counter_snapshot native_instance::module_counters() const
+{
+  return host_shim->counters.snapshot();
 }
 
 native_instance::~native_instance()
 {
   activity->close_admission();
   if (library != nullptr && lifecycle_state.state() != OCUDU_DAPP_STATE_UNLOADED_V1) {
-    retain_until_process_exit(std::move(library), std::move(activity), std::move(control_context));
+    retain_until_process_exit(
+        std::move(library), std::move(activity), std::move(control_context), std::move(host_shim));
   }
 }
 

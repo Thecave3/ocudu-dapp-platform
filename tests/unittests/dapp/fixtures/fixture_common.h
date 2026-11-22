@@ -7,6 +7,9 @@
 #include <atomic>
 #include <stdexcept>
 
+/// Vendor-private metric id that the SRS-ISAC fixture adds one to per invocation (metric_add).
+constexpr uint32_t srs_fixture_invocation_metric_id = 0x7e000001U;
+
 struct fixture_control {
   ocudu_dapp_status_v1              configure_status{OCUDU_DAPP_OK_V1};
   ocudu_dapp_status_v1              prepare_status{OCUDU_DAPP_OK_V1};
@@ -46,6 +49,8 @@ struct fixture_control {
   std::atomic<bool>                 publish_quiet_intent{};
   std::atomic<bool>                 publish_prb_avoidance{};
   std::atomic<bool>                 publish_srs_preview{};
+  /// The SRS preview keeps a finite noise-corrected power when the noise is not measured, which a host refuses.
+  std::atomic<bool>                 srs_preview_corrects_unmeasured_noise{};
   std::atomic<bool>                 throw_after_prepared_output{};
   std::atomic<uint64_t>             monotonic_ns{1};
   ocudu_dapp_host_api_v1            host_api{};

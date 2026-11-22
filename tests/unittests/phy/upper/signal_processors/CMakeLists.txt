@@ -50,6 +50,10 @@ if(CUDA_ACCEL_FOUND)
             CUDA::cuda_driver
             GTest::gtest
             GTest::gtest_main)
+    # The direction-of-arrival cases need the Eigen DOA estimator; without Eigen the build has only its placeholder.
+    if (TARGET ocudu_doa_estimator)
+        target_compile_definitions(srs_estimator_cuda_test PRIVATE OCUDU_SRS_TEST_HAS_DOA)
+    endif ()
     # Serialise GPU tests: the CUDA runtime rejects allocations with cudaErrorDevicesUnavailable while several
     # exclusive device contexts are active, which surfaces as intermittent failures rather than real defects.
     gtest_discover_tests(srs_estimator_cuda_test PROPERTIES RESOURCE_LOCK ocudu_cuda_device)

@@ -103,6 +103,8 @@ struct dapp_e3ap_sctp_config {
   bool ran_events{true};
   /// Period at which the seam drain worker hands the records of the armed seams to RAN function 17.
   std::chrono::microseconds seam_poll_period{1000};
+  /// Longest an object published by the RAN waits in the E3 agent before it is sent to a subscribed dApp.
+  std::chrono::microseconds indication_period{1000};
   /// Serve RAN function 15 (E3SM-RC): dApps may set the PRB quota of slices. It is the authority of the function.
   bool rc_control{false};
   /// Serve the E2SM-RC REPORT services of the node through RAN function 15: call process outcome, UE information and
@@ -113,6 +115,26 @@ struct dapp_e3ap_sctp_config {
   bool message_copy{false};
   /// Smallest distance in slots between the arrival of a control of RAN function 15 and its target slot.
   unsigned rc_minimum_lead_slots{2};
+  /// Serve the data channel on which dApps of the same host receive the descriptors of their shared regions. Without
+  /// it no dApp is granted delivery by reference.
+  bool data_channel{true};
+  /// Address of the data channel socket. Empty: an abstract address of the network namespace of the process. A path
+  /// in the file system reaches dApps in other containers that mount its directory.
+  std::string data_channel_path;
+  /// File mode of a data channel socket in the file system.
+  unsigned data_channel_mode{0660};
+  /// User that a peer of the data channel must run as. Absent admits every user that can reach the socket.
+  std::optional<uint32_t> data_channel_uid;
+  /// Rows of a shared region.
+  unsigned shared_region_rows{8};
+  /// Shortest time for which a row of a shared region keeps an object.
+  std::chrono::microseconds shared_region_row_retention{1000};
+  /// Memory of all shared regions together, in MiB.
+  unsigned shared_region_budget_mib{128};
+  /// Shared regions that one dApp may hold.
+  unsigned shared_regions_per_dapp{8};
+  /// Memory of the shared regions that one dApp may hold, in MiB.
+  unsigned shared_region_budget_per_dapp_mib{64};
   /// Serve RAN function 12 (E3SM-ISAC): the sensing products of the uplink grid and of the SRS channel estimates.
   bool isac{true};
   /// Interval between two records of a sensing product when a subscription states none.

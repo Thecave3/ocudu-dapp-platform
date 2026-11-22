@@ -185,3 +185,48 @@ TEST(scheduler_dapp_context, concurrent_publication_never_tears_a_snapshot)
   EXPECT_GT(reads.load(std::memory_order_relaxed), 0U);
   EXPECT_FALSE(torn.load(std::memory_order_relaxed));
 }
+
+// A writer publishes back to back while the scheduler takes and holds a lease: the writer never rewrites the snapshot
+// of a lease that is held, whatever order the two threads see their writes in.
+TEST(scheduler_dapp_context, held_snapshot_never_changes_while_the_writer_publishes)
+{
+  auto cache = create_scheduler_dapp_interference_cache(std::chrono::hours(1));
+  ASSERT_NE(cache, nullptr);
+  std::array<uint8_t, 52> initial{};
+  const slot_point        base{0, 5, 3};
+  initial.fill(1);
+  ASSERT_EQ(cache->publish(make_update(base, base + 1, base + 3, 1, initial)), scheduler_dapp_context_result::accepted);
+
+  std::atomic<bool>     stop{};
+  std::atomic<uint64_t> nof_held{};
+  std::atomic<uint64_t> nof_changed{};
+  std::thread           writer([&] {
+    std::array<uint8_t, 52> mask{};
+    for (uint64_t sequence = 2; !stop.load(std::memory_order_relaxed); ++sequence) {
+      mask.fill(static_cast<uint8_t>(sequence));
+      cache->publish(make_update(base, base + 1, base + 3, sequence, mask, 1000 + sequence));
+    }
+  });
+  const auto            deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(300);
+  while (std::chrono::steady_clock::now() < deadline) {
+    auto lease = cache->acquire(0, initial.size(), base + 1, 100000);
+    if (!lease) {
+      continue;
+    }
+    // The first and the last value of the mask, read long after the lease was taken, are those of its context.
+    const auto* mask     = reinterpret_cast<const volatile uint8_t*>(lease.mask().native_handle);
+    const auto  sequence = lease.context().source_sequence;
+    for (unsigned spin = 0; spin != 64; ++spin) {
+      if (mask[0] != static_cast<uint8_t>(sequence) || mask[initial.size() - 1] != static_cast<uint8_t>(sequence) ||
+          lease.context().source_sequence != sequence) {
+        nof_changed.fetch_add(1, std::memory_order_relaxed);
+        break;
+      }
+    }
+    nof_held.fetch_add(1, std::memory_order_relaxed);
+  }
+  stop.store(true, std::memory_order_relaxed);
+  writer.join();
+  EXPECT_GT(nof_held.load(), 0U);
+  EXPECT_EQ(nof_changed.load(), 0U);
+}
