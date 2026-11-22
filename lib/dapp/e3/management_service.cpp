@@ -144,7 +144,8 @@ management_response management_service::handle(const management_request& message
             inventory_result payload;
             payload.inventory = std::move(snapshot);
             if (connections) {
-              payload.connections = connections->snapshot();
+              payload.connections       = connections->snapshot();
+              payload.function_counters = connections->function_counters();
             }
             return {request.transaction_id, result_code::ok, {}, {}, std::move(payload), {}};
           } else if constexpr (std::is_same_v<operation_type, catalog_admit>) {

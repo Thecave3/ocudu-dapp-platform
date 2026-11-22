@@ -94,6 +94,39 @@ static std::vector<rrm_policy_ratio_group> make_single_member_policy_list()
   return rrm_policy_ratio_list_def;
 }
 
+/// Controls of the E2 RAN function 3 that the counters of the node hold, executed and refused, over all RICs.
+static std::pair<uint64_t, uint64_t> e2_rc_controls()
+{
+  std::pair<uint64_t, uint64_t> result{};
+  for (const auto& row : ran_functions::function_counter_table::instance().snapshot()) {
+    if (row.key.interface == ran_functions::counted_interface::e2 and row.key.ran_function_id == 3 and
+        not row.key.subscription.has_value()) {
+      result.first += row.controls_executed;
+      result.second += row.controls_refused;
+    }
+  }
+  return result;
+}
+
+TEST_F(e2_test_setup, ric_controls_are_counted_executed_or_refused)
+{
+  e2->handle_e2_tnl_connection_request();
+  const auto before = e2_rc_controls();
+
+  e2->handle_message(generate_ric_control_request_style2_action6(test_logger, make_single_member_policy_list()));
+  ASSERT_EQ(e2_client->last_tx_e2_pdu.pdu.type().value, asn1::e2ap::e2ap_pdu_c::types_opts::successful_outcome);
+  rrm_policy_member_raw_encoding raw_encoding;
+  raw_encoding.plmn_octets = std::vector<uint8_t>{0xaa, 0xaa, 0xaa};
+  e2->handle_message(
+      generate_ric_control_request_style2_action6(test_logger, make_single_member_policy_list(), raw_encoding));
+  ASSERT_EQ(e2_client->last_tx_e2_pdu.pdu.type().value, asn1::e2ap::e2ap_pdu_c::types_opts::unsuccessful_outcome);
+
+  const auto after = e2_rc_controls();
+  EXPECT_EQ(after.first, before.first + 1);
+  EXPECT_EQ(after.second, before.second + 1);
+  e2->handle_e2_disconnection_request();
+}
+
 TEST_F(e2_test_setup, ric_control_procedure_rejects_invalid_plmn)
 {
   e2->handle_e2_tnl_connection_request();

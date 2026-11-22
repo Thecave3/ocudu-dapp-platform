@@ -59,3 +59,8 @@ if (TARGET ocudu_e3_core_function)
   target_include_directories(ran_function_core_test PRIVATE ${CMAKE_SOURCE_DIR})
   gtest_discover_tests(ran_function_core_test PROPERTIES LABELS "e2ap;dapp")
 endif ()
+
+add_executable(function_counters_test core/function_counters_test.cpp)
+target_link_libraries(function_counters_test ocudu_ran_function_core GTest::gtest ocudu_gtest_main)
+target_include_directories(function_counters_test PRIVATE ${CMAKE_SOURCE_DIR})
+gtest_discover_tests(function_counters_test PROPERTIES LABELS "e2ap;dapp")

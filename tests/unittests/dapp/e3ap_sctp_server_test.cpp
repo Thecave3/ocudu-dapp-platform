@@ -15,6 +15,7 @@
 #include "ocudu/dapp/e3/shared_region_layout.h"
 #include "ocudu/dapp/e3/telemetry_publisher.h"
 #include "ocudu/dapp/runtime/instance_manager.h"
+#include "ocudu/ran_functions/function_counters.h"
 #include <algorithm>
 #include <arpa/inet.h>
 #include <atomic>
@@ -2960,6 +2961,69 @@ TEST(dapp_e3ap_sctp_server, no_object_is_lost_or_doubled_while_a_subscription_is
 // Controls
 // ---------------------------------------------------------------------------
 
+/// Returns the inventory that a management control asks for, or nothing.
+std::optional<inventory_result> query_inventory(test_client& client, uint16_t dapp_id, uint8_t transaction)
+{
+  const uint32_t id  = client.post(management_action(dapp_id, inventory_request(transaction), true));
+  auto           pdu = client.receive();
+  if (!pdu || pdu->id != id) {
+    return std::nullopt;
+  }
+  auto* outcome = std::get_if<e3ap_control_response>(&pdu->message);
+  if (outcome == nullptr || outcome->response_code != e3ap_response_code::positive) {
+    return std::nullopt;
+  }
+  auto response = aper_codec::decode_response(outcome->control_outcome);
+  if (!response || !std::holds_alternative<inventory_result>(response.value->payload)) {
+    return std::nullopt;
+  }
+  return std::get<inventory_result>(response.value->payload);
+}
+
+/// Returns the row of the controls of a dApp over E3 to a function, or nothing.
+const ran_function_counter_record*
+controls_row(const inventory_result& inventory, uint16_t ran_function, uint16_t dapp_id)
+{
+  for (const auto& row : inventory.function_counters) {
+    if (row.interface == 1 && row.ran_function_id == ran_function && row.peer == dapp_id && !row.subscription_id) {
+      return &row;
+    }
+  }
+  return nullptr;
+}
+
+TEST(dapp_e3ap_sctp_server, the_inventory_counts_the_controls_of_each_dapp_and_function)
+{
+  fixture f;
+  auto    server = e3ap_sctp_server::create(&f.service, f.store, test_server_config(), f.connections);
+  ASSERT_TRUE(server) << server.detail;
+  test_client client(server.server->port(), every_peer().front());
+  auto        dapp_id = client.setup();
+  ASSERT_TRUE(dapp_id);
+
+  const auto first = query_inventory(client, *dapp_id, 0x51);
+  ASSERT_TRUE(first);
+  const auto*    before   = controls_row(*first, e3ap_ran_function_management, *dapp_id);
+  const uint64_t executed = before == nullptr ? 0 : before->controls_executed;
+  const uint64_t refused  = before == nullptr ? 0 : before->controls_refused;
+
+  // A control to an unknown control identifier of the same function is refused before it reaches the function.
+  auto refused_action               = management_action(*dapp_id, inventory_request(0x52), true);
+  refused_action.control_identifier = 0x7fff;
+  const uint32_t refused_id         = client.post(refused_action);
+  auto           refused_pdu        = client.receive();
+  ASSERT_TRUE(refused_pdu);
+  EXPECT_EQ(refused_pdu->id, refused_id);
+
+  const auto second = query_inventory(client, *dapp_id, 0x53);
+  ASSERT_TRUE(second);
+  const auto* after = controls_row(*second, e3ap_ran_function_management, *dapp_id);
+  ASSERT_NE(after, nullptr) << "the controls of the dApp are in the inventory";
+  EXPECT_EQ(after->controls_executed, executed + 1) << "the first query took effect";
+  EXPECT_EQ(after->controls_refused, refused + 1) << "the control to an unknown identifier was refused";
+  EXPECT_FALSE(after->last_applied_slot) << "management controls apply at no slot";
+}
+
 TEST(dapp_e3ap_sctp_server, control_gets_one_response_when_it_asks_for_it_or_fails)
 {
   for (const auto& kind : every_peer()) {
@@ -4443,7 +4507,8 @@ TEST(dapp_e3ap_sctp_server, drops_objects_above_one_message_for_peers_without_fr
     ASSERT_TRUE(server) << server.detail;
     test_client peer(server.server->port(), kind);
     ASSERT_TRUE(peer.ok());
-    ASSERT_TRUE(peer.setup());
+    const auto dapp_id = peer.setup();
+    ASSERT_TRUE(dapp_id);
     auto subscription                  = peer.crc_request();
     subscription.telemetry_identifiers = {telemetry_id_pusch_symbols, telemetry_id_pusch_crc};
     auto granted                       = peer.subscribe(subscription);
@@ -4462,10 +4527,31 @@ TEST(dapp_e3ap_sctp_server, drops_objects_above_one_message_for_peers_without_fr
     event.nof_layers        = 1;
     event.mod_bits          = 8;
     event.equalized_symbols = symbols;
+    // The publisher never waits for the agent: an object published while the agent holds the queue of the store is a
+    // counted drop of the store, and is published again here. Each object is published once the agent has taken the
+    // one before (sent, or dropped by the agent as too large for one message).
+    const auto deliver = [&](const auto& publish, uint64_t objects) {
+      for (unsigned attempt = 0; attempt != 20; ++attempt) {
+        const uint64_t dropped = f.publisher->metrics().dropped;
+        publish();
+        if (f.publisher->metrics().dropped != dropped) {
+          continue;
+        }
+        for (unsigned i = 0; i != 5000; ++i) {
+          const auto metrics = server.server->metrics();
+          if (metrics.indications_sent + metrics.indications_dropped >= objects) {
+            return true;
+          }
+          std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        return false;
+      }
+      return false;
+    };
     ASSERT_TRUE(f.publisher->should_collect(phy_diagnostic_stream::pusch_symbols, 0x4601));
-    f.publisher->on_pusch_symbols(event);
+    ASSERT_TRUE(deliver([&]() { f.publisher->on_pusch_symbols(event); }, 1));
     ASSERT_TRUE(f.publisher->should_collect(phy_diagnostic_stream::pusch_crc, 0x4601));
-    publish_crc(*f.publisher, {0x4601, slot_point{1, 20, 3}, false});
+    ASSERT_TRUE(deliver([&]() { publish_crc(*f.publisher, {0x4601, slot_point{1, 20, 3}, false}); }, 2));
     auto indication = peer.receive_as<e3ap_indication_message>();
     ASSERT_TRUE(indication);
     EXPECT_EQ(indication->fragment_count, 1U);
@@ -4475,6 +4561,18 @@ TEST(dapp_e3ap_sctp_server, drops_objects_above_one_message_for_peers_without_fr
     EXPECT_TRUE(wait_until([&] { return server.server->metrics().indications_not_representable == 1; }));
     EXPECT_EQ(server.server->metrics().indications_dropped, 1U) << "counted among the drops too";
     EXPECT_EQ(server.server->metrics().indications_sent, 1U);
+    // And in the counters of the subscription, which the inventory states.
+    std::optional<ocudu::ran_functions::counter_record> row;
+    for (const auto& item : ocudu::ran_functions::function_counter_table::instance().snapshot()) {
+      if (item.key.interface == ocudu::ran_functions::counted_interface::e3 &&
+          item.key.ran_function_id == subscription.ran_function_identifier && item.key.peer == *dapp_id &&
+          item.key.subscription == granted->subscription_id) {
+        row = item;
+      }
+    }
+    ASSERT_TRUE(row) << "the subscription has its row while it exists";
+    EXPECT_EQ(row->indications_sent, 1U);
+    EXPECT_EQ(row->indications_dropped, 1U);
   }
 }
 

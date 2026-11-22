@@ -762,6 +762,10 @@ COUNTER_FIELDS = {
     "associationId",
     "openedNs",
     "controlRequests",
+    "indicationsSent",
+    "indicationsDropped",
+    "controlsExecuted",
+    "controlsRefused",
     "unavailableLookups",
 }
 

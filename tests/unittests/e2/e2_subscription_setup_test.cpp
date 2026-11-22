@@ -215,6 +215,15 @@ TEST_F(e2_test_subscriber, when_e2_subscription_request_received_start_indicatio
   }
   e2_message& msg1 = e2_client->last_tx_e2_pdu;
   ASSERT_EQ(msg1.pdu.init_msg().value.type(), e2ap_elem_procs_o::init_msg_c::types_opts::ric_ind);
+  // The indications are counted per subscription, under the RIC Requestor ID and the RIC Instance ID.
+  uint64_t sent = 0;
+  for (const auto& row : ran_functions::function_counter_table::instance().snapshot()) {
+    if (row.key.interface == ran_functions::counted_interface::e2 and row.key.peer == 123 and
+        row.key.subscription == 21U) {
+      sent = row.indications_sent;
+    }
+  }
+  EXPECT_GE(sent, 1U);
   e2_subscription_mngr->stop();
   e2->handle_e2_disconnection_request();
 }

@@ -12,8 +12,10 @@
 #include "ocudu/asn1/e2sm/e2sm_kpm_ies.h"
 #include "ocudu/asn1/e2sm_ccc/e2sm_ccc.h"
 #include "ocudu/e2/e2_messages.h"
+#include "ocudu/scheduler/slot_control/slot_time.h"
 #include "ocudu/support/async/async_task.h"
 #include <map>
+#include <optional>
 #include <variant>
 
 namespace ocudu {
@@ -65,6 +67,8 @@ struct e2sm_ric_control_response {
   asn1::e2ap::cause_c cause;
   /// Encoded RIC Control Outcome, for a service model whose core encodes it.
   std::vector<uint8_t> ctrl_outcome_octets;
+  /// Slot at which the control took effect, for a service model that applies its controls at a slot.
+  std::optional<slot_time> applied_slot;
 };
 
 /// RIC control action executor maps an control action request to the proper stack functions.
@@ -141,6 +145,8 @@ public:
 
   /// Sends a RIC Indication of type report. It is called from the E2 executor.
   virtual void send_report(const byte_buffer& ind_hdr, const byte_buffer& ind_msg) = 0;
+  /// Counts a report that the service model made and could not hand to the E2 executor. Safe from any thread.
+  virtual void count_dropped() noexcept {}
 };
 
 class e2sm_report_service

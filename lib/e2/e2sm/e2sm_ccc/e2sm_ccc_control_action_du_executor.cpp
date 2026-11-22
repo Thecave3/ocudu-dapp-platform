@@ -210,8 +210,9 @@ convert_to_e2sm_response(const e2sm_ric_control_request&                        
   }
   if (not e2sm_response.success) {
     e2sm_response.cause.set_misc().value = cause_misc_e::options::unspecified;
+  } else if (not outcomes.empty() and outcomes.front().slot.valid()) {
+    e2sm_response.applied_slot = outcomes.front().slot;
   }
-
   ctrl_outcome_format_c ctrl_outcome;
   auto&                 ctrl_outcome_f2 = ctrl_outcome.set_ctrl_outcome_format2();
   ctrl_outcome_f2.rx_timestamp_present  = false;

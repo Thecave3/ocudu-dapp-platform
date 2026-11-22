@@ -19,8 +19,16 @@ e2ap_indication_sender::e2ap_indication_sender(e2_message_notifier&          not
   request_id(subscription_info_.request_id),
   ran_function_id(subscription_info_.ran_function_id),
   ric_action_id(action_.ric_action_id),
-  logger(logger_)
+  logger(logger_),
+  counter(subscription_info_.counter)
 {
+}
+
+void e2ap_indication_sender::count_dropped() noexcept
+{
+  if (counter) {
+    counter->count_dropped();
+  }
 }
 
 void e2ap_indication_sender::send_report(const byte_buffer& ind_hdr, const byte_buffer& ind_msg)
@@ -39,6 +47,9 @@ void e2ap_indication_sender::send_report(const byte_buffer& ind_hdr, const byte_
   ind->ric_ind_msg = ind_msg.copy();
   logger.debug("Sending E2 indication of an event-driven report");
   notifier.on_new_message(e2_msg);
+  if (counter) {
+    counter->count_sent();
+  }
 }
 
 e2ap_indication_procedure::e2ap_indication_procedure(e2_message_notifier&    notif_,
@@ -134,4 +145,7 @@ void e2ap_indication_procedure::send_e2_indication(e2_indication_message& e2_ind
   e2_msg.pdu.init_msg().value.ric_ind() = e2_ind.indication;
   e2_msg.pdu.init_msg().crit            = asn1::crit_opts::ignore;
   notifier.on_new_message(e2_msg);
+  if (subscription.counter) {
+    subscription.counter->count_sent();
+  }
 }
