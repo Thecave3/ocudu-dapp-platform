@@ -65,6 +65,8 @@ private:
   uint8_t                                                                                       transaction_id    = 0;
   std::chrono::seconds                                                                          time_to_wait{0};
   bool                                                                                          timer_expired = false;
+  /// Whether the loss of the association or the stop of the E2 interface ended the wait before a retry.
+  bool wait_cancelled = false;
 };
 
 } // namespace ocudu

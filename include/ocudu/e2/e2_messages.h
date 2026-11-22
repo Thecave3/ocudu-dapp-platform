@@ -55,6 +55,8 @@ struct e2_setup_response_message {
   bool failure_present = false;
   /// Whether the RIC did not answer the last E2 SETUP REQUEST in time.
   bool no_answer = false;
+  /// Whether the procedure ended before an answer because the TNL association went down or the E2 interface stopped.
+  bool cancelled = false;
   /// Number of E2 SETUP REQUESTs sent, the first one included.
   unsigned nof_attempts = 0;
 };

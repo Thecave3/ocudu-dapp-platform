@@ -1153,6 +1153,9 @@ public:
 
   uint32_t max_pdu_length() const override { return max_length; }
 
+  /// Takes the TNL association down from the side of the RIC, as when the RIC closes it.
+  void close_association_by_ric() { e2_rx_pdu_notifier.reset(); }
+
 private:
   std::unique_ptr<e2_message_notifier> e2_rx_pdu_notifier;
 };

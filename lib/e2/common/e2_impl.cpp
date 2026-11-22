@@ -182,6 +182,11 @@ void e2_impl::handle_connection_loss()
   if (bulk_link != nullptr) {
     bulk_link->close();
   }
+  // No answer of the RIC comes over a lost association: the procedures of the node that wait for one end at once, so
+  // that the reconnection, which runs after them, starts without waiting for their time-outs. A procedure that ends
+  // here may call this function again before it returns.
+  events->cancel_all_node_initiated_procedures();
+  cancel_event.set(false);
 }
 
 async_task<void> e2_impl::handle_e2_disconnection_request()
@@ -211,7 +216,7 @@ async_task<bool> e2_impl::handle_ric_service_update_request(const e2_ric_service
     });
   }
   return launch_async<e2ap_ric_service_update_procedure>(
-      request, next_transaction_id++, *tx_pdu_notifier, *events, e2sm_mngr, timers, logger, max_pdu_length);
+      request, next_transaction_id++, *tx_pdu_notifier, *events, e2sm_mngr, logger, max_pdu_length);
 }
 
 async_task<bool> e2_impl::handle_e2_node_initiated_reset(const cause_c& cause)
@@ -240,7 +245,7 @@ async_task<bool> e2_impl::handle_e2_node_configuration_update(const e2_node_conf
   // A retry of the procedure takes the next transaction identifier.
   next_transaction_id += 1 + e2ap_e2_node_configuration_update_procedure::max_retries;
   return launch_async<e2ap_e2_node_configuration_update_procedure>(
-      request, transaction_id, *tx_pdu_notifier, *events, timers, logger);
+      request, transaction_id, *tx_pdu_notifier, *events, logger);
 }
 
 void e2_impl::handle_reset_request(const reset_request_s& msg)

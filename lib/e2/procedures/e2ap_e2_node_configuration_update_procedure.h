@@ -22,7 +22,6 @@ public:
                                               uint8_t                                     transaction_id_,
                                               e2_message_notifier&                        notif_,
                                               e2_event_manager&                           ev_mng_,
-                                              timer_factory                               timers_,
                                               ocudulog::basic_logger&                     logger_);
 
   void operator()(coro_context<async_task<bool>>& ctx);
@@ -44,9 +43,11 @@ private:
   e2_message_notifier&                 notifier;
   e2_event_manager&                    ev_mng;
   ocudulog::basic_logger&              logger;
-  unique_timer                         retry_timer;
   unsigned                             nof_retries = 0;
   std::chrono::milliseconds            time_to_wait{0};
+  bool                                 retry_now = false;
+
+  async_single_event_observer<bool> retry_observer;
 
   protocol_transaction_outcome_observer<asn1::e2ap::e2node_cfg_upd_ack_s, asn1::e2ap::e2node_cfg_upd_fail_s>
       transaction_sink;
