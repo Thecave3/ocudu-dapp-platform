@@ -5,6 +5,7 @@
 
 #pragma once
 
+#include "apps/services/dapp/dapp_service.h"
 #include "apps/units/flexible_o_du/o_du_high/o_du_high_unit_config.h"
 #include "apps/units/flexible_o_du/o_du_low/du_low_config.h"
 #include "apps/units/flexible_o_du/split_7_2/helpers/ru_ofh_config.h"
@@ -67,6 +68,8 @@ struct dynamic_o_du_unit_config {
   o_du_high_unit_config odu_high_cfg;
   /// O-DU low configuration, either the DU low with its Radio Unit or the FAPI dummy that replaces them.
   std::variant<dynamic_o_du_low, fapi_dummy_unit_config> odu_low_cfg = {dynamic_o_du_low{}};
+  /// Optional in-process dApp runtime and embedded E3 endpoint.
+  std::optional<app_services::dapp_service_config> dapp;
 };
 
 } // namespace ocudu

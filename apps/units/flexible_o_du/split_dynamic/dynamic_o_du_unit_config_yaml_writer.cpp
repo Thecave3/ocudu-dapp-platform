@@ -11,6 +11,9 @@
 #include "apps/units/flexible_o_du/split_8/helpers/ru_sdr_config_yaml_writer.h"
 #include "dynamic_o_du_unit_config.h"
 #include "ocudu/adt/format.h"
+#ifdef OCUDU_FLEXIBLE_DU_DAPP
+#include "apps/services/dapp/dapp_config_yaml_writer.h"
+#endif
 
 using namespace ocudu;
 
@@ -83,4 +86,7 @@ void ocudu::fill_dynamic_o_du_unit_config_in_yaml_schema(YAML::Node& node, const
   } else if (const auto* ru_sdr = std::get_if<ru_sdr_unit_config>(&odu_low.ru_cfg)) {
     fill_ru_sdr_config_in_yaml_schema(node, *ru_sdr);
   }
+#ifdef OCUDU_FLEXIBLE_DU_DAPP
+  app_services::fill_dapp_service_config_in_yaml_schema(node, config.dapp);
+#endif
 }

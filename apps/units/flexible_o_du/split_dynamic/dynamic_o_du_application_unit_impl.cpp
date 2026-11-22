@@ -79,7 +79,7 @@ o_du_unit dynamic_o_du_application_unit_impl::create_flexible_o_du_unit(const o_
   if (const auto* fapi_dummy_cfg = std::get_if<fapi_dummy_unit_config>(&unit_cfg.odu_low_cfg)) {
     return create_fapi_dummy_o_du(unit_cfg.odu_high_cfg, *fapi_dummy_cfg, dependencies);
   }
-  return dynamic_o_du_factory(unit_cfg.odu_high_cfg, std::get<dynamic_o_du_low>(unit_cfg.odu_low_cfg))
+  return dynamic_o_du_factory(unit_cfg.odu_high_cfg, std::get<dynamic_o_du_low>(unit_cfg.odu_low_cfg), unit_cfg.dapp)
       .create_flexible_o_du(dependencies);
 }
 

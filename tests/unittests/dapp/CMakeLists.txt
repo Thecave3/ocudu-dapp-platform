@@ -50,6 +50,8 @@ add_executable(dapp_runtime_test
   artifact_verifier_test.cpp
   circuit_breaker_test.cpp
   class_c_process_supervisor_test.cpp
+  dapp_config_test.cpp
+  dapp_service_test.cpp
   guarded_call_test.cpp
   incident_ring_test.cpp
   incident_store_test.cpp

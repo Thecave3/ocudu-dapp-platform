@@ -125,6 +125,7 @@ static odu::du_low_config generate_du_low_config(const du_low_unit_config&      
   upper_phy_factory_config.doa_antenna_distance_over_wavelength =
       du_low.expert_phy_cfg.doa_antenna_distance_over_wavelength;
   upper_phy_factory_config.doa_cross_polarized = du_low.expert_phy_cfg.doa_cross_polarized;
+  upper_phy_factory_config.zmq_diag_endpoint   = du_low.expert_phy_cfg.zmq_diag_endpoint;
 
   // The flexible PDSCH processor implementation will be used by default.
   const auto& upper_phy_threads_cfg = du_low.expert_execution_cfg.threads;
