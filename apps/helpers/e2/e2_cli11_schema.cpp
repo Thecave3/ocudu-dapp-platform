@@ -5,6 +5,8 @@
 
 #include "e2_cli11_schema.h"
 #include "apps/helpers/e2/e2_appconfig.h"
+#include "apps/helpers/network/authority_cli11_schema.h"
+#include "apps/helpers/network/dtls_cli11_schema.h"
 #include "apps/helpers/network/sctp_cli11_schema.h"
 #include "ocudu/support/cli11_utils.h"
 
@@ -122,4 +124,16 @@ void ocudu::configure_cli11_with_e2_config_schema(CLI::App&          app,
 {
   CLI::App* e2_subcmd = add_subcommand(app, "e2", "E2 parameters")->configurable();
   configure_cli11_e2_args(*e2_subcmd, config, option_name, option_description);
+  CLI::App* dtls_subcmd =
+      add_subcommand(*e2_subcmd, "dtls", "DTLS over SCTP with mutual authentication to the Near-RT RIC")
+          ->configurable();
+  configure_cli11_dtls_client_args(*dtls_subcmd, config.dtls);
+  add_option(*dtls_subcmd,
+             "--ric_name",
+             config.ric_name,
+             "Name that the certificate of the Near-RT RIC must carry; the identity to which roles are bound");
+  CLI::App* security_subcmd =
+      add_subcommand(*e2_subcmd, "security", "Roles of the Near-RT RIC over the RAN functions of the node")
+          ->configurable();
+  configure_cli11_authority_args(*security_subcmd, config.authority);
 }

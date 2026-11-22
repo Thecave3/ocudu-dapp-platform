@@ -76,11 +76,43 @@ struct ran_function_counter_record {
   std::optional<applied_slot_record> last_applied_slot;
 };
 
+/// \brief Counters of one peer of the RAN functions, an E2 RIC or an E3 dApp, named by its identity.
+///
+/// The audit records of the peer move them; the records themselves stay in the AUDIT log.
+struct ran_peer_counter_record {
+  /// Interface: 0 for E2, 1 for E3.
+  uint8_t interface{};
+  /// Identity of the peer as "<identity kind>:<identity>".
+  std::string identity;
+  /// E3: dApp identifier of the last setup of the peer.
+  std::optional<uint16_t> dapp_id;
+  /// Association of the last record of the peer.
+  uint64_t association_id{};
+  uint64_t associations_up{};
+  uint64_t associations_down{};
+  uint64_t associations_refused{};
+  uint64_t refused_no_role{};
+  uint64_t refused_function{};
+  uint64_t refused_telemetry{};
+  uint64_t refused_control{};
+  uint64_t refused_authentication{};
+  uint64_t refused_data_channel{};
+  uint64_t refused_other{};
+  /// Controls that reached their RAN function, whatever their outcome.
+  uint64_t controls_admitted{};
+  /// Controls refused before they reached their RAN function.
+  uint64_t controls_refused{};
+  /// UTC of the last refusal in nanoseconds since the Unix epoch.
+  std::optional<uint64_t> last_refusal_utc_ns;
+};
+
 struct inventory_result {
   management::inventory_snapshot    inventory;
   std::vector<e3_connection_record> connections;
   /// Counters of the RAN functions of the E2 and E3 agents of the node.
   std::vector<ran_function_counter_record> function_counters;
+  /// Counters of the peers of the E2 and E3 agents of the node.
+  std::vector<ran_peer_counter_record> peer_counters;
 };
 
 enum class lifecycle_action : uint8_t {

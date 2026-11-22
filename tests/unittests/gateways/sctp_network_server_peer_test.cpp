@@ -10,6 +10,9 @@
 #include "ocudu/support/executors/inline_task_executor.h"
 #include <arpa/inet.h>
 #include <gtest/gtest.h>
+#ifdef OCUDU_HAVE_OPENSSL_DTLS
+#include "test_pki.h"
+#endif
 
 using namespace ocudu;
 
@@ -477,9 +480,11 @@ TEST_P(sctp_network_server_peer_test, when_server_is_destroyed_then_associations
 }
 
 #ifdef OCUDU_HAVE_OPENSSL_DTLS
+// The DTLS case needs SCTP-AUTH (net.sctp.auth_enable=1), which hosts keep off unless they use DTLS.
 INSTANTIATE_TEST_SUITE_P(sctp_network_server_peer_test_with_and_without_dtls,
                          sctp_network_server_peer_test,
-                         ::testing::Values(false, true));
+                         ::testing::ValuesIn(test_helpers::sctp_auth_enabled() ? std::vector<bool>{false, true}
+                                                                               : std::vector<bool>{false}));
 #else
 INSTANTIATE_TEST_SUITE_P(sctp_network_server_peer_test_with_and_without_dtls,
                          sctp_network_server_peer_test,

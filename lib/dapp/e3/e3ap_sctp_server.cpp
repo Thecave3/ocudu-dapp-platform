@@ -15,8 +15,10 @@
 #include "ocudu/dapp/e3/e3ap_codec.h"
 #include "ocudu/dapp/e3/e3ap_protobuf_codec.h"
 #include "ocudu/dapp/e3/management_service.h"
+#include "ocudu/dapp/e3/ran_events.h"
 #include "ocudu/dapp/e3/shared_region.h"
 #include "ocudu/dapp/e3/zmq_association_server.h"
+#include "ocudu/ran_functions/audit_log.h"
 #include "ocudu/ran_functions/function_counters.h"
 #include <algorithm>
 #include <array>
@@ -180,6 +182,16 @@ struct dapp_session {
   uint64_t    association_id{};
   uint64_t    opened_ns{};
   std::string peer_address;
+  /// Identity that the transport proved.
+  ocudu::ran_functions::peer_identity identity;
+  /// Identity as text, under which the dApp may take up its parked identifiers or supersede its live association.
+  std::string identity_key;
+  /// Authority of the dApp, resolved at setup.
+  std::optional<ocudu::ran_functions::authority_grant> grant;
+  /// Identity and role as the audit log states them, made once.
+  std::array<char, ocudu::ran_functions::audit_record::text_length + 1> audit_peer{};
+  /// Counters of the identity of the dApp in the management inventory, moved by its audit records.
+  std::shared_ptr<ocudu::ran_functions::peer_counter> counters;
   bool        setup_done{};
   /// The peer stamped its setup request, so it decodes the timestamp field;
   /// a peer built against the pre-timestamp module cannot, and gets none.
@@ -300,6 +312,7 @@ struct e3ap_sctp_server::implementation {
     if (connections) {
       // The inventory states the counters of the RAN functions of the process, those of the E2 agents included.
       connections->set_function_counters_source(&function_counter_records);
+      connections->set_peer_counters_source(&peer_counter_records);
     }
   }
 
@@ -307,6 +320,7 @@ struct e3ap_sctp_server::implementation {
   {
     if (connections) {
       connections->set_function_counters_source({});
+      connections->set_peer_counters_source({});
     }
   }
 
@@ -331,6 +345,40 @@ struct e3ap_sctp_server::implementation {
             applied_slot_record{slot.hyper_sfn, slot.sfn, slot.slot, static_cast<uint16_t>(10U << slot.numerology)};
       }
       rows.push_back(out);
+    }
+    return rows;
+  }
+
+  /// Returns the counters of the peers of the process as the management inventory states them.
+  static std::vector<ran_peer_counter_record> peer_counter_records()
+  {
+    using ocudu::ran_functions::audit_refusal;
+    std::vector<ran_peer_counter_record> rows;
+    for (const ocudu::ran_functions::peer_counter_record& row :
+         ocudu::ran_functions::function_counter_table::instance().peer_snapshot()) {
+      ran_peer_counter_record out;
+      out.interface = static_cast<uint8_t>(row.interface);
+      out.identity  = row.identity;
+      if (row.interface == ocudu::ran_functions::counted_interface::e3 && row.peer_id != 0 && row.peer_id <= 65535) {
+        out.dapp_id = static_cast<uint16_t>(row.peer_id);
+      }
+      out.association_id         = row.association;
+      out.associations_up        = row.associations_up;
+      out.associations_down      = row.associations_down;
+      out.associations_refused   = row.associations_refused;
+      out.refused_no_role        = row.refused(audit_refusal::no_role);
+      out.refused_function       = row.refused(audit_refusal::function_not_granted);
+      out.refused_telemetry      = row.refused(audit_refusal::telemetry_not_granted);
+      out.refused_control        = row.refused(audit_refusal::control_not_granted);
+      out.refused_authentication = row.refused(audit_refusal::authentication);
+      out.refused_data_channel   = row.refused(audit_refusal::data_channel);
+      out.refused_other          = row.refused(audit_refusal::other);
+      out.controls_admitted      = row.controls_admitted;
+      out.controls_refused       = row.controls_refused;
+      if (row.last_refusal_utc_ns != 0) {
+        out.last_refusal_utc_ns = row.last_refusal_utc_ns;
+      }
+      rows.push_back(std::move(out));
     }
     return rows;
   }
@@ -487,6 +535,8 @@ struct e3ap_sctp_server::implementation {
   /// A dApp that vanished without a release, kept for \c restore_grace under its dAppInstance.
   struct parked_dapp {
     uint16_t                                   dapp_id{};
+    /// Identity of the dApp: only the same identity takes the identifiers up.
+    std::string                                identity_key;
     std::vector<std::pair<uint64_t, uint16_t>> subscriptions;
     std::chrono::steady_clock::time_point      deadline;
   };
@@ -538,7 +588,8 @@ struct e3ap_sctp_server::implementation {
   void park(const dapp_session& session)
   {
     parked_dapp record;
-    record.dapp_id  = session.dapp_id;
+    record.dapp_id      = session.dapp_id;
+    record.identity_key = session.identity_key;
     record.deadline = std::chrono::steady_clock::now() + config.restore_grace;
     for (const auto& [id, subscription] : session.subscriptions) {
       record.subscriptions.emplace_back(subscription.request_key, id);
@@ -570,7 +621,7 @@ struct e3ap_sctp_server::implementation {
       return false;
     }
     const auto found = parked.find(session.dapp_instance->bytes);
-    if (found == parked.end()) {
+    if (found == parked.end() || found->second.identity_key != session.identity_key) {
       return false;
     }
     session.dapp_id    = found->second.dapp_id;
@@ -1002,7 +1053,7 @@ struct e3ap_sctp_server::implementation {
   /// when it does not.
   uint32_t fragment_bytes_for(const dapp_session& session) const noexcept
   {
-    return session.grants(e3ap_capability::fragmentation) ? config.fragment_bytes : e3ap_maximum_fragment_bytes;
+    return session.grants(e3ap_capability::fragmentation) ? config.fragment_bytes : whole_payload_bytes;
   }
 
   /// Identity of the dApp of \p session, as the RAN functions see it.
@@ -1053,17 +1104,25 @@ struct e3ap_sctp_server::implementation {
       response.detail = std::move(detail);
       setups_rejected.fetch_add(1, std::memory_order_relaxed);
     };
+    bool        unauthorised = false;
+    std::string role_detail;
     if (session.setup_done) {
       reject(e3ap_cause::setup_already_complete, "association already completed E3 setup");
     } else if (!protocol_version_supported(request.e3ap_protocol_version)) {
       reject(e3ap_cause::unsupported_protocol_version, "unsupported E3AP protocol version; expected 1.x");
+    } else if (!resolve_grant(session, role_detail)) {
+      unauthorised = true;
+      reject(e3ap_cause::authorization_rejected, "no role for this dApp");
     } else {
       session.dapp_instance = request.dapp_instance;
       const bool restored   = restore_into(session);
       if (!restored && session.dapp_instance) {
-        // The same dApp instance on a live association: that association is stale, and is closed.
+        // The same dApp instance on a live association of the same identity: that association is stale, and is
+        // closed. Another identity cannot claim the instance.
         for (const auto& [association_id, instance] : live_instances) {
-          if (instance == session.dapp_instance->bytes) {
+          const auto owner = live_identities.find(association_id);
+          if (instance == session.dapp_instance->bytes && owner != live_identities.end() &&
+              owner->second == session.identity_key) {
             superseded.push_back(association_id);
           }
         }
@@ -1078,6 +1137,7 @@ struct e3ap_sctp_server::implementation {
         if (session.dapp_instance) {
           live_instances[session.association_id] = session.dapp_instance->bytes;
         }
+        live_identities[session.association_id] = session.identity_key;
         if (session.wire == wire_format::protobuf) {
           protobuf_setups_completed.fetch_add(1, std::memory_order_relaxed);
         }
@@ -1085,7 +1145,26 @@ struct e3ap_sctp_server::implementation {
         response.response_code         = e3ap_response_code::positive;
         response.dapp_identifier       = session.dapp_id;
         for (const auto& function : functions) {
-          response.ran_functions.push_back(function->definition());
+          // A dApp is told of the functions, telemetry and controls that its role lets it use.
+          const auto& definition = function->definition();
+          if (!session.grant->may_use(definition.ran_function_identifier)) {
+            continue;
+          }
+          response.ran_functions.push_back(definition);
+          if (!session.grant->is_unrestricted()) {
+            auto&          listed = response.ran_functions.back();
+            const uint16_t id     = definition.ran_function_identifier;
+            listed.telemetry_identifiers.erase(
+                std::remove_if(listed.telemetry_identifiers.begin(),
+                               listed.telemetry_identifiers.end(),
+                               [&](uint16_t item) { return !session.grant->may_subscribe(id, item); }),
+                listed.telemetry_identifiers.end());
+            listed.control_identifiers.erase(
+                std::remove_if(listed.control_identifiers.begin(),
+                               listed.control_identifiers.end(),
+                               [&](uint16_t item) { return !session.grant->may_control(id, item); }),
+                listed.control_identifiers.end());
+          }
         }
         response.ran_functions_present = true;
         if (request.capabilities) {
@@ -1096,11 +1175,23 @@ struct e3ap_sctp_server::implementation {
             session.capabilities->reset(e3ap_capability::by_reference);
             session.capabilities->reset(e3ap_capability::data_channel);
           }
+          // Delivery by reference needs a role that allows it and, on a DTLS endpoint, an authenticated peer.
+          if (!session.grant->by_reference() || (config.transport.dtls && !session.identity.authenticated())) {
+            session.capabilities->reset(e3ap_capability::by_reference);
+            session.capabilities->reset(e3ap_capability::data_channel);
+          }
           if (session.grants(e3ap_capability::data_channel)) {
-            const auto token = channel != nullptr ? channel->issue_token(session.association_id, session.dapp_id)
-                                                  : std::optional<management::identifier>{};
+            const auto token =
+                channel != nullptr
+                    ? channel->issue_token(session.association_id, session.dapp_id, data_channel_uid_of(session))
+                    : std::optional<management::identifier>{};
             if (token) {
               response.data_channel = e3ap_data_channel{channel->path(), *token};
+              try {
+                channel_sessions[session.association_id] = &session;
+              } catch (...) {
+                // A refusal of the channel for this dApp is then counted by the channel only.
+              }
             } else {
               session.capabilities->reset(e3ap_capability::by_reference);
               session.capabilities->reset(e3ap_capability::data_channel);
@@ -1125,7 +1216,26 @@ struct e3ap_sctp_server::implementation {
       }
     }
     publish_connection(session);
+    if (session.setup_done) {
+      audit_session(session, ocudu::ran_functions::audit_event::association_up, true, 0, 0, 0, session.dapp_name);
+    } else if (unauthorised) {
+      authorization_refusals.fetch_add(1, std::memory_order_relaxed);
+      audit_session(session,
+                    ocudu::ran_functions::audit_event::association_refused,
+                    false,
+                    0,
+                    0,
+                    static_cast<uint16_t>(e3ap_cause::authorization_rejected),
+                    role_detail,
+                    std::nullopt,
+                    std::nullopt,
+                    ocudu::ran_functions::audit_refusal::no_role);
+    }
     send_reply(association, session, pdu_id, response);
+    if (unauthorised) {
+      // A peer without a role has nothing to do here.
+      association.close();
+    }
     if (!session.setup_done) {
       // A refused proposal must not pin its encoding for a corrected setup request.
       session.wire_bound = false;
@@ -1133,14 +1243,99 @@ struct e3ap_sctp_server::implementation {
     }
   }
 
+  /// Resolves the authority of the dApp of \p session. False, with the reason in \p detail, when it has none.
+  bool resolve_grant(dapp_session& session, std::string& detail)
+  {
+    session.identity_key = session.identity.key();
+    if (!config.authority) {
+      session.grant = ocudu::ran_functions::authority_grant::unrestricted();
+    } else {
+      session.grant = config.authority->resolve(session.identity, served, &detail);
+    }
+    if (session.grant) {
+      ocudu::ran_functions::audit_record::set_text(session.audit_peer,
+                                                   session.identity.describe() + " role=" + session.grant->role());
+    }
+    return session.grant.has_value();
+  }
+
+  /// User that the data channel of the dApp must present: the one of its role binding, otherwise the one of the
+  /// channel.
+  std::optional<uid_t> data_channel_uid_of(const dapp_session& session) const noexcept
+  {
+    if (session.grant && session.grant->data_channel_uid()) {
+      return static_cast<uid_t>(*session.grant->data_channel_uid());
+    }
+    return std::nullopt;
+  }
+
+  /// Records an event of a dApp in the audit log.
+  void audit_session(const dapp_session&                    session,
+                     ocudu::ran_functions::audit_event      event,
+                     bool                                   positive,
+                     uint16_t                               ran_function,
+                     uint16_t                               item,
+                     uint16_t                               cause,
+                     const std::string&                     detail,
+                     const std::optional<e3ap_time_target>& target  = std::nullopt,
+                     const std::optional<e3ap_radio_time>&  applied = std::nullopt,
+                     ocudu::ran_functions::audit_refusal refusal = ocudu::ran_functions::audit_refusal::other) noexcept
+  {
+    try {
+      ocudu::ran_functions::audit_record record;
+      record.event        = event;
+      record.interface    = ocudu::ran_functions::control_interface::e3;
+      record.association  = session.association_id;
+      record.peer_id      = session.dapp_id;
+      record.ran_function = ran_function;
+      record.item         = item;
+      record.positive     = positive;
+      record.cause        = cause;
+      record.refusal      = refusal;
+      if (target && std::holds_alternative<e3ap_radio_time>(*target)) {
+        record.target_slot = slot_of(std::get<e3ap_radio_time>(*target));
+      }
+      if (applied) {
+        record.applied_slot = slot_of(*applied);
+      }
+      if (session.audit_peer[0] != '\0') {
+        record.peer = session.audit_peer;
+      } else {
+        ocudu::ran_functions::audit_record::set_text(record.peer, session.identity.describe());
+      }
+      ocudu::ran_functions::audit_record::set_text(record.detail, detail);
+      ocudu::ran_functions::audit_log::instance().record_for(session.counters.get(), record);
+    } catch (...) {
+      // The audit text could not be made; the procedure goes on.
+    }
+  }
+
+  static slot_time slot_of(const e3ap_radio_time& time) noexcept
+  {
+    slot_time value;
+    if (time.slots_per_frame >= 10 && time.slots_per_frame <= 160 && time.slot < time.slots_per_frame) {
+      value.hyper_sfn  = time.hyper_frame.value_or(0);
+      value.sfn        = time.frame;
+      value.slot       = time.slot;
+      value.numerology = static_cast<uint8_t>(__builtin_ctz(time.slots_per_frame / 10));
+    }
+    return value;
+  }
+
   /// Outcome of admitting a subscription request.
   struct admission {
     std::optional<subscription_state> created;
     e3ap_cause                        cause{e3ap_cause::unspecified};
     std::string                       detail;
+    ocudu::ran_functions::audit_refusal refusal{ocudu::ran_functions::audit_refusal::other};
   };
 
-  admission refused(e3ap_cause cause, std::string detail) const { return {std::nullopt, cause, std::move(detail)}; }
+  admission refused(e3ap_cause                          cause,
+                    std::string                         detail,
+                    ocudu::ran_functions::audit_refusal refusal = ocudu::ran_functions::audit_refusal::other) const
+  {
+    return {std::nullopt, cause, std::move(detail), refusal};
+  }
 
   /// Validates \p request against the function it names, has the function admit it and sends the
   /// dApp the shared regions that the subscription delivers through.
@@ -1150,6 +1345,11 @@ struct e3ap_sctp_server::implementation {
     auto* function = function_of(request.ran_function_identifier);
     if (function == nullptr) {
       return refused(e3ap_cause::unsupported_ran_function, "unknown RAN function");
+    }
+    if (!session.grant->may_use(request.ran_function_identifier)) {
+      return refused(e3ap_cause::authorization_rejected,
+                     "the role of this dApp does not grant this RAN function",
+                     ocudu::ran_functions::audit_refusal::function_not_granted);
     }
     if (request.telemetry_identifiers.empty() && request.control_identifiers.empty()) {
       return refused(e3ap_cause::invalid_request, "a subscription names at least one telemetry or control");
@@ -1169,10 +1369,30 @@ struct e3ap_sctp_server::implementation {
         return refused(e3ap_cause::unsupported_identifier, "unknown telemetry identifier " + std::to_string(telemetry_id));
       }
     }
+    const uint16_t function_id = request.ran_function_identifier;
+    for (const uint16_t telemetry_id : request.telemetry_identifiers) {
+      if (!session.grant->may_subscribe(function_id, telemetry_id)) {
+        return refused(e3ap_cause::authorization_rejected,
+                       "the role of this dApp does not grant telemetry " + std::to_string(telemetry_id),
+                       ocudu::ran_functions::audit_refusal::telemetry_not_granted);
+      }
+    }
+    for (const uint16_t control_id : request.control_identifiers) {
+      if (!session.grant->may_control(function_id, control_id)) {
+        return refused(e3ap_cause::authorization_rejected,
+                       "the role of this dApp does not grant control " + std::to_string(control_id),
+                       ocudu::ran_functions::audit_refusal::control_not_granted);
+      }
+    }
     if (request.time_alignment && !session.grants(e3ap_capability::radio_time)) {
       return refused(e3ap_cause::invalid_request, "slot-aligned subscriptions need the radioTime capability");
     }
     const bool by_reference = request.delivery_mode == e3ap_delivery_mode::by_reference;
+    if (by_reference && !session.grant->by_reference()) {
+      return refused(e3ap_cause::authorization_rejected,
+                     "the role of this dApp does not grant delivery by reference",
+                     ocudu::ran_functions::audit_refusal::data_channel);
+    }
     if (by_reference && !session.grants(e3ap_capability::by_reference)) {
       return refused(e3ap_cause::invalid_request, "delivery by reference needs the byReference capability");
     }
@@ -1181,6 +1401,7 @@ struct e3ap_sctp_server::implementation {
     context.peer            = peer_of(session);
     context.subscription_id = subscription_id;
     context.generation      = generation;
+    context.region_owner    = config.isolate_regions ? session.association_id : 0;
     if (by_reference) {
       // The descriptors of the regions travel before the response. A dApp that has not collected its data channel
       // could not map them: it is told to connect first. Its hello may be waiting on the socket right now.
@@ -1191,7 +1412,8 @@ struct e3ap_sctp_server::implementation {
         subscriptions_without_data_channel.fetch_add(1, std::memory_order_relaxed);
         return refused(e3ap_cause::invalid_request,
                        "connect the data channel of the setup response and wait for its hello acknowledgement before "
-                       "subscribing by reference");
+                       "subscribing by reference",
+                       ocudu::ran_functions::audit_refusal::data_channel);
       }
       context.regions = &regions;
       context.minimum_by_reference_bytes =
@@ -1236,6 +1458,33 @@ struct e3ap_sctp_server::implementation {
     return {std::move(created), e3ap_cause::unspecified, {}};
   }
 
+  /// Records a refused subscription in the audit log.
+  void audit_subscription_refusal(
+      const dapp_session&                 session,
+      uint16_t                            ran_function,
+      const e3ap_subscription_request&    request,
+      e3ap_cause                          cause,
+      const std::string&                  detail,
+      ocudu::ran_functions::audit_refusal refusal = ocudu::ran_functions::audit_refusal::other) noexcept
+  {
+    if (cause == e3ap_cause::authorization_rejected) {
+      authorization_refusals.fetch_add(1, std::memory_order_relaxed);
+    }
+    const uint16_t item = !request.telemetry_identifiers.empty() ? request.telemetry_identifiers.front()
+                          : !request.control_identifiers.empty() ? request.control_identifiers.front()
+                                                                 : uint16_t{0};
+    audit_session(session,
+                  ocudu::ran_functions::audit_event::subscription_refused,
+                  false,
+                  ran_function,
+                  item,
+                  static_cast<uint16_t>(cause),
+                  detail,
+                  std::nullopt,
+                  std::nullopt,
+                  refusal);
+  }
+
   /// What a positive subscription response says about \p subscription.
   static void describe(e3ap_subscription_response& response, const subscription_state& subscription)
   {
@@ -1258,7 +1507,10 @@ struct e3ap_sctp_server::implementation {
     e3ap_subscription_response response;
     response.request_id      = pdu_id;
     response.dapp_identifier = session.dapp_id;
-    const auto reject        = [&](e3ap_cause cause, std::string detail) {
+    const auto reject        = [&](e3ap_cause                          cause,
+                            std::string                         detail,
+                            ocudu::ran_functions::audit_refusal refusal = ocudu::ran_functions::audit_refusal::other) {
+      audit_subscription_refusal(session, request.ran_function_identifier, request, cause, detail, refusal);
       response.cause  = cause;
       response.detail = bounded_detail(std::move(detail));
       send_reply(association, session, pdu_id, response);
@@ -1312,7 +1564,7 @@ struct e3ap_sctp_server::implementation {
     }
     auto admitted = admit(session, request, subscription_id, 0);
     if (!admitted.created) {
-      return reject(admitted.cause, std::move(admitted.detail));
+      return reject(admitted.cause, std::move(admitted.detail), admitted.refusal);
     }
     if (restored != session.restorable.end()) {
       session.restorable.erase(restored);
@@ -1337,7 +1589,20 @@ struct e3ap_sctp_server::implementation {
     response.request_id      = pdu_id;
     response.dapp_identifier = session.setup_done ? session.dapp_id : modification.dapp_identifier;
     response.subscription_id = modification.subscription_id;
-    const auto reject        = [&](e3ap_cause cause, std::string detail) {
+    const auto reject        = [&](e3ap_cause                          cause,
+                            std::string                         detail,
+                            ocudu::ran_functions::audit_refusal refusal = ocudu::ran_functions::audit_refusal::other) {
+      const auto found_subscription = session.subscriptions.find(modification.subscription_id);
+      if (found_subscription != session.subscriptions.end()) {
+        audit_subscription_refusal(session,
+                                   found_subscription->second.ran_function,
+                                   found_subscription->second.request,
+                                   cause,
+                                   detail,
+                                   refusal);
+      } else {
+        audit_subscription_refusal(session, 0, e3ap_subscription_request{}, cause, detail, refusal);
+      }
       response.cause  = cause;
       response.detail = bounded_detail(std::move(detail));
       send_reply(association, session, pdu_id, response);
@@ -1385,7 +1650,7 @@ struct e3ap_sctp_server::implementation {
     auto admitted = admit(session, request, modification.subscription_id, static_cast<uint8_t>(current.generation + 1));
     if (!admitted.created) {
       // Refused: the subscription goes on exactly as it was, its regions included.
-      return reject(admitted.cause, std::move(admitted.detail));
+      return reject(admitted.cause, std::move(admitted.detail), admitted.refusal);
     }
     if (!modification.subscription_time_s) {
       // The duration was not changed, so the subscription ends when it was due to: admitting the
@@ -1498,10 +1763,26 @@ struct e3ap_sctp_server::implementation {
         return;
       }
     }
-    const auto refuse_control = [&](e3ap_cause cause, std::string detail) {
+    const auto refuse_control = [&](e3ap_cause                          cause,
+                                    std::string                         detail,
+                                    ocudu::ran_functions::audit_refusal refusal =
+                                        ocudu::ran_functions::audit_refusal::other) {
       if (action.fragment_count != 1 && action.fragment_index + 1U < action.fragment_count) {
         session.refused = dapp_session::refused_control{pdu_id, monotonic_ns()};
       }
+      if (cause == e3ap_cause::authorization_rejected) {
+        authorization_refusals.fetch_add(1, std::memory_order_relaxed);
+      }
+      audit_session(session,
+                    ocudu::ran_functions::audit_event::control_refused,
+                    false,
+                    action.ran_function_identifier,
+                    action.control_identifier,
+                    static_cast<uint16_t>(cause),
+                    detail,
+                    action.target_time,
+                    std::nullopt,
+                    refusal);
       respond_control(association,
                       session,
                       pdu_id,
@@ -1523,6 +1804,12 @@ struct e3ap_sctp_server::implementation {
     const auto& control_ids = function->definition().control_identifiers;
     if (std::find(control_ids.begin(), control_ids.end(), action.control_identifier) == control_ids.end()) {
       return refuse_control(e3ap_cause::unsupported_identifier, "unknown control identifier");
+    }
+    if (!session.grant->may_control(action.ran_function_identifier, action.control_identifier)) {
+      session.control.reset();
+      return refuse_control(e3ap_cause::authorization_rejected,
+                            "the role of this dApp does not grant this control",
+                            ocudu::ran_functions::audit_refusal::control_not_granted);
     }
     const auto traits = function->traits();
     if (action.target_time || action.validity_slots) {
@@ -1589,6 +1876,7 @@ struct e3ap_sctp_server::implementation {
     pending.ran_function   = complete.ran_function;
     pending.control_id     = complete.control_id;
     pending.request_ack    = complete.request_ack;
+    pending.target         = complete.target_time;
 
     e3_control_request request;
     request.peer           = peer_of(session);
@@ -1629,6 +1917,8 @@ struct e3ap_sctp_server::implementation {
     uint16_t ran_function{};
     uint16_t control_id{};
     bool     request_ack{};
+    /// Slot that the control named, for the audit log.
+    std::optional<e3ap_time_target> target;
   };
   static constexpr std::size_t        maximum_pending_controls = 1024;
   std::map<uint64_t, pending_control> pending_controls;
@@ -1646,6 +1936,15 @@ struct e3ap_sctp_server::implementation {
     if (!accepted) {
       control_failures.fetch_add(1, std::memory_order_relaxed);
     }
+    audit_session(session,
+                  ocudu::ran_functions::audit_event::control,
+                  accepted,
+                  control.ran_function,
+                  control.control_id,
+                  accepted ? 0 : static_cast<uint16_t>(result.cause),
+                  accepted ? std::string("applied") : result.detail,
+                  control.target,
+                  result.applied_time);
     count_control(session, control.ran_function, accepted, result.applied_time);
     if (accepted && !control.request_ack) {
       return;
@@ -1833,7 +2132,8 @@ struct e3ap_sctp_server::implementation {
     }
     // Without the fragmentation capability a peer takes whole payloads of at most 32 KiB.
     if (!session.grants(e3ap_capability::fragmentation) &&
-        indication.payload.size() > e3ap_asn1_codec::maximum_payload_bytes) {
+        indication.payload.size() >
+            std::min<std::size_t>(e3ap_asn1_codec::maximum_payload_bytes, whole_payload_bytes)) {
       indications_not_representable.fetch_add(1, std::memory_order_relaxed);
       count_indication_dropped(subscription);
       return false;
@@ -1929,6 +2229,15 @@ struct e3ap_sctp_server::implementation {
   std::atomic<uint64_t>                    xapp_control_responses_unmatched{0};
   std::atomic<uint64_t>                    xapp_controls_unanswered{0};
   std::atomic<uint32_t>                    live_subscriptions{0};
+  std::atomic<uint64_t>                    authorization_refusals{0};
+  /// The functions as the authority policy sees them, with what of them is protected.
+  std::vector<ocudu::ran_functions::served_function> served;
+  /// Identity of each association that completed setup.
+  std::map<uint64_t, std::string> live_identities;
+  /// Sessions that the data channel holds a token or a connection of, by association.
+  std::map<uint64_t, dapp_session*> channel_sessions;
+  /// Largest payload sent whole to a peer without the fragmentation capability.
+  uint32_t whole_payload_bytes{e3ap_maximum_fragment_bytes};
 };
 
 // ---------------------------------------------------------------------------
@@ -1941,6 +2250,19 @@ void e3ap_sctp_server::on_opened(sctp_association& association)
   session->association_id = association.id();
   session->opened_ns      = monotonic_ns();
   session->peer_address   = association.peer_address();
+  session->identity       = association.identity();
+  if (session->identity.kind == ocudu::ran_functions::identity_kind::none && !session->peer_address.empty()) {
+    session->identity.interface = ocudu::ran_functions::control_interface::e3;
+    session->identity.kind      = ocudu::ran_functions::identity_kind::address;
+    session->identity.address   = session->peer_address;
+  }
+  try {
+    // The row of the identity is listed in the inventory from its first audit record on.
+    session->counters = ocudu::ran_functions::function_counter_table::instance().open_peer(
+        ocudu::ran_functions::counted_interface::e3, session->identity.key());
+  } catch (...) {
+    // Without its counters the association still serves; its audit records are still written.
+  }
   if (state->config.zmq) {
     session->shared_pdu_ids = &state->zmq_pdu_ids;
     // A ZMQ link speaks the one encoding its configuration names.
@@ -2090,6 +2412,25 @@ void e3ap_sctp_server::on_message(sctp_association& association, ocudu::span<con
       decoded.value->message);
 }
 
+void e3ap_sctp_server::on_refused(const ran_functions::peer_identity& peer,
+                                  const std::string&                  reason,
+                                  ran_functions::audit_refusal        kind)
+{
+  try {
+    ocudu::ran_functions::audit_record record;
+    record.event     = ocudu::ran_functions::audit_event::association_refused;
+    record.interface = ocudu::ran_functions::control_interface::e3;
+    record.refusal   = kind;
+    ocudu::ran_functions::audit_record::set_text(record.peer, peer.describe());
+    ocudu::ran_functions::audit_record::set_text(record.detail, reason);
+    auto counters = ocudu::ran_functions::function_counter_table::instance().open_peer(
+        ocudu::ran_functions::counted_interface::e3, peer.key());
+    ocudu::ran_functions::audit_log::instance().record_for(counters.get(), record);
+  } catch (...) {
+    // The refusal stands whether or not it is recorded.
+  }
+}
+
 void e3ap_sctp_server::on_closed(sctp_association& association)
 {
   auto* session = state->session_of(association);
@@ -2098,6 +2439,16 @@ void e3ap_sctp_server::on_closed(sctp_association& association)
   }
   state->open_sessions.fetch_sub(1, std::memory_order_relaxed);
   state->live_instances.erase(session->association_id);
+  state->live_identities.erase(session->association_id);
+  if (session->setup_done) {
+    state->audit_session(*session,
+                         ocudu::ran_functions::audit_event::association_down,
+                         true,
+                         0,
+                         0,
+                         0,
+                         session->released ? "released" : "closed");
+  }
   state->drop_queued_xapp_controls(*session);
   state->abandon_awaited_xapp_answers(*session);
   // A dApp that vanished without a release keeps its identifiers for a while under its instance,
@@ -2126,6 +2477,7 @@ void e3ap_sctp_server::on_closed(sctp_association& association)
   if (session->setup_done && !(keep && session->dapp_instance)) {
     state->release_dapp_id(*session);
   }
+  state->channel_sessions.erase(session->association_id);
   if (state->channel != nullptr) {
     state->channel->close_peer(session->association_id);
   }
@@ -2263,9 +2615,21 @@ e3ap_sctp_server_create_result e3ap_sctp_server::create(management_service*     
     config.transport.nof_streams         = std::max<uint16_t>(config.transport.nof_streams, 2);
     config.transport.maximum_message_bytes =
         std::max<std::size_t>(config.transport.maximum_message_bytes, e3ap_asn1_codec::maximum_pdu_bytes);
+    uint32_t whole_payload_bytes = e3ap_maximum_fragment_bytes;
+    if (config.transport.dtls) {
+      // A DTLS association carries messages of at most sctp_dtls_maximum_message_bytes: fragments and whole payloads
+      // leave room for the E3AP envelope.
+      config.fragment_bytes = std::min(config.fragment_bytes, e3ap_dtls_fragment_bytes);
+      whole_payload_bytes   = e3ap_dtls_fragment_bytes;
+      // The queue holds one object of the largest size in the smaller fragments.
+      config.transport.maximum_queued_messages = std::max<std::size_t>(
+          config.transport.maximum_queued_messages,
+          (config.maximum_payload_bytes + config.fragment_bytes - 1) / config.fragment_bytes + 64);
+    }
 
     auto state = std::make_unique<implementation>(std::move(config), std::move(connections));
-    const uint64_t seed = monotonic_ns();
+    state->whole_payload_bytes = whole_payload_bytes;
+    const uint64_t seed        = monotonic_ns();
     std::memcpy(state->ran_instance.bytes.data(), "OCUDUE3A", 8);
     std::memcpy(state->ran_instance.bytes.data() + 8, &seed, sizeof(seed));
     {
@@ -2343,13 +2707,47 @@ e3ap_sctp_server_create_result e3ap_sctp_server::create(management_service*     
       state->supported_capabilities.set(e3ap_capability::radio_time);
     }
     if (state->config.data_channel_enabled) {
-      auto channel = e3_data_channel::create(state->config.data_channel);
+      auto channel_config       = state->config.data_channel;
+      channel_config.on_refused = [owner = state.get()](uint64_t association_id, const char* reason) {
+        const auto found = owner->channel_sessions.find(association_id);
+        if (found != owner->channel_sessions.end()) {
+          owner->audit_session(*found->second,
+                               ocudu::ran_functions::audit_event::data_channel_refused,
+                               false,
+                               0,
+                               0,
+                               0,
+                               reason,
+                               std::nullopt,
+                               std::nullopt,
+                               ocudu::ran_functions::audit_refusal::data_channel);
+        }
+      };
+      auto channel = e3_data_channel::create(std::move(channel_config));
       if (!channel.first) {
         return {nullptr, "E3 data channel: " + channel.second};
       }
       state->channel = std::move(channel.first);
       state->supported_capabilities.set(e3ap_capability::data_channel);
       state->supported_capabilities.set(e3ap_capability::by_reference);
+    }
+    // What of the functions the authority policy protects: the management function is the operator's (decision
+    // G-12), and the message copies carry UE identities and NAS messages.
+    for (const auto& function : state->functions) {
+      ocudu::ran_functions::served_function item;
+      item.id   = function->definition().ran_function_identifier;
+      item.name = function->definition().ran_function_name;
+      if (item.id == state->config.ran_function_ids.management) {
+        item.operator_only = true;
+      }
+      if (item.id == state->config.ran_function_ids.ran_events) {
+        item.protected_telemetry.push_back(static_cast<uint16_t>(ran_events_stream::msg_copy));
+      }
+      if (item.id == state->config.ran_function_ids.rc) {
+        // E2SM-RC REPORT style 1, Message Copy.
+        item.protected_telemetry.push_back(1);
+      }
+      state->served.push_back(std::move(item));
     }
     auto server    = std::unique_ptr<e3ap_sctp_server>(new e3ap_sctp_server(std::move(state)));
     if (server->state->config.zmq) {
@@ -2430,6 +2828,7 @@ e3ap_sctp_server_metrics e3ap_sctp_server::metrics() const noexcept
     result.transport = state->zmq_transport->metrics();
   }
   result.setups_completed          = state->setups_completed.load(std::memory_order_relaxed);
+  result.authorization_refusals             = state->authorization_refusals.load(std::memory_order_relaxed);
   result.setups_rejected           = state->setups_rejected.load(std::memory_order_relaxed);
   result.subscriptions_created     = state->subscriptions_created.load(std::memory_order_relaxed);
   result.subscriptions_removed     = state->subscriptions_removed.load(std::memory_order_relaxed);

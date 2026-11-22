@@ -112,6 +112,8 @@ struct peer_state {
   std::optional<token_type> token;
   /// End of the validity of the token. Absent for the token of a resumption.
   std::optional<clock_type::time_point> token_expiry;
+  /// User that the connection of the dApp must run as, beyond the rule of the channel.
+  std::optional<uid_t> required_uid;
   /// Socket of the authenticated connection, or -1.
   int connection{-1};
   /// Regions granted, in the order of the grants.
@@ -379,6 +381,18 @@ struct e3_data_channel::implementation {
     }
   }
 
+  /// Tells the agent that the connection of the dApp of an association was refused.
+  void notify_refused(uint64_t association_id, const char* reason) noexcept
+  {
+    if (config.on_refused) {
+      try {
+        config.on_refused(association_id, reason);
+      } catch (...) {
+        // The refusal stands whether or not the agent hears of it.
+      }
+    }
+  }
+
   void refuse_hello(connection_state& connection) noexcept
   {
     tokens_refused.fetch_add(1, std::memory_order_relaxed);
@@ -399,9 +413,23 @@ struct e3_data_channel::implementation {
         match = it;
       }
     }
-    if (match == peers.end() || hello.reserved != 0 || hello.dapp_identifier != match->second.dapp_id ||
+    if (match == peers.end()) {
+      refuse_hello(connection);
+      return;
+    }
+    const uint64_t association_id = match->first;
+    if (hello.reserved != 0 || hello.dapp_identifier != match->second.dapp_id ||
         (match->second.token_expiry && now >= *match->second.token_expiry)) {
       refuse_hello(connection);
+      notify_refused(association_id, "data channel token expired or presented for another dApp identifier");
+      return;
+    }
+    if (match->second.required_uid && connection.credentials.uid != *match->second.required_uid) {
+      // The token is right and the process is not the one that the role of the dApp names.
+      credentials_refused.fetch_add(1, std::memory_order_relaxed);
+      tokens_refused.fetch_sub(1, std::memory_order_relaxed);
+      refuse_hello(connection);
+      notify_refused(association_id, "data channel connection runs as a user that the role of the dApp does not name");
       return;
     }
     auto& peer = match->second;
@@ -676,7 +704,8 @@ int e3_data_channel::event_descriptor() const noexcept
   return state->poller.value();
 }
 
-std::optional<management::identifier> e3_data_channel::issue_token(uint64_t association_id, uint16_t dapp_id) noexcept
+std::optional<management::identifier>
+e3_data_channel::issue_token(uint64_t association_id, uint16_t dapp_id, std::optional<uid_t> required_uid) noexcept
 {
   token_type token{};
   if (!state->listener.is_open() || !random_token(token)) {
@@ -688,6 +717,7 @@ std::optional<management::identifier> e3_data_channel::issue_token(uint64_t asso
       state->close_connection(peer.connection, OCUDU_E3_DATA_CHANNEL_BYE_SESSION_ENDED);
     }
     peer.dapp_id      = dapp_id;
+    peer.required_uid = required_uid;
     peer.token        = token;
     peer.token_expiry = clock_type::now() + state->config.token_lifetime;
   } catch (...) {

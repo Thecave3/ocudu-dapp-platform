@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: BSD-3-Clause-Clear
 
 #include "dapp_config_cli11_schema.h"
+#include "apps/helpers/network/authority_cli11_schema.h"
 #include "ocudu/ran/resource_block.h"
 #include "ocudu/support/cli11_utils.h"
 #include "ocudu/support/config_parsers.h"
@@ -269,6 +270,43 @@ void configure_e3ap_sctp(CLI::App& app, std::optional<dapp_e3ap_sctp_config>& co
              "Memory of the shared regions that one dApp may hold, in MiB")
       ->capture_default_str()
       ->check(CLI::Range(1U, 1024U));
+}
+
+void configure_e3ap_dtls(CLI::App& app, dapp_e3ap_security_config& security)
+{
+  security.dtls.emplace();
+  auto& dtls = *security.dtls;
+  add_option(app, "--certificate", dtls.certificate, "Certificate of the gNB, PEM")->required();
+  add_option(app, "--private_key", dtls.private_key, "Private key of the gNB, PEM")->required();
+  add_option(app, "--ca_certificates", dtls.ca_certificates, "Authorities that sign the certificates of the dApps, PEM")
+      ->required();
+  app.add_option_function<uint32_t>(
+         "--handshake_timeout_ms",
+         [&dtls](uint32_t value) { dtls.handshake_timeout = std::chrono::milliseconds(value); },
+         "Time that a new association has to complete the DTLS handshake")
+      ->default_str(std::to_string(dtls.handshake_timeout.count()))
+      ->check(CLI::Range(100U, 60000U));
+}
+
+void configure_e3ap_security(CLI::App& app, dapp_e3ap_security_config& security)
+{
+  add_option(app,
+             "--bypass",
+             security.bypass,
+             "Turn the roles off: every dApp holds every function, the management function and the message copies "
+             "included. For tests only")
+      ->capture_default_str();
+  add_option(
+      app, "--isolate_regions", security.isolate_regions, "Per-dApp shared regions: auto (on with roles), on, off")
+      ->transform(CLI::CheckedTransformer(
+          std::map<std::string, dapp_region_isolation>{{"auto", dapp_region_isolation::automatic},
+                                                       {"on", dapp_region_isolation::on},
+                                                       {"off", dapp_region_isolation::off}}))
+      ->default_str("auto");
+  configure_cli11_authority_args(app, security.authority);
+  CLI::App* dtls =
+      add_subcommand(app, "dtls", "DTLS over SCTP with mutual authentication on the E3AP endpoint")->configurable();
+  configure_e3ap_dtls(*dtls, security);
 }
 
 void configure_sensing_slots(CLI::App& app, std::optional<dapp_sensing_slots_config>& config)
@@ -627,6 +665,9 @@ void ocudu::app_services::configure_cli11_with_dapp_service_config_schema(CLI::A
   configure_portable_e3_data(*portable, config->portable_e3_data);
   CLI::App* e3ap = add_subcommand(*dapp, "e3ap_sctp", "E3AP-OCUDU-V1 endpoint over SCTP")->configurable();
   configure_e3ap_sctp(*e3ap, config->e3ap_sctp);
+  CLI::App* e3ap_security =
+      add_subcommand(*e3ap, "security", "Authentication, roles and isolation of the dApps")->configurable();
+  configure_e3ap_security(*e3ap_security, config->e3ap_sctp->security);
   CLI::App* sensing =
       add_subcommand(*dapp, "sensing_slots", "Uplink slots kept for spectrum sensing (no new PUSCH, the E3 spectrum)")
           ->configurable();
@@ -657,6 +698,12 @@ void ocudu::app_services::autoderive_dapp_service_config_after_parsing(CLI::App&
   if (e3ap->count_all() == 0) {
     config->e3ap_sctp.reset();
     e3ap->disabled();
+  } else {
+    // DTLS exists only when its block is given.
+    CLI::App* dtls = e3ap->get_subcommand("security")->get_subcommand("dtls");
+    if (dtls->count_all() == 0) {
+      config->e3ap_sctp->security.dtls.reset();
+    }
   }
   CLI::App* sensing = dapp->get_subcommand("sensing_slots");
   if (sensing->count_all() == 0) {

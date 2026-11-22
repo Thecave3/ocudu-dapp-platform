@@ -12,6 +12,9 @@
 #include "ocudu/support/io/io_broker_factory.h"
 #include <condition_variable>
 #include <gtest/gtest.h>
+#ifdef OCUDU_HAVE_OPENSSL_DTLS
+#include "test_pki.h"
+#endif
 #include <mutex>
 
 using namespace ocudu;
@@ -270,14 +273,45 @@ TEST_P(sctp_network_link_test, multi_client_send_data)
   }
 }
 
+// Over DTLS a PDU is at most 9100 bytes, the bound of the DTLS session: a longer one is refused whole in both
+// directions, and the association goes on. The E2 agent meets this bound when its transport is DTLS.
+TEST_P(sctp_network_link_test, dtls_refuses_a_pdu_beyond_its_bound_and_keeps_the_association)
+{
+  if (not GetParam().dtls_enabled) {
+    GTEST_SKIP() << "DTLS only";
+  }
+  for (auto& assoc : client_associations) {
+    EXPECT_FALSE(assoc.second->client_sender->on_new_sdu(create_data(0, 9101)));
+    ASSERT_TRUE(assoc.second->client_sender->on_new_sdu(create_data(0, 9100)));
+    ASSERT_TRUE(assoc.second->client_sender->on_new_sdu(create_data(0, 10)));
+  }
+  for (auto& assoc : server_associations) {
+    byte_buffer pdu;
+    ASSERT_TRUE(assoc.second->recv_data.pop_blocking(pdu));
+    EXPECT_EQ(pdu.length(), 9100U);
+    ASSERT_TRUE(assoc.second->recv_data.pop_blocking(pdu));
+    EXPECT_EQ(pdu.length(), 10U);
+    EXPECT_FALSE(assoc.second->server_sender->on_new_sdu(create_data(0, 9101)));
+    ASSERT_TRUE(assoc.second->server_sender->on_new_sdu(create_data(0, 9100)));
+  }
+  for (auto& assoc : client_associations) {
+    byte_buffer pdu;
+    ASSERT_TRUE(assoc.second->recv_data.pop_blocking(pdu));
+    EXPECT_EQ(pdu.length(), 9100U);
+  }
+}
+
 #ifdef OCUDU_HAVE_OPENSSL_DTLS
-INSTANTIATE_TEST_SUITE_P(sctp_multi_client_test,
-                         sctp_network_link_test,
-                         ::testing::Values(test_params{true, 1},
-                                           test_params{false, 1},
-                                           test_params{false, 4},
-                                           test_params{false, 8},
-                                           test_params{false, 32}));
+// The DTLS case needs SCTP-AUTH (net.sctp.auth_enable=1), which hosts keep off unless they use DTLS.
+static std::vector<test_params> link_test_params()
+{
+  std::vector<test_params> params = {{false, 1}, {false, 4}, {false, 8}, {false, 32}};
+  if (test_helpers::sctp_auth_enabled()) {
+    params.insert(params.begin(), test_params{true, 1});
+  }
+  return params;
+}
+INSTANTIATE_TEST_SUITE_P(sctp_multi_client_test, sctp_network_link_test, ::testing::ValuesIn(link_test_params()));
 #else
 INSTANTIATE_TEST_SUITE_P(
     sctp_multi_client_test,

@@ -32,6 +32,8 @@ if (OPENSSL_HAS_DTLS_SCTP)
         target_compile_definitions(sctp_network_gateway_test PRIVATE
             OCUDU_HAVE_OPENSSL_DTLS=1
         )
+        # The DTLS cases run only where SCTP-AUTH is on (test_helpers::sctp_auth_enabled).
+        target_link_libraries(sctp_network_gateway_test ocudu_test_pki)
 
         set(SCTP_CERTS
             "${SCTP_CERT_DIR}/ca.key"
@@ -59,6 +61,12 @@ if (OPENSSL_HAS_DTLS_SCTP)
         )
         add_custom_target(sctp_dtls_certs DEPENDS ${SCTP_CERTS})
         add_dependencies(sctp_network_gateway_test sctp_dtls_certs)
+
+        # Mutual authentication between the gateway client (the E2 transport) and server, with the test authorities.
+        add_executable(sctp_dtls_peer_auth_test sctp_dtls_peer_auth_test.cpp)
+        target_link_libraries(sctp_dtls_peer_auth_test ocudu_gateway ocudu_support ocudulog ocudu_test_pki gtest gtest_main)
+        target_include_directories(sctp_dtls_peer_auth_test PRIVATE ${CMAKE_SOURCE_DIR})
+        gtest_discover_tests(sctp_dtls_peer_auth_test PROPERTIES "LABELS;sctp;dtls")
 endif()
 
 add_executable(udp_network_gateway_test udp_network_gateway_test.cpp)

@@ -7,6 +7,43 @@
 using namespace ocudu;
 using namespace ocudu::ran_functions;
 
+void peer_counter::count(const audit_record& record) noexcept
+{
+  if (record.peer_id != 0) {
+    peer_id.store(record.peer_id, std::memory_order_relaxed);
+  }
+  if (record.association != 0) {
+    association.store(record.association, std::memory_order_relaxed);
+  }
+  switch (record.event) {
+    case audit_event::association_up:
+      associations_up.fetch_add(1, std::memory_order_relaxed);
+      break;
+    case audit_event::association_down:
+      associations_down.fetch_add(1, std::memory_order_relaxed);
+      break;
+    case audit_event::association_refused:
+      associations_refused.fetch_add(1, std::memory_order_relaxed);
+      break;
+    case audit_event::control_refused:
+      controls_refused.fetch_add(1, std::memory_order_relaxed);
+      break;
+    case audit_event::control:
+      controls_admitted.fetch_add(1, std::memory_order_relaxed);
+      break;
+    case audit_event::subscription_refused:
+    case audit_event::data_channel_refused:
+      break;
+  }
+  if (record.is_refusal()) {
+    const auto kind = static_cast<size_t>(record.refusal);
+    refusals[kind < nof_audit_refusals ? kind : 0].fetch_add(1, std::memory_order_relaxed);
+    last_refusal_utc_ns.store(record.utc_ns, std::memory_order_relaxed);
+  }
+  // Last: a row is listed once a record is counted in full.
+  nof_records.fetch_add(1, std::memory_order_release);
+}
+
 function_counter_table& function_counter_table::instance()
 {
   static function_counter_table table;
@@ -75,4 +112,59 @@ void function_counter_table::clear_controls()
 {
   std::lock_guard<std::mutex> lock(mutex);
   controls.clear();
+}
+
+std::shared_ptr<peer_counter> function_counter_table::open_peer(counted_interface  interface,
+                                                                const std::string& identity)
+{
+  std::lock_guard<std::mutex> lock(mutex);
+  auto                        found = std::find_if(peers.begin(), peers.end(), [&](const peer_row& row) {
+    return row.interface == interface and row.identity == identity;
+  });
+  if (found != peers.end()) {
+    return found->counter;
+  }
+  if (peers.size() >= maximum_peer_rows) {
+    auto unheld =
+        std::find_if(peers.begin(), peers.end(), [](const peer_row& row) { return row.counter.use_count() == 1; });
+    peers.erase(unheld != peers.end() ? unheld : peers.begin());
+  }
+  peers.push_back({interface, identity, std::make_shared<peer_counter>()});
+  return peers.back().counter;
+}
+
+std::vector<peer_counter_record> function_counter_table::peer_snapshot() const
+{
+  std::vector<peer_counter_record> rows;
+  std::lock_guard<std::mutex>      lock(mutex);
+  rows.reserve(peers.size());
+  for (const peer_row& row : peers) {
+    const peer_counter& counter = *row.counter;
+    if (counter.nof_records.load(std::memory_order_acquire) == 0) {
+      // A peer that no record names, such as one that connected and said nothing, is not listed.
+      continue;
+    }
+    peer_counter_record record;
+    record.interface            = row.interface;
+    record.identity             = row.identity;
+    record.peer_id              = counter.peer_id.load(std::memory_order_relaxed);
+    record.association          = counter.association.load(std::memory_order_relaxed);
+    record.associations_up      = counter.associations_up.load(std::memory_order_relaxed);
+    record.associations_down    = counter.associations_down.load(std::memory_order_relaxed);
+    record.associations_refused = counter.associations_refused.load(std::memory_order_relaxed);
+    for (size_t kind = 0; kind != nof_audit_refusals; ++kind) {
+      record.refusals[kind] = counter.refusals[kind].load(std::memory_order_relaxed);
+    }
+    record.controls_admitted   = counter.controls_admitted.load(std::memory_order_relaxed);
+    record.controls_refused    = counter.controls_refused.load(std::memory_order_relaxed);
+    record.last_refusal_utc_ns = counter.last_refusal_utc_ns.load(std::memory_order_relaxed);
+    rows.push_back(std::move(record));
+  }
+  return rows;
+}
+
+void function_counter_table::clear_peers()
+{
+  std::lock_guard<std::mutex> lock(mutex);
+  peers.clear();
 }

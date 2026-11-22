@@ -296,7 +296,9 @@ sctp_network_client_impl::connect(std::unique_ptr<sctp_association_sdu_notifier>
   if (OCUDU_DTLS_SCTP_SUPPORT and node_cfg.dtls_cfg.has_value()) {
     dtls_ctxt = create_dtls_context(*node_cfg.dtls_cfg);
     if (not dtls_ctxt->init(socket.fd().value())) {
-      report_error("Could not initialize DTLS context in SCTP gateway. if={}", node_cfg.if_name);
+      report_error("Could not initialize DTLS context in SCTP gateway. if={}. Check the certificate, key and CA files, "
+                   "and that net.sctp.auth_enable=1 (SCTP-AUTH, which DTLS over SCTP needs)",
+                   node_cfg.if_name);
     }
     logger.debug("Created DTLS context. if={} cert={}", node_cfg.if_name, node_cfg.dtls_cfg->cert_filename);
   }
@@ -378,7 +380,19 @@ sctp_network_client_impl::connect(std::unique_ptr<sctp_association_sdu_notifier>
                 fmt::format("{}", fmt::join(established_addrs, ", ")));
   }
 
-  dtls_connect();
+  if (not dtls_connect()) {
+    // The peer is not authenticated: no connection for the upper layers, and the association goes with the socket.
+    {
+      std::unique_lock<std::mutex> lock(connection_mutex);
+      server_addr = {};
+      shutdown_received.reset();
+    }
+    ssl.reset();
+    socket.close();
+    recv_handler.reset();
+    handle_connect_failure("DTLS handshake failed");
+    return nullptr;
+  }
 
   // Register the socket in the IO broker.
   socket.release();
@@ -526,8 +540,24 @@ void sctp_network_client_impl::receive_dtls()
 
   expected<byte_buffer, dtls_ssl_read_error> plain = ssl->receive();
   if (not plain.has_value()) {
-    logger.warning("DTLS receive returned error. err={}", plain.error());
-    return;
+    if (shutdown_received == nullptr) {
+      // An SCTP notification that the read handed over has already ended the connection.
+      return;
+    }
+    switch (plain.error()) {
+      case dtls_ssl_read_error::would_block:
+        return;
+      case dtls_ssl_read_error::shutdown:
+        // The server sent close_notify: the next events of the socket, up to the end of the association, are read
+        // without DTLS.
+        handle_connection_shutdown("Server closed the DTLS session");
+        return;
+      default:
+        // The session failed, and OpenSSL reads nothing more from it, not even the SCTP notifications that would end
+        // the association: end it here, or the socket stays readable and this read fails forever.
+        handle_connection_terminated(fmt::format("DTLS receive failed. err={}", plain.error()));
+        return;
+    }
   }
 
   recv_handler->on_new_sdu(std::move(plain.value()));
@@ -567,17 +597,16 @@ void sctp_network_client_impl::handle_connection_shutdown(const char* cause)
   }
 }
 
-void sctp_network_client_impl::dtls_connect()
+bool sctp_network_client_impl::dtls_connect()
 {
   if (ssl_enabled) {
     ssl = create_dtls_ssl(dtls_ssl_config{dtls_mode::client, 0}, {*dtls_ctxt, *this});
     if (not ssl->init(socket.fd().value())) {
       logger.error("{} assoc={}: Could not initialize DTLS context for new association", node_cfg.if_name, 0);
-      /// Remove association as if it was lost. Do it directly, as we are running in the app executor already.
-      handle_connection_shutdown("DTLS initialization error");
-      return;
+      return false;
     }
   }
+  return true;
 }
 
 void sctp_network_client_impl::handle_connection_terminated(const std::string& cause)

@@ -150,6 +150,9 @@ expected<byte_buffer, dtls_ssl_read_error> openssl_dtls_ssl::receive()
   if (ret <= 0) {
     int           saved_errno = errno;
     unsigned long ssl_error   = SSL_get_error(ssl, ret);
+    if (ssl_error == SSL_ERROR_WANT_READ || ssl_error == SSL_ERROR_WANT_WRITE) {
+      return make_unexpected(dtls_ssl_read_error::would_block);
+    }
     if (ssl_error == SSL_ERROR_ZERO_RETURN) {
       logger.debug("SSL_read returned SSL_ERROR_ZERO_RETURN, SSL_get_error={}", openssl_error{ssl_error});
       return make_unexpected(dtls_ssl_read_error::shutdown);

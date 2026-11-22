@@ -129,6 +129,20 @@ bool validate_sctp_carriers(const dapp_service_config& config)
       fmt::print("E3AP SCTP requires the portable_e3_data store.\n");
       return false;
     }
+    const auto& security = e3ap.security;
+    if (!security.authority.roles.empty() || !security.authority.bindings.empty() ||
+        !security.authority.default_role.empty()) {
+      auto policy = ocudu::ran_functions::authority_policy::create(security.authority);
+      if (!policy) {
+        fmt::print("dapp.e3ap_sctp.security: {}.\n", policy.error());
+        return false;
+      }
+    }
+    if (security.dtls && (security.dtls->certificate.empty() || security.dtls->private_key.empty() ||
+                          security.dtls->ca_certificates.empty())) {
+      fmt::print("dapp.e3ap_sctp.security.dtls needs certificate, private_key and ca_certificates.\n");
+      return false;
+    }
   }
   if (config.sensing_slots) {
     const auto& schedule = config.sensing_slots->schedule;

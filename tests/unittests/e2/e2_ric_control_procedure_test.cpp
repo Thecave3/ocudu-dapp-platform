@@ -14,6 +14,8 @@
 #include "lib/e2/procedures/e2ap_ric_control_procedure.h"
 #include "tests/unittests/e2/common/e2_test_helpers.h"
 #include "ocudu/asn1/asn1_openapi_codec.h"
+#include "ocudu/ran_functions/audit_log.h"
+#include "ocudu/ran_functions/function_counters.h"
 #include "ocudu/support/async/async_test_utils.h"
 #include "ocudu/support/executors/manual_task_worker.h"
 #include "ocudu/support/test_utils.h"
@@ -754,8 +756,7 @@ TEST_F(e2_test_setup, a_cqi_table_configuration_reaches_the_du_as_the_mcs_table_
   // Table 4 (1024QAM) is valid but has no MCS table in the DU.
   e2->handle_message(generate_ric_control_request_rc(test_logger, 2, 5, {{cqi::table, make_int_ran_param_value(4)}}));
   ASSERT_TRUE(is_ric_control_failure(e2_client->last_tx_e2_pdu));
-  EXPECT_EQ(get_ric_request_cause(e2_client->last_tx_e2_pdu),
-            asn1::e2ap::cause_ric_request_e::ctrl_failed_to_execute);
+  EXPECT_EQ(get_ric_request_cause(e2_client->last_tx_e2_pdu), asn1::e2ap::cause_ric_request_e::ctrl_failed_to_execute);
   EXPECT_EQ(du_rc_param_configurator->rrc_changes.size(), 3U);
   e2->handle_e2_disconnection_request();
 }
@@ -801,11 +802,11 @@ TEST_F(e2_test_setup, a_ue_rrc_control_needs_a_gnb_du_ue_id_and_its_own_ran_para
   e2->handle_message(generate_ric_control_request_rc(test_logger, 2, 2, {{77, make_int_ran_param_value(40)}}));
   ASSERT_TRUE(is_ric_control_failure(e2_client->last_tx_e2_pdu));
   // A parameter twice.
-  e2->handle_message(generate_ric_control_request_rc(test_logger,
-                                                     2,
-                                                     2,
-                                                     {{sr::periodicity, make_int_ran_param_value(40)},
-                                                      {sr::periodicity, make_int_ran_param_value(80)}}));
+  e2->handle_message(generate_ric_control_request_rc(
+      test_logger,
+      2,
+      2,
+      {{sr::periodicity, make_int_ran_param_value(40)}, {sr::periodicity, make_int_ran_param_value(80)}}));
   ASSERT_TRUE(is_ric_control_failure(e2_client->last_tx_e2_pdu));
   EXPECT_TRUE(du_rc_param_configurator->rrc_changes.empty());
   e2->handle_e2_disconnection_request();
@@ -828,8 +829,7 @@ TEST_F(e2_test_setup, a_handover_to_a_cell_of_another_gnb_goes_through_xn_or_ng)
   cu_rc_param_configurator->inter_cu_handover_accepted = false;
   e2->handle_message(generate_ric_control_request_style3_action1(test_logger, plmn.to_bytes(), {plmn.to_bytes()}));
   ASSERT_TRUE(is_ric_control_failure(e2_client->last_tx_e2_pdu));
-  EXPECT_EQ(get_ric_request_cause(e2_client->last_tx_e2_pdu),
-            asn1::e2ap::cause_ric_request_e::ctrl_failed_to_execute);
+  EXPECT_EQ(get_ric_request_cause(e2_client->last_tx_e2_pdu), asn1::e2ap::cause_ric_request_e::ctrl_failed_to_execute);
   e2->handle_e2_disconnection_request();
 }
 
@@ -885,8 +885,7 @@ TEST_F(e2_test_setup, an_rrc_connection_release_that_cannot_be_served_is_refused
   cu_rc_param_configurator->release_accepted = false;
   e2->handle_message(generate_ric_control_request_rc(test_logger, 4, 4, {}, /*gnb_ue_id=*/true));
   ASSERT_TRUE(is_ric_control_failure(e2_client->last_tx_e2_pdu));
-  EXPECT_EQ(get_ric_request_cause(e2_client->last_tx_e2_pdu),
-            asn1::e2ap::cause_ric_request_e::ctrl_failed_to_execute);
+  EXPECT_EQ(get_ric_request_cause(e2_client->last_tx_e2_pdu), asn1::e2ap::cause_ric_request_e::ctrl_failed_to_execute);
   e2->handle_e2_disconnection_request();
 }
 
@@ -1955,4 +1954,218 @@ TEST(e2sm_ccc_subscription_test, definition_with_an_invalid_value_is_refused_and
     }
   }
   ASSERT_GT(nof_checked, 0);
+}
+
+namespace {
+
+/// Authority of a RIC whose role grants RAN function 3 (E2SM-RC) with the given CONTROL styles.
+e2_ric_authority rc_styles_authority(std::vector<uint16_t> styles)
+{
+  ran_functions::authority_config config;
+  ran_functions::role_config      role;
+  role.name = "ric";
+  role.functions.push_back({3, {}, false, {}, false, std::move(styles)});
+  config.roles                        = {role};
+  config.default_role                 = "ric";
+  auto                         policy = ran_functions::authority_policy::create(config);
+  ran_functions::peer_identity ric;
+  ric.interface                                            = ran_functions::control_interface::e2;
+  ric.kind                                                 = ran_functions::identity_kind::address;
+  ric.address                                              = "192.0.2.1";
+  const std::vector<ran_functions::served_function> served = {{2, "ORAN-E2SM-KPM", false, {}, {}},
+                                                              {3, "ORAN-E2SM-RC", false, {1}, {}}};
+  return {*policy->resolve(ric, served), ric.describe() + " role=ric"};
+}
+
+/// The audit records of the E2 interface since a time.
+std::vector<ran_functions::audit_record> e2_audit_since(uint64_t since_ns)
+{
+  auto& log = ran_functions::audit_log::instance();
+  log.flush();
+  std::vector<ran_functions::audit_record> found;
+  for (const auto& record : log.recent()) {
+    if (record.interface == ran_functions::control_interface::e2 && record.utc_ns >= since_ns) {
+      found.push_back(record);
+    }
+  }
+  return found;
+}
+
+uint64_t utc_now_ns()
+{
+  return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::system_clock::now().time_since_epoch())
+      .count();
+}
+
+} // namespace
+
+TEST_F(e2_test_setup, a_ric_whose_role_lacks_the_control_style_is_refused_and_audited)
+{
+  const uint64_t   start       = utc_now_ns();
+  e2_ric_authority authority   = rc_styles_authority({3});
+  e2_message       request_msg = generate_ric_control_request_style2_action6(test_logger, make_rrm_policy_ratio_list());
+  e2_message       sent;
+  dummy_e2_tx_pdu_notifier notifier(sent, []() {});
+  e2_ric_control_request   request;
+  request.request    = request_msg.pdu.init_msg().value.ric_ctrl_request();
+  async_task<void> t = launch_async<e2ap_ric_control_procedure>(request, notifier, *e2sm_mngr, test_logger, &authority);
+  lazy_task_launcher<void> launcher(t);
+  task_worker.run_pending_tasks();
+
+  ASSERT_TRUE(is_ric_control_failure(sent));
+  const auto& failure = sent.pdu.unsuccessful_outcome().value.ric_ctrl_fail();
+  ASSERT_EQ(failure->cause.type().value, asn1::e2ap::cause_c::types_opts::misc);
+  EXPECT_EQ(failure->cause.misc().value, asn1::e2ap::cause_misc_e::om_intervention);
+  EXPECT_TRUE(slice_policy->requests.empty());
+
+  const auto records = e2_audit_since(start);
+  ASSERT_EQ(records.size(), 1U);
+  EXPECT_EQ(records[0].event, ran_functions::audit_event::control_refused);
+  EXPECT_EQ(records[0].ran_function, 3U);
+  EXPECT_EQ(records[0].item, 2U);
+  EXPECT_EQ(std::string(records[0].peer.data()), "addr=192.0.2.1 role=ric");
+}
+
+TEST_F(e2_test_setup, a_ric_whose_role_grants_the_control_style_controls_and_is_audited)
+{
+  const uint64_t   start       = utc_now_ns();
+  e2_ric_authority authority   = rc_styles_authority({2});
+  e2_message       request_msg = generate_ric_control_request_style2_action6(test_logger, make_rrm_policy_ratio_list());
+  e2_message       sent;
+  dummy_e2_tx_pdu_notifier notifier(sent, []() {});
+  e2_ric_control_request   request;
+  request.request    = request_msg.pdu.init_msg().value.ric_ctrl_request();
+  async_task<void> t = launch_async<e2ap_ric_control_procedure>(request, notifier, *e2sm_mngr, test_logger, &authority);
+  lazy_task_launcher<void> launcher(t);
+  task_worker.run_pending_tasks();
+
+  ASSERT_EQ(slice_policy->requests.size(), 1U);
+  EXPECT_EQ(slice_policy->requests[0].origin.interface, ran_functions::control_interface::e2);
+  const auto records = e2_audit_since(start);
+  ASSERT_FALSE(records.empty());
+  EXPECT_EQ(records.back().event, ran_functions::audit_event::control);
+  EXPECT_EQ(records.back().item, 2U);
+}
+
+TEST_F(e2_test_setup, a_ric_whose_role_lacks_the_ran_function_cannot_subscribe)
+{
+  e2_ric_authority authority  = rc_styles_authority({2});
+  auto             restricted = std::make_unique<e2_impl>(e2_impl_dependencies{.logger         = test_logger,
+                                                                               .agent_notifier = *agent_notifier,
+                                                                               .timers         = factory,
+                                                                               .e2_client      = *e2_client,
+                                                                               .subscription_mngr = *e2_subscription_mngr,
+                                                                               .e2sm_mngr = *e2sm_mngr,
+                                                                               .task_exec = task_worker,
+                                                                               .authority = &authority});
+  restricted->handle_e2_tnl_connection_request();
+  // The authority is checked before the request is decoded any further.
+  e2_message request;
+  request.pdu.set_init_msg().load_info_obj(ASN1_E2AP_ID_RIC_SUB);
+  auto& subscription                            = request.pdu.init_msg().value.ric_sub_request();
+  subscription->ran_function_id                 = e2sm_kpm_asn1_packer::ran_func_id;
+  subscription->ric_request_id.ric_requestor_id = 1;
+  restricted->handle_message(request);
+  task_worker.run_pending_tasks();
+  const e2_message& answer = e2_client->last_tx_e2_pdu;
+  ASSERT_EQ(answer.pdu.type().value, asn1::e2ap::e2ap_pdu_c::types_opts::unsuccessful_outcome);
+  const auto& failure = answer.pdu.unsuccessful_outcome().value.ric_sub_fail();
+  EXPECT_EQ(failure->ran_function_id, e2sm_kpm_asn1_packer::ran_func_id);
+  ASSERT_EQ(failure->cause.type().value, asn1::e2ap::cause_c::types_opts::misc);
+  EXPECT_EQ(failure->cause.misc().value, asn1::e2ap::cause_misc_e::om_intervention);
+}
+
+namespace {
+
+/// The counters of a peer as the inventory lists them, if it lists the peer.
+std::optional<ran_functions::peer_counter_record> e2_peer_row(const std::string& identity)
+{
+  for (const auto& row : ran_functions::function_counter_table::instance().peer_snapshot()) {
+    if (row.interface == ran_functions::counted_interface::e2 && row.identity == identity) {
+      return row;
+    }
+  }
+  return std::nullopt;
+}
+
+/// The authority of \c rc_styles_authority, counted under an identity of its own.
+e2_ric_authority counted_rc_styles_authority(std::vector<uint16_t> styles, const std::string& identity)
+{
+  e2_ric_authority authority = rc_styles_authority(std::move(styles));
+  authority.counters =
+      ran_functions::function_counter_table::instance().open_peer(ran_functions::counted_interface::e2, identity);
+  return authority;
+}
+
+} // namespace
+
+TEST_F(e2_test_setup, the_counters_of_a_ric_move_with_its_refused_and_admitted_controls)
+{
+  const std::string identity  = "address:addr=192.0.2.10";
+  e2_ric_authority  authority = counted_rc_styles_authority({3}, identity);
+  EXPECT_FALSE(e2_peer_row(identity)) << "a RIC that no record names is not listed";
+
+  const auto run_control = [&](const e2_ric_authority& with) {
+    e2_message request_msg = generate_ric_control_request_style2_action6(test_logger, make_rrm_policy_ratio_list());
+    e2_message sent;
+    dummy_e2_tx_pdu_notifier notifier(sent, []() {});
+    e2_ric_control_request   request;
+    request.request    = request_msg.pdu.init_msg().value.ric_ctrl_request();
+    async_task<void> t = launch_async<e2ap_ric_control_procedure>(request, notifier, *e2sm_mngr, test_logger, &with);
+    lazy_task_launcher<void> launcher(t);
+    task_worker.run_pending_tasks();
+  };
+
+  const uint64_t start = utc_now_ns();
+  run_control(authority);
+  auto row = e2_peer_row(identity);
+  ASSERT_TRUE(row);
+  EXPECT_EQ(row->controls_refused, 1U);
+  EXPECT_EQ(row->controls_admitted, 0U);
+  EXPECT_EQ(row->refused(ran_functions::audit_refusal::control_not_granted), 1U);
+  EXPECT_EQ(row->refused(ran_functions::audit_refusal::function_not_granted), 0U);
+  EXPECT_GE(row->last_refusal_utc_ns, start);
+  // The audit record states the same kind.
+  const auto records = e2_audit_since(start);
+  ASSERT_FALSE(records.empty());
+  EXPECT_EQ(records.back().refusal, ran_functions::audit_refusal::control_not_granted);
+  EXPECT_NE(ran_functions::audit_log::format(records.back()).find("refusal=control_not_granted"), std::string::npos);
+
+  // A role that grants the style: the control reaches its function, under the same identity.
+  e2_ric_authority granted = counted_rc_styles_authority({2}, identity);
+  run_control(granted);
+  row = e2_peer_row(identity);
+  ASSERT_TRUE(row);
+  EXPECT_EQ(row->controls_admitted, 1U);
+  EXPECT_EQ(row->controls_refused, 1U);
+}
+
+TEST_F(e2_test_setup, the_counters_of_a_ric_count_its_association_and_a_refused_subscription)
+{
+  const std::string identity   = "address:addr=192.0.2.11";
+  e2_ric_authority  authority  = counted_rc_styles_authority({2}, identity);
+  auto              restricted = std::make_unique<e2_impl>(e2_impl_dependencies{.logger         = test_logger,
+                                                                                .agent_notifier = *agent_notifier,
+                                                                                .timers         = factory,
+                                                                                .e2_client      = *e2_client,
+                                                                                .subscription_mngr = *e2_subscription_mngr,
+                                                                                .e2sm_mngr = *e2sm_mngr,
+                                                                                .task_exec = task_worker,
+                                                                                .authority = &authority});
+  restricted->handle_e2_tnl_connection_request();
+  e2_message request;
+  request.pdu.set_init_msg().load_info_obj(ASN1_E2AP_ID_RIC_SUB);
+  auto& subscription                            = request.pdu.init_msg().value.ric_sub_request();
+  subscription->ran_function_id                 = e2sm_kpm_asn1_packer::ran_func_id;
+  subscription->ric_request_id.ric_requestor_id = 1;
+  restricted->handle_message(request);
+  task_worker.run_pending_tasks();
+
+  const auto row = e2_peer_row(identity);
+  ASSERT_TRUE(row);
+  EXPECT_EQ(row->associations_up, 1U);
+  EXPECT_EQ(row->associations_refused, 0U);
+  EXPECT_EQ(row->refused(ran_functions::audit_refusal::function_not_granted), 1U);
+  EXPECT_EQ(row->controls_admitted + row->controls_refused, 0U);
+  EXPECT_NE(row->last_refusal_utc_ns, 0U);
 }

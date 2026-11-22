@@ -6,7 +6,7 @@ target_include_directories(dapp_c_abi_compile_test PRIVATE ${PROJECT_SOURCE_DIR}
 
 set(DAPP_TEST_CATALOG ${CMAKE_CURRENT_BINARY_DIR}/catalog)
 foreach(fixture
-    valid v1_pre_profile class_a class_a_srs class_a_prach class_a_channel class_a_pucch class_b class_c class_c_srs multi optional_multi missing_query
+    valid v1_pre_profile class_a class_a_srs class_a_prach class_a_channel class_a_pucch class_a_receiver class_b class_c class_c_srs multi optional_multi missing_query
     throwing_query crashing_query hanging_query
     throwing_create crashing_prepare hanging_start throwing_worker throwing_invoke rejected_query invalid_descriptor
     executable_stack sandbox_probe)
@@ -59,12 +59,14 @@ add_executable(dapp_runtime_test
   publication_route_test.cpp
   publication_record_test.cpp
   instance_manager_test.cpp
+  instance_manager_runtime_test.cpp
   module_counter_table_test.cpp
   job_dispatcher_test.cpp
   module_loader_test.cpp
   native_preflight_test.cpp
   native_hook_registry_test.cpp
   native_instance_test.cpp
+  native_receiver_test.cpp
   pusch_route_table_test.cpp
   package_manifest_test.cpp
   package_signature_test.cpp
@@ -97,10 +99,15 @@ if (ENABLE_E3)
       e3_rc_function_test.cpp
       e3_isac_codec_test.cpp
       e3_isac_function_test.cpp
+      e3_sctp_dtls_test.cpp
       dapp_service_e3_wiring_test.cpp)
     target_link_libraries(dapp_runtime_test
       ocudu_dapp_e3_codec ocudu_dapp_e3_client ocudu_dapp_e3_local ocudu_dapp_e3ap_codec ocudu_dapp_e3_sctp
-      ocudu_e3_core_function)
+      ocudu_e3_core_function ocudu_gateway)
+    # DTLS over SCTP with test certificate authorities, when OpenSSL has SCTP support.
+    if (OPENSSL_HAS_DTLS_SCTP)
+      target_link_libraries(dapp_runtime_test ocudu_test_pki)
+    endif ()
     target_include_directories(dapp_runtime_test PRIVATE ${PROJECT_SOURCE_DIR})
     target_compile_definitions(dapp_runtime_test PRIVATE OCUDU_DAPP_TEST_LOCAL_E3=1)
 
@@ -288,6 +295,7 @@ add_dependencies(dapp_runtime_test
   dapp_class_a_prach_fixture
   dapp_class_a_channel_fixture
   dapp_class_a_pucch_fixture
+  dapp_class_a_receiver_fixture
   dapp_class_b_fixture
   dapp_class_c_fixture
   dapp_class_c_srs_fixture
@@ -372,6 +380,7 @@ target_compile_definitions(dapp_runtime_test PRIVATE
   DAPP_CLASS_A_PRACH_FIXTURE="$<TARGET_FILE:dapp_class_a_prach_fixture>"
   DAPP_CLASS_A_CHANNEL_FIXTURE="$<TARGET_FILE:dapp_class_a_channel_fixture>"
   DAPP_CLASS_A_PUCCH_FIXTURE="$<TARGET_FILE:dapp_class_a_pucch_fixture>"
+  DAPP_CLASS_A_RECEIVER_FIXTURE="$<TARGET_FILE:dapp_class_a_receiver_fixture>"
   DAPP_CLASS_B_FIXTURE="$<TARGET_FILE:dapp_class_b_fixture>"
   DAPP_CLASS_C_FIXTURE="$<TARGET_FILE:dapp_class_c_fixture>"
   DAPP_CLASS_C_SRS_FIXTURE="$<TARGET_FILE:dapp_class_c_srs_fixture>"

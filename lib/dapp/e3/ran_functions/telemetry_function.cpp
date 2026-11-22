@@ -3,6 +3,7 @@
 
 #include "telemetry_function.h"
 #include "radio_clock.h"
+#include "region_holders.h"
 #include "ocudu/dapp/e3/e3ap_codec.h"
 #include "ocudu/dapp/e3/e3ap_sctp_server.h"
 #include "ocudu/dapp/e3/shared_region.h"
@@ -965,7 +966,7 @@ public:
     uint64_t granted_us = 0;
     if (context.regions != nullptr) {
       // Every subscription by reference follows the one ring of the function, whose region the agent lends.
-      auto shared = ring.lock();
+      auto shared = rings.find(context.region_owner);
       if (!shared) {
         std::string detail;
         auto        region = context.regions->create_region(config.maximum_payload_bytes, detail);
@@ -973,7 +974,7 @@ public:
           return e3_subscription_admission::refuse(e3ap_cause::resource_exhausted, std::move(detail));
         }
         shared = std::make_shared<bulk_ring>(store, std::move(region), config.maximum_payload_bytes);
-        ring   = shared;
+        rings.set(context.region_owner, shared);
       }
       created->follow(std::move(shared), context.minimum_by_reference_bytes);
     }
@@ -1085,7 +1086,7 @@ private:
   radio_clock                          clock;
   e3ap_ran_function_definition         function;
   /// Ring of the subscriptions by reference. It lives while one of them does.
-  std::weak_ptr<bulk_ring> ring;
+  region_holders<bulk_ring> rings;
 };
 
 } // namespace

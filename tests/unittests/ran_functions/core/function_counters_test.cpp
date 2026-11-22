@@ -89,3 +89,130 @@ TEST(function_counters, the_rows_of_controls_are_bounded)
   ASSERT_EQ(rows.size(), function_counter_table::maximum_control_rows);
   EXPECT_EQ(rows.front().key.peer, 5U);
 }
+
+namespace {
+
+audit_record refusal_of(audit_event event, audit_refusal kind, uint64_t utc_ns)
+{
+  audit_record record;
+  record.event   = event;
+  record.refusal = kind;
+  record.utc_ns  = utc_ns;
+  return record;
+}
+
+const peer_counter_record* peer_of(const std::vector<peer_counter_record>& rows, const std::string& identity)
+{
+  for (const peer_counter_record& row : rows) {
+    if (row.identity == identity) {
+      return &row;
+    }
+  }
+  return nullptr;
+}
+
+} // namespace
+
+TEST(function_counters, a_peer_counts_its_audit_records_by_event_and_kind)
+{
+  function_counter_table table;
+  auto                   counter = table.open_peer(counted_interface::e3, "certificate:cn=dapp");
+  EXPECT_TRUE(table.peer_snapshot().empty()) << "a peer that no record names is not listed";
+
+  audit_record up;
+  up.event       = audit_event::association_up;
+  up.association = 5;
+  up.peer_id     = 3;
+  counter->count(up);
+  counter->count(refusal_of(audit_event::subscription_refused, audit_refusal::telemetry_not_granted, 10));
+  counter->count(refusal_of(audit_event::subscription_refused, audit_refusal::function_not_granted, 11));
+  counter->count(refusal_of(audit_event::control_refused, audit_refusal::control_not_granted, 12));
+  counter->count(refusal_of(audit_event::control_refused, audit_refusal::other, 13));
+  counter->count(refusal_of(audit_event::data_channel_refused, audit_refusal::data_channel, 14));
+  audit_record control;
+  control.event = audit_event::control;
+  counter->count(control);
+  control.positive = true;
+  counter->count(control);
+  audit_record down;
+  down.event = audit_event::association_down;
+  counter->count(down);
+
+  const auto rows = table.peer_snapshot();
+  ASSERT_EQ(rows.size(), 1U);
+  const peer_counter_record& row = rows[0];
+  EXPECT_EQ(row.interface, counted_interface::e3);
+  EXPECT_EQ(row.peer_id, 3U);
+  EXPECT_EQ(row.association, 5U);
+  EXPECT_EQ(row.associations_up, 1U);
+  EXPECT_EQ(row.associations_down, 1U);
+  EXPECT_EQ(row.associations_refused, 0U);
+  EXPECT_EQ(row.refused(audit_refusal::telemetry_not_granted), 1U);
+  EXPECT_EQ(row.refused(audit_refusal::function_not_granted), 1U);
+  EXPECT_EQ(row.refused(audit_refusal::control_not_granted), 1U);
+  EXPECT_EQ(row.refused(audit_refusal::other), 1U);
+  EXPECT_EQ(row.refused(audit_refusal::data_channel), 1U);
+  EXPECT_EQ(row.refused(audit_refusal::no_role), 0U);
+  EXPECT_EQ(row.controls_admitted, 2U) << "a control that reached its function counts whatever its outcome";
+  EXPECT_EQ(row.controls_refused, 2U);
+  EXPECT_EQ(row.last_refusal_utc_ns, 14U);
+}
+
+TEST(function_counters, the_counts_of_an_identity_go_on_across_its_associations)
+{
+  function_counter_table table;
+  {
+    auto first = table.open_peer(counted_interface::e2, "address:addr=192.0.2.1");
+    first->count(refusal_of(audit_event::association_refused, audit_refusal::no_role, 1));
+  }
+  auto again = table.open_peer(counted_interface::e2, "address:addr=192.0.2.1");
+  again->count(refusal_of(audit_event::association_refused, audit_refusal::no_role, 2));
+  // The same identity over the other interface is another peer.
+  table.open_peer(counted_interface::e3, "address:addr=192.0.2.1")
+      ->count(refusal_of(audit_event::association_refused, audit_refusal::authentication, 3));
+  const auto rows = table.peer_snapshot();
+  ASSERT_EQ(rows.size(), 2U);
+  EXPECT_EQ(rows[0].interface, counted_interface::e2);
+  EXPECT_EQ(rows[0].associations_refused, 2U);
+  EXPECT_EQ(rows[0].refused(audit_refusal::no_role), 2U);
+  EXPECT_EQ(rows[1].refused(audit_refusal::authentication), 1U);
+  table.clear_peers();
+  EXPECT_TRUE(table.peer_snapshot().empty());
+}
+
+TEST(function_counters, a_new_peer_beyond_the_bound_replaces_the_oldest_row_that_no_agent_holds)
+{
+  function_counter_table table;
+  auto                   held = table.open_peer(counted_interface::e3, "peer-0");
+  held->count(refusal_of(audit_event::association_refused, audit_refusal::other, 1));
+  for (size_t index = 1; index != function_counter_table::maximum_peer_rows; ++index) {
+    table.open_peer(counted_interface::e3, "peer-" + std::to_string(index))
+        ->count(refusal_of(audit_event::association_refused, audit_refusal::other, 1));
+  }
+  ASSERT_EQ(table.peer_snapshot().size(), function_counter_table::maximum_peer_rows);
+  table.open_peer(counted_interface::e3, "newcomer")
+      ->count(refusal_of(audit_event::association_refused, audit_refusal::other, 1));
+  const auto rows = table.peer_snapshot();
+  EXPECT_EQ(rows.size(), function_counter_table::maximum_peer_rows);
+  EXPECT_NE(peer_of(rows, "peer-0"), nullptr) << "a row that an agent holds stays";
+  EXPECT_EQ(peer_of(rows, "peer-1"), nullptr) << "the oldest row that no agent holds goes";
+  EXPECT_NE(peer_of(rows, "newcomer"), nullptr);
+}
+
+TEST(function_counters, the_audit_log_counts_a_record_in_the_counters_of_its_peer)
+{
+  function_counter_table table;
+  auto                   counter = table.open_peer(counted_interface::e2, "address:addr=192.0.2.2");
+  audit_record           record  = refusal_of(audit_event::control_refused, audit_refusal::control_not_granted, 0);
+  record.interface               = control_interface::e2;
+  audit_log::instance().record_for(counter.get(), record);
+  audit_log::instance().record_for(nullptr, record);
+  const auto rows = table.peer_snapshot();
+  ASSERT_EQ(rows.size(), 1U);
+  EXPECT_EQ(rows[0].controls_refused, 1U);
+  EXPECT_NE(rows[0].last_refusal_utc_ns, 0U) << "the log stamps the record before it counts it";
+  audit_log::instance().flush();
+  const auto recent = audit_log::instance().recent();
+  ASSERT_FALSE(recent.empty());
+  EXPECT_NE(audit_log::format(recent.back()).find(" refusal=control_not_granted"), std::string::npos);
+}

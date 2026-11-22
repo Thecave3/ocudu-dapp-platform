@@ -6,6 +6,8 @@
 
 set(SOURCES sctp_cli11_schema.cpp
 	dtls_cli11_schema.cpp
+	authority_cli11_schema.cpp
+	authority_config_yaml_writer.cpp
  	sctp_config_yaml_writer.cpp
 	udp_cli11_schema.cpp
 	udp_config_yaml_writer.cpp

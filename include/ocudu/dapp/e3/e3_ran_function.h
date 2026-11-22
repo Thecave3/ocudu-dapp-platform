@@ -77,6 +77,10 @@ struct e3_subscription_context {
   e3_region_pool* regions{nullptr};
   /// Size below which the bulk part of an object stays in band.
   uint32_t minimum_by_reference_bytes{};
+  /// Holder of the regions of the subscription. Subscriptions of the same holder share regions; those of another
+  /// holder never see them. Zero: one holder for every dApp. The agent sets the association of the dApp when it
+  /// isolates the dApps from each other.
+  uint64_t region_owner{};
 };
 
 /// \brief One indication of a subscription, as the service model encodes it.

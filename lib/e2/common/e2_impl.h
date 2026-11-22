@@ -11,6 +11,7 @@
 #include "../procedures/e2ap_subscription_modification_required_procedure.h"
 #include "../procedures/e2ap_subscription_setup_procedure.h"
 #include "e2_connection_handler.h"
+#include "e2_ric_authority.h"
 #include "ocudu/asn1/e2ap/e2ap.h"
 #include "ocudu/asn1/e2ap/e2ap_pdu_contents.h"
 #include "ocudu/e2/e2.h"
@@ -35,6 +36,8 @@ struct e2_impl_dependencies {
   e2_subscription_manager& subscription_mngr;
   e2sm_manager&            e2sm_mngr;
   task_executor&           task_exec;
+  /// Authority of the Near-RT RIC, which outlives the agent. Null: the RIC holds every RAN function.
+  const e2_ric_authority* authority = nullptr;
 };
 
 /// E2 implementation.
@@ -158,6 +161,7 @@ private:
   task_executor&                    ctrl_exec;
   async_event_source<bool>          cancel_event;
   e2_subscription_proc&             subscription_proc;
+  const e2_ric_authority&           authority;
   e2sm_manager&                     e2sm_mngr;
   e2ap_e2agent_notifier&            agent_notifier;
   std::unique_ptr<e2_event_manager> events;

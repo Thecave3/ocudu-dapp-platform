@@ -791,6 +791,25 @@ void print_response(const management_response& response)
               std::cout << '\n';
             }
           }
+          for (const ran_peer_counter_record& row : payload.peer_counters) {
+            std::cout << "peer-counters interface=" << (row.interface == 0 ? "e2" : "e3") << " identity=\""
+                      << row.identity << '"';
+            if (row.dapp_id) {
+              std::cout << " dapp-id=" << *row.dapp_id;
+            }
+            std::cout << " association=" << row.association_id << " associations-up=" << row.associations_up
+                      << " associations-down=" << row.associations_down
+                      << " associations-refused=" << row.associations_refused
+                      << " refused-no-role=" << row.refused_no_role << " refused-function=" << row.refused_function
+                      << " refused-telemetry=" << row.refused_telemetry << " refused-control=" << row.refused_control
+                      << " refused-authentication=" << row.refused_authentication
+                      << " refused-data-channel=" << row.refused_data_channel << " refused-other=" << row.refused_other
+                      << " controls-admitted=" << row.controls_admitted << " controls-refused=" << row.controls_refused;
+            if (row.last_refusal_utc_ns) {
+              std::cout << " last-refusal-utc-ns=" << *row.last_refusal_utc_ns;
+            }
+            std::cout << '\n';
+          }
           for (const ran_function_counter_record& row : payload.function_counters) {
             std::cout << "ran-function-counters interface=" << (row.interface == 0 ? "e2" : "e3")
                       << " ran-function=" << row.ran_function_id << " peer=" << row.peer;

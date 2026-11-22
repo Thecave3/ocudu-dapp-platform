@@ -477,3 +477,82 @@ TEST(dapp_config, validator_accepts_local_e3_only_when_its_codec_is_built)
   EXPECT_FALSE(validate_dapp_service_config(config));
 #endif
 }
+
+TEST(dapp_config, e3ap_security_reads_dtls_roles_and_bindings)
+{
+  const std::string head = "dapp:\n"
+                           "  catalog_root: /tmp\n"
+                           "  native_preflight_helper: /bin/true\n"
+                           "  e3ap_sctp:\n"
+                           "    port: 36423\n";
+  // Without the block: no DTLS, no roles (the default role), no bypass, automatic isolation.
+  auto defaults = parse_config(head);
+  ASSERT_TRUE(defaults && defaults->e3ap_sctp);
+  const auto& plain = defaults->e3ap_sctp->security;
+  EXPECT_FALSE(plain.dtls);
+  EXPECT_TRUE(plain.authority.roles.empty());
+  EXPECT_FALSE(plain.bypass);
+  EXPECT_EQ(plain.isolate_regions, dapp_region_isolation::automatic);
+
+  auto chosen = parse_config(head + "    security:\n"
+                                    "      isolate_regions: \"on\"\n"
+                                    "      dtls:\n"
+                                    "        certificate: /pki/gnb.crt\n"
+                                    "        private_key: /pki/gnb.key\n"
+                                    "        ca_certificates: /pki/ca.crt\n"
+                                    "        handshake_timeout_ms: 2000\n"
+                                    "      roles:\n"
+                                    "        - name: scheduler\n"
+                                    "          functions:\n"
+                                    "            - {ran_function_name: E3SM-LLC, all_telemetry: true, controls: [1]}\n"
+                                    "        - name: noc\n"
+                                    "          operator: true\n"
+                                    "          all_functions: true\n"
+                                    "          by_reference: false\n"
+                                    "      bindings:\n"
+                                    "        - {role: scheduler, common_name: dapp-llc}\n"
+                                    "        - {role: noc, uid: 0, data_channel_uid: 0, interface: e3}\n"
+                                    "      default_role: scheduler\n");
+  ASSERT_TRUE(chosen && chosen->e3ap_sctp);
+  const auto& security = chosen->e3ap_sctp->security;
+  ASSERT_TRUE(security.dtls);
+  EXPECT_EQ(security.dtls->certificate, "/pki/gnb.crt");
+  EXPECT_EQ(security.dtls->ca_certificates, "/pki/ca.crt");
+  EXPECT_EQ(security.dtls->handshake_timeout, std::chrono::milliseconds(2000));
+  EXPECT_EQ(security.isolate_regions, dapp_region_isolation::on);
+  ASSERT_EQ(security.authority.roles.size(), 2U);
+  EXPECT_EQ(security.authority.roles[0].name, "scheduler");
+  ASSERT_EQ(security.authority.roles[0].functions.size(), 1U);
+  EXPECT_EQ(security.authority.roles[0].functions[0].ran_function_name, "E3SM-LLC");
+  EXPECT_TRUE(security.authority.roles[0].functions[0].all_telemetry);
+  EXPECT_EQ(security.authority.roles[0].functions[0].controls, std::vector<uint16_t>{1});
+  EXPECT_TRUE(security.authority.roles[1].operator_role);
+  EXPECT_FALSE(security.authority.roles[1].by_reference);
+  ASSERT_EQ(security.authority.bindings.size(), 2U);
+  EXPECT_EQ(security.authority.bindings[0].common_name, "dapp-llc");
+  EXPECT_EQ(security.authority.bindings[1].uid, std::optional<uint32_t>(0));
+  EXPECT_EQ(security.authority.bindings[1].interface,
+            std::optional<ran_functions::control_interface>(ran_functions::control_interface::e3));
+  EXPECT_EQ(security.authority.default_role, "scheduler");
+
+  // A binding to a role that does not exist is refused by the validator.
+  auto config      = valid_config();
+  config.e3ap_sctp = chosen->e3ap_sctp;
+  config.e3ap_sctp->security.dtls.reset();
+  config.portable_e3_data.emplace();
+  EXPECT_TRUE(validate_dapp_service_config(config));
+  config.e3ap_sctp->security.authority.bindings[0].role = "nobody";
+  EXPECT_FALSE(validate_dapp_service_config(config));
+
+  // The YAML writer writes back what the parser reads.
+  YAML::Node written;
+  fill_dapp_service_config_in_yaml_schema(written, chosen);
+  std::ostringstream text;
+  text << written;
+  auto again = parse_config(text.str());
+  ASSERT_TRUE(again && again->e3ap_sctp);
+  EXPECT_EQ(again->e3ap_sctp->security.authority.roles.size(), 2U);
+  EXPECT_EQ(again->e3ap_sctp->security.authority.bindings[1].data_channel_uid, std::optional<uint32_t>(0));
+  ASSERT_TRUE(again->e3ap_sctp->security.dtls);
+  EXPECT_EQ(again->e3ap_sctp->security.isolate_regions, dapp_region_isolation::on);
+}

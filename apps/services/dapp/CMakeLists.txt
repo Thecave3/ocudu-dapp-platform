@@ -16,7 +16,7 @@ add_library(ocudu_dapp_app_config STATIC
         dapp_config_validator.cpp
         dapp_config_yaml_writer.cpp)
 target_include_directories(ocudu_dapp_app_config PUBLIC ${CMAKE_SOURCE_DIR})
-target_link_libraries(ocudu_dapp_app_config PRIVATE ocudu::yaml-cpp)
+target_link_libraries(ocudu_dapp_app_config PRIVATE ocudu::yaml-cpp ocudu_network_app_helpers ocudu_ran_function_core)
 
 if (ENABLE_E3)
   target_compile_definitions(ocudu_dapp_app_service PRIVATE OCUDU_DAPP_APP_SERVICE_E3=1)
