@@ -119,17 +119,31 @@ TEST(dapp_service_e3_wiring, the_endpoint_serves_the_ran_events_by_default_and_t
     ASSERT_TRUE(created) << created.detail;
     ASSERT_NE(created.service->e3ap_sctp_port(), 0U);
     bool radio_time = false;
+    // The default role of a dApp leaves out the management function, which needs the operator role.
     EXPECT_EQ(functions_of(created.service->e3ap_sctp_port(), radio_time),
-              (std::set<uint16_t>{e3ap_ran_function_telemetry,
-                                  e3ap_ran_function_isac,
-                                  e3ap_ran_function_management,
-                                  e3ap_ran_function_ran_events}));
+              (std::set<uint16_t>{e3ap_ran_function_telemetry, e3ap_ran_function_isac, e3ap_ran_function_ran_events}));
     EXPECT_TRUE(radio_time);
     // Nothing is armed and no snapshot is written while no dApp subscribes.
     for (size_t id = 0; id != seams::nof_seams; ++id) {
       EXPECT_FALSE(seams::armed(static_cast<seams::seam_id>(id))) << id;
     }
     EXPECT_FALSE(slot_control_plane_impl::from(*plane).cell_impl(to_du_cell_index(0))->snapshot_armed());
+    created.service->stop();
+  }
+  // The bypass of the roles serves every function, the management function included.
+  {
+    auto config                       = service_config(local);
+    config.e3ap_sctp                  = endpoint();
+    config.e3ap_sctp->security.bypass = true;
+    config.slot_control               = plane;
+    auto created                      = dapp_service::create(std::move(config));
+    ASSERT_TRUE(created) << created.detail;
+    bool radio_time = false;
+    EXPECT_EQ(functions_of(created.service->e3ap_sctp_port(), radio_time),
+              (std::set<uint16_t>{e3ap_ran_function_telemetry,
+                                  e3ap_ran_function_isac,
+                                  e3ap_ran_function_management,
+                                  e3ap_ran_function_ran_events}));
     created.service->stop();
   }
   // The operator enables the control function: it controls the cells of the DU, with their RB counts.
@@ -168,7 +182,7 @@ TEST(dapp_service_e3_wiring, the_endpoint_serves_the_ran_events_by_default_and_t
     ASSERT_TRUE(created) << created.detail;
     bool radio_time = true;
     EXPECT_EQ(functions_of(created.service->e3ap_sctp_port(), radio_time),
-              (std::set<uint16_t>{e3ap_ran_function_telemetry, e3ap_ran_function_isac, e3ap_ran_function_management}));
+              (std::set<uint16_t>{e3ap_ran_function_telemetry, e3ap_ran_function_isac}));
     EXPECT_FALSE(radio_time);
     created.service->stop();
   }

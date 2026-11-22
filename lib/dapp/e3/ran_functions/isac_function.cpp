@@ -5,6 +5,7 @@
 #include "isac_processing.h"
 #include "isac_tasks.h"
 #include "radio_clock.h"
+#include "region_holders.h"
 #include "ocudu/dapp/e3/e3sm_isac.h"
 #include "ocudu/dapp/e3/shared_region.h"
 #include "ocudu/dapp/ipc/class_c_metadata.h"
@@ -1307,14 +1308,14 @@ public:
     if (context.regions != nullptr && has_tensor) {
       // The subscriptions by reference of the function write their tensors into the rows of one region, which the
       // agent lends. Detections and the task state have no tensor and stay in band.
-      created->region = bulk_region.lock();
+      created->region = bulk_regions.find(context.region_owner);
       if (!created->region) {
         std::string detail;
         created->region = context.regions->create_region(row_payload_bytes(), detail);
         if (!created->region) {
           return e3_subscription_admission::refuse(e3ap_cause::resource_exhausted, std::move(detail));
         }
-        bulk_region = created->region;
+        bulk_regions.set(context.region_owner, created->region);
       }
       created->minimum_by_reference_bytes = context.minimum_by_reference_bytes;
     }
@@ -1488,7 +1489,7 @@ private:
   isac_function_data                  advertised;
   std::unique_ptr<isac_task_executor> tasks;
   /// Region that the subscriptions by reference share. It lives while one of them holds it.
-  std::weak_ptr<e3_shared_region> bulk_region;
+  region_holders<e3_shared_region> bulk_regions;
 };
 
 } // namespace

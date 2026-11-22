@@ -4,13 +4,33 @@
 #pragma once
 
 #include "ocudu/adt/span.h"
+#include "ocudu/ran_functions/audit_log.h"
+#include "ocudu/ran_functions/authority.h"
 #include <chrono>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
 namespace ocudu::dapp::e3 {
+
+/// DTLS over SCTP (RFC 6083) with mutual authentication.
+struct sctp_dtls_server_config {
+  /// Certificate of the endpoint, PEM.
+  std::string certificate;
+  /// Private key of the endpoint, PEM.
+  std::string private_key;
+  /// Certificates of the authorities that sign the certificates of the peers, PEM. A peer must present a certificate
+  /// that chains to one of them and is valid now.
+  std::string ca_certificates;
+  /// Time that a new association has to complete the handshake.
+  std::chrono::milliseconds handshake_timeout{5000};
+};
+
+/// [Implementation-defined] Largest E3AP message on a DTLS association, the bound of the DTLS sessions of the SCTP
+/// gateways.
+inline constexpr std::size_t sctp_dtls_maximum_message_bytes = 9100;
 
 /// Transport policy shared by every SCTP E3 carrier.
 struct sctp_server_config {
@@ -20,9 +40,11 @@ struct sctp_server_config {
   /// Zero selects an ephemeral port (tests); \ref sctp_association_server::port reports it.
   uint16_t port{};
   /// Optional exact peer addresses admitted after accept; empty admits all.
-  /// This literal-address comparison is the only admission control: there is
-  /// no TLS/DTLS or token authentication on the SCTP carriers.
+  /// An address filter, not authentication: with \c dtls it is a second factor.
   std::vector<std::string> allowed_peers;
+  /// DTLS with mutual authentication. Absent: the associations are neither authenticated nor encrypted, and the
+  /// identity of a peer is its address.
+  std::optional<sctp_dtls_server_config> dtls;
   /// Concurrent associations; further accepts are rejected.
   uint32_t maximum_associations{16};
   /// Associations quiet for longer than this are closed unless the carrier
@@ -56,6 +78,11 @@ struct sctp_server_metrics {
   uint64_t send_queue_drops{};
   uint64_t transport_failures{};
   uint32_t live_associations{};
+  /// DTLS handshakes that failed or timed out: no certificate, a certificate that does not chain to the CA, an
+  /// expired one.
+  uint64_t authentication_failures{};
+  /// Messages refused because they exceed the bound of the transport (DTLS).
+  uint64_t oversize_messages_refused{};
 };
 
 /// One accepted SCTP association as seen by a carrier. Only valid inside
@@ -67,6 +94,10 @@ public:
 
   virtual uint64_t           id() const noexcept           = 0;
   virtual const std::string& peer_address() const noexcept = 0;
+  /// Identity of the peer: its certificate on a DTLS association, its address otherwise.
+  virtual const ran_functions::peer_identity& identity() const noexcept;
+  /// Largest message that \ref send takes.
+  virtual std::size_t maximum_message_bytes() const noexcept { return SIZE_MAX; }
   /// Effective kernel send-buffer size; single messages must fit inside it.
   virtual std::size_t send_buffer_bytes() const noexcept = 0;
 
@@ -92,6 +123,15 @@ public:
   virtual ~sctp_carrier() = default;
 
   virtual void on_opened(sctp_association& association) { static_cast<void>(association); }
+  /// Called when the transport refuses an association before it opens: an address that is not admitted, a failed
+  /// DTLS handshake, no free slot. \p kind sorts the refusal for the counters of the peer.
+  virtual void
+  on_refused(const ran_functions::peer_identity& peer, const std::string& reason, ran_functions::audit_refusal kind)
+  {
+    static_cast<void>(peer);
+    static_cast<void>(reason);
+    static_cast<void>(kind);
+  }
   virtual void on_message(sctp_association& association, ocudu::span<const uint8_t> message) = 0;
   virtual void on_closed(sctp_association& association) { static_cast<void>(association); }
   /// Called at idle timeout only when the SCTP send queue is empty. A carrier

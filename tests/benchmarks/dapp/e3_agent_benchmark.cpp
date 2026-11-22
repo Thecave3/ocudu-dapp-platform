@@ -48,6 +48,9 @@
 #include <thread>
 #include <unistd.h>
 #include <vector>
+#ifdef OCUDU_TEST_HAVE_DTLS
+#include "dtls_test_client.h"
+#endif
 
 using namespace ocudu;
 using namespace ocudu::dapp;
@@ -72,6 +75,12 @@ struct bench_params {
   unsigned idle_seconds{5};
   /// Layers of the large object, which scale its size: 367 kB per layer.
   unsigned nof_layers{4};
+  /// DTLS over SCTP with mutual authentication between the agent and every dApp.
+  bool dtls{false};
+  /// Roles: none (no policy), default (the default policy) or operator (one operator role for every dApp).
+  std::string authority{"none"};
+  /// Per-dApp shared regions.
+  bool isolate_regions{false};
   /// Cores of the agent thread, of the publisher and of the subscribers, in this order. Empty leaves the threads
   /// where the scheduler puts them.
   std::vector<int> cores;
@@ -141,6 +150,13 @@ thread_usage usage_of(const std::set<pid_t>& threads)
   return total;
 }
 
+#ifdef OCUDU_TEST_HAVE_DTLS
+/// Authority of the DTLS certificates of the benchmark: the one of the fixture.
+test_helpers::test_pki* bench_pki = nullptr;
+/// Certificate of the dApps of the benchmark, issued once so that a new association does not pay for it.
+test_helpers::test_credentials bench_credentials;
+#endif
+
 /// The agent and what it serves, as the unit tests of the agent build them.
 struct agent_fixture {
   explicit agent_fixture(const bench_params& params)
@@ -200,6 +216,28 @@ struct agent_fixture {
     if (params.large) {
       config.maximum_payload_bytes = 2U * 1024U * 1024U;
     }
+    if (params.authority == "default") {
+      config.authority = ran_functions::authority_policy::default_policy();
+    } else if (params.authority == "operator") {
+      ran_functions::authority_config authority;
+      ran_functions::role_config      role;
+      role.name              = "operator";
+      role.operator_role     = true;
+      role.all_functions     = true;
+      authority.roles        = {role};
+      authority.default_role = "operator";
+      config.authority       = *ran_functions::authority_policy::create(authority);
+    }
+    config.isolate_regions = params.isolate_regions;
+#ifdef OCUDU_TEST_HAVE_DTLS
+    if (params.dtls) {
+      pki                   = std::make_unique<test_helpers::test_pki>();
+      const auto gnb        = pki->issue("ocudu-gnb");
+      config.transport.dtls = sctp_dtls_server_config{gnb.certificate, gnb.private_key, pki->ca_certificate()};
+      bench_pki             = pki.get();
+      bench_credentials     = pki->issue("dapp-bench");
+    }
+#endif
 
     // The agent thread starts on the first core of the list and stays there.
     const std::set<pid_t> before = list_threads();
@@ -225,6 +263,9 @@ struct agent_fixture {
   std::shared_ptr<telemetry_publisher>    publisher;
   std::unique_ptr<e3ap_sctp_server>       server;
   std::set<pid_t>                         agent_threads;
+#ifdef OCUDU_TEST_HAVE_DTLS
+  std::unique_ptr<test_helpers::test_pki> pki;
+#endif
 };
 
 /// Blocking E3AP client over a one-to-one SCTP association, with the socket options that the wire guide asks of a
@@ -232,6 +273,18 @@ struct agent_fixture {
 class bench_client
 {
 public:
+#ifdef OCUDU_TEST_HAVE_DTLS
+  /// A client over DTLS, with a certificate of the authority of the fixture.
+  bench_client(uint16_t port, bool protobuf_, test_helpers::test_pki& pki) : protobuf(protobuf_)
+  {
+    dtls = std::make_unique<test_helpers::dtls_test_client>(
+        port, test_helpers::dtls_client_options{bench_credentials, pki.ca_certificate()});
+    if (!dtls->ok()) {
+      fail("DTLS: " + dtls->failure());
+    }
+  }
+  std::unique_ptr<test_helpers::dtls_test_client> dtls;
+#endif
   bench_client(uint16_t port, bool protobuf_) : protobuf(protobuf_)
   {
     descriptor = ::socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, IPPROTO_SCTP);
@@ -273,6 +326,14 @@ public:
     if (!encoded) {
       fail("client cannot encode: " + encoded.detail);
     }
+#ifdef OCUDU_TEST_HAVE_DTLS
+    if (dtls) {
+      if (!dtls->send(*encoded.value)) {
+        fail("client cannot send over DTLS");
+      }
+      return pdu.id;
+    }
+#endif
     if (::send(descriptor, encoded.value->data(), encoded.value->size(), MSG_NOSIGNAL) !=
         static_cast<ssize_t>(encoded.value->size())) {
       fail("client cannot send");
@@ -284,7 +345,16 @@ public:
   std::optional<e3ap_pdu> receive()
   {
     received_message.clear();
-    while (true) {
+#ifdef OCUDU_TEST_HAVE_DTLS
+    if (dtls) {
+      auto message = dtls->receive();
+      if (!message) {
+        return std::nullopt;
+      }
+      received_message = std::move(*message);
+    }
+#endif
+    while (received_message.empty()) {
       iovec  vector{chunk.data(), chunk.size()};
       msghdr header{};
       header.msg_iov         = &vector;
@@ -400,6 +470,20 @@ private:
   std::vector<uint8_t> received_message;
 };
 
+/// A client of the agent, over DTLS when the benchmark asks for it.
+std::unique_ptr<bench_client> make_client(uint16_t port, const bench_params& params)
+{
+#ifdef OCUDU_TEST_HAVE_DTLS
+  if (params.dtls) {
+    return std::make_unique<bench_client>(port, params.protobuf, *bench_pki);
+  }
+#endif
+  if (params.dtls) {
+    fail("this build has no DTLS over SCTP");
+  }
+  return std::make_unique<bench_client>(port, params.protobuf);
+}
+
 double percentile(const std::vector<double>& sorted, double fraction)
 {
   if (sorted.empty()) {
@@ -473,7 +557,8 @@ void run_subscriber(const bench_params& params,
   if (params.cores.size() > 2) {
     pin_this_thread(params.cores[2 + index % (params.cores.size() - 2)]);
   }
-  bench_client client(port, params.protobuf);
+  auto          client_owner = make_client(port, params);
+  bench_client& client       = *client_owner;
   client.setup();
   const auto response =
       client.subscribe(params.large ? telemetry_id_pusch_symbols : telemetry_id_pusch_crc, params.by_reference);
@@ -811,7 +896,28 @@ int run_control(const bench_params& params)
   if (params.cores.size() > 2) {
     pin_this_thread(params.cores[2]);
   }
-  bench_client client(fixture.server->port(), params.protobuf);
+
+  // Cost of a new association: connect (with the handshake over DTLS), then the E3 setup.
+  constexpr unsigned  nof_association_samples = 20;
+  std::vector<double> connect_us, setup_us;
+  for (unsigned sample = 0; sample != nof_association_samples; ++sample) {
+    const int64_t started   = now_ns();
+    auto          probe     = make_client(fixture.server->port(), params);
+    const int64_t connected = now_ns();
+    probe->setup();
+    const int64_t set_up = now_ns();
+    connect_us.push_back(static_cast<double>(connected - started) / 1000.0);
+    setup_us.push_back(static_cast<double>(set_up - connected) / 1000.0);
+    probe.reset();
+    // The agent frees the association when it sees it close.
+    while (fixture.server->metrics().transport.live_associations != 0) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+  }
+  print_distribution("association_connect", connect_us);
+  print_distribution("association_e3_setup", setup_us);
+  auto          client_owner = make_client(fixture.server->port(), params);
+  bench_client& client       = *client_owner;
   client.setup();
 
   inventory_query query;
@@ -925,7 +1031,8 @@ int run_idle(const bench_params& params)
               params.timer_ms,
               params.idle_seconds);
   report_idle("no_association", fixture, params.idle_seconds);
-  bench_client client(fixture.server->port(), params.protobuf);
+  auto          client_owner = make_client(fixture.server->port(), params);
+  bench_client& client       = *client_owner;
   client.setup();
   report_idle("association_without_subscription", fixture, params.idle_seconds);
   client.subscribe(telemetry_id_pusch_crc, false);
@@ -939,7 +1046,8 @@ void usage(const char* program)
               "          [-r rate in Hz, 0 for as fast as delivered] [-n objects or controls] [-s subscribers]\n"
               "          [-w objects in flight at rate 0] [-t agent timer in ms, 0 for the default]\n"
               "          [-i seconds per idle state] [-c agent core,publisher core,subscriber cores...]\n"
-              "          [-l layers of the large object, 1 to 4, 367 kB each]\n",
+              "          [-l layers of the large object, 1 to 4, 367 kB each] [-D (DTLS)]\n"
+              "          [-a none|default|operator (roles)] [-I (per-dApp shared regions)]\n",
               program);
 }
 
@@ -949,7 +1057,7 @@ int main(int argc, char** argv)
 {
   bench_params params;
   int          opt = 0;
-  while ((opt = getopt(argc, argv, "m:e:p:d:r:n:s:w:t:i:c:l:h")) != -1) {
+  while ((opt = getopt(argc, argv, "m:e:p:d:r:n:s:w:t:i:c:l:a:DIh")) != -1) {
     switch (opt) {
       case 'm':
         params.mode = optarg;
@@ -983,6 +1091,15 @@ int main(int argc, char** argv)
         break;
       case 'l':
         params.nof_layers = static_cast<unsigned>(std::strtoul(optarg, nullptr, 10));
+        break;
+      case 'D':
+        params.dtls = true;
+        break;
+      case 'a':
+        params.authority = optarg;
+        break;
+      case 'I':
+        params.isolate_regions = true;
         break;
       case 'c':
         for (char* token = std::strtok(optarg, ","); token != nullptr; token = std::strtok(nullptr, ",")) {

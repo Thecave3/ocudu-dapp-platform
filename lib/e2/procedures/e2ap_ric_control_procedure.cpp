@@ -22,8 +22,13 @@ static e2_ric_control_response make_ric_request_failure(cause_ric_request_e::opt
 e2ap_ric_control_procedure::e2ap_ric_control_procedure(const e2_ric_control_request& request_,
                                                        e2_message_notifier&          notif_,
                                                        e2sm_manager&                 e2sm_mng_,
-                                                       ocudulog::basic_logger&       logger_) :
-  logger(logger_), ric_notif(notif_), e2sm_mng(e2sm_mng_), e2_request(request_)
+                                                       ocudulog::basic_logger&       logger_,
+                                                       const e2_ric_authority*       authority_) :
+  logger(logger_),
+  authority(authority_ != nullptr ? *authority_ : e2_ric_authority::unrestricted()),
+  ric_notif(notif_),
+  e2sm_mng(e2sm_mng_),
+  e2_request(request_)
 {
 }
 
@@ -37,6 +42,7 @@ void e2ap_ric_control_procedure::operator()(coro_context<async_task<void>>& ctx)
     send_e2_ric_control_failure(e2_request,
                                 make_ric_request_failure(cause_ric_request_e::options::ran_function_id_invalid));
     count_control(false, std::nullopt);
+    audit_refusal("RAN function ID not supported");
     CORO_EARLY_RETURN();
   }
 
@@ -50,6 +56,7 @@ void e2ap_ric_control_procedure::operator()(coro_context<async_task<void>>& ctx)
     send_e2_ric_control_failure(e2_request,
                                 make_ric_request_failure(cause_ric_request_e::options::ric_call_process_id_invalid));
     count_control(false, std::nullopt);
+    audit_refusal("RIC call process ID invalid");
     CORO_EARLY_RETURN();
   }
 
@@ -61,6 +68,29 @@ void e2ap_ric_control_procedure::operator()(coro_context<async_task<void>>& ctx)
     send_e2_ric_control_failure(e2_request,
                                 make_ric_request_failure(cause_ric_request_e::options::action_not_supported));
     count_control(false, std::nullopt);
+    audit_refusal("RIC Control Service not supported");
+    CORO_EARLY_RETURN();
+  }
+
+  // The role of the RIC grants the CONTROL style; a service that serves several styles names none before its model
+  // decodes the header, and is granted only with every style of its function.
+  if (control_service->get_style_type() != 0
+          ? not authority.grant.may_control(static_cast<uint16_t>(e2_request.request->ran_function_id),
+                                            static_cast<uint16_t>(control_service->get_style_type()))
+          : not authority.grant.may_control_all(static_cast<uint16_t>(e2_request.request->ran_function_id))) {
+    logger.warning(
+        "RIC Control Request refused: the role of the Near-RT RIC does not grant style {} of RAN function {}",
+        control_service->get_style_type(),
+        e2_request.request->ran_function_id);
+    // O-RAN.WG3.TS.E2AP has no cause for authority: the configuration of the node, which O&M sets, refuses it.
+    {
+      e2_ric_control_response refusal         = {};
+      refusal.success                         = false;
+      refusal.failure->cause.set_misc().value = cause_misc_e::om_intervention;
+      send_e2_ric_control_failure(e2_request, refusal);
+    }
+    count_control(false, std::nullopt);
+    audit_refusal("the role of the RIC does not grant this control", ran_functions::audit_refusal::control_not_granted);
     CORO_EARLY_RETURN();
   }
 
@@ -69,6 +99,7 @@ void e2ap_ric_control_procedure::operator()(coro_context<async_task<void>>& ctx)
     send_e2_ric_control_failure(e2_request,
                                 make_ric_request_failure(cause_ric_request_e::options::action_not_supported));
     count_control(false, std::nullopt);
+    audit_refusal("action not served");
     CORO_EARLY_RETURN();
   }
 
@@ -76,11 +107,18 @@ void e2ap_ric_control_procedure::operator()(coro_context<async_task<void>>& ctx)
     logger.error("RIC Control Request not supported");
     send_e2_ric_control_failure(e2_request, make_ric_request_failure(cause_ric_request_e::options::ctrl_msg_invalid));
     count_control(false, std::nullopt);
+    audit_refusal("control message invalid");
     CORO_EARLY_RETURN();
   }
 
   CORO_AWAIT_VALUE(e2sm_response, control_service->execute_control_request(ric_ctrl_req));
   count_control(e2sm_response.success, e2sm_response.applied_slot);
+  authority.audit(ran_functions::audit_event::control,
+                  static_cast<uint16_t>(e2_request.request->ran_function_id),
+                  static_cast<uint16_t>(control_service->get_style_type()),
+                  e2sm_response.success,
+                  e2sm_response.success ? "applied" : "failed",
+                  e2sm_response.applied_slot);
   e2_response = e2sm_iface->get_e2sm_packer().pack_ric_control_response(e2sm_response);
   if (!e2_response.success) {
     // The RIC Control Ack Request IE does not affect the failure.
@@ -155,4 +193,13 @@ void e2ap_ric_control_procedure::count_control(bool executed, std::optional<slot
   } catch (...) {
     // The control is answered whether or not it is counted.
   }
+}
+
+void e2ap_ric_control_procedure::audit_refusal(const char* detail, ran_functions::audit_refusal kind) const noexcept
+{
+  authority.refuse(ran_functions::audit_event::control_refused,
+                   kind,
+                   static_cast<uint16_t>(e2_request.request->ran_function_id),
+                   control_service != nullptr ? static_cast<uint16_t>(control_service->get_style_type()) : uint16_t{0},
+                   detail);
 }

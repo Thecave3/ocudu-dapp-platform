@@ -98,6 +98,16 @@ bool openssl_dtls_context::init(int socket)
   // Set verify callback.
   SSL_CTX_set_verify(ssl_ctx, SSL_VERIFY_PEER | SSL_VERIFY_FAIL_IF_NO_PEER_CERT, nullptr);
 
+  // The certificate of the peer must carry the configured name.
+  if (!cfg.peer_name.empty() &&
+      !X509_VERIFY_PARAM_set1_host(SSL_CTX_get0_param(ssl_ctx), cfg.peer_name.c_str(), cfg.peer_name.size())) {
+    logger.error("Could not initialize DTLS context. Cause: invalid peer name. session={} peer_name={} err={}",
+                 cfg.session_id,
+                 cfg.peer_name,
+                 openssl_error{ERR_get_error()});
+    return false;
+  }
+
   // Create BIO to set all necessary socket options required for DTLS, e.g. SCTP-AUTH.
   // This BIO will not be used.
   // If this call fails, make sure AUTH is enabled in the kernel with:

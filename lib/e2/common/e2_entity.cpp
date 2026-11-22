@@ -4,6 +4,11 @@
 // Portions of this file may implement 3GPP specifications, which may be subject to additional licensing requirements.
 
 #include "e2_entity.h"
+#include "../e2sm/e2sm_ccc/e2sm_ccc_asn1_packer.h"
+#include "../e2sm/e2sm_dapp/e2sm_dapp_asn1_packer.h"
+#include "../e2sm/e2sm_kpm/e2sm_kpm_asn1_packer.h"
+#include "../e2sm/e2sm_llc/e2sm_llc_asn1_packer.h"
+#include "../e2sm/e2sm_rc/e2sm_rc_asn1_packer.h"
 #include "../procedures/ric_connection_loss_routine.h"
 #include "../procedures/ric_connection_removal_routine.h"
 #include "../procedures/ric_connection_setup_routine.h"
@@ -39,17 +44,74 @@ e2_entity::e2_entity(const e2ap_config& cfg_, e2_agent_dependencies dependencies
     node_ran_functions.emplace_back(ran_func_id, oid);
   }
 
+  resolve_ric_authority();
+
   e2ap = std::make_unique<e2_impl>(e2_impl_dependencies{.logger            = logger,
                                                         .agent_notifier    = *this,
                                                         .timers            = dependencies.timers,
                                                         .e2_client         = dependencies.e2_client,
                                                         .subscription_mngr = *subscription_mngr,
                                                         .e2sm_mngr         = *e2sm_mngr,
-                                                        .task_exec         = dependencies.task_exec});
+                                                        .task_exec         = dependencies.task_exec,
+                                                        .authority         = &ric_authority});
 
   node_component_config_provider->set_update_handler([this](e2_node_component_config node_cfg, bool is_update) {
     on_node_component_config_change(std::move(node_cfg), is_update);
   });
+}
+
+/// Returns the RAN function short name of the service model of an OID, or the OID when the node does not know it.
+static std::string e2_function_name(const std::string& oid)
+{
+  const std::pair<const std::string*, const std::string*> known[] = {
+      {&e2sm_kpm_asn1_packer::oid, &e2sm_kpm_asn1_packer::short_name},
+      {&e2sm_rc_asn1_packer::oid, &e2sm_rc_asn1_packer::short_name},
+      {&e2sm_ccc_asn1_packer::oid, &e2sm_ccc_asn1_packer::short_name},
+      {&e2sm_llc_asn1_packer::oid, &e2sm_llc_asn1_packer::short_name},
+      {&e2sm_dapp_asn1_packer::oid, &e2sm_dapp_asn1_packer::short_name}};
+  for (const auto& [known_oid, name] : known) {
+    if (*known_oid == oid) {
+      return *name;
+    }
+  }
+  return oid;
+}
+
+void e2_entity::resolve_ric_authority()
+{
+  ric_authority.peer = cfg.ric_identity.describe();
+  // The row of the RIC is listed in the inventory from its first audit record on.
+  ric_authority.counters = ran_functions::function_counter_table::instance().open_peer(
+      ran_functions::counted_interface::e2, cfg.ric_identity.key());
+  if (not cfg.authority.has_value()) {
+    ric_authority.grant = ran_functions::authority_grant::unrestricted();
+    ric_authority.peer += " role=unrestricted";
+    return;
+  }
+  std::vector<ran_functions::served_function> served;
+  for (const auto& [id, oid] : node_ran_functions) {
+    ran_functions::served_function function;
+    function.id   = id;
+    function.name = e2_function_name(oid);
+    if (oid == e2sm_rc_asn1_packer::oid) {
+      // E2SM-RC REPORT style 1, Message Copy: UE identities and NAS messages.
+      function.protected_telemetry.push_back(1);
+    }
+    served.push_back(std::move(function));
+  }
+  std::string detail;
+  auto        grant = cfg.authority->resolve(cfg.ric_identity, served, &detail);
+  if (grant.has_value()) {
+    ric_authority.grant = std::move(*grant);
+    ric_authority.peer += " role=" + ric_authority.grant.role();
+    return;
+  }
+  // A RIC without a role may neither control nor subscribe; the E2 interface still comes up.
+  logger.warning("E2: {}. The Near-RT RIC may neither control nor subscribe", detail);
+  ric_authority.grant = ran_functions::authority_grant{};
+  ric_authority.peer += " role=none";
+  ric_authority.refuse(
+      ran_functions::audit_event::association_refused, ran_functions::audit_refusal::no_role, 0, 0, detail);
 }
 
 void e2_entity::on_node_component_config_change(e2_node_component_config node_cfg, bool is_update)
@@ -147,6 +209,7 @@ void e2_entity::on_e2_disconnection()
     return;
   }
   ric_connected = false;
+  ric_authority.audit(ran_functions::audit_event::association_down, 0, 0, true, "connection lost");
   if (not main_ctrl_loop.schedule([this](coro_context<async_task<void>>& ctx) {
         CORO_BEGIN(ctx);
         CORO_AWAIT(launch_async<ric_connection_loss_routine>(*subscription_mngr, logger));

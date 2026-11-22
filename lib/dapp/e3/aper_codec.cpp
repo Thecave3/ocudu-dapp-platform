@@ -60,6 +60,7 @@ extern "C" {
 #include "RanControl.h"
 #include "RanControlCapabilities.h"
 #include "RanFunctionCounterRecord.h"
+#include "RanPeerCounterRecord.h"
 #include "RequestHeader.h"
 #include "Signed64.h"
 #include "SrsProfile.h"
@@ -1443,6 +1444,67 @@ ran_function_counter_record read_function_counter_record(const RanFunctionCounte
   return result;
 }
 
+/// [Implementation-defined] Largest number of rows of counters of peers in an inventory.
+constexpr std::size_t maximum_peer_counter_rows = 256;
+/// Longest identity of a peer that the schema carries (maxName).
+constexpr std::size_t maximum_peer_identity_bytes = 128;
+
+void set_peer_counter_record(RanPeerCounterRecord_t& destination, const ran_peer_counter_record& source)
+{
+  destination.ranInterface = source.interface;
+  const std::string identity =
+      source.identity.empty() ? std::string("none") : source.identity.substr(0, maximum_peer_identity_bytes);
+  set_octets(destination.identity, identity);
+  if (source.dapp_id && *source.dapp_id != 0) {
+    destination.dappId  = make_asn<long>();
+    *destination.dappId = *source.dapp_id;
+  }
+  set_u64(destination.associationId, source.association_id);
+  set_u64(destination.associationsUp, source.associations_up);
+  set_u64(destination.associationsDown, source.associations_down);
+  set_u64(destination.associationsRefused, source.associations_refused);
+  set_u64(destination.refusedNoRole, source.refused_no_role);
+  set_u64(destination.refusedFunction, source.refused_function);
+  set_u64(destination.refusedTelemetry, source.refused_telemetry);
+  set_u64(destination.refusedControl, source.refused_control);
+  set_u64(destination.refusedAuthentication, source.refused_authentication);
+  set_u64(destination.refusedDataChannel, source.refused_data_channel);
+  set_u64(destination.refusedOther, source.refused_other);
+  set_u64(destination.controlsAdmitted, source.controls_admitted);
+  set_u64(destination.controlsRefused, source.controls_refused);
+  if (source.last_refusal_utc_ns) {
+    destination.lastRefusalUtcNs = make_asn<TimestampNs_t>();
+    set_u64(*destination.lastRefusalUtcNs, *source.last_refusal_utc_ns);
+  }
+}
+
+ran_peer_counter_record read_peer_counter_record(const RanPeerCounterRecord_t& source)
+{
+  ran_peer_counter_record result;
+  result.interface = static_cast<uint8_t>(source.ranInterface);
+  result.identity  = read_string(source.identity, maximum_peer_identity_bytes);
+  if (source.dappId != nullptr) {
+    result.dapp_id = static_cast<uint16_t>(*source.dappId);
+  }
+  result.association_id         = read_u64(source.associationId);
+  result.associations_up        = read_u64(source.associationsUp);
+  result.associations_down      = read_u64(source.associationsDown);
+  result.associations_refused   = read_u64(source.associationsRefused);
+  result.refused_no_role        = read_u64(source.refusedNoRole);
+  result.refused_function       = read_u64(source.refusedFunction);
+  result.refused_telemetry      = read_u64(source.refusedTelemetry);
+  result.refused_control        = read_u64(source.refusedControl);
+  result.refused_authentication = read_u64(source.refusedAuthentication);
+  result.refused_data_channel   = read_u64(source.refusedDataChannel);
+  result.refused_other          = read_u64(source.refusedOther);
+  result.controls_admitted      = read_u64(source.controlsAdmitted);
+  result.controls_refused       = read_u64(source.controlsRefused);
+  if (source.lastRefusalUtcNs != nullptr) {
+    result.last_refusal_utc_ns = read_u64(*source.lastRefusalUtcNs);
+  }
+  return result;
+}
+
 void set_e3_connection_record(E3ConnectionRecord_t& destination, const e3_connection_record& source)
 {
   set_u64(destination.associationId, source.association_id);
@@ -1638,6 +1700,15 @@ void set_inventory_result(InventoryResult_t& destination, const inventory_result
                                   source.function_counters[index]);
     }
   }
+  if (!source.peer_counters.empty()) {
+    using peer_list             = std::remove_pointer_t<decltype(destination.ranPeerCounters)>;
+    destination.ranPeerCounters = make_asn<peer_list>();
+    const std::size_t nof_rows  = std::min(source.peer_counters.size(), maximum_peer_counter_rows);
+    for (std::size_t index = 0; index != nof_rows; ++index) {
+      set_peer_counter_record(append_asn<RanPeerCounterRecord_t>(*destination.ranPeerCounters),
+                              source.peer_counters[index]);
+    }
+  }
 }
 
 inventory_result read_inventory_result(const InventoryResult_t& source)
@@ -1690,6 +1761,18 @@ inventory_result read_inventory_result(const InventoryResult_t& source)
         throw std::runtime_error("null RAN function counter record");
       }
       result.function_counters.push_back(read_function_counter_record(*source.ranFunctionCounters->list.array[index]));
+    }
+  }
+  if (source.ranPeerCounters != nullptr) {
+    if (static_cast<std::size_t>(source.ranPeerCounters->list.count) > maximum_peer_counter_rows) {
+      throw std::runtime_error("peer counters exceed bound");
+    }
+    result.peer_counters.reserve(source.ranPeerCounters->list.count);
+    for (int index = 0; index != source.ranPeerCounters->list.count; ++index) {
+      if (source.ranPeerCounters->list.array[index] == nullptr) {
+        throw std::runtime_error("null peer counter record");
+      }
+      result.peer_counters.push_back(read_peer_counter_record(*source.ranPeerCounters->list.array[index]));
     }
   }
   return result;

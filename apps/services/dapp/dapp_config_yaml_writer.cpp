@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: BSD-3-Clause-Clear
 
 #include "dapp_config_yaml_writer.h"
+#include "apps/helpers/network/authority_config_yaml_writer.h"
 #include "fmt/format.h"
 #include <chrono>
 
@@ -190,6 +191,22 @@ void ocudu::app_services::fill_dapp_service_config_in_yaml_schema(YAML::Node&   
     e3ap["shared_region_budget_mib"]          = config->e3ap_sctp->shared_region_budget_mib;
     e3ap["shared_regions_per_dapp"]           = config->e3ap_sctp->shared_regions_per_dapp;
     e3ap["shared_region_budget_per_dapp_mib"] = config->e3ap_sctp->shared_region_budget_per_dapp_mib;
+    {
+      const auto& security             = config->e3ap_sctp->security;
+      YAML::Node  security_node        = e3ap["security"];
+      security_node["bypass"]          = security.bypass;
+      security_node["isolate_regions"] = security.isolate_regions == dapp_region_isolation::on    ? "on"
+                                         : security.isolate_regions == dapp_region_isolation::off ? "off"
+                                                                                                  : "auto";
+      if (security.dtls) {
+        YAML::Node dtls              = security_node["dtls"];
+        dtls["certificate"]          = security.dtls->certificate;
+        dtls["private_key"]          = security.dtls->private_key;
+        dtls["ca_certificates"]      = security.dtls->ca_certificates;
+        dtls["handshake_timeout_ms"] = security.dtls->handshake_timeout.count();
+      }
+      ocudu::fill_authority_config_in_yaml_schema(security_node, security.authority);
+    }
     if (!config->e3ap_sctp->allowed_peers.empty()) {
       YAML::Node peers = e3ap["allowed_peers"];
       for (const auto& peer : config->e3ap_sctp->allowed_peers) {

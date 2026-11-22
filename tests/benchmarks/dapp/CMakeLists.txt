@@ -43,6 +43,12 @@ if(TARGET ocudu_dapp_e3_sctp)
   # Replaces the allocator of the benchmarks that link it, to count their heap allocations.
   add_library(dapp_bench_allocation_counter STATIC allocation_counter.cpp)
 
+  # Cost of the authority checks of the E2 and E3 agents.
+  add_executable(authority_benchmark authority_benchmark.cpp)
+  target_link_libraries(authority_benchmark PRIVATE dapp_bench_allocation_counter ocudu_ran_function_core)
+  add_test(NAME authority_benchmark COMMAND authority_benchmark 1000000)
+  set_tests_properties(authority_benchmark PROPERTIES LABELS "dapp;e3;e2ap")
+
   add_executable(e3ap_codec_benchmark e3ap_codec_benchmark.cpp)
   target_link_libraries(e3ap_codec_benchmark PRIVATE
     dapp_bench_allocation_counter
@@ -63,6 +69,9 @@ if(TARGET ocudu_dapp_e3_sctp)
   target_compile_definitions(e3_agent_benchmark PRIVATE
     DAPP_TEST_CATALOG="$<TARGET_FILE_DIR:dapp_class_c_fixture>")
   add_dependencies(e3_agent_benchmark dapp_class_c_fixture)
+  if (OPENSSL_HAS_DTLS_SCTP)
+    target_link_libraries(e3_agent_benchmark PRIVATE ocudu_test_pki)
+  endif ()
   add_test(NAME e3_agent_benchmark.indication
     COMMAND e3_agent_benchmark -m indication -r 0 -n 2000)
   add_test(NAME e3_agent_benchmark.by_reference

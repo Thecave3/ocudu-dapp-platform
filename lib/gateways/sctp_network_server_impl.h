@@ -79,6 +79,14 @@ private:
     sctp_message_reassembler rx_reassembler{network_gateway_sctp_max_len};
 
     sctp_associaton_context(int assoc_id, int fd_, sctp_network_server_impl& parent_);
+    /// Unsubscribes from the io_broker first: reset() waits for a receive in flight on the io_broker thread, which
+    /// uses the DTLS session, the notifier and the reassembler. Members are destroyed in reverse order, and those three
+    /// are declared after io_sub, so they would otherwise be freed under that receive.
+    ~sctp_associaton_context() { io_sub.reset(); }
+
+    sctp_associaton_context(const sctp_associaton_context&)            = delete;
+    sctp_associaton_context& operator=(const sctp_associaton_context&) = delete;
+
     void                      receive();
     void                      receive_plain();
     void                      receive_dtls();

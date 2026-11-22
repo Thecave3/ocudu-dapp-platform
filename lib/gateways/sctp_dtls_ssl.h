@@ -27,7 +27,8 @@ struct dtls_ssl_config {
   sctp_assoc_t assoc;
 };
 
-enum class dtls_ssl_read_error { shutdown, not_connected, unknown };
+/// Failure of a read of a DTLS session. \c would_block: no record yet, the session goes on; the others end it.
+enum class dtls_ssl_read_error { shutdown, not_connected, would_block, unknown };
 
 class dtls_context;
 class sctp_network_gateway_dtls_interface;
@@ -113,6 +114,8 @@ struct formatter<ocudu::dtls_ssl_read_error> {
         return format_to(ctx.out(), "shutdown");
       case ocudu::dtls_ssl_read_error::not_connected:
         return format_to(ctx.out(), "not connected");
+      case ocudu::dtls_ssl_read_error::would_block:
+        return format_to(ctx.out(), "would block");
       default:
         return format_to(ctx.out(), "unknown");
     }

@@ -5,6 +5,7 @@
 #include "ocudu/dapp/e3/aper_codec.h"
 #include "ocudu/dapp/e3/data_channel_client.h"
 #include "ocudu/dapp/e3/e3_connection_registry.h"
+#include "ocudu/dapp/e3/e3_ran_function.h"
 #include "ocudu/dapp/e3/e3ap_asn1_codec.h"
 #include "ocudu/dapp/e3/e3ap_codec.h"
 #include "ocudu/dapp/e3/e3ap_protobuf_codec.h"
@@ -15,6 +16,7 @@
 #include "ocudu/dapp/e3/shared_region_layout.h"
 #include "ocudu/dapp/e3/telemetry_publisher.h"
 #include "ocudu/dapp/runtime/instance_manager.h"
+#include "ocudu/ran_functions/audit_log.h"
 #include "ocudu/ran_functions/function_counters.h"
 #include <algorithm>
 #include <arpa/inet.h>
@@ -37,6 +39,9 @@
 #include <sys/socket.h>
 #include <thread>
 #include <unistd.h>
+#ifdef OCUDU_TEST_HAVE_DTLS
+#include "dtls_test_client.h"
+#endif
 
 using namespace ocudu;
 using namespace ocudu::dapp;
@@ -157,6 +162,15 @@ public:
     timeval timeout{5, 0};
     ::setsockopt(descriptor, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
   }
+#ifdef OCUDU_TEST_HAVE_DTLS
+  /// A client over DTLS with the given credentials.
+  test_client(uint16_t port, peer_kind kind_, const test_helpers::dtls_client_options& options) : kind(std::move(kind_))
+  {
+    dtls      = std::make_unique<test_helpers::dtls_test_client>(port, options);
+    connected = dtls->ok();
+  }
+  std::unique_ptr<test_helpers::dtls_test_client> dtls;
+#endif
   ~test_client() { disconnect(); }
   test_client(const test_client&)            = delete;
   test_client& operator=(const test_client&) = delete;
@@ -194,6 +208,11 @@ public:
 
   bool send_bytes(const std::vector<uint8_t>& bytes)
   {
+#ifdef OCUDU_TEST_HAVE_DTLS
+    if (dtls) {
+      return dtls->send(bytes);
+    }
+#endif
     return ::send(descriptor, bytes.data(), bytes.size(), MSG_NOSIGNAL) == static_cast<ssize_t>(bytes.size());
   }
 
@@ -221,7 +240,19 @@ public:
   {
     std::vector<uint8_t> message;
     std::vector<uint8_t> chunk(64 * 1024);
-    while (true) {
+    bool                 from_dtls = false;
+#ifdef OCUDU_TEST_HAVE_DTLS
+    if (dtls) {
+      auto received = dtls->receive();
+      if (!received) {
+        peer_closed = dtls->peer_closed();
+        return std::nullopt;
+      }
+      message   = std::move(*received);
+      from_dtls = true;
+    }
+#endif
+    while (!from_dtls) {
       iovec  vector{chunk.data(), chunk.size()};
       msghdr header{};
       header.msg_iov         = &vector;
@@ -5231,3 +5262,638 @@ TEST(dapp_e3ap_sctp_server, shared_regions_of_one_name_are_separate_and_reject_a
   config.name = "/../bad";
   EXPECT_FALSE(e3_shared_region::create(config).first);
 }
+
+// ---------------------------------------------------------------------------
+// Roles, isolation and audit (IMP-09, E3M-04)
+// ---------------------------------------------------------------------------
+
+namespace {
+
+/// RAN function of the tests of roles: telemetry 1 and 2, controls 1 and 2; every control takes effect.
+class role_test_function final : public e3_ran_function
+{
+public:
+  static constexpr uint16_t id = 30;
+
+  role_test_function()
+  {
+    function.ran_function_identifier = id;
+    function.ran_function_name       = "ROLE-TEST";
+    function.ran_function_version    = "1.0.0";
+    function.telemetry_identifiers   = {1, 2};
+    function.control_identifiers     = {1, 2};
+    function.ran_function_data       = {0x01};
+  }
+
+  const e3ap_ran_function_definition& definition() const noexcept override { return function; }
+
+  e3_subscription_admission admit(const e3_subscription_context&, const e3ap_subscription_request&) override
+  {
+    return {std::make_unique<e3_subscription>(), e3ap_cause::unspecified, {}};
+  }
+
+  std::optional<e3_control_outcome> execute(const e3_control_request&) override
+  {
+    e3_control_outcome outcome;
+    outcome.positive = true;
+    return outcome;
+  }
+
+private:
+  e3ap_ran_function_definition function;
+};
+
+e3ap_sctp_server_config role_test_config(std::optional<ran_functions::authority_policy> policy)
+{
+  auto config = test_server_config();
+  config.ran_functions.push_back(std::make_shared<role_test_function>());
+  config.authority = std::move(policy);
+  return config;
+}
+
+e3ap_dapp_control_action role_test_control(uint16_t dapp_id, uint16_t control_id)
+{
+  e3ap_dapp_control_action action;
+  action.dapp_identifier         = dapp_id;
+  action.ran_function_identifier = role_test_function::id;
+  action.control_identifier      = control_id;
+  action.action_data             = {0x01, 0x02};
+  action.request_ack             = true;
+  return action;
+}
+
+e3ap_subscription_request role_test_subscription(uint16_t dapp_id, std::vector<uint16_t> telemetry)
+{
+  e3ap_subscription_request request;
+  request.dapp_identifier         = dapp_id;
+  request.ran_function_identifier = role_test_function::id;
+  request.telemetry_identifiers   = std::move(telemetry);
+  return request;
+}
+
+const e3ap_ran_function_definition* listed(const e3ap_setup_response& response, uint16_t function_id)
+{
+  for (const auto& function : response.ran_functions) {
+    if (function.ran_function_identifier == function_id) {
+      return &function;
+    }
+  }
+  return nullptr;
+}
+
+/// A policy with one role, bound to the loopback address.
+ran_functions::authority_policy limited_policy(std::optional<uint32_t> data_channel_uid = std::nullopt,
+                                               bool                    by_reference     = true)
+{
+  ran_functions::authority_config config;
+  ran_functions::role_config      role;
+  role.name         = "limited";
+  role.by_reference = by_reference;
+  role.functions.push_back({role_test_function::id, {}, false, {1}, false, {1}});
+  role.functions.push_back({e3ap_ran_function_telemetry, {}, true, {}, false, {}});
+  config.roles = {role};
+  ran_functions::role_binding binding;
+  binding.role             = "limited";
+  binding.address          = "127.0.0.1";
+  binding.data_channel_uid = data_channel_uid;
+  config.bindings          = {binding};
+  return *ran_functions::authority_policy::create(config);
+}
+
+uint64_t utc_now_ns()
+{
+  return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::system_clock::now().time_since_epoch())
+      .count();
+}
+
+/// The audit records of an association since a time, oldest first.
+std::vector<ran_functions::audit_record> audit_of(uint64_t association, uint64_t since_ns)
+{
+  auto& log = ran_functions::audit_log::instance();
+  log.flush();
+  std::vector<ran_functions::audit_record> found;
+  for (const auto& record : log.recent()) {
+    if (record.interface == ran_functions::control_interface::e3 && record.association == association &&
+        record.utc_ns >= since_ns) {
+      found.push_back(record);
+    }
+  }
+  return found;
+}
+
+} // namespace
+
+TEST(dapp_e3ap_sctp_server_roles, without_a_policy_every_peer_holds_every_function)
+{
+  fixture f;
+  auto    server = e3ap_sctp_server::create(&f.service, f.store, role_test_config(std::nullopt), f.connections);
+  ASSERT_TRUE(server) << server.detail;
+  test_client peer(server.server->port());
+  ASSERT_TRUE(peer.setup());
+  ASSERT_NE(listed(peer.last_setup, e3ap_ran_function_management), nullptr);
+  auto answer = peer.request<e3ap_control_response>(role_test_control(peer.dapp_id, 2));
+  ASSERT_TRUE(answer);
+  EXPECT_EQ(answer->response_code, e3ap_response_code::positive);
+}
+
+TEST(dapp_e3ap_sctp_server_roles, the_default_policy_keeps_the_management_function_for_the_operator)
+{
+  fixture f;
+  auto    server = e3ap_sctp_server::create(
+      &f.service, f.store, role_test_config(ran_functions::authority_policy::default_policy()), f.connections);
+  ASSERT_TRUE(server) << server.detail;
+  test_client peer(server.server->port());
+  ASSERT_TRUE(peer.setup());
+  EXPECT_EQ(listed(peer.last_setup, e3ap_ran_function_management), nullptr);
+  ASSERT_NE(listed(peer.last_setup, role_test_function::id), nullptr);
+  EXPECT_EQ(listed(peer.last_setup, role_test_function::id)->control_identifiers, (std::vector<uint16_t>{1, 2}));
+
+  auto management = peer.request<e3ap_control_response>(management_action(peer.dapp_id, inventory_request(1), true));
+  ASSERT_TRUE(management);
+  EXPECT_EQ(management->response_code, e3ap_response_code::negative);
+  EXPECT_EQ(management->cause, std::optional<e3ap_cause>(e3ap_cause::authorization_rejected));
+
+  e3ap_subscription_request request;
+  request.dapp_identifier         = peer.dapp_id;
+  request.ran_function_identifier = e3ap_ran_function_management;
+  request.control_identifiers     = {e3ap_management_control_request};
+  auto subscription               = peer.subscribe(request);
+  ASSERT_TRUE(subscription);
+  EXPECT_EQ(subscription->cause, std::optional<e3ap_cause>(e3ap_cause::authorization_rejected));
+
+  auto control = peer.request<e3ap_control_response>(role_test_control(peer.dapp_id, 2));
+  ASSERT_TRUE(control);
+  EXPECT_EQ(control->response_code, e3ap_response_code::positive);
+  EXPECT_EQ(server.server->metrics().authorization_refusals, 2U);
+}
+
+TEST(dapp_e3ap_sctp_server_roles, a_role_grants_telemetry_and_controls_per_function_and_the_audit_log_says_so)
+{
+  const uint64_t start = utc_now_ns();
+  fixture        f;
+  auto server = e3ap_sctp_server::create(&f.service, f.store, role_test_config(limited_policy()), f.connections);
+  ASSERT_TRUE(server) << server.detail;
+  test_client peer(server.server->port());
+  ASSERT_TRUE(peer.setup());
+  const auto* function = listed(peer.last_setup, role_test_function::id);
+  ASSERT_NE(function, nullptr);
+  EXPECT_EQ(function->telemetry_identifiers, std::vector<uint16_t>{1});
+  EXPECT_EQ(function->control_identifiers, std::vector<uint16_t>{1});
+  EXPECT_EQ(listed(peer.last_setup, e3ap_ran_function_management), nullptr);
+
+  auto granted = peer.subscribe(role_test_subscription(peer.dapp_id, {1}));
+  ASSERT_TRUE(granted);
+  EXPECT_EQ(granted->response_code, e3ap_response_code::positive);
+  auto refused = peer.subscribe(role_test_subscription(peer.dapp_id, {1, 2}));
+  ASSERT_TRUE(refused);
+  EXPECT_EQ(refused->cause, std::optional<e3ap_cause>(e3ap_cause::authorization_rejected));
+
+  auto allowed = peer.request<e3ap_control_response>(role_test_control(peer.dapp_id, 1));
+  ASSERT_TRUE(allowed);
+  EXPECT_EQ(allowed->response_code, e3ap_response_code::positive);
+  auto denied = peer.request<e3ap_control_response>(role_test_control(peer.dapp_id, 2));
+  ASSERT_TRUE(denied);
+  EXPECT_EQ(denied->response_code, e3ap_response_code::negative);
+  EXPECT_EQ(denied->cause, std::optional<e3ap_cause>(e3ap_cause::authorization_rejected));
+  EXPECT_EQ(server.server->metrics().authorization_refusals, 2U);
+
+  const auto records = wait_until([&] { return f.connections->snapshot().size() == 1; })
+                           ? audit_of(f.connections->snapshot()[0].association_id, start)
+                           : std::vector<ran_functions::audit_record>{};
+  ASSERT_EQ(records.size(), 4U);
+  EXPECT_EQ(records[0].event, ran_functions::audit_event::association_up);
+  EXPECT_EQ(std::string(records[0].peer.data()), "addr=127.0.0.1 role=limited");
+  EXPECT_EQ(records[1].event, ran_functions::audit_event::subscription_refused);
+  EXPECT_EQ(records[1].ran_function, role_test_function::id);
+  EXPECT_EQ(records[1].cause, static_cast<uint16_t>(e3ap_cause::authorization_rejected));
+  EXPECT_EQ(records[2].event, ran_functions::audit_event::control);
+  EXPECT_TRUE(records[2].positive);
+  EXPECT_EQ(records[2].item, 1U);
+  EXPECT_EQ(records[2].peer_id, peer.dapp_id);
+  EXPECT_EQ(records[3].event, ran_functions::audit_event::control_refused);
+  EXPECT_EQ(records[3].item, 2U);
+  EXPECT_FALSE(records[3].positive);
+
+  const uint64_t association = f.connections->snapshot()[0].association_id;
+  peer.disconnect();
+  ASSERT_TRUE(wait_until([&] {
+    const auto after = audit_of(association, start);
+    return !after.empty() && after.back().event == ran_functions::audit_event::association_down;
+  }));
+}
+
+TEST(dapp_e3ap_sctp_server_roles, a_peer_without_a_role_is_refused_at_setup)
+{
+  fixture                         f;
+  ran_functions::authority_config config;
+  config.roles = {ran_functions::role_config{"other", false, true}};
+  ran_functions::role_binding binding;
+  binding.role    = "other";
+  binding.address = "192.0.2.9";
+  config.bindings = {binding};
+  auto server     = e3ap_sctp_server::create(
+      &f.service, f.store, role_test_config(*ran_functions::authority_policy::create(config)), f.connections);
+  ASSERT_TRUE(server) << server.detail;
+  test_client peer(server.server->port());
+  EXPECT_FALSE(peer.setup());
+  EXPECT_EQ(peer.last_setup.cause, std::optional<e3ap_cause>(e3ap_cause::authorization_rejected));
+  EXPECT_TRUE(peer.drain_until_closed());
+  EXPECT_EQ(server.server->metrics().authorization_refusals, 1U);
+  EXPECT_EQ(server.server->metrics().setups_rejected, 1U);
+}
+
+TEST(dapp_e3ap_sctp_server_roles, the_data_channel_takes_only_the_user_that_the_role_names)
+{
+  fixture       f;
+  setup_options manual;
+  manual.collect_data_channel = false;
+  {
+    auto server =
+        e3ap_sctp_server::create(&f.service, f.store, role_test_config(limited_policy(::getuid() + 1)), f.connections);
+    ASSERT_TRUE(server) << server.detail;
+    test_client peer(server.server->port());
+    ASSERT_TRUE(peer.setup(manual));
+    ASSERT_TRUE(peer.last_setup.data_channel);
+    EXPECT_NE(peer.collect_data_channel(), "");
+    EXPECT_EQ(server.server->metrics().data_channel.credentials_refused, 1U);
+  }
+  {
+    auto server =
+        e3ap_sctp_server::create(&f.service, f.store, role_test_config(limited_policy(::getuid())), f.connections);
+    ASSERT_TRUE(server) << server.detail;
+    test_client peer(server.server->port());
+    ASSERT_TRUE(peer.setup(manual));
+    ASSERT_TRUE(peer.last_setup.data_channel);
+    EXPECT_EQ(peer.collect_data_channel(), "");
+  }
+  {
+    // A role without delivery by reference: no data channel, and a subscription by reference is refused.
+    auto server = e3ap_sctp_server::create(
+        &f.service, f.store, role_test_config(limited_policy(std::nullopt, false)), f.connections);
+    ASSERT_TRUE(server) << server.detail;
+    test_client peer(server.server->port());
+    ASSERT_TRUE(peer.setup(manual));
+    EXPECT_FALSE(peer.last_setup.data_channel);
+    ASSERT_TRUE(peer.last_setup.capabilities);
+    EXPECT_FALSE(peer.last_setup.capabilities->has(e3ap_capability::by_reference));
+  }
+}
+
+namespace {
+
+/// Identity of the test peers that connect over SCTP without DTLS.
+const std::string loopback_identity = "address:addr=127.0.0.1";
+
+/// The counters of an E3 peer as the inventory lists them, if it lists the peer.
+std::optional<ran_peer_counter_record> e3_peer_row(const e3_connection_registry& connections,
+                                                   const std::string&            identity)
+{
+  for (const auto& row : connections.peer_counters()) {
+    if (row.interface == 1 && row.identity == identity) {
+      return row;
+    }
+  }
+  return std::nullopt;
+}
+
+} // namespace
+
+TEST(dapp_e3ap_sctp_server_roles, the_counters_of_a_dapp_move_with_its_refusals_and_controls)
+{
+  ran_functions::function_counter_table::instance().clear_peers();
+  fixture       f;
+  setup_options manual;
+  manual.collect_data_channel = false;
+  auto server =
+      e3ap_sctp_server::create(&f.service, f.store, role_test_config(limited_policy(::getuid() + 1)), f.connections);
+  ASSERT_TRUE(server) << server.detail;
+  EXPECT_TRUE(f.connections->peer_counters().empty()) << "no peer connected yet";
+  test_client peer(server.server->port());
+  ASSERT_TRUE(wait_until([&] { return server.server->metrics().transport.accepted_associations == 1; }));
+  EXPECT_FALSE(e3_peer_row(*f.connections, loopback_identity)) << "a peer that said nothing is not listed";
+
+  ASSERT_TRUE(peer.setup(manual));
+  ASSERT_TRUE(peer.last_setup.data_channel);
+  // The role names another user: the data channel refuses this process.
+  EXPECT_NE(peer.collect_data_channel(), "");
+  auto telemetry = peer.subscribe(role_test_subscription(peer.dapp_id, {1, 2}));
+  ASSERT_TRUE(telemetry);
+  EXPECT_EQ(telemetry->cause, std::optional<e3ap_cause>(e3ap_cause::authorization_rejected));
+  e3ap_subscription_request management;
+  management.dapp_identifier         = peer.dapp_id;
+  management.ran_function_identifier = e3ap_ran_function_management;
+  management.control_identifiers     = {e3ap_management_control_request};
+  auto function                      = peer.subscribe(management);
+  ASSERT_TRUE(function);
+  EXPECT_EQ(function->cause, std::optional<e3ap_cause>(e3ap_cause::authorization_rejected));
+  auto allowed = peer.request<e3ap_control_response>(role_test_control(peer.dapp_id, 1));
+  ASSERT_TRUE(allowed);
+  EXPECT_EQ(allowed->response_code, e3ap_response_code::positive);
+  auto denied = peer.request<e3ap_control_response>(role_test_control(peer.dapp_id, 2));
+  ASSERT_TRUE(denied);
+  EXPECT_EQ(denied->cause, std::optional<e3ap_cause>(e3ap_cause::authorization_rejected));
+
+  using ran_functions::audit_refusal;
+  ASSERT_TRUE(wait_until([&] {
+    const auto row = e3_peer_row(*f.connections, loopback_identity);
+    return row && row->refused_data_channel == 1;
+  }));
+  const auto row = e3_peer_row(*f.connections, loopback_identity);
+  ASSERT_TRUE(row);
+  EXPECT_EQ(row->dapp_id, std::optional<uint16_t>(peer.dapp_id));
+  EXPECT_NE(row->association_id, 0U);
+  EXPECT_EQ(row->associations_up, 1U);
+  EXPECT_EQ(row->associations_down, 0U);
+  EXPECT_EQ(row->associations_refused, 0U);
+  EXPECT_EQ(row->refused_no_role, 0U);
+  EXPECT_EQ(row->refused_function, 1U);
+  EXPECT_EQ(row->refused_telemetry, 1U);
+  EXPECT_EQ(row->refused_control, 1U);
+  EXPECT_EQ(row->refused_authentication, 0U);
+  EXPECT_EQ(row->refused_data_channel, 1U);
+  EXPECT_EQ(row->refused_other, 0U);
+  EXPECT_EQ(row->controls_admitted, 1U);
+  EXPECT_EQ(row->controls_refused, 1U);
+  ASSERT_TRUE(row->last_refusal_utc_ns);
+  EXPECT_NE(*row->last_refusal_utc_ns, 0U);
+
+  peer.disconnect();
+  ASSERT_TRUE(wait_until([&] {
+    const auto after = e3_peer_row(*f.connections, loopback_identity);
+    return after && after->associations_down == 1;
+  }));
+}
+
+TEST(dapp_e3ap_sctp_server_roles, the_counters_of_a_dapp_without_a_role_count_the_refused_association)
+{
+  ran_functions::function_counter_table::instance().clear_peers();
+  fixture                         f;
+  ran_functions::authority_config config;
+  config.roles = {ran_functions::role_config{"other", false, true}};
+  ran_functions::role_binding binding;
+  binding.role    = "other";
+  binding.address = "192.0.2.9";
+  config.bindings = {binding};
+  auto server     = e3ap_sctp_server::create(
+      &f.service, f.store, role_test_config(*ran_functions::authority_policy::create(config)), f.connections);
+  ASSERT_TRUE(server) << server.detail;
+  test_client peer(server.server->port());
+  EXPECT_FALSE(peer.setup());
+  EXPECT_TRUE(peer.drain_until_closed());
+  const auto row = e3_peer_row(*f.connections, loopback_identity);
+  ASSERT_TRUE(row);
+  EXPECT_EQ(row->associations_up, 0U);
+  EXPECT_EQ(row->associations_refused, 1U);
+  EXPECT_EQ(row->refused_no_role, 1U);
+  EXPECT_EQ(row->controls_admitted + row->controls_refused, 0U);
+  EXPECT_FALSE(row->dapp_id);
+}
+
+TEST(dapp_e3ap_sctp_server_roles, isolated_dapps_hold_regions_of_their_own)
+{
+  for (const bool isolate : {false, true}) {
+    SCOPED_TRACE(isolate ? "isolated" : "shared");
+    fixture f;
+    auto    config               = test_server_config();
+    config.maximum_payload_bytes = 65536;
+    config.isolate_regions       = isolate;
+    auto server                  = e3ap_sctp_server::create(&f.service, f.store, config, f.connections);
+    ASSERT_TRUE(server) << server.detail;
+    test_client a(server.server->port());
+    test_client b(server.server->port());
+    ASSERT_TRUE(a.setup());
+    ASSERT_TRUE(b.setup());
+    auto request_a          = a.crc_request();
+    request_a.delivery_mode = e3ap_delivery_mode::by_reference;
+    auto request_b          = b.crc_request();
+    request_b.delivery_mode = e3ap_delivery_mode::by_reference;
+    auto granted_a          = a.subscribe(request_a);
+    auto granted_b          = b.subscribe(request_b);
+    ASSERT_TRUE(granted_a && granted_a->shared_region);
+    ASSERT_TRUE(granted_b && granted_b->shared_region);
+    const std::string region_a = granted_a->shared_region->region_name;
+    const std::string region_b = granted_b->shared_region->region_name;
+    EXPECT_EQ(region_a == region_b, !isolate);
+    if (isolate) {
+      // A holds no descriptor of the region of B, so it cannot map, thus read, a row of B.
+      EXPECT_NE(a.region(region_a), nullptr);
+      EXPECT_EQ(a.region(region_b), nullptr);
+      EXPECT_NE(b.region(region_b), nullptr);
+      EXPECT_EQ(b.region(region_a), nullptr);
+      EXPECT_EQ(server.server->metrics().shared_regions, 2U);
+    } else {
+      EXPECT_EQ(server.server->metrics().shared_regions, 1U);
+    }
+    // Each dApp still receives the object.
+    publish_crc(*f.publisher, {0x4601, slot_point{1, 20, 3}, true});
+    auto object_a = a.receive_as<e3ap_indication_message>();
+    auto object_b = b.receive_as<e3ap_indication_message>();
+    ASSERT_TRUE(object_a);
+    ASSERT_TRUE(object_b);
+  }
+}
+
+#ifdef OCUDU_TEST_HAVE_DTLS
+
+TEST(dapp_e3ap_sctp_server_roles, over_dtls_the_role_follows_the_certificate)
+{
+  if (!test_helpers::sctp_auth_enabled()) {
+    GTEST_SKIP() << "DTLS over SCTP needs net.sctp.auth_enable=1";
+  }
+  // The counters of the peers are of the process: earlier tests counted their peers at the same address.
+  ran_functions::function_counter_table::instance().clear_peers();
+  test_helpers::test_pki pki;
+  ASSERT_TRUE(pki.valid());
+  const auto gnb = pki.issue("ocudu-gnb");
+
+  ran_functions::authority_config authority;
+  ran_functions::role_config      scheduler;
+  scheduler.name = "scheduler";
+  scheduler.functions.push_back({role_test_function::id, {}, true, {}, false, {2}});
+  ran_functions::role_config operator_role;
+  operator_role.name          = "operator";
+  operator_role.operator_role = true;
+  operator_role.all_functions = true;
+  authority.roles             = {scheduler, operator_role};
+  ran_functions::role_binding by_name;
+  by_name.role        = "scheduler";
+  by_name.common_name = "dapp-scheduler";
+  ran_functions::role_binding by_operator;
+  by_operator.role        = "operator";
+  by_operator.common_name = "noc";
+  authority.bindings      = {by_name, by_operator};
+
+  fixture f;
+  auto    config        = role_test_config(*ran_functions::authority_policy::create(authority));
+  config.transport.dtls = sctp_dtls_server_config{gnb.certificate, gnb.private_key, pki.ca_certificate()};
+  auto server           = e3ap_sctp_server::create(&f.service, f.store, config, f.connections);
+  ASSERT_TRUE(server) << server.detail;
+
+  {
+    test_client peer(server.server->port(), shared_aper(), {pki.issue("dapp-scheduler"), pki.ca_certificate()});
+    ASSERT_TRUE(peer.ok());
+    ASSERT_TRUE(peer.setup());
+    EXPECT_EQ(listed(peer.last_setup, e3ap_ran_function_management), nullptr);
+    auto allowed = peer.request<e3ap_control_response>(role_test_control(peer.dapp_id, 2));
+    ASSERT_TRUE(allowed);
+    EXPECT_EQ(allowed->response_code, e3ap_response_code::positive);
+    auto denied = peer.request<e3ap_control_response>(role_test_control(peer.dapp_id, 1));
+    ASSERT_TRUE(denied);
+    EXPECT_EQ(denied->cause, std::optional<e3ap_cause>(e3ap_cause::authorization_rejected));
+  }
+  {
+    test_client peer(server.server->port(), shared_aper(), {pki.issue("noc"), pki.ca_certificate()});
+    ASSERT_TRUE(peer.ok());
+    ASSERT_TRUE(peer.setup());
+    EXPECT_NE(listed(peer.last_setup, e3ap_ran_function_management), nullptr);
+    auto management = peer.request<e3ap_control_response>(management_action(peer.dapp_id, inventory_request(1), true));
+    ASSERT_TRUE(management);
+    EXPECT_EQ(management->response_code, e3ap_response_code::positive);
+  }
+  {
+    // A certificate of the CA whose name no binding knows: authenticated, and without a role.
+    test_client peer(server.server->port(), shared_aper(), {pki.issue("stranger"), pki.ca_certificate()});
+    ASSERT_TRUE(peer.ok());
+    EXPECT_FALSE(peer.setup());
+    EXPECT_EQ(peer.last_setup.cause, std::optional<e3ap_cause>(e3ap_cause::authorization_rejected));
+  }
+  {
+    // A certificate of another CA does not get to E3 setup.
+    test_client peer(
+        server.server->port(),
+        shared_aper(),
+        {pki.issue("dapp-scheduler", std::chrono::hours(-1), std::chrono::hours(24), true), pki.ca_certificate()});
+    EXPECT_FALSE(peer.ok() && peer.setup());
+  }
+  EXPECT_TRUE(wait_until([&] { return server.server->metrics().transport.authentication_failures == 1; }));
+  EXPECT_EQ(server.server->metrics().authorization_refusals, 2U);
+
+  // The operator reads the counters of every peer in the inventory.
+  test_client noc(server.server->port(), shared_aper(), {pki.issue("noc"), pki.ca_certificate()});
+  ASSERT_TRUE(noc.ok());
+  ASSERT_TRUE(noc.setup());
+  const auto inventory = query_inventory(noc, noc.dapp_id, 0x61);
+  ASSERT_TRUE(inventory);
+  const auto find = [&](const std::string& identity) -> const ran_peer_counter_record* {
+    for (const auto& row : inventory->peer_counters) {
+      if (row.interface == 1 && row.identity == identity) {
+        return &row;
+      }
+    }
+    return nullptr;
+  };
+  const auto* scheduler_row = find("certificate:cn=dapp-scheduler");
+  ASSERT_NE(scheduler_row, nullptr);
+  EXPECT_EQ(scheduler_row->controls_admitted, 1U);
+  EXPECT_EQ(scheduler_row->controls_refused, 1U);
+  EXPECT_EQ(scheduler_row->refused_control, 1U);
+  const auto* stranger_row = find("certificate:cn=stranger");
+  ASSERT_NE(stranger_row, nullptr);
+  EXPECT_EQ(stranger_row->associations_refused, 1U);
+  EXPECT_EQ(stranger_row->refused_no_role, 1U);
+  const auto* failed_row = find("address:addr=127.0.0.1");
+  ASSERT_NE(failed_row, nullptr) << "the peer that failed the handshake is counted under its address";
+  EXPECT_EQ(failed_row->refused_authentication, 1U);
+  EXPECT_EQ(failed_row->associations_up, 0U);
+}
+
+TEST(dapp_e3ap_sctp_server_roles, over_dtls_large_objects_travel_in_fragments_within_the_bound)
+{
+  if (!test_helpers::sctp_auth_enabled()) {
+    GTEST_SKIP() << "DTLS over SCTP needs net.sctp.auth_enable=1";
+  }
+  test_helpers::test_pki pki;
+  ASSERT_TRUE(pki.valid());
+  const auto gnb = pki.issue("ocudu-gnb");
+  fixture    f;
+  auto       config     = full_rate_config();
+  config.transport.dtls = sctp_dtls_server_config{gnb.certificate, gnb.private_key, pki.ca_certificate()};
+  auto server           = e3ap_sctp_server::create(&f.service, f.store, config, f.connections);
+  ASSERT_TRUE(server) << server.detail;
+  test_client peer(server.server->port(), shared_aper(), {pki.issue("dapp-a"), pki.ca_certificate()});
+  ASSERT_TRUE(peer.ok());
+  ASSERT_TRUE(peer.setup());
+  e3ap_subscription_request request;
+  request.dapp_identifier         = peer.dapp_id;
+  request.ran_function_identifier = e3ap_ran_function_telemetry;
+  request.telemetry_identifiers   = {telemetry_id_pusch_symbols};
+  auto granted                    = peer.subscribe(request);
+  EXPECT_EQ(peer.last_setup.maximum_fragment_bytes, std::optional<uint32_t>(e3ap_dtls_fragment_bytes));
+  ASSERT_TRUE(granted && granted->response_code == e3ap_response_code::positive);
+  // A 52-PRB symbol object: several DTLS fragments.
+  std::vector<std::complex<float>> symbols(52 * 12 * 13);
+  pusch_symbols_diagnostic         event;
+  event.rnti              = 0x4601;
+  event.slot              = slot_point{1, 20, 3};
+  event.nof_prb           = 52;
+  event.nof_data_symbols  = 13;
+  event.nof_layers        = 1;
+  event.mod_bits          = 8;
+  event.equalized_symbols = symbols;
+  ASSERT_TRUE(wait_until([&] { return f.publisher->should_collect(phy_diagnostic_stream::pusch_symbols, 0x4601); }));
+  f.publisher->on_pusch_symbols(event);
+  auto object = peer.receive_object();
+  ASSERT_TRUE(object);
+  EXPECT_GT(object->fragments, 1U);
+  EXPECT_GT(object->payload.size(), static_cast<size_t>(e3ap_dtls_fragment_bytes));
+  EXPECT_EQ(server.server->metrics().transport.oversize_messages_refused, 0U);
+}
+
+// The token of the data channel goes, encrypted, to a dApp authenticated by its certificate, and the channel still
+// takes only the user that the role of that certificate names.
+TEST(dapp_e3ap_sctp_server_roles, over_dtls_the_data_channel_takes_the_token_and_the_user_of_the_certificate_role)
+{
+  if (!test_helpers::sctp_auth_enabled()) {
+    GTEST_SKIP() << "DTLS over SCTP needs net.sctp.auth_enable=1";
+  }
+  test_helpers::test_pki pki;
+  ASSERT_TRUE(pki.valid());
+  const auto gnb = pki.issue("ocudu-gnb");
+
+  const auto policy_for = [](std::optional<uint32_t> uid) {
+    ran_functions::authority_config config;
+    ran_functions::role_config      role;
+    role.name         = "limited";
+    role.by_reference = true;
+    role.functions.push_back({role_test_function::id, {}, false, {1}, false, {1}});
+    role.functions.push_back({e3ap_ran_function_telemetry, {}, true, {}, false, {}});
+    config.roles = {role};
+    ran_functions::role_binding binding;
+    binding.role             = "limited";
+    binding.common_name      = "dapp-a";
+    binding.data_channel_uid = uid;
+    config.bindings          = {binding};
+    return *ran_functions::authority_policy::create(config);
+  };
+  setup_options manual;
+  manual.collect_data_channel = false;
+  fixture f;
+  {
+    auto config           = role_test_config(policy_for(::getuid()));
+    config.transport.dtls = sctp_dtls_server_config{gnb.certificate, gnb.private_key, pki.ca_certificate()};
+    auto server           = e3ap_sctp_server::create(&f.service, f.store, config, f.connections);
+    ASSERT_TRUE(server) << server.detail;
+    test_client peer(server.server->port(), shared_aper(), {pki.issue("dapp-a"), pki.ca_certificate()});
+    ASSERT_TRUE(peer.ok());
+    ASSERT_TRUE(peer.setup(manual));
+    ASSERT_TRUE(peer.last_setup.data_channel);
+    ASSERT_TRUE(peer.last_setup.capabilities);
+    EXPECT_TRUE(peer.last_setup.capabilities->has(e3ap_capability::by_reference));
+    EXPECT_EQ(peer.collect_data_channel(), "");
+    EXPECT_EQ(server.server->metrics().data_channel.credentials_refused, 0U);
+  }
+  {
+    auto config           = role_test_config(policy_for(::getuid() + 1));
+    config.transport.dtls = sctp_dtls_server_config{gnb.certificate, gnb.private_key, pki.ca_certificate()};
+    auto server           = e3ap_sctp_server::create(&f.service, f.store, config, f.connections);
+    ASSERT_TRUE(server) << server.detail;
+    test_client peer(server.server->port(), shared_aper(), {pki.issue("dapp-a"), pki.ca_certificate()});
+    ASSERT_TRUE(peer.ok());
+    ASSERT_TRUE(peer.setup(manual));
+    ASSERT_TRUE(peer.last_setup.data_channel);
+    EXPECT_NE(peer.collect_data_channel(), "");
+    EXPECT_EQ(server.server->metrics().data_channel.credentials_refused, 1U);
+  }
+}
+
+#endif

@@ -4,6 +4,7 @@
 // Portions of this file may implement 3GPP specifications, which may be subject to additional licensing requirements.
 
 #include "o_cu_cp_e2_config_translators.h"
+#include "apps/helpers/e2/e2_config_translators.h"
 #include "apps/services/worker_manager/worker_manager_config.h"
 #include "o_cu_cp_e2_config.h"
 #include "ocudu/cu_cp/cu_cp_configuration_helpers.h"
@@ -21,6 +22,7 @@ e2ap_config ocudu::generate_e2_config(const o_cu_cp_e2_config& cu_cp, gnb_id_t g
   out_cfg.e2sm_ccc_enabled = false;
   // It takes effect on the E2 node of a gNB, which hosts the E3 agent of its DU.
   out_cfg.e2sm_dapp_enabled = cu_cp.base_config.e2sm_dapp_enabled;
+  fill_e2_ric_authority(out_cfg, cu_cp.base_config);
 
   return out_cfg;
 }

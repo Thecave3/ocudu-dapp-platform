@@ -3,8 +3,10 @@
 
 #include "ocudu/dapp/e3/sctp_association_server.h"
 #include "sctp_transport_internal.h"
+#include "ocudu/gateways/sctp_dtls_session.h"
 #include "ocudu/support/io/unique_fd.h"
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <deque>
 #include <fcntl.h>
@@ -22,6 +24,9 @@ namespace {
 
 constexpr std::size_t receive_chunk_bytes = 64 * 1024;
 
+/// Identity of a peer that the transport does not know.
+const ocudu::ran_functions::peer_identity no_identity{};
+
 struct outbound_message {
   std::vector<uint8_t> bytes;
   uint16_t             stream{};
@@ -34,23 +39,61 @@ public:
               ocudu::unique_fd          descriptor_,
               std::string               peer_,
               const sctp_server_config& config_,
-              std::atomic<uint64_t>&    queue_drops_) :
-    identity(id_),
+              std::atomic<uint64_t>&    queue_drops_,
+              std::atomic<uint64_t>&    oversize_refused_) :
+    association_number(id_),
     descriptor(std::move(descriptor_)),
     peer(std::move(peer_)),
     config(config_),
     last_activity_ns(monotonic_ns()),
     send_buffer(effective_send_buffer(descriptor.value())),
-    queue_drops(queue_drops_)
+    queue_drops(queue_drops_),
+    oversize_refused(oversize_refused_)
   {
+    peer_id.interface = ocudu::ran_functions::control_interface::e3;
+    peer_id.kind      = ocudu::ran_functions::identity_kind::address;
+    peer_id.address   = peer;
   }
 
-  uint64_t           id() const noexcept override { return identity; }
-  const std::string& peer_address() const noexcept override { return peer; }
-  std::size_t        send_buffer_bytes() const noexcept override { return send_buffer; }
+  uint64_t                                   id() const noexcept override { return association_number; }
+  const std::string&                         peer_address() const noexcept override { return peer; }
+  const ocudu::ran_functions::peer_identity& identity() const noexcept override { return peer_id; }
+  std::size_t                                send_buffer_bytes() const noexcept override { return send_buffer; }
+  std::size_t                                maximum_message_bytes() const noexcept override
+  {
+    return dtls != nullptr ? std::min(config.maximum_message_bytes, sctp_dtls_maximum_message_bytes)
+                           : config.maximum_message_bytes;
+  }
+
+  /// Puts the association under DTLS: it opens to the carrier once the handshake authenticates the peer.
+  void secure(std::unique_ptr<ocudu::sctp_dtls_session> session, uint64_t deadline_ns) noexcept
+  {
+    dtls               = std::move(session);
+    handshake_deadline = deadline_ns;
+  }
+  ocudu::sctp_dtls_session* dtls_session() noexcept { return dtls.get(); }
+  bool                      handshaking() const noexcept { return dtls != nullptr && !open; }
+  bool handshake_overdue(uint64_t now) const noexcept { return handshaking() && now > handshake_deadline; }
+  /// Records the certificate that the peer proved.
+  void authenticate(const ocudu::dtls_peer_certificate& certificate)
+  {
+    peer_id.kind        = ocudu::ran_functions::identity_kind::certificate;
+    peer_id.subject     = certificate.subject;
+    peer_id.common_name = certificate.common_name;
+    peer_id.alt_names   = certificate.alt_names;
+  }
+  /// The carrier knows the association.
+  bool is_open() const noexcept { return open; }
+  void mark_open() noexcept { open = true; }
+  bool handshake_wants_write{};
 
   bool send(std::vector<uint8_t> message, uint16_t stream) noexcept override
   {
+    if (!closing && message.size() > maximum_message_bytes() && dtls != nullptr) {
+      // A message beyond the bound of DTLS is refused whole; the association goes on.
+      oversize_refused.fetch_add(1, std::memory_order_relaxed);
+      return false;
+    }
     if (closing || message.empty() || message.size() > config.maximum_message_bytes ||
         outbound.size() >= config.maximum_queued_messages) {
       // Send-queue exhaustion is the primary symptom of a slow or wedged peer;
@@ -102,7 +145,7 @@ public:
   void* context() const noexcept override { return carrier_context.get(); }
 
   int  fd() const noexcept { return descriptor.value(); }
-  bool wants_write() const noexcept { return !outbound.empty(); }
+  bool wants_write() const noexcept { return handshaking() ? handshake_wants_write : !outbound.empty(); }
   bool finished() const noexcept { return closing && outbound.empty(); }
   bool is_closing() const noexcept { return closing; }
   bool idle(uint64_t now, uint64_t idle_ns) const noexcept { return idle_ns != 0 && now - last_activity_ns > idle_ns; }
@@ -112,6 +155,23 @@ public:
   /// transport failure that requires closing the association.
   bool flush(uint32_t ppid, uint64_t& sent_messages) noexcept
   {
+    if (handshaking()) {
+      return true;
+    }
+    while (dtls != nullptr && !outbound.empty()) {
+      const auto& head   = outbound.front();
+      const auto  result = dtls->write(head.bytes, head.stream, ppid);
+      if (result == ocudu::dtls_io_result::want_write || result == ocudu::dtls_io_result::want_read) {
+        return true;
+      }
+      if (result != ocudu::dtls_io_result::done) {
+        outbound.clear();
+        return false;
+      }
+      outbound.pop_front();
+      ++sent_messages;
+      touch();
+    }
     while (!outbound.empty()) {
       const auto&   head = outbound.front();
       const ssize_t sent = send_message(
@@ -143,7 +203,7 @@ public:
   }
 
 private:
-  uint64_t                     identity;
+  uint64_t                     association_number;
   ocudu::unique_fd             descriptor;
   std::string                  peer;
   const sctp_server_config&    config;
@@ -154,8 +214,16 @@ private:
   std::size_t            head_offset{};
   std::shared_ptr<void>  carrier_context;
   std::atomic<uint64_t>& queue_drops;
+  std::atomic<uint64_t>& oversize_refused;
   bool                   closing{};
   uint64_t               closing_since_ns{};
+  /// Identity of the peer: its address, then its certificate once proven.
+  ocudu::ran_functions::peer_identity peer_id;
+  /// DTLS session. Null on a plain association.
+  std::unique_ptr<ocudu::sctp_dtls_session> dtls;
+  uint64_t                                  handshake_deadline{};
+  /// The carrier was told of the association.
+  bool open{};
 };
 
 } // namespace
@@ -189,6 +257,22 @@ struct sctp_association_server::implementation {
     // reason; see disable_delayed_sack().
     request_socket_buffers(listener.value(), config.socket_buffer_bytes);
     disable_delayed_sack(listener.value());
+    if (config.dtls) {
+      if (!ocudu::sctp_dtls_supported()) {
+        detail = "DTLS over SCTP needs OpenSSL with SCTP support, which this build does not have";
+        return false;
+      }
+      ocudu::dtls_context_config dtls_config;
+      dtls_config.mode             = ocudu::dtls_mode::server;
+      dtls_config.session_id       = "e3ap";
+      dtls_config.cert_filename    = config.dtls->certificate;
+      dtls_config.key_filename     = config.dtls->private_key;
+      dtls_config.ca_cert_filename = config.dtls->ca_certificates;
+      dtls_endpoint                = ocudu::create_sctp_dtls_endpoint(dtls_config, listener.value(), detail);
+      if (dtls_endpoint == nullptr) {
+        return false;
+      }
+    }
     if (::bind(listener.value(), reinterpret_cast<const sockaddr*>(&address), length) != 0) {
       detail = error_text("bind SCTP socket");
       return false;
@@ -253,7 +337,9 @@ struct sctp_association_server::implementation {
             sent.load(std::memory_order_relaxed),
             queue_drops.load(std::memory_order_relaxed),
             failures.load(std::memory_order_relaxed),
-            live.load(std::memory_order_relaxed)};
+            live.load(std::memory_order_relaxed),
+            authentication_failures.load(std::memory_order_relaxed),
+            oversize_refused.load(std::memory_order_relaxed)};
   }
 
 private:
@@ -330,7 +416,7 @@ private:
           std::vector<sctp_association*> live_list;
           live_list.reserve(associations.size());
           for (auto& item : associations) {
-            if (!item->is_closing()) {
+            if (!item->is_closing() && item->is_open()) {
               live_list.push_back(item.get());
             }
           }
@@ -345,7 +431,9 @@ private:
       reap();
     }
     for (auto& item : associations) {
-      notify_closed(*item);
+      if (item->is_open()) {
+        notify_closed(*item);
+      }
     }
     associations.clear();
     live.store(0, std::memory_order_relaxed);
@@ -375,6 +463,10 @@ private:
           std::find(config.allowed_peers.begin(), config.allowed_peers.end(), peer_text) != config.allowed_peers.end();
       if (!admitted || associations.size() >= config.maximum_associations) {
         rejected.fetch_add(1, std::memory_order_relaxed);
+        refused(peer_text,
+                admitted ? "no free association" : "address not admitted",
+                admitted ? ocudu::ran_functions::audit_refusal::other
+                         : ocudu::ran_functions::audit_refusal::authentication);
         continue;
       }
       request_socket_buffers(accepted_fd.value(), config.socket_buffer_bytes);
@@ -382,14 +474,109 @@ private:
       set_nodelay(accepted_fd.value());
       enable_receive_info(accepted_fd.value());
       try {
-        auto item =
-            std::make_unique<association>(++next_identity, std::move(accepted_fd), peer_text, config, queue_drops);
+        const int descriptor = accepted_fd.value();
+        auto      item       = std::make_unique<association>(
+            ++next_identity, std::move(accepted_fd), peer_text, config, queue_drops, oversize_refused);
+        if (dtls_endpoint != nullptr) {
+          std::string error;
+          auto        session = dtls_endpoint->create_session(descriptor, ocudu::dtls_mode::server, error);
+          if (session == nullptr) {
+            authentication_failures.fetch_add(1, std::memory_order_relaxed);
+            refused(peer_text, error);
+            continue;
+          }
+          const auto timeout = std::chrono::duration_cast<std::chrono::nanoseconds>(config.dtls->handshake_timeout);
+          item->secure(std::move(session), monotonic_ns() + static_cast<uint64_t>(timeout.count()));
+        }
         accepted.fetch_add(1, std::memory_order_relaxed);
         live.store(static_cast<uint32_t>(associations.size() + 1), std::memory_order_relaxed);
         associations.push_back(std::move(item));
-        carrier.on_opened(*associations.back());
+        if (dtls_endpoint == nullptr) {
+          associations.back()->mark_open();
+          carrier.on_opened(*associations.back());
+        } else {
+          advance_handshake(*associations.back());
+        }
       } catch (...) {
         failures.fetch_add(1, std::memory_order_relaxed);
+      }
+    }
+  }
+
+  /// Tells the carrier of an association that the transport refused, and why.
+  void refused(const std::string&                  peer_text,
+               const std::string&                  reason,
+               ocudu::ran_functions::audit_refusal kind = ocudu::ran_functions::audit_refusal::authentication) noexcept
+  {
+    try {
+      ocudu::ran_functions::peer_identity peer;
+      peer.interface = ocudu::ran_functions::control_interface::e3;
+      peer.kind      = ocudu::ran_functions::identity_kind::address;
+      peer.address   = peer_text;
+      carrier.on_refused(peer, reason, kind);
+    } catch (...) {
+      failures.fetch_add(1, std::memory_order_relaxed);
+    }
+  }
+
+  /// Runs the DTLS handshake of an association as far as the socket allows. Once the peer is authenticated the
+  /// association opens to the carrier.
+  void advance_handshake(association& item) noexcept
+  {
+    auto*      session         = item.dtls_session();
+    const auto result          = session->handshake();
+    item.handshake_wants_write = result == ocudu::dtls_io_result::want_write;
+    if (result == ocudu::dtls_io_result::want_read || result == ocudu::dtls_io_result::want_write) {
+      return;
+    }
+    std::optional<ocudu::dtls_peer_certificate> certificate;
+    if (result == ocudu::dtls_io_result::done) {
+      certificate = session->peer_certificate();
+    }
+    if (!certificate) {
+      authentication_failures.fetch_add(1, std::memory_order_relaxed);
+      refused(item.peer_address(),
+              "DTLS handshake failed: " +
+                  (session->last_error().empty() ? std::string("no peer certificate") : session->last_error()));
+      item.abort();
+      return;
+    }
+    try {
+      item.authenticate(*certificate);
+      item.touch();
+      item.mark_open();
+      carrier.on_opened(item);
+    } catch (...) {
+      failures.fetch_add(1, std::memory_order_relaxed);
+      item.abort();
+    }
+  }
+
+  /// Reads the messages of a DTLS association.
+  void receive_dtls(association& item) noexcept
+  {
+    for (unsigned iteration = 0; iteration != 64 && !item.is_closing(); ++iteration) {
+      std::size_t received = 0;
+      const auto  result   = item.dtls_session()->read({dtls_scratch.data(), dtls_scratch.size()}, received);
+      if (result == ocudu::dtls_io_result::want_read || result == ocudu::dtls_io_result::want_write) {
+        return;
+      }
+      if (result != ocudu::dtls_io_result::done) {
+        if (result == ocudu::dtls_io_result::failed) {
+          failures.fetch_add(1, std::memory_order_relaxed);
+        }
+        item.abort();
+        return;
+      }
+      item.touch();
+      if (received > item.maximum_message_bytes()) {
+        // Beyond the bound of the carrier: dropped whole, as the SCTP gateways do.
+        oversize_refused.fetch_add(1, std::memory_order_relaxed);
+        continue;
+      }
+      std::copy(dtls_scratch.begin(), dtls_scratch.begin() + received, scratch());
+      if (!append(item, received, true)) {
+        return;
       }
     }
   }
@@ -400,7 +587,19 @@ private:
       item.abort();
       return;
     }
-    if ((revents & POLLIN) != 0) {
+    if (item.handshaking()) {
+      if ((revents & (POLLIN | POLLOUT)) != 0) {
+        advance_handshake(item);
+      }
+      if (item.handshaking() || item.is_closing()) {
+        return;
+      }
+    }
+    if (item.dtls_session() != nullptr) {
+      if ((revents & POLLIN) != 0) {
+        receive_dtls(item);
+      }
+    } else if ((revents & POLLIN) != 0) {
       // Drain everything the kernel has queued; each delivery is bounded.
       for (unsigned iteration = 0; iteration != 64; ++iteration) {
         std::size_t  received = 0;
@@ -506,8 +705,15 @@ private:
       if (item.close_overdue(now, grace_ns)) {
         item.abort();
       }
+      if (item.handshake_overdue(now)) {
+        authentication_failures.fetch_add(1, std::memory_order_relaxed);
+        refused(item.peer_address(), "DTLS handshake timed out");
+        item.abort();
+      }
       if (item.finished() || (item.is_closing() && !item.wants_write())) {
-        notify_closed(item);
+        if (item.is_open()) {
+          notify_closed(item);
+        }
         partials.erase(item.id());
         iterator = associations.erase(iterator);
         closed.fetch_add(1, std::memory_order_relaxed);
@@ -565,7 +771,18 @@ private:
   std::atomic<uint64_t>                              queue_drops{0};
   std::atomic<uint64_t>                              failures{0};
   std::atomic<uint32_t>                              live{0};
+  std::atomic<uint64_t>                              authentication_failures{0};
+  std::atomic<uint64_t>                              oversize_refused{0};
+  /// DTLS context; null on a plain endpoint.
+  std::unique_ptr<ocudu::sctp_dtls_endpoint> dtls_endpoint;
+  /// One DTLS record, decrypted.
+  std::array<uint8_t, 16384 + 256> dtls_scratch{};
 };
+
+const ocudu::ran_functions::peer_identity& sctp_association::identity() const noexcept
+{
+  return no_identity;
+}
 
 sctp_association_server::sctp_association_server(std::unique_ptr<implementation> state_) : state(std::move(state_)) {}
 

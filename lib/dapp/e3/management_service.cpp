@@ -146,6 +146,7 @@ management_response management_service::handle(const management_request& message
             if (connections) {
               payload.connections       = connections->snapshot();
               payload.function_counters = connections->function_counters();
+              payload.peer_counters     = connections->peer_counters();
             }
             return {request.transaction_id, result_code::ok, {}, {}, std::move(payload), {}};
           } else if constexpr (std::is_same_v<operation_type, catalog_admit>) {

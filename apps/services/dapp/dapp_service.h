@@ -8,6 +8,7 @@
 #include "ocudu/dapp/runtime/pusch_route_table.h"
 #include "ocudu/dapp/sensing_slots.h"
 #include "ocudu/dapp/use_cases/v1/srs_isac.h"
+#include "ocudu/ran_functions/authority.h"
 #include <array>
 #include <chrono>
 #include <cstddef>
@@ -100,6 +101,33 @@ struct dapp_local_e3_config {
   std::chrono::milliseconds request_timeout{1000};
 };
 
+/// DTLS over SCTP with mutual authentication on the E3AP endpoint.
+struct dapp_e3ap_dtls_config {
+  /// Certificate and private key of the gNB, PEM.
+  std::string certificate;
+  std::string private_key;
+  /// Certificates of the authorities that sign the certificates of the dApps, PEM.
+  std::string               ca_certificates;
+  std::chrono::milliseconds handshake_timeout{5000};
+};
+
+/// Whether dApps that subscribe by reference hold shared regions of their own.
+enum class dapp_region_isolation { automatic, on, off };
+
+/// Security of the E3AP endpoint.
+struct dapp_e3ap_security_config {
+  /// DTLS with mutual authentication. Absent: plain SCTP, and the identity of a dApp is its address.
+  std::optional<dapp_e3ap_dtls_config> dtls;
+  /// Roles of the dApps and their bindings. Without roles every dApp has the default role: every function except the
+  /// management function, and every telemetry except the message copies.
+  ran_functions::authority_config authority;
+  /// Turns the roles off: every dApp holds every function, the management function and the message copies included.
+  /// For tests only.
+  bool bypass{false};
+  /// Per-dApp shared regions. Automatic: on when roles are configured.
+  dapp_region_isolation isolate_regions{dapp_region_isolation::automatic};
+};
+
 /// E3AP-OCUDU-V1 endpoint over SCTP for out-of-process dApps and observers.
 struct dapp_e3ap_sctp_config {
   std::string               bind_address{"127.0.0.1"};
@@ -181,6 +209,8 @@ struct dapp_e3ap_sctp_config {
   unsigned shared_regions_per_dapp{8};
   /// Memory of the shared regions that one dApp may hold, in MiB.
   unsigned shared_region_budget_per_dapp_mib{64};
+  /// Authentication, roles, isolation.
+  dapp_e3ap_security_config security;
 };
 
 /// Uplink slots kept for spectrum sensing (dapp.sensing_slots): a repeating slot pattern on which the scheduler puts

@@ -21,7 +21,7 @@ target_include_directories(ocudu_dapp_management PUBLIC
   $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
 
 # Sealed memory regions and the local data channel that passes their descriptors (docs/dapp/e3_data_channel.md). The
-# E3 agent and the bulk plane of the E2 agent (E2M-06) both deliver by reference through them.
+# E3 agent and the bulk plane of the E2 agent both deliver by reference through them.
 add_library(ocudu_dapp_data_channel STATIC
   e3/shared_region.cpp
   e3/data_channel.cpp)
@@ -112,7 +112,7 @@ if (ENABLE_E3)
         "(git submodule update --init) or set ASN1C_EXECUTABLE")
     endif ()
     # The vendored libe3 grammar must be the submodule's file.
-    set(E3_LIBE3_SUBMODULE_SCHEMA)
+    set(E3_LIBE3_SUBMODULE_SCHEMA ${PROJECT_SOURCE_DIR}/third_party/libe3/messages/asn1/V1/e3ap-1.0.0.asn1)
     if (EXISTS ${E3_LIBE3_SUBMODULE_SCHEMA})
       file(READ ${E3_LIBE3_SUBMODULE_SCHEMA} E3_LIBE3_UPSTREAM_TEXT)
       file(READ ${PROJECT_SOURCE_DIR}/schemas/e3/interop/libe3/e3ap-1.0.0.asn1 E3_LIBE3_VENDORED_TEXT)
@@ -122,7 +122,7 @@ if (ENABLE_E3)
       endif ()
     endif ()
     # Likewise its Protobuf schema (schemas/e3/protobuf/e3ap-shared-1.0.0.proto is a wire superset of it).
-    set(E3_LIBE3_SUBMODULE_PROTO)
+    set(E3_LIBE3_SUBMODULE_PROTO ${PROJECT_SOURCE_DIR}/third_party/libe3/messages/proto/V1/e3ap-1.0.0.proto)
     if (EXISTS ${E3_LIBE3_SUBMODULE_PROTO})
       file(READ ${E3_LIBE3_SUBMODULE_PROTO} E3_LIBE3_UPSTREAM_PROTO)
       file(READ ${PROJECT_SOURCE_DIR}/schemas/e3/interop/libe3/e3ap-1.0.0.proto E3_LIBE3_VENDORED_PROTO)
@@ -291,7 +291,7 @@ if (ENABLE_E3)
     target_include_directories(ocudu_dapp_e3_sctp PUBLIC ${PROJECT_SOURCE_DIR}/include)
     target_link_libraries(ocudu_dapp_e3_sctp
       PUBLIC ocudu_dapp_e3ap_codec ocudu_dapp_e3_codec ocudu_dapp_data_channel ocudu_slot_control ocudu_seams ocudu_slice_policy ocudu_ran_function_core
-      PRIVATE ocudu_dapp_runtime)
+      PRIVATE ocudu_dapp_runtime ocudu_gateway)
     # libe3's ZMQ link layer (RAN side), for libe3 dApps that do not speak SCTP. Compiled in only with
     # libzmq; instantiated only when the E3AP server configuration asks for it.
     if (ZEROMQ_FOUND)

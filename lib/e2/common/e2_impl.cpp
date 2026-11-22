@@ -26,6 +26,7 @@ e2_impl::e2_impl(const e2_impl_dependencies& dependencies) :
   ctrl_exec(dependencies.task_exec),
   cancel_event(dependencies.timers),
   subscription_proc(dependencies.subscription_mngr),
+  authority(dependencies.authority != nullptr ? *dependencies.authority : e2_ric_authority::unrestricted()),
   e2sm_mngr(dependencies.e2sm_mngr),
   agent_notifier(dependencies.agent_notifier),
   events(std::make_unique<e2_event_manager>(timers)),
@@ -90,6 +91,9 @@ bool e2_impl::handle_e2_tnl_connection_request()
   // internal notifier inside e2_connection_handler.
   tx_pdu_notifier.reset();
   tx_pdu_notifier = connection_handler.connect_to_ric();
+  if (tx_pdu_notifier != nullptr) {
+    authority.audit(ran_functions::audit_event::association_up, 0, 0, true, "TNL association up");
+  }
   return tx_pdu_notifier != nullptr;
 }
 
@@ -189,7 +193,7 @@ void e2_impl::handle_ric_control_request(const asn1::e2ap::ric_ctrl_request_s ms
     if (lane == nullptr) {
       lane = std::make_unique<fifo_async_task_scheduler>(ordered_control_lane_size);
     }
-    if (not lane->schedule<e2ap_ric_control_procedure>(request, *tx_pdu_notifier, e2sm_mngr, logger)) {
+    if (not lane->schedule<e2ap_ric_control_procedure>(request, *tx_pdu_notifier, e2sm_mngr, logger, &authority)) {
       logger.warning("RIC Control Request discarded: too many controls of RAN function {} wait for the scheduler",
                      msg->ran_function_id);
     }
@@ -204,17 +208,38 @@ void e2_impl::handle_ric_control_request(const asn1::e2ap::ric_ctrl_request_s ms
       }
     }
     fifo_async_task_scheduler& lane = *concurrent_control_tasks[next_control_lane++ % nof_concurrent_control_lanes];
-    if (not lane.schedule<e2ap_ric_control_procedure>(request, *tx_pdu_notifier, e2sm_mngr, logger)) {
+    if (not lane.schedule<e2ap_ric_control_procedure>(request, *tx_pdu_notifier, e2sm_mngr, logger, &authority)) {
       logger.warning("RIC Control Request discarded: too many controls wait for the scheduler");
     }
     return;
   }
-  async_tasks.schedule<e2ap_ric_control_procedure>(request, *tx_pdu_notifier, e2sm_mngr, logger);
+  async_tasks.schedule<e2ap_ric_control_procedure>(request, *tx_pdu_notifier, e2sm_mngr, logger, &authority);
 }
 
 void e2_impl::handle_ric_subscription_request(const asn1::e2ap::ric_sub_request_s& msg)
 {
   logger.info("Received RIC Subscription Request");
+  if (not authority.grant.may_use(static_cast<uint16_t>(msg->ran_function_id))) {
+    // The role of the RIC does not grant the RAN function. O-RAN.WG3.TS.E2AP has no cause for authority: the
+    // configuration of the node, which O&M sets, refuses it.
+    logger.warning("RIC Subscription Request refused: the role of the Near-RT RIC does not grant RAN function {}",
+                   msg->ran_function_id);
+    authority.refuse(ran_functions::audit_event::subscription_refused,
+                     ran_functions::audit_refusal::function_not_granted,
+                     static_cast<uint16_t>(msg->ran_function_id),
+                     0,
+                     "the role of the RIC does not grant this RAN function");
+    if (tx_pdu_notifier != nullptr) {
+      e2_message answer;
+      answer.pdu.set_unsuccessful_outcome().load_info_obj(ASN1_E2AP_ID_RIC_SUB);
+      auto& fail             = answer.pdu.unsuccessful_outcome().value.ric_sub_fail();
+      fail->ric_request_id   = msg->ric_request_id;
+      fail->ran_function_id  = msg->ran_function_id;
+      fail->cause.set_misc() = cause_misc_e::om_intervention;
+      tx_pdu_notifier->on_new_message(answer);
+    }
+    return;
+  }
   async_tasks.schedule(launch_async<e2ap_subscription_setup_procedure>(
       msg, *events, *tx_pdu_notifier, subscription_proc, timers, logger));
 }

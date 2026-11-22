@@ -9,12 +9,15 @@
 
 #pragma once
 
+#include "ocudu/ran_functions/audit_log.h"
 #include "ocudu/scheduler/slot_control/slot_time.h"
+#include <array>
 #include <atomic>
 #include <cstdint>
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <string>
 #include <vector>
 
 namespace ocudu {
@@ -67,6 +70,59 @@ private:
   std::atomic<uint64_t> dropped{0};
 };
 
+/// Number of kinds of refusal that the counters of a peer sort.
+constexpr size_t nof_audit_refusals = static_cast<size_t>(audit_refusal::data_channel) + 1;
+
+/// \brief What the counters of one peer state: an E2 RIC or an E3 dApp, named by its identity.
+///
+/// The counts are those of the audit records of the peer since the row was made.
+struct peer_counter_record {
+  counted_interface interface = counted_interface::e2;
+  /// Identity of the peer as "<identity kind>:<identity>", for example "certificate:cn=dapp-llc".
+  std::string identity;
+  /// E3: dApp identifier of the last setup of the peer. E2: zero.
+  uint32_t peer_id = 0;
+  /// Association of the last record of the peer.
+  uint64_t association          = 0;
+  uint64_t associations_up      = 0;
+  uint64_t associations_down    = 0;
+  uint64_t associations_refused = 0;
+  /// Refusals of every event, indexed by \c audit_refusal.
+  std::array<uint64_t, nof_audit_refusals> refusals{};
+  /// Controls that reached their RAN function, whatever their outcome.
+  uint64_t controls_admitted = 0;
+  /// Controls refused before they reached their RAN function.
+  uint64_t controls_refused = 0;
+  /// UTC of the last refusal in nanoseconds since the Unix epoch. Zero: none.
+  uint64_t last_refusal_utc_ns = 0;
+
+  uint64_t refused(audit_refusal kind) const noexcept { return refusals[static_cast<size_t>(kind)]; }
+};
+
+/// \brief Counters of one peer, moved by its audit records.
+///
+/// Every count is a relaxed atomic operation: counting neither blocks nor allocates.
+class peer_counter
+{
+public:
+  /// Counts an audit record of the peer.
+  void count(const audit_record& record) noexcept;
+
+private:
+  friend class function_counter_table;
+
+  std::atomic<uint64_t>                                 nof_records{0};
+  std::atomic<uint32_t>                                 peer_id{0};
+  std::atomic<uint64_t>                                 association{0};
+  std::atomic<uint64_t>                                 associations_up{0};
+  std::atomic<uint64_t>                                 associations_down{0};
+  std::atomic<uint64_t>                                 associations_refused{0};
+  std::array<std::atomic<uint64_t>, nof_audit_refusals> refusals{};
+  std::atomic<uint64_t>                                 controls_admitted{0};
+  std::atomic<uint64_t>                                 controls_refused{0};
+  std::atomic<uint64_t>                                 last_refusal_utc_ns{0};
+};
+
 /// \brief Table of the counters of the RAN functions of the process.
 ///
 /// Every method is safe to call from any thread that is not a radio thread.
@@ -97,15 +153,37 @@ public:
   /// Removes every row of controls. For tests.
   void clear_controls();
 
+  /// [Implementation-defined] Largest number of rows of peers. A new peer beyond it takes the place of the oldest
+  /// row that no agent holds, or of the oldest row when every row is held.
+  static constexpr size_t maximum_peer_rows = 256;
+
+  /// \brief Returns the counters of a peer, made at the first call for its identity.
+  ///
+  /// The row outlives the handle: the counts of an identity go on across its associations.
+  std::shared_ptr<peer_counter> open_peer(counted_interface interface, const std::string& identity);
+
+  /// Returns the rows of the peers that something was counted for, oldest first.
+  std::vector<peer_counter_record> peer_snapshot() const;
+
+  /// Removes every row of peers. The handles that agents hold go on counting, unlisted. For tests.
+  void clear_peers();
+
 private:
   struct subscription_row {
     counter_key                         key;
     std::weak_ptr<subscription_counter> counter;
   };
 
+  struct peer_row {
+    counted_interface             interface;
+    std::string                   identity;
+    std::shared_ptr<peer_counter> counter;
+  };
+
   mutable std::mutex            mutex;
   std::vector<subscription_row> subscriptions;
   std::vector<counter_record>   controls;
+  std::vector<peer_row>         peers;
 };
 
 } // namespace ran_functions

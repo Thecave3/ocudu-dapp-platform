@@ -64,3 +64,8 @@ add_executable(function_counters_test core/function_counters_test.cpp)
 target_link_libraries(function_counters_test ocudu_ran_function_core GTest::gtest ocudu_gtest_main)
 target_include_directories(function_counters_test PRIVATE ${CMAKE_SOURCE_DIR})
 gtest_discover_tests(function_counters_test PROPERTIES LABELS "e2ap;dapp")
+
+add_executable(authority_test core/authority_test.cpp)
+target_link_libraries(authority_test ocudu_ran_function_core ocudulog GTest::gtest ocudu_gtest_main)
+target_include_directories(authority_test PRIVATE ${CMAKE_SOURCE_DIR})
+gtest_discover_tests(authority_test PROPERTIES LABELS "e2ap;dapp")

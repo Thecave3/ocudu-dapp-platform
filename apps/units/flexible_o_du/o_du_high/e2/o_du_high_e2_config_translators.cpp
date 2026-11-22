@@ -4,6 +4,7 @@
 // Portions of this file may implement 3GPP specifications, which may be subject to additional licensing requirements.
 
 #include "o_du_high_e2_config_translators.h"
+#include "apps/helpers/e2/e2_config_translators.h"
 #include "apps/services/worker_manager/worker_manager_config.h"
 #include "o_du_high_e2_config.h"
 #include "ocudu/e2/e2ap_configuration_helpers.h"
@@ -27,6 +28,7 @@ e2ap_config ocudu::generate_e2_config(const o_du_high_e2_config& config,
   out_cfg.e2sm_dapp_enabled = config.base_cfg.e2sm_dapp_enabled;
   out_cfg.e2sm_llc_enabled  = config.base_cfg.e2sm_llc_enabled;
   out_cfg.e2sm_llc_control_enabled = config.base_cfg.e2sm_llc_enabled and config.base_cfg.e2sm_llc_control_enabled;
+  fill_e2_ric_authority(out_cfg, config.base_cfg);
 
   return out_cfg;
 }

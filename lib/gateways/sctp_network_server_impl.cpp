@@ -238,6 +238,8 @@ void sctp_network_server_impl::sctp_associaton_context::receive_dtls()
     if (err == dtls_ssl_read_error::shutdown) {
       parent.logger.debug("Got read error due to DTLS shutdown. Attempting plain read to handle notifications.");
       receive_plain();
+    } else if (err == dtls_ssl_read_error::would_block) {
+      // No record yet.
     } else if (err == dtls_ssl_read_error::not_connected) {
       parent.logger.debug("Got read error due to connection already terminated.");
     } else {
@@ -295,7 +297,9 @@ bool sctp_network_server_impl::create_and_bind()
   if (OCUDU_DTLS_SCTP_SUPPORT and node_cfg.dtls_cfg.has_value()) {
     dtls_ctxt = create_dtls_context(*node_cfg.dtls_cfg);
     if (not dtls_ctxt->init(socket.fd().value())) {
-      report_error("Could not initialize DTLS context in SCTP gateway. if={}", node_cfg.if_name);
+      report_error("Could not initialize DTLS context in SCTP gateway. if={}. Check the certificate, key and CA files, "
+                   "and that net.sctp.auth_enable=1 (SCTP-AUTH, which DTLS over SCTP needs)",
+                   node_cfg.if_name);
     }
     logger.debug("Created DTLS context. if={} cert={}", node_cfg.if_name, node_cfg.dtls_cfg->cert_filename);
   }

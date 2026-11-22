@@ -43,6 +43,7 @@ TEXT_FIELDS = {
     "stringValue",
     "peerAddress",
     "dappName",
+    "identity",
 }
 COUNTER_FIELDS = {
     "dlCenterHz",
@@ -101,6 +102,18 @@ COUNTER_FIELDS = {
     "controlsExecuted",
     "controlsRefused",
     "unavailableLookups",
+    "associationsUp",
+    "associationsDown",
+    "associationsRefused",
+    "refusedNoRole",
+    "refusedFunction",
+    "refusedTelemetry",
+    "refusedControl",
+    "refusedAuthentication",
+    "refusedDataChannel",
+    "refusedOther",
+    "controlsAdmitted",
+    "lastRefusalUtcNs",
 }
 SIGNED_FIELDS = {"signedValue", "cellFrequencyOffsetHz"}
 

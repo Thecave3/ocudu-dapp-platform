@@ -3,6 +3,7 @@
 
 #include "ran_events_function.h"
 #include "radio_clock.h"
+#include "region_holders.h"
 #include "ocudu/dapp/e3/ran_events.h"
 #include "ocudu/dapp/e3/shared_region.h"
 #include "ocudu/instrumentation/seams/seam_drain_worker.h"
@@ -300,7 +301,7 @@ private:
   unsigned                snapshot_users{0};
   /// Region of the slot snapshots delivered by reference. It lives while a subscription uses it. Touched by the
   /// worker of the agent only.
-  std::weak_ptr<e3_shared_region> snapshot_region;
+  region_holders<e3_shared_region> snapshot_regions;
   std::thread             sampler;
   std::condition_variable sampler_wake;
   bool                    sampler_stop{false};
@@ -863,7 +864,7 @@ e3_subscription_admission ran_events_function::admit(const e3_subscription_conte
   if (has_snapshot && context.regions != nullptr) {
     // The subscriptions by reference to the slot snapshot write their records into one region. The records of the
     // seams are small and stay in band.
-    created->region = snapshot_region.lock();
+    created->region = snapshot_regions.find(context.region_owner);
     if (!created->region) {
       std::string detail;
       // More rows than the other regions have: a snapshot per slot goes round eight rows in four milliseconds.
@@ -872,7 +873,7 @@ e3_subscription_admission ran_events_function::admit(const e3_subscription_conte
       if (!created->region) {
         return refuse(e3ap_cause::resource_exhausted, std::move(detail));
       }
-      snapshot_region = created->region;
+      snapshot_regions.set(context.region_owner, created->region);
     }
     created->minimum_by_reference_bytes = context.minimum_by_reference_bytes;
   }

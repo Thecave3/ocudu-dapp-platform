@@ -21,6 +21,9 @@ struct dtls_context_config {
   // Mode for specific connections. Useful for peer to peer connections,
   // where the server client model between nodes is not clearly defined.
   std::map<transport_layer_address, dtls_mode> mode_map;
+  // Name that the certificate of the peer must carry (subject alternative name or common name). Empty: any
+  // certificate that chains to the CA.
+  std::string peer_name;
 };
 
 } // namespace ocudu

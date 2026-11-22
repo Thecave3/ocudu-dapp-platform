@@ -9,6 +9,7 @@
 #include "ocudu/dapp/e3/sctp_association_server.h"
 #include "ocudu/dapp/e3/zmq_association_server.h"
 #include "ocudu/dapp/sensing_slots.h"
+#include "ocudu/ran_functions/authority.h"
 #include <chrono>
 #include <functional>
 #include <memory>
@@ -132,6 +133,10 @@ struct e3ap_ran_function_identifiers {
   uint16_t spectrum{e3ap_ran_function_spectrum};
 };
 
+/// [Implementation-defined] Size of the fragments, and largest whole payload, on a DTLS association: an E3AP message
+/// that carries one stays within \c sctp_dtls_maximum_message_bytes.
+inline constexpr uint32_t e3ap_dtls_fragment_bytes = 8192;
+
 struct e3ap_sctp_server_config {
   /// Transport policy. Port zero binds an ephemeral port (tests); production
   /// deployments set \ref e3ap_default_port or an operator-chosen port.
@@ -222,6 +227,17 @@ struct e3ap_sctp_server_config {
   /// RAN functions served in addition to the built-in ones. Their identifiers differ from each other and from the
   /// built-in ones. The agent calls them from its worker thread only.
   std::vector<std::shared_ptr<e3_ran_function>> ran_functions;
+  /// \brief Roles of the dApps (IMP-09).
+  ///
+  /// The agent resolves the role of a dApp at its setup from the identity that the transport proved: the certificate
+  /// of a DTLS association, otherwise the address. A dApp without a role is refused with \c authorizationRejected;
+  /// a subscription or a control beyond its role likewise. The management function needs the operator role, and the
+  /// message copies need an explicit grant. Absent: every dApp holds every function, the management function and the
+  /// message copies included; the bypass for tests.
+  std::optional<ran_functions::authority_policy> authority;
+  /// Delivery by reference writes the objects of each dApp into regions of its own, which no other dApp maps.
+  /// Otherwise the subscriptions by reference of a function share its regions.
+  bool isolate_regions{false};
   /// When set, serve libe3 peers over libe3's own ZMQ link layer instead of SCTP
   /// (\ref transport is then unused), in the encoding \c zmq->encoding names.
   std::optional<zmq_carrier_config> zmq;
@@ -280,7 +296,9 @@ struct e3ap_sctp_server_metrics {
   uint32_t shared_regions{};
   uint64_t shared_region_bytes{};
   /// By-reference subscriptions refused because the dApp had not connected its data channel.
-  uint64_t                subscriptions_without_data_channel{};
+  uint64_t subscriptions_without_data_channel{};
+  /// Setups, subscriptions and controls refused with \c authorizationRejected.
+  uint64_t                authorization_refusals{};
   e3_data_channel_metrics data_channel;
 };
 
@@ -432,6 +450,9 @@ private:
   explicit e3ap_sctp_server(std::unique_ptr<implementation> state_);
 
   void on_opened(sctp_association& association) override;
+  void                      on_refused(const ran_functions::peer_identity& peer,
+                                       const std::string&                  reason,
+                                       ran_functions::audit_refusal        kind) override;
   void on_message(sctp_association& association, ocudu::span<const uint8_t> message) override;
   void on_closed(sctp_association& association) override;
   bool retain_idle_association(sctp_association& association) noexcept override;

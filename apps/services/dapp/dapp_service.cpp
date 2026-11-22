@@ -34,6 +34,7 @@
 #include "ocudu/scheduler/dapp/scheduler_dapp_context.h"
 #include "ocudu/scheduler/dapp/scheduler_dapp_policy.h"
 #include "ocudu/scheduler/result/sched_result_grid.h"
+#include "fmt/format.h"
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -45,6 +46,7 @@
 #include <numeric>
 #include <stdexcept>
 #include <sys/resource.h>
+#include <unistd.h>
 #include <utility>
 
 #ifdef OCUDU_DAPP_APP_SERVICE_E3
@@ -1174,12 +1176,12 @@ bool build_hook_topology(const std::shared_ptr<dapp::native_hook_registry>&     
   }
 
   // Per-hook backend policy follows the *data path* each hook is wired into:
-  //   Class-A CE/EQ/RX, SRS CE, PRACH and PUCCH — host adapters use HOST tensors;
+  //   Class-A CE/EQ/RX, SRS CE, PRACH and PUCCH: host adapters use HOST tensors;
   //     accelerated PUSCH, SRS, PRACH and PUCCH use CUDA device tensors. When CUDA is in backend_mask,
   //     acceleration is the primary Class-A path → only CUDA packages may bind
   //     those hooks.
-  //   Class-B scheduler — always host-record intents (CPU backend packages).
-  //   Class-C spectrum/SRS — host publish path always; CUDA packages also allowed
+  //   Class-B scheduler: always host-record intents (CPU backend packages).
+  //   Class-C spectrum/SRS: host publish path always; CUDA packages also allowed
   //     when the host advertises CUDA (device/process paths).
   constexpr uint32_t host_bit              = uint32_t{1} << OCUDU_DAPP_BACKEND_HOST_V1;
   constexpr uint32_t cuda_bit              = uint32_t{1} << OCUDU_DAPP_BACKEND_CUDA_V1;
@@ -1776,16 +1778,55 @@ dapp_service_create_result dapp_service::create(dapp_service_config config) noex
       }
       // Slot timing and RAN functions 15 and 17. Without a subscription no seam is armed and no slot snapshot is
       // written: the radio threads pay the unarmed hooks only.
-      e3ap.slot_control = config.slot_control;
-      e3ap.ran_events   = config.e3ap_sctp->ran_events;
+      e3ap.slot_control            = config.slot_control;
+      e3ap.ran_events              = config.e3ap_sctp->ran_events;
       e3ap.ran_events_message_copy = config.e3ap_sctp->message_copy;
-      e3ap.indication_interval = config.e3ap_sctp->indication_period;
+      e3ap.indication_interval     = config.e3ap_sctp->indication_period;
       // Delivery by reference: sealed regions whose descriptors the dApps collect on the data channel.
       e3ap.data_channel_enabled = config.e3ap_sctp->data_channel;
       e3ap.data_channel.path    = config.e3ap_sctp->data_channel_path;
       e3ap.data_channel.mode    = static_cast<mode_t>(config.e3ap_sctp->data_channel_mode);
       if (config.e3ap_sctp->data_channel_uid) {
         e3ap.data_channel.allowed_uid = static_cast<uid_t>(*config.e3ap_sctp->data_channel_uid);
+      }
+      // Authentication, roles and isolation.
+      const auto& security = config.e3ap_sctp->security;
+      if (security.dtls) {
+        e3ap.transport.dtls = dapp::e3::sctp_dtls_server_config{security.dtls->certificate,
+                                                                security.dtls->private_key,
+                                                                security.dtls->ca_certificates,
+                                                                security.dtls->handshake_timeout};
+        // The data channel of an authenticated endpoint takes the user of the gNB unless told otherwise.
+        if (!e3ap.data_channel.allowed_uid) {
+          e3ap.data_channel.allowed_uid = ::geteuid();
+        }
+      }
+      const bool roles_configured = !security.authority.roles.empty() || !security.authority.bindings.empty() ||
+                                    !security.authority.default_role.empty();
+      if (!security.bypass) {
+        if (roles_configured) {
+          auto policy = ran_functions::authority_policy::create(security.authority);
+          if (!policy) {
+            return {{}, "e3ap_sctp.security: " + policy.error()};
+          }
+          e3ap.authority = std::move(*policy);
+        } else {
+          e3ap.authority = ran_functions::authority_policy::default_policy();
+        }
+      }
+      e3ap.isolate_regions = security.isolate_regions == dapp_region_isolation::on ||
+                             (security.isolate_regions == dapp_region_isolation::automatic && roles_configured);
+      if (security.bypass) {
+        fmt::print("WARNING: dapp.e3ap_sctp.security.bypass is set: every peer of the E3AP endpoint holds every RAN "
+                   "function, the dApp management function and the message copies included. For tests only.\n");
+      }
+      if (!security.dtls) {
+        fmt::print(
+            "WARNING: the E3AP endpoint on {}:{} has no DTLS: dApps are identified by their address, which is not "
+            "authentication, and the association is not encrypted. Set dapp.e3ap_sctp.security.dtls, or keep the "
+            "endpoint on loopback or behind IPsec.\n",
+            config.e3ap_sctp->bind_address,
+            config.e3ap_sctp->port);
       }
       e3ap.shared_region_rows              = static_cast<uint16_t>(config.e3ap_sctp->shared_region_rows);
       e3ap.shared_region_row_retention     = config.e3ap_sctp->shared_region_row_retention;

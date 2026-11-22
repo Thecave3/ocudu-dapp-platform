@@ -5,7 +5,9 @@
 
 #pragma once
 
+#include "apps/helpers/network/dtls_appconfig.h"
 #include "apps/helpers/network/sctp_appconfig.h"
+#include "ocudu/ran_functions/authority.h"
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -24,6 +26,14 @@ struct e2_config {
   std::vector<std::string> bind_addrs = {"127.0.0.1"};
   /// Configuration for SCTP socket parameters.
   sctp_appconfig sctp;
+  /// DTLS over SCTP with mutual authentication to the Near-RT RIC (E2M-04), on when a certificate is given. The node
+  /// is the DTLS client.
+  dtls_appconfig dtls;
+  /// Name that the certificate of the Near-RT RIC must carry. With DTLS it is the identity of the RIC to which roles
+  /// are bound; empty accepts any certificate of the CA.
+  std::string ric_name;
+  /// Roles of the Near-RT RIC (E2M-04). Without roles the RIC holds every RAN function that the node serves.
+  ran_functions::authority_config authority;
   /// Whether the E2 node sends an E2 REMOVAL REQUEST before it closes the E2 TNL association on shutdown.
   bool e2_removal_on_stop = false;
   /// Whether to enable KPM service module.

@@ -10,6 +10,7 @@
 #include "ocudu/ran/gnb_cu_up_id.h"
 #include "ocudu/ran/gnb_du_id.h"
 #include "ocudu/ran/gnb_id.h"
+#include "ocudu/ran_functions/authority.h"
 #include "ocudu/support/timers.h"
 #include <chrono>
 #include <memory>
@@ -75,6 +76,12 @@ struct e2ap_config {
   /// RAN functions that the agent serves through the adapter of a RAN function core, as identifier and object
   /// identifier. The agent factory fills it from \c e2ap_dependencies::function_cores.
   std::vector<std::pair<uint16_t, std::string>> core_ran_functions;
+  /// Roles of the Near-RT RICs (E2M-04): which RAN functions and CONTROL styles a RIC may control and which RAN
+  /// functions it may subscribe to. Absent: the RIC holds every RAN function that the node serves.
+  std::optional<ran_functions::authority_policy> authority;
+  /// Identity of the Near-RT RIC of the agent, as its transport proves it: the name that its DTLS certificate carries,
+  /// otherwise its address.
+  ran_functions::peer_identity ric_identity;
 };
 
 /// RAN function core that an E2 agent serves through the E2 adapter of the cores.

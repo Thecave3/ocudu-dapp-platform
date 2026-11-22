@@ -5,6 +5,7 @@
 
 #pragma once
 
+#include "../common/e2_ric_authority.h"
 #include "../common/e2ap_asn1_utils.h"
 #include "ocudu/asn1/e2ap/e2ap.h"
 #include "ocudu/asn1/e2ap/e2ap_pdu_contents.h"
@@ -23,7 +24,8 @@ public:
   e2ap_ric_control_procedure(const e2_ric_control_request& request_,
                              e2_message_notifier&          notif_,
                              e2sm_manager&                 e2sm_mng_,
-                             ocudulog::basic_logger&       logger);
+                             ocudulog::basic_logger&       logger,
+                             const e2_ric_authority*       authority_ = nullptr);
 
   void operator()(coro_context<async_task<void>>& ctx);
 
@@ -36,15 +38,19 @@ public:
 private:
   /// Counts the control in the counters of the RAN functions of the node.
   void count_control(bool executed, std::optional<slot_time> applied_slot) const noexcept;
+  /// Records a refusal of the control in the audit log.
+  void audit_refusal(const char*                  detail,
+                     ran_functions::audit_refusal kind = ran_functions::audit_refusal::other) const noexcept;
 
   ocudulog::basic_logger&      logger;
+  const e2_ric_authority&      authority;
   e2_message_notifier&         ric_notif;
   e2sm_manager&                e2sm_mng;
   const e2_ric_control_request e2_request;
   e2sm_ric_control_response    e2sm_response;
   e2_ric_control_response      e2_response;
-  e2sm_interface*              e2sm_iface;
+  e2sm_interface*              e2sm_iface = nullptr;
   e2sm_ric_control_request     ric_ctrl_req;
-  e2sm_control_service*        control_service;
+  e2sm_control_service*        control_service = nullptr;
 };
 } // namespace ocudu

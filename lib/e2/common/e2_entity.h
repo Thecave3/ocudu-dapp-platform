@@ -5,6 +5,7 @@
 
 #pragma once
 
+#include "e2_ric_authority.h"
 #include "ocudu/e2/e2_agent_dependencies.h"
 #include "ocudu/e2/e2_node_component_config_provider.h"
 #include "ocudu/e2/e2ap_config.h"
@@ -40,6 +41,9 @@ public:
   void on_ric_service_query(const std::vector<e2_ran_function_id_revision>& accepted) override;
 
 private:
+  /// Resolves the authority of the Near-RT RIC from the configuration.
+  void resolve_ric_authority();
+
   async_task<void> disconnect_ric();
   /// Sends an E2 Node Configuration Update of a node component configuration that changed after the E2 Setup.
   void on_node_component_config_change(e2_node_component_config cfg, bool is_update);
@@ -74,6 +78,9 @@ private:
   // Set to true once E2 Setup succeeds; cleared on disconnection.
   // Used to decide whether to send E2 REMOVAL REQUEST during graceful shutdown.
   std::atomic<bool> ric_connected{false};
+
+  /// Authority of the Near-RT RIC over the RAN functions of the node.
+  e2_ric_authority ric_authority;
 
   /// RAN functions of the node, as identifier and OID.
   std::vector<std::pair<uint16_t, std::string>> node_ran_functions;

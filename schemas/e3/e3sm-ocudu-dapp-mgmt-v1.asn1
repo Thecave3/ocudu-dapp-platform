@@ -210,13 +210,40 @@ RanFunctionCounterRecord ::= SEQUENCE {
   ...
 }
 
+-- Counters of one peer of the RAN functions, an E2 RIC or an E3 dApp, named by
+-- its identity ("<identity kind>:<identity>"), moved by the audit records of
+-- the peer. The refusals are sorted by kind; the full records stay in the
+-- AUDIT log. dappId: the dApp identifier of the last setup of an E3 peer.
+RanPeerCounterRecord ::= SEQUENCE {
+  ranInterface          ENUMERATED { e2(0), e3(1), ... },
+  identity              OCTET STRING (SIZE (1..maxName)),
+  dappId                INTEGER (1..65535) OPTIONAL,
+  associationId         Unsigned64,
+  associationsUp        Counter,
+  associationsDown      Counter,
+  associationsRefused   Counter,
+  refusedNoRole         Counter,
+  refusedFunction       Counter,
+  refusedTelemetry      Counter,
+  refusedControl        Counter,
+  refusedAuthentication Counter,
+  refusedDataChannel    Counter,
+  refusedOther          Counter,
+  controlsAdmitted      Counter,
+  controlsRefused       Counter,
+  -- UTC of the last refusal, in nanoseconds since the Unix epoch.
+  lastRefusalUtcNs      TimestampNs OPTIONAL,
+  ...
+}
+
 InventoryResult ::= SEQUENCE {
   generation Generation,
   packages  SEQUENCE (SIZE (0..maxItems)) OF PackageRecord OPTIONAL,
   instances SEQUENCE (SIZE (0..maxItems)) OF InstanceRecord OPTIONAL,
   ...,
   connections SEQUENCE (SIZE (0..64)) OF E3ConnectionRecord OPTIONAL,
-  ranFunctionCounters SEQUENCE (SIZE (0..1024)) OF RanFunctionCounterRecord OPTIONAL
+  ranFunctionCounters SEQUENCE (SIZE (0..1024)) OF RanFunctionCounterRecord OPTIONAL,
+  ranPeerCounters SEQUENCE (SIZE (0..256)) OF RanPeerCounterRecord OPTIONAL
 }
 
 LifecycleAction ::= ENUMERATED {

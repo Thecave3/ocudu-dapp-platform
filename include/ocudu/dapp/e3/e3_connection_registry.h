@@ -122,6 +122,26 @@ public:
     return source ? source() : std::vector<ran_function_counter_record>{};
   }
 
+  /// \brief Sets the source of the counters of the peers of the node, or clears it with an empty one.
+  ///
+  /// The E3 agent sets it. The source is called from the thread of an inventory query and must not block.
+  void set_peer_counters_source(std::function<std::vector<ran_peer_counter_record>()> source)
+  {
+    std::lock_guard lock(mutex);
+    peer_source = std::move(source);
+  }
+
+  /// Returns the counters of the peers of the node, or nothing when no source is set.
+  std::vector<ran_peer_counter_record> peer_counters() const
+  {
+    std::function<std::vector<ran_peer_counter_record>()> source;
+    {
+      std::lock_guard lock(mutex);
+      source = peer_source;
+    }
+    return source ? source() : std::vector<ran_peer_counter_record>{};
+  }
+
   std::vector<e3_connection_record> snapshot() const
   {
     std::lock_guard                   lock(mutex);
@@ -136,6 +156,7 @@ public:
 
 private:
   std::function<std::vector<ran_function_counter_record>()> counters_source;
+  std::function<std::vector<ran_peer_counter_record>()>     peer_source;
   using handler_ptr = std::shared_ptr<const std::function<void()>>;
 
   /// What a consumer of the dApp set sees of one association. It lives on the stack: an update that changes

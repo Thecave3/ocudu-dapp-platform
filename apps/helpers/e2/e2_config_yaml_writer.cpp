@@ -5,6 +5,7 @@
 
 #include "e2_config_yaml_writer.h"
 #include "apps/helpers/e2/e2_appconfig.h"
+#include "apps/helpers/network/authority_config_yaml_writer.h"
 #include "apps/helpers/network/sctp_config_yaml_writer.h"
 
 using namespace ocudu;
@@ -31,4 +32,15 @@ void ocudu::fill_e2_config_in_yaml_schema(YAML::Node node, const e2_config& conf
   node["tx_stale_report_periods"]           = config.tx_stale_report_periods;
   node["tx_stale_report_min_age_ms"]        = config.tx_stale_report_min_age_ms;
   node["tx_stale_report_max_age_ms"]        = config.tx_stale_report_max_age_ms;
+  if (not config.dtls.cert_filename.empty()) {
+    YAML::Node dtls          = node["dtls"];
+    dtls["cert_filename"]    = config.dtls.cert_filename;
+    dtls["key_filename"]     = config.dtls.key_filename;
+    dtls["ca_cert_filename"] = config.dtls.ca_cert_filename;
+    dtls["ric_name"]         = config.ric_name;
+  }
+  if (not config.authority.roles.empty() or not config.authority.bindings.empty() or
+      not config.authority.default_role.empty()) {
+    fill_authority_config_in_yaml_schema(node["security"], config.authority);
+  }
 }

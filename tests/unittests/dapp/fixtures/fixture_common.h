@@ -54,6 +54,19 @@ struct fixture_control {
   std::atomic<bool>                 throw_after_prepared_output{};
   std::atomic<uint64_t>             monotonic_ns{1};
   ocudu_dapp_host_api_v1            host_api{};
+  /// Receiver completion: statuses and readiness that the completion callbacks of the receiver fixture report.
+  std::atomic<ocudu_dapp_status_v1> receiver_inspect_status{OCUDU_DAPP_OK_V1};
+  std::atomic<ocudu_dapp_status_v1> receiver_release_status{OCUDU_DAPP_OK_V1};
+  std::atomic<ocudu_dapp_status_v1> receiver_retire_status{OCUDU_DAPP_OK_V1};
+  std::atomic<uint32_t>             receiver_ready{1};
+  std::atomic<uint32_t>             receiver_valid{1};
+  /// The receiver fixture alters the receipt it is given back in inspect and release.
+  std::atomic<bool> receiver_tamper_receipt{};
+  /// The receiver fixture accepts a deferred invocation without filling its receipt.
+  std::atomic<bool>     receiver_skip_receipt{};
+  std::atomic<uint32_t> receiver_inspects{};
+  std::atomic<uint32_t> receiver_releases{};
+  std::atomic<uint32_t> receiver_retires{};
 };
 
 inline void fixture_maybe_throw(fixture_control* control)

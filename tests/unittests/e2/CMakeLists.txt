@@ -197,6 +197,11 @@ target_link_libraries(e2sm_ccc_decoder_robustness_test ocudulog ocudu_e2 e2ap_as
 target_include_directories(e2sm_ccc_decoder_robustness_test PRIVATE ${CMAKE_SOURCE_DIR})
 gtest_discover_tests(e2sm_ccc_decoder_robustness_test PROPERTIES LABELS "e2ap")
 
+add_executable(e2_decoder_mutation_test e2_decoder_mutation_test.cpp)
+target_link_libraries(e2_decoder_mutation_test ocudulog ocudu_e2 e2ap_asn1 e2sm_llc_asn1 ocudu_llc_service ocudu_slot_control ocudu_pcap ocudu_support e2_test_helpers GTest::gtest GTest::gtest_main)
+target_include_directories(e2_decoder_mutation_test PRIVATE ${CMAKE_SOURCE_DIR})
+gtest_discover_tests(e2_decoder_mutation_test PROPERTIES LABELS "e2ap")
+
 add_executable(e2sm_ccc_change_report_test e2sm_ccc_change_report_test.cpp)
 target_link_libraries(e2sm_ccc_change_report_test ocudulog ocudu_e2 ocudu_support GTest::gtest GTest::gtest_main)
 target_include_directories(e2sm_ccc_change_report_test PRIVATE ${CMAKE_SOURCE_DIR})

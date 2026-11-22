@@ -7,6 +7,7 @@
 #include "ocudu/dapp/management/types.h"
 #include <chrono>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -39,6 +40,9 @@ struct e3_data_channel_config {
   /// Connections that have not presented a token yet. A connection beyond the bound is told that the channel is
   /// overloaded and may try again.
   uint32_t maximum_pending_connections{32};
+  /// Called on the worker when the channel refuses the connection of a dApp whose token it knows: the token expired or
+  /// names another dApp, or the process is not the user that the role of the dApp names.
+  std::function<void(uint64_t association_id, const char* reason)> on_refused;
 };
 
 /// Counters of the E3 data channel.
@@ -98,8 +102,11 @@ public:
   ///
   /// The token admits one connection of the dApp with the given identifier. It replaces the token and closes the
   /// connection that the association had.
+  /// \p required_uid, when given, is the user that the connection must run as (\c SO_PEERCRED), beyond the rule of the
+  /// channel.
   /// \return The token, or nullopt when the system gave no random bytes.
-  std::optional<management::identifier> issue_token(uint64_t association_id, uint16_t dapp_id) noexcept;
+  std::optional<management::identifier>
+  issue_token(uint64_t association_id, uint16_t dapp_id, std::optional<uid_t> required_uid = std::nullopt) noexcept;
 
   /// Returns true while the dApp of the association holds an authenticated connection.
   bool connected(uint64_t association_id) const noexcept;
