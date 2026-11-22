@@ -56,7 +56,12 @@ with E3Client("127.0.0.1", 36423, dapp_name="my-observer") as client:
     health = client.health()                     # management request over the same association
 ```
 
-## Changes in 0.4.0
+## Changes in 0.5.0
+
+0.5.0 joins two lines of work that were each numbered 0.4.0: the sensing service model and the bulk-data
+plane. E3SM-LLC (`ocudu_e3.llc`, below) came with the latter.
+
+Sensing (E3SM-ISAC):
 
 - **E3SM-ISAC** (`ocudu_e3.isac`, `client.quiet_window`, `client.sensing_schedule`): the sensing
   products and tasks, see below.
@@ -65,10 +70,10 @@ with E3Client("127.0.0.1", 36423, dapp_name="my-observer") as client:
   FlatBuffers bindings. `pusch.grid` keeps its identifier 8; `TelemetryStream.class_c_portable` is
   removed. Subscribe to `iqGrid` or `powerSpectrum` and to `channelFrequencyResponse` of E3SM-ISAC
   instead.
+- **By reference**: `iqGrid`, the channel products and the maps of E3SM-ISAC travel through the shared
+  region of function 12 when the subscription asks for `by_reference=True`; the record is the same.
 
-## Changes in 0.4.0
-
-0.4.0 follows the agent of the bulk-data plane (`docs/dapp/e3_data_channel.md`). The by-reference API is
+Bulk-data plane. The client follows the agent of the bulk-data plane (`docs/dapp/e3_data_channel.md`). The by-reference API is
 unchanged for a caller: `subscribe(..., by_reference=True)`, records with their bulk field filled, `torn_reads`.
 
 - **A by-reference object that is read too late is lost to the client, and only the client can count it.** The
@@ -161,6 +166,28 @@ followed. Only a function that states no name (a RAN of the root grammar, or thi
 `capabilities=None`) is taken for the service model of its number, by the OCUDU defaults
 (`RAN_FUNCTION_TELEMETRY` 10, `RAN_FUNCTION_MANAGEMENT` 11, `RAN_FUNCTION_RC` 15,
 `RAN_FUNCTION_RAN_EVENTS` 17); the resolved service model of a function is `RanFunction.service_model`.
+
+## E3SM-LLC
+
+`ocudu_e3.llc` reads the REPORT services of O-RAN E2SM-LLC that a RAN serves as `E3SM-LLC` (13 by default):
+
+```python
+from ocudu_e3 import E3Client, E3AP_SUPPORTED_CAPABILITIES, llc
+
+with E3Client("127.0.0.1", 36423, capabilities=E3AP_SUPPORTED_CAPABILITIES) as client:
+    client.setup()
+    llc.subscribe_measurements(client, period_ms=10)      # DL RLC buffers, DL HARQ statistics, slot time stamp
+    llc.subscribe_csi_copy(client)                        # the CSI reports as the UE sent them
+    indication = client.next_indication()                 # LlcIndication
+    print(indication.radio_time, indication.rlc_buffers, indication.harq_statistics, indication.csi_reports)
+```
+
+The subscription and the indications are E2SM-LLC octets, encoded by `asn1tools` from the O-RAN module itself.
+The package ships unchanged copies of `o-ran-wg3-e2sm-llc.asn` and `o-ran-wg3-e2sm.asn` in `ocudu_e3/schema/o-ran`
+with their licence (Standards Collaboration Copyright License 1.0, Copyright O-RAN ALLIANCE e.V.);
+`OCUDU_E3_LLC_SCHEMA_DIR` points at other copies. The module has a codec of its own, compiled on first use.
+`indication.header` and `indication.message` are the raw E2SM-LLC octets, the same that an xApp receives over E2;
+`llc.decode_e2sm_indication(header, message)` reads them wherever they come from.
 
 ## E3SM-RC and E3SM-OCUDU-RAN-EVENTS
 
@@ -359,7 +386,8 @@ with E3Client("127.0.0.1", capabilities=E3AP_SUPPORTED_CAPABILITIES) as client: 
 
 `Tensor.array()` returns a numpy array of the shape of the axes, `Axis.coordinates()` the frequency,
 delay, Doppler or angle of each element. A tensor delivered by reference (`by_reference=True` in
-`subscribe`) is read from the shared region of the subscription before the indication is returned.
+`subscribe`) is read from the shared region of function 12, whose descriptor arrived on the data channel, before
+the indication is returned; a record that the RAN sent in band instead (its row was still leased) looks the same.
 `sensingTasks` lists, per cell, the sensing-slot schedule and every quiet window in force with its
 origin: `e3Task` for a window that a dApp set, `hostApplication` for a quiet reservation that the
 host granted to an application that runs inside it. `python3 -m ocudu_e3 sensing-tasks [--json]`
