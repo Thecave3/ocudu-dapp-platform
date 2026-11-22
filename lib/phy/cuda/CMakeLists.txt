@@ -221,11 +221,11 @@ function(ocudu_phy_cuda_add_explicit_cuda_tool target source)
     target_include_directories(${target} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
 endfunction()
 
-ocudu_phy_cuda_add_explicit_cuda_tool(test_polar)
-ocudu_phy_cuda_add_explicit_cuda_tool(polar_benchmark)
-ocudu_phy_cuda_add_explicit_cuda_tool(polar_sensitivity)
-ocudu_phy_cuda_add_explicit_cuda_tool(low_phy_tx_smoke_test)
-ocudu_phy_cuda_add_explicit_cuda_tool(low_phy_tx_benchmark)
+ocudu_phy_cuda_add_explicit_cuda_tool(test_polar tests/unittests/test_polar.cu)
+ocudu_phy_cuda_add_explicit_cuda_tool(polar_benchmark tests/benchmarks/polar_benchmark.cu)
+ocudu_phy_cuda_add_explicit_cuda_tool(polar_sensitivity tests/benchmarks/polar_sensitivity.cu)
+ocudu_phy_cuda_add_explicit_cuda_tool(low_phy_tx_smoke_test tests/unittests/low_phy_tx_smoke_test.cu)
+ocudu_phy_cuda_add_explicit_cuda_tool(low_phy_tx_benchmark tests/benchmarks/low_phy_tx_benchmark.cu)
 
 if(BUILD_OCUDU_PHY_CUDA_TESTS)
     # Standalone OCUDU PHY CUDA validation inventory. Parent OCUDU builds keep this
@@ -259,67 +259,157 @@ if(BUILD_OCUDU_PHY_CUDA_TESTS)
     # ============================================================================
 
     # PDSCH TX chain loopback test
+    add_executable(pdsch_tx_loopback_test tests/integrationtests/pdsch_tx_loopback_test.cu)
+    target_link_libraries(pdsch_tx_loopback_test PRIVATE ocudu_phy_cuda)
 
     # PUSCH E2E loopback test (production RX path)
+    add_executable(pusch_e2e_loopback_test tests/integrationtests/pusch_e2e_loopback_test.cu)
+    target_link_libraries(pusch_e2e_loopback_test PRIVATE ocudu_phy_cuda)
 
     # Comprehensive E2E validation suite (CRC, PDSCH, PUSCH, BLER curves, stress tests)
+    add_executable(comprehensive_e2e_validation tests/integrationtests/comprehensive_e2e_validation.cu)
+    target_link_libraries(comprehensive_e2e_validation PRIVATE ocudu_phy_cuda)
 
     # ============================================================================
     # Performance Benchmarks
     # ============================================================================
 
     # MCS performance sweep (comprehensive 5G NR MCS Tables 1 & 2)
+    add_executable(mcs_sweep_5gnr tests/benchmarks/mcs_sweep_5gnr.cu)
+    target_link_libraries(mcs_sweep_5gnr PRIVATE ocudu_phy_cuda)
 
     # Comprehensive MCS BLER sensitivity test (all 3 MCS tables)
+    add_executable(mcs_bler_sensitivity_test tests/benchmarks/mcs_bler_sensitivity_test.cu)
+    target_link_libraries(mcs_bler_sensitivity_test PRIVATE ocudu_phy_cuda)
 
     # MCS BLER curves generator (CSV output for plotting)
+    add_executable(mcs_bler_curves tests/benchmarks/mcs_bler_curves.cu)
+    target_link_libraries(mcs_bler_curves PRIVATE ocudu_phy_cuda)
 
     # CPU baseline benchmark (pure C++, no CUDA, for CPU vs GPU comparison)
+    add_executable(cpu_baseline_benchmark tests/benchmarks/cpu_baseline_benchmark.cpp)
+    target_include_directories(cpu_baseline_benchmark PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
     # Link pthread for std::thread
     find_package(Threads REQUIRED)
+    target_link_libraries(cpu_baseline_benchmark PRIVATE Threads::Threads)
 
     # Simple Z=18 decode test (no filler bits)
+    add_executable(test_z18_simple tests/unittests/test_z18_simple.cu)
+    target_link_libraries(test_z18_simple PRIVATE ocudu_phy_cuda)
+    target_include_directories(test_z18_simple PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
 
     # Direct decoder test
+    add_executable(test_decoder_direct tests/unittests/test_decoder_direct.cu)
+    target_link_libraries(test_decoder_direct PRIVATE ocudu_phy_cuda)
+    target_include_directories(test_decoder_direct PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
 
     # No puncture decoder test
+    add_executable(test_decoder_no_punct tests/unittests/test_decoder_no_punct.cu)
+    target_link_libraries(test_decoder_no_punct PRIVATE ocudu_phy_cuda)
+    target_include_directories(test_decoder_no_punct PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
 
     # Pattern decoder test
+    add_executable(test_decoder_patterns tests/unittests/test_decoder_patterns.cu)
+    target_link_libraries(test_decoder_patterns PRIVATE ocudu_phy_cuda)
+    target_include_directories(test_decoder_patterns PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
 
     # Encoder parity test
+    add_executable(test_encoder_parity tests/unittests/test_encoder_parity.cu)
+    target_link_libraries(test_encoder_parity PRIVATE ocudu_phy_cuda)
+    target_include_directories(test_encoder_parity PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
 
     # Bit ordering test
+    add_executable(test_bit_ordering tests/unittests/test_bit_ordering.cu)
+    target_link_libraries(test_bit_ordering PRIVATE ocudu_phy_cuda)
+    target_include_directories(test_bit_ordering PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
 
     # GPU vs CPU encoder comparison test
+    add_executable(test_gpu_vs_cpu_encoder tests/unittests/test_gpu_vs_cpu_encoder.cu)
+    target_link_libraries(test_gpu_vs_cpu_encoder PRIVATE ocudu_phy_cuda)
+    target_include_directories(test_gpu_vs_cpu_encoder PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
 
     # Encode/decode with MSB-first ordering test
+    add_executable(test_encode_decode_msb tests/unittests/test_encode_decode_msb.cu)
+    target_link_libraries(test_encode_decode_msb PRIVATE ocudu_phy_cuda)
+    target_include_directories(test_encode_decode_msb PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
 
     # Decoder with filler bits test (isolates filler LLR handling)
+    add_executable(test_decoder_with_filler tests/unittests/test_decoder_with_filler.cu)
+    target_link_libraries(test_decoder_with_filler PRIVATE ocudu_phy_cuda)
+    target_include_directories(test_decoder_with_filler PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
 
     # Decoder with puncture test
+    add_executable(test_decoder_with_puncture tests/unittests/test_decoder_with_puncture.cu)
+    target_link_libraries(test_decoder_with_puncture PRIVATE ocudu_phy_cuda)
+    target_include_directories(test_decoder_with_puncture PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
 
     # Decoder without puncture test
+    add_executable(test_decoder_no_puncture tests/unittests/test_decoder_no_puncture.cu)
+    target_link_libraries(test_decoder_no_puncture PRIVATE ocudu_phy_cuda)
+    target_include_directories(test_decoder_no_puncture PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
 
     # Iteration threshold / CRC early termination test
+    add_executable(test_iteration_threshold tests/unittests/test_iteration_threshold.cu)
+    target_link_libraries(test_iteration_threshold PRIVATE ocudu_phy_cuda)
+    target_include_directories(test_iteration_threshold PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
 
     # BG1 puncture test (all-zero, encoded, noisy, multiple Z values)
+    add_executable(test_bg1_puncture tests/unittests/test_bg1_puncture.cu)
+    target_link_libraries(test_bg1_puncture PRIVATE ocudu_phy_cuda)
+    target_include_directories(test_bg1_puncture PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
 
     # CRC24A parallel implementation test
+    add_executable(test_crc tests/unittests/test_crc.cu)
+    target_link_libraries(test_crc PRIVATE ocudu_phy_cuda)
+    target_include_directories(test_crc PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
 
     if(BUILD_OCUDU_PHY_CUDA_DIAGNOSTIC_TESTS)
         # Exploratory decoder diagnostics and dumped-LLR reproducers. Keep these out
         # of the default standalone test inventory so release builds focus on
         # maintained correctness and benchmark targets.
+        add_executable(test_z_boundary tests/unittests/test_z_boundary.cu)
+        target_link_libraries(test_z_boundary PRIVATE ocudu_phy_cuda)
+        target_include_directories(test_z_boundary PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
 
+        add_executable(test_z_diagnostics tests/unittests/test_z_diagnostics.cu)
+        target_link_libraries(test_z_diagnostics PRIVATE ocudu_phy_cuda)
+        target_include_directories(test_z_diagnostics PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
 
+        add_executable(test_z_compare tests/unittests/test_z_compare.cu)
+        target_link_libraries(test_z_compare PRIVATE ocudu_phy_cuda)
+        target_include_directories(test_z_compare PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
 
+        add_executable(test_encoder_diagnostics tests/unittests/test_encoder_diagnostics.cu)
+        target_link_libraries(test_encoder_diagnostics PRIVATE ocudu_phy_cuda)
+        target_include_directories(test_encoder_diagnostics PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
 
+        add_executable(test_single_bit_trace tests/unittests/test_single_bit_trace.cu)
+        target_link_libraries(test_single_bit_trace PRIVATE ocudu_phy_cuda)
+        target_include_directories(test_single_bit_trace PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
 
+        add_executable(test_decoder_diagnostics tests/unittests/test_decoder_diagnostics.cu)
+        target_link_libraries(test_decoder_diagnostics PRIVATE ocudu_phy_cuda)
+        target_include_directories(test_decoder_diagnostics PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
 
+        add_executable(test_encoder_decoder_trace tests/unittests/test_encoder_decoder_trace.cu)
+        target_link_libraries(test_encoder_decoder_trace PRIVATE ocudu_phy_cuda)
+        target_include_directories(test_encoder_decoder_trace PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
 
+        add_executable(test_encoder_word_trace tests/unittests/test_encoder_word_trace.cu)
+        target_link_libraries(test_encoder_word_trace PRIVATE ocudu_phy_cuda)
+        target_include_directories(test_encoder_word_trace PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
 
+        add_executable(test_e2e_llrs tests/unittests/test_e2e_llrs.cu)
+        target_link_libraries(test_e2e_llrs PRIVATE ocudu_phy_cuda)
+        target_include_directories(test_e2e_llrs PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
 
+        add_executable(test_srsran_llrs tests/unittests/test_srsran_llrs.cu)
+        target_link_libraries(test_srsran_llrs PRIVATE ocudu_phy_cuda)
+        target_include_directories(test_srsran_llrs PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
 
+        add_executable(test_integration_llrs tests/unittests/test_integration_llrs.cu)
+        target_link_libraries(test_integration_llrs PRIVATE ocudu_phy_cuda)
+        target_include_directories(test_integration_llrs PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
     endif()
 
 endif(BUILD_OCUDU_PHY_CUDA_TESTS)
