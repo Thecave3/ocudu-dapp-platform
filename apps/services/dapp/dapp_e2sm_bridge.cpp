@@ -3,6 +3,7 @@
 
 #include "dapp_e2sm_bridge.h"
 #include "ocudu/dapp/e3/e3_connection_registry.h"
+#include "ocudu/ocudulog/ocudulog.h"
 #include <algorithm>
 
 using namespace ocudu;
@@ -12,13 +13,42 @@ std::shared_ptr<dapp_e2sm_bridge>
 dapp_e2sm_bridge::create(dapp::e3::e3ap_sctp_server&                       server,
                          std::shared_ptr<dapp::e3::e3_connection_registry> connections)
 {
+  // The server and the registry take one consumer each. A bridge clears only the handlers that it set: a bridge that
+  // was refused leaves those of the bridge before it.
+  struct registrations {
+    bool report      = false;
+    bool control_end = false;
+    bool connections = false;
+  };
+  auto owned = std::make_shared<registrations>();
+  auto set   = [](bool& registered, bool setting, auto&& apply, const char* what) {
+    if (not setting) {
+      if (registered) {
+        apply();
+        registered = false;
+      }
+      return;
+    }
+    registered = apply();
+    if (not registered) {
+      ocudulog::fetch_basic_logger("DAPP").error("E2SM-DAPP bridge: the {} handler is taken by another consumer", what);
+    }
+  };
+
   dapp_e2sm_bridge_ports ports;
-  ports.set_report_handler = [&server](std::function<void(const dapp::e3::e3ap_dapp_report_event&)> handler) {
-    server.set_dapp_report_handler(std::move(handler));
+  ports.set_report_handler = [&server, owned, set](
+                                 std::function<void(const dapp::e3::e3ap_dapp_report_event&)> handler) {
+    const bool setting = static_cast<bool>(handler);
+    set(owned->report, setting, [&]() { return server.set_dapp_report_handler(std::move(handler)); }, "dApp report");
   };
   ports.set_control_end_handler =
-      [&server](std::function<void(const dapp::e3::e3ap_xapp_control_response_event&)> handler) {
-        server.set_xapp_control_response_handler(std::move(handler));
+      [&server, owned, set](std::function<void(const dapp::e3::e3ap_xapp_control_response_event&)> handler) {
+        const bool setting = static_cast<bool>(handler);
+        set(
+            owned->control_end,
+            setting,
+            [&]() { return server.set_xapp_control_response_handler(std::move(handler)); },
+            "xApp control end");
       };
   ports.submit_xapp_control = [&server](dapp::e3::e3ap_xapp_control_request request) {
     return server.submit_xapp_control(std::move(request));
@@ -26,10 +56,16 @@ dapp_e2sm_bridge::create(dapp::e3::e3ap_sctp_server&                       serve
   ports.connections = [connections]() {
     return connections != nullptr ? connections->snapshot() : std::vector<dapp::e3::e3_connection_record>{};
   };
-  ports.set_connections_change_handler = [connections](std::function<void()> handler) {
-    if (connections != nullptr) {
-      connections->set_change_handler(std::move(handler));
+  ports.set_connections_change_handler = [connections, owned, set](std::function<void()> handler) {
+    if (connections == nullptr) {
+      return;
     }
+    const bool setting = static_cast<bool>(handler);
+    set(
+        owned->connections,
+        setting,
+        [&]() { return connections->set_change_handler(std::move(handler)); },
+        "dApp set change");
   };
   return create(std::move(ports));
 }

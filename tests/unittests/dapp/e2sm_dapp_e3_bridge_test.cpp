@@ -6,6 +6,7 @@
 /// on a DU E2 agent.
 
 #include "apps/services/dapp/dapp_e2sm_bridge.h"
+#include "fixtures/sanitized_build.h"
 #include "lib/e2/common/e2ap_asn1_utils.h"
 #include "tests/unittests/e2/common/e2_test_helpers.h"
 #include "ocudu/asn1/e2sm/e2sm_dapp.h"
@@ -249,6 +250,26 @@ TEST(dapp_e3_connection_registry, change_handler_hears_of_the_dapps_and_their_fu
   registry.set_change_handler({});
   registry.upsert(make_record(3, 8, {10}));
   ASSERT_EQ(5U, changes);
+}
+
+// The registry has one receiver of the changes: a second one is refused, and the first one keeps hearing of them.
+TEST(dapp_e3_connection_registry, a_second_change_handler_is_refused_and_the_first_keeps_hearing)
+{
+  dapp::e3::e3_connection_registry registry;
+  unsigned                         first  = 0;
+  unsigned                         second = 0;
+  ASSERT_TRUE(registry.set_change_handler([&]() { ++first; }));
+  EXPECT_FALSE(registry.set_change_handler([&]() { ++second; }));
+  registry.upsert(make_record(1, 7, {10}));
+  EXPECT_EQ(1U, first);
+  EXPECT_EQ(0U, second);
+
+  // Once the first one cleared its own, another one is taken.
+  EXPECT_TRUE(registry.set_change_handler({}));
+  EXPECT_TRUE(registry.set_change_handler([&]() { ++second; }));
+  registry.erase(1);
+  EXPECT_EQ(1U, first);
+  EXPECT_EQ(1U, second);
 }
 
 TEST(dapp_e2sm_bridge, map_lists_the_dapps_that_completed_setup_and_subscribed_to_a_function)
@@ -1225,7 +1246,7 @@ TEST_F(e2sm_dapp_e3_loop_test, control_without_ack_request_reaches_the_dapp_with
   sctp_dapp dapp(e3_server->port());
   uint16_t  dapp_id = connect(dapp);
 
-  // D-08: relayed, and answered by nothing.
+  // Relayed, and answered by nothing.
   node.from_ric(make_control({.dapp_id = dapp_id, .ack_request = false}));
   auto control = dapp.receive_control();
   ASSERT_TRUE(control.has_value());
@@ -1442,8 +1463,9 @@ TEST_F(e2sm_dapp_e3_loop_test, change_of_the_dapp_map_reaches_the_ric_without_a_
   }
   report_distribution("E3 request -> bridge observer", to_observer_us);
   const double median_us = report_distribution("E3 request -> RIC Service Update", to_ric_us);
-  // The polling bridge announced a change after 50 ms on average and 100 ms at worst.
-  ASSERT_LT(median_us, 10000.0);
+  // The polling bridge announced a change after 50 ms on average and 100 ms at worst. An instrumented build is slower,
+  // and still far below the 500 ms tick of the agent.
+  ASSERT_LT(median_us, ocudu::dapp::test::sanitized_build ? 100000.0 : 10000.0);
   ASSERT_LT(*std::max_element(to_ric_us.begin(), to_ric_us.end()), 250000.0);
 }
 
@@ -1497,8 +1519,9 @@ TEST_F(e2sm_dapp_e3_loop_test, control_to_acknowledge_latency_through_the_dapp)
 
   report_distribution("RIC control -> dApp has the control", to_dapp_us);
   const double median_us = report_distribution("RIC control -> dApp -> RIC control ack", to_ack_us);
-  // Far below the 2 ms tick of a default E3 agent and the 500 ms tick of this one: no step waits for a timer.
-  ASSERT_LT(median_us, 5000.0);
+  // Far below the 2 ms tick of a default E3 agent and the 500 ms tick of this one: no step waits for a timer. An
+  // instrumented build is slower, and still far below the 500 ms tick.
+  ASSERT_LT(median_us, ocudu::dapp::test::sanitized_build ? 100000.0 : 5000.0);
 }
 
 #ifdef DAPP_TEST_LIBE3_DAPP

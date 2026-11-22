@@ -13,6 +13,10 @@ namespace ocudu {
 ///
 /// Until the E3 side is attached, the relay answers as a node without dApps. Attaching and detaching tell the
 /// observers that the dApp set changed.
+///
+/// The observers are told with the lock of the relay held, so that an observer removed meanwhile is never called. An
+/// observer must therefore not call back into the relay from \c on_dapp_set_changed: it defers the work instead, as the
+/// E2SM-DAPP service does on the E2 executor.
 class e2sm_dapp_e3_bridge_relay final : public e2sm_dapp_e3_bridge
 {
 public:

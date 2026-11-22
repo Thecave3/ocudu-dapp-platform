@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
 // SPDX-License-Identifier: BSD-3-Clause-Clear
 
+#include "fixtures/sanitized_build.h"
 #include "ocudu/adt/scope_exit.h"
 #include "ocudu/dapp/e3/aper_codec.h"
 #include "ocudu/dapp/e3/data_channel_client.h"
@@ -1771,8 +1772,9 @@ TEST(dapp_e3ap_sctp_server, finite_subscription_expires_despite_continuous_store
   for (const auto& kind : every_peer()) {
     SCOPED_TRACE(kind.name);
     fixture f;
-    auto    config  = full_rate_config();
-    config.lease_us = 100'000; // renewed by idle drains many times before the 1 s protocol lifetime
+    auto    config = full_rate_config();
+    // renewed by idle drains many times before the 1 s protocol lifetime
+    config.lease_us = 100'000;
     auto server     = e3ap_sctp_server::create(&f.service, f.store, config, f.connections);
     ASSERT_TRUE(server);
     test_client peer(server.server->port(), kind);
@@ -2964,7 +2966,8 @@ TEST(dapp_e3ap_sctp_server, no_object_is_lost_or_doubled_while_a_subscription_is
   ASSERT_FALSE(failed);
   const auto after = f.publisher->metrics();
   ASSERT_GE(sequences.size(), objects_wanted);
-  ASSERT_GT(answered, 100U) << "too few modifications to mean anything";
+  // An instrumented build makes fewer modifications in the time of the test.
+  ASSERT_GT(answered, ocudu::dapp::test::sanitized_build ? 5U : 100U) << "too few modifications to mean anything";
   // In order and each once: the publisher numbers its publications as it makes them.
   uint64_t doubled = 0;
   uint64_t missing = 0;
@@ -3685,10 +3688,12 @@ TEST(dapp_e3ap_sctp_server, hands_dapp_reports_to_the_handler_without_answering_
     ASSERT_TRUE(client.ok());
 
     e3ap_dapp_report report;
-    report.dapp_identifier         = 1;
-    report.ran_function_identifier = 1; // a Spectrum-style service model
+    report.dapp_identifier = 1;
+    // a Spectrum-style service model
+    report.ran_function_identifier = 1;
     report.report_data             = {0xAA, 0xBB, 0xCC};
-    report.sequence_identifier     = 31; // mandatory (libe3's root field)
+    // mandatory (libe3's root field)
+    report.sequence_identifier = 31;
 
     // Before setup: refused with the cause, by the one message that can refuse a report.
     {
@@ -3755,6 +3760,29 @@ TEST(dapp_e3ap_sctp_server, hands_dapp_reports_to_the_handler_without_answering_
     EXPECT_EQ(ring.back().sequence_identifier, std::optional<uint32_t>(119));
     server.server->set_dapp_report_handler(nullptr);
   }
+}
+
+// The reports and the ends of the xApp controls have one consumer each: a second one is refused instead of silently
+// taking them from the first one, and is taken once the first one cleared its own.
+TEST(dapp_e3ap_sctp_server, a_second_report_or_control_end_handler_is_refused)
+{
+  fixture f;
+  auto    server = e3ap_sctp_server::create(&f.service, f.store, test_server_config(), f.connections);
+  ASSERT_TRUE(server) << server.detail;
+  const auto report_handler      = [](const e3ap_dapp_report_event&) {};
+  const auto control_end_handler = [](const e3ap_xapp_control_response_event&) {};
+
+  EXPECT_TRUE(server.server->set_dapp_report_handler(report_handler));
+  EXPECT_FALSE(server.server->set_dapp_report_handler(report_handler));
+  EXPECT_TRUE(server.server->set_dapp_report_handler(nullptr));
+  EXPECT_TRUE(server.server->set_dapp_report_handler(report_handler));
+  EXPECT_TRUE(server.server->set_dapp_report_handler(nullptr));
+
+  EXPECT_TRUE(server.server->set_xapp_control_response_handler(control_end_handler));
+  EXPECT_FALSE(server.server->set_xapp_control_response_handler(control_end_handler));
+  EXPECT_TRUE(server.server->set_xapp_control_response_handler(nullptr));
+  EXPECT_TRUE(server.server->set_xapp_control_response_handler(control_end_handler));
+  EXPECT_TRUE(server.server->set_xapp_control_response_handler(nullptr));
 }
 
 TEST(dapp_e3ap_sctp_server, relays_xapp_control_actions_to_the_named_dapp)
@@ -3883,16 +3911,44 @@ TEST(dapp_e3ap_sctp_server, xapp_control_that_asks_gets_the_dapps_control_respon
       EXPECT_EQ(seen[1].response.detail, "no such knob");
     }
 
+    // A response under the PDU identifier of a control in flight that names another RAN function is not its answer.
+    ASSERT_TRUE(server.server->send_xapp_control_action(*dapp_id, 10, {0x0D}, association_id, 557, true));
+    pdu = client.receive();
+    ASSERT_TRUE(pdu);
+    ASSERT_TRUE(std::holds_alternative<e3ap_xapp_control_action>(pdu->message));
+    answer.request_id              = pdu->id;
+    answer.ran_function_identifier = 11;
+    reply.id                       = pdu->id;
+    reply.message                  = answer;
+    ASSERT_TRUE(client.send(reply));
+    ASSERT_TRUE(wait_until([&] { return server.server->metrics().xapp_control_responses_unmatched == 1; }));
+    {
+      std::lock_guard<std::mutex> lock(mutex);
+      EXPECT_EQ(seen.size(), 2U);
+    }
+    answer.ran_function_identifier = 10;
+    reply.message                  = answer;
+    ASSERT_TRUE(client.send(reply));
+    ASSERT_TRUE(wait_until([&] {
+      std::lock_guard<std::mutex> lock(mutex);
+      return seen.size() == 3;
+    }));
+    {
+      std::lock_guard<std::mutex> lock(mutex);
+      EXPECT_EQ(seen[2].sequence_identifier, 557U);
+      EXPECT_EQ(seen[2].response.ran_function_identifier, 10U);
+    }
+
     // A response naming another dApp is not taken for this one's.
     answer.dapp_identifier = static_cast<uint16_t>(*dapp_id + 1);
     reply.message          = answer;
     ASSERT_TRUE(client.send(reply));
     EXPECT_TRUE(client.quiet()) << "a control response is never answered";
-    EXPECT_EQ(server.server->metrics().xapp_control_responses_received, 2U);
+    EXPECT_EQ(server.server->metrics().xapp_control_responses_received, 4U);
     EXPECT_EQ(server.server->metrics().protocol_errors, 1U);
     {
       std::lock_guard<std::mutex> lock(mutex);
-      EXPECT_EQ(seen.size(), 2U);
+      EXPECT_EQ(seen.size(), 3U);
     }
     server.server->set_xapp_control_response_handler(nullptr);
   }
@@ -4447,13 +4503,38 @@ TEST(dapp_e3ap_sctp_server, streams_fragmented_telemetry_indications_to_subscrib
     event.mod_bits          = 8;
     event.sinr_dB           = 25.0F;
     event.equalized_symbols = symbols;
+    // The publisher never waits for the agent: an object published while the agent holds the queue of the store is a
+    // counted drop, and is published again here. Each object is published once the agent has taken the one before.
+    const auto deliver = [&](const auto& publish, uint64_t objects) {
+      for (unsigned attempt = 0; attempt != 20; ++attempt) {
+        const uint64_t dropped = f.publisher->metrics().dropped;
+        publish();
+        if (f.publisher->metrics().dropped != dropped) {
+          continue;
+        }
+        for (unsigned i = 0; i != 5000; ++i) {
+          const auto metrics = server.server->metrics();
+          if (metrics.indications_sent + metrics.indications_filtered >= objects) {
+            return true;
+          }
+          std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        return false;
+      }
+      return false;
+    };
     ASSERT_TRUE(f.publisher->should_collect(phy_diagnostic_stream::pusch_symbols, 0x4601));
-    f.publisher->on_pusch_symbols(event);
-    event.rnti = 0x4602; // filtered out by the subscription config
+    ASSERT_TRUE(deliver([&]() { f.publisher->on_pusch_symbols(event); }, 1));
+    // filtered out by the subscription config
     ASSERT_TRUE(f.publisher->should_collect(phy_diagnostic_stream::pusch_symbols, 0x4602));
-    f.publisher->on_pusch_symbols(event);
+    ASSERT_TRUE(deliver(
+        [&]() {
+          event.rnti = 0x4602;
+          f.publisher->on_pusch_symbols(event);
+        },
+        2));
     ASSERT_TRUE(f.publisher->should_collect(phy_diagnostic_stream::pusch_crc, 0x4601));
-    publish_crc(*f.publisher, {0x4601, slot_point{1, 20, 3}, true});
+    ASSERT_TRUE(deliver([&]() { publish_crc(*f.publisher, {0x4601, slot_point{1, 20, 3}, true}); }, 3));
 
     struct assembly {
       std::vector<uint8_t>    bytes;
@@ -4466,7 +4547,15 @@ TEST(dapp_e3ap_sctp_server, streams_fragmented_telemetry_indications_to_subscrib
     std::map<uint16_t, uint32_t>             fragments_by_id;
     while (decoded_by_id.size() < 2) {
       auto indication = client.receive_as<e3ap_indication_message>();
-      ASSERT_TRUE(indication) << "indication stream stalled";
+      if (!indication) {
+        const auto agent     = server.server->metrics();
+        const auto published = f.publisher->metrics();
+        FAIL() << "indication stream stalled: sent=" << agent.indications_sent
+               << " dropped=" << agent.indications_dropped << " filtered=" << agent.indications_filtered
+               << " published=" << published.published << " publisher_dropped=" << published.dropped
+               << " rate_limited=" << published.rate_limited << " no_subscription=" << published.no_subscription
+               << " oversized=" << published.oversized << " fragments=" << fragments_by_id.size();
+      }
       EXPECT_EQ(indication->dapp_identifier, *dapp_id);
       EXPECT_EQ(indication->ran_function_identifier, e3ap_ran_function_telemetry);
       ASSERT_TRUE(indication->telemetry_identifier);
@@ -5264,7 +5353,7 @@ TEST(dapp_e3ap_sctp_server, shared_regions_of_one_name_are_separate_and_reject_a
 }
 
 // ---------------------------------------------------------------------------
-// Roles, isolation and audit (IMP-09, E3M-04)
+// Roles, isolation and audit
 // ---------------------------------------------------------------------------
 
 namespace {
@@ -5425,6 +5514,52 @@ TEST(dapp_e3ap_sctp_server_roles, the_default_policy_keeps_the_management_functi
   ASSERT_TRUE(control);
   EXPECT_EQ(control->response_code, e3ap_response_code::positive);
   EXPECT_EQ(server.server->metrics().authorization_refusals, 2U);
+}
+
+TEST(dapp_e3ap_sctp_server_roles, a_fragment_that_names_another_function_or_control_is_not_part_of_the_control)
+{
+  fixture f;
+  auto    server = e3ap_sctp_server::create(&f.service, f.store, role_test_config(std::nullopt), f.connections);
+  ASSERT_TRUE(server) << server.detail;
+  test_client peer(server.server->port());
+  ASSERT_TRUE(peer.setup());
+  // Fragment 0 names control 1 of the test function; the other one comes from the caller.
+  const auto fragment = [&](uint32_t pdu_id, uint16_t index, uint16_t function_id, uint16_t control_id) {
+    e3ap_dapp_control_action action = role_test_control(peer.dapp_id, control_id);
+    action.ran_function_identifier  = function_id;
+    action.action_data              = index == 0 ? std::vector<uint8_t>{0x01, 0x02} : std::vector<uint8_t>{0x03, 0x04};
+    action.fragment_index           = index;
+    action.fragment_count           = 2;
+    action.payload_bytes            = 4;
+    e3ap_pdu pdu;
+    pdu.id      = pdu_id;
+    pdu.message = action;
+    return pdu;
+  };
+  const auto refused_as_inconsistent = [&](uint32_t pdu_id, e3ap_pdu last, const char* what) {
+    SCOPED_TRACE(what);
+    const uint64_t errors_before = server.server->metrics().protocol_errors;
+    ASSERT_TRUE(peer.send(fragment(pdu_id, 0, role_test_function::id, 1)));
+    ASSERT_TRUE(peer.send(last));
+    auto answer = peer.receive_as<e3ap_control_response>();
+    ASSERT_TRUE(answer);
+    EXPECT_EQ(answer->request_id, pdu_id);
+    EXPECT_EQ(answer->response_code, e3ap_response_code::negative);
+    EXPECT_EQ(answer->cause, std::optional<e3ap_cause>(e3ap_cause::protocol_error));
+    EXPECT_TRUE(peer.quiet()) << "the control is answered once";
+    EXPECT_EQ(server.server->metrics().protocol_errors, errors_before + 1);
+  };
+  refused_as_inconsistent(8001, fragment(8001, 1, role_test_function::id, 2), "another control");
+  refused_as_inconsistent(
+      8002, fragment(8002, 1, e3ap_ran_function_management, e3ap_management_control_request), "another RAN function");
+
+  // The fragments of one control are executed as one.
+  ASSERT_TRUE(peer.send(fragment(8003, 0, role_test_function::id, 1)));
+  ASSERT_TRUE(peer.send(fragment(8003, 1, role_test_function::id, 1)));
+  auto answer = peer.receive_as<e3ap_control_response>();
+  ASSERT_TRUE(answer);
+  EXPECT_EQ(answer->request_id, 8003U);
+  EXPECT_EQ(answer->response_code, e3ap_response_code::positive) << answer->detail;
 }
 
 TEST(dapp_e3ap_sctp_server_roles, a_role_grants_telemetry_and_controls_per_function_and_the_audit_log_says_so)
