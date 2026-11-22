@@ -18,8 +18,8 @@ namespace ocudu {
 /// Recovers an E2 TNL connection after loss.
 ///
 /// Waits ric_reconnection_retry_time, then loops handle_e2_tnl_connection_request() until
-/// the transport layer is up (checking stopped at each iteration), then runs one
-/// e2_setup_routine and returns its bool result.
+/// the transport layer is up (checking stopped at each iteration), then runs e2_setup_routine. After a failed E2 Setup
+/// it closes the TNL association and starts again. Returns true once an E2 Setup succeeds, false if stopped before.
 class ric_reconnection_routine
 {
 public:
@@ -46,8 +46,10 @@ private:
   const std::atomic<bool>&           stopped;
   std::atomic<bool>&                 ric_connected;
 
-  unique_timer retry_timer;
-  bool         reconnected = false;
+  unique_timer              retry_timer;
+  bool                      reconnected       = false;
+  unsigned                  nof_failed_setups = 0;
+  std::chrono::milliseconds retry_wait{0};
 };
 
 } // namespace ocudu

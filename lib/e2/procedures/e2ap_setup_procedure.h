@@ -27,12 +27,22 @@ public:
 
   static const char* name() { return "E2AP Setup Procedure"; }
 
+  /// [Implementation-defined] Time the procedure waits for the answer of the RIC to one E2 SETUP REQUEST.
+  static constexpr std::chrono::seconds response_timeout{5};
+
+  /// [Implementation-defined] Returns the wait before the next E2 SETUP REQUEST once the RIC left the previous one
+  /// unanswered, given the number of retries already made: 1 s, doubled at each retry, at most 16 s.
+  static std::chrono::seconds no_answer_backoff(unsigned retries_made);
+
 private:
   /// Returns the E2 SETUP REQUEST of the current transaction.
   e2_message make_e2_setup_request() const;
 
   /// Send E2 SETUP REQUEST.
   void send_e2_setup_request();
+
+  /// Returns whether the outcome is the answer to an earlier request of the procedure, not to the last one.
+  bool is_late_answer() const;
 
   /// Checks whether we should attempt again to connect to E2.
   bool retry_required();
@@ -51,6 +61,7 @@ private:
   async_single_event_observer<bool>                                                             wait_observer;
   protocol_transaction_outcome_observer<asn1::e2ap::e2setup_resp_s, asn1::e2ap::e2setup_fail_s> transaction_sink;
   unsigned                                                                                      e2_setup_retry_no = 0;
+  unsigned                                                                                      nof_attempts      = 0;
   uint8_t                                                                                       transaction_id    = 0;
   std::chrono::seconds                                                                          time_to_wait{0};
   bool                                                                                          timer_expired = false;

@@ -13,8 +13,11 @@ using namespace ocudu;
 class dummy_ric_conn_mngr : public e2_connection_manager
 {
 public:
-  int tnl_fail_count = 0;
-  int tnl_call_count = 0;
+  int tnl_fail_count   = 0;
+  int tnl_call_count   = 0;
+  int setup_fail_count = 0;
+  int setup_call_count = 0;
+  int disconnect_count = 0;
 
   bool handle_e2_tnl_connection_request() override
   {
@@ -32,6 +35,7 @@ public:
 
   async_task<void> handle_e2_disconnection_request() override
   {
+    ++disconnect_count;
     return launch_async([](coro_context<async_task<void>>& ctx) {
       CORO_BEGIN(ctx);
       CORO_RETURN();
@@ -41,6 +45,10 @@ public:
   async_task<e2_setup_response_message> handle_e2_setup_request(const e2_setup_request_message&) override
   {
     auto resp = response;
+    if (++setup_call_count <= setup_fail_count) {
+      resp         = {};
+      resp.success = false;
+    }
     return launch_async([resp](coro_context<async_task<e2_setup_response_message>>& ctx) mutable {
       CORO_BEGIN(ctx);
       CORO_RETURN(resp);
@@ -151,22 +159,45 @@ TEST_F(ric_reconnection_routine_test, tnl_retries_until_success_returns_true)
   ASSERT_EQ(conn_mngr->tnl_call_count, 3);
 }
 
-/// When TNL succeeds but setup is rejected the routine must return false.
-TEST_F(ric_reconnection_routine_test, setup_rejected_returns_false)
+/// When the E2 Setup fails, the routine closes the TNL association, waits and sets up the connection again over a
+/// new association, with a reconnection wait that doubles at each failed E2 Setup.
+TEST_F(ric_reconnection_routine_test, failed_setup_closes_the_association_and_retries)
 {
-  conn_mngr->response.success = false;
+  conn_mngr->setup_fail_count = 2;
 
   async_task<bool> t = launch_async<ric_reconnection_routine>(
       cfg, *node_cfg_provider, *e2sm_mngr, *conn_mngr, factory, test_logger, stopped, ric_connected);
   lazy_task_launcher<bool> launcher(t);
 
+  // Initial wait, then the first E2 Setup fails.
   for (unsigned ms = 0; ms <= 100; ++ms) {
     tick();
   }
+  ASSERT_FALSE(t.ready());
+  ASSERT_EQ(conn_mngr->setup_call_count, 1);
+  ASSERT_EQ(conn_mngr->disconnect_count, 1);
 
+  // Second attempt 100 ms later fails as well.
+  for (unsigned ms = 0; ms <= 100; ++ms) {
+    tick();
+  }
+  ASSERT_EQ(conn_mngr->tnl_call_count, 2);
+  ASSERT_EQ(conn_mngr->disconnect_count, 2);
+
+  // The third attempt waits 200 ms, and succeeds.
+  for (unsigned ms = 0; ms < 195; ++ms) {
+    tick();
+  }
+  ASSERT_EQ(conn_mngr->tnl_call_count, 2);
+  for (unsigned ms = 0; ms < 10; ++ms) {
+    tick();
+  }
   ASSERT_TRUE(t.ready());
-  ASSERT_FALSE(t.get());
-  ASSERT_FALSE(ric_connected.load());
+  ASSERT_TRUE(t.get());
+  ASSERT_TRUE(ric_connected.load());
+  ASSERT_EQ(conn_mngr->tnl_call_count, 3);
+  ASSERT_EQ(conn_mngr->setup_call_count, 3);
+  ASSERT_EQ(conn_mngr->disconnect_count, 2);
 }
 
 /// When stopped is set the routine must exit without completing a TNL attempt.

@@ -6,7 +6,9 @@
 #include "e2_setup_routine.h"
 #include "../common/e2ap_asn1_helpers.h"
 #include "../common/e2ap_asn1_utils.h"
+#include "e2ap_setup_procedure.h"
 #include "ocudu/e2/e2_node_component_config.h"
+#include <algorithm>
 
 using namespace ocudu;
 using namespace asn1::e2ap;
@@ -24,6 +26,17 @@ e2_setup_routine::e2_setup_routine(const e2ap_config&                 cfg_,
   timers(timers_),
   logger(logger_)
 {
+}
+
+std::chrono::milliseconds e2_setup_routine::reconnection_wait(std::chrono::milliseconds retry_time,
+                                                              unsigned                  nof_failed_setups)
+{
+  static constexpr std::chrono::milliseconds max_wait{30000};
+  static constexpr unsigned                  max_shift = 5;
+  if (nof_failed_setups == 0 or retry_time >= max_wait) {
+    return retry_time;
+  }
+  return std::min(retry_time * (1U << std::min(nof_failed_setups - 1, max_shift)), max_wait);
 }
 
 void e2_setup_routine::operator()(coro_context<async_task<bool>>& ctx)
@@ -73,9 +86,17 @@ async_task<e2_setup_response_message> e2_setup_routine::start_e2_setup_request()
 void e2_setup_routine::handle_e2_setup_response(const e2_setup_response_message& msg)
 {
   if (!msg.success) {
-    logger.error("E2 Setup failed: cause={}", get_cause_str(msg.failure->cause));
-    if (msg.failure->time_to_wait_present) {
-      logger.info("RIC signaled retry after {}", msg.failure->time_to_wait.to_string());
+    if (msg.failure_present) {
+      logger.error("E2 Setup failed: the RIC rejected it with cause={}", get_cause_str(msg.failure->cause));
+      if (msg.failure->time_to_wait_present) {
+        logger.info("RIC signaled retry after {}", msg.failure->time_to_wait.to_string());
+      }
+    } else if (msg.no_answer) {
+      logger.error("E2 Setup failed: no answer from the Near-RT RIC within {} s ({} E2 SETUP REQUESTs sent)",
+                   e2ap_setup_procedure::response_timeout.count(),
+                   msg.nof_attempts);
+    } else {
+      logger.error("E2 Setup failed: no E2 SETUP RESPONSE of the RIC");
     }
     return;
   }

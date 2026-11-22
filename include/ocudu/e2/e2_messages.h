@@ -48,8 +48,15 @@ struct e2_setup_request_message {
 /// \brief Response to CU initiated E2 setup request.
 struct e2_setup_response_message {
   asn1::e2ap::e2setup_resp_s response;
+  /// E2 SETUP FAILURE of the RIC. Meaningful only if \c failure_present.
   asn1::e2ap::e2setup_fail_s failure;
   bool                       success = false;
+  /// Whether the RIC answered the last E2 SETUP REQUEST with an E2 SETUP FAILURE.
+  bool failure_present = false;
+  /// Whether the RIC did not answer the last E2 SETUP REQUEST in time.
+  bool no_answer = false;
+  /// Number of E2 SETUP REQUESTs sent, the first one included.
+  unsigned nof_attempts = 0;
 };
 
 struct e2_subscribe_request_message {

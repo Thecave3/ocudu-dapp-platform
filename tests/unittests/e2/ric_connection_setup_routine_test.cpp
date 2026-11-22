@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: BSD-3-Clause-Open-MPI
 // Portions of this file may implement 3GPP specifications, which may be subject to additional licensing requirements.
 
+#include "lib/e2/procedures/e2_setup_routine.h"
 #include "lib/e2/procedures/ric_connection_setup_routine.h"
 #include "tests/unittests/e2/common/e2_test_helpers.h"
 #include "ocudu/support/async/async_test_utils.h"
@@ -151,8 +152,9 @@ TEST_F(ric_connection_setup_routine_test, tnl_retries_then_exits)
   ASSERT_EQ(conn_mngr->tnl_call_count, 3);
 }
 
-/// When setup is rejected the routine exits immediately without retrying.
-TEST_F(ric_connection_setup_routine_test, setup_rejection_exits_immediately)
+/// When the E2 Setup fails (no answer or rejection), the routine closes the TNL association and sets up the connection
+/// again over a new association after the reconnection wait.
+TEST_F(ric_connection_setup_routine_test, failed_setup_closes_the_association_and_retries)
 {
   conn_mngr->setup_fail_count = 1;
 
@@ -161,10 +163,33 @@ TEST_F(ric_connection_setup_routine_test, setup_rejection_exits_immediately)
   lazy_task_launcher<void> launcher(t);
   task_worker.run_pending_tasks();
 
-  ASSERT_TRUE(t.ready());
+  ASSERT_FALSE(t.ready());
   ASSERT_FALSE(ric_connected.load());
   ASSERT_EQ(conn_mngr->setup_call_count, 1);
-  ASSERT_EQ(conn_mngr->disconnect_count, 0);
+  ASSERT_EQ(conn_mngr->disconnect_count, 1);
+  ASSERT_EQ(conn_mngr->tnl_call_count, 1);
+
+  advance_retry_periods(1);
+  task_worker.run_pending_tasks();
+
+  ASSERT_TRUE(t.ready());
+  ASSERT_TRUE(ric_connected.load());
+  ASSERT_EQ(conn_mngr->tnl_call_count, 2);
+  ASSERT_EQ(conn_mngr->setup_call_count, 2);
+  ASSERT_EQ(conn_mngr->disconnect_count, 1);
+}
+
+/// The reconnection wait doubles at each E2 Setup that fails in a row, up to 30 s.
+TEST(e2_setup_routine_reconnection_wait_test, doubles_up_to_30_s)
+{
+  using std::chrono::milliseconds;
+  ASSERT_EQ(e2_setup_routine::reconnection_wait(milliseconds{1000}, 0), milliseconds{1000});
+  ASSERT_EQ(e2_setup_routine::reconnection_wait(milliseconds{1000}, 1), milliseconds{1000});
+  ASSERT_EQ(e2_setup_routine::reconnection_wait(milliseconds{1000}, 2), milliseconds{2000});
+  ASSERT_EQ(e2_setup_routine::reconnection_wait(milliseconds{1000}, 5), milliseconds{16000});
+  ASSERT_EQ(e2_setup_routine::reconnection_wait(milliseconds{1000}, 6), milliseconds{30000});
+  ASSERT_EQ(e2_setup_routine::reconnection_wait(milliseconds{1000}, 100), milliseconds{30000});
+  ASSERT_EQ(e2_setup_routine::reconnection_wait(milliseconds{60000}, 3), milliseconds{60000});
 }
 
 /// When stopped is set the routine exits on the next loop-top check.

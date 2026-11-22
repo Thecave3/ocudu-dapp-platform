@@ -1135,12 +1135,20 @@ public:
   e2_message last_tx_e2_pdu;
   /// Largest PDU that the connection sends, as an SCTP association without DTLS by default.
   uint32_t max_length = SCTP_MAX_PDU_LENGTH;
+  /// Number of TNL associations requested.
+  unsigned nof_connection_requests = 0;
+  /// Number of TNL associations closed by the E2 node.
+  unsigned nof_disconnections = 0;
 
   std::unique_ptr<e2_message_notifier>
   handle_e2_connection_request(std::unique_ptr<e2_message_notifier> e2_rx_pdu_notifier_) override
   {
+    ++nof_connection_requests;
     e2_rx_pdu_notifier = std::move(e2_rx_pdu_notifier_);
-    return std::make_unique<dummy_e2_tx_pdu_notifier>(last_tx_e2_pdu, [this]() { e2_rx_pdu_notifier.reset(); });
+    return std::make_unique<dummy_e2_tx_pdu_notifier>(last_tx_e2_pdu, [this]() {
+      ++nof_disconnections;
+      e2_rx_pdu_notifier.reset();
+    });
   }
 
   uint32_t max_pdu_length() const override { return max_length; }
