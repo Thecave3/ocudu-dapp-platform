@@ -33,12 +33,18 @@ public:
   ///
   /// The handler runs on the thread that updates the registry (the E3 agent's), after the update and with no
   /// lock of the registry held, so it may call \ref snapshot. It must not block. A call that began before the
-  /// handler was replaced may still be running when this returns.
-  void set_change_handler(std::function<void()> handler)
+  /// handler was cleared may still be running when this returns. There is one receiver: a handler is refused while
+  /// another one is set, so that a second receiver cannot silently take the changes of the first one.
+  /// \return False if the handler was refused.
+  bool set_change_handler(std::function<void()> handler)
   {
     auto            shared = handler ? std::make_shared<const std::function<void()>>(std::move(handler)) : nullptr;
     std::lock_guard lock(mutex);
+    if (shared and change_handler) {
+      return false;
+    }
     change_handler = std::move(shared);
+    return true;
   }
 
   bool upsert(e3_connection_record record) noexcept

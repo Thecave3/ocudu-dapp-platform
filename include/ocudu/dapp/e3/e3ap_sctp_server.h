@@ -227,7 +227,7 @@ struct e3ap_sctp_server_config {
   /// RAN functions served in addition to the built-in ones. Their identifiers differ from each other and from the
   /// built-in ones. The agent calls them from its worker thread only.
   std::vector<std::shared_ptr<e3_ran_function>> ran_functions;
-  /// \brief Roles of the dApps (IMP-09).
+  /// \brief Roles of the dApps.
   ///
   /// The agent resolves the role of a dApp at its setup from the identity that the transport proved: the certificate
   /// of a DTLS association, otherwise the address. A dApp without a role is refused with \c authorizationRejected;
@@ -411,9 +411,11 @@ public:
   uint16_t                 port() const noexcept;
   e3ap_sctp_server_metrics metrics() const noexcept;
 
-  /// Consumer of E3-DAppReport messages (for example an E2SM-DAPP bridge).
-  /// Invoked on the server thread; replaces any previous handler.
-  void set_dapp_report_handler(std::function<void(const e3ap_dapp_report_event&)> handler) noexcept;
+  /// Consumer of E3-DAppReport messages (for example an E2SM-DAPP bridge), or none with an empty handler.
+  /// Invoked on the server thread. There is one consumer: a handler is refused while another one is set, so that a
+  /// second consumer cannot silently take the reports of the first one, which clears its own to give way.
+  /// \return False if the handler was refused.
+  bool set_dapp_report_handler(std::function<void(const e3ap_dapp_report_event&)> handler) noexcept;
   /// The most recent reports (newest last), bounded to sixteen.
   std::vector<e3ap_dapp_report_event> recent_reports() const noexcept;
 
@@ -439,11 +441,11 @@ public:
   /// event follows unless the answer is \c queued. Callable from any thread; it takes one short mutex.
   e3ap_xapp_control_admission submit_xapp_control(e3ap_xapp_control_request request) noexcept;
   /// Consumer of the ends of xApp controls: the dApps' answers, and the controls that could not be delivered
-  /// or answered (for example an E2SM-DAPP bridge building the RIC control outcome). Invoked on the server
-  /// thread; replaces any previous handler. A call that began before the replacement may still be running
-  /// when this returns.
-  void set_xapp_control_response_handler(
-      std::function<void(const e3ap_xapp_control_response_event&)> handler) noexcept;
+  /// or answered (for example an E2SM-DAPP bridge building the RIC control outcome), or none with an empty
+  /// handler. Invoked on the server thread. There is one consumer: a handler is refused while another one is set.
+  /// A call that began before the handler was cleared may still be running when this returns.
+  /// \return False if the handler was refused.
+  bool set_xapp_control_response_handler(std::function<void(const e3ap_xapp_control_response_event&)> handler) noexcept;
 
 private:
   struct implementation;

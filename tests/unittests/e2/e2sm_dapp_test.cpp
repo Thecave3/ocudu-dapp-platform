@@ -8,6 +8,7 @@
 #include "lib/e2/e2sm/e2sm_dapp/e2sm_dapp_asn1_packer.h"
 #include "tests/unittests/e2/common/e2_test_helpers.h"
 #include "ocudu/e2/e2_cu_cp_factory.h"
+#include "ocudu/e2/e2sm/e2sm_dapp_bridge_relay.h"
 #include <gtest/gtest.h>
 
 using namespace ocudu;
@@ -345,7 +346,7 @@ protected:
   std::unique_ptr<e2_agent>           e2agent;
 };
 
-// Registration: E2-05, D-01, D-02, D-04, D-05, D-12.
+// Registration.
 
 TEST_F(e2sm_dapp_test, e2_setup_announces_revision_1_with_the_reference_names_and_the_dapp_map)
 {
@@ -353,7 +354,7 @@ TEST_F(e2sm_dapp_test, e2_setup_announces_revision_1_with_the_reference_names_an
   e2_message                 setup = start_agent();
   const ran_function_item_s* item  = find_dapp_function(setup);
   ASSERT_NE(nullptr, item);
-  // D-01: the revision of the service model, not zero.
+  // The revision of the service model, not zero.
   ASSERT_EQ(1, item->ran_function_revision);
   ASSERT_EQ("1.3.6.1.4.1.53148.1.1.255.3", item->ran_function_o_id.to_string());
 
@@ -361,10 +362,10 @@ TEST_F(e2sm_dapp_test, e2_setup_announces_revision_1_with_the_reference_names_an
   ASSERT_EQ("E2SM-DAPP", def.ran_function_name.ran_function_short_name.to_string());
   ASSERT_EQ("1.3.6.1.4.1.53148.1.1.255.3", def.ran_function_name.ran_function_e2sm_o_id.to_string());
   ASSERT_FALSE(def.ran_function_name.ran_function_instance_present);
-  // D-05: the event trigger section is present.
+  // The event trigger section is present.
   ASSERT_TRUE(def.ran_function_definition_event_trigger_present);
 
-  // D-04: the style names that the xApp frameworks select by.
+  // The style names that the xApp frameworks select by.
   ASSERT_TRUE(def.ran_function_definition_report_present);
   const auto& reports = def.ran_function_definition_report.ric_report_style_list;
   ASSERT_EQ(2U, reports.size());
@@ -384,7 +385,7 @@ TEST_F(e2sm_dapp_test, e2_setup_announces_revision_1_with_the_reference_names_an
   ASSERT_EQ("DAPP-CONTROL-STYLE-1", ctrls[0].ric_ctrl_style_name.to_string());
   ASSERT_EQ(1, ctrls[0].ric_ctrl_outcome_format_type);
 
-  // D-02: the dApp E3 subscription map, in report style 1 and in control style 1.
+  // The dApp E3 subscription map, in report style 1 and in control style 1.
   for (const dapp_e3_subscription_list_l* map : {&reports[0].dapp_e3_subscriptions, &ctrls[0].dapp_e3_subscriptions}) {
     ASSERT_EQ(2U, map->size());
     ASSERT_EQ(7U, (*map)[0].dapp_id);
@@ -450,7 +451,7 @@ TEST_F(e2sm_dapp_test, function_is_not_announced_when_disabled_or_without_an_e3_
 
 TEST_F(e2sm_dapp_test, co_located_gnb_node_announces_the_function_as_a_gnb)
 {
-  // D-12: the E2 node of the gNB, which has no gNB-DU identifier, serves the function too.
+  // The E2 node of the gNB, which has no gNB-DU identifier, serves the function too.
   cfg.gnb_du_id.reset();
   auto collector = std::make_unique<e2_node_component_config_collector>(task_worker, 1);
   collector->deliver(e2_node_component_interface_type::ng, byte_buffer{}, byte_buffer{});
@@ -479,7 +480,7 @@ TEST_F(e2sm_dapp_test, co_located_gnb_node_announces_the_function_as_a_gnb)
   ASSERT_FALSE(hdr.ric_ind_hdr_formats.ind_hdr_format1().node_cu_du_id_present);
 }
 
-// Subscription: D-13.
+// Subscription.
 
 TEST_F(e2sm_dapp_test, known_report_styles_are_admitted)
 {
@@ -540,7 +541,7 @@ TEST_F(e2sm_dapp_test, action_definition_that_does_not_decode_is_not_admitted)
   ASSERT_EQ(e2ap_pdu_c::types_opts::unsuccessful_outcome, client.tx_pdus[0].pdu.type().value);
 }
 
-// REPORT service: D-09, D-10.
+// REPORT service.
 
 TEST_F(e2sm_dapp_test, dapp_report_becomes_one_indication_per_subscriber_without_waiting_for_a_period)
 {
@@ -552,7 +553,7 @@ TEST_F(e2sm_dapp_test, dapp_report_becomes_one_indication_per_subscriber_without
   std::vector<uint8_t> data   = {0xde, 0xad, 0xbe, 0xef};
   int64_t              before = realtime_ns();
   bridge->report(7, 1, 4242, data);
-  // D-10: no timer tick is needed, only the hop to the E2 executor.
+  // No timer tick is needed, only the hop to the E2 executor.
   task_worker.run_pending_tasks();
   int64_t after = realtime_ns();
 
@@ -586,7 +587,7 @@ TEST_F(e2sm_dapp_test, dapp_report_becomes_one_indication_per_subscriber_without
     auto        msg = unpack_dapp<e2sm_dapp_ind_msg_s>(ind->ric_ind_msg);
     const auto& m   = msg.ric_ind_msg_formats.ind_msg_format1();
     ASSERT_EQ(data, static_cast<const std::vector<uint8_t>&>(m.data));
-    // D-09: data-size repeats the octet count.
+    // Data-size repeats the octet count.
     ASSERT_EQ(data.size(), m.data_size);
   }
 
@@ -651,7 +652,7 @@ TEST_F(e2sm_dapp_test, report_of_32768_octets_is_carried_whole_in_a_packed_e2ap_
   task_worker.run_pending_tasks();
   ASSERT_EQ(1U, client.tx_pdus.size());
 
-  // D-11: the indication exceeds 16383 octets, which the E2AP codec fragments.
+  // The indication exceeds 16383 octets, which the E2AP codec fragments.
   byte_buffer   packed;
   asn1::bit_ref bref(packed);
   ASSERT_EQ(asn1::OCUDUASN_SUCCESS, asn1::pack(bref, client.tx_pdus[0].pdu));
@@ -663,7 +664,7 @@ TEST_F(e2sm_dapp_test, report_of_32768_octets_is_carried_whole_in_a_packed_e2ap_
   ASSERT_EQ(data, static_cast<const std::vector<uint8_t>&>(msg.ric_ind_msg_formats.ind_msg_format1().data));
 }
 
-// dApp set changes: D-02, D-03.
+// dApp set changes.
 
 TEST_F(e2sm_dapp_test, dapp_set_change_sends_a_ric_service_update_and_the_map_to_style_2_subscribers)
 {
@@ -687,7 +688,7 @@ TEST_F(e2sm_dapp_test, dapp_set_change_sends_a_ric_service_update_and_the_map_to
   }
   ASSERT_EQ(2U, client.tx_pdus.size());
 
-  // D-03: the function is listed as modified, with a new revision and the definition that holds the new map.
+  // The function is listed as modified, with a new revision and the definition that holds the new map.
   ASSERT_NE(nullptr, update);
   ASSERT_FALSE((*update)->ran_functions_added_present);
   ASSERT_FALSE((*update)->ran_functions_deleted_present);
@@ -800,7 +801,7 @@ TEST_F(e2sm_dapp_test, ric_service_update_failure_and_timeout_leave_the_agent_se
                 .ran_function_revision);
 }
 
-// CONTROL service: D-06, D-07, D-08, D-09.
+// CONTROL service.
 
 TEST_F(e2sm_dapp_test, control_is_relayed_to_the_dapp_and_acknowledged_with_the_outcome_of_the_e3_side)
 {
@@ -831,7 +832,7 @@ TEST_F(e2sm_dapp_test, control_is_relayed_to_the_dapp_and_acknowledged_with_the_
   ASSERT_TRUE(ack->ric_ctrl_outcome_present);
   auto        outcome = unpack_dapp<e2sm_dapp_ctrl_outcome_s>(ack->ric_ctrl_outcome);
   const auto& o       = outcome.ric_ctrl_outcome_formats.ctrl_outcome_format1();
-  // D-06: the time the outcome is built, not the timestamp of the control header.
+  // The time the outcome is built, not the timestamp of the control header.
   ASSERT_TRUE(o.timestamp_present);
   ASSERT_NE(*p.timestamp, o.timestamp);
   ASSERT_GE(o.timestamp, before);
@@ -892,7 +893,7 @@ TEST_F(e2sm_dapp_test, control_without_outcome_in_time_ends_in_a_ric_control_fai
   ASSERT_TRUE(client.tx_pdus.empty());
   tick(2);
 
-  // D-07: a failure, with a cause and with the outcome that names the procedure.
+  // A failure, with a cause and with the outcome that names the procedure.
   const ric_ctrl_fail_s& fail = only_control_failure();
   ASSERT_EQ(ran_function_id, fail->ran_function_id);
   ASSERT_EQ(cause_c::types_opts::ric_request, fail->cause.type().value);
@@ -996,7 +997,7 @@ TEST_F(e2sm_dapp_test, control_that_the_e3_side_fails_ends_in_a_ric_control_fail
 TEST_F(e2sm_dapp_test, control_without_ack_request_is_applied_and_not_answered)
 {
   connect();
-  // D-08: "no ack" is relayed and answered by nothing.
+  // "no ack" is relayed and answered by nothing.
   control_params p;
   p.ack_request = false;
   rx(make_control_request(p));
@@ -1023,7 +1024,7 @@ TEST_F(e2sm_dapp_test, control_without_ack_request_is_applied_and_not_answered)
 TEST_F(e2sm_dapp_test, control_with_data_size_unlike_the_octet_count_is_refused_and_not_relayed)
 {
   connect();
-  // D-09.
+  // The data-size of the control differs from the octet count of the message.
   control_params p;
   p.data_size = 2;
   rx(make_control_request(p));
@@ -1157,4 +1158,140 @@ TEST_F(e2sm_dapp_test, agent_is_destroyed_with_a_control_pending_and_reports_in_
   // The late completion and the queued report find nothing to act on.
   bridge->pending[0]({e2sm_dapp_e3_control_result::applied, {}});
   task_worker.run_pending_tasks();
+}
+
+namespace {
+
+/// Observer that counts the E3 events it receives.
+struct counting_e3_observer final : public e2sm_dapp_e3_observer {
+  void on_dapp_report(const e2sm_dapp_e3_report& report) override
+  {
+    ++nof_reports;
+    last_dapp_id = report.dapp_id;
+  }
+  void on_dapp_set_changed() override { ++nof_set_changes; }
+
+  unsigned nof_reports     = 0;
+  unsigned nof_set_changes = 0;
+  uint32_t last_dapp_id    = 0;
+};
+
+} // namespace
+
+TEST(e2sm_dapp_e3_bridge_relay_test, relay_without_e3_side_answers_as_a_node_without_dapps)
+{
+  e2sm_dapp_e3_bridge_relay relay;
+  counting_e3_observer      observer;
+  relay.add_observer(observer);
+
+  EXPECT_TRUE(relay.get_dapp_subscriptions().empty());
+  std::optional<e2sm_dapp_e3_control_outcome> outcome;
+  relay.send_xapp_control({}, [&outcome](e2sm_dapp_e3_control_outcome o) { outcome = std::move(o); });
+  ASSERT_TRUE(outcome.has_value());
+  EXPECT_EQ(outcome->result, e2sm_dapp_e3_control_result::dapp_not_connected);
+  // A control without completion is dropped.
+  relay.send_xapp_control({}, {});
+  EXPECT_EQ(observer.nof_set_changes, 0U);
+}
+
+TEST(e2sm_dapp_e3_bridge_relay_test, attach_registers_the_observers_with_the_e3_side_and_tells_them_the_set_changed)
+{
+  e2sm_dapp_e3_bridge_relay relay;
+  counting_e3_observer      first;
+  counting_e3_observer      second;
+  relay.add_observer(first);
+  relay.add_observer(second);
+
+  auto e3 = std::make_shared<scripted_e3_bridge>();
+  e3->subscriptions.push_back({7, {1, 2}});
+  relay.attach(e3);
+  ASSERT_EQ(e3->observers.size(), 2U);
+  EXPECT_EQ(first.nof_set_changes, 1U);
+  EXPECT_EQ(second.nof_set_changes, 1U);
+  ASSERT_EQ(relay.get_dapp_subscriptions().size(), 1U);
+  EXPECT_EQ(relay.get_dapp_subscriptions()[0], (e2sm_dapp_e3_subscription{7, {1, 2}}));
+
+  // The reports of the E3 side reach the observers directly.
+  std::vector<uint8_t> data = {0x01};
+  e3->report(7, 1, std::nullopt, data);
+  EXPECT_EQ(first.nof_reports, 1U);
+  EXPECT_EQ(second.last_dapp_id, 7U);
+
+  // An observer added after the attach is registered with the E3 side at once.
+  counting_e3_observer late;
+  relay.add_observer(late);
+  EXPECT_EQ(e3->observers.size(), 3U);
+  EXPECT_EQ(late.nof_set_changes, 0U);
+}
+
+TEST(e2sm_dapp_e3_bridge_relay_test, controls_are_forwarded_to_the_attached_e3_side)
+{
+  e2sm_dapp_e3_bridge_relay relay;
+  auto                      e3 = std::make_shared<scripted_e3_bridge>();
+  e3->outcome                  = {e2sm_dapp_e3_control_result::applied, {0x0a}, {}};
+  relay.attach(e3);
+
+  e2sm_dapp_e3_control control;
+  control.dapp_id         = 3;
+  control.ran_function_id = 4;
+  control.data            = {0x05, 0x06};
+  std::optional<e2sm_dapp_e3_control_outcome> outcome;
+  relay.send_xapp_control(control, [&outcome](e2sm_dapp_e3_control_outcome o) { outcome = std::move(o); });
+  ASSERT_EQ(e3->controls.size(), 1U);
+  EXPECT_EQ(e3->controls[0].dapp_id, 3U);
+  EXPECT_EQ(e3->controls[0].data, control.data);
+  ASSERT_TRUE(outcome.has_value());
+  EXPECT_EQ(outcome->result, e2sm_dapp_e3_control_result::applied);
+  EXPECT_EQ(outcome->outcome_data, std::vector<uint8_t>{0x0a});
+}
+
+TEST(e2sm_dapp_e3_bridge_relay_test, replacing_or_detaching_the_e3_side_moves_the_observers_off_the_previous_one)
+{
+  e2sm_dapp_e3_bridge_relay relay;
+  counting_e3_observer      observer;
+  relay.add_observer(observer);
+  auto old_e3 = std::make_shared<scripted_e3_bridge>();
+  auto new_e3 = std::make_shared<scripted_e3_bridge>();
+  new_e3->subscriptions.push_back({9, {5}});
+
+  relay.attach(old_e3);
+  relay.attach(new_e3);
+  EXPECT_TRUE(old_e3->observers.empty());
+  ASSERT_EQ(new_e3->observers.size(), 1U);
+  EXPECT_EQ(observer.nof_set_changes, 2U);
+  EXPECT_EQ(relay.get_dapp_subscriptions()[0].dapp_id, 9U);
+
+  relay.detach();
+  EXPECT_TRUE(new_e3->observers.empty());
+  EXPECT_EQ(observer.nof_set_changes, 3U);
+  EXPECT_TRUE(relay.get_dapp_subscriptions().empty());
+  std::optional<e2sm_dapp_e3_control_outcome> outcome;
+  relay.send_xapp_control({}, [&outcome](e2sm_dapp_e3_control_outcome o) { outcome = std::move(o); });
+  ASSERT_TRUE(outcome.has_value());
+  EXPECT_EQ(outcome->result, e2sm_dapp_e3_control_result::dapp_not_connected);
+  EXPECT_TRUE(new_e3->controls.empty());
+}
+
+TEST(e2sm_dapp_e3_bridge_relay_test, removed_observer_is_removed_from_the_e3_side_and_hears_no_more_changes)
+{
+  e2sm_dapp_e3_bridge_relay relay;
+  counting_e3_observer      kept;
+  counting_e3_observer      removed;
+  relay.add_observer(kept);
+  relay.add_observer(removed);
+  auto e3 = std::make_shared<scripted_e3_bridge>();
+  relay.attach(e3);
+
+  relay.remove_observer(removed);
+  ASSERT_EQ(e3->observers.size(), 1U);
+  EXPECT_EQ(e3->observers[0], &kept);
+  relay.detach();
+  EXPECT_EQ(kept.nof_set_changes, 2U);
+  EXPECT_EQ(removed.nof_set_changes, 1U);
+
+  // An observer removed while the relay is detached is not registered by a later attach.
+  relay.remove_observer(kept);
+  relay.attach(e3);
+  EXPECT_TRUE(e3->observers.empty());
+  EXPECT_EQ(kept.nof_set_changes, 2U);
 }

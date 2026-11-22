@@ -244,6 +244,8 @@ struct dapp_session {
     uint32_t pdu_id{};
     uint32_t sequence_identifier{};
     uint64_t token{};
+    /// RAN function the control named, which its answer names too.
+    uint16_t ran_function{};
   };
   /// Answers the dApp owes, oldest first. In the session, so that taking one allocates nothing.
   std::array<awaited_answer, e3ap_maximum_awaited_xapp_answers> awaited_answers{};
@@ -253,7 +255,8 @@ struct dapp_session {
   {
     if (shared_pdu_ids != nullptr) {
       uint32_t id = shared_pdu_ids->fetch_add(1, std::memory_order_relaxed);
-      if (id == 0) { // wrapped: 0 is not a valid E3-MessageID
+      // wrapped: 0 is not a valid E3-MessageID
+      if (id == 0) {
         id = shared_pdu_ids->fetch_add(1, std::memory_order_relaxed);
       }
       return id;
@@ -671,18 +674,22 @@ struct e3ap_sctp_server::implementation {
     }
   }
 
-  /// A dApp's answer to an xApp control that asked for one. The answer names the E3-PDU identifier of its
-  /// control; one that names no control in flight is counted and goes no further, so that a repeated or
-  /// late answer is never taken for the answer to another control.
+  /// A dApp's answer to an xApp control that asked for one. The answer names the E3-PDU identifier and the RAN
+  /// function of its control; one that names no control in flight is counted and goes no further, so that a
+  /// repeated or late answer is never taken for the answer to another control.
   void handle_xapp_control_response(dapp_session& session, e3ap_control_response& body) noexcept
   {
     xapp_control_responses_received.fetch_add(1, std::memory_order_relaxed);
     const auto begin = session.awaited_answers.begin();
     const auto end   = begin + session.nof_awaited_answers;
-    const auto found =
-        body.fragment_index == 0
-            ? std::find_if(begin, end, [&](const auto& awaited) { return awaited.pdu_id == body.request_id; })
-            : end;
+    const auto found = body.fragment_index == 0
+                           ? std::find_if(begin,
+                                          end,
+                                          [&](const auto& awaited) {
+                                            return awaited.pdu_id == body.request_id &&
+                                                   awaited.ran_function == body.ran_function_identifier;
+                                          })
+                           : end;
     if (found == end) {
       xapp_control_responses_unmatched.fetch_add(1, std::memory_order_relaxed);
       return;
@@ -882,7 +889,8 @@ struct e3ap_sctp_server::implementation {
         uint32_t pdu_id                = 0;
         delivered = send_pdu(*association, *session, std::move(action), e3ap_procedure_stream, &pdu_id);
         if (delivered && item.request_ack) {
-          await_xapp_answer(*session, {pdu_id, item.sequence_identifier.value_or(0), item.token});
+          await_xapp_answer(*session,
+                            {pdu_id, item.sequence_identifier.value_or(0), item.token, item.ran_function_identifier});
         }
         break;
       }
@@ -1846,8 +1854,12 @@ struct e3ap_sctp_server::implementation {
       assembly.bytes.reserve(std::min<uint32_t>(total, 64 * 1024));
       session.control = std::move(assembly);
     }
+    // A fragment belongs to the control of its PDU identifier only if it names its RAN function and its control:
+    // the checks above were made for what the fragment names, and the whole is executed as what fragment 0 named.
     if (!session.control || session.control->pdu_id != pdu_id || session.control->next_index != action.fragment_index ||
         session.control->fragment_count != action.fragment_count || session.control->payload_bytes != total ||
+        session.control->ran_function != action.ran_function_identifier ||
+        session.control->control_id != action.control_identifier ||
         session.control->bytes.size() + action.action_data.size() > total) {
       session.control.reset();
       protocol_errors.fetch_add(1, std::memory_order_relaxed);
@@ -1856,7 +1868,8 @@ struct e3ap_sctp_server::implementation {
     session.control->bytes.insert(session.control->bytes.end(), action.action_data.begin(), action.action_data.end());
     ++session.control->next_index;
     if (session.control->next_index != session.control->fragment_count) {
-      return; // wait for the remaining fragments; one response answers the whole action
+      // wait for the remaining fragments; one response answers the whole action
+      return;
     }
     control_assembly complete = std::move(*session.control);
     session.control.reset();
@@ -2627,7 +2640,7 @@ e3ap_sctp_server_create_result e3ap_sctp_server::create(management_service*     
           (config.maximum_payload_bytes + config.fragment_bytes - 1) / config.fragment_bytes + 64);
     }
 
-    auto state = std::make_unique<implementation>(std::move(config), std::move(connections));
+    auto state                 = std::make_unique<implementation>(std::move(config), std::move(connections));
     state->whole_payload_bytes = whole_payload_bytes;
     const uint64_t seed        = monotonic_ns();
     std::memcpy(state->ran_instance.bytes.data(), "OCUDUE3A", 8);
@@ -2664,9 +2677,9 @@ e3ap_sctp_server_create_result e3ap_sctp_server::create(management_service*     
     if (state->config.ran_events && (state->config.seams || state->config.slot_control)) {
       ran_events_function_config events;
       events.ran_function_id = state->config.ran_function_ids.ran_events;
-      events.seams        = state->config.seams;
-      events.slot_control = state->config.slot_control;
-      events.cell_ids     = state->config.cell_ids;
+      events.seams           = state->config.seams;
+      events.slot_control    = state->config.slot_control;
+      events.cell_ids        = state->config.cell_ids;
       events.message_copy    = state->config.ran_events_message_copy;
       if (!add_function(create_ran_events_function(std::move(events)))) {
         return {nullptr, identifier_clash};
@@ -2731,8 +2744,8 @@ e3ap_sctp_server_create_result e3ap_sctp_server::create(management_service*     
       state->supported_capabilities.set(e3ap_capability::data_channel);
       state->supported_capabilities.set(e3ap_capability::by_reference);
     }
-    // What of the functions the authority policy protects: the management function is the operator's (decision
-    // G-12), and the message copies carry UE identities and NAS messages.
+    // What of the functions the authority policy protects: the management function is the operator's, and the message
+    // copies carry UE identities and NAS messages.
     for (const auto& function : state->functions) {
       ocudu::ran_functions::served_function item;
       item.id   = function->definition().ran_function_identifier;
@@ -2749,9 +2762,9 @@ e3ap_sctp_server_create_result e3ap_sctp_server::create(management_service*     
       }
       state->served.push_back(std::move(item));
     }
-    auto server    = std::unique_ptr<e3ap_sctp_server>(new e3ap_sctp_server(std::move(state)));
+    auto server = std::unique_ptr<e3ap_sctp_server>(new e3ap_sctp_server(std::move(state)));
     if (server->state->config.zmq) {
-      auto zmq                            = zmq_association_server::create(*server, *server->state->config.zmq);
+      auto zmq = zmq_association_server::create(*server, *server->state->config.zmq);
       if (!zmq) {
         return {nullptr, std::move(zmq.detail)};
       }
@@ -2866,20 +2879,25 @@ e3ap_sctp_server_metrics e3ap_sctp_server::metrics() const noexcept
   return result;
 }
 
-void e3ap_sctp_server::set_dapp_report_handler(std::function<void(const e3ap_dapp_report_event&)> handler) noexcept
+bool e3ap_sctp_server::set_dapp_report_handler(std::function<void(const e3ap_dapp_report_event&)> handler) noexcept
 {
   if (state == nullptr) {
-    return;
+    return false;
   }
   std::lock_guard<std::mutex> lock(state->cross_thread_mutex);
+  // A second consumer would silently take the reports of the first one.
+  if (handler and state->report_handler) {
+    return false;
+  }
   state->report_handler = std::move(handler);
+  return true;
 }
 
-void e3ap_sctp_server::set_xapp_control_response_handler(
+bool e3ap_sctp_server::set_xapp_control_response_handler(
     std::function<void(const e3ap_xapp_control_response_event&)> handler) noexcept
 {
   if (state == nullptr) {
-    return;
+    return false;
   }
   implementation::xapp_response_handler_ptr shared;
   try {
@@ -2887,9 +2905,15 @@ void e3ap_sctp_server::set_xapp_control_response_handler(
       shared = std::make_shared<const std::function<void(const e3ap_xapp_control_response_event&)>>(std::move(handler));
     }
   } catch (...) {
+    return false;
   }
   std::lock_guard<std::mutex> lock(state->cross_thread_mutex);
+  // A second consumer would silently take the answers that the first one waits for.
+  if (shared and state->xapp_response_handler) {
+    return false;
+  }
   state->xapp_response_handler = std::move(shared);
+  return true;
 }
 
 std::vector<e3ap_dapp_report_event> e3ap_sctp_server::recent_reports() const noexcept
