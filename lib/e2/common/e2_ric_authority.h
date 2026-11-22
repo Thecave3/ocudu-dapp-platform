@@ -12,7 +12,7 @@
 
 namespace ocudu {
 
-/// Authority of the Near-RT RIC of an E2 agent over the RAN functions of the node (E2M-04).
+/// Authority of the Near-RT RIC of an E2 agent over the RAN functions of the node.
 struct e2_ric_authority {
   /// What the RIC may control and subscribe to.
   ran_functions::authority_grant grant = ran_functions::authority_grant::unrestricted();
@@ -20,6 +20,8 @@ struct e2_ric_authority {
   std::string peer;
   /// Counters of the RIC in the management inventory. Null: the records are not counted.
   std::shared_ptr<ran_functions::peer_counter> counters;
+  /// Index of the RIC among the Near-RT RICs of the node.
+  unsigned ric_index = 0;
 
   /// Returns the authority of a RIC of an agent that is given no policy.
   static const e2_ric_authority& unrestricted()

@@ -10,8 +10,10 @@
 #include "ocudu/asn1/e2ap/e2ap.h"
 #include "ocudu/asn1/e2ap/e2ap_pdu_contents.h"
 #include "ocudu/asn1/e2sm/e2sm_kpm_ies.h"
+#include "ocudu/e2/e2_agent_dependencies.h"
 #include "ocudu/e2/e2sm/e2sm.h"
 #include "ocudu/e2/e2sm/e2sm_kpm.h"
+#include "ocudu/ran_functions/ran_function_core.h"
 
 namespace ocudu {
 
@@ -39,4 +41,19 @@ public:
 private:
   e2sm_kpm_meas_provider& meas_provider;
 };
+
+/// \brief Returns an encoded E2SM-KPM RAN Function Definition without the bins of its distribution measurements.
+///
+/// Every \c binRangeDef of the measurement lists of the REPORT styles is left out; the rest is as it is.
+/// \return The definition without the bins, or an empty vector if the definition does not decode.
+std::vector<uint8_t> e2sm_kpm_definition_without_bin_ranges(span<const uint8_t> definition);
+
+/// \brief Creates the E2 module of a KPM core for the Near-RT RIC of an agent configuration.
+///
+/// Without \c e2ap_config::e2sm_kpm_advertise_bin_ranges, the module announces the definition of the core without
+/// the bins of its distributions. The core serves a distribution by the bin labels of an action definition either way.
+e2sm_module create_e2sm_kpm_core_module(const e2ap_config&                                cfg,
+                                        std::shared_ptr<ran_functions::ran_function_core> core,
+                                        task_executor&                                    e2_exec,
+                                        ocudulog::basic_logger&                           logger);
 } // namespace ocudu

@@ -68,6 +68,43 @@ void e2_node_component_config_collector::set_update_handler(update_handler handl
   handler = std::move(handler_);
 }
 
+void e2_node_component_config_collector::set_removal_handler(removal_handler handler_)
+{
+  on_removal = std::move(handler_);
+}
+
+void e2_node_component_config_collector::remove(e2_node_component_interface_type iface_type,
+                                                e2_node_component_id             component_id)
+{
+  if (!e2_exec.execute([this, iface_type, component_id = std::move(component_id)]() mutable {
+        const auto same = [&](const e2_node_component_config& item) {
+          return item.interface_type == iface_type and item.component_id == component_id;
+        };
+        auto it = std::find_if(current.begin(), current.end(), same);
+        if (it == current.end()) {
+          return;
+        }
+        current.erase(it);
+        if (not event.is_set()) {
+          // The first E2 Setup has not collected its configurations yet: the component is simply left out of it.
+          collected.erase(std::remove_if(collected.begin(), collected.end(), same), collected.end());
+          return;
+        }
+        // The E2 Setup of a later TNL association carries the configurations in force.
+        std::vector<e2_node_component_config> in_force;
+        for (const e2_node_component_config& item : current) {
+          in_force.push_back(share(item));
+        }
+        event.reset();
+        event.set(std::move(in_force));
+        if (on_removal) {
+          on_removal(iface_type, std::move(component_id));
+        }
+      })) {
+    // Executor rejected the task (shutting down): the E2 interface goes down with the node.
+  }
+}
+
 void e2_node_component_config_collector::handle_late_config(e2_node_component_config cfg)
 {
   auto it        = std::find_if(current.begin(), current.end(), [&cfg](const e2_node_component_config& item) {

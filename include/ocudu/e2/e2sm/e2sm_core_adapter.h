@@ -6,6 +6,8 @@
 #include "ocudu/e2/e2_agent_dependencies.h"
 #include "ocudu/ran_functions/ran_function_core.h"
 #include "ocudu/support/executors/task_executor.h"
+#include <optional>
+#include <vector>
 
 namespace ocudu {
 
@@ -19,10 +21,13 @@ namespace ocudu {
 /// \param[in] core            Core of the function, which may also serve other adapters.
 /// \param[in] e2_exec         Executor of the E2 agent.
 /// \param[in] logger          Logger of the service model.
+/// \param[in] announced_definition Encoded definition that the agent announces instead of the one of the core, for a
+/// Near-RT RIC that is to see less of the function. The revision is that of the core.
 e2sm_module create_e2sm_core_module(uint16_t                                          ran_function_id,
                                     std::shared_ptr<ran_functions::ran_function_core> core,
                                     task_executor&                                    e2_exec,
-                                    ocudulog::basic_logger&                           logger);
+                                    ocudulog::basic_logger&                           logger,
+                                    std::optional<std::vector<uint8_t>> announced_definition = std::nullopt);
 
 /// \brief Creates the report service of one REPORT action of a RAN function core, for an E2 service model that serves
 /// other services itself.

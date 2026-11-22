@@ -26,6 +26,9 @@ struct ric_action_t {
   std::unique_ptr<e2sm_report_service> report_service;
   /// Set if the report service sends its indications itself, on events of the E2 node.
   bool event_driven = false;
+  /// \brief Smallest indication message to deliver by reference, when the RIC asked for delivery by reference
+  /// (OCUDU-BulkActionDefinition, E2M-06). \c action_definition is then that of the service model inside it.
+  std::optional<uint32_t> bulk_minimum_bytes;
 };
 
 /// Here we define a subscription struct.
@@ -46,6 +49,14 @@ struct e2_subscription_info_t {
 struct e2_subscription_t {
   e2_subscription_info_t subscription_info;
   eager_async_task<void> indication_task;
+};
+
+/// A subscription as the E2 node holds it, for the RIC Subscription Audit procedure.
+struct e2_subscription_record {
+  asn1::e2ap::ric_request_id_s request_id;
+  uint16_t                     ran_function_id = 0;
+  /// Actions of the subscription that the node serves.
+  std::vector<uint16_t> action_ids;
 };
 
 /// Receiver of the ends of the actions that a service model can no longer serve.
@@ -97,6 +108,9 @@ public:
   }
   /// Sets the receiver of the ends of actions, which the report services of later subscriptions notify.
   virtual void set_end_notifier(e2_subscription_end_notifier* notifier) {}
+  /// Returns the subscriptions that the node holds, including those that wait to be deleted, ordered by RIC request
+  /// identifier.
+  virtual std::vector<e2_subscription_record> list_subscriptions() const { return {}; }
   /// \brief Removes an action that its service model can no longer serve.
   /// \return The RIC SUBSCRIPTION MODIFICATION REQUIRED of the action, or the RIC SUBSCRIPTION DELETE REQUIRED of its
   /// subscription if no action is left. No message if the action is not known.

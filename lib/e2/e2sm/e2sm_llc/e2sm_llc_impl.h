@@ -16,15 +16,21 @@ namespace ocudu {
 class e2sm_llc_impl final : public e2sm_interface
 {
 public:
-  /// Controller of the Near-RT RIC of the E2 agent, as the core knows it: the owner of the logical channels that it
+  /// Controller of the first Near-RT RIC of the node, as the core knows it: the owner of the logical channels that it
   /// delegates.
   static constexpr uint64_t ric_controller = 1;
+
+  /// \brief Returns the controller of the Near-RT RIC of the given index among the RICs of the node.
+  ///
+  /// The controllers of the E3 agent lie at 2^32 and above: the two never meet.
+  static constexpr uint64_t controller_of(unsigned ric_index) { return ric_controller + ric_index; }
 
   e2sm_llc_impl(ocudulog::basic_logger&           logger_,
                 e2sm_llc_asn1_packer&             packer_,
                 std::shared_ptr<llc::llc_service> service_,
                 task_executor&                    e2_exec_,
-                bool                              control_enabled_ = false);
+                bool                              control_enabled_ = false,
+                unsigned                          ric_index_       = 0);
 
   // See interface for documentation.
   e2sm_handler& get_e2sm_packer() override;
@@ -40,6 +46,7 @@ public:
   /// Without the authority over the scheduler the function serves no control.
   bool                  serves_controls() const override { return control_service != nullptr; }
   bool                  has_concurrent_controls() const override { return control_service != nullptr; }
+  void                  on_ric_disconnected() override;
 
 private:
   ocudulog::basic_logger&           logger;
@@ -48,6 +55,8 @@ private:
   task_executor&                    e2_exec;
   /// Control service of the function, or nullptr when the function accepts no control.
   std::unique_ptr<e2sm_control_service> control_service;
+  /// Index of the Near-RT RIC of the agent.
+  const unsigned ric_index;
 };
 
 } // namespace ocudu

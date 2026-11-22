@@ -42,6 +42,15 @@ public:
   /// \return The RAN function id, or no value if the RIC has not accepted the RAN function.
   std::optional<uint16_t> get_supported_ran_function_id(const std::string& oid) const;
 
+  /// Calls the given function for every service model of the agent, whether or not the RIC accepted its function.
+  template <typename Func>
+  void for_each_e2sm(Func&& func)
+  {
+    for (auto& [oid, iface] : e2sm_iface_list) {
+      func(*iface);
+    }
+  }
+
 private:
   std::map<std::string, std::unique_ptr<e2sm_interface>> e2sm_iface_list;
   std::map<uint16_t, std::string>                        supported_ran_functions;

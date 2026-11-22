@@ -4,6 +4,7 @@
 
 #include "lib/e2/e2sm/e2sm_ccc/e2sm_ccc_asn1_packer.h"
 #include "lib/e2/e2sm/e2sm_ccc/e2sm_ccc_cfg_defs.h"
+#include "lib/e2/e2sm/e2sm_ccc/e2sm_ccc_cfg_provider_view.h"
 #include "lib/e2/e2sm/e2sm_ccc/e2sm_ccc_du_cfg_provider_impl.h"
 #include "lib/e2/e2sm/e2sm_ccc/e2sm_ccc_impl.h"
 #include "ocudu/asn1/asn1_openapi_codec.h"
@@ -874,4 +875,169 @@ TEST(e2sm_ccc_cfg_provider_factory_test, provider_without_cell_structures_needs_
       nullptr);
   // The default is the switch on.
   ASSERT_TRUE(e2ap_config{}.e2sm_ccc_cell_structures);
+}
+
+namespace {
+
+/// Agent of a Near-RT RIC that counts the RIC Service Updates that a service model asks for.
+class counting_update_notifier final : public e2sm_ran_function_update_notifier
+{
+public:
+  void     on_ran_function_definition_update(const std::string& oid) override { ++nof_updates; }
+  unsigned nof_updates = 0;
+};
+
+} // namespace
+
+// The service model of each RIC has its own receiver of the changes of the definition at the shared provider,
+// so a change of the cells sends a RIC Service Update to every RIC offered E2SM-CCC, and the end of one service model
+// leaves the others receiving.
+TEST_F(e2sm_ccc_cfg_provider_test, a_change_of_the_cells_reaches_every_service_model_over_the_provider)
+{
+  e2sm_ccc_asn1_packer     packer{&provider};
+  counting_update_notifier agent_0;
+  counting_update_notifier agent_1;
+  auto ccc_0 = std::make_unique<e2sm_ccc_impl>(ocudulog::fetch_basic_logger("TEST"), packer, &provider);
+  auto ccc_1 = std::make_unique<e2sm_ccc_impl>(ocudulog::fetch_basic_logger("TEST"), packer, &provider);
+  ccc_0->set_ran_function_update_notifier(&agent_0);
+  ccc_1->set_ran_function_update_notifier(&agent_1);
+
+  notify(make_du_param_report());
+  ASSERT_EQ(agent_0.nof_updates, 1U);
+  ASSERT_EQ(agent_1.nof_updates, 1U);
+  // The same cells change nothing in the definition.
+  notify(make_du_param_report());
+  ASSERT_EQ(agent_0.nof_updates, 1U);
+  ASSERT_EQ(agent_1.nof_updates, 1U);
+
+  ccc_0.reset();
+  odu::du_param_report report = make_du_param_report();
+  report.cells.push_back(report.cells[0]);
+  report.cells[1].nr_cgi.nci = nr_cell_identity::create(gnb_id_t{411, 22}, 2).value();
+  notify(report);
+  ASSERT_EQ(agent_0.nof_updates, 1U);
+  ASSERT_EQ(agent_1.nof_updates, 2U);
+
+  // A service model without an agent has no receiver.
+  ccc_1->set_ran_function_update_notifier(nullptr);
+  notify(make_du_param_report());
+  ASSERT_EQ(agent_1.nof_updates, 2U);
+}
+
+namespace {
+
+/// A node of two RICs: the provider holds the cell-level structures for the first RIC, and the second RIC is offered
+/// O-RRMPolicyRatio alone through a view (e2.rics[].e2sm_ccc_cell_structures).
+class e2sm_ccc_rrm_policy_ratio_view_test : public ::testing::Test
+{
+protected:
+  e2sm_ccc_rrm_policy_ratio_view_test()
+  {
+    provider.on_new_param_report(make_du_param_report());
+    e2_worker.run_pending_tasks();
+  }
+
+  manual_task_worker                     e2_worker{16};
+  std::shared_ptr<fake_slice_policy>     slice_policy = std::make_shared<fake_slice_policy>();
+  e2sm_ccc_du_cfg_provider_impl          provider{make_du_e2ap_config(true), e2_worker, slice_policy};
+  std::unique_ptr<e2sm_ccc_cfg_provider> view = create_e2sm_ccc_rrm_policy_ratio_view(provider);
+};
+
+} // namespace
+
+TEST_F(e2sm_ccc_rrm_policy_ratio_view_test, view_holds_o_rrmpolicyratio_of_the_provider_alone)
+{
+  ASSERT_EQ(view->get_supported_cfg_structure_names(e2sm_ccc_cfg_level::cell),
+            (std::vector<std::string>{"O-RRMPolicyRatio"}));
+  ASSERT_TRUE(view->get_supported_cfg_structure_names(e2sm_ccc_cfg_level::node).empty());
+  ASSERT_TRUE(view->get_supported_attribute_names("O-NRCellDU").empty());
+  ASSERT_TRUE(view->get_supported_attribute_names("O-BWP").empty());
+  ASSERT_EQ(view->get_supported_attribute_names("O-RRMPolicyRatio"),
+            provider.get_supported_attribute_names("O-RRMPolicyRatio"));
+  ASSERT_EQ(view->get_cells().size(), 1);
+
+  const cell_global_id_c                    cell = make_cell_global_id(test_nr_cgi().nci.value());
+  std::vector<e2sm_ccc_ran_cfg_structure_c> values;
+  ASSERT_FALSE(view->get_cell_cfg_structures(cell, "O-NRCellDU", values));
+  ASSERT_FALSE(view->get_cell_cfg_structures(cell, "O-BWP", values));
+  ASSERT_FALSE(view->get_node_cfg_structures("O-GNBDUFunction", values));
+  ASSERT_TRUE(view->get_cell_cfg_structures(cell, "O-RRMPolicyRatio", values));
+  ASSERT_EQ(values.size(), 1);
+  ASSERT_EQ(values[0].o_rrm_policy_ratio().rrm_policy_max_ratio, 60);
+  // The provider still holds the cell-level structures for the other RIC.
+  ASSERT_TRUE(provider.get_cell_cfg_structures(cell, "O-NRCellDU", values));
+  // The view reports no change of the structures that the provider builds from the parameters of the DU.
+  ASSERT_EQ(view->add_change_listener([](const std::vector<e2sm_ccc_cfg_change>&) {}), 0U);
+}
+
+TEST_F(e2sm_ccc_rrm_policy_ratio_view_test, definition_and_admission_of_the_view_offer_o_rrmpolicyratio_alone)
+{
+  e2sm_ccc_asn1_packer            packer{view.get()};
+  const ran_function_definition_s definition = pack_and_read_ran_function_definition(packer);
+  ASSERT_EQ(definition.list_of_cells_for_ran_function_definition.size(), 1);
+  const cell_for_ran_function_definition_s& cell = definition.list_of_cells_for_ran_function_definition[0];
+  ASSERT_EQ(cell.list_of_supported_cell_level_ran_cfg_structures.size(), 1);
+  ASSERT_EQ(cell.list_of_supported_cell_level_ran_cfg_structures[0].ran_cfg_structure_name.to_string(),
+            "O-RRMPolicyRatio");
+  for (const ran_cfg_structure_s& structure : definition.list_of_supported_node_level_cfg_structures) {
+    ASSERT_NE(structure.ran_cfg_structure_name.to_string(), "O-GNBDUFunction");
+  }
+
+  // The definition of the provider lists the three cell-level structures, for the other RIC.
+  e2sm_ccc_asn1_packer full_packer{&provider};
+  ASSERT_EQ(pack_and_read_ran_function_definition(full_packer)
+                .list_of_cells_for_ran_function_definition[0]
+                .list_of_supported_cell_level_ran_cfg_structures.size(),
+            3);
+
+  e2sm_ccc_impl  e2sm_ccc{ocudulog::fetch_basic_logger("TEST"), packer, view.get()};
+  const uint64_t nci = test_nr_cgi().nci.value();
+  for (const char* name : {"O-NRCellDU", "O-BWP"}) {
+    ASSERT_FALSE(
+        e2sm_ccc.action_supported(make_report_action(make_cell_level_definition(nci, name)), periodic_trigger()))
+        << name;
+  }
+  ASSERT_TRUE(e2sm_ccc.action_supported(make_report_action(make_cell_level_definition(nci, "O-RRMPolicyRatio")),
+                                        periodic_trigger()));
+}
+
+// A change of the cells reaches the agent of a RIC offered O-RRMPolicyRatio alone through its view, beside the
+// agent of a RIC offered the cell-level structures, and a service model that owns its view removes its receiver.
+TEST_F(e2sm_ccc_rrm_policy_ratio_view_test, a_change_of_the_cells_reaches_the_ric_offered_o_rrmpolicyratio_alone)
+{
+  e2sm_ccc_asn1_packer     packer_0{&provider};
+  e2sm_ccc_asn1_packer     packer_1{view.get()};
+  counting_update_notifier agent_0;
+  counting_update_notifier agent_1;
+  auto ccc_0 = std::make_unique<e2sm_ccc_impl>(ocudulog::fetch_basic_logger("TEST"), packer_0, &provider);
+  auto ccc_1 = std::make_unique<e2sm_ccc_impl>(ocudulog::fetch_basic_logger("TEST"), packer_1, view.get());
+  ccc_0->set_ran_function_update_notifier(&agent_0);
+  ccc_1->set_ran_function_update_notifier(&agent_1);
+
+  odu::du_param_report report = make_du_param_report();
+  report.cells.push_back(report.cells[0]);
+  report.cells[1].nr_cgi.nci = nr_cell_identity::create(gnb_id_t{411, 22}, 2).value();
+  provider.on_new_param_report(report);
+  e2_worker.run_pending_tasks();
+  ASSERT_EQ(agent_0.nof_updates, 1U);
+  ASSERT_EQ(agent_1.nof_updates, 1U);
+
+  ccc_0.reset();
+  provider.on_new_param_report(make_du_param_report());
+  e2_worker.run_pending_tasks();
+  ASSERT_EQ(agent_0.nof_updates, 1U);
+  ASSERT_EQ(agent_1.nof_updates, 2U);
+
+  // A service model that owns its view removes its receiver from the provider when it ends.
+  ccc_1.reset();
+  auto owner = std::make_unique<e2sm_ccc_impl>(
+      ocudulog::fetch_basic_logger("TEST"), packer_1, nullptr, create_e2sm_ccc_rrm_policy_ratio_view(provider));
+  owner->set_ran_function_update_notifier(&agent_1);
+  provider.on_new_param_report(report);
+  e2_worker.run_pending_tasks();
+  ASSERT_EQ(agent_1.nof_updates, 3U);
+  owner.reset();
+  provider.on_new_param_report(make_du_param_report());
+  e2_worker.run_pending_tasks();
+  ASSERT_EQ(agent_1.nof_updates, 3U);
 }

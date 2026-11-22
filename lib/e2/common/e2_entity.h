@@ -5,6 +5,7 @@
 
 #pragma once
 
+#include "e2_bulk_link.h"
 #include "e2_ric_authority.h"
 #include "ocudu/e2/e2_agent_dependencies.h"
 #include "ocudu/e2/e2_node_component_config_provider.h"
@@ -47,6 +48,10 @@ private:
   async_task<void> disconnect_ric();
   /// Sends an E2 Node Configuration Update of a node component configuration that changed after the E2 Setup.
   void on_node_component_config_change(e2_node_component_config cfg, bool is_update);
+  /// Sends an E2 Node Configuration Update of a node component that is gone after the E2 Setup.
+  void on_node_component_removal(e2_node_component_interface_type interface_type, e2_node_component_id id);
+  /// Tells the service models that what the RIC held through its controls returns to the node.
+  void release_ric_controls();
   /// Builds the RIC Service Update of the differences between the RAN functions of the node and those that the RIC
   /// has accepted.
   e2_ric_service_update_message make_service_update(const std::vector<e2_ran_function_id_revision>& accepted);
@@ -65,6 +70,8 @@ private:
   unique_timer                                       node_cfg_timeout;
   std::unique_ptr<e2_node_component_config_provider> node_component_config_provider;
 
+  /// Link to the bulk plane of the node. It outlives the subscriptions and the E2 interface that use it.
+  std::unique_ptr<e2_bulk_link>              bulk_link         = nullptr;
   std::unique_ptr<e2sm_manager>              e2sm_mngr         = nullptr;
   std::unique_ptr<e2_subscription_manager>   subscription_mngr = nullptr;
   std::unique_ptr<e2_interface>              e2ap              = nullptr;

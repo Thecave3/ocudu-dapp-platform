@@ -35,6 +35,11 @@ void cu_up_e1_connection_loss_routine::operator()(coro_context<async_task<void>>
 
   CORO_AWAIT(ue_mng.remove_e1_ues(e1ap.get_e1_index()));
 
+  // The E1 interface of the CU-UP is gone until the next E1 Setup: an E2 node removes it from its components.
+  if (e1_setup_notifier != nullptr) {
+    e1_setup_notifier->on_e1_connection_lost(cu_up_id);
+  }
+
   // Attempt a new E1 setup connection.
   while (not stop_command) {
     if (setup_failure.has_value()) {

@@ -208,4 +208,71 @@ TEST(du_e2_config_test, e2sm_ccc_cell_structures_defaults_to_true_and_parses_fal
   }
 }
 
+// e2.functions, e2.e2sm_kpm_advertise_bin_ranges and their counterparts of e2.rics: parsed, written back and handed
+// to the E2 agent as the offer of each Near-RT RIC.
+TEST(du_e2_config_test, functions_and_kpm_bins_are_offered_per_ric)
+{
+  ASSERT_TRUE(emit_defaults()["e2"]["e2sm_kpm_advertise_bin_ranges"].as<bool>());
+  ASSERT_FALSE(emit_defaults()["e2"]["functions"].IsDefined());
+
+  std::string config = read_file(CONFIGS + "/du_rf_b200_tdd_n78_20mhz.yml");
+  config += "\ne2:\n  enable_du_e2: true\n  e2sm_kpm_enabled: true\n  e2sm_ccc_enabled: true\n"
+            "  e2sm_ccc_cell_structures: false\n  e2sm_kpm_advertise_bin_ranges: false\n  functions: [kpm, ccc]\n"
+            "  rics:\n"
+            "    - {addrs: [192.0.2.10], port: 36421, functions: [kpm, 77], e2sm_kpm_advertise_bin_ranges: true}\n"
+            "    - {addrs: [192.0.2.11], port: 36421, e2sm_ccc_cell_structures: true}\n";
+  const YAML::Node node = load_and_emit(config);
+  ASSERT_FALSE(node["e2"]["e2sm_kpm_advertise_bin_ranges"].as<bool>());
+  ASSERT_EQ(node["e2"]["functions"].as<std::vector<std::string>>(), (std::vector<std::string>{"kpm", "ccc"}));
+  ASSERT_EQ(node["e2"]["rics"][0]["functions"].as<std::vector<std::string>>(), (std::vector<std::string>{"kpm", "77"}));
+  ASSERT_TRUE(node["e2"]["rics"][1]["e2sm_ccc_cell_structures"].as<bool>());
+  assert_roundtrip(config, &load_and_emit, "du E2 functions per RIC");
+
+  CLI::App            app("du e2 cli test");
+  o_du_high_e2_config e2_cfg;
+  configure_cli11_with_o_du_high_e2_config_schema(app, e2_cfg);
+  std::vector<const char*> argv = {"du",
+                                   "e2",
+                                   "--e2sm_ccc_enabled",
+                                   "true",
+                                   "--e2sm_ccc_cell_structures",
+                                   "false",
+                                   "--e2sm_kpm_advertise_bin_ranges",
+                                   "false",
+                                   "--functions",
+                                   "kpm",
+                                   "--functions",
+                                   "ccc"};
+  app.parse(static_cast<int>(argv.size()), argv.data());
+  e2_cfg.base_cfg.rics.push_back({{"192.0.2.10"}, 36421, {}, {}, {"kpm", "77"}, std::nullopt, true});
+  e2_cfg.base_cfg.rics.push_back({{"192.0.2.11"}, 36421, {}, {}, {}, true, std::nullopt});
+  const e2ap_config out = generate_e2_config(e2_cfg, gnb_id_t{411, 22}, "00101", std::nullopt);
+  ASSERT_FALSE(out.e2sm_kpm_advertise_bin_ranges);
+  ASSERT_EQ(out.ric_offers.size(), 2U);
+  ASSERT_EQ(out.ric_offers[0].functions, (std::vector<std::string>{"kpm", "77"}));
+  ASSERT_EQ(out.ric_offers[0].e2sm_kpm_advertise_bin_ranges, true);
+  ASSERT_EQ(out.ric_offers[0].e2sm_ccc_cell_structures, false);
+  // A RIC without a list takes that of e2.functions.
+  ASSERT_EQ(out.ric_offers[1].functions, (std::vector<std::string>{"kpm", "ccc"}));
+  ASSERT_EQ(out.ric_offers[1].e2sm_kpm_advertise_bin_ranges, false);
+  ASSERT_EQ(out.ric_offers[1].e2sm_ccc_cell_structures, true);
+  // The node holds the cell-level structures of E2SM-CCC for RIC 1.
+  ASSERT_TRUE(out.e2sm_ccc_cell_structures);
+
+  // One RIC: e2.functions is its offer.
+  e2_cfg.base_cfg.rics.clear();
+  const e2ap_config single = generate_e2_config(e2_cfg, gnb_id_t{411, 22}, "00101", std::nullopt);
+  ASSERT_TRUE(single.ric_offers.empty());
+  ASSERT_EQ(single.ric_offer.functions, (std::vector<std::string>{"kpm", "ccc"}));
+  ASSERT_EQ(single.ric_offer.e2sm_kpm_advertise_bin_ranges, false);
+  ASSERT_FALSE(single.e2sm_ccc_cell_structures);
+
+  // A token that names no RAN function is refused.
+  CLI::App            bad_app("du e2 cli test");
+  o_du_high_e2_config bad_cfg;
+  configure_cli11_with_o_du_high_e2_config_schema(bad_app, bad_cfg);
+  std::vector<const char*> bad_argv = {"du", "e2", "--functions", "kmp"};
+  ASSERT_THROW(bad_app.parse(static_cast<int>(bad_argv.size()), bad_argv.data()), CLI::ValidationError);
+}
+
 } // namespace

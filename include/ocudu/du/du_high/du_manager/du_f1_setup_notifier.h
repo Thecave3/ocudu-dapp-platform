@@ -24,6 +24,10 @@ public:
   /// \param resp Packed F1SetupResponse PDU bytes.
   /// \param gnb_du_id gNB-DU identifier.
   virtual void on_f1_setup_complete(byte_buffer req, byte_buffer resp, gnb_du_id_t gnb_du_id) = 0;
+
+  /// \brief Invoked when the F1-C TNL association to the CU is lost, before the DU sets it up again.
+  /// \param gnb_du_id gNB-DU identifier.
+  virtual void on_f1_connection_lost(gnb_du_id_t gnb_du_id) {}
 };
 
 } // namespace odu

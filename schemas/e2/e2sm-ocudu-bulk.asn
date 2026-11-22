@@ -1,0 +1,78 @@
+-- SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
+-- SPDX-License-Identifier: BSD-3-Clause-Open-MPI
+--
+-- Bulk data by reference to a co-located Near-RT RIC (plan item E2M-06), an OCUDU extension at the level of the
+-- service model. It wraps the RIC Action Definition and the RIC Indication Header of the REPORT actions of any service
+-- model; the octets of the service model travel unchanged inside. Encoding: aligned PER (X.691), as E2AP and the
+-- E2SMs. The object identifier of the module is to be assigned under the arc of OCUDU; until then the "magic" field
+-- tells the wrappers from the action definitions and headers of the service models.
+--
+-- docs/e2/e2_bulk_by_reference.md specifies the procedure.
+
+E2SM-OCUDU-BULK-IEs DEFINITIONS AUTOMATIC TAGS ::=
+BEGIN
+
+-- The octets 'OCBR'H ('4F434252'H).
+OCUDU-Bulk-Magic ::= OCTET STRING (SIZE (4))
+
+-- Sent by the RIC as the RIC Action Definition of a REPORT action.
+OCUDU-BulkActionDefinition ::= SEQUENCE {
+	magic					OCUDU-Bulk-Magic,
+	-- Smallest indication message, in octets, that the node delivers by reference.
+	minimumBytes			INTEGER (0..4294967295),
+	-- RIC Action Definition of the service model.
+	actionDefinition		OCTET STRING,
+	...
+}
+
+-- Sent by the node as the RIC Indication Header of every indication of such an action.
+OCUDU-BulkIndicationHeader ::= SEQUENCE {
+	magic					OCUDU-Bulk-Magic,
+	delivery				OCUDU-BulkDelivery,
+	-- RIC Indication Header of the service model.
+	indicationHeader		OCTET STRING,
+	...
+}
+
+OCUDU-BulkDelivery ::= CHOICE {
+	-- The RIC Indication Message holds the indication message of the service model.
+	inBand					OCUDU-BulkInBand,
+	-- The RIC Indication Message is empty; the row holds the indication message of the service model.
+	byReference				OCUDU-BulkReference,
+	...
+}
+
+OCUDU-BulkInBand ::= SEQUENCE {
+	reason					ENUMERATED {
+								belowMinimum, channelNotConnected, noDataChannel, notAuthorised, notServed,
+								rowUnavailable, ...
+							},
+	-- Present while the RIC may connect the data channel and has not.
+	dataChannel				OCUDU-BulkDataChannel OPTIONAL,
+	...
+}
+
+OCUDU-BulkDataChannel ::= SEQUENCE {
+	-- AF_UNIX SOCK_SEQPACKET address; a leading '@' names the abstract namespace.
+	path					OCTET STRING (SIZE (1..108)),
+	-- Token of the HELLO of the data channel protocol.
+	token					OCTET STRING (SIZE (16)),
+	-- Identifier that the HELLO states.
+	peerIdentifier			INTEGER (0..65535),
+	...
+}
+
+OCUDU-BulkReference ::= SEQUENCE {
+	-- Name of the region, as the REGION message of the data channel names it.
+	regionName				OCTET STRING (SIZE (1..63)),
+	rowIndex				INTEGER (0..65535),
+	byteOffset				INTEGER (0..4294967295),
+	byteLength				INTEGER (0..4294967295),
+	-- Seqlock generation of the row, unsigned, most significant octet first.
+	generation				OCTET STRING (SIZE (8)),
+	-- Realtime clock of the node host in nanoseconds until which the row is not rewritten, as generation.
+	leaseExpiryNs			OCTET STRING (SIZE (8)) OPTIONAL,
+	...
+}
+
+END

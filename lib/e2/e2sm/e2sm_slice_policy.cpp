@@ -58,3 +58,38 @@ std::array<uint8_t, 8> ocudu::e2sm_ntp_timestamp(uint64_t utc_ns)
   }
   return stamp;
 }
+
+ran_functions::slice_policy_request ocudu::with_e2_origin(ran_functions::slice_policy_request request,
+                                                          const e2sm_ric_control_request&     ric_request)
+{
+  request.origin.interface = ran_functions::control_interface::e2;
+  request.origin.peer      = ric_request.ric_index;
+  return request;
+}
+
+e2sm_ric_control_response ocudu::with_slice_policy_detail(e2sm_ric_control_response                  response,
+                                                          const ran_functions::slice_policy_outcome& outcome)
+{
+  std::string overrides = ran_functions::describe_overrides(outcome.overrides);
+  if (not ran_functions::is_applied(outcome.status) and not outcome.detail.empty()) {
+    response.detail = outcome.detail;
+  } else if (not overrides.empty()) {
+    response.detail = std::move(overrides);
+  }
+  return response;
+}
+
+e2sm_ric_control_response
+ocudu::with_slice_policy_detail(e2sm_ric_control_response                               response,
+                                const std::vector<ran_functions::slice_policy_outcome>& outcomes)
+{
+  std::string detail;
+  for (const ran_functions::slice_policy_outcome& outcome : outcomes) {
+    std::string text = with_slice_policy_detail(e2sm_ric_control_response{}, outcome).detail;
+    if (not text.empty()) {
+      detail += (detail.empty() ? "" : "; ") + text;
+    }
+  }
+  response.detail = std::move(detail);
+  return response;
+}

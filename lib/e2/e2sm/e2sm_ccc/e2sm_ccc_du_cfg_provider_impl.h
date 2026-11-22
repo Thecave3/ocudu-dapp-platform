@@ -59,7 +59,8 @@ public:
   // See interface for documentation.
   uint64_t add_change_listener(e2sm_ccc_cfg_change_listener listener) override;
   void     remove_change_listener(uint64_t id) override;
-  void     set_definition_change_listener(std::function<void()> listener) override;
+  uint64_t add_definition_change_listener(std::function<void()> listener) override;
+  void     remove_definition_change_listener(uint64_t id) override;
 
   // See interface for documentation.
   void on_new_param_report(const odu::du_param_report& report) override;
@@ -132,8 +133,10 @@ private:
   /// Receivers of the changes, by identifier.
   std::vector<std::pair<uint64_t, e2sm_ccc_cfg_change_listener>> change_listeners;
   uint64_t                                                       next_listener_id = 1;
-  /// Receiver of the changes of the cells that the RAN Function Definition names.
-  std::function<void()> definition_listener;
+  /// Receivers of the changes of the cells that the RAN Function Definition names, by identifier: one per agent of a
+  /// Near-RT RIC. They are guarded by the mutex of the link.
+  std::vector<std::pair<uint64_t, std::function<void()>>> definition_listeners;
+  uint64_t                                                next_definition_listener_id = 1;
   /// Slice policy core of the DU, if any, and the receiver of its changes.
   std::shared_ptr<ran_functions::slice_policy_service> slice_policy;
   uint64_t                                             listener_id = 0;

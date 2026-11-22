@@ -8,6 +8,7 @@
 #include "lib/e2/e2sm/e2sm_llc/e2sm_llc_asn1_packer.h"
 #include "tests/unittests/e2/common/e2_test_helpers.h"
 #include "tests/unittests/ran_functions/llc/llc_test_doubles.h"
+#include "ocudu/e2/e2_bulk.h"
 #include "ocudu/e2/e2_du_factory.h"
 #include "ocudu/instrumentation/seams/seam_bulk_area.h"
 #include "ocudu/instrumentation/seams/seam_drain_worker.h"
@@ -122,6 +123,7 @@ protected:
   void TearDown() override
   {
     e2agent.reset();
+    bulk_plane.reset();
     service.reset();
     drain->stop();
     ocudulog::flush();
@@ -140,7 +142,8 @@ protected:
                                                    .e2_exec                        = task_worker,
                                                    .node_component_config_provider = std::move(collector),
                                                    .logger      = ocudulog::fetch_basic_logger("TEST"),
-                                                   .llc_service = std::move(llc)});
+                                                   .llc_service = std::move(llc),
+                                                   .bulk_plane  = bulk_plane});
     task_worker.run_pending_tasks();
   }
 
@@ -297,6 +300,8 @@ protected:
   std::shared_ptr<seams::seam_drain_worker> drain = std::make_shared<seams::seam_drain_worker>();
   scripted_ue_ids                           ue_ids;
   std::shared_ptr<llc_service>              service;
+  /// Bulk plane of the agent, or null (E2M-06).
+  std::shared_ptr<e2_bulk_plane>            bulk_plane;
   std::unique_ptr<e2_agent>                 e2agent;
 };
 
@@ -668,3 +673,118 @@ TEST_F(e2sm_llc_test, control_requests_are_refused)
   ASSERT_EQ(1U, client.tx_pdus.size());
   EXPECT_EQ(e2ap_pdu_c::types_opts::unsuccessful_outcome, client.tx_pdus[0].pdu.type().value);
 }
+
+#ifdef OCUDU_E2_BULK_TEST
+#include "ocudu/dapp/e3/data_channel_client.h"
+
+namespace {
+
+/// Emits an SRS reception of 273 PRBs of the given receive ports and symbols for UE 1 (C-RNTI 0x4602).
+void emit_srs_reception(unsigned nof_ports, unsigned nof_symbols, uint8_t fill)
+{
+  seams::seam_bulk_area* area = seams::seam_bulk_area::of(seams::seam_id::srs_raw);
+  ASSERT_NE(area, nullptr);
+  const size_t bytes = static_cast<size_t>(nof_ports) * nof_symbols * 273 * 12 * 4;
+  auto         held  = area->acquire(bytes);
+  ASSERT_TRUE(held.has_value());
+  std::memset(held->bytes.data(), fill, bytes);
+  area->publish(*held);
+  seams::srs_raw_record record{};
+  record.bulk_slot       = held->slot;
+  record.bulk_generation = held->generation;
+  record.bulk_bytes      = static_cast<uint32_t>(bytes);
+  record.nof_prbs        = 273;
+  record.grid_prbs       = 273;
+  record.start_symbol    = 14 - nof_symbols;
+  record.nof_symbols     = static_cast<uint8_t>(nof_symbols);
+  record.nof_rx_ports    = static_cast<uint8_t>(nof_ports);
+  record.flags           = seams::srs_raw_record::flag_whole_carrier;
+  seams::seam_point where;
+  where.cell       = 0;
+  where.rnti       = 0x4602;
+  where.sfn        = 100;
+  where.slot       = 8;
+  where.numerology = 1;
+  ASSERT_TRUE(seams::try_emit(record, where));
+}
+
+} // namespace
+
+// E2M-06: the SRS copy of 8 receive ports and 4 symbols, about 245 kB and beyond any E2AP PDU, reaches a co-located RIC
+// by reference, with the octets that an in-band indication would carry.
+TEST_F(e2sm_llc_test, an_srs_copy_too_large_for_e2_reaches_a_co_located_ric_by_reference)
+{
+  e2_bulk_plane_config plane_cfg;
+  plane_cfg.rows          = 4;
+  plane_cfg.row_bytes     = 1024 * 1024;
+  plane_cfg.row_retention = std::chrono::microseconds{0};
+  std::string detail;
+  bulk_plane = create_e2_bulk_plane(plane_cfg, &detail);
+  ASSERT_NE(bulk_plane, nullptr) << detail;
+  connect();
+  seams::ue_identity_record identity{};
+  identity.source = seams::ue_identity_record::source_du;
+  identity.valid  = seams::ue_identity_record::valid_du_ue_index | seams::ue_identity_record::valid_crnti |
+                   seams::ue_identity_record::valid_pcell_index;
+  identity.du_ue_index = 1;
+  identity.crnti       = 0x4602;
+  seams::emit(identity);
+  e2sm_llc_event_trigger_s trigger;
+  trigger.ric_event_trigger_formats.emplace<e2sm_llc_event_trigger_format1_s>().msg_list.push_back(
+      {4, lower_layers_info_type_e::srs, std::nullopt, std::nullopt});
+  // The RIC asks for every SRS copy of 64 kB or more by reference.
+  const std::vector<uint8_t> action = encode_e2_bulk_action_definition({64 * 1024, golden("action_definition_srs")});
+  ASSERT_EQ(e2ap_pdu_c::types_opts::successful_outcome, subscribe(43, pack_llc(trigger), action).pdu.type().value);
+  ASSERT_TRUE(seams::armed(seams::seam_id::srs_raw));
+  plane->cells[0].start_slot(100 * 20 + 12);
+  std::this_thread::sleep_for(std::chrono::milliseconds(150));
+
+  // A copy of 4 ports and 1 symbol travels in band; the header offers the data channel.
+  emit_srs_reception(4, 1, 0x3c);
+  ASSERT_TRUE(wait_for_indications(1));
+  std::optional<e2_bulk_indication_header> header =
+      decode_e2_bulk_indication_header(to_octets(indication_of(client.tx_pdus[0])->ric_ind_hdr));
+  ASSERT_TRUE(header.has_value());
+  const e2_bulk_data_channel offer = *std::get<e2_bulk_in_band>(header->delivery).data_channel;
+  e2sm_llc_ind_hdr_s         llc_header;
+  ASSERT_TRUE(unpack_llc(llc_header, header->indication_header));
+  EXPECT_EQ(llc_header.ric_event_trigger_condition_id, 4U);
+  const std::vector<uint8_t> in_band_small = to_octets(indication_of(client.tx_pdus[0])->ric_ind_msg);
+  client.tx_pdus.clear();
+
+  dapp::e3::e3_data_channel_client reader;
+  ASSERT_EQ(reader.connect(offer.path, offer.token, offer.peer_identifier), "");
+  // The node serves the hello on the worker of the plane.
+  std::this_thread::sleep_for(std::chrono::milliseconds(200));
+
+  // The large copy: by reference. Its row decodes as the E2SM-LLC indication message of 8 receive ports.
+  emit_srs_reception(8, 4, 0x5a);
+  ASSERT_TRUE(wait_for_indications(1));
+  std::this_thread::sleep_for(std::chrono::milliseconds(50));
+  ASSERT_EQ(client.tx_pdus.size(), 1U);
+  const ric_ind_s& ind = indication_of(client.tx_pdus[0]);
+  EXPECT_EQ(ind->ric_ind_msg.size(), 0U);
+  header = decode_e2_bulk_indication_header(to_octets(ind->ric_ind_hdr));
+  ASSERT_TRUE(header.has_value());
+  ASSERT_TRUE(std::holds_alternative<e2_bulk_reference>(header->delivery));
+  const e2_bulk_reference& reference = std::get<e2_bulk_reference>(header->delivery);
+  EXPECT_GT(reference.byte_length, 200000U);
+  reader.poll(100);
+  const dapp::e3::e3_region_mapping* mapping = reader.region(reference.region_name);
+  ASSERT_NE(mapping, nullptr) << reader.error();
+  std::vector<uint8_t> row(reference.byte_length);
+  ASSERT_TRUE(mapping->read(
+      reference.row_index, reference.byte_offset, reference.byte_length, reference.generation, row.data()));
+  e2sm_llc_ind_msg_s message;
+  ASSERT_TRUE(unpack_llc(message, row));
+  const auto& srs =
+      std::get<srs_s>(std::get<e2sm_llc_ind_msg_format1_s>(message.ric_ind_msg_formats).lower_layers_info_type);
+  ASSERT_EQ(srs.srs_receive_ant_list.size(), 8U);
+  ASSERT_EQ(srs.srs_receive_ant_list[7].srs_symbol_list.size(), 4U);
+  EXPECT_EQ(service->stats().nof_oversized_reports, 0U);
+  EXPECT_FALSE(in_band_small.empty());
+
+  unsubscribe(43);
+  EXPECT_EQ(bulk_plane->stats().live_regions, 0U);
+}
+#endif

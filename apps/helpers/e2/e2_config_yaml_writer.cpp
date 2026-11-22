@@ -18,6 +18,10 @@ void ocudu::fill_e2_config_in_yaml_schema(YAML::Node node, const e2_config& conf
   fill_sctp_config_in_yaml_schema(node, config.sctp);
   node["e2_removal_on_stop"]                = config.e2_removal_on_stop;
   node["e2sm_kpm_enabled"]                  = config.e2sm_kpm_enabled;
+  node["e2sm_kpm_advertise_bin_ranges"]     = config.e2sm_kpm_advertise_bin_ranges;
+  if (not config.functions.empty()) {
+    node["functions"] = config.functions;
+  }
   node["e2sm_rc_enabled"]  = config.e2sm_rc_enabled;
   node["e2sm_rc_message_copy"]              = config.e2sm_rc_message_copy;
   node["e2sm_ccc_enabled"] = config.e2sm_ccc_enabled;
@@ -38,6 +42,41 @@ void ocudu::fill_e2_config_in_yaml_schema(YAML::Node node, const e2_config& conf
     dtls["key_filename"]     = config.dtls.key_filename;
     dtls["ca_cert_filename"] = config.dtls.ca_cert_filename;
     dtls["ric_name"]         = config.ric_name;
+  }
+  if (config.bulk.enabled) {
+    YAML::Node bulk           = node["bulk"];
+    bulk["enabled"]           = config.bulk.enabled;
+    bulk["data_channel_path"] = config.bulk.data_channel_path;
+    bulk["data_channel_mode"] = config.bulk.data_channel_mode;
+    if (config.bulk.allowed_uid.has_value()) {
+      bulk["allowed_uid"] = *config.bulk.allowed_uid;
+    }
+    bulk["rows"]             = config.bulk.rows;
+    bulk["row_kib"]          = config.bulk.row_kib;
+    bulk["row_retention_us"] = config.bulk.row_retention_us;
+    bulk["budget_mib"]       = config.bulk.budget_mib;
+    bulk["token_lifetime_s"] = config.bulk.token_lifetime_s;
+  }
+  for (const e2_ric_appconfig& ric : config.rics) {
+    YAML::Node item;
+    item["addrs"] = ric.ip_addrs;
+    item["port"]  = ric.port;
+    if (not ric.bind_addrs.empty()) {
+      item["bind_addrs"] = ric.bind_addrs;
+    }
+    if (not ric.ric_name.empty()) {
+      item["ric_name"] = ric.ric_name;
+    }
+    if (not ric.functions.empty()) {
+      item["functions"] = ric.functions;
+    }
+    if (ric.e2sm_ccc_cell_structures.has_value()) {
+      item["e2sm_ccc_cell_structures"] = *ric.e2sm_ccc_cell_structures;
+    }
+    if (ric.e2sm_kpm_advertise_bin_ranges.has_value()) {
+      item["e2sm_kpm_advertise_bin_ranges"] = *ric.e2sm_kpm_advertise_bin_ranges;
+    }
+    node["rics"].push_back(item);
   }
   if (not config.authority.roles.empty() or not config.authority.bindings.empty() or
       not config.authority.default_role.empty()) {

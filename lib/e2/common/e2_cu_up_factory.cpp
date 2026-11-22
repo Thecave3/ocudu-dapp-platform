@@ -6,16 +6,51 @@
 #include "ocudu/e2/e2_cu_up_factory.h"
 #include "e2_entity.h"
 #include "e2_impl.h"
+#include "e2_multi_ric_agent.h"
 #include "e2sm/e2sm_kpm/e2sm_kpm_asn1_packer.h"
 #include "e2sm/e2sm_kpm/e2sm_kpm_cu_meas_provider_impl.h"
 #include "e2sm/e2sm_kpm/e2sm_kpm_du_meas_provider_impl.h"
 #include "e2sm/e2sm_kpm/e2sm_kpm_impl.h"
 #include "ocudu/adt/format.h"
 #include "ocudu/e2/e2_agent_dependencies.h"
+#include "ocudu/e2/e2_ric_offer.h"
 #include "ocudu/e2/e2sm/e2sm_core_adapter.h"
 #include "ocudu/e2/e2sm/kpm_function_core.h"
 
 using namespace ocudu;
+
+/// Creates the agent of one Near-RT RIC of the CU-UP. The KPM core is that of every RIC of the node.
+static std::unique_ptr<e2_entity>
+make_cu_up_ric_agent(const e2ap_config&                                 node_cfg,
+                     e2_connection_client&                              e2_client_,
+                     std::shared_ptr<ran_functions::ran_function_core>  kpm_core,
+                     timer_factory                                      timers_,
+                     task_executor&                                     e2_exec_,
+                     std::unique_ptr<e2_node_component_config_provider> node_component_config_provider_,
+                     ocudulog::basic_logger&                            logger)
+{
+  // The service models that the node offers to this RIC, as it offers them.
+  const e2ap_config       e2ap_cfg_ = apply_e2_ric_offer(node_cfg);
+  e2_agent_dependencies   dependencies{.logger                         = logger,
+                                       .e2_client                      = e2_client_,
+                                       .timers                         = timers_,
+                                       .task_exec                      = e2_exec_,
+                                       .node_component_config_provider = std::move(node_component_config_provider_),
+                                       .e2sm_modules                   = {}};
+
+  // E2SM-KPM
+  if (e2ap_cfg_.e2sm_kpm_enabled) {
+    dependencies.e2sm_modules.push_back(create_e2sm_kpm_core_module(e2ap_cfg_, std::move(kpm_core), e2_exec_, logger));
+  }
+
+  // E2SM-RC
+  if (e2ap_cfg_.e2sm_rc_enabled) {
+    // The CU-UP serves no E2SM-RC service, so it does not advertise the RAN function.
+    logger.warning("E2SM-RC is enabled but the CU-UP serves no E2SM-RC service. The RAN function is not advertised");
+  }
+
+  return std::make_unique<e2_entity>(e2ap_cfg_, std::move(dependencies));
+}
 
 std::unique_ptr<e2_agent>
 ocudu::create_e2_cu_up_agent(const e2ap_config&                                 e2ap_cfg_,
@@ -26,26 +61,34 @@ ocudu::create_e2_cu_up_agent(const e2ap_config&                                 
                              std::unique_ptr<e2_node_component_config_provider> node_component_config_provider_)
 {
   ocudulog::basic_logger& logger = ocudulog::fetch_basic_logger("E2-CU-UP");
-  e2_agent_dependencies   dependencies{.logger                         = logger,
-                                       .e2_client                      = e2_client_,
-                                       .timers                         = timers_,
-                                       .task_exec                      = e2_exec_,
-                                       .node_component_config_provider = std::move(node_component_config_provider_),
-                                       .e2sm_modules                   = {}};
-
-  // E2SM-KPM
+  // E2SM-KPM: one core for every RIC, connected once to the metrics of the CU-UP.
+  std::shared_ptr<ran_functions::ran_function_core> kpm_core;
   if (e2ap_cfg_.e2sm_kpm_enabled) {
-    auto kpm_core = create_cu_up_kpm_function_core(kpm_function_core_config{timers_, nullptr});
-    e2_metrics_->connect_e2_cu_meas_provider(make_kpm_metrics_forwarder(kpm_core));
-    dependencies.e2sm_modules.push_back(
-        create_e2sm_core_module(e2sm_kpm_asn1_packer::ran_func_id, std::move(kpm_core), e2_exec_, logger));
+    auto core = create_cu_up_kpm_function_core(kpm_function_core_config{timers_, nullptr});
+    e2_metrics_->connect_e2_cu_meas_provider(make_kpm_metrics_forwarder(core));
+    kpm_core = std::move(core);
   }
-
-  // E2SM-RC
-  if (e2ap_cfg_.e2sm_rc_enabled) {
-    // The CU-UP serves no E2SM-RC service, so it does not advertise the RAN function.
-    logger.warning("E2SM-RC is enabled but the CU-UP serves no E2SM-RC service. The RAN function is not advertised");
+  const unsigned nof_rics = e2_client_.nof_rics();
+  if (nof_rics <= 1) {
+    return make_cu_up_ric_agent(e2ap_cfg_,
+                                e2_client_,
+                                std::move(kpm_core),
+                                timers_,
+                                e2_exec_,
+                                std::move(node_component_config_provider_),
+                                logger);
   }
-
-  return std::make_unique<e2_entity>(e2ap_cfg_, std::move(dependencies));
+  // One agent per RIC, on the same core and the same node component configurations.
+  auto fanout = std::make_unique<e2_node_component_config_fanout>(std::move(node_component_config_provider_));
+  std::vector<std::unique_ptr<e2_agent>> agents;
+  for (unsigned i = 0; i != nof_rics; ++i) {
+    agents.push_back(make_cu_up_ric_agent(make_ric_config(e2ap_cfg_, i, nof_rics),
+                                          e2_client_.ric_client(i),
+                                          kpm_core,
+                                          timers_,
+                                          e2_exec_,
+                                          fanout->make_view(),
+                                          ric_logger(logger, i)));
+  }
+  return std::make_unique<e2_multi_ric_agent>(std::move(fanout), std::move(agents));
 }

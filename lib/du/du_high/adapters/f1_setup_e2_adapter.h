@@ -31,6 +31,11 @@ public:
         e2_node_component_interface_type::f1, std::move(req), std::move(resp), e2_node_component_id{gnb_du_id});
   }
 
+  void on_f1_connection_lost(gnb_du_id_t gnb_du_id) override
+  {
+    collector.remove(e2_node_component_interface_type::f1, e2_node_component_id{gnb_du_id});
+  }
+
 private:
   e2_node_component_config_collector& collector;
   /// Served cells that E2SM-RC reports, or null.

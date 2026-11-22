@@ -33,6 +33,7 @@ e2ap_e2_node_configuration_update_procedure::e2ap_e2_node_configuration_update_p
   copy_all(request_.additions, request.additions);
   copy_all(request_.updates, request.updates);
   copy_all(request_.removals, request.removals);
+  request.tnl_removals = request_.tnl_removals;
 }
 
 void e2ap_e2_node_configuration_update_procedure::operator()(coro_context<async_task<bool>>& ctx)
@@ -163,11 +164,22 @@ void e2ap_e2_node_configuration_update_procedure::send_e2_node_configuration_upd
       fill_e2node_component_id(item.e2node_component_id, request.removals[i]);
     }
   }
-  logger.info("Sending E2 Node Configuration Update of {} added, {} updated and {} removed component(s), transaction "
-              "id={}",
+  if (not request.tnl_removals.empty()) {
+    update->e2node_tnl_assoc_removal_present = true;
+    update->e2node_tnl_assoc_removal.resize(request.tnl_removals.size());
+    for (unsigned i = 0, e = request.tnl_removals.size(); i != e; ++i) {
+      update->e2node_tnl_assoc_removal[i].load_info_obj(ASN1_E2AP_ID_E2NODE_TNL_ASSOC_REMOVAL_ITEM);
+      auto& item        = update->e2node_tnl_assoc_removal[i].value().e2node_tnl_assoc_removal_item();
+      item.tnl_info     = request.tnl_removals[i].node;
+      item.tnl_info_ric = request.tnl_removals[i].ric;
+    }
+  }
+  logger.info("Sending E2 Node Configuration Update of {} added, {} updated and {} removed component(s) and {} removed "
+              "TNL association(s), transaction id={}",
               request.additions.size(),
               request.updates.size(),
               request.removals.size(),
+              request.tnl_removals.size(),
               transaction_id);
   notifier.on_new_message(msg);
 }

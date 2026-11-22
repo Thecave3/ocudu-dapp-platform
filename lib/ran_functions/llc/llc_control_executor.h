@@ -9,6 +9,7 @@
 #include <condition_variable>
 #include <map>
 #include <mutex>
+#include <optional>
 #include <thread>
 
 namespace ocudu {
@@ -80,6 +81,8 @@ private:
     bool block_full = false;
     /// Name of what the scheduler or the executor found, for the log and the text of a refusal.
     const char* reason = nullptr;
+    /// Controller that holds a logical channel of the grant, when it is another one.
+    std::optional<uint64_t> holder;
   };
 
   /// One slot of a DL Scheduling Control.

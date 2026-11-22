@@ -22,6 +22,12 @@ public:
         e2_node_component_interface_type::e1, std::move(req), std::move(resp), e2_node_component_id{gnb_cu_up_id});
   }
 
+  // See interface for documentation.
+  void on_e1_connection_lost(gnb_cu_up_id_t gnb_cu_up_id) override
+  {
+    collector.remove(e2_node_component_interface_type::e1, e2_node_component_id{gnb_cu_up_id});
+  }
+
 private:
   e2_node_component_config_collector& collector;
 };

@@ -438,8 +438,11 @@ void e2sm_ccc_du_cfg_provider_impl::handle_param_report(const odu::du_param_repo
       listener.second(changes);
     }
   }
-  if (cells_changed and definition_listener) {
-    definition_listener();
+  if (cells_changed) {
+    // The notification holds the mutex of the link, which guards the receivers.
+    for (const auto& listener : definition_listeners) {
+      listener.second();
+    }
   }
 }
 
@@ -591,12 +594,26 @@ void e2sm_ccc_du_cfg_provider_impl::remove_change_listener(uint64_t id)
                          change_listeners.end());
 }
 
-void e2sm_ccc_du_cfg_provider_impl::set_definition_change_listener(std::function<void()> listener)
+uint64_t e2sm_ccc_du_cfg_provider_impl::add_definition_change_listener(std::function<void()> listener)
 {
-  // The listener is set and cleared by the E2 agent, from any thread, and called by a notification that holds the
+  if (not listener) {
+    return 0;
+  }
+  // The receivers are added and removed by the E2 agents, from any thread, and called by a notification that holds the
   // mutex of the link.
   std::lock_guard<std::mutex> lock(link->mutex);
-  definition_listener = std::move(listener);
+  const uint64_t              id = next_definition_listener_id++;
+  definition_listeners.emplace_back(id, std::move(listener));
+  return id;
+}
+
+void e2sm_ccc_du_cfg_provider_impl::remove_definition_change_listener(uint64_t id)
+{
+  std::lock_guard<std::mutex> lock(link->mutex);
+  definition_listeners.erase(std::remove_if(definition_listeners.begin(),
+                                            definition_listeners.end(),
+                                            [id](const auto& listener) { return listener.first == id; }),
+                             definition_listeners.end());
 }
 
 void e2sm_ccc_du_cfg_provider_impl::handle_slice_policy_change(const ran_functions::slice_policy_change& change)

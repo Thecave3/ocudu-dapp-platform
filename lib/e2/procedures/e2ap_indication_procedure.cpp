@@ -4,6 +4,7 @@
 // Portions of this file may implement 3GPP specifications, which may be subject to additional licensing requirements.
 
 #include "e2ap_indication_procedure.h"
+#include "../common/e2_bulk_link.h"
 #include "ocudu/asn1/e2ap/e2ap.h"
 #include "ocudu/asn1/e2ap/e2ap_pdu_contents.h"
 #include "ocudu/support/async/async_timer.h"
@@ -11,18 +12,20 @@
 using namespace ocudu;
 using namespace asn1::e2ap;
 
-e2ap_indication_sender::e2ap_indication_sender(e2_message_notifier&          notif_,
-                                               const e2_subscription_info_t& subscription_info_,
-                                               const ric_action_t&           action_,
-                                               ocudulog::basic_logger&       logger_,
-                                               e2_subscription_end_notifier* end_notifier_) :
+e2ap_indication_sender::e2ap_indication_sender(e2_message_notifier&                notif_,
+                                               const e2_subscription_info_t&       subscription_info_,
+                                               const ric_action_t&                 action_,
+                                               ocudulog::basic_logger&             logger_,
+                                               e2_subscription_end_notifier*       end_notifier_,
+                                               std::unique_ptr<e2sm_bulk_delivery> bulk_) :
   notifier(notif_),
   request_id(subscription_info_.request_id),
   ran_function_id(subscription_info_.ran_function_id),
   ric_action_id(action_.ric_action_id),
   logger(logger_),
   counter(subscription_info_.counter),
-  end_notifier(end_notifier_)
+  end_notifier(end_notifier_),
+  bulk(std::move(bulk_))
 {
 }
 
@@ -52,6 +55,24 @@ void e2ap_indication_sender::send_report(const byte_buffer& ind_hdr, const byte_
 void e2ap_indication_sender::send_report_made_at(const byte_buffer&                    ind_hdr,
                                                  const byte_buffer&                    ind_msg,
                                                  std::chrono::steady_clock::time_point produced)
+{
+  if (bulk != nullptr) {
+    // The service model sends in band: the header still says so to a RIC that asked for delivery by reference.
+    std::vector<uint8_t> header(ind_hdr.begin(), ind_hdr.end());
+    auto wrapped = byte_buffer::create(e2_bulk_link::wrap_in_band(header, e2_bulk_in_band_reason::not_served));
+    if (not wrapped.has_value() or wrapped.value().empty()) {
+      count_dropped();
+      return;
+    }
+    send_bulk_report_made_at(wrapped.value(), ind_msg, produced);
+    return;
+  }
+  send_bulk_report_made_at(ind_hdr, ind_msg, produced);
+}
+
+void e2ap_indication_sender::send_bulk_report_made_at(const byte_buffer&                    ind_hdr,
+                                                      const byte_buffer&                    ind_msg,
+                                                      std::chrono::steady_clock::time_point produced)
 {
   // The interval between reports, smoothed over about eight of them, sets how long the transport may keep one.
   if (last_produced.has_value() and produced > *last_produced) {
@@ -151,6 +172,18 @@ void e2ap_indication_procedure::operator()(coro_context<eager_async_task<void>>&
         default:
           logger.error("Unknown action type");
           break;
+      }
+
+      if (action.bulk_minimum_bytes.has_value()) {
+        // The periodic reports of a service model travel in band; the header says so to a RIC that asked for
+        // delivery by reference (E2M-06).
+        std::vector<uint8_t> header(ind_hdr_bytes.begin(), ind_hdr_bytes.end());
+        auto wrapped = byte_buffer::create(e2_bulk_link::wrap_in_band(header, e2_bulk_in_band_reason::not_served));
+        if (not wrapped.has_value() or wrapped.value().empty()) {
+          logger.error("Unable to wrap the indication header, dropping indication");
+          continue;
+        }
+        ind_hdr_bytes = std::move(wrapped.value());
       }
 
       // Put RIC indication content into message.

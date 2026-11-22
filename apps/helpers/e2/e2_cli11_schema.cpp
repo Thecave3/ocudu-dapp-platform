@@ -8,9 +8,21 @@
 #include "apps/helpers/network/authority_cli11_schema.h"
 #include "apps/helpers/network/dtls_cli11_schema.h"
 #include "apps/helpers/network/sctp_cli11_schema.h"
+#include "ocudu/e2/e2_ric_offer.h"
 #include "ocudu/support/cli11_utils.h"
 
 using namespace ocudu;
+
+/// Checks each token of a list of RAN functions offered to a Near-RT RIC.
+static const CLI::Validator e2_ran_function_validator(
+    [](const std::string& token) -> std::string {
+      if (is_e2_ran_function_token(token)) {
+        return {};
+      }
+      return "Invalid RAN function '" + token +
+             "': expected kpm, rc, ccc, llc, dapp, an E2SM short name, or a RAN function ID from 0 to 4095";
+    },
+    "RAN_FUNCTION");
 
 static void configure_cli11_e2_args(CLI::App&          app,
                                     e2_config&         e2_params,
@@ -40,6 +52,20 @@ static void configure_cli11_e2_args(CLI::App&          app,
              "Send an E2 REMOVAL REQUEST to the Near-RT RIC before closing the E2 TNL association on shutdown")
       ->capture_default_str();
   add_option(app, "--e2sm_kpm_enabled", e2_params.e2sm_kpm_enabled, "Enable KPM service module")->capture_default_str();
+  add_option(app,
+             "--e2sm_kpm_advertise_bin_ranges",
+             e2_params.e2sm_kpm_advertise_bin_ranges,
+             "State the bins (binRangeDef) of the distribution measurements in the E2SM-KPM RAN Function Definition. "
+             "False leaves them out for RICs that do not decode them (FlexRIC); a RIC still asks for a distribution by "
+             "its bin labels")
+      ->capture_default_str();
+  add_option(
+      app,
+      "--functions",
+      e2_params.functions,
+      "RAN functions offered to the Near-RT RIC (and to every RIC of 'rics' that lists none): kpm, rc, ccc, llc, "
+      "dapp, an E2SM short name or a RAN function ID. Empty: every enabled function")
+      ->check(e2_ran_function_validator);
   add_option(app, "--e2sm_rc_enabled", e2_params.e2sm_rc_enabled, "Enable RC service module")->capture_default_str();
   add_option(app,
              "--e2sm_rc_message_copy",
@@ -117,6 +143,31 @@ static void configure_cli11_e2_args(CLI::App&          app,
       ->check(CLI::Range(1U, 3600000U));
 }
 
+static void configure_cli11_e2_ric_args(CLI::App& app, e2_ric_appconfig& ric)
+{
+  add_option(app, "--addrs", ric.ip_addrs, "Addresses of the Near-RT RIC; several are SCTP multi-homing")->required();
+  add_option(app, "--port", ric.port, "Port of the Near-RT RIC")->range(20000, 40000)->capture_default_str();
+  add_option(app, "--bind_addrs", ric.bind_addrs, "Local bind addresses; empty takes those of the E2 interface");
+  add_option(app,
+             "--ric_name",
+             ric.ric_name,
+             "Name that the DTLS certificate of the Near-RT RIC must carry; the identity to which roles are bound");
+  add_option(app,
+             "--functions",
+             ric.functions,
+             "RAN functions offered to this Near-RT RIC: kpm, rc, ccc, llc, dapp, an E2SM short name or a RAN function "
+             "ID. Empty: those of e2.functions")
+      ->check(e2_ran_function_validator);
+  add_option(app,
+             "--e2sm_ccc_cell_structures",
+             ric.e2sm_ccc_cell_structures,
+             "Offer O-NRCellDU and O-BWP of E2SM-CCC to this RIC (DU only). Absent: e2.e2sm_ccc_cell_structures");
+  add_option(app,
+             "--e2sm_kpm_advertise_bin_ranges",
+             ric.e2sm_kpm_advertise_bin_ranges,
+             "State the bins of the KPM distributions to this RIC. Absent: e2.e2sm_kpm_advertise_bin_ranges");
+}
+
 void ocudu::configure_cli11_with_e2_config_schema(CLI::App&          app,
                                                   e2_config&         config,
                                                   const std::string& option_name,
@@ -136,4 +187,47 @@ void ocudu::configure_cli11_with_e2_config_schema(CLI::App&          app,
       add_subcommand(*e2_subcmd, "security", "Roles of the Near-RT RIC over the RAN functions of the node")
           ->configurable();
   configure_cli11_authority_args(*security_subcmd, config.authority);
+  add_option_object_list<e2_ric_appconfig>(
+      *e2_subcmd,
+      "--rics",
+      config.rics,
+      configure_cli11_e2_ric_args,
+      "Near-RT RICs that the node connects to, each with its own association, E2 Setup, subscriptions and role. "
+      "Empty: the RIC of addrs and port");
+  CLI::App* bulk_subcmd =
+      add_subcommand(*e2_subcmd, "bulk", "Bulk data by reference to the Near-RT RICs on the host of the DU")
+          ->configurable();
+  add_option(*bulk_subcmd, "--enabled", config.bulk.enabled, "Offer delivery by reference to co-located RICs")
+      ->capture_default_str();
+  add_option(*bulk_subcmd,
+             "--data_channel_path",
+             config.bulk.data_channel_path,
+             "Address of the data channel; empty: abstract name of the process, '@name': abstract namespace");
+  add_option(*bulk_subcmd, "--data_channel_mode", config.bulk.data_channel_mode, "File mode of the socket, octal")
+      ->capture_default_str();
+  add_option(*bulk_subcmd,
+             "--allowed_uid",
+             config.bulk.allowed_uid,
+             "User that every process on the data channel must run as; absent: any user that reaches the socket");
+  add_option(*bulk_subcmd, "--rows", config.bulk.rows, "Rows of the region of one RAN function for one RIC")
+      ->capture_default_str()
+      ->check(CLI::Range(1U, 1024U));
+  add_option(*bulk_subcmd, "--row_kib", config.bulk.row_kib, "Largest indication message of a row, in KiB")
+      ->capture_default_str()
+      ->check(CLI::Range(1U, 65536U));
+  add_option(*bulk_subcmd,
+             "--row_retention_us",
+             config.bulk.row_retention_us,
+             "Shortest time in microseconds for which a written row keeps its octets")
+      ->capture_default_str()
+      ->check(CLI::Range(0U, 10000000U));
+  add_option(*bulk_subcmd, "--budget_mib", config.bulk.budget_mib, "Memory of all regions together, in MiB")
+      ->capture_default_str()
+      ->check(CLI::Range(1U, 65536U));
+  add_option(*bulk_subcmd,
+             "--token_lifetime_s",
+             config.bulk.token_lifetime_s,
+             "Time in seconds for which the token of an offer admits a connection")
+      ->capture_default_str()
+      ->check(CLI::Range(1U, 3600U));
 }

@@ -24,6 +24,10 @@ public:
   /// \param resp Packed E1SetupResponse PDU bytes.
   /// \param gnb_cu_up_id gNB-CU-UP identifier.
   virtual void on_e1_setup_complete(byte_buffer req, byte_buffer resp, gnb_cu_up_id_t gnb_cu_up_id) = 0;
+
+  /// \brief Invoked when the E1 TNL association to the CU-CP is lost, before the CU-UP sets it up again.
+  /// \param gnb_cu_up_id gNB-CU-UP identifier.
+  virtual void on_e1_connection_lost(gnb_cu_up_id_t gnb_cu_up_id) {}
 };
 
 } // namespace ocuup

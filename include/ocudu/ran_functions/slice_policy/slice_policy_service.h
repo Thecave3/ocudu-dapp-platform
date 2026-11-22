@@ -98,6 +98,24 @@ struct slice_policy_request {
   uint32_t validity_slots = 0;
 };
 
+/// \brief Limits of a member that a request replaced while another origin had set them.
+///
+/// The core applies the requests of every origin in the order of their slots: the last one applied to a member holds.
+/// The outcome of a request names the origins whose limits it replaced.
+struct slice_policy_override {
+  rrm_policy_member member;
+  /// Origin of the request whose limits were in force.
+  control_origin overridden;
+  /// Slot at which those limits were applied.
+  slot_time slot;
+};
+
+/// Returns a text that names an origin of a control: "E2 RIC <index>", "E3 dApp <identifier>" or "local".
+std::string describe_origin(const control_origin& origin);
+
+/// Returns a text that lists the overrides of an outcome, or an empty text when there is none.
+std::string describe_overrides(const std::vector<slice_policy_override>& overrides);
+
 /// Outcome of a request.
 struct slice_policy_outcome {
   control_status status = control_status::failed;
@@ -110,6 +128,8 @@ struct slice_policy_outcome {
   uint64_t slot_count = 0;
   /// UTC of the start of the decision of \c slot in nanoseconds since the Unix epoch, or zero.
   uint64_t utc_ns = 0;
+  /// Limits of other origins that the request replaced, in the cell of \c slot.
+  std::vector<slice_policy_override> overrides;
 };
 
 using slice_policy_completion = std::function<void(const slice_policy_outcome&)>;
@@ -162,6 +182,8 @@ struct slice_policy_change {
   std::vector<slice_policy_member_change> members;
   /// True while a request with a validity is in force after the change.
   bool override_in_force = false;
+  /// Origin of the last request that the change includes. Absent when the change is the end of a validity.
+  std::optional<control_origin> origin;
   /// Slot of the last outcome of the scheduler that the change includes.
   slot_time slot;
   uint64_t  slot_count = 0;

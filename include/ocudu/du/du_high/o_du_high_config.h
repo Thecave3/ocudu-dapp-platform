@@ -11,6 +11,7 @@
 namespace ocudu {
 
 class e2_du_metrics_interface;
+class e2_bulk_plane;
 class e2_connection_client;
 
 namespace fapi {
@@ -63,6 +64,8 @@ struct o_du_high_dependencies {
   /// Core of the KPM Monitor RAN function of the DU, which the E2 agent of the DU and the E3 agent of the node
   /// serve. Null if the node does not share it: an E2 agent that serves E2SM-KPM then creates its own.
   std::shared_ptr<du_kpm_function_core> kpm_core;
+  /// Bulk plane of the E2 agent for co-located Near-RT RICs. Null: every report travels in band.
+  std::shared_ptr<e2_bulk_plane> bulk_plane;
 };
 
 } // namespace odu

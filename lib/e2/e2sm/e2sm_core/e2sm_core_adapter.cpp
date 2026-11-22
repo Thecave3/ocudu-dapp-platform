@@ -45,8 +45,10 @@ cause_c to_e2ap_cause(control_status status)
 class e2sm_core_packer final : public e2sm_handler
 {
 public:
-  e2sm_core_packer(std::shared_ptr<ran_function_core> core_, ocudulog::basic_logger& logger_) :
-    core(std::move(core_)), logger(logger_)
+  e2sm_core_packer(std::shared_ptr<ran_function_core>  core_,
+                   ocudulog::basic_logger&             logger_,
+                   std::optional<std::vector<uint8_t>> announced_definition_ = std::nullopt) :
+    core(std::move(core_)), logger(logger_), announced_definition(std::move(announced_definition_))
   {
   }
 
@@ -111,7 +113,7 @@ public:
   asn1::unbounded_octstring<true> pack_ran_function_description() override
   {
     asn1::unbounded_octstring<true> description;
-    const auto&                     octets = core->definition().encoded;
+    const auto& octets = announced_definition.has_value() ? *announced_definition : core->definition().encoded;
     if (octets.empty() or not description.append(span<const uint8_t>(octets))) {
       logger.error("{}: Failed to pack the RAN function description", core->definition().short_name);
       description.clear();
@@ -124,6 +126,8 @@ public:
 private:
   std::shared_ptr<ran_function_core> core;
   ocudulog::basic_logger&            logger;
+  /// Definition that the agent announces instead of the one that the core encodes.
+  const std::optional<std::vector<uint8_t>> announced_definition;
 };
 
 /// \brief Report service of one subscribed action.
@@ -160,6 +164,9 @@ public:
     core_subscription.reset();
     sender         = std::move(sender_);
     shared->sender = sender.get();
+    // A RIC on the host may have asked for delivery by reference: the core then hands over reports up to a
+    // row of the bulk plane.
+    bulk = sender->bulk_delivery();
 
     subscription_request request;
     request.event_trigger     = event_trigger;
@@ -184,15 +191,22 @@ public:
   byte_buffer get_indication_header() override { return {}; }
 
   // See interface for documentation.
-  size_t maximum_report_bytes() const noexcept override { return e2sm_maximum_report_bytes; }
+  size_t maximum_report_bytes() const noexcept override
+  {
+    return bulk != nullptr ? bulk->maximum_report_bytes() : e2sm_maximum_report_bytes;
+  }
 
   // See interface for documentation.
   void on_report(const report& indication) noexcept override
   {
     // The age of the report, which decides whether it is still worth sending, starts here.
     auto produced = std::chrono::steady_clock::now();
-    auto header   = byte_buffer::create(indication.indication_header);
-    auto message  = byte_buffer::create(indication.indication_message);
+    if (bulk != nullptr) {
+      send_bulk(indication.indication_header, indication.indication_message, produced);
+      return;
+    }
+    auto header  = byte_buffer::create(indication.indication_header);
+    auto message = byte_buffer::create(indication.indication_message);
     if (not header.has_value() or not message.has_value()) {
       count_drop();
       return;
@@ -209,6 +223,36 @@ public:
   }
 
 private:
+  /// \brief Sends a report of an action that asked for delivery by reference.
+  ///
+  /// The indication message goes to a row of the bulk plane when it can; otherwise it travels in band, unless it
+  /// exceeds what one E2AP PDU carries.
+  void send_bulk(span<const uint8_t>                   ind_header,
+                 span<const uint8_t>                   ind_message,
+                 std::chrono::steady_clock::time_point produced) noexcept
+  {
+    e2sm_bulk_outcome outcome = bulk->deliver(ind_header, ind_message);
+    if (outcome.header.empty() or
+        (not outcome.by_reference and outcome.header.size() + ind_message.size() > e2sm_maximum_report_bytes)) {
+      count_drop();
+      return;
+    }
+    auto header  = byte_buffer::create(outcome.header);
+    auto message = outcome.by_reference ? expected<byte_buffer>(byte_buffer{}) : byte_buffer::create(ind_message);
+    if (not header.has_value() or not message.has_value()) {
+      count_drop();
+      return;
+    }
+    if (not e2_exec.defer(
+            [state = shared, hdr = std::move(header.value()), msg = std::move(message.value()), produced]() mutable {
+              if (state->sender != nullptr) {
+                state->sender->send_bulk_report_made_at(hdr, msg, produced);
+              }
+            })) {
+      count_drop();
+    }
+  }
+
   /// Counts a report that did not reach the E2 executor. The sender exists while the core may call the sink.
   void count_drop() noexcept
   {
@@ -235,6 +279,8 @@ private:
   const std::vector<uint8_t>              action_definition;
   std::shared_ptr<shared_state>           shared;
   std::unique_ptr<e2sm_indication_sender> sender;
+  /// Delivery by reference of the sender, or nullptr.
+  e2sm_bulk_delivery*                     bulk = nullptr;
   std::unique_ptr<subscription>           core_subscription;
 };
 
@@ -257,13 +303,14 @@ public:
 
   bool control_request_supported(const e2sm_ric_control_request& req) override
   {
-    return not req.ctrl_hdr_octets.empty() and core->authorises(origin(), 0);
+    return not req.ctrl_hdr_octets.empty() and core->authorises(origin(req.ric_index), 0);
   }
 
   async_task<e2sm_ric_control_response> execute_control_request(const e2sm_ric_control_request& req) override
   {
     return launch_async(
         [this,
+         ric    = req.ric_index,
          hdr    = req.ctrl_hdr_octets,
          msg    = req.ctrl_msg_octets,
          guard  = abandon_guard{std::make_shared<wait>()},
@@ -272,7 +319,7 @@ public:
           waiter = guard.state.get();
           {
             control_request request;
-            request.origin  = origin();
+            request.origin  = origin(ric);
             request.header  = hdr;
             request.message = msg;
             // The core answers during the call or later from its own thread. Either way the coroutine resumes on the E2
@@ -316,10 +363,12 @@ private:
     }
   };
 
-  static control_origin origin()
+  /// Returns the origin of a control of the Near-RT RIC of the given index among the RICs of the node.
+  static control_origin origin(unsigned ric_index)
   {
     control_origin result;
     result.interface = control_interface::e2;
+    result.peer      = ric_index;
     return result;
   }
 
@@ -331,6 +380,7 @@ private:
     response.ric_call_process_id_present = false;
     response.ric_ctrl_outcome_present    = not outcome.outcome.empty();
     response.ctrl_outcome_octets         = outcome.outcome;
+    response.detail                      = outcome.detail;
     if (not response.success) {
       response.cause = to_e2ap_cause(outcome.status);
     } else if (outcome.slot.valid()) {
@@ -422,12 +472,13 @@ private:
 
 } // namespace
 
-e2sm_module ocudu::create_e2sm_core_module(uint16_t                           ran_function_id,
-                                           std::shared_ptr<ran_function_core> core,
-                                           task_executor&                     e2_exec,
-                                           ocudulog::basic_logger&            logger)
+e2sm_module ocudu::create_e2sm_core_module(uint16_t                            ran_function_id,
+                                           std::shared_ptr<ran_function_core>  core,
+                                           task_executor&                      e2_exec,
+                                           ocudulog::basic_logger&             logger,
+                                           std::optional<std::vector<uint8_t>> announced_definition)
 {
-  auto        packer = std::make_unique<e2sm_core_packer>(core, logger);
+  auto        packer = std::make_unique<e2sm_core_packer>(core, logger, std::move(announced_definition));
   auto        iface  = std::make_unique<e2sm_core_impl>(logger, *packer, core, e2_exec);
   std::string oid    = core->definition().oid;
   return e2sm_module{ran_function_id, std::move(oid), std::move(packer), std::move(iface)};

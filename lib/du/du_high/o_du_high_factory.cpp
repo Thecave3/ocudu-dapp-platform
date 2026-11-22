@@ -258,7 +258,8 @@ std::unique_ptr<o_du_high> ocudu::odu::make_o_du_high(const o_du_high_config&  c
                         .llc_service                    = odu_dependencies.llc_service,
                         .slice_policy                   = odu_dependencies.slice_policy,
                         .kpm_core                       = odu_dependencies.kpm_core,
-                        .rc_node_info                   = rc_node_info});
+                        .rc_node_info                   = rc_node_info,
+                        .bulk_plane                     = odu_dependencies.bulk_plane});
   if (odu_dependencies.llc_service != nullptr) {
     odu->set_llc_service(odu_dependencies.llc_service,
                          std::make_unique<f1ap_llc_ue_id_resolver>(du_hi->get_f1ap_ue_id_translator()));

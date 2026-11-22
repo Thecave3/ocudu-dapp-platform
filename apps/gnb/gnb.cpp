@@ -626,23 +626,23 @@ int main(int argc, char** argv)
 
   // Instantiate E2AP client gateways.
   std::unique_ptr<e2_connection_client> e2_gw_du = create_e2_gateway_client(
-      generate_e2_client_gateway_config(o_du_app_unit->get_o_du_high_unit_config().e2_cfg.base_cfg,
-                                        *epoll_broker,
-                                        workers.get_du_high_executor_mapper().e2_rx_executor(),
-                                        *du_pcaps.e2ap,
-                                        E2_DU_PPID));
+      generate_e2_client_gateway_configs(o_du_app_unit->get_o_du_high_unit_config().e2_cfg.base_cfg,
+                                         *epoll_broker,
+                                         workers.get_du_high_executor_mapper().e2_rx_executor(),
+                                         *du_pcaps.e2ap,
+                                         E2_DU_PPID));
   std::unique_ptr<e2_connection_client> e2_gw_cu_cp = create_e2_gateway_client(
-      generate_e2_client_gateway_config(o_cu_cp_app_unit->get_o_cu_cp_unit_config().e2_cfg.base_config,
-                                        *epoll_broker,
-                                        workers.get_cu_cp_executor_mapper().e2_rx_executor(),
-                                        *cu_cp_dlt_pcaps.e2ap,
-                                        E2_CP_PPID));
+      generate_e2_client_gateway_configs(o_cu_cp_app_unit->get_o_cu_cp_unit_config().e2_cfg.base_config,
+                                         *epoll_broker,
+                                         workers.get_cu_cp_executor_mapper().e2_rx_executor(),
+                                         *cu_cp_dlt_pcaps.e2ap,
+                                         E2_CP_PPID));
   std::unique_ptr<e2_connection_client> e2_gw_cu_up = create_e2_gateway_client(
-      generate_e2_client_gateway_config(o_cu_up_app_unit->get_o_cu_up_unit_config().e2_cfg.base_config,
-                                        *epoll_broker,
-                                        workers.get_cu_up_executor_mapper().e2_rx_executor(),
-                                        *cu_up_dlt_pcaps.e2ap,
-                                        E2_UP_PPID));
+      generate_e2_client_gateway_configs(o_cu_up_app_unit->get_o_cu_up_unit_config().e2_cfg.base_config,
+                                         *epoll_broker,
+                                         workers.get_cu_up_executor_mapper().e2_rx_executor(),
+                                         *cu_up_dlt_pcaps.e2ap,
+                                         E2_UP_PPID));
 
   std::vector<ocucp::xnc_connection_gateway*> o_cucp_xnc_gws;
   for (auto& gw : xnc_gws) {

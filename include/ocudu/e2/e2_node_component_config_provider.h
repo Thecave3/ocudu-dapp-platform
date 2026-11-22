@@ -33,6 +33,13 @@ public:
 
   /// Sets the receiver of the configurations delivered after the first E2 Setup. It is called from the E2 executor.
   virtual void set_update_handler(update_handler handler) {}
+
+  /// Receiver of the removal of a node component after the first E2 Setup: its interface and identifier.
+  using removal_handler = std::function<void(e2_node_component_interface_type interface_type, e2_node_component_id id)>;
+
+  /// \brief Sets the receiver of the removals of node components after the first E2 Setup. It is called from the E2
+  /// executor.
+  virtual void set_removal_handler(removal_handler handler) {}
 };
 
 } // namespace ocudu

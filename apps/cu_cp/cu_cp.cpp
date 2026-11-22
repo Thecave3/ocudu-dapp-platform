@@ -358,11 +358,11 @@ int main(int argc, char** argv)
 
   // Instantiate E2AP client gateway.
   std::unique_ptr<e2_connection_client> e2_gw_cu_cp = create_e2_gateway_client(
-      generate_e2_client_gateway_config(o_cu_cp_app_unit->get_o_cu_cp_unit_config().e2_cfg.base_config,
-                                        *epoll_broker,
-                                        workers.get_cu_cp_executor_mapper().e2_rx_executor(),
-                                        *cu_cp_dlt_pcaps.e2ap,
-                                        E2_CP_PPID));
+      generate_e2_client_gateway_configs(o_cu_cp_app_unit->get_o_cu_cp_unit_config().e2_cfg.base_config,
+                                         *epoll_broker,
+                                         workers.get_cu_cp_executor_mapper().e2_rx_executor(),
+                                         *cu_cp_dlt_pcaps.e2ap,
+                                         E2_CP_PPID));
 
   // Create app-level resource usage service and metrics.
   auto app_resource_usage_service = app_services::build_app_resource_usage_service(

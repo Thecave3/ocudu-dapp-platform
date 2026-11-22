@@ -6,6 +6,7 @@
 #pragma once
 
 #include "../procedures/e2ap_indication_procedure.h"
+#include "e2_bulk_link.h"
 #include "ocudu/asn1/e2ap/e2ap.h"
 #include "ocudu/asn1/e2ap/e2ap_pdu_contents.h"
 #include "ocudu/asn1/e2sm/e2sm_kpm_ies.h"
@@ -18,7 +19,8 @@ namespace ocudu {
 class e2_subscription_manager_impl : public e2_subscription_manager
 {
 public:
-  explicit e2_subscription_manager_impl(e2sm_manager& e2sm_mngr_);
+  /// \param ric_index Index of the Near-RT RIC whose subscriptions the manager holds, which the counters state.
+  explicit e2_subscription_manager_impl(e2sm_manager& e2sm_mngr_, unsigned ric_index_ = 0);
   virtual ~e2_subscription_manager_impl() = default;
 
   void stop() override;
@@ -64,6 +66,12 @@ public:
 
   // See interface for documentation.
   void set_end_notifier(e2_subscription_end_notifier* notifier) override { end_notifier = notifier; }
+
+  // See interface for documentation.
+  std::vector<e2_subscription_record> list_subscriptions() const override;
+
+  /// Sets the link to the bulk plane through which the actions that ask for delivery by reference are served.
+  void set_bulk_link(e2_bulk_link* link) { bulk_link = link; }
 
   // See interface for documentation.
   e2_subscription_required_message handle_action_ended(const asn1::e2ap::ric_request_id_s& ric_request_id,
@@ -119,6 +127,14 @@ private:
   ocudulog::basic_logger&                                logger;
   /// Receiver of the ends of actions, if any.
   e2_subscription_end_notifier* end_notifier = nullptr;
+  /// Index of the Near-RT RIC of the subscriptions.
+  const unsigned ric_index;
+  /// Link to the bulk plane, or nullptr.
+  e2_bulk_link* bulk_link = nullptr;
+
+  /// Makes the sender of the indications of an action.
+  std::unique_ptr<e2sm_indication_sender>
+  make_sender(e2_message_notifier& notifier, const e2_subscription_info_t& info, const ric_action_t& action);
 };
 
 } // namespace ocudu

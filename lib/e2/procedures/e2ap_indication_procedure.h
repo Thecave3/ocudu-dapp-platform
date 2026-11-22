@@ -20,19 +20,24 @@ namespace ocudu {
 class e2ap_indication_sender final : public e2sm_indication_sender
 {
 public:
-  e2ap_indication_sender(e2_message_notifier&          notif_,
-                         const e2_subscription_info_t& subscription_info_,
-                         const ric_action_t&           action_,
-                         ocudulog::basic_logger&       logger_,
-                         e2_subscription_end_notifier* end_notifier_ = nullptr);
+  e2ap_indication_sender(e2_message_notifier&                notif_,
+                         const e2_subscription_info_t&       subscription_info_,
+                         const ric_action_t&                 action_,
+                         ocudulog::basic_logger&             logger_,
+                         e2_subscription_end_notifier*       end_notifier_ = nullptr,
+                         std::unique_ptr<e2sm_bulk_delivery> bulk_         = nullptr);
 
   // See interface for documentation.
   void send_report(const byte_buffer& ind_hdr, const byte_buffer& ind_msg) override;
   void send_report_made_at(const byte_buffer&                    ind_hdr,
                            const byte_buffer&                    ind_msg,
                            std::chrono::steady_clock::time_point produced) override;
-  void count_dropped() noexcept override;
-  void end_reports(const asn1::e2ap::cause_c& cause) noexcept override;
+  void                send_bulk_report_made_at(const byte_buffer&                    ind_hdr,
+                                               const byte_buffer&                    ind_msg,
+                                               std::chrono::steady_clock::time_point produced) override;
+  void                count_dropped() noexcept override;
+  void                end_reports(const asn1::e2ap::cause_c& cause) noexcept override;
+  e2sm_bulk_delivery* bulk_delivery() noexcept override { return bulk.get(); }
 
 private:
   e2_message_notifier&         notifier;
@@ -48,6 +53,8 @@ private:
   std::optional<std::chrono::steady_clock::time_point> last_produced;
   /// Smoothed interval between two reports of the action. Zero until two reports were made.
   std::chrono::microseconds period{0};
+  /// Delivery by reference of the action, or nullptr when the RIC did not ask for it.
+  std::unique_ptr<e2sm_bulk_delivery> bulk;
 };
 
 /// E2 INDICATION procedure will be used to send the measurement data to the RIC in response to the E2 SUBSCRIPTION

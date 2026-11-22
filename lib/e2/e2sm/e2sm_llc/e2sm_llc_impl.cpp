@@ -44,6 +44,9 @@ public:
     subscription.reset();
     sender         = std::move(sender_);
     shared->sender = sender.get();
+    // A RIC on the host may have asked for delivery by reference: the core then hands over reports up to a
+    // row of the bulk plane.
+    bulk = sender->bulk_delivery();
 
     llc::subscription_request request;
     request.event_trigger     = event_trigger;
@@ -67,15 +70,22 @@ public:
   byte_buffer get_indication_header() override { return {}; }
 
   // See interface for documentation.
-  size_t maximum_report_bytes() const noexcept override { return e2sm_maximum_report_bytes; }
+  size_t maximum_report_bytes() const noexcept override
+  {
+    return bulk != nullptr ? bulk->maximum_report_bytes() : e2sm_maximum_report_bytes;
+  }
 
   // See interface for documentation.
   void on_report(const llc::report& indication) noexcept override
   {
     // The age of the report, which decides whether it is still worth sending, starts here.
     auto produced = std::chrono::steady_clock::now();
-    auto header   = byte_buffer::create(indication.indication_header);
-    auto message  = byte_buffer::create(indication.indication_message);
+    if (bulk != nullptr) {
+      send_bulk(indication.indication_header, indication.indication_message, produced);
+      return;
+    }
+    auto header  = byte_buffer::create(indication.indication_header);
+    auto message = byte_buffer::create(indication.indication_message);
     if (not header.has_value() or not message.has_value()) {
       count_drop();
       return;
@@ -91,6 +101,36 @@ public:
   }
 
 private:
+  /// \brief Sends a report of an action that asked for delivery by reference.
+  ///
+  /// The indication message goes to a row of the bulk plane when it can; otherwise it travels in band, unless it
+  /// exceeds what one E2AP PDU carries.
+  void send_bulk(span<const uint8_t>                   ind_header,
+                 span<const uint8_t>                   ind_message,
+                 std::chrono::steady_clock::time_point produced) noexcept
+  {
+    e2sm_bulk_outcome outcome = bulk->deliver(ind_header, ind_message);
+    if (outcome.header.empty() or
+        (not outcome.by_reference and outcome.header.size() + ind_message.size() > e2sm_maximum_report_bytes)) {
+      count_drop();
+      return;
+    }
+    auto header  = byte_buffer::create(outcome.header);
+    auto message = outcome.by_reference ? expected<byte_buffer>(byte_buffer{}) : byte_buffer::create(ind_message);
+    if (not header.has_value() or not message.has_value()) {
+      count_drop();
+      return;
+    }
+    if (not e2_exec.defer(
+            [state = shared, hdr = std::move(header.value()), msg = std::move(message.value()), produced]() mutable {
+              if (state->sender != nullptr) {
+                state->sender->send_bulk_report_made_at(hdr, msg, produced);
+              }
+            })) {
+      count_drop();
+    }
+  }
+
   /// Counts a report that did not reach the E2 executor. The sender exists while the core may call the sink.
   void count_drop() noexcept
   {
@@ -113,6 +153,8 @@ private:
   const std::vector<uint8_t>              action_definition;
   std::shared_ptr<shared_state>           shared;
   std::unique_ptr<e2sm_indication_sender> sender;
+  /// Delivery by reference of the sender, or nullptr.
+  e2sm_bulk_delivery*                     bulk = nullptr;
   std::unique_ptr<llc::subscription>      subscription;
   /// Reports that did not reach the E2 executor.
   std::atomic<uint64_t> nof_dropped{0};
@@ -189,6 +231,7 @@ public:
   {
     return launch_async(
         [this,
+         ric     = req.ric_index,
          header  = req.ctrl_hdr_octets,
          message = req.ctrl_msg_octets,
          wait    = std::shared_ptr<manual_event<llc::control_outcome>>{},
@@ -198,7 +241,9 @@ public:
           wait = std::make_shared<manual_event<llc::control_outcome>>();
           {
             llc::control_request request;
-            request.controller = e2sm_llc_impl::ric_controller;
+            // Each RIC of the node is a controller of its own: a logical channel that one RIC delegated is not
+            // released or added by another.
+            request.controller = e2sm_llc_impl::controller_of(ric);
             request.header     = header;
             request.message    = message;
             // The outcome comes from the caller or from the control thread of the core. It reaches the wait through the
@@ -222,6 +267,8 @@ public:
           response.ric_call_process_id_present = false;
           response.success                     = outcome.success;
           response.ctrl_outcome_octets         = std::move(outcome.outcome);
+          // The audit says which controller holds what the control named.
+          response.detail = outcome.detail;
           if (not outcome.success) {
             response.cause = to_e2ap_cause(outcome.cause);
             logger.info("E2SM-LLC: control not executed: {}", outcome.detail);
@@ -242,14 +289,25 @@ e2sm_llc_impl::e2sm_llc_impl(ocudulog::basic_logger&           logger_,
                              e2sm_llc_asn1_packer&             packer_,
                              std::shared_ptr<llc::llc_service> service_,
                              task_executor&                    e2_exec_,
-                             bool                              control_enabled_) :
-  logger(logger_), packer(packer_), service(std::move(service_)), e2_exec(e2_exec_)
+                             bool                              control_enabled_,
+                             unsigned                          ric_index_) :
+  logger(logger_), packer(packer_), service(std::move(service_)), e2_exec(e2_exec_), ric_index(ric_index_)
 {
   // A function that executes no control has no control service: a RIC Control Request is then answered with a
   // failure, as for any function without the service.
   if (control_enabled_ and service->offers(llc::control_style::logical_channel_handling)) {
     control_service = std::make_unique<e2sm_llc_control_service>(logger, service, e2_exec);
   }
+}
+
+void e2sm_llc_impl::on_ric_disconnected()
+{
+  if (control_service == nullptr) {
+    return;
+  }
+  // The logical channels that the RIC held return to the scheduler of the DU at the next slot, rather than at the end
+  // of the watchdog, so that another controller may delegate them.
+  service->release_controller(controller_of(ric_index));
 }
 
 e2sm_handler& e2sm_llc_impl::get_e2sm_packer()

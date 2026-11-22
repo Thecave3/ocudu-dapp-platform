@@ -36,6 +36,11 @@ void f1c_disconnection_handling_procedure::operator()(coro_context<async_task<vo
     }
   }
 
+  // The F1 interface of the DU is gone until the next F1 Setup: an E2 node removes it from its components.
+  if (ctxt.params.f1ap.f1_setup_complete_notifier != nullptr) {
+    ctxt.params.f1ap.f1_setup_complete_notifier->on_f1_connection_lost(ctxt.params.ran.gnb_du_id);
+  }
+
   proc_logger.log_progress("DU activity was stopped. Attempting to re-establish F1-C connection..");
 
   // Attempt a new F1 setup connection.

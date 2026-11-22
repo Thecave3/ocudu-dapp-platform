@@ -28,6 +28,7 @@ public:
   async_task<std::vector<e2_node_component_config>> get_configs() override;
   void                                              on_timeout() override;
   void                                              set_update_handler(update_handler handler_) override;
+  void                                              set_removal_handler(removal_handler handler_) override;
 
   /// \brief Called by protocol adapters (from any thread); dispatches to e2_exec before storing.
   ///
@@ -42,6 +43,14 @@ public:
                byte_buffer                      resp,
                e2_node_component_id             component_id = {});
 
+  /// \brief Called by protocol adapters (from any thread) when a node component is gone: the TNL association of an F1,
+  /// E1, NG or Xn interface was removed or lost. Dispatches to e2_exec before touching state.
+  ///
+  /// The configuration of the component is no longer part of later E2 Setups. After the first E2 Setup the removal
+  /// goes to the removal handler, which sends it in an E2 Node Configuration Update. A component that the collector
+  /// does not know is ignored.
+  void remove(e2_node_component_interface_type iface_type, e2_node_component_id component_id);
+
 private:
   task_executor& e2_exec;
   size_t         expected;
@@ -54,6 +63,7 @@ private:
   /// Configurations in force, one per component.
   std::vector<e2_node_component_config>               current;
   update_handler                                      handler;
+  removal_handler                                     on_removal;
   manual_event<std::vector<e2_node_component_config>> event;
 };
 
