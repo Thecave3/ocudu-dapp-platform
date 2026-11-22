@@ -3,6 +3,7 @@
 
 #include "slot_cell_control_impl.h"
 #include "ocudu/instrumentation/seams/seam_records.h"
+#include "ocudu/ran/du_types.h"
 #include "ocudu/ran/resource_block.h"
 #include <thread>
 
@@ -68,6 +69,46 @@ bool is_well_formed(const slot_actuation& actuation) noexcept
       return schedule.period_slots == 0 or (schedule.period_slots <= 10240 and schedule.duration_slots != 0 and
                                             schedule.slot_offset < schedule.period_slots and
                                             schedule.duration_slots <= schedule.period_slots - schedule.slot_offset);
+    }
+    case slot_actuation_kind::lc_delegation: {
+      const lc_delegation_actuation& delegation = actuation.lc_delegation;
+      if (delegation.nof_ues > MAX_LC_DELEGATION_UES or (delegation.nof_ues == 0 and delegation.release_others == 0)) {
+        return false;
+      }
+      for (unsigned i = 0; i != delegation.nof_ues; ++i) {
+        // An SRB, and thus LCID 0, is never delegated.
+        const lc_delegation_entry& entry = delegation.ues[i];
+        if (entry.ue_index >= MAX_NOF_DU_UES or (entry.dl_lcids_to_add | entry.dl_lcids_to_release) == 0 or
+            ((entry.dl_lcids_to_add | entry.dl_lcids_to_release) & ~lc_delegation_entry::delegable_lcids) != 0 or
+            (entry.dl_lcids_to_add & entry.dl_lcids_to_release) != 0) {
+          return false;
+        }
+      }
+      return true;
+    }
+    case slot_actuation_kind::dl_grant_set: {
+      const dl_grant_set_actuation& set = actuation.dl_grant_set;
+      // The grants of a slot are kept by its count: the target states the slot without a doubt, and no validity.
+      if (set.nof_grants == 0 or set.nof_grants > MAX_SLOT_DL_GRANTS or actuation.validity_slots != 0 or
+          (target.kind == slot_target::kind_t::absolute and not target.has_hyper_sfn) or
+          (target.kind == slot_target::kind_t::relative and target.relative_slots >= SLOT_DL_GRANT_HORIZON)) {
+        return false;
+      }
+      for (unsigned i = 0; i != set.nof_grants; ++i) {
+        const slot_dl_grant& grant = set.grants[i];
+        if (grant.ue_index >= MAX_NOF_DU_UES or grant.dci_format > slot_dl_grant::format_1_1 or grant.mcs > 31 or
+            grant.rv > 3 or grant.time_resource > 15 or grant.nof_freq_resource_bits > 32 or grant.nof_lcs == 0 or
+            grant.nof_lcs > MAX_SLOT_DL_GRANT_LCS) {
+          return false;
+        }
+        for (unsigned lc = 0; lc != grant.nof_lcs; ++lc) {
+          // Only data radio bearers are delegated.
+          if (((lc_delegation_entry::delegable_lcids >> grant.lcs[lc].lcid) & 1U) == 0 or grant.lcs[lc].lcid > 32) {
+            return false;
+          }
+        }
+      }
+      return true;
     }
     default:
       return false;
@@ -185,6 +226,20 @@ slot_submit_result slot_cell_control_impl::submit(slot_mailbox_client_id client,
     return result;
   }
 
+  if (actuation.kind == slot_actuation_kind::dl_grant_set and dl_grants.load(std::memory_order_acquire) == nullptr) {
+    // The first grant set of the cell: its submitter, which is no radio thread, allocates the table of the grants.
+    std::lock_guard<std::mutex> lock(dl_grants_mutex);
+    if (dl_grants_storage == nullptr) {
+      try {
+        dl_grants_storage = std::make_unique<grant_table>();
+      } catch (...) {
+        result.status = slot_submit_status::mailbox_full;
+        return result;
+      }
+      dl_grants.store(dl_grants_storage.get(), std::memory_order_release);
+    }
+  }
+
   queued_actuation entry;
   entry.actuation = actuation;
   entry.client    = client;
@@ -207,6 +262,10 @@ slot_submit_result slot_cell_control_impl::submit(slot_mailbox_client_id client,
     }
     if (lead < static_cast<int64_t>(min_lead_slots.load(std::memory_order_relaxed))) {
       result.status = slot_submit_status::target_slot_missed;
+      return result;
+    }
+    if (actuation.kind == slot_actuation_kind::dl_grant_set and lead >= static_cast<int64_t>(SLOT_DL_GRANT_HORIZON)) {
+      result.status = slot_submit_status::invalid;
       return result;
     }
     entry.target_count       = now.slot_count + static_cast<uint64_t>(lead);
@@ -359,7 +418,19 @@ void slot_cell_control_impl::apply(const queued_actuation& entry,
                                    slot_actuation_handler& handler) noexcept
 {
   const slot_actuation& actuation = entry.actuation;
-  revert_state&         revert    = reverts[static_cast<unsigned>(actuation.kind)];
+  if (actuation.kind == slot_actuation_kind::lc_delegation) {
+    // The validity of a delegation belongs to the channels that it adds, and the scheduler keeps it with them: the
+    // state of the cell is not restored as a whole, which would undo the delegations of other UEs.
+    report(entry.client,
+           actuation.request_id,
+           actuation.kind,
+           handler.apply(actuation),
+           entry.target_count,
+           now_count,
+           monotonic_ns);
+    return;
+  }
+  revert_state& revert = reverts[static_cast<unsigned>(actuation.kind)];
 
   if (revert.active) {
     // The actuation in force will not be reverted on its own: this one replaces it.
@@ -458,6 +529,48 @@ void slot_cell_control_impl::apply_sensing(const slot_actuation& actuation, uint
       state.schedule_resumed.first_slot_count = std::max(schedule_baseline.first_slot_count, end_count);
     }
   });
+}
+
+bool slot_cell_control_impl::open_lc_control_records() noexcept
+{
+  if (lc_records.load(std::memory_order_acquire) != nullptr) {
+    return true;
+  }
+  try {
+    lc_records_storage = std::make_unique<lc_record_ring>();
+  } catch (...) {
+    return false;
+  }
+  lc_records.store(lc_records_storage.get(), std::memory_order_release);
+  return true;
+}
+
+size_t slot_cell_control_impl::poll_lc_control_records(span<slot_lc_control_record> records) noexcept
+{
+  lc_record_ring* ring = lc_records.load(std::memory_order_acquire);
+  if (ring == nullptr) {
+    return 0;
+  }
+  size_t count = 0;
+  while (count != records.size() and ring->try_pop(records[count])) {
+    ++count;
+  }
+  return count;
+}
+
+void slot_cell_control_impl::push_lc_control_record(slot_lc_control_record& record) noexcept
+{
+  lc_record_ring* ring = lc_records.load(std::memory_order_acquire);
+  if (ring == nullptr) {
+    return;
+  }
+  const uint32_t seq  = clock_seq.load(std::memory_order_relaxed);
+  record.slot         = to_slot_time(current_slot());
+  record.slot_count   = current_slot_count();
+  record.monotonic_ns = clock[seq & 1U].monotonic_ns.load(std::memory_order_relaxed);
+  if (not ring->try_push(record)) {
+    lc_records_lost.fetch_add(1, std::memory_order_relaxed);
+  }
 }
 
 bool slot_cell_control_impl::read_sensing_state(slot_sensing_state& state) const noexcept
@@ -559,8 +672,16 @@ void slot_cell_control_impl::run_mailbox(uint64_t monotonic_ns, slot_actuation_h
                monotonic_ns);
         continue;
       }
+      if (entry.actuation.kind == slot_actuation_kind::dl_grant_set) {
+        store_dl_grants(entry, now_count, monotonic_ns);
+        continue;
+      }
       insert_pending(entry, now_count, monotonic_ns);
     }
+  }
+
+  if (nof_grant_slots != 0) {
+    run_dl_grants(now_count, monotonic_ns, handler);
   }
 
   // Restore what the expired timed actuations replaced, before the actuations of this slot apply.
@@ -629,7 +750,7 @@ void slot_cell_control_impl::run_mailbox(uint64_t monotonic_ns, slot_actuation_h
   }
 
   // Keep the scheduler coming back while something waits for a later slot.
-  const bool waiting = nof_pending != 0 or revert_active;
+  const bool waiting = nof_pending != 0 or revert_active or nof_grant_slots != 0;
   if (waiting != ((reasons & attention_waiting) != 0)) {
     if (waiting) {
       attention.fetch_or(attention_waiting, std::memory_order_relaxed);
@@ -637,6 +758,97 @@ void slot_cell_control_impl::run_mailbox(uint64_t monotonic_ns, slot_actuation_h
       attention.fetch_and(~attention_waiting, std::memory_order_relaxed);
     }
   }
+}
+
+void slot_cell_control_impl::store_dl_grants(const queued_actuation& entry,
+                                             uint64_t                now_count,
+                                             uint64_t                monotonic_ns) noexcept
+{
+  const dl_grant_set_actuation& set    = entry.actuation.dl_grant_set;
+  grant_table*                  table  = dl_grants.load(std::memory_order_relaxed);
+  const auto                    refuse = [&](slot_actuation_result result) {
+    report(entry.client,
+           entry.actuation.request_id,
+           entry.actuation.kind,
+           result,
+           entry.target_count,
+           now_count,
+           monotonic_ns);
+  };
+  if (table == nullptr or entry.target_count - now_count >= SLOT_DL_GRANT_HORIZON) {
+    refuse(slot_actuation_result::discarded);
+    return;
+  }
+  if (nof_grant_slots == 0) {
+    // No earlier slot holds grants.
+    grant_checked_count = now_count == 0 ? 0 : now_count - 1;
+  }
+  grant_slot& slot = (*table)[entry.target_count % SLOT_DL_GRANT_HORIZON];
+  if (slot.slot_count != entry.target_count) {
+    slot.slot_count       = entry.target_count;
+    slot.nof_sets         = 0;
+    slot.batch.nof_grants = 0;
+    ++nof_grant_slots;
+  }
+  // A set joins the grants of its slot in full or not at all.
+  if (slot.batch.nof_grants + set.nof_grants > MAX_SLOT_DL_GRANTS) {
+    refuse(slot_actuation_result::discarded);
+    return;
+  }
+  slot.sets[slot.nof_sets++] = {entry.actuation.request_id, entry.client};
+  for (unsigned i = 0; i != set.nof_grants; ++i) {
+    slot_dl_grant_batch::entry& out = slot.batch.grants[slot.batch.nof_grants++];
+    out.grant                       = set.grants[i];
+    out.request_id                  = entry.actuation.request_id;
+    out.retx_grace_slots            = set.retx_grace_slots;
+  }
+}
+
+void slot_cell_control_impl::finish_grant_slot(grant_slot&           slot,
+                                               slot_actuation_result result,
+                                               uint64_t              now_count,
+                                               uint64_t              monotonic_ns) noexcept
+{
+  for (unsigned i = 0; i != slot.nof_sets; ++i) {
+    report(slot.sets[i].client,
+           slot.sets[i].request_id,
+           slot_actuation_kind::dl_grant_set,
+           result,
+           slot.slot_count,
+           now_count,
+           monotonic_ns);
+  }
+  slot.slot_count = grant_slot::no_slot;
+  slot.nof_sets   = 0;
+  --nof_grant_slots;
+}
+
+void slot_cell_control_impl::run_dl_grants(uint64_t                now_count,
+                                           uint64_t                monotonic_ns,
+                                           slot_actuation_handler& handler) noexcept
+{
+  grant_table& table = *dl_grants.load(std::memory_order_relaxed);
+  // The grants of a slot that the scheduler skipped are late. At most the slots of the horizon hold any.
+  uint64_t count = grant_checked_count + 1;
+  if (now_count - count > SLOT_DL_GRANT_HORIZON) {
+    count = now_count - SLOT_DL_GRANT_HORIZON;
+  }
+  for (; count < now_count; ++count) {
+    grant_slot& skipped = table[count % SLOT_DL_GRANT_HORIZON];
+    if (skipped.slot_count == count) {
+      finish_grant_slot(skipped, slot_actuation_result::target_slot_missed, now_count, monotonic_ns);
+    }
+  }
+  grant_checked_count = now_count;
+
+  grant_slot& slot = table[now_count % SLOT_DL_GRANT_HORIZON];
+  if (slot.slot_count != now_count) {
+    return;
+  }
+  // The scheduler takes the grants up in the decision of this slot. The batch stays in the table meanwhile: no set of
+  // a later slot uses this entry before the horizon has passed.
+  handler.apply_dl_grants(slot.batch);
+  finish_grant_slot(slot, slot_actuation_result::applied, now_count, monotonic_ns);
 }
 
 void slot_cell_control_impl::on_cell_stop() noexcept
@@ -671,6 +883,13 @@ void slot_cell_control_impl::on_cell_stop() noexcept
   }
   nof_pending  = 0;
   pending_free = ~uint64_t{0};
+  if (nof_grant_slots != 0) {
+    for (grant_slot& slot : *dl_grants.load(std::memory_order_relaxed)) {
+      if (slot.slot_count != grant_slot::no_slot) {
+        finish_grant_slot(slot, slot_actuation_result::discarded, now_count, monotonic_ns);
+      }
+    }
+  }
 
   // A pending restoration stays armed: it runs at the first slot after the cell restarts.
   bool revert_active = false;

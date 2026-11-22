@@ -7,6 +7,7 @@
 #include "../configured_grant/configured_grant_type1_sched_impl.h"
 #include "../configured_grant/configured_grant_type2_sched_impl.h"
 #include "../logging/cell_metrics_handler.h"
+#include "../slot_control/slot_cell_control_impl.h"
 #include "ocudu/instrumentation/seams/seam.h"
 
 using namespace ocudu;
@@ -200,6 +201,10 @@ void ue_scheduler_impl::run_slot_impl(slot_point sl_tx)
   // Update the state of every UE of the cell group. It also updates the state of the UEs of each of its cells.
   ue_db.slot_indication(sl_tx);
 
+  if (OCUDU_UNLIKELY(not ue_db.logical_channel_sys().dl_delegation_ends().empty())) {
+    report_dl_delegation_ends();
+  }
+
   for (auto& group_cell : cells) {
     du_cell_index_t cell_index = group_cell.cell_res_alloc->cfg.cell_index;
 
@@ -220,18 +225,207 @@ void ue_scheduler_impl::run_slot_impl(slot_point sl_tx)
     // Inject synthetic BSR for triggered UL grants due this slot.
     group_cell.trig_ul_sched.run_slot(sl_tx);
 
+    // Place the DL grants of external schedulers before the DU allocates for the logical channels that it serves.
+    const bool has_external_grants = OCUDU_UNLIKELY(group_cell.external_grants != nullptr);
+    if (has_external_grants) {
+      group_cell.run_external_dl_grants(sl_tx);
+    }
+
     // Run slice scheduler policies.
     run_sched_strategy(cell_index);
 
     // Post process sched results.
     post_process_results(cell_index, sl_tx);
+
+    if (has_external_grants) {
+      group_cell.report_external_dl_grants();
+    }
   }
+}
+
+void ue_scheduler_impl::cell_context::run_external_dl_grants(slot_point sl_tx)
+{
+  const du_cell_index_t cell_index = cell_res_alloc->cfg.cell_index;
+  const bool            late       = external_grants_slot != sl_tx;
+  for (unsigned i = 0; i != external_grants->nof_grants; ++i) {
+    const slot_dl_grant_batch::entry& entry  = external_grants->grants[i];
+    const slot_dl_grant&              grant  = entry.grant;
+    slot_dl_grant_result&             result = external_results[i];
+    result                                   = {};
+    result.grant_id                          = grant.grant_id;
+    result.ue_index                          = grant.ue_index;
+    result.nof_lcs                           = grant.nof_lcs;
+    for (unsigned lc = 0; lc != grant.nof_lcs; ++lc) {
+      result.lcs[lc].lcid = grant.lcs[lc].lcid;
+    }
+    if (late) {
+      // The cell group decided this slot before the grants of this cell were handed over.
+      result.status = slot_dl_grant_status::too_late;
+      continue;
+    }
+    result.status = slot_dl_grant_status::ue_unavailable;
+    ue* u         = parent.ue_db.find(to_du_ue_index(grant.ue_index));
+    if (u == nullptr or u->get_pcell().cell_index != cell_index) {
+      continue;
+    }
+    // The grant is placed for the UE in the slice of its first delegated logical channel.
+    std::optional<ran_slice_id_t> slice_id;
+    const uint64_t                delegated = u->logical_channels().delegated_dl_lcids();
+    for (unsigned lc = 0; lc != grant.nof_lcs and not slice_id.has_value(); ++lc) {
+      if (((delegated >> grant.lcs[lc].lcid) & 1U) != 0) {
+        slice_id = u->logical_channels().get_slice_id(uint_to_lcid(grant.lcs[lc].lcid));
+      }
+    }
+    if (delegated == 0 or not slice_id.has_value()) {
+      result.status = slot_dl_grant_status::not_delegated;
+      continue;
+    }
+    const slice_ue_repository& slice_ues = slice_sched.slice_ues(*slice_id);
+    if (not slice_ues.contains(u->ue_index)) {
+      continue;
+    }
+    intra_slice_sched.allocate_external_dl_grant(slice_ues[u->ue_index], grant, entry.retx_grace_slots, result);
+  }
+}
+
+/// Start and number of the RBs of an allocation. A bitmap of RBs is stated by its first RB and its number of RBs.
+static void fill_additional_rbs(slot_dl_additional_alloc& out, const pdsch_information& pdsch)
+{
+  out.start_symbol = static_cast<uint8_t>(pdsch.symbols.start());
+  out.nof_symbols  = static_cast<uint8_t>(pdsch.symbols.length());
+  if (pdsch.rbs.is_type1()) {
+    out.rb_start = static_cast<uint16_t>(pdsch.rbs.type1().start());
+    out.nof_rbs  = static_cast<uint16_t>(pdsch.rbs.type1().length());
+  } else {
+    const int first = pdsch.rbs.type0().find_lowest();
+    out.rb_start    = static_cast<uint16_t>(first < 0 ? 0 : first);
+    out.nof_rbs     = static_cast<uint16_t>(pdsch.rbs.type0().count());
+  }
+}
+
+void ue_scheduler_impl::cell_context::report_external_dl_grants()
+{
+  const slot_dl_grant_batch& batch = *external_grants;
+  external_grants                  = nullptr;
+  if (slot_ctrl == nullptr or not slot_ctrl->lc_control_records_armed()) {
+    return;
+  }
+
+  // What the DU allocated in the slot beside the grants: the PDSCHs of the common channels and of the UEs, per
+  // logical channel where the bytes are those of one.
+  slot_lc_control_record record;
+  record.kind                    = slot_lc_control_record_kind::dl_grant_outcome;
+  record.dl_grants               = {};
+  slot_dl_grant_outcome& outcome = record.dl_grants;
+  const auto             add     = [&outcome]() -> slot_dl_additional_alloc* {
+    if (outcome.nof_additional == MAX_SLOT_DL_ADDITIONAL_ALLOCS) {
+      outcome.additional_truncated = 1;
+      return nullptr;
+    }
+    slot_dl_additional_alloc* out = &outcome.additional[outcome.nof_additional++];
+    *out                          = {};
+    return out;
+  };
+  const auto add_common = [&add](const pdsch_information& pdsch) {
+    if (slot_dl_additional_alloc* out = add()) {
+      out->ue_index  = slot_dl_additional_alloc::no_ue;
+      out->nof_bytes = pdsch.codewords[0].tb_size_bytes.value();
+      fill_additional_rbs(*out, pdsch);
+    }
+  };
+  const auto dl_result = (*cell_res_alloc)[0].result_reader().dl();
+  for (const auto& sib : dl_result.sibs()) {
+    add_common(sib.pdsch_cfg);
+  }
+  for (const auto& rar : dl_result.rar_grants()) {
+    add_common(rar.pdsch_cfg);
+  }
+  for (const auto& paging : dl_result.paging_grants()) {
+    add_common(paging.pdsch_cfg);
+  }
+  for (const dl_msg_alloc& pdsch : dl_result.ue_grants()) {
+    // The PDSCH of an executed grant, by its UE and HARQ process.
+    const slot_dl_grant* external = nullptr;
+    for (unsigned i = 0; i != batch.nof_grants; ++i) {
+      if (external_results[i].status == slot_dl_grant_status::executed and
+          external_results[i].ue_index == pdsch.context.ue_index and
+          external_results[i].harq_id == pdsch.pdsch_cfg.harq_id) {
+        external = &batch.grants[i].grant;
+      }
+    }
+    if (pdsch.tb_list.empty()) {
+      // A retransmission carries no new bytes of a logical channel.
+      if (external == nullptr) {
+        if (slot_dl_additional_alloc* out = add()) {
+          out->ue_index  = static_cast<uint16_t>(pdsch.context.ue_index);
+          out->nof_bytes = pdsch.pdsch_cfg.codewords[0].tb_size_bytes.value();
+          fill_additional_rbs(*out, pdsch.pdsch_cfg);
+        }
+      }
+      continue;
+    }
+    for (const dl_msg_lc_info& lc : pdsch.tb_list[0].lc_chs_to_sched) {
+      const bool is_sdu = lc.lcid.is_sdu();
+      if (external != nullptr) {
+        // In the transport block of a grant, the bytes of the logical channels that the grant names are its own.
+        const auto* end   = external->lcs + external->nof_lcs;
+        const bool  named = is_sdu and std::any_of(external->lcs, end, [&lc](const slot_dl_grant_lc& granted) {
+                             return uint_to_lcid(granted.lcid) == lc.lcid.to_lcid();
+                           });
+        if (named) {
+          continue;
+        }
+      }
+      if (slot_dl_additional_alloc* out = add()) {
+        out->ue_index  = static_cast<uint16_t>(pdsch.context.ue_index);
+        out->nof_bytes = lc.sched_bytes;
+        if (is_sdu) {
+          out->lcid = static_cast<uint8_t>(lc.lcid.to_lcid());
+        } else {
+          fill_additional_rbs(*out, pdsch.pdsch_cfg);
+        }
+      }
+    }
+  }
+
+  // One record per set of grants, in the order of the batch. The grants of a set follow each other.
+  for (unsigned first = 0; first != batch.nof_grants;) {
+    outcome.request_id = batch.grants[first].request_id;
+    outcome.nof_grants = 0;
+    unsigned next      = first;
+    for (; next != batch.nof_grants and batch.grants[next].request_id == outcome.request_id; ++next) {
+      outcome.grants[outcome.nof_grants++] = external_results[next];
+    }
+    slot_ctrl->push_lc_control_record(record);
+    first = next;
+  }
+}
+
+void ue_scheduler_impl::report_dl_delegation_ends()
+{
+  for (const logical_channel_system::dl_delegation_end& ended : ue_db.logical_channel_sys().dl_delegation_ends()) {
+    logger.info("ue={}: Delegated DL logical channels {:#x} returned to the DU. Cause: {}",
+                ended.end.ue_index,
+                ended.end.dl_lcids,
+                ended.end.reason == slot_delegation_end_reason::validity_expired ? "validity expired"
+                : ended.end.reason == slot_delegation_end_reason::watchdog       ? "no grant of the external scheduler"
+                : ended.end.reason == slot_delegation_end_reason::reconfigured   ? "bearer removed"
+                                                                                 : "UE removed");
+    if (cells.contains(ended.cell_index) and cells[ended.cell_index].slot_ctrl != nullptr) {
+      slot_lc_control_record record;
+      record.kind           = slot_lc_control_record_kind::delegation_end;
+      record.delegation_end = ended.end;
+      cells[ended.cell_index].slot_ctrl->push_lc_control_record(record);
+    }
+  }
+  ue_db.logical_channel_sys().clear_dl_delegation_ends();
 }
 
 ue_scheduler_impl::cell_context::cell_context(ue_scheduler_impl&                        parent_,
                                               const ue_cell_scheduler_creation_request& params) :
   parent(parent_),
   cell_res_alloc(params.cell_res_alloc),
+  slot_ctrl(params.slot_ctrl),
   ue_cell_db(*params.ue_cell_db),
   fallback_sched(parent.expert_cfg,
                  params.cell_res_alloc->cfg,
@@ -321,7 +515,8 @@ void ue_scheduler_impl::cell_context::fill_lower_layers_snapshot(slot_point     
       slot_lower_layers_lc& lc_out = snapshot.lcs[snapshot.nof_lcs++];
       lc_out                       = {};
       lc_out.lcid                  = static_cast<uint8_t>(lc->lcid);
-      lc_out.pending_bytes         = channels.pending_bytes(lc->lcid);
+      // A delegated channel has no bytes for the scheduler of the DU; the report shows what waits in the RLC.
+      lc_out.pending_bytes = channels.pending_bytes(lc->lcid) + channels.delegated_pending_bytes(lc->lcid);
       if (lc->qos.has_value()) {
         lc_out.pdb_ms = static_cast<uint16_t>(std::min<unsigned>(lc->qos->qos.packet_delay_budget_ms, UINT16_MAX));
         lc_out.flags |= slot_lower_layers_lc::flag_pdb_valid;

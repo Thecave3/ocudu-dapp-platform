@@ -13,6 +13,8 @@
 #include "ocudu/mac/mac_pdu_format.h"
 #include "ocudu/ran/logical_channel/lcid_dl_sch.h"
 #include "ocudu/scheduler/result/pdsch_info.h"
+#include "ocudu/scheduler/slot_control/slot_actuation.h"
+#include "ocudu/scheduler/slot_control/slot_lc_control.h"
 #include "ocudu/support/math/exponential_averager.h"
 #include "ocudu/support/units.h"
 
@@ -304,10 +306,139 @@ public:
     return fallback_pending_ul_ues;
   }
 
+  /// Number of UEs that have DL logical channels delegated to an external scheduler.
+  unsigned nof_dl_delegated_ues() const { return nof_dl_delegations; }
+
+  /// DU UE index of the i-th UE with delegated DL logical channels.
+  du_ue_index_t dl_delegated_ue(unsigned i) const { return dl_delegations[i].ue_index; }
+
+  /// Delegated DL logical channels of the i-th UE with delegated channels. Bit \c i is set for LCID \c i.
+  uint64_t dl_delegated_lcids(unsigned i) const { return dl_delegations[i].lcids; }
+
+  /// Delegated DL logical channels of a UE that returned to the DU without an actuation that releases them.
+  struct dl_delegation_end {
+    /// Cell through which the channels were delegated.
+    du_cell_index_t     cell_index;
+    slot_delegation_end end;
+  };
+
+  /// \brief Returns true if a logical channel is delegated or the end of a delegation waits to be reported.
+  ///
+  /// It is the one test that a slot without delegations pays.
+  bool has_dl_delegation_work() const { return (nof_dl_delegations | nof_dl_delegation_ends) != 0; }
+
+  /// \brief Advances the time of the delegations to the given slot and returns to the DU the channels whose validity
+  /// or whose watchdog time expired.
+  void advance_dl_delegations(slot_point sl_tx);
+
+  /// Ends of delegations that wait to be reported.
+  span<const dl_delegation_end> dl_delegation_ends() const
+  {
+    return {dl_delegation_end_list.data(), nof_dl_delegation_ends};
+  }
+
+  /// Forgets the ends that wait to be reported.
+  void clear_dl_delegation_ends() { nof_dl_delegation_ends = 0; }
+
+  /// Restarts the watchdog time of the delegation of a UE.
+  void handle_dl_delegation_activity(du_ue_index_t ue_index)
+  {
+    if (dl_delegation_context* delegation = find_dl_delegation(ue_index)) {
+      delegation->last_activity = dl_delegation_clock;
+      refresh_dl_delegation_deadline(*delegation);
+    }
+  }
+
 private:
   friend class ue_logical_channel_repository;
   friend class ue_logical_channel_repository_view;
   static constexpr size_t MAX_RAN_SLICES_PER_UE = 8;
+
+  /// \brief DL logical channels of a UE that an external scheduler serves.
+  ///
+  /// The buffer state of a delegated channel that the scheduler sees is zero, thus no decision of the scheduler
+  /// selects the channel. The state that the RLC reports meanwhile is held here and handed back at the release.
+  struct dl_delegation_context {
+    /// Value of a time of the delegation clock that never comes.
+    static constexpr uint64_t no_deadline = std::numeric_limits<uint64_t>::max();
+
+    du_ue_index_t   ue_index   = INVALID_DU_UE_INDEX;
+    du_cell_index_t cell_index = INVALID_DU_CELL_INDEX;
+    soa::row_id     ue_rid{};
+    /// Bit \c i is set when the channel with LCID \c i is delegated.
+    uint64_t lcids = 0;
+    /// Last DL buffer state reported for each delegated channel, in bytes.
+    std::array<unsigned, MAX_NOF_RB_LCIDS> held_bytes{};
+    /// Time of the delegation clock at which each delegated channel returns to the DU, or \c no_deadline.
+    std::array<uint64_t, MAX_NOF_RB_LCIDS> release_at{};
+    /// Slots without a grant of the external scheduler after which every channel returns to the DU, or zero.
+    uint64_t watchdog_slots = 0;
+    /// Time of the delegation clock of the last grant of the external scheduler, or of the delegation.
+    uint64_t last_activity = 0;
+    /// Earliest time of the delegation clock at which a channel returns to the DU.
+    uint64_t next_deadline = no_deadline;
+  };
+
+  dl_delegation_context* find_dl_delegation(du_ue_index_t ue_index)
+  {
+    for (unsigned i = 0; i != nof_dl_delegations; ++i) {
+      if (dl_delegations[i].ue_index == ue_index) {
+        return &dl_delegations[i];
+      }
+    }
+    return nullptr;
+  }
+  const dl_delegation_context* find_dl_delegation(du_ue_index_t ue_index) const
+  {
+    return const_cast<logical_channel_system*>(this)->find_dl_delegation(ue_index);
+  }
+
+  /// \brief Sets the DL logical channels of a UE that an external scheduler serves.
+  /// \return The delegated channels of the UE: those requested that are configured data radio bearers.
+  uint64_t set_dl_delegation(soa::row_id ue_rid, uint64_t lcids);
+
+  /// \brief Returns true if the given DL logical channels of a UE can all join its delegated set: each is a configured
+  /// data radio bearer.
+  bool can_delegate_dl(soa::row_id ue_rid, uint64_t lcids) const;
+
+  /// \brief Adds DL logical channels to the delegated set of a UE and releases others, in the given slot.
+  ///
+  /// The channels to add are configured data radio bearers of the UE and the table of delegated UEs has room.
+  /// \param[in] validity_slots Slots after which the added channels return to the DU, or zero.
+  /// \param[in] watchdog_slots Slots without a grant of the external scheduler after which the channels of the UE
+  ///                           return to the DU, or zero.
+  void change_dl_delegation(soa::row_id     ue_rid,
+                            du_cell_index_t cell_index,
+                            slot_point      sl_tx,
+                            uint64_t        add,
+                            uint64_t        release,
+                            uint32_t        validity_slots,
+                            uint32_t        watchdog_slots);
+
+  /// Releases the delegated channels of a UE that its configuration no longer holds.
+  void drop_removed_dl_delegations(soa::row_id ue_rid);
+
+  /// \brief Takes bytes of a delegated DL logical channel of a UE for a MAC SDU of a grant of the external scheduler.
+  /// \param[out] subpdu    Logical channel and size of the MAC SDU.
+  /// \param[in]  sdu_bytes Bytes that the grant gives the logical channel, MAC subheader not included.
+  /// \param[in]  rem_bytes Bytes left in the transport block.
+  /// \return The bytes of the transport block that the MAC SDU and its subheader take. Zero if the channel is not
+  /// delegated, has no bytes waiting, or the transport block has no room for it.
+  unsigned allocate_delegated_mac_sdu(soa::row_id     ue_rid,
+                                      dl_msg_lc_info& subpdu,
+                                      lcid_t          lcid,
+                                      unsigned        sdu_bytes,
+                                      unsigned        rem_bytes);
+
+  /// Moves the delegation clock to the given slot.
+  void sync_dl_delegation_clock(slot_point sl_tx);
+
+  /// Recomputes the earliest time at which a channel of a delegation returns to the DU.
+  void refresh_dl_delegation_deadline(dl_delegation_context& delegation);
+
+  /// Records the end of the delegation of channels of a UE, to be reported.
+  void
+  add_dl_delegation_end(const dl_delegation_context& delegation, uint64_t lcids, slot_delegation_end_reason reason);
 
   /// Information relative to a slice of the scheduler.
   struct ran_slice_context {
@@ -457,6 +588,20 @@ private:
 
   /// \brief Returns the next highest priority LCID. The prioritization policy is implementation-defined.
   lcid_t get_max_prio_lcid(const const_ue_row& ue_row) const;
+
+  /// UEs with delegated DL logical channels. The first \c nof_dl_delegations entries are in use.
+  std::array<dl_delegation_context, MAX_LC_DELEGATION_UES> dl_delegations;
+  /// Zero unless a logical channel is delegated: the one value that the buffer state updates test.
+  unsigned nof_dl_delegations = 0;
+  /// Number of entries of \c dl_delegation_end_list in use.
+  unsigned nof_dl_delegation_ends = 0;
+  /// Slots that the scheduler decided while a channel was delegated. The deadlines of the delegations refer to it.
+  uint64_t dl_delegation_clock = 0;
+  /// Slot of \c dl_delegation_clock.
+  slot_point dl_delegation_slot;
+  /// Ends of delegations that wait to be reported. Ends beyond its capacity are counted and not reported.
+  std::array<dl_delegation_end, 2 * MAX_LC_DELEGATION_UES> dl_delegation_end_list;
+  uint64_t                                                 nof_dropped_dl_delegation_ends = 0;
 
   /// Bitset of configured UEs.
   bounded_bitset<MAX_NOF_DU_UES> configured_ues;
@@ -834,6 +979,73 @@ public:
   {
     auto rid = parent->lc_mapper.find_row_id(ue_index, lcid);
     return rid.has_value() ? parent->dl_pending_bytes(*rid) : 0;
+  }
+
+  /// \brief Sets the DL logical channels of the UE that an external scheduler serves instead of the DU.
+  /// \param[in] lcids Bit \c i is set for LCID \c i. Zero releases all channels.
+  /// \return The delegated channels of the UE: those requested that are configured data radio bearers.
+  uint64_t set_delegated_dl_lcids(uint64_t lcids) { return parent->set_dl_delegation(ue_row_id, lcids); }
+
+  /// \brief Takes bytes of a delegated DL logical channel for a MAC SDU of a grant of the external scheduler.
+  /// \return The bytes of the transport block that the MAC SDU and its subheader take, or zero.
+  unsigned allocate_delegated_mac_sdu(dl_msg_lc_info& subpdu, lcid_t lcid, unsigned sdu_bytes, unsigned rem_bytes)
+  {
+    return parent->allocate_delegated_mac_sdu(ue_row_id, subpdu, lcid, sdu_bytes, rem_bytes);
+  }
+
+  /// Returns true if DL data of a signalling radio bearer or a MAC control element waits for the UE.
+  bool has_pending_dl_signalling() const
+  {
+    if (has_pending_ces()) {
+      return true;
+    }
+    for (const lcid_t lcid : {LCID_SRB0, LCID_SRB1, LCID_SRB2, LCID_SRB3}) {
+      if (has_pending_bytes(lcid)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /// Returns true if the given DL logical channels can all join the delegated set of the UE.
+  bool can_delegate_dl_lcids(uint64_t lcids) const { return parent->can_delegate_dl(ue_row_id, lcids); }
+
+  /// \brief Adds DL logical channels to the delegated set of the UE and releases others, in the given slot.
+  ///
+  /// The added channels return to the DU after \c validity_slots, and every channel of the UE after
+  /// \c watchdog_slots without a grant of the external scheduler; zero keeps them.
+  /// \remark \c can_delegate_dl_lcids() holds for the channels to add.
+  void change_delegated_dl_lcids(du_cell_index_t cell_index,
+                                 slot_point      sl_tx,
+                                 uint64_t        add,
+                                 uint64_t        release,
+                                 uint32_t        validity_slots,
+                                 uint32_t        watchdog_slots)
+  {
+    parent->change_dl_delegation(ue_row_id, cell_index, sl_tx, add, release, validity_slots, watchdog_slots);
+  }
+
+  /// Delegated DL logical channels of the UE. Bit \c i is set for LCID \c i.
+  uint64_t delegated_dl_lcids() const
+  {
+    if (OCUDU_LIKELY(parent->nof_dl_delegations == 0)) {
+      return 0;
+    }
+    const auto* delegation = parent->find_dl_delegation(ue_index);
+    return delegation != nullptr ? delegation->lcids : 0;
+  }
+
+  /// \brief DL pending bytes of a logical channel that the DU holds back while the channel is delegated (MAC
+  /// subheader included). Zero for a channel that is not delegated.
+  unsigned delegated_pending_bytes(lcid_t lcid) const
+  {
+    if (OCUDU_LIKELY(parent->nof_dl_delegations == 0)) {
+      return 0;
+    }
+    const auto* delegation = parent->find_dl_delegation(ue_index);
+    return delegation != nullptr and ((delegation->lcids >> lcid) & 1U) != 0
+               ? get_mac_sdu_required_bytes(delegation->held_bytes[lcid])
+               : 0;
   }
 
   /// \brief Last UL buffer status for given LCG-ID (MAC subheader included).

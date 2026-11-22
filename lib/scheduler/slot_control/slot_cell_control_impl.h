@@ -14,14 +14,33 @@
 
 namespace ocudu {
 
+/// DL grants of external schedulers that a cell holds for one slot, in the order of their arrival.
+struct slot_dl_grant_batch {
+  struct entry {
+    slot_dl_grant grant;
+    /// Request identifier of the actuation that carried the grant.
+    uint64_t request_id;
+    /// Slots after the HARQ-ACK of the grant during which its retransmission is left to the external scheduler.
+    uint32_t retx_grace_slots;
+  };
+
+  unsigned nof_grants = 0;
+  entry    grants[MAX_SLOT_DL_GRANTS];
+};
+
 /// Scheduler-side executor of the actuations of a cell. Called by the scheduler thread only.
 class slot_actuation_handler
 {
 public:
   virtual ~slot_actuation_handler() = default;
 
+  /// \brief Hands over the DL grants of external schedulers for the slot that the scheduler starts to decide.
+  ///
+  /// The batch stays valid until the scheduler starts the next slot.
+  virtual void apply_dl_grants(const slot_dl_grant_batch& batch) noexcept { static_cast<void>(batch); }
+
   /// Applies an actuation to the cell.
-  /// \return \c applied or \c applied_partially.
+  /// \return \c applied, \c applied_partially, or \c discarded when nothing was applied.
   virtual slot_actuation_result apply(const slot_actuation& actuation) noexcept = 0;
 
   /// Writes into \c baseline the actuation that restores the state that actuations of the given kind change.
@@ -101,6 +120,12 @@ public:
   bool     set_actor(slot_actor& actor, const slot_actor_config& config) noexcept override;
   void     clear_actor() noexcept override;
   slot_actor_stats actor_stats() const noexcept override;
+  bool             open_lc_control_records() noexcept override;
+  size_t           poll_lc_control_records(span<slot_lc_control_record> records) noexcept override;
+  uint64_t         nof_lost_lc_control_records() const noexcept override
+  {
+    return lc_records_lost.load(std::memory_order_relaxed);
+  }
   bool             read_sensing_state(slot_sensing_state& state) const noexcept override;
   bool             mark_quiet_prbs(slot_point                         transmission_slot,
                                    const dapp::sensing_slot_schedule& configured,
@@ -136,6 +161,15 @@ public:
   void report_refused(slot_mailbox_client_id    client,
                       const slot_actuation&     actuation,
                       const slot_submit_result& result) noexcept;
+
+  /// Returns true if the records of the logical channel control have a reader. For the scheduler thread.
+  bool lc_control_records_armed() const noexcept { return lc_records.load(std::memory_order_relaxed) != nullptr; }
+
+  /// \brief Writes a record of the logical channel control, stamped with the slot that the scheduler last started.
+  ///
+  /// For the scheduler thread of the cell. The record is dropped and counted when the reader is too slow, and dropped
+  /// when there is no reader.
+  void push_lc_control_record(slot_lc_control_record& record) noexcept;
 
   /// Returns true if the snapshot of the slot has a reader.
   bool snapshot_armed() const noexcept { return snapshot_readers.load(std::memory_order_relaxed) != 0; }
@@ -196,12 +230,29 @@ private:
   /// [Implementation-defined] Capacity of the outcome ring of a client.
   static constexpr size_t outcome_ring_size = 128;
   /// Number of kinds of actuations, plus one because the kinds start at one.
-  static constexpr unsigned nof_kinds = 4;
+  static constexpr unsigned nof_kinds = 6;
 
   /// Bits of \c attention.
   static constexpr uint32_t attention_submitted = 1U << 0U;
   static constexpr uint32_t attention_waiting   = 1U << 1U;
   static constexpr uint32_t attention_actor     = 1U << 2U;
+
+  /// DL grants of external schedulers for one slot, with the sets that they came in.
+  struct grant_slot {
+    struct set_info {
+      uint64_t               request_id;
+      slot_mailbox_client_id client;
+    };
+
+    /// Value of \c slot_count of an entry that holds nothing.
+    static constexpr uint64_t no_slot = ~uint64_t{0};
+
+    uint64_t            slot_count = no_slot;
+    unsigned            nof_sets   = 0;
+    set_info            sets[MAX_SLOT_DL_GRANTS];
+    slot_dl_grant_batch batch;
+  };
+  using grant_table = std::array<grant_slot, SLOT_DL_GRANT_HORIZON>;
 
   /// Actuation with its resolved target.
   struct queued_actuation {
@@ -270,6 +321,13 @@ private:
               uint64_t               now_count,
               uint64_t               monotonic_ns) noexcept;
   void emit_outcome_record(const slot_actuation_outcome& outcome, slot_mailbox_client_id client) const noexcept;
+  /// Keeps the grants of a set for their slot, or reports why the cell does not.
+  void store_dl_grants(const queued_actuation& entry, uint64_t now_count, uint64_t monotonic_ns) noexcept;
+  /// Hands the grants of the slot to the scheduler, and reports the sets whose slot the scheduler skipped.
+  void run_dl_grants(uint64_t now_count, uint64_t monotonic_ns, slot_actuation_handler& handler) noexcept;
+  /// Reports one result for every set of a slot and empties the slot.
+  void
+  finish_grant_slot(grant_slot& slot, slot_actuation_result result, uint64_t now_count, uint64_t monotonic_ns) noexcept;
   /// Part of \c mark_quiet_prbs() for a cell in whose slots an entry of the sensing state may hold. Kept out of line
   /// so that the short path of a cell without one stays short.
   [[gnu::noinline]] bool mark_quiet_prbs_in_use(slot_point                         transmission_slot,
@@ -362,6 +420,16 @@ private:
   std::atomic<uint64_t>                         lower_layers_seq{0};
   std::unique_ptr<slot_lower_layers_snapshot[]> lower_layers_snapshots;
 
+  /// [Implementation-defined] Capacity of the ring of records of the logical channel control.
+  static constexpr size_t lc_record_ring_size = 128;
+  using lc_record_ring                        = detail::slot_spsc_ring<slot_lc_control_record, lc_record_ring_size>;
+
+  /// Ring of records of the logical channel control, or null while the cell has no reader of them. The reader
+  /// allocates it once and the cell keeps it.
+  std::atomic<lc_record_ring*>    lc_records{nullptr};
+  std::unique_ptr<lc_record_ring> lc_records_storage;
+  std::atomic<uint64_t>           lc_records_lost{0};
+
   /// Mailbox state shared with the submitters.
   std::atomic<uint32_t> min_lead_slots{1};
   std::atomic<uint32_t> ul_grant_lead{0};
@@ -379,6 +447,16 @@ private:
   /// Bit \c i is set when entry \c i of \c pending is free.
   uint64_t                            pending_free = ~uint64_t{0};
   std::array<revert_state, nof_kinds> reverts;
+
+  /// \brief DL grants of external schedulers by slot: the grants of the slot with count \c n are in entry \c n modulo
+  /// the horizon. Null until the first grant set is submitted; the submitter allocates it and the cell keeps it.
+  std::atomic<grant_table*>    dl_grants{nullptr};
+  std::unique_ptr<grant_table> dl_grants_storage;
+  std::mutex                   dl_grants_mutex;
+  /// Number of entries of the table that hold grants, and count of the last slot whose entry was looked at. Owned by
+  /// the scheduler thread.
+  unsigned nof_grant_slots     = 0;
+  uint64_t grant_checked_count = 0;
 
   /// Sensing state that the actuations of the kinds quiet_window and sensing_schedule set. The scheduler thread
   /// writes it between two increments of \c sensing_seq, which is odd during a write.

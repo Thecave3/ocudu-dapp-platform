@@ -27,6 +27,8 @@ class ra_ue_repository;
 class srs_scheduler;
 class uci_scheduler_impl;
 class ue_cell_repository;
+class slot_cell_control_impl;
+struct slot_dl_grant_batch;
 
 /// Request to create a new cell handler in the UE scheduler.
 struct ue_cell_scheduler_creation_request {
@@ -53,6 +55,8 @@ struct ue_cell_scheduler_creation_request {
   ra_ue_repository* ra_ue_repo;
   /// Repository of the UEs configured in the cell.
   ue_cell_repository* ue_cell_db;
+  /// Slot control of the cell, or nullptr.
+  slot_cell_control_impl* slot_ctrl = nullptr;
 };
 
 /// Handler of UE grant scheduling for a given cell.
@@ -78,6 +82,11 @@ public:
 
   /// Fills the UE and logical channel lists of the lower layers snapshot of a slot that the cell completed.
   virtual void fill_lower_layers_snapshot(slot_point sl_tx, slot_lower_layers_snapshot& snapshot) = 0;
+
+  /// \brief Hands over the DL grants of external schedulers for the slot that the cell starts to decide.
+  ///
+  /// The batch stays valid until the cell starts its next slot.
+  virtual void set_external_dl_grants(const slot_dl_grant_batch& batch, slot_point sl_tx) = 0;
 
   /// Writes the RB limits of the configured slices of the cell.
   virtual void capture_slice_allocation(slice_allocation_actuation& allocation) const = 0;

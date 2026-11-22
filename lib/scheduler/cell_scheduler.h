@@ -106,6 +106,7 @@ private:
   // See slot_actuation_handler for documentation.
   slot_actuation_result apply(const slot_actuation& actuation) noexcept override;
   void                  capture(slot_actuation_kind kind, slot_actuation& baseline) noexcept override;
+  void                  apply_dl_grants(const slot_dl_grant_batch& batch) noexcept override;
 
   /// Writes the snapshot of the slot that the scheduler completed.
   void write_slot_snapshot(slot_point                            sl_tx,

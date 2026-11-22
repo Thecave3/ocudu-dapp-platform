@@ -42,6 +42,16 @@ public:
   /// Schedule UL grants for a given slice candidate.
   void ul_sched(ul_ran_slice_candidate slice, scheduler_policy& ul_policy);
 
+  /// \brief Places a DL grant of an external scheduler in the slot, before the DL grants of the slices.
+  /// \param[in]  u                UE of the grant, in the slice of its first delegated logical channel.
+  /// \param[in]  grant            Grant, as the external scheduler stated it.
+  /// \param[in]  retx_grace_slots Slots after the HARQ-ACK during which the retransmission is left to that scheduler.
+  /// \param[out] result           What the scheduler did with the grant.
+  void allocate_external_dl_grant(const slice_ue&       u,
+                                  const slot_dl_grant&  grant,
+                                  unsigned              retx_grace_slots,
+                                  slot_dl_grant_result& result);
+
 private:
   /// Context for a given slice scheduling.
   struct slice_ue_group_scheduler {

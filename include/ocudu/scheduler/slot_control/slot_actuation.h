@@ -4,6 +4,7 @@
 #pragma once
 
 #include "ocudu/ran/slot_target.h"
+#include "ocudu/scheduler/slot_control/slot_lc_control.h"
 #include "ocudu/scheduler/slot_control/slot_sensing.h"
 #include "ocudu/scheduler/slot_control/slot_time.h"
 #include <cstdint>
@@ -18,6 +19,10 @@ enum class slot_actuation_kind : uint8_t {
   quiet_window = 2,
   /// Periodic uplink slots kept free of new PUSCH.
   sensing_schedule = 3,
+  /// DL logical channels of UEs that an external scheduler serves instead of the DU.
+  lc_delegation = 4,
+  /// DL grants of an external scheduler for the delegated logical channels, for one slot.
+  dl_grant_set = 5,
 };
 
 /// [Implementation-defined] Largest number of slices that one slice allocation actuation changes.
@@ -78,6 +83,72 @@ struct sensing_schedule_actuation {
   uint16_t owner;
 };
 
+/// [Implementation-defined] Largest number of UEs of a cell that have delegated logical channels at one time, and
+/// largest number of UEs that one delegation actuation names.
+constexpr unsigned MAX_LC_DELEGATION_UES = 16;
+
+/// DL logical channels of one UE that are delegated to an external scheduler.
+struct lc_delegation_entry {
+  /// LCIDs that can be delegated: the data radio bearers, LCID 4 to 32. An SRB is never delegated.
+  static constexpr uint64_t delegable_lcids = 0x1fffffff0ULL;
+
+  /// DU UE index.
+  uint16_t ue_index;
+  uint16_t reserved;
+  uint32_t reserved2;
+  /// Bit \c i is set when the DL logical channel with LCID \c i becomes delegated.
+  uint64_t dl_lcids_to_add;
+  /// Bit \c i is set when the DL logical channel with LCID \c i is released. Releasing a channel that is not
+  /// delegated changes nothing. No channel is in both sets.
+  uint64_t dl_lcids_to_release;
+};
+
+/// \brief DL logical channels that the scheduler of the DU stops serving, per UE (O-RAN E2SM-LLC, clause 8.3.25).
+///
+/// The channels to add join the delegated set of a named UE and the channels to release leave it. From the slot at
+/// which the actuation is applied, the scheduler allocates no new DL bytes to a delegated channel. Nothing else serves
+/// the channel unless an external scheduler grants for it.
+///
+/// The actuation is applied in full or not at all: when it names a UE that the cell does not have, a channel to add
+/// that is not a configured data radio bearer of its UE, or more UEs than the cell can hold, the outcome is
+/// \c discarded and no channel changes hands.
+///
+/// The validity of the actuation is that of the channels that it adds: each returns to the DU that many slots after
+/// the application, unless a later actuation releases it or adds it anew. It does not restore earlier state of the
+/// cell, and an actuation for one UE does not touch the validity of the channels of another.
+struct lc_delegation_actuation {
+  uint32_t nof_ues;
+  /// When nonzero, the UEs of the cell that the actuation does not name are released.
+  uint32_t release_others;
+  /// \brief Number of slots without a grant of the external scheduler after which the delegated channels of a named UE
+  /// return to the DU. Zero keeps them.
+  ///
+  /// The count starts at the application and restarts with every grant of the external scheduler for the UE that the
+  /// scheduler executes.
+  uint32_t            watchdog_slots;
+  uint32_t            reserved;
+  lc_delegation_entry ues[MAX_LC_DELEGATION_UES];
+};
+
+/// \brief DL grants of an external scheduler for one slot of a cell (O-RAN E2SM-LLC, clause 8.3.26).
+///
+/// The scheduler tries each grant in the decision of the target slot, before its own UE allocations, and places it
+/// when the grant is valid against the state of the slot. A grant that is not valid is skipped with its cause; the
+/// scheduler alters no grant. The grants carry bytes of delegated logical channels only.
+///
+/// The target of the actuation is absolute with its hyper frame, or relative, and at most \c SLOT_DL_GRANT_HORIZON
+/// slots ahead. The actuation has no validity. The cell keeps the grants of the sets of a slot in the order of their
+/// arrival, up to \c MAX_SLOT_DL_GRANTS; the others are answered with \c slot_dl_grant_status::too_many_grants. The
+/// outcome of the actuation says that the grants reached the scheduler at their slot; what the scheduler did with
+/// each is a record of the logical channel control of the cell.
+struct dl_grant_set_actuation {
+  uint32_t nof_grants;
+  /// \brief Number of slots after the HARQ-ACK of a transport block of these grants during which the scheduler of the
+  /// DU leaves its retransmission to the external scheduler. After them the DU retransmits the block itself.
+  uint32_t      retx_grace_slots;
+  slot_dl_grant grants[MAX_SLOT_DL_GRANTS];
+};
+
 /// \brief Typed control that the scheduler applies at the start of the decision of a target slot.
 ///
 /// Plain data. The submitter validates it against the static limits before it reaches the scheduler thread.
@@ -93,6 +164,8 @@ struct slot_actuation {
     slice_allocation_actuation slice_allocation;
     quiet_window_actuation     quiet_window;
     sensing_schedule_actuation sensing_schedule;
+    lc_delegation_actuation    lc_delegation;
+    dl_grant_set_actuation     dl_grant_set;
   };
 
   slot_actuation() : slice_allocation{} {}
@@ -110,7 +183,8 @@ enum class slot_actuation_result : uint8_t {
   reverted,
   /// A later actuation of the same kind replaced this one before its validity expired.
   superseded,
-  /// The scheduler dropped the actuation: its pending list was full or the cell stopped.
+  /// The scheduler dropped the actuation: its pending list was full, the cell stopped, or the actuation is of a kind
+  /// that applies in full or not at all and names an object that the cell does not have. Nothing was applied.
   discarded
 };
 

@@ -53,6 +53,9 @@ public:
   const slice_rrm_policy_config& slice_config(ran_slice_id_t id) const { return slices[id.value()].inst.cfg; }
   scheduler_policy&              get_policy(ran_slice_id_t id) const { return *slices[id.value()].policy; }
 
+  /// UEs of a slice of the cell.
+  const slice_ue_repository& slice_ues(ran_slice_id_t id) const { return slices[id.value()].inst.get_ues(); }
+
   /// Applies the RB limits of a slice allocation to the slices that its entries name.
   /// \return The number of entries that match a slice of the cell.
   unsigned apply_slice_allocation(const slice_allocation_actuation& allocation);
