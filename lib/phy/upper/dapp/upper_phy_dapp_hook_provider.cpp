@@ -49,12 +49,11 @@ public:
                         span<const pucch_processor::format1_common_configuration> pucch_f1_pdus,
                         span<const uplink_pdu_slot_repository::srs_pdu>           srs_pdus) override
   {
-    // Stage the host snapshot only when somebody will actually read the grid: a
-    // wrapped third-party tap, or an active spectrum route. Staging a CUDA-visible
-    // grid takes the grid-ready mutex and can spin on device work, so it must not
-    // run on the UL-PHY thread when no consumer exists.
+    // Stage a snapshot for a wrapped third-party tap only. Staging a CUDA-visible grid takes the grid-ready mutex and
+    // copies the grid when it was written since the last snapshot, so it must not run on every symbol without a
+    // reader. The spectrum route reads the grid once, after the last symbol, and stages it then.
     const bool route_active = router->is_enabled(OCUDU_DAPP_INTERFACE_SPECTRUM_V1, context);
-    if (fallback != nullptr || route_active) {
+    if (fallback != nullptr) {
       (void)grid_reader.stage_owned_snapshot_from_host();
     }
     if (fallback) {
@@ -84,7 +83,7 @@ public:
     for (const auto& pdu : srs_pdus) {
       add_srs(pdu.config);
     }
-    // Always publish once the last OFDM symbol of the UL slot arrives — even when
+    // Always publish once the last OFDM symbol of the UL slot arrives: even when
     // there are zero PUSCH/PUCCH/SRS PDUs (empty cell / noise-only sensing).
     // Plan is "complete" only if we observed every symbol of the slot.
     if (nof_symbols != 0 && symbol == nof_symbols - 1) {

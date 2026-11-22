@@ -17,6 +17,7 @@ optional and used to expose complex sample vectors as arrays.
 from .data_channel import DataChannelClient, DataChannelError
 from .e3ap import (
     RawIndication,
+    E3AP_CAUSES,
     ControlResult,
     E3Client,
     E3Error,
@@ -31,6 +32,7 @@ from .e3ap import (
     SubscriptionConfig,
     TelemetryStream,
     XAppControlAction,
+    XAppControlAnswer,
 )
 from .radio_time import RadioTime, TimeAlignment
 from .shared_region import ReadCounters
@@ -95,6 +97,7 @@ __all__ = [
     "PolicyRatioGroup",
     "SliceQuotaResult",
     "ControlResult",
+    "E3AP_CAUSES",
     "DataChannelClient",
     "DataChannelError",
     "E3Client",
@@ -108,6 +111,7 @@ __all__ = [
     "ReconnectPolicy",
     "SetupResult",
     "XAppControlAction",
+    "XAppControlAnswer",
     "E3AP_CAPABILITIES",
     "E3AP_DEFAULT_CAPABILITIES",
     "E3AP_SUPPORTED_CAPABILITIES",

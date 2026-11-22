@@ -171,10 +171,17 @@ struct e3ap_sctp_server_config {
   ///
   /// Accept Protobuf-encoded peers on the same port.
   bool protobuf{true};
+  /// Time that the agent keeps the fragments of a control whose last fragment does not arrive, and time for which it
+  /// drops, without an answer, the remaining fragments of a control that it refused.
+  std::chrono::milliseconds control_assembly_timeout{10000};
   /// Tick of the agent while a control waits for its outcome (a slot-targeted control waiting for its
   /// slot): the answer leaves within this interval of the outcome, instead of at the next regular
   /// tick of \c transport.timer_period. Used only while such a control is pending.
   std::chrono::microseconds deferred_control_interval{200};
+  /// Tick of the agent while a dApp holds a subscription: the longest an object published by the RAN
+  /// waits before the agent sends it. Without subscriptions the agent ticks at
+  /// \c transport.timer_period, so an idle endpoint costs what it always did.
+  std::chrono::microseconds indication_interval{1000};
   /// Time a freed dApp identifier stays unused, so a late message of the dApp that held it cannot
   /// reach the next one. Identifiers that were never used are handed out first.
   std::chrono::seconds identifier_quarantine{60};
@@ -245,6 +252,8 @@ struct e3ap_sctp_server_metrics {
   /// E3-ReleaseMessage sent before a close the RAN decided (idle, shutdown).
   uint64_t releases_sent{};
   uint64_t control_responses_sent{};
+  /// Fragments of a refused control that were dropped without an answer: the control was answered once.
+  uint64_t control_fragments_discarded{};
   /// E3-ControlResponse received from dApps for xApp controls that asked for one.
   uint64_t xapp_control_responses_received{};
   /// Finite-duration subscriptions removed at their monotonic deadline.

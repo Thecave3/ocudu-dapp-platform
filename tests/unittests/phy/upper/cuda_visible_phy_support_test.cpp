@@ -1281,3 +1281,129 @@ TEST(cuda_visible_phy_support_test, uplink_mirror_accumulates_regions_across_map
   EXPECT_FALSE(writer.mirror_device_grid_region(stream.get(), 0, 0, nof_subc / 2, nof_subc));
   EXPECT_TRUE(writer.cancel_device_grid_mapping());
 }
+
+namespace {
+
+/// Stages the owned device snapshot of the grid and returns one symbol of it, copied back to the host.
+::testing::AssertionResult read_staged_snapshot_symbol(const resource_grid_reader& reader,
+                                                       unsigned                    nof_symbols,
+                                                       unsigned                    nof_subc,
+                                                       unsigned                    port,
+                                                       unsigned                    symbol,
+                                                       std::vector<cbf16_t>&       out,
+                                                       const void**                snapshot_ptr = nullptr)
+{
+  if (!reader.stage_owned_snapshot_from_host()) {
+    return ::testing::AssertionFailure() << "stage_owned_snapshot_from_host failed";
+  }
+  const auto* snapshot = static_cast<const cbf16_t*>(reader.get_owned_device_snapshot_cbf16());
+  auto*       ready    = static_cast<cudaEvent_t>(reader.get_owned_device_snapshot_ready_event());
+  if (snapshot == nullptr || ready == nullptr) {
+    return ::testing::AssertionFailure() << "no owned device snapshot";
+  }
+  if (snapshot_ptr != nullptr) {
+    *snapshot_ptr = snapshot;
+  }
+  out.resize(nof_subc);
+  const size_t offset = (static_cast<size_t>(port) * nof_symbols + symbol) * nof_subc;
+  if (cudaEventSynchronize(ready) != cudaSuccess ||
+      cudaMemcpy(out.data(), snapshot + offset, nof_subc * sizeof(cbf16_t), cudaMemcpyDeviceToHost) != cudaSuccess) {
+    return ::testing::AssertionFailure() << "snapshot copy failed";
+  }
+  return ::testing::AssertionSuccess();
+}
+
+} // namespace
+
+// A snapshot staged at an early symbol is not reused once a later symbol is written: a reader of the last symbol
+// (SRS) gets that symbol, not the zeros the grid held when the first snapshot was taken.
+TEST(cuda_visible_phy_support_test, uplink_snapshot_includes_symbols_written_after_an_earlier_snapshot)
+{
+  testing::AssertionResult cuda_available = cuda_managed_memory_available();
+  if (!cuda_available) {
+    GTEST_SKIP() << cuda_available.message();
+  }
+  scoped_env_var grid_mode("OCUDU_UL_CUDA_VISIBLE_GRID");
+  ASSERT_TRUE(grid_mode.set("managed"));
+
+  static constexpr unsigned      nof_ports = 1, nof_symbols = 14, nof_subc = 48;
+  std::unique_ptr<resource_grid> grid = create_uplink_managed_grid(nof_ports, nof_symbols, nof_subc);
+  ASSERT_NE(grid, nullptr);
+  resource_grid_writer&       writer = grid->get_writer();
+  const resource_grid_reader& reader = grid->get_reader();
+
+  std::vector<cbf16_t> first = generate_symbol_payload(nof_subc, 0.004F);
+  writer.put(0, 0, 0, 1, span<const cbf16_t>(first));
+  std::vector<cbf16_t> staged;
+  ASSERT_TRUE(read_staged_snapshot_symbol(reader, nof_symbols, nof_subc, 0, 0, staged));
+  EXPECT_EQ(staged, first);
+
+  std::vector<cbf16_t> last = generate_symbol_payload(nof_subc, 0.009F);
+  writer.put(0, 13, 0, 1, span<const cbf16_t>(last));
+  ASSERT_TRUE(read_staged_snapshot_symbol(reader, nof_symbols, nof_subc, 0, 13, staged));
+  EXPECT_EQ(staged, last);
+  ASSERT_TRUE(read_staged_snapshot_symbol(reader, nof_symbols, nof_subc, 0, 0, staged));
+  EXPECT_EQ(staged, first);
+}
+
+// A grid that a pool hands out again without a clear (the pool skips the clear of a grid it finds empty) does not
+// serve the snapshot of its previous use.
+TEST(cuda_visible_phy_support_test, uplink_snapshot_of_a_previous_use_of_the_grid_is_not_reused)
+{
+  testing::AssertionResult cuda_available = cuda_managed_memory_available();
+  if (!cuda_available) {
+    GTEST_SKIP() << cuda_available.message();
+  }
+  scoped_env_var grid_mode("OCUDU_UL_CUDA_VISIBLE_GRID");
+  ASSERT_TRUE(grid_mode.set("managed"));
+
+  static constexpr unsigned      nof_ports = 1, nof_symbols = 14, nof_subc = 48;
+  std::unique_ptr<resource_grid> grid = create_uplink_managed_grid(nof_ports, nof_symbols, nof_subc);
+  ASSERT_NE(grid, nullptr);
+  resource_grid_writer&       writer = grid->get_writer();
+  const resource_grid_reader& reader = grid->get_reader();
+
+  std::vector<cbf16_t> staged;
+  for (unsigned use = 0; use != 4; ++use) {
+    std::vector<cbf16_t> payload = generate_symbol_payload(nof_subc, 0.001F * static_cast<float>(use + 1));
+    writer.put(0, 13, 0, 1, span<const cbf16_t>(payload));
+    ASSERT_TRUE(read_staged_snapshot_symbol(reader, nof_symbols, nof_subc, 0, 13, staged));
+    EXPECT_EQ(staged, payload) << "use=" << use;
+  }
+
+  // A clear is a write too: the snapshot after it holds zeros.
+  grid->set_all_zero();
+  ASSERT_TRUE(read_staged_snapshot_symbol(reader, nof_symbols, nof_subc, 0, 13, staged));
+  for (cbf16_t value : staged) {
+    EXPECT_EQ(value, cbf16_t());
+  }
+}
+
+// Staging a grid that was not written since its snapshot copies nothing: readers of one slot share one snapshot.
+TEST(cuda_visible_phy_support_test, uplink_snapshot_is_reused_while_the_grid_is_unchanged)
+{
+  testing::AssertionResult cuda_available = cuda_managed_memory_available();
+  if (!cuda_available) {
+    GTEST_SKIP() << cuda_available.message();
+  }
+  scoped_env_var grid_mode("OCUDU_UL_CUDA_VISIBLE_GRID");
+  ASSERT_TRUE(grid_mode.set("managed"));
+
+  static constexpr unsigned      nof_ports = 1, nof_symbols = 14, nof_subc = 48;
+  std::unique_ptr<resource_grid> grid = create_uplink_managed_grid(nof_ports, nof_symbols, nof_subc);
+  ASSERT_NE(grid, nullptr);
+  resource_grid_writer&       writer = grid->get_writer();
+  const resource_grid_reader& reader = grid->get_reader();
+
+  std::vector<cbf16_t> payload = generate_symbol_payload(nof_subc, 0.006F);
+  writer.put(0, 13, 0, 1, span<const cbf16_t>(payload));
+  std::vector<cbf16_t> staged;
+  const void*          first_snapshot = nullptr;
+  ASSERT_TRUE(read_staged_snapshot_symbol(reader, nof_symbols, nof_subc, 0, 13, staged, &first_snapshot));
+  for (unsigned i = 0; i != 3; ++i) {
+    const void* snapshot = nullptr;
+    ASSERT_TRUE(read_staged_snapshot_symbol(reader, nof_symbols, nof_subc, 0, 13, staged, &snapshot));
+    EXPECT_EQ(snapshot, first_snapshot) << "an unchanged grid was copied again";
+    EXPECT_EQ(staged, payload);
+  }
+}

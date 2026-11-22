@@ -814,7 +814,9 @@ TEST(dapp_e3ap_sctp_server, shared_grammar_peer_without_capabilities_gets_the_ad
     ASSERT_TRUE(indication->sequence);
     auto record = e3ap_codec::decode_telemetry(indication->protocol_data);
     ASSERT_TRUE(record) << record.detail;
-    EXPECT_EQ(*indication->sequence, record.value->sequence);
+    // The number of the indication in its stream. The record carries the number that the producer gave the object.
+    EXPECT_EQ(*indication->sequence, 1U);
+    EXPECT_GE(record.value->sequence, 1U);
   }
 }
 
@@ -3235,6 +3237,141 @@ TEST(dapp_e3ap_sctp_server, fragmented_control_is_reassembled_and_answered_once)
     EXPECT_EQ(orphan->request_id, 7007U);
     EXPECT_EQ(orphan->cause, e3ap_cause::protocol_error);
     EXPECT_TRUE(client.quiet());
+  }
+}
+
+TEST(dapp_e3ap_sctp_server, fragmented_control_that_is_refused_is_answered_once_and_its_other_fragments_are_dropped)
+{
+  for (const bool protobuf : {false, true}) {
+    SCOPED_TRACE(protobuf);
+    fixture f;
+    auto    config                  = test_server_config();
+    config.control_assembly_timeout = std::chrono::milliseconds(300);
+    auto server                     = e3ap_sctp_server::create(&f.service, f.store, config, f.connections);
+    ASSERT_TRUE(server) << server.detail;
+    test_client client(server.server->port(), protobuf ? shared_protobuf() : shared_aper());
+    auto        dapp_id = client.setup();
+    ASSERT_TRUE(dapp_id);
+    const auto whole = management_action(*dapp_id, inventory_request(0x61), true);
+    ASSERT_GT(whole.action_data.size(), 8U);
+    // One of four fragments of a control, under the PDU identifier of the control.
+    const auto fragment = [&](uint32_t pdu_id, uint16_t index, uint16_t control_id = e3ap_management_control_request) {
+      const std::size_t quarter = whole.action_data.size() / 4;
+      e3ap_pdu          pdu;
+      pdu.id                    = pdu_id;
+      auto action               = whole;
+      action.control_identifier = control_id;
+      action.action_data.assign(whole.action_data.begin() + index * quarter,
+                                index == 3 ? whole.action_data.end()
+                                           : whole.action_data.begin() + (index + 1) * quarter);
+      action.fragment_index = index;
+      action.fragment_count = 4;
+      action.payload_bytes  = static_cast<uint32_t>(whole.action_data.size());
+      pdu.message           = action;
+      return pdu;
+    };
+    // The answers to a control, read up to the answer to a marker request that is sent after it.
+    const auto refusals_of = [&](uint32_t pdu_id) {
+      std::vector<e3ap_cause> causes;
+      const uint32_t          marker = client.post(e3ap_subscription_delete{*dapp_id, 65535});
+      while (auto pdu = client.receive()) {
+        if (pdu->id == marker) {
+          break;
+        }
+        const auto* response = std::get_if<e3ap_control_response>(&pdu->message);
+        EXPECT_NE(response, nullptr);
+        if (response != nullptr) {
+          EXPECT_EQ(pdu->id, pdu_id);
+          EXPECT_EQ(response->response_code, e3ap_response_code::negative);
+          causes.push_back(response->cause.value_or(e3ap_cause::unspecified));
+        }
+      }
+      return causes;
+    };
+    uint64_t discarded = 0;
+
+    // Refused at its first fragment: the function has no such control. One answer, whatever follows.
+    for (uint16_t index = 0; index != 4; ++index) {
+      ASSERT_TRUE(client.send(fragment(8001, index, 99)));
+    }
+    EXPECT_EQ(refusals_of(8001), (std::vector<e3ap_cause>{e3ap_cause::unsupported_identifier}));
+    discarded += 3;
+    EXPECT_EQ(server.server->metrics().control_fragments_discarded, discarded);
+
+    // Refused in the middle: the third fragment arrives where the second was due.
+    ASSERT_TRUE(client.send(fragment(8002, 0)));
+    ASSERT_TRUE(client.send(fragment(8002, 2)));
+    ASSERT_TRUE(client.send(fragment(8002, 3)));
+    EXPECT_EQ(refusals_of(8002), (std::vector<e3ap_cause>{e3ap_cause::protocol_error}));
+    discarded += 1;
+    EXPECT_EQ(server.server->metrics().control_fragments_discarded, discarded);
+
+    // The next control is not taken for the rest of a refused one: it is carried out and answered.
+    ASSERT_TRUE(client.send(fragment(8003, 0, 99)));
+    for (uint16_t index = 0; index != 4; ++index) {
+      ASSERT_TRUE(client.send(fragment(8004, index)));
+    }
+    auto pdu = client.receive();
+    ASSERT_TRUE(pdu);
+    EXPECT_EQ(pdu->id, 8003U);
+    pdu = client.receive();
+    ASSERT_TRUE(pdu);
+    EXPECT_EQ(pdu->id, 8004U);
+    const auto* outcome = std::get_if<e3ap_control_response>(&pdu->message);
+    ASSERT_NE(outcome, nullptr);
+    EXPECT_EQ(outcome->response_code, e3ap_response_code::positive) << outcome->detail;
+    EXPECT_TRUE(client.quiet());
+    EXPECT_EQ(server.server->metrics().control_fragments_discarded, discarded);
+
+    // A control that starts again under the identifier of a refused one is a control of its own.
+    ASSERT_TRUE(client.send(fragment(8005, 0, 99)));
+    for (uint16_t index = 0; index != 4; ++index) {
+      ASSERT_TRUE(client.send(fragment(8005, index)));
+    }
+    pdu = client.receive();
+    ASSERT_TRUE(pdu);
+    EXPECT_EQ(std::get<e3ap_control_response>(pdu->message).response_code, e3ap_response_code::negative);
+    pdu = client.receive();
+    ASSERT_TRUE(pdu);
+    EXPECT_EQ(pdu->id, 8005U);
+    EXPECT_EQ(std::get<e3ap_control_response>(pdu->message).response_code, e3ap_response_code::positive);
+    EXPECT_TRUE(client.quiet());
+
+    // The agent remembers a refused control for a bounded time. A fragment that comes later is a fragment without
+    // a first one, and is answered as such.
+    ASSERT_TRUE(client.send(fragment(8006, 0, 99)));
+    EXPECT_EQ(refusals_of(8006), (std::vector<e3ap_cause>{e3ap_cause::unsupported_identifier}));
+    std::this_thread::sleep_for(std::chrono::milliseconds(600));
+    ASSERT_TRUE(client.send(fragment(8006, 1, 99)));
+    EXPECT_EQ(refusals_of(8006), (std::vector<e3ap_cause>{e3ap_cause::unsupported_identifier}));
+    EXPECT_EQ(server.server->metrics().control_fragments_discarded, discarded);
+  }
+
+  // A peer that was not granted fragmentation and sends fragments is told so once.
+  for (const auto& kind : {root_aper(), root_protobuf()}) {
+    SCOPED_TRACE(kind.name);
+    fixture f;
+    auto    server = e3ap_sctp_server::create(&f.service, f.store, test_server_config(), f.connections);
+    ASSERT_TRUE(server) << server.detail;
+    test_client client(server.server->port(), kind);
+    auto        dapp_id = client.setup();
+    ASSERT_TRUE(dapp_id);
+    auto action           = management_action(*dapp_id, inventory_request(0x62), true);
+    action.fragment_count = 3;
+    action.payload_bytes  = static_cast<uint32_t>(3 * action.action_data.size());
+    for (uint16_t index = 0; index != 3; ++index) {
+      e3ap_pdu pdu;
+      pdu.id                = 8101;
+      action.fragment_index = index;
+      pdu.message           = action;
+      ASSERT_TRUE(client.send(pdu));
+    }
+    auto refusal = client.receive_as<e3ap_control_response>();
+    ASSERT_TRUE(refusal);
+    EXPECT_EQ(refusal->request_id, 8101U);
+    EXPECT_EQ(refusal->cause, e3ap_cause::protocol_error);
+    EXPECT_TRUE(client.quiet());
+    EXPECT_EQ(server.server->metrics().control_fragments_discarded, 2U);
   }
 }
 

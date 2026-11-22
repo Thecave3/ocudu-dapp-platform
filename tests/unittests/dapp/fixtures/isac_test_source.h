@@ -11,6 +11,7 @@
 #include <cmath>
 #include <complex>
 #include <cstring>
+#include <limits>
 #include <vector>
 
 /// \file
@@ -97,7 +98,8 @@ public:
                         unsigned                 comb_size        = 2,
                         unsigned                 first_subcarrier = 0,
                         int64_t                  removed_delay_ns = 0,
-                        uint32_t                 spacing_hz       = 30000)
+                        uint32_t                 spacing_hz       = 30000,
+                        bool                     measured         = true)
   {
     const unsigned                  nof_tones = channel.size() / (nof_rx_ports * nof_tx_ports);
     ocudu_dapp_srs_isac_metadata_v1 metadata{};
@@ -117,6 +119,13 @@ public:
     metadata.epre_db               = -9.0F;
     metadata.timing_advance_ns     = removed_delay_ns;
     metadata.rnti                  = rnti;
+    if (!measured) {
+      // An occasion that the estimator of the host did not measure (ocudu_dapp_srs_isac_metadata_v1).
+      metadata.noise_variance    = std::numeric_limits<float>::quiet_NaN();
+      metadata.rsrp_db           = std::numeric_limits<float>::quiet_NaN();
+      metadata.epre_db           = std::numeric_limits<float>::quiet_NaN();
+      metadata.timing_advance_ns = OCUDU_DAPP_SRS_ISAC_TA_NOT_MEASURED_V1;
+    }
     ocudu_dapp_srs_isac_input_v1 input{};
     input.invocation                       = invocation(cell, sfn, slot);
     input.channel_estimates                = tensor(channel.data(),

@@ -259,6 +259,14 @@ public:
 
   void set_all_zero() override
   {
+    clear_grid();
+    // Counted after the clear, so that a snapshot taken during the clear is not reused.
+    note_grid_written();
+  }
+
+  /// Zeroes the grid and drops its snapshots; set_all_zero() also counts the clear as a write.
+  void clear_grid()
+  {
     if (!reader) {
       return;
     }
@@ -266,6 +274,7 @@ public:
     owned_snapshot_ready_ok         = false;
     owned_snapshot_pusch_compatible = false;
     host_pinned_valid               = false;
+    host_span_writer_issued.store(false, std::memory_order_relaxed);
     clear_host_shadow();
 
     if (alloc_mask.is_empty()) {
@@ -569,7 +578,9 @@ private:
         parent.log_host_access_failure("write");
         return symbols;
       }
-      return resource_grid_writer_impl::put(port, l, k_init, mask, symbols);
+      auto remaining = resource_grid_writer_impl::put(port, l, k_init, mask, symbols);
+      parent.note_grid_written();
+      return remaining;
     }
 
     span<const cbf16_t> put(unsigned                                   port,
@@ -582,7 +593,9 @@ private:
         parent.log_host_access_failure("write");
         return symbols;
       }
-      return resource_grid_writer_impl::put(port, l, k_init, mask, symbols);
+      auto remaining = resource_grid_writer_impl::put(port, l, k_init, mask, symbols);
+      parent.note_grid_written();
+      return remaining;
     }
 
     void put(unsigned port, unsigned l, unsigned k_init, span<const cf_t> symbols) override
@@ -592,6 +605,7 @@ private:
         return;
       }
       resource_grid_writer_impl::put(port, l, k_init, symbols);
+      parent.note_grid_written();
     }
 
     void put(unsigned port, unsigned l, unsigned k_init, unsigned stride, span<const cbf16_t> symbols) override
@@ -601,6 +615,7 @@ private:
         return;
       }
       resource_grid_writer_impl::put(port, l, k_init, stride, symbols);
+      parent.note_grid_written();
     }
 
     // See interface for documentation. Empty if the grid cannot be written from the host.
@@ -610,6 +625,7 @@ private:
         parent.log_host_access_failure("write");
         return {};
       }
+      parent.note_host_span_writer();
       return resource_grid_writer_impl::get_buffer();
     }
 
@@ -622,6 +638,7 @@ private:
         }
         return {};
       }
+      parent.note_host_span_writer();
       return resource_grid_writer_impl::get_view(port, l);
     }
 
@@ -817,6 +834,10 @@ private:
     device_mapping_active           = true;
     device_mapping_replaces_pending = true;
     mapping_mirrored                = false;
+    // A GPU write counts when it starts: a snapshot staged later waits for the write to complete
+    // (pull_pages_home_locked()), and a producer that publishes its own snapshot during the write
+    // (publish_owned_snapshot_from_device()) includes it.
+    note_grid_written();
     return true;
   }
 
@@ -1602,6 +1623,7 @@ private:
     owned_snapshot_ready_ok         = true;
     owned_snapshot_pusch_compatible = true;
     host_pinned_enqueued[next]      = false;
+    owned_snapshot_generation[next] = snapshot_generation_of_current_writes();
     host_pinned_valid               = false;
     return true;
 #else
@@ -1628,7 +1650,7 @@ private:
     // integration boundary. Fork the host view from the owned cudaMalloc
     // instead: this never migrates the live managed grid and preserves the
     // PUSCH-compatible snapshot and its ready event.
-    if (owned_snapshot_ready_ok && owned_snapshot_pusch_compatible && owned_snapshot_index < owned_snapshot_ring) {
+    if (owned_snapshot_is_current() && owned_snapshot_pusch_compatible) {
       const unsigned i = owned_snapshot_index;
       if (host_pinned_enqueued[i]) {
         return true;
@@ -1656,8 +1678,10 @@ private:
     }
 #endif
 
-    if (owned_snapshot_ready_ok && owned_snapshot_index < owned_snapshot_ring &&
-        host_pinned_enqueued[owned_snapshot_index]) {
+    // A snapshot is reused only while nothing was written to the grid after it was taken. The uplink grid is
+    // written symbol by symbol and a pool returns it for another slot, so a snapshot taken earlier misses later
+    // symbols, or holds a previous slot.
+    if (owned_snapshot_is_current() && host_pinned_enqueued[owned_snapshot_index]) {
       return true;
     }
 
@@ -1683,6 +1707,9 @@ private:
         (ocudu_cuda_event_wait_bounded(static_cast<cudaEvent_t>(owned_snapshot_ready[next])) != cudaSuccess)) {
       return false;
     }
+    // Read the write count before the copy: a host write that completes during the copy counts after it, so the
+    // next stage copies again.
+    const uint64_t generation = snapshot_generation_of_current_writes();
     std::memcpy(host_pinned[next], managed_data, managed_bytes);
 #ifdef ENABLE_CUDA
     cudaStream_t ms = static_cast<cudaStream_t>(maintenance_stream);
@@ -1699,6 +1726,7 @@ private:
     owned_snapshot_ready_ok         = true;
     owned_snapshot_pusch_compatible = false;
     host_pinned_enqueued[next]      = true;
+    owned_snapshot_generation[next] = generation;
     static std::atomic<bool> logged{false};
     if (!logged.exchange(true, std::memory_order_relaxed)) {
       fmt::print(stderr, "OCUDU: UL Class-C snapshot armed (host-home + pinned H2D, no live GPU load)\n");
@@ -1735,6 +1763,7 @@ private:
       return nullptr;
     }
     owned_snapshot_writing = next;
+    owned_snapshot_generation[next] = snapshot_generation_of_current_writes();
     return owned_snapshot[next];
   }
 
@@ -1778,7 +1807,40 @@ private:
     return owned_snapshot_ready_ok ? owned_snapshot_ready[owned_snapshot_index] : nullptr;
   }
 
-  bool owned_snapshot_is_pusch_compatible() const { return owned_snapshot_ready_ok && owned_snapshot_pusch_compatible; }
+  bool owned_snapshot_is_pusch_compatible() const
+  {
+    std::lock_guard<std::mutex> lock(grid_ready_mutex);
+    return owned_snapshot_is_current() && owned_snapshot_pusch_compatible;
+  }
+
+  /// Counts a write to the grid. Called once the write is complete (or, for a device producer, enqueued after every
+  /// earlier producer), so that a snapshot taken from a count includes every write counted up to it.
+  void note_grid_written() const { grid_write_generation.fetch_add(1, std::memory_order_acq_rel); }
+
+  /// Notes that a host writer obtained a span of the grid: its writes happen after the call and are never counted, so
+  /// no snapshot is reused until the grid is cleared.
+  void note_host_span_writer() const
+  {
+    host_span_writer_issued.store(true, std::memory_order_release);
+    note_grid_written();
+  }
+
+  /// Returns the write count to record with a snapshot taken now; one that never matches while span writers exist.
+  uint64_t snapshot_generation_of_current_writes() const
+  {
+    if (host_span_writer_issued.load(std::memory_order_acquire)) {
+      return stale_snapshot_generation;
+    }
+    return grid_write_generation.load(std::memory_order_acquire);
+  }
+
+  /// True when the advertised snapshot was taken after the last write to the grid.
+  bool owned_snapshot_is_current() const
+  {
+    return owned_snapshot_ready_ok && (owned_snapshot_index < owned_snapshot_ring) &&
+           (owned_snapshot_generation[owned_snapshot_index] != stale_snapshot_generation) &&
+           (owned_snapshot_generation[owned_snapshot_index] == grid_write_generation.load(std::memory_order_acquire));
+  }
 
   bool prepare_owned_snapshot_reading(void* stream) const
   {
@@ -1913,6 +1975,13 @@ private:
   mutable unsigned                               owned_snapshot_writing{0};
   mutable bool                                   owned_snapshot_ready_ok{false};
   mutable bool                                   owned_snapshot_pusch_compatible{false};
+  /// Grid write count at which each snapshot was taken (see note_grid_written()).
+  mutable uint64_t owned_snapshot_generation[owned_snapshot_ring]{};
+  /// Number of writes to the grid: host writes, device producers and clears.
+  mutable std::atomic<uint64_t> grid_write_generation{0};
+  /// True when a host writer obtained a span of the grid since the last clear.
+  mutable std::atomic<bool>                      host_span_writer_issued{false};
+  static constexpr uint64_t                      stale_snapshot_generation = ~uint64_t{0};
   mutable unsigned                               owned_snapshot_read_holds{0};
   mutable std::vector<void*>                     owned_snapshot_read_events;
   mutable std::vector<owned_snapshot_read_fence> pending_owned_snapshot_reads;

@@ -96,7 +96,7 @@ srs_estimator_result srs_estimator_generic_impl::estimate(const resource_grid_re
   srs_estimator_result result;
   result.time_alignment.time_alignment = 0;
   result.time_alignment.resolution     = 0;
-  result.time_alignment.min            = std::numeric_limits<double>::min();
+  result.time_alignment.min            = std::numeric_limits<double>::lowest();
   result.time_alignment.max            = std::numeric_limits<double>::max();
   result.channel_matrix                = srs_channel_matrix(nof_rx_ports, nof_tx_antenna_ports);
 

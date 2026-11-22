@@ -45,11 +45,15 @@ struct ue_newtx_candidate {
   /// Optional Class-B overrides (nullopt = use host baseline path).
   std::optional<sch_mcs_index>      dapp_mcs;
   std::optional<sch_mcs_index>      dapp_max_mcs;
-  std::optional<interval<unsigned>> dapp_prb_limits; // min/max PRBs
-  std::optional<vrb_interval>       dapp_prb_assign; // hard assignment
-  std::optional<vrb_interval>       dapp_prb_pref;   // soft preference
-  std::optional<uint8_t>            dapp_tpc;        // 0..3
-  std::optional<uint8_t>            dapp_layers;
+  /// Minimum and maximum number of PRBs.
+  std::optional<interval<unsigned>> dapp_prb_limits;
+  /// PRBs that the grant must take.
+  std::optional<vrb_interval> dapp_prb_assign;
+  /// PRBs that the grant prefers.
+  std::optional<vrb_interval> dapp_prb_pref;
+  /// TPC command, from 0 to 3.
+  std::optional<uint8_t> dapp_tpc;
+  std::optional<uint8_t> dapp_layers;
 };
 
 /// Interface of data scheduler that is used to allocate UE DL and UL grants in a given slot
@@ -85,6 +89,12 @@ public:
 
   /// Optional PRB mask applied only to new UL transmissions after retransmissions are scheduled.
   virtual span<const uint8_t> get_ul_newtx_avoid_prbs(slot_point) const { return {}; }
+
+  /// \brief Whether the policy reads the free-for-newTx PRB snapshot.
+  ///
+  /// The scheduler builds the snapshot in every slot and slice only for a policy that reads it, so that the default
+  /// policies do not pay for it.
+  virtual bool wants_newtx_free_prb_snapshot() const { return false; }
 
   /// Optional free-for-newTx PRB snapshot (1 = free) after retransmissions, for Class-B packing.
   /// remaining_slice_prbs is the host slice budget for this opportunity.

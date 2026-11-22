@@ -27,6 +27,11 @@
 /// Bound native worker contexts that have observed at least one valid DU input.
 #define OCUDU_DAPP_METRIC_HOST_NATIVE_WORKERS_ACTIVE_V1 "host.native_workers_active"
 #define OCUDU_DAPP_METRIC_HOST_INCIDENTS_DROPPED_V1 "host.incidents_dropped"
+/// Prefix of a counter that a native module pushed with metric_add: the name ends in the vendor-private metric id as
+/// eight lower-case hexadecimal digits, for example "host.module_counter.00030035".
+#define OCUDU_DAPP_METRIC_HOST_MODULE_COUNTER_PREFIX_V1 "host.module_counter."
+/// metric_add calls refused because the instance already held the maximum number of distinct counter ids.
+#define OCUDU_DAPP_METRIC_HOST_MODULE_COUNTERS_DROPPED_V1 "host.module_counters_dropped"
 
 #define OCUDU_DAPP_METRIC_CLASS_A_ADMISSION_CLOSED_V1 "class_a.fallback.admission_closed"
 #define OCUDU_DAPP_METRIC_CLASS_A_BREAKER_OPEN_V1 "class_a.fallback.breaker_open"

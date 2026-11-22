@@ -356,6 +356,8 @@ public:
     return fallback->get_ul_newtx_avoid_prbs(pusch_slot);
   }
 
+  bool wants_newtx_free_prb_snapshot() const override { return true; }
+
   void set_newtx_free_prb_snapshot(slot_point /*tx_slot*/,
                                    span<const uint8_t> free_prbs,
                                    uint16_t            remaining_slice_prbs) override

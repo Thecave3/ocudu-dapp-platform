@@ -14,6 +14,7 @@
 #include "ocudu/scheduler/slot_control/slot_control.h"
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstring>
 #include <deque>
 #include <map>
@@ -792,11 +793,17 @@ private:
     sounding.ue                  = ue;
     sounding.resource_identifier = view.srs_resource_id;
     sounding.nof_transmit_ports  = static_cast<uint8_t>(std::clamp<unsigned>(view.tx_ports, 1, 64));
-    sounding.noise_variance      = view.noise_variance;
-    sounding.reference_power_db  = view.rsrp_db;
-    sounding.received_power_db   = view.epre_db;
+    // A quantity that the estimator did not measure for this occasion is absent, never zero.
+    const auto measured = [](float value) {
+      return std::isfinite(value) ? std::optional<double>(value) : std::nullopt;
+    };
+    sounding.noise_variance     = measured(view.noise_variance);
+    sounding.reference_power_db = measured(view.rsrp_db);
+    sounding.received_power_db  = measured(view.epre_db);
     // The estimate keeps the delay of the sounding: the estimator measures it and leaves it in the channel.
-    sounding.measured_delay_ns = view.timing_advance_ns;
+    if (view.timing_advance_ns != ipc::class_c_srs_ta_not_measured) {
+      sounding.measured_delay_ns = view.timing_advance_ns;
+    }
 
     const double tone_hz = static_cast<double>(view.comb_size) * view.subcarrier_spacing_hz;
     const double grid_hz =

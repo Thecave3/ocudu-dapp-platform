@@ -480,7 +480,7 @@ unsigned intra_slice_scheduler::schedule_dl_newtx_candidates(dl_ran_slice_candid
                                                              unsigned                max_ue_grants_to_alloc)
 {
   // Publish free-for-newTx PRB snapshot (post-retx) before Class-B ranking/packing.
-  {
+  if (dl_policy.wants_newtx_free_prb_snapshot()) {
     std::vector<uint8_t> free_prbs(used_dl_vrbs.size(), uint8_t{1});
     for (unsigned prb = 0; prb != used_dl_vrbs.size(); ++prb) {
       if (used_dl_vrbs.test(prb)) {
@@ -664,7 +664,7 @@ unsigned intra_slice_scheduler::schedule_ul_newtx_candidates(ul_ran_slice_candid
                                                              unsigned                max_ue_grants_to_alloc)
 {
   // Publish free-for-newTx PRB snapshot (post-retx) before Class-B ranking/packing.
-  {
+  if (ul_policy.wants_newtx_free_prb_snapshot()) {
     std::vector<uint8_t> free_prbs(used_ul_vrbs.size(), uint8_t{1});
     for (unsigned prb = 0; prb != used_ul_vrbs.size(); ++prb) {
       if (used_ul_vrbs.test(prb)) {

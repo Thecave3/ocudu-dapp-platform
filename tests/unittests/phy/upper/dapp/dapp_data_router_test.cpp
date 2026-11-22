@@ -438,7 +438,7 @@ TEST(dapp_data_router, srs_materializes_host_estimates_once_for_mixed_fanout)
   EXPECT_EQ(host->srs.channel_estimates.allocation_generation, accelerator->srs.source_sequence);
 }
 
-TEST(dapp_data_router, srs_normalizes_nonfinite_optional_measurements)
+TEST(dapp_data_router, srs_states_an_occasion_without_received_power_as_not_measured_and_not_as_zero)
 {
   auto target  = std::make_shared<publication_target_spy>(OCUDU_DAPP_INTERFACE_SRS_ISAC_V1);
   auto created = create_upper_phy_dapp_data_router({{{8, 2}, target}});
@@ -452,19 +452,46 @@ TEST(dapp_data_router, srs_normalizes_nonfinite_optional_measurements)
                   static_cast<uint16_t>(info.mapping_initial_subcarrier + frequency * info.comb_size),
                   {0.0F, 0.0F}});
   }
+  // What the estimators give for a grid that does not hold the sounding: no received power, no noise, and a delay
+  // of zero from a flat correlation. On the live cell such occasions were stated as power 0 dB, noise 0 and delay 0,
+  // as if measured.
   srs_estimator_result result{};
-  result.noise_variance = -std::numeric_limits<float>::infinity();
-  result.rsrp_dB        = -std::numeric_limits<float>::infinity();
-  result.epre_dB        = std::numeric_limits<float>::quiet_NaN();
+  result.noise_variance                = 0.0F;
+  result.rsrp_dB                       = -std::numeric_limits<float>::infinity();
+  result.epre_dB                       = -std::numeric_limits<float>::infinity();
+  result.time_alignment.time_alignment = 0.0;
+  result.time_alignment.resolution     = 16.3e-9;
 
   created.router->publish_srs_isac({8, 2, 0}, reader, config, result);
 
   ASSERT_EQ(target->publications, 1U);
   EXPECT_EQ(target->srs_metadata.frequency_points, info.sequence_length);
-  EXPECT_FLOAT_EQ(target->srs_metadata.noise_variance, 0.0F);
-  EXPECT_FLOAT_EQ(target->srs_metadata.rsrp_db, 0.0F);
-  EXPECT_FLOAT_EQ(target->srs_metadata.epre_db, 0.0F);
+  EXPECT_TRUE(std::isnan(target->srs_metadata.noise_variance));
+  EXPECT_TRUE(std::isnan(target->srs_metadata.rsrp_db));
+  EXPECT_TRUE(std::isnan(target->srs_metadata.epre_db));
+  EXPECT_EQ(target->srs_metadata.timing_advance_ns, OCUDU_DAPP_SRS_ISAC_TA_NOT_MEASURED_V1);
   EXPECT_EQ(target->srs_metadata.rnti, 0x4601U);
+
+  // A result without any value (an estimate that was dropped) is not a measurement either.
+  config.slot = slot_point{1, 16};
+  created.router->publish_srs_isac({8, 2, 0}, reader, config, srs_estimator_result{});
+  ASSERT_EQ(target->publications, 2U);
+  EXPECT_TRUE(std::isnan(target->srs_metadata.rsrp_db));
+  EXPECT_TRUE(std::isnan(target->srs_metadata.noise_variance));
+  EXPECT_EQ(target->srs_metadata.timing_advance_ns, OCUDU_DAPP_SRS_ISAC_TA_NOT_MEASURED_V1);
+
+  // A received sounding whose estimator states no noise keeps its power and its delay; the noise alone is absent.
+  result.rsrp_dB                       = -36.16F;
+  result.epre_dB                       = -36.0F;
+  result.noise_variance                = std::nullopt;
+  result.time_alignment.time_alignment = 260.4e-9;
+  config.slot                          = slot_point{1, 36};
+  created.router->publish_srs_isac({8, 2, 0}, reader, config, result);
+  ASSERT_EQ(target->publications, 3U);
+  EXPECT_FLOAT_EQ(target->srs_metadata.rsrp_db, -36.16F);
+  EXPECT_FLOAT_EQ(target->srs_metadata.epre_db, -36.0F);
+  EXPECT_TRUE(std::isnan(target->srs_metadata.noise_variance));
+  EXPECT_EQ(target->srs_metadata.timing_advance_ns, 260);
 }
 
 TEST(dapp_data_router, srs_without_ue_context_is_dropped_before_materialization)

@@ -409,6 +409,57 @@ class XAppControlAction:
     request_ack: bool = False
 
 
+#: Causes of the grammar (``E3-Cause``) that a negative answer may state.
+E3AP_CAUSES = frozenset({
+    "unspecified", "protocolError", "setupRequired", "setupAlreadyComplete", "unsupportedProtocolVersion",
+    "unsupportedRanFunction", "unsupportedIdentifier", "invalidRequest", "notFound", "duplicate", "resourceExhausted",
+    "authorizationRejected", "payloadTooLarge", "transportOverrun", "shuttingDown", "targetTimeMissed",
+})
+
+
+@dataclass
+class XAppControlAnswer:
+    """What the dApp answers to an xApp control: the content of its ``E3-ControlResponse``.
+
+    An ``on_xapp_control`` handler returns one to say more than "done": a positive answer with
+    the service model's outcome, or a refusal with a cause of the grammar, a text and, when the
+    service model has something to say about the failure, an outcome as well::
+
+        def handler(action):
+            if not model_loaded:
+                return XAppControlAnswer.refuse("resourceExhausted", "model not loaded")
+            return XAppControlAnswer.accept(apply(action.data))
+
+    The RAN is sent the answer only when the control asked for one (``action.request_ack``).
+    """
+
+    positive: bool = True
+    #: Service-model content (``controlOutcome``); sent in fragments when it exceeds one message.
+    outcome: Optional[bytes] = None
+    #: Cause of a refusal, one of :data:`E3AP_CAUSES`; ``None`` on a refusal reads ``unspecified``.
+    cause: Optional[str] = None
+    #: Text of a refusal, cut to the 512 octets the grammar carries.
+    detail: str = ""
+
+    def __post_init__(self):
+        if self.positive and (self.cause is not None or self.detail):
+            raise ValueError("a positive answer states no cause and no detail")
+        if self.cause is not None and self.cause not in E3AP_CAUSES:
+            raise ValueError(f"unknown E3 cause {self.cause!r}; known: {sorted(E3AP_CAUSES)}")
+        if self.outcome is not None and not isinstance(self.outcome, (bytes, bytearray, memoryview)):
+            raise TypeError("the outcome of an xApp control is bytes")
+
+    @classmethod
+    def accept(cls, outcome: Optional[bytes] = None) -> "XAppControlAnswer":
+        """The control was applied; ``outcome`` is what the service model reports about it."""
+        return cls(True, outcome)
+
+    @classmethod
+    def refuse(cls, cause: str = "unspecified", detail: str = "", outcome: Optional[bytes] = None) -> "XAppControlAnswer":
+        """The control was not applied, for the given cause."""
+        return cls(False, outcome, cause, detail)
+
+
 def _text(value) -> str:
     """Bounded UTF-8 fields travel as OCTET STRING; decode them for callers."""
     if value is None:
@@ -475,6 +526,22 @@ class _FragmentAssembly:
             return bytes(buffer)
         self._partial[key] = (buffer, index + 1, count)
         return None
+
+
+class _DeferredIndication:
+    """A complete indication whose service-model record is not decoded yet."""
+
+    __slots__ = ("_client", "_body", "_payload", "_sequence", "_subscription_id")
+
+    def __init__(self, client: "E3Client", body: dict, payload: bytes, sequence: Optional[int], subscription_id: Optional[int]):
+        self._client = client
+        self._body = body
+        self._payload = payload
+        self._sequence = sequence
+        self._subscription_id = subscription_id
+
+    def decode(self) -> "TelemetryIndication":
+        return self._client._decode_indication(self._body, self._payload, self._sequence, self._subscription_id)
 
 
 class E3Client:
@@ -577,10 +644,21 @@ class E3Client:
         # Called with (pdu id, body) for an E3-MessageAck. The RAN sends one only to refuse a
         # message that has no response of its own (a report before setup or with a wrong dApp id).
         self.on_ack: Optional[Callable[[int, dict], None]] = None
-        # Called with an XAppControlAction relayed by the agent (E2SM-DAPP path). When the action
-        # asks for an answer the client sends an E3-ControlResponse: positive, with the bytes the
-        # handler returned (if any) as controlOutcome; negative when the handler raises.
-        self.on_xapp_control: Optional[Callable[[XAppControlAction], Optional[bytes]]] = None
+        # Called with an XAppControlAction relayed by the agent (E2SM-DAPP path). What it returns
+        # is the dApp's answer: None (done), bytes (done, with that controlOutcome) or an
+        # XAppControlAnswer (positive or negative, with outcome, cause and detail). When the
+        # action asks for an answer the client sends it as the E3-ControlResponse. A handler that
+        # raises has refused the control: the answer is negative (cause and outcome of an
+        # E3ProtocolError, else "unspecified", with the text of the exception), the exception does
+        # not leave next_indication(), and it is kept in xapp_control_errors and handed to
+        # on_xapp_control_error with its action.
+        self.on_xapp_control: Optional[
+            Callable[[XAppControlAction], Union[None, bytes, XAppControlAnswer]]
+        ] = None
+        self.on_xapp_control_error: Optional[Callable[[XAppControlAction, Exception], None]] = None
+        #: The last (action, exception) pairs of handlers that raised or answered with something
+        #: that could not be sent.
+        self.xapp_control_errors: deque = deque(maxlen=64)
         # Called with a ControlResult the RAN sent for a control nobody is waiting on: the refusal
         # of a control that did not ask for an answer. The last ones are kept in control_refusals.
         self.on_control_response: Optional[Callable[[ControlResult], None]] = None
@@ -898,6 +976,33 @@ class E3Client:
                 {**body, payload_field: fragment, "fragmentIndex": index, "fragmentCount": len(fragments), "payloadBytes": len(payload)},
             )
 
+    def _xapp_control_error(self, action: XAppControlAction, error: Exception) -> None:
+        """A handler failed: remember it and tell the caller, without disturbing the receive loop."""
+        self.xapp_control_errors.append((action, error))
+        if self.on_xapp_control_error is not None:
+            self.on_xapp_control_error(action, error)
+
+    def _xapp_control_answer(self, action: XAppControlAction) -> Tuple[XAppControlAnswer, Optional[Exception]]:
+        """Run the handler and turn what it did into the answer, and the error to report if any."""
+        if self.on_xapp_control is None:
+            return XAppControlAnswer.refuse("unsupportedRanFunction", "the dApp handles no xApp control"), None
+        try:
+            result = self.on_xapp_control(action)
+            if result is None:
+                return XAppControlAnswer.accept(), None
+            if isinstance(result, XAppControlAnswer):
+                return result, None
+            if isinstance(result, (bytes, bytearray, memoryview)):
+                return XAppControlAnswer.accept(bytes(result)), None
+            raise TypeError(f"an xApp control handler returns None, bytes or XAppControlAnswer, not {type(result).__name__}")
+        except Exception as error:  # the RAN is owed its answer whatever the handler did
+            cause, detail, outcome = "unspecified", str(error), None
+            if isinstance(error, E3ProtocolError):
+                # Raising E3ProtocolError is the way to refuse with a cause from inside a call chain.
+                cause = error.cause if error.cause in E3AP_CAUSES else "unspecified"
+                outcome = error.outcome
+            return XAppControlAnswer.refuse(cause, detail, outcome), error
+
     def _dispatch_xapp_control(self, pdu_id: int, body: dict) -> None:
         action = XAppControlAction(
             ran_function_id=int(body["ranFunctionIdentifier"]),
@@ -905,35 +1010,30 @@ class E3Client:
             sequence_id=int(body["sequenceId"]),
             request_ack=bool(body.get("requestAck", False)),
         )
-        response = {
-            "requestId": pdu_id,
-            "dAppIdentifier": int(body["dAppIdentifier"]),
-            "ranFunctionIdentifier": action.ran_function_id,
-            # An xApp control names no control identifier; the response's field is mandatory.
-            "controlIdentifier": 1,
-            "responseCode": "positive",
-        }
-        outcome = None
-        failure: Optional[BaseException] = None
-        if self.on_xapp_control is None:
-            response.update(responseCode="negative", cause="unsupportedRanFunction", detail=b"the dApp handles no xApp control")
-        else:
-            try:
-                outcome = self.on_xapp_control(action)
-            except Exception as error:  # the RAN is owed its answer whatever the handler did
-                failure = error
-                response.update(responseCode="negative", cause="unspecified", detail=str(error).encode("utf-8")[:512])
+        answer, failure = self._xapp_control_answer(action)
         if action.request_ack:
-            if outcome:
-                try:
-                    self._send_payload(pdu_id, "controlResponse", response, "controlOutcome", bytes(outcome))
-                except E3ProtocolError as error:
-                    response.update(responseCode="negative", cause=error.cause or "unspecified", detail=str(error).encode("utf-8")[:512])
+            response = {
+                "requestId": pdu_id,
+                "dAppIdentifier": int(body["dAppIdentifier"]),
+                "ranFunctionIdentifier": action.ran_function_id,
+                # An xApp control names no control identifier; the response's field is mandatory.
+                "controlIdentifier": 1,
+                "responseCode": "positive" if answer.positive else "negative",
+            }
+            if not answer.positive:
+                response.update(cause=answer.cause or "unspecified", detail=answer.detail.encode("utf-8")[:512])
+            try:
+                if answer.outcome:
+                    self._send_payload(pdu_id, "controlResponse", response, "controlOutcome", bytes(answer.outcome))
+                else:
                     self._send(pdu_id, "controlResponse", response)
-            else:
+            except E3ProtocolError as error:
+                # The outcome cannot travel (too large for this connection): the RAN still gets an answer.
+                failure = failure or error
+                response.update(responseCode="negative", cause=error.cause or "unspecified", detail=str(error).encode("utf-8")[:512])
                 self._send(pdu_id, "controlResponse", response)
         if failure is not None:
-            raise failure
+            self._xapp_control_error(action, failure)
 
     def _dispatch_indication(self, body: dict) -> None:
         subscription_id = body.get("subscriptionId")
@@ -948,28 +1048,16 @@ class E3Client:
             body.get("payloadBytes"),
         )
         if payload is not None:
-            # The function of the subscription says how to read the payload. An indication of the
-            # root grammar names no subscription: there the function number of the message does.
-            subscription = self.subscriptions.get(subscription_id) if subscription_id is not None else None
-            function_id = subscription.ran_function_id if subscription is not None else body.get("ranFunctionIdentifier")
-            if self._service_model_of(function_id) == SERVICE_MODEL_RAN_EVENTS:
-                indication = ran_events.decode_indication(self.codec, payload, body.get("telemetryIdentifier"))
-                indication.sequence = sequence
-            else:
-                indication = decode_indication(self.codec, payload)
-                indication.indication_sequence = sequence
-            indication.subscription_id = subscription_id
-            if "radioTime" in body:
-                indication.radio_time = RadioTime.from_asn(body["radioTime"])
             if "byReference" in body:
-                descriptor = TensorDescriptor.from_asn(body["byReference"])
-                indication.by_reference = descriptor
-                reader = subscription.region_reader if subscription is not None else None
-                data = reader.read(descriptor) if reader is not None else None
-                if data is None:
-                    self.torn_reads += 1
+                # The row of a shared region is overwritten by a later object: its bytes are copied now.
+                pending = self._decode_indication(body, payload, sequence, subscription_id)
+                if pending is None:
                     return
-                attach_bulk(indication.record, data)
+            else:
+                # The service-model record is decoded when the dApp takes the indication. A procedure that
+                # waits for its answer reads past the indications that arrive meanwhile, and decoding a
+                # batch of records there would delay the answer by milliseconds.
+                pending = _DeferredIndication(self, body, payload, sequence, subscription_id)
             if len(self._pending_indications) == self._pending_indications.maxlen:
                 self.pending_indication_drops += 1
             self._pending_indications.append(pending)
@@ -1565,7 +1653,7 @@ class E3Client:
         indications resume once the session is restored.
         """
         if self._pending_indications:
-            return self._pending_indications.popleft()
+            return self._take_indication()
         if self._closed:
             raise E3TransportError("the client is closed")
         deadline = None if timeout is None else time.monotonic() + timeout
@@ -1588,7 +1676,7 @@ class E3Client:
                     raise
                 continue
             if self._pending_indications:
-                return self._pending_indications.popleft()
+                return self._take_indication()
 
     def indications(self, timeout: Optional[float] = 1.0, stop: Optional[Callable[[], bool]] = None) -> Iterator[TelemetryIndication]:
         """Iterate over indications until ``stop()`` returns true or the association closes

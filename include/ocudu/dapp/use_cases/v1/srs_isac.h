@@ -12,6 +12,15 @@ extern "C" {
 #define OCUDU_DAPP_SRS_ISAC_OUTPUT_CIR_PREVIEW_V1 0x00010102u
 #define OCUDU_DAPP_LAYOUT_SRS_CHANNEL_RX_TX_FREQUENCY_CF32_V1 0x00010201u
 #define OCUDU_DAPP_SRS_ISAC_MAX_CIR_TAPS_V1 64u
+/// Value of ocudu_dapp_srs_isac_metadata_v1::timing_advance_ns when the host measured no delay.
+#define OCUDU_DAPP_SRS_ISAC_TA_NOT_MEASURED_V1 INT64_MIN
+
+/// \brief Metadata of an SRS-ISAC publication.
+///
+/// \c noise_variance, \c rsrp_db and \c epre_db are NaN, and \c timing_advance_ns is
+/// OCUDU_DAPP_SRS_ISAC_TA_NOT_MEASURED_V1, when the SRS estimator of the host gave no value for the occasion: no
+/// sounding power was received (the estimate of a resource grid without the sounding), or the estimator does not
+/// measure the quantity. A consumer never reads such an occasion as a measurement of zero.
 typedef struct {
   uint32_t struct_size;
   uint16_t abi_major;
@@ -44,6 +53,9 @@ typedef struct {
 } ocudu_dapp_srs_isac_input_v1;
 
 /// Bounded diagnostic CIR preview. This is a reference/E2E report, not a production ISAC inference contract.
+///
+/// \c noise_variance is the noise variance of the input metadata; when that is NaN (not measured), \c noise_variance
+/// and \c noise_corrected_power are both NaN. Every other power is finite and not negative.
 typedef struct {
   uint32_t                     struct_size;
   uint16_t                     abi_major;

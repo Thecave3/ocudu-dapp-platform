@@ -200,15 +200,17 @@ TEST(dapp_resource_grid_tensor_adapter, requires_complete_accelerator_identity_o
   test_execution_stream       stream;
   ASSERT_TRUE(reader.valid);
   ASSERT_TRUE(stream.valid);
-  auto lease  = valid_accelerator_lease(stream.handle());
-  auto result = make_accelerator_resource_grid_tensor(reader, lease);
+  reader.stage_succeeds = true;
+  auto lease            = valid_accelerator_lease(stream.handle());
+  auto result           = make_accelerator_resource_grid_tensor(reader, lease);
   ASSERT_TRUE(result);
   EXPECT_EQ(validate_tensor_view(result.tensor), validation_error::none);
   // The adapter must hand out the owned snapshot, never the live grid.
   EXPECT_EQ(result.tensor.native_handle, reinterpret_cast<uintptr_t>(reader.snapshot_pointer()));
   EXPECT_EQ(result.tensor.ready_token, reinterpret_cast<uintptr_t>(reader.ready_event_pointer()));
   EXPECT_EQ(reader.snapshot_reads, 1U);
-  EXPECT_EQ(reader.stage_calls, 0U);
+  // The adapter asks the grid for a current snapshot every time: an existing one may predate the last write.
+  EXPECT_EQ(reader.stage_calls, 1U);
   EXPECT_EQ(result.tensor.domain, OCUDU_DAPP_MEM_ACCELERATOR_DEVICE_V1);
   EXPECT_EQ(result.tensor.backend_id, OCUDU_DAPP_BACKEND_CUDA_V1);
   EXPECT_EQ(result.tensor.device_ordinal, 2U);
@@ -219,13 +221,15 @@ TEST(dapp_resource_grid_tensor_adapter, requires_complete_accelerator_identity_o
   lease.backend_id = OCUDU_DAPP_BACKEND_HOST_V1;
   EXPECT_EQ(make_accelerator_resource_grid_tensor(reader, lease).status, OCUDU_DAPP_INVALID_INPUT_V1);
 
-  // Without an owned snapshot the adapter must stage one rather than fall
-  // through to the live managed grid; a failed staging misses the frame.
-  lease                   = valid_accelerator_lease(stream.handle());
-  reader.snapshot_present = false;
-  reader.stage_succeeds   = false;
-  EXPECT_EQ(make_accelerator_resource_grid_tensor(reader, lease).status, OCUDU_DAPP_BYPASS_V1);
-  EXPECT_GE(reader.stage_calls, 1U);
+  // The adapter never falls through to the live managed grid, and a failed staging misses the frame, with or without
+  // an earlier snapshot (which may hold a previous slot).
+  lease = valid_accelerator_lease(stream.handle());
+  for (bool snapshot_present : {false, true}) {
+    reader.snapshot_present = snapshot_present;
+    reader.stage_succeeds   = false;
+    EXPECT_EQ(make_accelerator_resource_grid_tensor(reader, lease).status, OCUDU_DAPP_BYPASS_V1);
+  }
+  EXPECT_GE(reader.stage_calls, 3U);
   reader.snapshot_present = false;
   reader.stage_succeeds   = true;
   result                  = make_accelerator_resource_grid_tensor(reader, lease);

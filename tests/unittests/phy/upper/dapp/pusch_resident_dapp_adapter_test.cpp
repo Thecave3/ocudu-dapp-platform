@@ -5,6 +5,7 @@
 #include "../../support/resource_grid_test_doubles.h"
 #include "apps/services/dapp/dapp_service.h"
 #include "pusch_dapp_inline_receiver.h"
+#include "srs_channel_estimate_tensor_adapter.h"
 #include "ocudu/dapp/abi/v1/metric_catalog.h"
 #include "ocudu/dapp/runtime/artifact_verifier.h"
 #include "ocudu/dapp/runtime/class_c_process_supervisor.h"
@@ -837,8 +838,9 @@ TEST(pusch_resident_dapp_adapter, equalizer_accepts_msg3_rapid_and_uci_pipeline_
   ASSERT_EQ(cudaMalloc(&device_equalized, 18 * sizeof(float2)), cudaSuccess);
   ASSERT_EQ(cudaMalloc(&device_noise, 18 * sizeof(float)), cudaSuccess);
 
-  auto config                            = make_config();
-  config.n_rapid                         = 17; // Msg3-style RAPID stamp
+  auto config = make_config();
+  // Msg3-style RAPID stamp
+  config.n_rapid                         = 17;
   config.resident.host_uci_demux         = true;
   config.resident.device_uci_demux       = true;
   config.resident.sch_compaction.enabled = true;
@@ -1156,10 +1158,14 @@ TEST(pusch_resident_dapp_adapter, accelerated_re_index_cache_tracks_exact_sparse
     return indices;
   };
 
-  const auto first  = capture_indices(allocation_a); // Device buffer 0 stores allocation A.
-  const auto second = capture_indices(allocation_b); // Host cache must distinguish B.
-  const auto third  = capture_indices(allocation_b); // Device buffer 2 stores B.
-  const auto fourth = capture_indices(allocation_b); // Device buffer 0 must replace A with B.
+  // Device buffer 0 stores allocation A.
+  const auto first = capture_indices(allocation_a);
+  // Host cache must distinguish B.
+  const auto second = capture_indices(allocation_b);
+  // Device buffer 2 stores B.
+  const auto third = capture_indices(allocation_b);
+  // Device buffer 0 must replace A with B.
+  const auto fourth = capture_indices(allocation_b);
   EXPECT_EQ(dapp->calls, 4U);
   EXPECT_EQ(dapp->completions, 4U);
   EXPECT_NE(first, fourth);
@@ -1417,7 +1423,6 @@ TEST(pusch_resident_dapp_adapter, accelerated_channel_estimator_failure_matches_
   EXPECT_EQ(channel_target->calls, 1U);
 }
 
-#ifdef OCUDU_DAPP_REFERENCE_CUDA_DIR
 uint16_t to_bfloat16(float value)
 {
   uint32_t bits = 0;
@@ -1482,7 +1487,15 @@ public:
     return device_grid;
   }
   void* get_owned_device_snapshot_ready_event() const override { return ready; }
-  bool  prepare_device_grid_reading(void* stream) const override
+  // The tensor adapters stage before every read, and read the owned snapshot
+  // only when staging reports it current. Nothing writes this fixture after
+  // construction, so its snapshot stays current.
+  bool stage_owned_snapshot_from_host() const override
+  {
+    ++stage_calls;
+    return valid && stage_succeeds;
+  }
+  bool prepare_device_grid_reading(void* stream) const override
   {
     ++prepare_calls;
     return valid && stream != nullptr &&
@@ -1497,6 +1510,8 @@ public:
   }
 
   bool                valid{};
+  bool                stage_succeeds{true};
+  mutable unsigned    stage_calls{};
   mutable unsigned    prepare_calls{};
   mutable unsigned    snapshot_reads{};
   mutable unsigned    finish_calls{};
@@ -1569,7 +1584,15 @@ public:
     return device_grid;
   }
   void* get_owned_device_snapshot_ready_event() const override { return ready; }
-  bool  prepare_device_grid_reading(void* stream) const override
+  // The tensor adapters stage before every read, and read the owned snapshot
+  // only when staging reports it current. Nothing writes this fixture after
+  // construction, so its snapshot stays current.
+  bool stage_owned_snapshot_from_host() const override
+  {
+    ++stage_calls;
+    return valid && stage_succeeds;
+  }
+  bool prepare_device_grid_reading(void* stream) const override
   {
     ++prepare_calls;
     return valid && stream != nullptr &&
@@ -1584,6 +1607,8 @@ public:
   }
 
   bool                valid{};
+  bool                stage_succeeds{true};
+  mutable unsigned    stage_calls{};
   mutable unsigned    prepare_calls{};
   mutable unsigned    snapshot_reads{};
   mutable unsigned    finish_calls{};
@@ -1594,6 +1619,90 @@ public:
   mutable cudaEvent_t completion{};
 };
 
+srs_estimator_configuration make_cuda_srs_config()
+{
+  srs_estimator_configuration config{};
+  config.cell_id        = 0;
+  config.producer_shard = 0;
+  config.slot           = slot_point{0, 3};
+  config.resource       = {.nof_antenna_ports   = srs_resource_configuration::one_two_four_enum::one,
+                           .nof_symbols         = srs_nof_symbols::n1,
+                           .start_symbol        = 13,
+                           .configuration_index = 0,
+                           .sequence_id         = 0,
+                           .bandwidth_index     = 0,
+                           .comb_size           = tx_comb_size::n2,
+                           .comb_offset         = 0,
+                           .cyclic_shift        = 0,
+                           .freq_position       = 0,
+                           .freq_shift          = 0,
+                           .freq_hopping        = 0,
+                           .hopping             = srs_group_or_sequence_hopping::neither,
+                           .periodicity         = std::nullopt};
+  config.ports          = {0};
+  // Multi-UE ISAC attribution: the router drops SRS observations without a UE
+  // context (rnti 0 would mix UEs into one Doppler ring).
+  config.context = srs_context{0, to_rnti(0x4601)};
+  return config;
+}
+
+dapp::accelerator_resource_grid_lease make_fixture_grid_lease(cudaStream_t stream)
+{
+  dapp::accelerator_resource_grid_lease lease{};
+  lease.allocation_id         = 1;
+  lease.allocation_generation = 1;
+  lease.lease_token           = 1;
+  lease.backend_id            = OCUDU_DAPP_BACKEND_CUDA_V1;
+  lease.device_ordinal        = 0;
+  lease.execution_stream      = stream;
+  lease.completion_token      = 1;
+  return lease;
+}
+
+// The production-service cases read these fixtures through the CUDA tensor
+// adapters, but build only with the SDK reference dApps. This case keeps the
+// fixtures and the staging contract of both adapters checked in every CUDA
+// build: a read stages first and takes the owned snapshot, and a grid that
+// cannot stage is bypassed even though it still holds an earlier snapshot.
+TEST(pusch_resident_dapp_adapter, cuda_fixture_grids_stage_their_owned_snapshot_for_the_tensor_adapters)
+{
+  cudaStream_t stream = nullptr;
+  ASSERT_EQ(cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking), cudaSuccess);
+  const auto lease = make_fixture_grid_lease(stream);
+
+  device_spectrum_grid spectrum;
+  ASSERT_TRUE(spectrum.valid);
+  auto grid_tensor = dapp::make_accelerator_resource_grid_tensor(spectrum, lease);
+  ASSERT_TRUE(grid_tensor);
+  EXPECT_EQ(grid_tensor.tensor.native_handle, reinterpret_cast<uintptr_t>(spectrum.device_grid));
+  EXPECT_EQ(spectrum.stage_calls, 1U);
+  EXPECT_EQ(spectrum.snapshot_reads, 1U);
+  spectrum.stage_succeeds = false;
+  EXPECT_EQ(dapp::make_accelerator_resource_grid_tensor(spectrum, lease).status, OCUDU_DAPP_BYPASS_V1);
+  EXPECT_EQ(spectrum.stage_calls, 2U);
+  EXPECT_EQ(spectrum.snapshot_reads, 1U);
+
+  const auto      srs_config = make_cuda_srs_config();
+  device_srs_grid srs_grid(srs_config);
+  ASSERT_TRUE(srs_grid.valid);
+  auto srs_adapter = dapp::create_srs_channel_estimate_tensor_adapter();
+  ASSERT_NE(srs_adapter, nullptr);
+  auto srs_tensor = srs_adapter->make(srs_grid, srs_config, lease);
+  ASSERT_TRUE(srs_tensor);
+  EXPECT_EQ(srs_tensor.tensor.layout_id, OCUDU_DAPP_LAYOUT_SRS_CHANNEL_RX_TX_FREQUENCY_CF32_V1);
+  EXPECT_EQ(srs_grid.stage_calls, 1U);
+  EXPECT_EQ(srs_grid.snapshot_reads, 1U);
+  srs_grid.stage_succeeds = false;
+  EXPECT_EQ(srs_adapter->make(srs_grid, srs_config, lease).status, OCUDU_DAPP_BYPASS_V1);
+  EXPECT_EQ(srs_grid.stage_calls, 2U);
+  EXPECT_EQ(srs_grid.snapshot_reads, 1U);
+
+  ASSERT_EQ(cudaStreamSynchronize(stream), cudaSuccess);
+  srs_adapter.reset();
+  ASSERT_EQ(cudaStreamDestroy(stream), cudaSuccess);
+}
+
+#ifdef OCUDU_DAPP_REFERENCE_CUDA_DIR
 class fixed_srs_estimator final : public srs_estimator
 {
 public:
@@ -1647,33 +1756,6 @@ private:
   unsigned                                          calls{};
   std::array<ocudu_dapp_srs_isac_cir_preview_v1, 4> reports{};
 };
-
-srs_estimator_configuration make_cuda_srs_config()
-{
-  srs_estimator_configuration config{};
-  config.cell_id        = 0;
-  config.producer_shard = 0;
-  config.slot           = slot_point{0, 3};
-  config.resource       = {.nof_antenna_ports   = srs_resource_configuration::one_two_four_enum::one,
-                           .nof_symbols         = srs_nof_symbols::n1,
-                           .start_symbol        = 13,
-                           .configuration_index = 0,
-                           .sequence_id         = 0,
-                           .bandwidth_index     = 0,
-                           .comb_size           = tx_comb_size::n2,
-                           .comb_offset         = 0,
-                           .cyclic_shift        = 0,
-                           .freq_position       = 0,
-                           .freq_shift          = 0,
-                           .freq_hopping        = 0,
-                           .hopping             = srs_group_or_sequence_hopping::neither,
-                           .periodicity         = std::nullopt};
-  config.ports          = {0};
-  // Multi-UE ISAC attribution: the router drops SRS observations without a UE
-  // context (rnti 0 would mix UEs into one Doppler ring).
-  config.context = srs_context{0, to_rnti(0x4601)};
-  return config;
-}
 
 ocudu::dapp::management::identifier transaction_id(uint64_t value)
 {
@@ -1735,6 +1817,7 @@ TEST(pusch_resident_dapp_adapter, production_service_routes_a_cuda_visible_grid_
   ASSERT_TRUE(grid.valid);
   const slot_point source_slot{0, 3};
   tap->handle_quiet_grid(grid, source_slot);
+  ASSERT_EQ(grid.stage_calls, 1U);
   ASSERT_EQ(grid.snapshot_reads, 1U);
   // The owned-snapshot contract needs no completion fence on the live reader
   // (live_hold is false), so the router must not call the finish hook.
@@ -1998,8 +2081,10 @@ TEST(pusch_resident_dapp_adapter, production_service_routes_cuda_srs_estimates_t
 
   // Owned-snapshot contract: each publication acquires the snapshot once and
   // never takes a live hold on the reader.
+  ASSERT_EQ(grid0.stage_calls, 1U);
   ASSERT_EQ(grid0.snapshot_reads, 1U);
   ASSERT_EQ(grid0.finish_calls, 0U);
+  ASSERT_EQ(grid1.stage_calls, 1U);
   ASSERT_EQ(grid1.snapshot_reads, 1U);
   ASSERT_EQ(grid1.finish_calls, 0U);
   auto [calls, reports] = sink->snapshot();
@@ -2161,7 +2246,8 @@ TEST(pusch_resident_dapp_adapter, production_service_exports_cuda_srs_estimates_
   // fewer than the published count would mean a lost result.
   EXPECT_GE(metric_value(OCUDU_DAPP_METRIC_PROCESS_RESULTS_ACCEPTED_V1), 2U);
   const auto [calls, reports] = sink->snapshot();
-  ASSERT_GE(calls, 2U); // >=: respawn may deliver one extra benign report
+  // >=: respawn may deliver one extra benign report
+  ASSERT_GE(calls, 2U);
   for (uint32_t index = 0; index != calls; ++index) {
     // Streaming retries make sequence numbers sparse: the route sequence and
     // the SRS estimate sequence advance independently, so require both to be

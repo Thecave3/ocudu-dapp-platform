@@ -497,6 +497,16 @@ private:
   std::vector<std::shared_ptr<dapp_process_package_factory>> process_factories;
 };
 
+/// The noise of a CIR preview is either measured (both values finite, not negative) or not measured (both NaN).
+bool valid_preview_noise(float noise_variance, float noise_corrected_power) noexcept
+{
+  if (std::isnan(noise_variance)) {
+    return std::isnan(noise_corrected_power);
+  }
+  return std::isfinite(noise_variance) && noise_variance >= 0.0F && std::isfinite(noise_corrected_power) &&
+         noise_corrected_power >= 0.0F;
+}
+
 bool valid_srs_preview(const ocudu_dapp_srs_isac_cir_preview_v1& output,
                        uint64_t                                  expected_source_sequence,
                        uint32_t                                  expected_resource_id,
@@ -520,9 +530,9 @@ bool valid_srs_preview(const ocudu_dapp_srs_isac_cir_preview_v1& output,
       output.srs_config_id != expected_config_id || output.tap_count == 0 ||
       output.tap_count > OCUDU_DAPP_SRS_ISAC_MAX_CIR_TAPS_V1 || output.peak_delay_bin >= output.tap_count ||
       !std::isfinite(output.mean_channel_power) || output.mean_channel_power < 0.0F ||
-      !std::isfinite(output.noise_corrected_power) || output.noise_corrected_power < 0.0F ||
-      !std::isfinite(output.peak_cir_power) || output.peak_cir_power < 0.0F || !std::isfinite(output.noise_variance) ||
-      output.noise_variance < 0.0F || !all_zero(output.reserved, std::size(output.reserved))) {
+      !valid_preview_noise(output.noise_variance, output.noise_corrected_power) ||
+      !std::isfinite(output.peak_cir_power) || output.peak_cir_power < 0.0F ||
+      !all_zero(output.reserved, std::size(output.reserved))) {
     return false;
   }
   for (uint32_t tap = 0; tap != output.tap_count; ++tap) {
@@ -1764,6 +1774,20 @@ dapp_service_create_result dapp_service::create(dapp_service_config config) noex
       e3ap.slot_control = config.slot_control;
       e3ap.ran_events   = config.e3ap_sctp->ran_events;
       e3ap.ran_events_message_copy = config.e3ap_sctp->message_copy;
+      e3ap.indication_interval = config.e3ap_sctp->indication_period;
+      // Delivery by reference: sealed regions whose descriptors the dApps collect on the data channel.
+      e3ap.data_channel_enabled = config.e3ap_sctp->data_channel;
+      e3ap.data_channel.path    = config.e3ap_sctp->data_channel_path;
+      e3ap.data_channel.mode    = static_cast<mode_t>(config.e3ap_sctp->data_channel_mode);
+      if (config.e3ap_sctp->data_channel_uid) {
+        e3ap.data_channel.allowed_uid = static_cast<uid_t>(*config.e3ap_sctp->data_channel_uid);
+      }
+      e3ap.shared_region_rows              = static_cast<uint16_t>(config.e3ap_sctp->shared_region_rows);
+      e3ap.shared_region_row_retention     = config.e3ap_sctp->shared_region_row_retention;
+      e3ap.maximum_shared_region_bytes     = config.e3ap_sctp->shared_region_budget_mib * 1024ULL * 1024ULL;
+      e3ap.maximum_shared_regions_per_dapp = config.e3ap_sctp->shared_regions_per_dapp;
+      e3ap.maximum_shared_region_bytes_per_dapp =
+          config.e3ap_sctp->shared_region_budget_per_dapp_mib * 1024ULL * 1024ULL;
       if (config.e3ap_sctp->ran_events) {
         service->seam_worker = std::make_shared<seams::seam_drain_worker>();
         service->seam_worker->start(config.e3ap_sctp->seam_poll_period);

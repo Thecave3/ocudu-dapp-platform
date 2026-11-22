@@ -455,6 +455,56 @@ TEST(dapp_native_hook_registry, instance_manager_activation_publishes_and_withdr
   ASSERT_TRUE(control(manager, instance_id, 107, lifecycle_action::unload, 6));
 }
 
+TEST(dapp_native_hook_registry, an_invocation_fallback_does_not_stop_a_lifecycle_mutation_from_landing)
+{
+  // A failing instance records an invocation fallback per invocation; the operator stops it with a deactivate that
+  // names the generation it read. The fallback is in the incident history but leaves the instance generation alone.
+  auto channel_result = native_hook_point::create(OCUDU_DAPP_INTERFACE_CHANNEL_ESTIMATOR_V1, 30, 2);
+  auto spectrum_result = native_hook_point::create(OCUDU_DAPP_INTERFACE_SPECTRUM_V1, 40, 1);
+  ASSERT_TRUE(channel_result && spectrum_result);
+  auto channel  = std::shared_ptr<native_hook_point>(std::move(channel_result.point));
+  auto spectrum = std::shared_ptr<native_hook_point>(std::move(spectrum_result.point));
+  auto registry = std::make_shared<native_hook_registry>();
+  ASSERT_TRUE(registry->register_point(channel));
+  ASSERT_TRUE(registry->register_point(spectrum));
+
+  instance_manager manager(DAPP_TEST_CATALOG, host_info(), host_api(), 32, registry);
+  ASSERT_TRUE(manager.register_package(multi_package()));
+  fixture_control control_state;
+  load_request    load;
+  load.transaction_id = id(110);
+  load.package_id     = id(1);
+  load.create_args    = &control_state;
+  auto loaded         = manager.load(load);
+  ASSERT_TRUE(loaded && loaded.instance_id) << loaded.detail;
+  const identifier instance_id = *loaded.instance_id;
+  ASSERT_TRUE(control(manager, instance_id, 111, lifecycle_action::prepare, 1));
+  ASSERT_TRUE(control(manager, instance_id, 112, lifecycle_action::arm, 2));
+  ASSERT_TRUE(control(manager, instance_id, 113, lifecycle_action::enter_shadow, 3));
+  ASSERT_TRUE(control(manager, instance_id, 114, lifecycle_action::activate, 4));
+  ASSERT_TRUE(channel->active());
+
+  ocudu_dapp_invocation_v1 invocation{};
+  invocation.struct_size      = sizeof(invocation);
+  invocation.abi_major        = OCUDU_DAPP_ABI_MAJOR_V1;
+  invocation.abi_minor        = OCUDU_DAPP_ABI_MINOR_V1;
+  invocation.input_generation = 1;
+  channel->report_failure(0, invocation, OCUDU_DAPP_INVALID_OUTPUT_V1);
+  manager.drain_incidents();
+  incident_filter         filter;
+  std::array<uint64_t, 2> identity_words{};
+  std::memcpy(identity_words.data(), instance_id.bytes.data(), instance_id.bytes.size());
+  filter.instance_id = identity_words;
+  const auto incidents = manager.incidents().query(filter);
+  ASSERT_FALSE(incidents.empty());
+  EXPECT_EQ(incidents.back().action, incident_action::invocation_fallback);
+  EXPECT_FALSE(incidents.back().breaker_open);
+
+  ASSERT_TRUE(control(manager, instance_id, 115, lifecycle_action::deactivate, 5));
+  EXPECT_FALSE(channel->bound());
+  ASSERT_TRUE(control(manager, instance_id, 116, lifecycle_action::unload, 6));
+}
+
 TEST(dapp_native_hook_registry, instance_manager_keeps_optional_unavailable_input_visible_without_binding_it)
 {
   auto channel_result = native_hook_point::create(OCUDU_DAPP_INTERFACE_CHANNEL_ESTIMATOR_V1, 45, 1);

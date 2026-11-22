@@ -8,6 +8,7 @@
 #include "ocudu/phy/upper/diagnostics/phy_diagnostics.h"
 #include "ocudu/phy/upper/signal_processors/srs/srs_estimator_factory.h"
 #include "ocudu/phy/upper/signal_processors/srs/srs_estimator_result.h"
+#include <cmath>
 #include <gtest/gtest.h>
 #include <vector>
 
@@ -111,6 +112,43 @@ TEST(srs_diagnostic_decorator, publishes_the_dapp_input_behind_every_port_pair_e
       EXPECT_LT(std::abs(event.coefficients[n] - average * std::conj(event.reference[n]) * ramp), 1e-4F);
     }
   }
+}
+
+TEST(srs_diagnostic_decorator, an_occasion_without_received_power_states_no_delay)
+{
+  auto dft = create_dft_processor_factory();
+  if (!dft) {
+    dft = create_dft_processor_factory_generic();
+  }
+  auto sink    = std::make_shared<recording_sink>();
+  auto factory = create_srs_diagnostic_decorator_factory(
+      create_srs_estimator_generic_factory(create_low_papr_sequence_generator_sw_factory(),
+                                           create_time_alignment_estimator_dft_factory(dft),
+                                           nullptr,
+                                           MAX_NOF_PRBS,
+                                           "disabled"),
+      sink);
+  auto estimator = factory->create();
+  ASSERT_NE(estimator, nullptr);
+  const occasion_profile profile{
+      .nof_rx_ports = 1, .nof_tx_ports = 1, .nof_symbols = srs_nof_symbols::n1, .start_symbol = 13, .delay_s = 0.26e-6};
+  const auto config = make_configuration(profile);
+  auto       grid   = make_grid(profile);
+
+  // A received sounding: its delay, in nanoseconds.
+  ASSERT_TRUE(write_occasion(*grid, profile, config));
+  const auto result = estimator->estimate(grid->get_reader(), config);
+  ASSERT_EQ(sink->events.size(), 1U);
+  EXPECT_FLOAT_EQ(sink->events.back().header.time_alignment_ns,
+                  static_cast<float>(result.time_alignment.time_alignment * 1e9));
+  EXPECT_TRUE(std::isfinite(sink->events.back().header.rsrp_dB));
+
+  // A grid without it: no power, and no delay rather than a delay of zero.
+  grid->set_all_zero();
+  static_cast<void>(estimator->estimate(grid->get_reader(), config));
+  ASSERT_EQ(sink->events.size(), 2U);
+  EXPECT_FALSE(std::isfinite(sink->events.back().header.rsrp_dB));
+  EXPECT_TRUE(std::isnan(sink->events.back().header.time_alignment_ns));
 }
 
 TEST(srs_diagnostic_decorator, interleaved_ports_report_their_own_comb_subcarriers)

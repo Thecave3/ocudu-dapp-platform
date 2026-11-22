@@ -21,6 +21,7 @@ namespace ocudu::dapp {
 
 class native_instance;
 class incident_store;
+struct native_host_shim;
 struct native_worker_incident_source;
 
 struct instance_create_result {
@@ -59,6 +60,7 @@ public:
   management_call_result   describe_metrics(ocudu_dapp_metric_descriptor_v1* descriptors, uint32_t capacity) override;
   management_call_result   read_metrics(ocudu_dapp_metric_sample_v1* samples, uint32_t capacity) override;
   management_call_result   manage_model(const ocudu_dapp_model_request_v1& request) override;
+  module_counter_snapshot     module_counters() const override;
   native_worker_create_result create_worker(uint32_t interface_id, uint32_t worker_id,
                                            std::shared_ptr<native_control_context> context = {});
   uint32_t                    backend_id() const noexcept { return selected_backend_id; }
@@ -92,7 +94,10 @@ private:
   mutable std::mutex                                          management_mutex;
   std::shared_ptr<native_module_library>                      library;
   ocudu_dapp_module_v1                                        module{};
+  /// Host API of the module: the API of the host, through a shim that attributes metric_add to this instance.
   ocudu_dapp_host_api_v1                                      host_api{};
+  /// Owns the shim and the counters; retained with the library if the module cannot be unloaded.
+  std::shared_ptr<native_host_shim>                           host_shim;
   std::shared_ptr<native_control_context>                     control_context;
   void*                                                       module_instance{};
   lifecycle                                                   lifecycle_state;

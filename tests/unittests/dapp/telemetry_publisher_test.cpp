@@ -3,6 +3,8 @@
 
 #include "ocudu/dapp/e3/e3ap_codec.h"
 #include "ocudu/dapp/e3/telemetry_publisher.h"
+#include <atomic>
+#include <chrono>
 #include <complex>
 #include <cstring>
 #include <gtest/gtest.h>
@@ -270,6 +272,46 @@ TEST(dapp_telemetry_publisher, publishes_crc_srs_dmrs_and_json_records)
   ASSERT_TRUE(json) << json.detail;
   const auto& text = std::get<gnb_metrics_json_record>(json.value->object).json;
   EXPECT_EQ(std::string(text.begin(), text.end()), "{\"ok\":true}");
+}
+
+// The outcome of a JSON publication is its own: the publications of another publisher at the same time do not turn a
+// refused one into a success.
+TEST(dapp_telemetry_publisher, a_refused_json_publication_fails_while_another_publisher_succeeds)
+{
+  auto                       store = make_store();
+  telemetry_publisher_config config;
+  config.store = store;
+  auto created = telemetry_publisher::create(config);
+  ASSERT_TRUE(created.first) << created.second;
+  auto& publisher = *created.first;
+  ASSERT_TRUE(store->subscribe(subscribe_request(8, telemetry_stream_gnb_metrics_json)));
+
+  // Larger than the largest object of the store: always refused.
+  const std::string oversized(1024 * 1024, ' ');
+  ASSERT_FALSE(publisher.publish_metrics_json(oversized));
+
+  std::atomic<bool>     running{true};
+  std::atomic<uint64_t> other_published{0};
+  std::thread           other([&]() {
+    while (running) {
+      if (publisher.publish_metrics_json("{\"ok\":true}")) {
+        other_published.fetch_add(1, std::memory_order_relaxed);
+      }
+    }
+  });
+  unsigned              wrong    = 0;
+  unsigned              attempts = 0;
+  auto                  give_up  = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+  // Enough attempts that the other publisher publishes while some of them run.
+  while ((attempts < 20000 or other_published.load() < 1000) and std::chrono::steady_clock::now() < give_up) {
+    wrong += publisher.publish_metrics_json(oversized) ? 1 : 0;
+    ++attempts;
+  }
+  running = false;
+  other.join();
+  EXPECT_GT(other_published.load(), 0U);
+  EXPECT_EQ(wrong, 0U) << "of " << attempts << " refused publications";
+  EXPECT_GE(publisher.metrics().oversized, attempts);
 }
 
 TEST(dapp_telemetry_publisher, rejects_invalid_configuration_and_empty_events)

@@ -234,7 +234,7 @@ TEST(srs_estimator_test, measurements_match_the_received_signal)
 // change the RSRP or the phase differences between antennas.
 TEST(srs_estimator_test, time_alignment_matches_the_delay)
 {
-  for (double delay_s : {0.05e-6, 0.2e-6, 0.5e-6}) {
+  for (double delay_s : {-0.2e-6, 0.05e-6, 0.2e-6, 0.5e-6}) {
     channel_parameters channel;
     channel.amplitude      = 0.5F;
     channel.delay_s        = delay_s;
@@ -292,4 +292,69 @@ TEST(srs_estimator_test, measurements_follow_the_order_of_the_requested_ports)
     EXPECT_EQ(result.epre_dB, reference.epre_dB);
     EXPECT_EQ(result.time_alignment.time_alignment, reference.time_alignment.time_alignment);
   }
+}
+
+// The sounding of the loopback validation of 2026-11-18: comb 4, one symbol at symbol 13, one receive port, 106 RBs
+// at 30 kHz, 288 tones, received 260.4 ns late. On the live cell one occasion in four stated a delay of zero with the
+// power of the sounding; the host estimator, which the accelerated estimator falls back to, measures every delay of
+// the range with the power of the sounding.
+TEST(srs_estimator_test, the_comb_4_sounding_of_the_loopback_cell_is_measured_at_every_delay)
+{
+  constexpr unsigned         nof_prb = 106;
+  srs_resource_configuration resource;
+  resource.nof_antenna_ports = srs_resource_configuration::one_two_four_enum::one;
+  resource.nof_symbols       = srs_nof_symbols::n1;
+  resource.start_symbol      = 13;
+  resource.sequence_id       = 1;
+  resource.bandwidth_index   = 0;
+  resource.comb_size         = tx_comb_size::n4;
+  resource.comb_offset       = 0;
+  resource.cyclic_shift      = 0;
+  resource.freq_position     = 0;
+  resource.freq_shift        = 0;
+  resource.freq_hopping      = 0;
+  resource.hopping           = srs_group_or_sequence_hopping::neither;
+  resource.periodicity       = srs_resource_configuration::periodicity_and_offset{0, 0};
+  for (unsigned c = 0; c != 64 && get_srs_information(resource, 0).sequence_length != 288; ++c) {
+    resource.configuration_index = c;
+  }
+  srs_estimator_configuration config;
+  config.slot                = slot_point(to_numerology_value(scs), 0);
+  config.resource            = resource;
+  config.ports               = {0};
+  const srs_information info = get_srs_information(config.resource, 0);
+  ASSERT_EQ(info.sequence_length, 288U);
+  ASSERT_EQ(info.n_cs_max, 12U);
+  std::vector<cf_t> sequence(info.sequence_length);
+  create_low_papr_sequence_generator_sw_factory()->create()->generate(
+      sequence, info.sequence_group, info.sequence_number, info.n_cs, info.n_cs_max);
+  auto estimator = create_srs_estimator_generic_factory(
+                       create_low_papr_sequence_generator_sw_factory(),
+                       create_time_alignment_estimator_dft_factory(create_dft_processor_factory_generic()),
+                       nullptr,
+                       nof_prb)
+                       ->create();
+  std::unique_ptr<resource_grid> grid = create_resource_grid_factory()->create(
+      1, get_nsymb_per_slot(cyclic_prefix::NORMAL), nof_prb * NOF_SUBCARRIERS_PER_RB);
+  constexpr float amplitude = 0.0156F;
+  for (double delay_s : {0.0, 130.2e-9, 260.4167e-9, 390.6e-9, 600.0e-9}) {
+    SCOPED_TRACE(fmt::format("delay={}ns", delay_s * 1e9));
+    std::vector<cbf16_t> received(info.sequence_length);
+    grid->set_all_zero();
+    for (unsigned i_re = 0; i_re != info.sequence_length; ++i_re) {
+      unsigned k     = info.mapping_initial_subcarrier + i_re * info.comb_size;
+      cf_t     delay = std::polar(1.0F, static_cast<float>(-TWOPI * k * scs_to_khz(scs) * 1000.0 * delay_s));
+      received[i_re] = to_cbf16(amplitude * delay * sequence[i_re]);
+    }
+    grid->get_writer().put(0, 13, info.mapping_initial_subcarrier, info.comb_size, received);
+    const srs_estimator_result result = estimator->estimate(grid->get_reader(), config);
+    EXPECT_NEAR(result.time_alignment.time_alignment, delay_s, 0.1 * result.time_alignment.resolution);
+    ASSERT_TRUE(result.rsrp_dB.has_value());
+    EXPECT_NEAR(result.rsrp_dB.value(), convert_power_to_dB(amplitude * amplitude), 0.1F);
+  }
+  // A grid without the sounding is not a measurement: no received power, whatever the delay reads.
+  grid->set_all_zero();
+  const srs_estimator_result empty = estimator->estimate(grid->get_reader(), config);
+  ASSERT_TRUE(empty.rsrp_dB.has_value());
+  EXPECT_FALSE(std::isfinite(empty.rsrp_dB.value()));
 }

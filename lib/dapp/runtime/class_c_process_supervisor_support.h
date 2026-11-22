@@ -73,9 +73,13 @@ private:
 
 bool valid_duration(std::chrono::milliseconds value) noexcept;
 bool apply_limit(pid_t process, decltype(RLIMIT_CORE) resource, rlim_t value, const char* name, std::string& failure);
+/// Security state of a process, from its /proc status.
 struct process_security_state {
   bool no_new_privileges{};
+  /// True in seccomp filter mode, including filters inherited from the parent or a container runtime.
   bool seccomp_filter{};
+  /// Number of attached seccomp filters, or -1 when the kernel does not report it (before Linux 5.9).
+  int seccomp_filters{-1};
 };
 
 process_security_state read_process_security_state(pid_t process) noexcept;

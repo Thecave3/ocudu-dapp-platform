@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
 // SPDX-License-Identifier: BSD-3-Clause-Clear
 //
-// Host-side input validation for native_worker (split TU — no behavior change).
+// Host-side input validation for native_worker (split TU: no behavior change).
 
 #include "native_worker_validation.h"
 #include "ocudu/dapp/abi/v1/metric_catalog.h"
@@ -768,6 +768,13 @@ bool spectrum_plan_generation(const ocudu_dapp_spectrum_input_v1& input, uint64_
   return true;
 }
 
+/// A measurement of the SRS metadata: finite, or NaN for a quantity that the host did not measure
+/// (ocudu_dapp_srs_isac_metadata_v1). Infinities are refused.
+static bool finite_or_not_measured(float value) noexcept
+{
+  return std::isfinite(value) || std::isnan(value);
+}
+
 bool srs_source_metadata(const ocudu_dapp_srs_isac_input_v1& input, uint32_t& resource_id, uint32_t& config_id) noexcept
 {
   constexpr uint32_t wrapper_minimum =
@@ -784,8 +791,9 @@ bool srs_source_metadata(const ocudu_dapp_srs_isac_input_v1& input, uint32_t& re
       metadata.rx_ports == 0 || metadata.tx_ports == 0 || metadata.frequency_points == 0 ||
       (metadata.comb_size != 2 && metadata.comb_size != 4 && metadata.comb_size != 8) ||
       metadata.comb_offset >= metadata.comb_size || metadata.subcarrier_spacing_hz == 0 ||
-      !std::isfinite(metadata.noise_variance) || metadata.noise_variance < 0.0F || !std::isfinite(metadata.rsrp_db) ||
-      !std::isfinite(metadata.epre_db) || input.channel_estimates.rank != 3 ||
+      !finite_or_not_measured(metadata.noise_variance) || metadata.noise_variance < 0.0F ||
+      !finite_or_not_measured(metadata.rsrp_db) || !finite_or_not_measured(metadata.epre_db) ||
+      input.channel_estimates.rank != 3 ||
       input.channel_estimates.dimensions[0] != metadata.rx_ports ||
       input.channel_estimates.dimensions[1] != metadata.tx_ports ||
       input.channel_estimates.dimensions[2] != metadata.frequency_points || input.source_sequence == 0 ||

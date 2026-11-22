@@ -3,6 +3,7 @@
 
 #include "fixtures/e3_test_peer.h"
 #include "fixtures/isac_test_source.h"
+#include "fixtures/sanitized_build.h"
 #include "fixtures/synthetic_slot_cell.h"
 #include "ocudu/dapp/e3/e3ap_sctp_server.h"
 #include "ocudu/dapp/e3/e3sm_isac.h"
@@ -397,6 +398,9 @@ TEST(dapp_e3_isac_function, a_sounding_becomes_the_channel_products_and_the_path
   ASSERT_TRUE(response_f);
   EXPECT_EQ(response_f->sounding.ue, std::optional<uint16_t>(0x4601));
   EXPECT_EQ(response_f->sounding.measured_delay_ns, std::optional<double>(65.0));
+  EXPECT_EQ(response_f->sounding.reference_power_db, std::optional<double>(-10.0));
+  EXPECT_EQ(response_f->sounding.received_power_db, std::optional<double>(-9.0));
+  EXPECT_NEAR(response_f->sounding.noise_variance.value_or(-1.0), 0.001, 1e-9);
   EXPECT_FALSE(response_f->sounding.removed_delay_ns.has_value());
   EXPECT_EQ(response_f->header.resource.subcarrier_step, 2);
   EXPECT_EQ(response_f->header.resource.first_subcarrier, 1);
@@ -443,8 +447,42 @@ TEST(dapp_e3_isac_function, a_sounding_becomes_the_channel_products_and_the_path
   EXPECT_FALSE(list->detections[1].doppler_hz.has_value());
 }
 
+TEST(dapp_e3_isac_function, an_occasion_that_the_ran_did_not_measure_states_no_power_noise_or_delay)
+{
+  // On the live cell, one sounding record in four stated a delay, a power and a noise of zero while the channel
+  // estimate was the one of every other record: the estimator of the PHY had measured nothing for it. Such an
+  // occasion arrives with the quantities absent, and the channel products are still made from its estimate.
+  isac_bench   bench;
+  e3_test_peer peer(bench.created.server->port(), capabilities());
+  ASSERT_TRUE(peer.setup());
+  auto response = peer.request_as<e3ap_subscription_response>(
+      bench.request(peer.dapp_id, {isac_product_channel_frequency_response}));
+  ASSERT_TRUE(response);
+  ASSERT_TRUE(response->response_code == e3ap_response_code::positive) << response->detail;
+  const auto channel = isac_test_channel({{0.0, 0.0, 0.0, 1.0}}, 4, 306, 60000.0, 0.0);
+  ASSERT_TRUE(bench.source.publish_sounding(0, 200, 9, 0x4601, channel, 4, 1, 2, 1, 260, 30000, true))
+      << bench.source.last_error;
+  ASSERT_TRUE(bench.source.publish_sounding(0, 201, 9, 0x4601, channel, 4, 1, 2, 1, 260, 30000, false))
+      << bench.source.last_error;
+  auto measured = next_product<isac_channel_product>(peer, isac_product_channel_frequency_response);
+  ASSERT_TRUE(measured);
+  EXPECT_EQ(measured->sounding.measured_delay_ns, std::optional<double>(260.0));
+  EXPECT_EQ(measured->sounding.reference_power_db, std::optional<double>(-10.0));
+  auto unmeasured = next_product<isac_channel_product>(peer, isac_product_channel_frequency_response);
+  ASSERT_TRUE(unmeasured);
+  EXPECT_FALSE(unmeasured->sounding.measured_delay_ns.has_value());
+  EXPECT_FALSE(unmeasured->sounding.reference_power_db.has_value());
+  EXPECT_FALSE(unmeasured->sounding.received_power_db.has_value());
+  EXPECT_FALSE(unmeasured->sounding.noise_variance.has_value());
+  EXPECT_EQ(unmeasured->sounding.ue, std::optional<uint16_t>(0x4601));
+  EXPECT_EQ(unmeasured->tensor.data, measured->tensor.data);
+}
+
 TEST(dapp_e3_isac_function, soundings_at_one_interval_become_a_delay_doppler_map_and_moving_paths)
 {
+  if (test::sanitized_build) {
+    GTEST_SKIP() << "the soundings arrive at a real-time rate that an instrumented build does not keep up with";
+  }
   isac_bench   bench;
   e3_test_peer peer(bench.created.server->port(), capabilities());
   ASSERT_TRUE(peer.setup());
@@ -612,9 +650,8 @@ TEST(dapp_e3_isac_function, filters_and_rates_apply_per_product)
   }
   unsigned              responses = 0;
   std::vector<uint64_t> taps;
-  peer.set_timeout(std::chrono::milliseconds(300));
-  while (auto indication = peer.next_indication()) {
-    auto decoded = isac_codec::decode_indication(indication->payload);
+  const auto            count = [&](const e3_test_indication& indication) {
+    auto decoded = isac_codec::decode_indication(indication.payload);
     ASSERT_TRUE(decoded);
     if (decoded.value->kind == isac_product_kind::channel_frequency_response) {
       EXPECT_EQ(std::get<isac_channel_product>(decoded.value->product).sounding.ue, std::optional<uint16_t>(0x4602));
@@ -624,6 +661,18 @@ TEST(dapp_e3_isac_function, filters_and_rates_apply_per_product)
       EXPECT_EQ(product.tensor.axes[2].size, 32U);
       taps.push_back(product.header.source_sequence);
     }
+  };
+  // The products that the filters let through arrive within the default timeout, and nothing follows them.
+  while (responses + taps.size() < 4) {
+    auto indication = peer.next_indication();
+    if (!indication) {
+      break;
+    }
+    count(*indication);
+  }
+  peer.set_timeout(std::chrono::milliseconds(300));
+  while (auto indication = peer.next_indication()) {
+    count(*indication);
   }
   EXPECT_EQ(responses, 2U);
   EXPECT_EQ(taps, (std::vector<uint64_t>{1, 3}));

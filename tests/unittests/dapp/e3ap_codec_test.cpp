@@ -1,12 +1,13 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
 // SPDX-License-Identifier: BSD-3-Clause-Clear
 
-#include "ocudu/dapp/e3/e3ap_codec.h"
 #include "ocudu/dapp/e3/e3ap_asn1_codec.h"
+#include "ocudu/dapp/e3/e3ap_codec.h"
 #include "ocudu/dapp/e3/telemetry_types.h"
 #include <cmath>
 #include <cstring>
 #include <gtest/gtest.h>
+#include <set>
 
 using namespace ocudu::dapp;
 using namespace ocudu::dapp::e3;
@@ -706,4 +707,39 @@ TEST(dapp_e3ap_codec, by_reference_descriptors_and_regions_round_trip)
   EXPECT_EQ(*ipc_location.ready_event_handle, event);
   EXPECT_EQ(ipc_location.byte_offset, 4096U);
   EXPECT_TRUE(ipc_back.by_reference->dimensions.empty());
+}
+
+TEST(dapp_e3ap_protocol, every_cause_has_its_own_name_and_an_unknown_value_has_none)
+{
+  std::set<std::string> names;
+  for (unsigned value = 0; value <= static_cast<unsigned>(e3ap_last_cause); ++value) {
+    const std::string name = to_string(static_cast<e3ap_cause>(value));
+    EXPECT_NE(name, "unknown cause") << "cause " << value;
+    EXPECT_TRUE(names.insert(name).second) << "cause " << value << " repeats " << name;
+  }
+  EXPECT_STREQ(to_string(static_cast<e3ap_cause>(static_cast<unsigned>(e3ap_last_cause) + 1)), "unknown cause");
+}
+
+TEST(dapp_e3ap_protocol, telemetry_identifiers_and_stream_interfaces_map_one_to_one)
+{
+  const std::vector<telemetry_stream_record> streams = default_telemetry_streams();
+  ASSERT_FALSE(streams.empty());
+  std::set<uint16_t>    ids;
+  std::set<uint32_t>    interfaces;
+  std::set<std::string> names;
+  for (const telemetry_stream_record& stream : streams) {
+    EXPECT_TRUE(ids.insert(stream.telemetry_id).second) << stream.name;
+    EXPECT_TRUE(interfaces.insert(stream.interface_id).second) << stream.name;
+    EXPECT_TRUE(names.insert(stream.name).second) << stream.name;
+    EXPECT_FALSE(stream.description.empty()) << stream.name;
+    EXPECT_EQ(telemetry_interface_for(stream.telemetry_id), stream.interface_id) << stream.name;
+    EXPECT_EQ(telemetry_id_for(stream.interface_id), stream.telemetry_id) << stream.name;
+  }
+  // Identifiers that name no stream map to nothing.
+  uint16_t unused_id = 0;
+  while (ids.count(unused_id) != 0) {
+    ++unused_id;
+  }
+  EXPECT_FALSE(telemetry_interface_for(unused_id).has_value());
+  EXPECT_FALSE(telemetry_id_for(0xffffffffU).has_value());
 }

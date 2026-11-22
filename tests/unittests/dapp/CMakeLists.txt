@@ -59,6 +59,7 @@ add_executable(dapp_runtime_test
   publication_route_test.cpp
   publication_record_test.cpp
   instance_manager_test.cpp
+  module_counter_table_test.cpp
   job_dispatcher_test.cpp
   module_loader_test.cpp
   native_preflight_test.cpp
@@ -84,6 +85,7 @@ if (ENABLE_E3)
     target_sources(dapp_runtime_test PRIVATE
       e3_aper_codec_test.cpp
       local_connector_test.cpp
+      management_service_test.cpp
       e3ap_codec_test.cpp
       e3ap_asn1_codec_test.cpp
       telemetry_publisher_test.cpp

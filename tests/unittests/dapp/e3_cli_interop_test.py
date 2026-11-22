@@ -111,7 +111,8 @@ def run_peer(codec, socket_path, command, expected_choice, validator=None):
         finally:
             listener.close()
 
-    worker = threading.Thread(target=serve)
+    # A daemon: if the client never connects, the test fails at once instead of waiting in accept() for ever.
+    worker = threading.Thread(target=serve, daemon=True)
     worker.start()
     completed = subprocess.run(command, text=True, capture_output=True, timeout=10, check=False)
     worker.join(timeout=10)

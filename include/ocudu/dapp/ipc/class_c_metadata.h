@@ -5,6 +5,7 @@
 
 #include "ocudu/adt/span.h"
 #include <cstdint>
+#include <limits>
 
 namespace ocudu::dapp::ipc {
 
@@ -50,6 +51,10 @@ struct class_c_spectrum_view {
   uint64_t                   plan_generation{};
 };
 
+/// \brief Value of \c class_c_srs_view::timing_advance_ns, and of the delay of the SRS-ISAC metadata of a publication,
+/// when the host measured no delay. The noise variance, RSRP and EPRE of such an occasion are NaN.
+inline constexpr int32_t class_c_srs_ta_not_measured = std::numeric_limits<int32_t>::min();
+
 /// Content of an SRS channel publication.
 struct class_c_srs_view {
   class_c_observation observation;
@@ -64,6 +69,7 @@ struct class_c_srs_view {
   float               noise_variance{};
   float               rsrp_db{};
   float               epre_db{};
+  /// Delay that the host measured, or \c class_c_srs_ta_not_measured.
   int32_t             timing_advance_ns{};
   int32_t             cfo_hz{};
   /// C-RNTI of the sounding UE. Zero: not attributed.

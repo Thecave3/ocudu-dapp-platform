@@ -111,14 +111,16 @@ E3 DEFINITIONS AUTOMATIC TAGS ::= BEGIN
         protocolData            OCTET STRING (SIZE (1..32768)),
         ...,
         -- Shared grammar. Which subscription and telemetry the indication answers,
-        -- and its number in that stream, so a dApp detects a gap.
+        -- and its number among the indications of that telemetry of that
+        -- subscription: it starts at 1 and goes on through a modification of the
+        -- subscription, so a gap is an indication that did not arrive.
         subscriptionId          INTEGER (1..65535) OPTIONAL,
         telemetryIdentifier     INTEGER (1..65535) OPTIONAL,
         sequence                E3-Unsigned64 OPTIONAL,
         -- With the fragmentation capability: a payload above 32768 octets travels
-        -- in fragmentCount messages that carry the same subscriptionId and
-        -- sequence, in order; payloadBytes is the size of the whole. Absent: one
-        -- whole payload, encoded as it always was.
+        -- in fragmentCount messages that carry the same subscriptionId,
+        -- telemetryIdentifier and sequence, in order; payloadBytes is the size of
+        -- the whole. Absent: one whole payload, encoded as it always was.
         fragmentIndex           INTEGER (0..65535) OPTIONAL,
         fragmentCount           INTEGER (1..65536) OPTIONAL,
         payloadBytes            INTEGER (1..maxE3PayloadBytes) OPTIONAL,

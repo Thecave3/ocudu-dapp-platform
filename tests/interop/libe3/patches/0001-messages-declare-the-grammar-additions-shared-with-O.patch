@@ -1,4 +1,4 @@
-From 2c5f2fc513ac1027441c8d6e89ab73689ee5ad97 Mon Sep 17 00:00:00 2001
+From 501d8c37fcaeeda43cf08b3ab61f3fa46a8e207e Mon Sep 17 00:00:00 2001
 From: Tim O'Shea <tim@deepsig.ai>
 Date: Wed, 18 Nov 2026 03:10:52 +0000
 Subject: [PATCH 1/4] messages: declare the grammar additions shared with OCUDU
@@ -59,16 +59,16 @@ for the socket buffer limit there.
  docs/e3ap/integrator-guide.md      |   3 +
  docs/interop.md                    |   1 +
  include/libe3/types.hpp            |  10 +-
- messages/asn1/V1/e3ap-1.0.0.asn1   | 292 +++++++++++++++++++++++++++--
+ messages/asn1/V1/e3ap-1.0.0.asn1   | 294 +++++++++++++++++++++++++++--
  messages/proto/V1/e3ap-1.0.0.proto | 200 +++++++++++++++++++-
  scripts/update_asn1_pins.py        |  55 ++++++
  src/encoder/asn1_encoder.cpp       |  14 ++
  src/encoder/protobuf_encoder.cpp   |  10 +-
- tests/test_asn1_boundary.cpp       |  94 ++++++----
+ tests/test_asn1_boundary.cpp       |  94 +++++----
  tests/test_asn1_golden.cpp         |  67 ++++++-
  tests/test_protobuf_encoder.cpp    |  38 ++++
  tests/test_types.cpp               |   6 +-
- 12 files changed, 730 insertions(+), 60 deletions(-)
+ 12 files changed, 732 insertions(+), 60 deletions(-)
  create mode 100755 scripts/update_asn1_pins.py
 
 diff --git a/docs/e3ap/integrator-guide.md b/docs/e3ap/integrator-guide.md
@@ -153,7 +153,7 @@ index b7ee8e4..fb2f13c 100644
  }
  
 diff --git a/messages/asn1/V1/e3ap-1.0.0.asn1 b/messages/asn1/V1/e3ap-1.0.0.asn1
-index b273692..dd41852 100644
+index b273692..157c322 100644
 --- a/messages/asn1/V1/e3ap-1.0.0.asn1
 +++ b/messages/asn1/V1/e3ap-1.0.0.asn1
 @@ -8,7 +8,15 @@ E3 DEFINITIONS AUTOMATIC TAGS ::= BEGIN
@@ -229,7 +229,7 @@ index b273692..dd41852 100644
      }
  
      E3-RanFunctionDefinition ::= SEQUENCE {
-@@ -58,14 +95,37 @@ E3 DEFINITIONS AUTOMATIC TAGS ::= BEGIN
+@@ -58,14 +95,39 @@ E3 DEFINITIONS AUTOMATIC TAGS ::= BEGIN
          telemetryIdentifierList SEQUENCE (SIZE (0..256)) OF INTEGER (1..65535),
          controlIdentifierList   SEQUENCE (SIZE (0..256)) OF INTEGER (1..65535),
          ranFunctionData         OCTET STRING (SIZE (1..262144)),
@@ -251,14 +251,16 @@ index b273692..dd41852 100644
 -        ...
 +        ...,
 +        -- Shared grammar. Which subscription and telemetry the indication answers,
-+        -- and its number in that stream, so a dApp detects a gap.
++        -- and its number among the indications of that telemetry of that
++        -- subscription: it starts at 1 and goes on through a modification of the
++        -- subscription, so a gap is an indication that did not arrive.
 +        subscriptionId          INTEGER (1..65535) OPTIONAL,
 +        telemetryIdentifier     INTEGER (1..65535) OPTIONAL,
 +        sequence                E3-Unsigned64 OPTIONAL,
 +        -- With the fragmentation capability: a payload above 32768 octets travels
-+        -- in fragmentCount messages that carry the same subscriptionId and
-+        -- sequence, in order; payloadBytes is the size of the whole. Absent: one
-+        -- whole payload, encoded as it always was.
++        -- in fragmentCount messages that carry the same subscriptionId,
++        -- telemetryIdentifier and sequence, in order; payloadBytes is the size of
++        -- the whole. Absent: one whole payload, encoded as it always was.
 +        fragmentIndex           INTEGER (0..65535) OPTIONAL,
 +        fragmentCount           INTEGER (1..65536) OPTIONAL,
 +        payloadBytes            INTEGER (1..maxE3PayloadBytes) OPTIONAL,
@@ -269,7 +271,7 @@ index b273692..dd41852 100644
      }
  
      E3-DAppControlAction ::= SEQUENCE {
-@@ -82,7 +142,18 @@ E3 DEFINITIONS AUTOMATIC TAGS ::= BEGIN
+@@ -82,7 +144,18 @@ E3 DEFINITIONS AUTOMATIC TAGS ::= BEGIN
          -- True when the dApp wants an E3-ControlResponse for this control. Absent
          -- reads as false. An extension addition, so a control that does not ask
          -- is encoded as it always was.
@@ -289,7 +291,7 @@ index b273692..dd41852 100644
      }
  
      E3-DAppReport ::= SEQUENCE {
-@@ -131,9 +202,8 @@ E3 DEFINITIONS AUTOMATIC TAGS ::= BEGIN
+@@ -131,9 +204,8 @@ E3 DEFINITIONS AUTOMATIC TAGS ::= BEGIN
      -- The answer to a dApp control or an xApp control that carried requestAck
      -- true, sent by the receiver of the control: the RAN for a dApp control, the
      -- dApp for an xApp control. requestId is the id of the control's E3-PDU.
@@ -301,7 +303,7 @@ index b273692..dd41852 100644
      -- content and opaque here.
      E3-ControlResponse ::= SEQUENCE {
          requestId             E3-MessageID,
-@@ -144,7 +214,17 @@ E3 DEFINITIONS AUTOMATIC TAGS ::= BEGIN
+@@ -144,7 +216,17 @@ E3 DEFINITIONS AUTOMATIC TAGS ::= BEGIN
          cause                 E3-Cause OPTIONAL,
          detail                E3-Text OPTIONAL,
          controlOutcome        OCTET STRING (SIZE (1..32768)) OPTIONAL,
@@ -320,7 +322,7 @@ index b273692..dd41852 100644
      }
  
      -- Correlation identifier for one detection-to-mitigation procedure, assigned
-@@ -178,7 +258,8 @@ E3 DEFINITIONS AUTOMATIC TAGS ::= BEGIN
+@@ -178,7 +260,8 @@ E3 DEFINITIONS AUTOMATIC TAGS ::= BEGIN
          unsupportedProtocolVersion(4), unsupportedRanFunction(5), unsupportedIdentifier(6),
          invalidRequest(7), notFound(8), duplicate(9), resourceExhausted(10),
          authorizationRejected(11), payloadTooLarge(12), transportOverrun(13),
@@ -330,7 +332,7 @@ index b273692..dd41852 100644
      }
  
      -- UTF-8 text of up to 512 bytes, carried as an OCTET STRING as E3-Name is.
-@@ -218,9 +299,196 @@ E3 DEFINITIONS AUTOMATIC TAGS ::= BEGIN
+@@ -218,9 +301,196 @@ E3 DEFINITIONS AUTOMATIC TAGS ::= BEGIN
              releaseMessage        [9]  E3-ReleaseMessage,
              messageAck            [10] E3-MessageAck,   -- DEPRECATED TO BE REMOVED
              controlResponse       [11] E3-ControlResponse,

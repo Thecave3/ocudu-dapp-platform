@@ -388,6 +388,35 @@ class ClientProcedureTests(OfflineClientCase):
             other.subscribe(["pusch.symbols"], by_reference=True)
         self.assertEqual(len(self.sent("subscriptionModification")), 1, "a refused-locally request is never sent")
 
+    def test_an_indication_read_while_a_control_waits_is_decoded_when_it_is_taken(self):
+        client = self.client()
+        client.setup()
+        subscription = client.subscribe(["pusch.crc"])
+        record = self.codec.encode("Telemetry-IndicationData", {
+            "telemetryId": 2, "cellId": 0, "sequence": u64(9), "routeEpoch": u64(3), "monotonicNs": u64(7),
+            "droppedObjects": bytes(8),
+            "object": ("puschCrc", {"rnti": 0x4601, "radioSlot": {"sfn": 100, "slot": 3, "numerology": 1}, "crcOk": True})})
+
+        def indication(protocol_data, sequence):
+            return {"dAppIdentifier": client.dapp_id, "ranFunctionIdentifier": 10, "protocolData": protocol_data,
+                    "subscriptionId": subscription.subscription_id, "telemetryIdentifier": 2, "sequence": u64(sequence)}
+
+        # Two indications are ahead of the control response: a good one, and one whose record cannot be decoded.
+        self.ran.push("indicationMessage", indication(record, 1))
+        self.ran.push("indicationMessage", indication(b"\xff" * 6, 2))
+        with patch("ocudu_e3.e3ap.decode_indication", wraps=ocudu_e3.e3ap.decode_indication) as decode:
+            result = client.control(11, 1, b"abc", request_ack=True)
+            # The control has its answer and paid for no record on the way.
+            self.assertEqual(result.outcome, b"done:abc")
+            self.assertEqual(decode.call_count, 0)
+            first = client.next_indication(timeout=0.1)
+            self.assertEqual(decode.call_count, 1)
+        self.assertEqual((first.stream, first.subscription_id, first.sequence), ("pusch.crc", subscription.subscription_id, 9))
+        # The record that cannot be decoded fails where the dApp takes it, not in the control.
+        with self.assertRaises(Exception):
+            client.next_indication(timeout=0.1)
+        self.assertEqual(client.pending_indication_drops, 0)
+
     def test_a_control_gets_one_response_only_when_it_asks_or_is_refused(self):
         client = self.client()
         client.setup()
@@ -558,18 +587,110 @@ class ClientProcedureTests(OfflineClientCase):
         self.assertEqual(responses[0][0], 41)
         self.assertEqual(responses[0][1], {"requestId": 41, "dAppIdentifier": 1, "ranFunctionIdentifier": 1,
                                            "controlIdentifier": 1, "responseCode": "positive", "controlOutcome": b"\x01\x02"})
-        # A handler that fails still owes the RAN its answer; a dApp without a handler says so.
-        client.on_xapp_control = Mock(side_effect=RuntimeError("model not loaded"))
-        self.ran.push("xAppControlAction", {**action, "requestAck": True}, pdu_id=42)
-        with self.assertRaises(RuntimeError):
-            client.next_indication(timeout=0.1)
+        # A dApp without a handler says so.
         client.on_xapp_control = None
         self.ran.push("xAppControlAction", {**action, "requestAck": True}, pdu_id=43)
         client.next_indication(timeout=0.1)
-        negative = [body for pdu_id, kind, body in self.ran.received if kind == "controlResponse" and pdu_id in (42, 43)]
+        negative = [body for pdu_id, kind, body in self.ran.received if kind == "controlResponse" and pdu_id == 43]
         self.assertEqual([(b["responseCode"], b["cause"], b["detail"]) for b in negative],
-                         [("negative", "unspecified", b"model not loaded"),
-                          ("negative", "unsupportedRanFunction", b"the dApp handles no xApp control")])
+                         [("negative", "unsupportedRanFunction", b"the dApp handles no xApp control")])
+        self.assertFalse(client.xapp_control_errors)
+
+    def test_an_xapp_control_handler_answers_positively_or_negatively_with_outcome_cause_and_detail(self):
+        client = self.client()
+        client.setup()
+        action = {"dAppIdentifier": 1, "ranFunctionIdentifier": 10, "sequenceId": 7, "xAppControlData": b"\x01", "requestAck": True}
+        answers = iter([
+            None,
+            b"",
+            ocudu_e3.XAppControlAnswer.accept(b"\x0a\x0b"),
+            ocudu_e3.XAppControlAnswer.refuse("resourceExhausted", "model not loaded"),
+            ocudu_e3.XAppControlAnswer.refuse("invalidRequest", "threshold out of range", outcome=b"\x01\x14"),
+            ocudu_e3.XAppControlAnswer(positive=False),
+        ])
+        client.on_xapp_control = lambda _action: next(answers)
+        for pdu_id in range(50, 56):
+            self.ran.push("xAppControlAction", action, pdu_id=pdu_id)
+        self.assertIsNone(client.next_indication(timeout=0.1))
+        head = {"dAppIdentifier": 1, "ranFunctionIdentifier": 10, "controlIdentifier": 1}
+        self.assertEqual(self.sent("controlResponse"), [
+            {**head, "requestId": 50, "responseCode": "positive"},
+            {**head, "requestId": 51, "responseCode": "positive"},
+            {**head, "requestId": 52, "responseCode": "positive", "controlOutcome": b"\x0a\x0b"},
+            {**head, "requestId": 53, "responseCode": "negative", "cause": "resourceExhausted", "detail": b"model not loaded"},
+            {**head, "requestId": 54, "responseCode": "negative", "cause": "invalidRequest", "detail": b"threshold out of range",
+             "controlOutcome": b"\x01\x14"},
+            {**head, "requestId": 55, "responseCode": "negative", "cause": "unspecified", "detail": b""},
+        ])
+        self.assertFalse(client.xapp_control_errors, "an answer the handler chose is not an error")
+        # What an answer may say is checked where it is built, not when it is sent.
+        with self.assertRaises(ValueError):
+            ocudu_e3.XAppControlAnswer.refuse("noSuchCause")
+        with self.assertRaises(ValueError):
+            ocudu_e3.XAppControlAnswer(positive=True, detail="fine")
+        with self.assertRaises(TypeError):
+            ocudu_e3.XAppControlAnswer.accept("text")
+
+    def test_a_failing_xapp_control_handler_answers_negatively_and_does_not_stop_the_receive_loop(self):
+        client = self.client()
+        client.setup()
+        action = {"dAppIdentifier": 1, "ranFunctionIdentifier": 10, "sequenceId": 7, "xAppControlData": b"\x01", "requestAck": True}
+        failures = iter([
+            RuntimeError("model not loaded"),
+            E3ProtocolError("refused", "authorizationRejected", "not this xApp", outcome=b"\x09"),
+            "a string is not an answer",
+            RuntimeError("x" * 600),
+        ])
+
+        def handler(_action):
+            failure = next(failures)
+            if isinstance(failure, Exception):
+                raise failure
+            return failure
+
+        reported = []
+        client.on_xapp_control = handler
+        client.on_xapp_control_error = lambda failed, error: reported.append((failed.sequence_id, type(error).__name__))
+        for pdu_id in range(60, 64):
+            self.ran.push("xAppControlAction", action, pdu_id=pdu_id)
+        # One that did not ask is not answered, and its failure is reported all the same.
+        failures = iter(list(failures) + [RuntimeError("late")])
+        self.ran.push("xAppControlAction", {**action, "requestAck": False, "sequenceId": 8}, pdu_id=64)
+        # An indication behind the controls still arrives: the receive loop went on through every failure.
+        record = {"telemetryId": 2, "cellId": 0, "sequence": u64(1), "routeEpoch": u64(1), "monotonicNs": u64(1),
+                  "droppedObjects": u64(0),
+                  "object": ("puschCrc", {"rnti": 0x4601, "radioSlot": {"sfn": 1, "slot": 2, "numerology": 1}, "crcOk": True})}
+        client.subscribe(["pusch.crc"])
+        self.ran.push("indicationMessage", {"dAppIdentifier": 1, "ranFunctionIdentifier": 10, "subscriptionId": 1,
+                                            "protocolData": self.codec.encode("Telemetry-IndicationData", record)})
+        indication = client.next_indication(timeout=0.1)
+        self.assertIsNotNone(indication)
+        self.assertEqual(indication.stream, "pusch.crc")
+        answers = [(b["requestId"], b["responseCode"], b["cause"], b["detail"], b.get("controlOutcome")) for b in self.sent("controlResponse")]
+        self.assertEqual(answers[:2], [
+            (60, "negative", "unspecified", b"model not loaded", None),
+            (61, "negative", "authorizationRejected", b"refused: not this xApp", b"\x09"),
+        ])
+        self.assertEqual(answers[2][:3], (62, "negative", "unspecified"))
+        self.assertIn(b"not str", answers[2][3])
+        self.assertEqual(answers[3], (63, "negative", "unspecified", b"x" * 512, None))
+        self.assertEqual(len(answers), 4)
+        self.assertEqual(reported, [(7, "RuntimeError"), (7, "E3ProtocolError"), (7, "TypeError"), (7, "RuntimeError"), (8, "RuntimeError")])
+        self.assertEqual([type(error).__name__ for _, error in client.xapp_control_errors], [name for _, name in reported])
+        self.assertTrue(client.connected)
+
+    def test_an_xapp_control_outcome_that_cannot_travel_is_answered_negatively(self):
+        self.ran.grant = {"byReference"}
+        client = self.client()
+        client.setup()
+        client.on_xapp_control = lambda _action: bytes(40000)
+        self.ran.push("xAppControlAction", {"dAppIdentifier": 1, "ranFunctionIdentifier": 10, "sequenceId": 7,
+                                            "xAppControlData": b"\x01", "requestAck": True}, pdu_id=70)
+        self.assertIsNone(client.next_indication(timeout=0.1))
+        (answer,) = self.sent("controlResponse")
+        self.assertEqual((answer["responseCode"], answer["cause"]), ("negative", "payloadTooLarge"))
+        self.assertNotIn("controlOutcome", answer)
+        self.assertEqual(len(client.xapp_control_errors), 1)
 
 
 class ReconnectOfflineTests(OfflineClientCase):
@@ -1661,6 +1782,39 @@ class LiveAgentTests(LiveCase):
         while not seen and time.monotonic() < deadline:
             client.next_indication(timeout=0.2)
         self.assertEqual([(a.ran_function_id, a.data, a.sequence_id, a.request_ack) for a in seen], [(1, b"\xee\xff", 77, False)])
+
+    def test_the_ran_receives_the_answer_the_xapp_control_handler_chose(self):
+        client = self.client()
+        client.setup()
+
+        def handler(action):
+            if action.data == b"\x01":
+                return ocudu_e3.XAppControlAnswer.accept(b"\xaa\xbb\xcc")
+            if action.data == b"\x02":
+                return ocudu_e3.XAppControlAnswer.refuse("resourceExhausted", "model not loaded", outcome=b"\x07")
+            raise RuntimeError("no such operation")
+
+        client.on_xapp_control = handler
+        seen = []
+        for data in ("01", "02", "03"):
+            self.agent.command(f"xapp {client.dapp_id} 10 {data} 9 ack")
+            self.agent.expect("xapp sent")
+            deadline = time.monotonic() + 5
+            response = None
+            while response is None and time.monotonic() < deadline:
+                # The handler runs, and the answer leaves, from inside the receive call; nothing escapes it.
+                self.assertIsNone(client.next_indication(timeout=0.05))
+                try:
+                    response = self.agent.expect("xapp_response", timeout=0.05).split()[3:]
+                except AssertionError:
+                    continue
+            cause = self.agent.expect("xapp_cause", timeout=2.0).split(" ", 3)[3:] if response and response[0] == "negative" else None
+            seen.append((response, cause))
+        # E3-Cause on the wire: resourceExhausted is 10, unspecified 0.
+        self.assertEqual(seen, [(["positive", "3"], None), (["negative", "1"], ["10 model not loaded"]),
+                                (["negative", "0"], ["0 no such operation"])])
+        self.assertEqual([str(error) for _, error in client.xapp_control_errors], ["no such operation"])
+        self.assertTrue(client.connected)
 
     def test_release_is_not_answered_and_frees_the_session(self):
         client = self.client()

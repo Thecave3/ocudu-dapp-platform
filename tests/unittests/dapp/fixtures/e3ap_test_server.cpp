@@ -253,6 +253,14 @@ int main(int argc, char** argv)
                 static_cast<unsigned>(event.response.request_id),
                 event.response.response_code == e3ap_response_code::positive ? "positive" : "negative",
                 event.response.control_outcome.size());
+    // A refusal says why on a line of its own: the wire value of the cause, then the text.
+    if (event.response.response_code != e3ap_response_code::positive) {
+      std::printf("xapp_cause %u %u %u %s\n",
+                  static_cast<unsigned>(event.dapp_identifier),
+                  static_cast<unsigned>(event.response.request_id),
+                  static_cast<unsigned>(event.response.cause.value_or(e3ap_cause::unspecified)),
+                  event.response.detail.c_str());
+    }
     std::fflush(stdout);
   });
   std::printf("ready\n");
@@ -390,7 +398,9 @@ int main(int argc, char** argv)
   // Run until stdin closes so the parent test controls the lifetime. "xapp <dapp id> <ran function>
   // <hex> [<sequence> [ack]]" queues an E3-XAppControlAction to that dApp (the interop tests drive the
   // xApp -> dApp direction this way) and answers "xapp sent" or "xapp refused" on stdout; with "ack"
-  // the control asks the dApp for an E3-ControlResponse, printed as "xapp_response" when it arrives.
+  // the control asks the dApp for an E3-ControlResponse, printed as "xapp_response <dApp> <request>
+  // <positive|negative> <outcome octets>" when it arrives, followed for a negative one by "xapp_cause
+  // <dApp> <request> <cause> <detail>".
   std::string line;
   while (std::getline(std::cin, line)) {
     if (line == "quit") {

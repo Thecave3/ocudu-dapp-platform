@@ -113,13 +113,16 @@ def connect(port, process, timeout=30.0):
     last = "the E3AP endpoint did not come up"
     while time.monotonic() < deadline:
         require(process.poll() is None, f"the DU exited during startup with status {process.returncode}")
-        client = E3Client("127.0.0.1", port, dapp_name="e3-slot-control-e2e", capabilities=E3AP_SUPPORTED_CAPABILITIES, timeout=5.0)
+        # The client connects when it is made: before the DU listens, that is what fails.
+        client = None
         try:
+            client = E3Client("127.0.0.1", port, dapp_name="e3-slot-control-e2e", capabilities=E3AP_SUPPORTED_CAPABILITIES, timeout=5.0)
             client.setup()
             return client
         except (E3Error, OSError) as error:
             last = str(error)
-            client.close()
+            if client is not None:
+                client.close()
             time.sleep(0.2)
     raise RuntimeError(last)
 

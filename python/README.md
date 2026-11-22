@@ -52,6 +52,16 @@ with E3Client("127.0.0.1", 36423, dapp_name="my-observer") as client:
 
 ## Changes in 0.4.0
 
+- **E3SM-ISAC** (`ocudu_e3.isac`, `client.quiet_window`, `client.sensing_schedule`): the sensing
+  products and tasks, see below.
+- **`classc.spectrum` and `classc.srs_isac` are gone** from function 10, and with them
+  `ocudu_e3.classc`, `ClassCPortableRecord`, `SpectrumSnapshot`, `SrsIsacSnapshot` and the vendored
+  FlatBuffers bindings. `pusch.grid` keeps its identifier 8; `TelemetryStream.class_c_portable` is
+  removed. Subscribe to `iqGrid` or `powerSpectrum` and to `channelFrequencyResponse` of E3SM-ISAC
+  instead.
+
+## Changes in 0.4.0
+
 0.4.0 follows the agent of the bulk-data plane (`docs/dapp/e3_data_channel.md`). The by-reference API is
 unchanged for a caller: `subscribe(..., by_reference=True)`, records with their bulk field filled, `torn_reads`.
 
@@ -83,15 +93,24 @@ unchanged for a caller: `subscribe(..., by_reference=True)`, records with their 
 - **RAN events by reference**: `slot.snapshot` with `by_reference=True` returns the complete record (with
   its UE list) read from the region; `indication.by_reference` holds the descriptor.
 
-## Changes in 0.4.0
+## Changes in 0.3.0
 
-- **E3SM-ISAC** (`ocudu_e3.isac`, `client.quiet_window`, `client.sensing_schedule`): the sensing
-  products and tasks, see below.
-- **`classc.spectrum` and `classc.srs_isac` are gone** from function 10, and with them
-  `ocudu_e3.classc`, `ClassCPortableRecord`, `SpectrumSnapshot`, `SrsIsacSnapshot` and the vendored
-  FlatBuffers bindings. `pusch.grid` keeps its identifier 8; `TelemetryStream.class_c_portable` is
-  removed. Subscribe to `iqGrid` or `powerSpectrum` and to `channelFrequencyResponse` of E3SM-ISAC
-  instead.
+The package keeps no separate changelog; this section is it. 0.3.0 follows the agent of
+`wg2_e3_convergence` and changes the API in these places (each is described further down):
+
+- **RAN functions are found by name.** `client.ran_function("E3SM-RC")` and
+  `setup_result.ran_function(...)`; the numbers 10, 11, 15 and 17 are the agent's defaults and its
+  configuration may change them. The `RAN_FUNCTION_*` constants remain as those defaults.
+- **xApp control handlers return their answer.** `on_xapp_control` returns `None`, `bytes` or an
+  `XAppControlAnswer` (`accept(outcome)` / `refuse(cause, detail, outcome)`). A handler that raises
+  no longer stops the receive loop; the control is answered negatively.
+- **Indication `sequence` is the agent's**, per (subscription, telemetry), from 1, and continues
+  through a modification. For function 10 it used to be the producer's publication number.
+- **An indication is decoded when the dApp takes it** (`next_indication()`), not while a procedure
+  waits for its answer.
+- **New service models:** `E3SM-RC` (slot-targeted slice quota, `radioTime` capability) and
+  `E3SM-OCUDU-RAN-EVENTS` (seam streams and `slot.snapshot`). Both refuse a cell they do not serve.
+- **A fragmented control that is refused is answered once.**
 
 ## One wire, capabilities instead of profiles
 
@@ -194,7 +213,24 @@ The functions, their streams and parameters are described in `docs/dapp/e3_ran_f
   `E3ReleasedError` (an `E3TransportError`) and sets `released_by_ran`, or reconnects (below).
 - **xApp controls** reach `on_xapp_control(action)` with `ran_function_id`, `data`, `sequence_id`
   and `request_ack`; when the RAN asked, the client answers with an `E3-ControlResponse` built
-  from the handler's return value (positive, bytes as outcome) or exception (negative).
+  from what the handler returns:
+
+  | The handler | `E3-ControlResponse` |
+  |---|---|
+  | returns `None` | positive |
+  | returns `bytes` | positive, the bytes as `controlOutcome` (in fragments above one message) |
+  | returns `XAppControlAnswer.accept(outcome=None)` | positive, with the outcome |
+  | returns `XAppControlAnswer.refuse(cause="unspecified", detail="", outcome=None)` | negative, with that `cause` (one of `E3AP_CAUSES`), `detail` (cut to 512 octets) and, when given, `controlOutcome` |
+  | raises `E3ProtocolError(message, cause, detail, outcome)` | negative, with its cause and outcome and its text as `detail` |
+  | raises anything else, or returns another type | negative, `unspecified`, the text of the exception as `detail` |
+  | is not installed | negative, `unsupportedRanFunction` |
+
+  An exception of the handler never leaves `next_indication()` or the procedure that happened to
+  receive the action: the control was refused, not the session broken. The exception and its
+  action are kept in `xapp_control_errors` (the last 64) and handed to
+  `on_xapp_control_error(action, error)` when that is set; nothing is logged. An outcome too large
+  for the connection is answered negatively with `payloadTooLarge` and reported the same way. An
+  action without `requestAck` is not answered whatever the handler does.
 
 ## Reconnect (`dAppInstance`)
 
