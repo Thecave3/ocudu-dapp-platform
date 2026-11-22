@@ -144,9 +144,9 @@ protected:
 
   static constexpr uint64_t held_mask = uint64_t{1} << 5U;
 
-  slot_mailbox_client_id client      = no_slot_mailbox_client;
-  unsigned               held_bytes  = 0;
-  unsigned               other_bytes = 0;
+  slot_mailbox_client_id client           = no_slot_mailbox_client;
+  unsigned               held_bytes       = 0;
+  unsigned               other_bytes      = 0;
   unsigned               nof_loaded_slots = 0;
 };
 
@@ -159,19 +159,18 @@ TEST_F(scheduler_lc_delegation_test, delegated_channel_gets_no_dl_bytes_from_its
   const slot_point_extended release      = to_slot_point_extended(start.slot) + release_lead;
 
   const slot_submit_result result = control->submit(
-      client, make_delegation(31, 0, held_mask, slot_target::at(target.hyper_sfn(), target.sfn(), target.slot_index())));
+      client,
+      make_delegation(31, 0, held_mask, slot_target::at(target.hyper_sfn(), target.sfn(), target.slot_index())));
   ASSERT_EQ(result.status, slot_submit_status::queued);
   EXPECT_EQ(result.target_slot_count, start.slot_count + lead);
-  ASSERT_EQ(control
-                ->submit(client,
-                         make_delegation(32,
-                                         0,
-                                         held_mask,
-                                         slot_target::at(release.hyper_sfn(), release.sfn(), release.slot_index()),
-                                         0,
-                                         true))
-                .status,
-            slot_submit_status::queued);
+  ASSERT_EQ(
+      control
+          ->submit(
+              client,
+              make_delegation(
+                  32, 0, held_mask, slot_target::at(release.hyper_sfn(), release.sfn(), release.slot_index()), 0, true))
+          .status,
+      slot_submit_status::queued);
 
   unsigned held_before = 0, held_during = 0, held_after = 0, other_during = 0;
   for (unsigned i = 1; i != 60; ++i) {
@@ -399,7 +398,7 @@ TEST_F(scheduler_lc_delegation_test, signalling_bearers_are_never_delegated)
   // Nor is an SRB "released", a channel both added and released, or nothing asked for.
   EXPECT_EQ(control->submit(client, make_delegation(1, 0, 2, slot_target::after(2), 0, true)).status,
             slot_submit_status::invalid);
-  slot_actuation both                         = make_delegation(1, 0, held_mask, slot_target::after(2));
+  slot_actuation both                           = make_delegation(1, 0, held_mask, slot_target::after(2));
   both.lc_delegation.ues[0].dl_lcids_to_release = held_mask;
   EXPECT_EQ(control->submit(client, both).status, slot_submit_status::invalid);
   EXPECT_EQ(control->submit(client, make_delegation(1, 0, 0, slot_target::after(2))).status,
@@ -411,9 +410,9 @@ TEST_F(scheduler_lc_delegation_test, unknown_ue_or_channel_discards_the_whole_de
   // UE 9 does not exist; LCID 7 of UE 0 is not configured.
   ASSERT_EQ(control->submit(client, make_delegation(1, 9, held_mask, slot_target::after(1))).status,
             slot_submit_status::queued);
-  ASSERT_EQ(control->submit(client, make_delegation(2, 0, held_mask | (uint64_t{1} << 7U), slot_target::after(1)))
-                .status,
-            slot_submit_status::queued);
+  ASSERT_EQ(
+      control->submit(client, make_delegation(2, 0, held_mask | (uint64_t{1} << 7U), slot_target::after(1))).status,
+      slot_submit_status::queued);
   run_loaded_slot();
   const auto outcomes = poll();
   ASSERT_EQ(outcomes.size(), 2U);
