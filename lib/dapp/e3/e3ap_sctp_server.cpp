@@ -2308,7 +2308,7 @@ e3ap_sctp_server_create_result e3ap_sctp_server::create(management_service*     
         return {nullptr, identifier_clash};
       }
     }
-    if (state->config.rc_control.enabled &&
+    if ((state->config.rc_control.enabled || state->config.rc_control.reports != nullptr) &&
         !add_function(create_rc_function(
             state->config.slot_control, state->config.rc_control, state->config.ran_function_ids.rc))) {
       return {nullptr, identifier_clash};

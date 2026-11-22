@@ -200,6 +200,10 @@ codec_result<std::vector<uint8_t>> e3rc_codec::encode(const e3rc_function_data& 
       item.nofPrbs          = cell.nof_prbs;
       item.minimumLeadSlots = cell.minimum_lead_slots;
     }
+    if (!data.report_definition.empty()) {
+      value.reportDefinition = make_asn<OCTET_STRING_t>();
+      set_octets(*value.reportDefinition, data.report_definition);
+    }
   });
 }
 
@@ -223,6 +227,9 @@ codec_result<e3rc_function_data> e3rc_codec::decode_function(span<const uint8_t>
           data.cells.push_back({read_u16(item.cell, "cell"),
                                 static_cast<uint16_t>(read_ranged(item.nofPrbs, 1, 275, "PRB count")),
                                 static_cast<uint16_t>(read_ranged(item.minimumLeadSlots, 1, 20480, "minimum lead"))});
+        }
+        if (value.reportDefinition != nullptr) {
+          data.report_definition = read_bytes(*value.reportDefinition, e3ap_maximum_payload_bytes);
         }
         return data;
       });

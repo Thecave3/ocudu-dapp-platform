@@ -24,4 +24,16 @@ e2sm_module create_e2sm_core_module(uint16_t                                    
                                     task_executor&                                    e2_exec,
                                     ocudulog::basic_logger&                           logger);
 
+/// \brief Creates the report service of one REPORT action of a RAN function core, for an E2 service model that serves
+/// other services itself.
+///
+/// The service subscribes to the core when the action starts and sends each report as a RIC Indication from the E2
+/// executor, as the module of \c create_e2sm_core_module does.
+std::unique_ptr<e2sm_report_service>
+create_e2sm_core_report_service(ocudulog::basic_logger&                           logger,
+                                std::shared_ptr<ran_functions::ran_function_core> core,
+                                task_executor&                                    e2_exec,
+                                const byte_buffer&                                event_trigger_definition,
+                                const byte_buffer&                                action_definition);
+
 } // namespace ocudu

@@ -96,11 +96,12 @@ bool e2sm_rc_control_service::control_request_supported(const e2sm_ric_control_r
     // TODO: check if ric_ctrl_decision supported
   }
 
-  // If call process id not supported, then it cannot be provided in the request.
-  if (control_service_def.call_process_id_format == 0) {
-    if (req.ric_call_process_id_present) {
-      return false;
-    }
+  // A RIC Call Process ID names a call process that an INSERT indication started. The node serves no INSERT and its
+  // definition of the style lists no RIC Call Process ID format (see get_control_style_definition()), whatever format
+  // the specification allows for the style: a control that carries one refers to no call process of the node.
+  if (req.ric_call_process_id_present) {
+    logger.info("RIC Control Request carries a RIC Call Process ID, and style {} advertises no format of it", style_id);
+    return false;
   }
 
   if (config_req_executors.find(ctrl_hdr_f1.ric_ctrl_action_id) != config_req_executors.end()) {
@@ -111,6 +112,19 @@ bool e2sm_rc_control_service::control_request_supported(const e2sm_ric_control_r
     return false;
   }
   return true;
+}
+
+bool e2sm_rc_control_service::control_action_served(const e2sm_ric_control_request& req)
+{
+  // An action of the style that the node does not advertise, such as an action of CONTROL style 2 that the DU cannot
+  // apply (plan item RC-04), is not served.
+  const auto* ctrl_hdr = std::get_if<e2sm_rc_ctrl_hdr_s>(&req.request_ctrl_hdr);
+  if (ctrl_hdr == nullptr or ctrl_hdr->ric_ctrl_hdr_formats.type().value !=
+                                 e2sm_rc_ctrl_hdr_s::ric_ctrl_hdr_formats_c_::types_opts::ctrl_hdr_format1) {
+    // The content check refuses the other formats.
+    return true;
+  }
+  return config_req_executors.count(ctrl_hdr->ric_ctrl_hdr_formats.ctrl_hdr_format1().ric_ctrl_action_id) != 0;
 }
 
 async_task<e2sm_ric_control_response>

@@ -52,6 +52,9 @@ set(SOURCES
         e2sm/e2sm_rc/e2sm_rc_control_service_impl.cpp
         e2sm/e2sm_rc/e2sm_rc_control_action_du_executor.cpp
         e2sm/e2sm_rc/e2sm_rc_control_action_cu_executor.cpp
+        e2sm/e2sm_rc/rc_report_function_core.cpp
+        e2sm/e2sm_rc/e2sm_rc_node_info.cpp
+        e2sm/e2sm_rc/e2sm_rc_node_info_report.cpp
         e2sm/e2sm_manager.cpp
         e2sm/e2sm_slice_policy.cpp
         e2sm/e2sm_kpm/e2sm_kpm_utils.cpp
@@ -65,6 +68,6 @@ set(SOURCES
 )
 
 add_library(ocudu_e2 STATIC ${SOURCES})
-target_link_libraries(ocudu_e2 e2ap_asn1 e2sm_ccc_asn1 ocudu_llc_service ocudu_ran_function_core ocudu_slice_policy ocudu_slot_control ocudu_seams ocudu_support)
+target_link_libraries(ocudu_e2 e2ap_asn1 e2sm_ccc_asn1 f1ap_asn1 ocudu_llc_service ocudu_ran_function_core ocudu_slice_policy ocudu_slot_control ocudu_seams ocudu_support)
 
 target_include_directories(ocudu_e2 PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})

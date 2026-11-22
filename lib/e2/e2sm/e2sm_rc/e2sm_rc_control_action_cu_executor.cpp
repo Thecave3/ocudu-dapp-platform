@@ -62,9 +62,11 @@ e2sm_rc_control_action_3_1_cu_executor::e2sm_rc_control_action_3_1_cu_executor(c
 {
   action_name = "Handover Control";
   action_params.insert({1, "Target Primary Cell ID"});
-  action_params.insert({2, ">CHOICE Target Cell"});
-  action_params.insert({3, ">>NR Cell"});
-  action_params.insert({4, ">>>NR CGI"});
+  // The names are PrintableString: the ">" marks of the specification show the hierarchy of the parameters in its
+  // tables and are not part of their names (O-RAN.WG3.E2SM-RC, Section 8.4.4.1).
+  action_params.insert({2, "CHOICE Target Cell"});
+  action_params.insert({3, "NR Cell"});
+  action_params.insert({4, "NR CGI"});
   // Only the parameters that the handover reads are advertised. A target E-UTRA cell (parameters 5 and 6) and the
   // PDU session, DRB and secondary cell parameters (7 to 21) are not supported.
 }

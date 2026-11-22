@@ -3,8 +3,11 @@
 
 #include "fixtures/e3_test_peer.h"
 #include "fixtures/synthetic_slot_cell.h"
+#include "lib/ran_functions/core/octet_pair.h"
+#include "tests/unittests/ran_functions/core/scripted_function_core.h"
 #include "ocudu/dapp/e3/e3ap_sctp_server.h"
 #include "ocudu/dapp/e3/e3sm_rc.h"
+#include "ocudu/ran_functions/e3_core_function.h"
 #include "ocudu/scheduler/slot_control/slot_control.h"
 #include <gtest/gtest.h>
 #include <thread>
@@ -512,4 +515,71 @@ TEST(dapp_e3_rc_function, the_codec_matches_the_golden_vectors_that_python_share
     hex += text;
   }
   EXPECT_EQ(hex, "20000000000001e240");
+}
+
+// The REPORT services of E2SM-RC join RAN function 15 through the E3 adapter of their core: the RIC Style Types are
+// telemetry identifiers, the E2SM-RC definition of the core is reportDefinition, and a subscription is admitted with
+// the octets of E2. Without rc_control the function exists for its reports, and its control is refused for want of
+// authority.
+TEST(dapp_e3_rc_function, the_report_services_of_a_core_are_telemetry_of_the_function_also_without_its_control)
+{
+  auto core    = std::make_shared<ran_functions::scripted_function_core>();
+  auto plane   = create_slot_control_plane();
+  auto reports = ran_functions::create_e3_core_function(
+      {.ran_function_id = e3ap_ran_function_rc, .ran_function_name = "E3SM-RC", .core = core});
+  ASSERT_NE(reports, nullptr);
+  synthetic_slot_cell     cell(*plane, to_du_cell_index(0), slot_point{1, 200, 0});
+  e3ap_sctp_server_config config;
+  config.transport.port         = 0;
+  config.transport.idle_timeout = std::chrono::seconds(5);
+  config.transport.timer_period = std::chrono::milliseconds(1);
+  config.slot_control           = plane;
+  config.cell_ids               = {0};
+  config.rc_control.cells       = {{0, synthetic_slot_cell::cell_nof_rbs}};
+  config.rc_control.reports     = reports;
+  auto created                  = e3ap_sctp_server::create(nullptr, make_test_store(), config);
+  ASSERT_TRUE(created) << created.detail;
+  cell.run_slot();
+
+  e3_test_peer peer(created.server->port(), with_radio_time());
+  auto         setup = peer.setup();
+  ASSERT_TRUE(setup);
+  const e3ap_ran_function_definition* rc = nullptr;
+  for (const auto& function : setup->ran_functions) {
+    if (function.ran_function_identifier == e3ap_ran_function_rc) {
+      rc = &function;
+    }
+  }
+  ASSERT_NE(rc, nullptr);
+  EXPECT_EQ(rc->telemetry_identifiers, (std::vector<uint16_t>{7}));
+  EXPECT_EQ(rc->control_identifiers, (std::vector<uint16_t>{e3rc_control_slice_prb_quota}));
+  auto data = e3rc_codec::decode_function(rc->ran_function_data);
+  ASSERT_TRUE(data) << data.detail;
+  EXPECT_EQ(data.value->report_definition, core->definition().encoded);
+  EXPECT_EQ(data.value->actions.size(), 1U);
+
+  e3ap_subscription_request request;
+  request.dapp_identifier         = peer.dapp_id;
+  request.ran_function_identifier = e3ap_ran_function_rc;
+  request.telemetry_identifiers   = {7};
+  const std::vector<uint8_t> trigger{0x01, 0x02};
+  const std::vector<uint8_t> action{0x03};
+  ASSERT_TRUE(ran_functions::pack_octet_pair(request.subscription_data, trigger, action));
+  auto admitted = peer.request_as<e3ap_subscription_response>(request);
+  ASSERT_TRUE(admitted);
+  EXPECT_EQ(admitted->response_code, e3ap_response_code::positive) << admitted->detail;
+  ASSERT_TRUE(wait_until([&core]() { return core->nof_live() == 1; }));
+
+  // The control of the function needs rc_control.
+  rc_bench other;
+  auto     refused = peer.request_as<e3ap_control_response>(other.action(peer.dapp_id, rc_bench::quota(1, 10, 20)));
+  ASSERT_TRUE(refused);
+  EXPECT_EQ(refused->cause, e3ap_cause::authorization_rejected);
+
+  // Without a core the function has no telemetry, and a subscription to it is refused.
+  auto data_without = e3rc_codec::encode(e3rc_function_data{{{1, 2, 6, "Slice-level PRB quota", true}}, {}, {}});
+  ASSERT_TRUE(data_without);
+  auto decoded_without = e3rc_codec::decode_function(*data_without.value);
+  ASSERT_TRUE(decoded_without);
+  EXPECT_TRUE(decoded_without.value->report_definition.empty());
 }

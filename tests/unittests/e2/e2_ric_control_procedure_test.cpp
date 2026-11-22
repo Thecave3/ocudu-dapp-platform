@@ -572,6 +572,23 @@ TEST_F(e2_test_setup, ric_control_procedure_with_unknown_control_style_is_failed
   e2->handle_e2_disconnection_request();
 }
 
+TEST_F(e2_test_setup, radio_resource_allocation_actions_the_du_cannot_apply_are_refused_as_not_supported)
+{
+  // CONTROL style 2 actions 1 to 5 (DRX, SR periodicity, SPS, configured grant, CQI table) change the RRC
+  // configuration of the UE. The DU changes it only in a UE context modification that the CU-CP starts, so it neither
+  // advertises nor applies them (plan item RC-04).
+  e2->handle_e2_tnl_connection_request();
+  for (unsigned action_id = 1; action_id != 6; ++action_id) {
+    e2->handle_message(generate_ric_control_request(test_logger, 2, action_id, 1, 12));
+    ASSERT_TRUE(is_ric_control_failure(e2_client->last_tx_e2_pdu)) << "action " << action_id;
+    EXPECT_EQ(get_ric_request_cause(e2_client->last_tx_e2_pdu), asn1::e2ap::cause_ric_request_e::action_not_supported)
+        << "action " << action_id;
+  }
+  EXPECT_TRUE(slice_policy->requests.empty());
+  EXPECT_TRUE(du_rc_param_configurator->config.rrm_policy_ratio_list.empty());
+  e2->handle_e2_disconnection_request();
+}
+
 TEST_F(e2_test_setup, ric_control_procedure_with_unsupported_request_is_failed)
 {
   e2->handle_e2_tnl_connection_request();
@@ -904,5 +921,46 @@ TEST_F(e2_test_setup, slice_quota_is_answered_when_the_scheduler_acted_and_the_a
   }
   ASSERT_EQ(e2_client->last_tx_e2_pdu.pdu.type().value, asn1::e2ap::e2ap_pdu_c::types_opts::successful_outcome);
   EXPECT_EQ(slice_policy->nof_polls, 4U);
+  e2->handle_e2_disconnection_request();
+}
+
+TEST_F(e2_test_setup, slice_quota_waiting_for_its_slot_does_not_hold_up_the_agent_and_keeps_its_order)
+{
+  // The DU agent runs the controls of E2SM-RC in a lane of their own (plan items RC-10, E2M-05).
+  auto* rc = static_cast<e2sm_rc_impl*>(e2sm_mngr->get_e2sm_interface(3));
+  ASSERT_NE(rc, nullptr);
+  ASSERT_FALSE(rc->has_ordered_controls());
+  rc->set_slot_controls(true);
+  e2->handle_e2_tnl_connection_request();
+
+  // The scheduler reaches the target slot of the first quota much later.
+  slice_policy->polls_before_answer = 1000;
+  e2_message first = generate_ric_control_request_style2_action6(test_logger, make_rrm_policy_ratio_list());
+  add_slot_params(first, {{e2sm_rc_slot_param::target_relative_slots, 2000}});
+  e2->handle_message(first);
+  ASSERT_EQ(slice_policy->requests.size(), 1U);
+
+  // A later quota waits behind it: a later control of the function overrides an earlier one, so their order holds.
+  e2->handle_message(generate_ric_control_request_style2_action6(test_logger, make_rrm_policy_ratio_list()));
+  EXPECT_EQ(slice_policy->requests.size(), 1U);
+
+  // The other procedures of the agent are not held up: a control of an unknown RAN function is answered at once.
+  e2_client->last_tx_e2_pdu = {};
+  e2_message other          = generate_ric_control_request_style2_action6(test_logger, make_rrm_policy_ratio_list());
+  other.pdu.init_msg().value.ric_ctrl_request()->ran_function_id = 99;
+  e2->handle_message(other);
+  ASSERT_TRUE(is_ric_control_failure(e2_client->last_tx_e2_pdu));
+  EXPECT_EQ(get_ric_request_cause(e2_client->last_tx_e2_pdu), asn1::e2ap::cause_ric_request_e::ran_function_id_invalid);
+
+  // When the scheduler reports, the first quota is answered and the second reaches the core.
+  slice_policy->polls_before_answer = 0;
+  for (unsigned i = 0; i != 3; ++i) {
+    timers.tick();
+    task_worker.run_pending_tasks();
+  }
+  ASSERT_EQ(slice_policy->requests.size(), 2U);
+  EXPECT_TRUE(slice_policy->requests[0].target.has_value());
+  EXPECT_FALSE(slice_policy->requests[1].target.has_value());
+  EXPECT_EQ(e2_client->last_tx_e2_pdu.pdu.type().value, asn1::e2ap::e2ap_pdu_c::types_opts::successful_outcome);
   e2->handle_e2_disconnection_request();
 }

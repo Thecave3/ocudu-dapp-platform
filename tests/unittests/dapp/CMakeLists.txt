@@ -99,7 +99,9 @@ if (ENABLE_E3)
       e3_isac_function_test.cpp
       dapp_service_e3_wiring_test.cpp)
     target_link_libraries(dapp_runtime_test
-      ocudu_dapp_e3_codec ocudu_dapp_e3_client ocudu_dapp_e3_local ocudu_dapp_e3ap_codec ocudu_dapp_e3_sctp)
+      ocudu_dapp_e3_codec ocudu_dapp_e3_client ocudu_dapp_e3_local ocudu_dapp_e3ap_codec ocudu_dapp_e3_sctp
+      ocudu_e3_core_function)
+    target_include_directories(dapp_runtime_test PRIVATE ${PROJECT_SOURCE_DIR})
     target_compile_definitions(dapp_runtime_test PRIVATE OCUDU_DAPP_TEST_LOCAL_E3=1)
 
     # The hand-written E3AP Protobuf codec, on its own: it needs nothing but the E3AP codecs.

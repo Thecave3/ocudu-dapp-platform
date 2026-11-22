@@ -8,7 +8,20 @@
 --   E3RC-ControlMessage  is the reassembled E3-DAppControlAction.actionData
 --   E3RC-ControlOutcome  is E3-ControlResponse.controlOutcome
 --
--- RAN function identifier: 15. The function has no telemetry.
+-- RAN function identifier: 15.
+-- Telemetry identifiers (E3-SubscriptionRequest.telemetryIdentifierList), when
+-- the node serves the REPORT services of E2SM-RC (dapp.e3ap_sctp.rc_reports):
+-- the RIC Style Types of those services, 1 Message Copy (only with
+-- dapp.e3ap_sctp.message_copy), 2 Call Process Outcome, 4 UE Information,
+-- 5 On Demand Report. E3RC-RanFunctionData.reportDefinition lists them. A dApp
+-- exchanges the octets that an xApp exchanges over E2:
+--   E3-SubscriptionRequest.subscriptionData is
+--     SEQUENCE { eventTrigger OCTET STRING, actionDefinition OCTET STRING, ... }
+--     with the E2SM-RC RIC Event Trigger Definition and RIC Action Definition;
+--   the E3-IndicationMessage payload is
+--     SEQUENCE { indicationHeader OCTET STRING, indicationMessage OCTET STRING, ... }
+--     with the E2SM-RC RIC Indication Header and Message.
+-- These are the containers of E3SM-LLC (e3sm-llc-v1.asn1).
 -- Control identifiers (E3-DAppControlAction.controlIdentifier):
 --   1 Slice-level PRB quota: E2SM-RC CONTROL style 2 (Radio Resource Allocation
 --     Control), action 6, which is also the E2SM-CCC attribute O-RRMPolicyRatio.
@@ -62,7 +75,11 @@ E3RC-Cell ::= SEQUENCE {
 E3RC-RanFunctionData ::= SEQUENCE {
   actions SEQUENCE (SIZE (1..64)) OF E3RC-ControlAction,
   cells   SEQUENCE (SIZE (0..32)) OF E3RC-Cell,
-  ...
+  ...,
+  -- E2SM-RC-RANFunctionDefinition of the REPORT services, APER encoded as the
+  -- E2 node announces it: the event trigger styles, the call process types and
+  -- the REPORT styles with their RAN parameters. Absent: no REPORT service.
+  reportDefinition OCTET STRING OPTIONAL
 }
 
 -- ==========================================================================

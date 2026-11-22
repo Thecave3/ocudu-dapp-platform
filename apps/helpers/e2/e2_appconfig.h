@@ -30,6 +30,9 @@ struct e2_config {
   bool e2sm_kpm_enabled = false;
   /// Whether to enable RC service module.
   bool e2sm_rc_enabled = false;
+  /// Whether E2SM-RC serves REPORT style 1, Message Copy, on the CU-CP: copies of the RRC, F1AP, NGAP, E1AP and XnAP
+  /// messages. The copies carry UE identities and NAS messages.
+  bool e2sm_rc_message_copy = false;
   /// Whether to enable CCC service module.
   bool e2sm_ccc_enabled = false;
   /// Whether to enable the E2SM-DAPP service module, which relays between xApps and the dApps of the E3 agent.

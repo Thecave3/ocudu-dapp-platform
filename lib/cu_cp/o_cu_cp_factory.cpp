@@ -38,7 +38,8 @@ std::unique_ptr<o_cu_cp> ocucp::create_o_cu_cp(const o_cu_cp_config& config, con
                             timer_factory{dependencies.cu_cp_deps.timers, dependencies.cu_cp_deps.cu_cp_executor},
                             dependencies.cu_cp_deps.cu_cp_executor,
                             std::move(collector),
-                            dependencies.e2sm_dapp_bridge);
+                            dependencies.e2sm_dapp_bridge,
+                            dependencies.rc_report_core);
 
   return std::make_unique<o_cu_cp_with_e2_impl>(std::move(e2agent), std::move(cu), std::move(adapter));
 }

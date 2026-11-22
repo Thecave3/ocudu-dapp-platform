@@ -180,6 +180,19 @@ void e2_impl::handle_ric_control_request(const asn1::e2ap::ric_ctrl_request_s ms
   e2_ric_control_request request;
   request.request = msg;
   e2sm_interface* e2sm_iface = e2sm_mngr.get_e2sm_interface(msg->ran_function_id);
+  if (e2sm_iface != nullptr and e2sm_iface->has_ordered_controls()) {
+    // The control waits for the scheduler and a later control of the function overrides it: it runs beside the queue
+    // of the agent, in the one lane of its RAN function, after the controls of the function that arrived before it.
+    auto& lane = ordered_control_tasks[msg->ran_function_id];
+    if (lane == nullptr) {
+      lane = std::make_unique<fifo_async_task_scheduler>(ordered_control_lane_size);
+    }
+    if (not lane->schedule<e2ap_ric_control_procedure>(request, *tx_pdu_notifier, e2sm_mngr, logger)) {
+      logger.warning("RIC Control Request discarded: too many controls of RAN function {} wait for the scheduler",
+                     msg->ran_function_id);
+    }
+    return;
+  }
   if (e2sm_iface != nullptr and e2sm_iface->has_concurrent_controls()) {
     // The control waits for the scheduler: it runs beside the queue of the agent, in one of a fixed number of lanes
     // taken in turn. A lane runs its controls one after the other.

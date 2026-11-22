@@ -45,10 +45,12 @@
 #include "ocudu/du/du_operation_controller.h"
 #include "ocudu/e1ap/gateways/e1_local_connector_factory.h"
 #include "ocudu/e2/e2sm/e2sm_dapp_bridge_relay.h"
+#include "ocudu/e2/e2sm/rc_report_function_core.h"
 #include "ocudu/e2/gateways/e2_network_client_factory.h"
 #include "ocudu/f1ap/gateways/f1c_local_connector_factory.h"
 #include "ocudu/f1u/local_connector/f1u_local_connector.h"
 #include "ocudu/gtpu/gtpu_teid_pool_factory.h"
+#include "ocudu/instrumentation/seams/seam_drain_worker.h"
 #include "ocudu/instrumentation/traces/scheduler_event_tracer.h"
 #include "ocudu/ngap/gateways/n2_connection_client_factory.h"
 #include "ocudu/ran/plmn_identity.h"
@@ -650,6 +652,30 @@ int main(int argc, char** argv)
   // The E2 node of the gNB serves E2SM-DAPP through the E3 agent of the O-DU, which is created after it.
   auto e2sm_dapp_relay = std::make_shared<e2sm_dapp_e3_bridge_relay>();
 
+  // The REPORT services of E2SM-RC are one core, which the E2 agent of the CU-CP serves and the E3 agent of the O-DU
+  // may serve too. It reads the seams of the CU-CP through the one seam drain worker of the process.
+  std::shared_ptr<seams::seam_drain_worker>         seam_worker;
+  std::shared_ptr<ran_functions::ran_function_core> rc_report_core;
+  {
+    const auto& cu_cp_unit = o_cu_cp_app_unit->get_o_cu_cp_unit_config();
+    const auto& e2_base    = cu_cp_unit.e2_cfg.base_config;
+    if (e2_base.enable_unit_e2 and e2_base.e2sm_rc_enabled) {
+      seam_worker = std::make_shared<seams::seam_drain_worker>();
+      seam_worker->start();
+      rc_report_function_core_config rc_config;
+      rc_config.seams        = seam_worker;
+      rc_config.message_copy = e2_base.e2sm_rc_message_copy;
+      // The GUAMI of a report states the PLMN of the CU-CP; the AMF identifiers are not known to the seams.
+      const auto& tas = cu_cp_unit.cucp_cfg.amf_config.amf.supported_tas;
+      if (not tas.empty() and not tas.front().plmn_list.empty()) {
+        if (auto plmn = plmn_identity::parse(tas.front().plmn_list.front().plmn_id); plmn.has_value()) {
+          rc_config.guami_plmn = plmn.value().to_bytes();
+        }
+      }
+      rc_report_core = create_rc_report_function_core(std::move(rc_config));
+    }
+  }
+
   // Create O-CU-CP dependencies.
   o_cu_cp_unit_dependencies o_cucp_deps{.executor_mapper        = workers.get_cu_cp_executor_mapper(),
                                         .timers                 = *cu_timers,
@@ -659,7 +685,8 @@ int main(int argc, char** argv)
                                         .e2_gw                  = e2_gw_cu_cp.get(),
                                         .remote_metrics_gateway = remote_server_gateway,
                                         .xnc_gws                = std::move(o_cucp_xnc_gws),
-                                        .e2sm_dapp_bridge       = e2sm_dapp_relay};
+                                        .e2sm_dapp_bridge       = e2sm_dapp_relay,
+                                        .rc_report_core         = rc_report_core};
 
   // Create O-CU-CP.
   auto            o_cucp_unit = o_cu_cp_app_unit->create_o_cu_cp(o_cucp_deps);
@@ -706,6 +733,8 @@ int main(int argc, char** argv)
   odu_dependencies.dapp_metrics_fanout    = &metrics_json_fanout;
   odu_dependencies.dapp_ran_control       = dapp_ran_control;
   odu_dependencies.e2sm_dapp_relay        = e2sm_dapp_relay;
+  odu_dependencies.seam_worker            = seam_worker;
+  odu_dependencies.rc_report_core         = rc_report_core;
   odu_dependencies.fapi_logger            = &ocudulog::fetch_basic_logger("FAPI");
 
   // Create O-DU.

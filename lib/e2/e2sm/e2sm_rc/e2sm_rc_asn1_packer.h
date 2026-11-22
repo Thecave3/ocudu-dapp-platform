@@ -11,7 +11,9 @@
 #include "ocudu/asn1/e2ap/e2ap_pdu_contents.h"
 #include "ocudu/asn1/e2sm/e2sm.h"
 #include "ocudu/e2/e2sm/e2sm.h"
+#include "ocudu/ran_functions/ran_function_core.h"
 #include <map>
+#include <vector>
 
 namespace ocudu {
 
@@ -36,7 +38,22 @@ public:
 
   bool add_e2sm_control_service(e2sm_control_service* control_service);
 
+  /// Adds a REPORT style and the event trigger style that it supports to the RAN function definition.
+  void add_report_style(const asn1::e2sm::ran_function_definition_report_item_s&              report_style,
+                        const asn1::e2sm::ran_function_definition_event_trigger_style_item_s& event_trigger_style);
+
+  /// \brief Sets the core of the REPORT services.
+  ///
+  /// Its REPORT styles, their event trigger styles and its call process types join the RAN function definition.
+  void set_report_core(std::shared_ptr<ran_functions::ran_function_core> core);
+
 private:
+  std::shared_ptr<ran_functions::ran_function_core> report_core;
   std::map<uint32_t, e2sm_control_service*> control_services;
+  /// REPORT styles and event trigger styles that the RAN function definition advertises.
+  std::vector<asn1::e2sm::ran_function_definition_report_item_s>              report_styles;
+  std::vector<asn1::e2sm::ran_function_definition_event_trigger_style_item_s> event_trigger_styles;
+  /// Call process types of the event trigger of REPORT style 2.
+  std::vector<asn1::e2sm::ran_function_definition_event_trigger_call_process_item_s> call_process_types;
 };
 } // namespace ocudu

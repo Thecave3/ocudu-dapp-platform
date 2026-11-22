@@ -202,6 +202,12 @@ public:
   /// \param[in] req is a RIC control action request (with control header and message).
   /// \return Returns true if the action supported by control service.
   virtual bool control_request_supported(const e2sm_ric_control_request& req) = 0;
+  /// \brief Checks that the control service serves the action that a request names, before its content is checked.
+  ///
+  /// A request for an action that the service does not serve is refused with the cause action-not-supported, and one
+  /// whose content is not served with control-message-invalid. The default leaves both to
+  /// \c control_request_supported().
+  virtual bool control_action_served(const e2sm_ric_control_request& req) { return true; }
   /// \brief trigger execution of the RIC control action.
   /// \param[in] req is a RIC control action request (with control header and message).
   /// \return Returns RIC control response.
@@ -300,6 +306,14 @@ public:
   /// For a service model that answers a control when the scheduler has passed the slots that the control names: such
   /// a control neither holds up the procedures behind it nor waits for the one before it.
   virtual bool has_concurrent_controls() const { return false; }
+
+  /// \brief Returns true if the RIC Control procedures of the service model run beside the other procedures of the
+  /// agent, in one lane of their own and in the order of their arrival.
+  ///
+  /// For a service model whose controls wait for the slot that they target and whose later control overrides an
+  /// earlier one: such a control does not hold up the procedures of the agent, and the controls of the function are
+  /// executed in the order in which the RIC sent them.
+  virtual bool has_ordered_controls() const { return false; }
 
   /// Sets the receiver of the changes to the description of the RAN function, for a service model that makes any.
   virtual void set_ran_function_update_notifier(e2sm_ran_function_update_notifier* notifier) {}

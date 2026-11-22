@@ -79,6 +79,11 @@ target_link_libraries(e2_ric_control_procedure_test ocudu_e2 ocudu_support ocudu
 target_include_directories(e2_ric_control_procedure_test PRIVATE ${CMAKE_SOURCE_DIR})
 gtest_discover_tests(e2_ric_control_procedure_test)
 
+add_executable(e2sm_rc_node_info_test e2sm_rc_node_info_test.cpp)
+target_link_libraries(e2sm_rc_node_info_test ocudu_e2 ocudu_support ocudulog e2ap_asn1 f1ap_asn1 f1ap_test_doubles GTest::gtest GTest::gtest_main)
+target_include_directories(e2sm_rc_node_info_test PRIVATE ${CMAKE_SOURCE_DIR})
+gtest_discover_tests(e2sm_rc_node_info_test)
+
 add_executable(e2ap_network_adapter_test e2ap_network_adapter_test.cpp dummy_ric.cpp)
 target_link_libraries(e2ap_network_adapter_test ocudulog ocudu_e2 e2ap_asn1 ocudu_gateway ocudu_support e2_test_helpers GTest::gtest GTest::gtest_main
 )
@@ -170,6 +175,11 @@ if (TARGET ocudu_e3_core_function)
   target_include_directories(e2sm_kpm_labels_test PRIVATE ${CMAKE_SOURCE_DIR})
   gtest_discover_tests(e2sm_kpm_labels_test PROPERTIES LABELS "e2ap;dapp;seams")
 
+  add_executable(rc_report_function_core_test rc_report_function_core_test.cpp)
+  target_link_libraries(rc_report_function_core_test ocudu_e2 ocudu_e3_core_function ocudu_ran_function_core
+    ocudu_seams ocudu_support ocudulog e2ap_asn1 ocudu_ran e2_test_helpers GTest::gtest GTest::gtest_main)
+  target_include_directories(rc_report_function_core_test PRIVATE ${CMAKE_SOURCE_DIR})
+  gtest_discover_tests(rc_report_function_core_test PROPERTIES LABELS "e2ap;dapp;rc")
 endif ()
 
 add_executable(e2sm_kpm_pdcp_measurements_test e2sm_kpm_pdcp_measurements_test.cpp)

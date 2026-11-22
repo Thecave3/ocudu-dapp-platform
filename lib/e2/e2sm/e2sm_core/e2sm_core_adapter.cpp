@@ -81,7 +81,9 @@ public:
   {
     e2sm_ric_control_request request     = {};
     request.service_model                = e2sm_service_model_t::UNKNOWN_SM;
-    request.ric_call_process_id_present  = false;
+    // A core serves no INSERT and its definition lists no RIC Call Process ID format: the control service refuses a
+    // control that carries one.
+    request.ric_call_process_id_present  = req->ric_call_process_id_present;
     request.ric_ctrl_ack_request_present = req->ric_ctrl_ack_request_present;
     request.ric_ctrl_ack_request =
         req->ric_ctrl_ack_request_present and req->ric_ctrl_ack_request.value == ric_ctrl_ack_request_e::ack;
@@ -255,7 +257,7 @@ public:
 
   bool control_request_supported(const e2sm_ric_control_request& req) override
   {
-    return not req.ctrl_hdr_octets.empty() and core->authorises(origin(), 0);
+    return not req.ric_call_process_id_present and not req.ctrl_hdr_octets.empty() and core->authorises(origin(), 0);
   }
 
   async_task<e2sm_ric_control_response> execute_control_request(const e2sm_ric_control_request& req) override
@@ -427,4 +429,14 @@ e2sm_module ocudu::create_e2sm_core_module(uint16_t                           ra
   auto        iface  = std::make_unique<e2sm_core_impl>(logger, *packer, core, e2_exec);
   std::string oid    = core->definition().oid;
   return e2sm_module{ran_function_id, std::move(oid), std::move(packer), std::move(iface)};
+}
+
+std::unique_ptr<e2sm_report_service> ocudu::create_e2sm_core_report_service(ocudulog::basic_logger&            logger,
+                                                                            std::shared_ptr<ran_function_core> core,
+                                                                            task_executor&                     e2_exec,
+                                                                            const byte_buffer& event_trigger_definition,
+                                                                            const byte_buffer& action_definition)
+{
+  return std::make_unique<e2sm_core_report_service>(
+      logger, std::move(core), e2_exec, to_octets(event_trigger_definition), to_octets(action_definition));
 }

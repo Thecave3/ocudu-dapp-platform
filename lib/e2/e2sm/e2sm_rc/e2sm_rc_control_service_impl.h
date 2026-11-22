@@ -80,6 +80,7 @@ public:
   virtual ~e2sm_rc_control_service() = default;
 
   bool                                  control_request_supported(const e2sm_ric_control_request& req) override;
+  bool                                  control_action_served(const e2sm_ric_control_request& req) override;
   async_task<e2sm_ric_control_response> execute_control_request(const e2sm_ric_control_request& req) override;
 };
 

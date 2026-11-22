@@ -222,7 +222,9 @@ std::unique_ptr<o_du_high> ocudu::odu::make_o_du_high(const o_du_high_config&  c
 
   auto collector =
       std::make_unique<e2_node_component_config_collector>(odu_dependencies.du_hi.exec_mapper->du_e2_executor(), 1);
-  auto adapter                             = std::make_unique<f1_setup_e2_adapter>(*collector);
+  // The served cells that E2SM-RC REPORT style 3 reports are those of the F1 Setup of the DU.
+  auto rc_node_info                        = std::make_shared<e2sm_rc_node_info_source>();
+  auto adapter                             = std::make_unique<f1_setup_e2_adapter>(*collector, rc_node_info);
   odu_dependencies.du_hi.f1_setup_notifier = adapter.get();
 
   auto du_hi = make_du_high(du_hi_cfg, odu_dependencies.du_hi);
@@ -241,7 +243,8 @@ std::unique_ptr<o_du_high> ocudu::odu::make_o_du_high(const o_du_high_config&  c
                         .dapp_e3_bridge                 = odu_dependencies.e2sm_dapp_bridge,
                         .llc_service                    = odu_dependencies.llc_service,
                         .slice_policy                   = odu_dependencies.slice_policy,
-                        .kpm_core                       = odu_dependencies.kpm_core});
+                        .kpm_core                       = odu_dependencies.kpm_core,
+                        .rc_node_info                   = rc_node_info});
   if (odu_dependencies.llc_service != nullptr) {
     odu->set_llc_service(odu_dependencies.llc_service,
                          std::make_unique<f1ap_llc_ue_id_resolver>(du_hi->get_f1ap_ue_id_translator()));

@@ -54,6 +54,10 @@ struct e3ap_rc_control_config {
   /// Core of the slice-level PRB quota of the DU, which the E2 agent and the operator commands also use. When null,
   /// the function creates a core of its own for \c cells: the case of an agent without a DU manager behind it.
   std::shared_ptr<ran_functions::slice_policy_service> slice_policy;
+  /// E3 adapter (\c ran_functions::create_e3_core_function) of the core of the REPORT services of E2SM-RC, which the
+  /// E2 agent of the CU-CP may also serve. With it the function serves those services, whose RIC Style Types are its
+  /// telemetry identifiers, and exists also without \c enabled: its control is then refused for want of authority.
+  std::shared_ptr<e3_ran_function> reports;
 };
 
 /// Parameters of RAN function 12, E3SM-ISAC.
