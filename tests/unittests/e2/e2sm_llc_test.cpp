@@ -235,10 +235,10 @@ protected:
     client.tx_pdus.clear();
   }
 
-  /// Runs the E2 executor until the RIC holds the given number of indications, or a second has passed.
+  /// Runs the E2 executor until the RIC holds the given number of indications, or about ten seconds have passed.
   bool wait_for_indications(size_t count)
   {
-    for (unsigned i = 0; i != 1000; ++i) {
+    for (unsigned i = 0; i != 10000; ++i) {
       task_worker.run_pending_tasks();
       if (client.tx_pdus.size() >= count) {
         return true;
@@ -300,12 +300,12 @@ protected:
   std::shared_ptr<seams::seam_drain_worker> drain = std::make_shared<seams::seam_drain_worker>();
   scripted_ue_ids                           ue_ids;
   std::shared_ptr<llc_service>              service;
-  /// Bulk plane of the agent, or null (E2M-06).
+  /// Bulk plane of the agent, or null.
   std::shared_ptr<e2_bulk_plane>            bulk_plane;
   std::unique_ptr<e2_agent>                 e2agent;
 };
 
-// LLC-01: the E2 Setup Request announces the function with the O-RAN object identifier and the description that
+// The E2 Setup Request announces the function with the O-RAN object identifier and the description that
 // asn1c produces from the specification's module for the styles that are implemented.
 TEST_F(e2sm_llc_test, e2_setup_announces_the_function_with_the_report_styles)
 {
@@ -329,7 +329,7 @@ TEST_F(e2sm_llc_test, e2_setup_announces_the_function_with_the_report_styles)
   EXPECT_EQ(setup.pdu.init_msg().value.e2setup_request()->ran_functions_added.size(), 1U);
 }
 
-// LLC-01: a node without the Lower Layers Control core, or whose core has no source, does not announce the function.
+// A node without the Lower Layers Control core, or whose core has no source, does not announce the function.
 TEST_F(e2sm_llc_test, the_function_is_not_announced_without_a_source_of_its_reports)
 {
   create_du_agent(nullptr);
@@ -345,7 +345,7 @@ TEST_F(e2sm_llc_test, the_function_is_not_announced_without_a_source_of_its_repo
   EXPECT_EQ(nullptr, find_llc_function(setup));
 }
 
-// LLC-05, LLC-06, LLC-08, LLC-09: a periodic subscription is admitted and answered with RIC Indications that hold
+// A periodic subscription is admitted and answered with RIC Indications that hold
 // the measurements of each slot of its grid.
 TEST_F(e2sm_llc_test, periodic_subscription_yields_indications_with_the_measurements)
 {
@@ -470,7 +470,7 @@ TEST_F(e2sm_llc_test, two_subscriptions_to_one_report_share_the_collection)
   EXPECT_EQ(service->stats().nof_collections, 1U);
 }
 
-// LLC-04: a subscription to the copy of CSI is answered with one RIC Indication per arrival, whose header names the
+// A subscription to the copy of CSI is answered with one RIC Indication per arrival, whose header names the
 // condition of the trigger.
 TEST_F(e2sm_llc_test, csi_copy_subscription_yields_an_indication_per_arrival)
 {
@@ -519,7 +519,7 @@ TEST_F(e2sm_llc_test, csi_copy_subscription_yields_an_indication_per_arrival)
   EXPECT_FALSE(seams::armed(seams::seam_id::uci_csi_raw));
 }
 
-// LLC-03: an SRS copy is sent in one RIC Indication when it fits one E2AP PDU. A larger one is not split, since the
+// An SRS copy is sent in one RIC Indication when it fits one E2AP PDU. A larger one is not split, since the
 // SRS information element names neither its antennas nor its symbols: it is not sent, and counted.
 TEST_F(e2sm_llc_test, srs_copy_subscription_sends_what_fits_one_e2ap_pdu)
 {
@@ -602,7 +602,7 @@ TEST_F(e2sm_llc_test, srs_copy_subscription_sends_what_fits_one_e2ap_pdu)
   EXPECT_FALSE(seams::armed(seams::seam_id::srs_raw));
 }
 
-// C-03: what is not implemented is refused with the cause that E2AP has for it, and leaves no subscription behind.
+// What is not implemented is refused with the cause that E2AP has for it, and leaves no subscription behind.
 TEST_F(e2sm_llc_test, unsupported_requests_are_refused_with_a_cause)
 {
   connect();
@@ -710,7 +710,7 @@ void emit_srs_reception(unsigned nof_ports, unsigned nof_symbols, uint8_t fill)
 
 } // namespace
 
-// E2M-06: the SRS copy of 8 receive ports and 4 symbols, about 245 kB and beyond any E2AP PDU, reaches a co-located RIC
+// The SRS copy of 8 receive ports and 4 symbols, about 245 kB and beyond any E2AP PDU, reaches a co-located RIC
 // by reference, with the octets that an in-band indication would carry.
 TEST_F(e2sm_llc_test, an_srs_copy_too_large_for_e2_reaches_a_co_located_ric_by_reference)
 {

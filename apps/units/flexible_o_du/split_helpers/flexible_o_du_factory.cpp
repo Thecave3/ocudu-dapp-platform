@@ -356,6 +356,9 @@ o_du_unit flexible_o_du_factory::create_flexible_o_du(const o_du_unit_dependenci
       cell.scs        = du_cells[i].ran.dl_cfg_common.init_dl_bwp.generic_params.scs;
       cell.plmn       = du_cells[i].nr_cgi.plmn_id.to_bytes();
       cell.nci        = du_cells[i].nr_cgi.nci.value();
+      // The slots that the scheduler decides are on the air this many slots later.
+      cell.processing_delay_slots = du_lo.expert_phy_cfg.max_processing_delay_slots;
+      cell.gps_epoch_offset       = config.ru_cfg.gps_epoch_offset;
       llc_config.cells.push_back(cell);
     }
     llc_service = llc::create_llc_service(std::move(llc_config));
@@ -495,7 +498,7 @@ o_du_unit flexible_o_du_factory::create_flexible_o_du(const o_du_unit_dependenci
   odu_hi_unit_dependencies.llc_service  = llc_service;
   odu_hi_unit_dependencies.slice_policy = slice_policy;
   odu_hi_unit_dependencies.kpm_core     = kpm_core;
-  // The bulk plane delivers large reports by reference to the Near-RT RICs on the host (E2M-06).
+  // The bulk plane delivers large reports by reference to the Near-RT RICs on the host.
   if (config.odu_high_cfg.e2_cfg.base_cfg.enable_unit_e2 and config.odu_high_cfg.e2_cfg.base_cfg.bulk.enabled) {
 #ifdef OCUDU_FLEXIBLE_DU_DAPP
     std::string detail;

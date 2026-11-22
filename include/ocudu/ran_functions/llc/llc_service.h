@@ -81,6 +81,16 @@ struct cell_config {
   std::array<uint8_t, 3> plmn{};
   /// NR cell identity of the NR CGI of the cell, 36 bits.
   uint64_t nci = 0;
+  /// \brief Number of slots by which the scheduler decides a slot ahead of its start on the air.
+  ///
+  /// The largest processing delay of the PHY. The core places the slots on the air with it when the radio sets the
+  /// slot boundaries (\c slot_timing_source::radio).
+  unsigned processing_delay_slots = 0;
+  /// \brief Offset of the slot grid from the GPS epoch, from GPS alpha and beta of O-RAN.WG4.CUS.
+  ///
+  /// The core places the slots on the air with it when the slot boundaries follow the wall clock of the host
+  /// (\c slot_timing_source::host_clock_gps_epoch).
+  std::chrono::nanoseconds gps_epoch_offset{0};
 };
 
 /// \brief IQ format of the SRS copies, as the U-plane of O-RAN.WG4.CUS states it.

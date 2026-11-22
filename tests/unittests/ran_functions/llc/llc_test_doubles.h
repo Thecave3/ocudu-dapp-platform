@@ -11,6 +11,7 @@
 #include <condition_variable>
 #include <map>
 #include <mutex>
+#include <optional>
 #include <thread>
 #include <vector>
 
@@ -85,24 +86,53 @@ public:
     return period;
   }
 
-  /// Moves the slot clock to the slot with the given index of numerology 1, decided now.
+  /// \brief Moves the slot clock to the slot with the given index of numerology 1.
+  ///
+  /// The slot is decided now, or, for a paced cell, at the time that the slot would be decided at if the slots of 0.5
+  /// ms followed each other in real time from the first slot that the test started.
   slot_clock_reading start_slot(uint64_t index)
+  {
+    const auto mono = static_cast<uint64_t>(
+        std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch())
+            .count());
+    const auto real = static_cast<uint64_t>(
+        std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::system_clock::now().time_since_epoch())
+            .count());
+    if (not paced) {
+      return start_slot_at(index, index, mono, real);
+    }
+    if (not pace_origin.has_value()) {
+      pace_origin = {index, mono, real};
+    }
+    const int64_t shift = (static_cast<int64_t>(index) - static_cast<int64_t>(pace_origin->index)) * 500'000;
+    return start_slot_at(index,
+                         index,
+                         static_cast<uint64_t>(static_cast<int64_t>(pace_origin->monotonic_ns) + shift),
+                         static_cast<uint64_t>(static_cast<int64_t>(pace_origin->realtime_ns) + shift));
+  }
+
+  /// Moves the slot clock to the slot with the given index of numerology 1, decided at the given times.
+  slot_clock_reading start_slot_at(uint64_t           index,
+                                   uint64_t           count,
+                                   uint64_t           monotonic_ns,
+                                   uint64_t           realtime_ns,
+                                   slot_timing_source source = slot_timing_source::radio)
   {
     std::lock_guard<std::mutex> lock(mutex);
     clock.slot.numerology = 1;
-    clock.slot.hyper_sfn  = static_cast<uint16_t>(index / (1024U * 20U));
+    clock.slot.hyper_sfn  = static_cast<uint16_t>((index / (1024U * 20U)) % 1024U);
     clock.slot.sfn        = static_cast<uint16_t>((index / 20U) % 1024U);
     clock.slot.slot       = static_cast<uint16_t>(index % 20U);
-    clock.slot_count      = index;
-    clock.monotonic_ns    = static_cast<uint64_t>(
-        std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch())
-            .count());
-    clock.realtime_ns = static_cast<uint64_t>(
-        std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::system_clock::now().time_since_epoch())
-            .count());
-    has_clock = true;
+    clock.slot_count      = count;
+    clock.monotonic_ns    = monotonic_ns;
+    clock.realtime_ns     = realtime_ns;
+    clock.timing_source   = source;
+    has_clock             = true;
     return clock;
   }
+
+  /// Whether the slots that \c start_slot starts follow each other in real time.
+  bool paced = false;
 
   /// Publishes the lower layers snapshot of the slot that the clock is at.
   void publish(const slot_lower_layers_snapshot& content)
@@ -120,6 +150,12 @@ public:
 private:
   mutable std::mutex                                       mutex;
   bool                                                     has_clock = false;
+  struct pace_point {
+    uint64_t index;
+    uint64_t monotonic_ns;
+    uint64_t realtime_ns;
+  };
+  std::optional<pace_point>                                pace_origin;
   slot_clock_reading                                       clock;
   uint32_t                                                 period = 0;
   std::vector<std::unique_ptr<slot_lower_layers_snapshot>> snapshots;

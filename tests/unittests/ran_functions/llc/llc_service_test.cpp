@@ -1,12 +1,15 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 // SPDX-License-Identifier: BSD-3-Clause-Open-MPI
 
+#include "lib/ran_functions/llc/llc_slot_start.h"
 #include "llc_test_doubles.h"
 #include "ocudu/adt/complex.h"
 #include "ocudu/instrumentation/seams/seam_bulk_area.h"
 #include "ocudu/instrumentation/seams/seam_drain_worker.h"
 #include "ocudu/instrumentation/seams/seam_point_helpers.h"
 #include "ocudu/instrumentation/seams/seam_records.h"
+#include <algorithm>
+#include <array>
 #include <cmath>
 #include <gtest/gtest.h>
 #include <map>
@@ -46,6 +49,10 @@ protected:
   llc_service_test()
   {
     ue_ids.ids = {{to_du_ue_index(0), 100}, {to_du_ue_index(1), 101}, {to_du_ue_index(2), 102}};
+    // The slots of the scripted cells follow each other in real time, as those of a radio.
+    for (auto& scripted : plane->cells) {
+      scripted.paced = true;
+    }
     drain->start(std::chrono::microseconds(200));
     make_service();
   }
@@ -54,6 +61,18 @@ protected:
   {
     service.reset();
     drain->stop();
+  }
+
+  /// Waits until the drain worker has handed to the core every record emitted before the call.
+  void wait_for_drain() const
+  {
+    // The round in progress may have begun before the records: the one after it drains them.
+    const uint64_t done     = drain->nof_rounds() + 2;
+    const auto     deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (drain->nof_rounds() < done and std::chrono::steady_clock::now() < deadline) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    ASSERT_GE(drain->nof_rounds(), done);
   }
 
   void make_service(bool with_seams = true, bool with_plane = true, bool co_located_cu_up = false)
@@ -67,6 +86,8 @@ protected:
     cell.scs        = subcarrier_spacing::kHz30;
     cell.plmn       = {0x00, 0xf1, 0x10};
     cell.nci        = 0x00066c001ULL;
+    cell.processing_delay_slots = processing_delay_slots;
+    cell.gps_epoch_offset       = gps_epoch_offset;
     config.cells.push_back(cell);
     config.maximum_indication_bytes = max_bytes;
     config.host_clock_utc_offset    = utc_offset;
@@ -144,11 +165,13 @@ protected:
   scripted_ue_ids                           ue_ids;
   uint32_t                                  max_bytes = 8000;
   std::chrono::seconds                      utc_offset{0};
+  unsigned                                  processing_delay_slots = 0;
+  std::chrono::nanoseconds                  gps_epoch_offset{0};
   std::shared_ptr<llc_service>              service;
   std::string                               detail;
 };
 
-// LLC-01: the function definition names the function and lists the styles whose sources the core has.
+// The function definition names the function and lists the styles whose sources the core has.
 TEST_F(llc_service_test, function_definition_lists_the_styles_that_the_core_serves)
 {
   e2sm_llc_ran_function_definition_s def;
@@ -197,7 +220,7 @@ TEST_F(llc_service_test, function_definition_lists_the_styles_that_the_core_serv
             refusal::event_trigger_not_supported);
 }
 
-// LLC-02, LLC-05: what the core cannot evaluate or report is refused with a cause, and nothing is reserved for it.
+// What the core cannot evaluate or report is refused with a cause, and nothing is reserved for it.
 TEST_F(llc_service_test, requests_that_cannot_be_served_are_refused)
 {
   const auto rlc_action = measurements_action({lower_layers_meas_type_e::dl_rlc_buffer_status});
@@ -291,7 +314,7 @@ TEST_F(llc_service_test, requests_that_cannot_be_served_are_refused)
   EXPECT_EQ(seams::seam_registry::instance().nof_subscribers(seams::seam_id::rlc_dl_buffer_state), 0U);
 }
 
-// LLC-05, LLC-06, LLC-09: a periodic report holds the buffer of every data radio bearer of every UE at a slot of
+// A periodic report holds the buffer of every data radio bearer of every UE at a slot of
 // the report grid, with its time to live and the time stamp of that slot.
 TEST_F(llc_service_test, periodic_buffer_status_reports_follow_the_slot_grid)
 {
@@ -347,13 +370,14 @@ TEST_F(llc_service_test, periodic_buffer_status_reports_follow_the_slot_grid)
     const auto& items = format2(message).lower_layers_meas_list;
     ASSERT_EQ(items.size(), 1U);
 
-    // Slot time stamp: frame, slot of 30 kHz, and the UTC of the start of the decision of the slot.
+    // Slot time stamp: frame, slot of 30 kHz, and the UTC of the start of the slot on the air, which is the start of
+    // its decision for a cell without a processing delay.
     const auto& stamp = items[0].slot_time_stamp;
     EXPECT_EQ(stamp.slot_info.sfn, due[n].slot.sfn);
     EXPECT_EQ(stamp.slot_info.scs, slot_info_s::scs_e::scs_30);
     EXPECT_EQ(stamp.slot_info.slot_index, due[n].slot.slot);
     const int64_t error = static_cast<int64_t>(utc_ns_of(stamp)) - static_cast<int64_t>(due[n].realtime_ns);
-    EXPECT_LT(std::abs(error), 200'000) << "the time stamp is the wall-clock time of the slot";
+    EXPECT_LT(std::abs(error), 200'000) << "the time stamp is the start of the slot";
     EXPECT_EQ(stamp.slot_start_time, to_ntp_timestamp(got.utc_ns));
 
     const auto& rlc = std::get<dl_rlc_buffer_status_s>(items[0].lower_layers_meas_type);
@@ -393,7 +417,7 @@ TEST_F(llc_service_test, periodic_buffer_status_reports_follow_the_slot_grid)
   EXPECT_EQ(service->stats().nof_streams, 0U);
 }
 
-// LLC-06: where the scheduler was not told the arrival of the head-of-line packet, the core takes it from the
+// Where the scheduler was not told the arrival of the head-of-line packet, the core takes it from the
 // buffer states that the RLC entities report; where the DU has none, the time to live is the whole budget.
 TEST_F(llc_service_test, head_of_line_arrival_comes_from_the_rlc_seam)
 {
@@ -421,8 +445,7 @@ TEST_F(llc_service_test, head_of_line_arrival_comes_from_the_rlc_seam)
   record.hol_toa_monotonic_ns = now_ns - 40'000'000ULL;
   ASSERT_TRUE(seams::armed(seams::seam_id::rlc_dl_buffer_state));
   seams::emit(record);
-  // The drain worker hands the record to the core within its period.
-  std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  wait_for_drain();
 
   const slot_clock_reading clock = run_slot(2000, *snapshot);
   ASSERT_TRUE(sink.wait_for(1));
@@ -434,7 +457,7 @@ TEST_F(llc_service_test, head_of_line_arrival_comes_from_the_rlc_seam)
   // 300 ms less the age of the packet at the slot of the report, in units of 0.5 ms.
   const uint64_t age = (clock.monotonic_ns - record.hol_toa_monotonic_ns) / 500'000U;
   EXPECT_GE(age, 80U);
-  EXPECT_EQ(rlc.dl_rlc_ue_ids_list[0].dl_rlc_ue_bearers_list[1].dl_rlc_hol_time_to_live, 600 - age);
+  EXPECT_EQ(rlc.dl_rlc_ue_ids_list[0].dl_rlc_ue_bearers_list[1].dl_rlc_hol_time_to_live, age < 600 ? 600 - age : 0);
   // No arrival is known for the buffer of UE 1: its whole budget, and the core counts it.
   EXPECT_EQ(rlc.dl_rlc_ue_ids_list[1].dl_rlc_ue_bearers_list[1].dl_rlc_buffer_occupancy, 500);
   EXPECT_EQ(rlc.dl_rlc_ue_ids_list[1].dl_rlc_ue_bearers_list[1].dl_rlc_hol_time_to_live, 600);
@@ -444,7 +467,7 @@ TEST_F(llc_service_test, head_of_line_arrival_comes_from_the_rlc_seam)
   EXPECT_EQ(seams::seam_registry::instance().nof_subscribers(seams::seam_id::rlc_dl_buffer_state), 0U);
 }
 
-// LLC-08: the HARQ statistics of a report are the counts since the previous report of the stream.
+// The HARQ statistics of a report are the counts since the previous report of the stream.
 TEST_F(llc_service_test, harq_statistics_count_since_the_last_report)
 {
   collecting_sink sink;
@@ -532,7 +555,7 @@ TEST_F(llc_service_test, harq_statistics_count_since_the_last_report)
   EXPECT_EQ(sink.size(), 0U);
 }
 
-// LLC-05, LLC-09: the measurements of an indication follow the order of the action definition, and the slot time
+// The measurements of an indication follow the order of the action definition, and the slot time
 // stamp measurement states the slot at the time the indication is made.
 TEST_F(llc_service_test, measurements_follow_the_action_definition)
 {
@@ -575,7 +598,7 @@ TEST_F(llc_service_test, measurements_follow_the_action_definition)
   EXPECT_EQ(items[1].slot_time_stamp.slot_info.slot_index, 502 % 20);
 }
 
-// LLC-05: the associated UE information of the trigger selects the UEs of the reports.
+// The associated UE information of the trigger selects the UEs of the reports.
 TEST_F(llc_service_test, associated_ue_information_selects_the_ues)
 {
   const auto action = measurements_action({lower_layers_meas_type_e::dl_rlc_buffer_status});
@@ -726,9 +749,30 @@ TEST_F(llc_service_test, a_large_report_is_split_into_several_indications)
 
   auto snapshot = make_snapshot(300);
   run_slot(10, *snapshot);
-  ASSERT_TRUE(sink.wait_for(4));
+  // The slot time stamp travels with the last indication of the report: the report is whole once it arrives.
+  const auto carries_stamp = [](const received_report& report) {
+    e2sm_llc_ind_msg_s message;
+    if (!unpack_llc(message, report.message)) {
+      return false;
+    }
+    const auto& items = format2(message).lower_layers_meas_list;
+    return std::any_of(items.begin(), items.end(), [](const auto& item) {
+      return std::get_if<dl_rlc_buffer_status_s>(&item.lower_layers_meas_type) == nullptr;
+    });
+  };
+  std::vector<received_report> reports;
+  const auto                   deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+  while (std::none_of(reports.begin(), reports.end(), carries_stamp) && std::chrono::steady_clock::now() < deadline) {
+    sink.wait_for(1, std::chrono::milliseconds(100));
+    for (auto& report : sink.take()) {
+      reports.push_back(std::move(report));
+    }
+  }
+  // Nothing follows the last indication.
   std::this_thread::sleep_for(std::chrono::milliseconds(30));
-  const auto            reports = sink.take();
+  for (auto& report : sink.take()) {
+    reports.push_back(std::move(report));
+  }
   std::vector<uint64_t> ues;
   unsigned              nof_stamps = 0;
   for (size_t n = 0; n != reports.size(); ++n) {
@@ -757,7 +801,7 @@ TEST_F(llc_service_test, a_large_report_is_split_into_several_indications)
   }
 }
 
-// LLC-04: a CSI report that the MAC receives is copied with its bits, its report configuration and its channel,
+// A CSI report that the MAC receives is copied with its bits, its report configuration and its channel,
 // under the condition of the trigger that its UE satisfies.
 TEST_F(llc_service_test, csi_reports_are_copied_as_received)
 {
@@ -953,7 +997,7 @@ bool emit_srs(uint16_t   rnti,
   return true;
 }
 
-// LLC-03: an SRS reception of a UE that a condition names is copied per receive antenna and SRS symbol, as U-plane
+// An SRS reception of a UE that a condition names is copied per receive antenna and SRS symbol, as U-plane
 // sections, under the identifier of the condition; the copy of a UE that no condition names is not made.
 TEST_F(llc_service_test, srs_receptions_are_copied_per_antenna_and_symbol)
 {
@@ -1044,7 +1088,7 @@ TEST_F(llc_service_test, srs_receptions_are_copied_per_antenna_and_symbol)
   EXPECT_EQ(area->nof_busy(), 0U);
 }
 
-// LLC-03: an SRS copy of a UE whose C-RNTI changed, or that left, follows the DU UE manager.
+// An SRS copy of a UE whose C-RNTI changed, or that left, follows the DU UE manager.
 TEST_F(llc_service_test, srs_copies_follow_the_c_rnti_of_the_ue)
 {
   emit_du_ue(2, 0x4603);
@@ -1095,7 +1139,7 @@ TEST_F(llc_service_test, a_subscription_whose_sources_cannot_be_reserved_is_refu
   EXPECT_NE(admitted.admitted, nullptr) << admitted.detail;
 }
 
-// LLC-09: the time stamp is UTC in the 64-bit format of NTP; a host clock that keeps TAI is corrected.
+// The time stamp is UTC in the 64-bit format of NTP; a host clock that keeps TAI is corrected.
 TEST(llc_time_stamp, ntp_format_and_utc)
 {
   // The Unix epoch is 2208988800 s after the prime epoch of NTP.
@@ -1131,10 +1175,147 @@ TEST_F(llc_service_test, a_host_clock_that_keeps_tai_is_corrected_to_utc)
   EXPECT_LT(std::abs(error), 200'000);
 }
 
+// The slot start time is the start of the slot on the air, as per O-RAN.WG3.TS.E2SM-LLC, Section 8.3.18. For a
+// radio that sets the slot boundaries, the scheduler decides a slot the processing delay ahead of it, and late by the
+// time it takes to start the decision: the stamp depends on the slot only, not on when it was decided.
+TEST_F(llc_service_test, slot_start_time_is_the_start_of_the_slot_on_the_air_whatever_its_decision_time)
+{
+  processing_delay_slots = 4;
+  make_service();
+  collecting_sink sink;
+  auto            admitted =
+      subscribe(periodic_trigger(1), measurements_action({lower_layers_meas_type_e::slot_time_stamp}), sink);
+  ASSERT_NE(admitted.admitted, nullptr) << admitted.detail;
+  ASSERT_EQ(cell().current_period(), 2U);
+
+  const auto now_ns = [](auto clock_now) {
+    return static_cast<int64_t>(
+        std::chrono::duration_cast<std::chrono::nanoseconds>(clock_now.time_since_epoch()).count());
+  };
+  // Slot 6000 is decided at its earliest; the others between 90 and 410 us later than that.
+  const int64_t                mono0    = now_ns(std::chrono::steady_clock::now());
+  const int64_t                real0    = now_ns(std::chrono::system_clock::now());
+  const std::array<int64_t, 6> late     = {0, 410'000, 90'000, 250'000, 330'000, 170'000};
+  auto                         snapshot = make_snapshot(0);
+  for (unsigned i = 0; i != late.size(); ++i) {
+    const uint64_t index = 6000 + 2 * i;
+    const int64_t  shift = static_cast<int64_t>(index - 6000) * 500'000 + late[i];
+    cell().start_slot_at(index, index, mono0 + shift, real0 + shift);
+    cell().publish(*snapshot);
+    ASSERT_TRUE(sink.wait_for(i + 1));
+  }
+  const auto reports = sink.take();
+  ASSERT_EQ(reports.size(), late.size());
+  for (unsigned i = 0; i != late.size(); ++i) {
+    e2sm_llc_ind_msg_s message;
+    ASSERT_TRUE(unpack_llc(message, reports[i].message));
+    const auto&    stamp = format2(message).lower_layers_meas_list[0].slot_time_stamp;
+    const uint64_t index = 6000 + 2 * i;
+    EXPECT_EQ(stamp.slot_info.sfn, (index / 20) % 1024);
+    EXPECT_EQ(stamp.slot_info.slot_index, index % 20);
+    EXPECT_EQ(stamp.slot_start_time, to_ntp_timestamp(reports[i].utc_ns));
+    // The slot is on the air four slots after the slot of its decision, placed by the earliest decision.
+    const int64_t expected = real0 + static_cast<int64_t>(index + 4 - 6000) * 500'000;
+    const int64_t error    = static_cast<int64_t>(reports[i].utc_ns) - expected;
+    EXPECT_LT(std::abs(error), 50'000) << "slot " << index << " decided " << late[i] << " ns late";
+    if (i != 0) {
+      // Two slots apart, whatever the decision times. The distance between the monotonic clock and UTC is read once
+      // per turn of the worker, to the resolution of the clocks.
+      EXPECT_NEAR(static_cast<double>(reports[i].utc_ns - reports[i - 1].utc_ns), 1'000'000.0, 2'000.0);
+    }
+  }
+}
+
+// When the slot boundaries follow the wall clock of the host from the GPS epoch, as the Open Fronthaul counts
+// them, the start of a slot follows from its number alone.
+TEST_F(llc_service_test, slot_start_time_of_a_cell_on_the_gps_grid_follows_from_the_slot_number)
+{
+  gps_epoch_offset = std::chrono::microseconds(250);
+  make_service();
+  collecting_sink sink;
+  auto            admitted =
+      subscribe(periodic_trigger(1), measurements_action({lower_layers_meas_type_e::slot_time_stamp}), sink);
+  ASSERT_NE(admitted.admitted, nullptr) << admitted.detail;
+
+  const int64_t real = static_cast<int64_t>(
+      std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::system_clock::now().time_since_epoch())
+          .count());
+  const int64_t mono = static_cast<int64_t>(
+      std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch())
+          .count());
+  // The slot of the grid that is on the air now, and the even slot that is decided some slots ahead of it.
+  const int64_t origin  = static_cast<int64_t>(unix_to_gps_epoch_seconds) * 1'000'000'000LL + 250'000;
+  const int64_t on_air  = (real - origin) / 500'000;
+  const int64_t decided = (on_air + 5) & ~int64_t{1};
+  const int64_t cycle   = 1024LL * 1024LL * 20LL;
+  // Decided 300 us into the slot on the air, which the stamp does not depend on.
+  cell().start_slot_at(static_cast<uint64_t>(decided % cycle),
+                       77,
+                       static_cast<uint64_t>(mono + 300'000),
+                       static_cast<uint64_t>(real + 300'000),
+                       slot_timing_source::host_clock_gps_epoch);
+  cell().publish(*make_snapshot(0));
+  ASSERT_TRUE(sink.wait_for(1));
+  const auto reports = sink.take();
+  EXPECT_EQ(reports[0].utc_ns, static_cast<uint64_t>(origin + decided * 500'000));
+  e2sm_llc_ind_msg_s message;
+  ASSERT_TRUE(unpack_llc(message, reports[0].message));
+  const auto& stamp = format2(message).lower_layers_meas_list[0].slot_time_stamp;
+  EXPECT_EQ(stamp.slot_info.sfn, (decided / 20) % 1024);
+  EXPECT_EQ(stamp.slot_info.slot_index, decided % 20);
+  EXPECT_EQ(stamp.slot_start_time, to_ntp_timestamp(reports[0].utc_ns));
+}
+
+// The occurrence of a slot of the GPS grid is the one closest to the time given, in the cycle of hyper frames.
+TEST(llc_slot_start, gps_grid_places_a_slot_in_the_closest_cycle_of_hyper_frames)
+{
+  const int64_t origin = static_cast<int64_t>(unix_to_gps_epoch_seconds) * 1'000'000'000LL;
+  // Slot 3 of numerology 1, in the cycle that starts at the GPS epoch and in the fourth one after it.
+  EXPECT_EQ(gps_grid_slot_start_ns(3, 1, origin, std::chrono::nanoseconds(0)), origin + 1'500'000);
+  const int64_t fourth = origin + 4 * hyper_frame_cycle_ns;
+  EXPECT_EQ(gps_grid_slot_start_ns(3, 1, fourth + 10'000'000, std::chrono::nanoseconds(0)), fourth + 1'500'000);
+  // The last slot of a cycle, seen from just after the start of the next one.
+  const uint64_t last = 1024ULL * 1024ULL * 20ULL - 1;
+  EXPECT_EQ(gps_grid_slot_start_ns(last, 1, fourth + 1'000'000, std::chrono::nanoseconds(0)), fourth - 500'000);
+  // GPS beta of 2 frames and GPS alpha of 1228.8 units, 1 us.
+  EXPECT_EQ(gps_grid_slot_start_ns(0, 0, fourth, std::chrono::milliseconds(20) + std::chrono::microseconds(1)),
+            fourth + 20'001'000);
+}
+
+// The estimate of the slot boundaries of a radio is the earliest decision, and follows a radio that drifts.
+TEST(llc_slot_start, the_boundaries_of_a_radio_follow_the_earliest_decisions)
+{
+  slot_boundary_estimator estimator;
+  EXPECT_FALSE(estimator.start_ns(0, 0).has_value());
+  slot_clock_reading clock;
+  clock.slot.numerology = 0;
+  const auto decide     = [&](uint64_t count, int64_t monotonic_ns) {
+    clock.slot_count   = count;
+    clock.monotonic_ns = static_cast<uint64_t>(monotonic_ns);
+    estimator.observe(clock);
+  };
+  const int64_t t0 = 1'000'000'000'000;
+  decide(100, t0 + 100 * 1'000'000LL + 300'000);
+  decide(101, t0 + 101 * 1'000'000LL + 20'000);
+  decide(102, t0 + 102 * 1'000'000LL + 500'000);
+  // Slot 102, decided 2 slots ahead of the air.
+  EXPECT_EQ(estimator.start_ns(102, 2), t0 + 104 * 1'000'000LL + 20'000);
+  // The radio runs 50 us slow over the next two seconds: the estimate takes its decisions once the window of the
+  // earliest one has passed.
+  decide(1101, t0 + 1101 * 1'000'000LL + 60'000);
+  decide(2101, t0 + 2101 * 1'000'000LL + 70'000);
+  decide(3101, t0 + 3101 * 1'000'000LL + 70'000);
+  EXPECT_EQ(estimator.start_ns(3101, 0), t0 + 3101 * 1'000'000LL + 70'000);
+  // A cell that starts again starts the estimate again.
+  decide(5, t0 + 9'000'000'000LL);
+  EXPECT_EQ(estimator.start_ns(5, 0), t0 + 9'000'000'000LL);
+}
+
 } // namespace
 
-// LLC-07: a DU that runs with its CU-UP reports, per UE and DRB, the bytes of the PDCP TX window and what is left of
-// the discard timer of its oldest SDU, from the PDCP seams of the CU-UP joined to the UEs of the DU.
+// A DU that runs with its CU-UP reports, per UE and DRB, the bytes of the PDCP TX window and what is left of
+// the packet delay budget of the DRB for its oldest SDU, as per O-RAN.WG3.TS.E2SM-LLC, Section 8.3.22, from the PDCP
+// seams of the CU-UP joined to the UEs of the DU.
 TEST_F(llc_service_test, pdcp_buffer_status_comes_from_the_pdcp_seams_of_a_co_located_cu_up)
 {
   service.reset();
@@ -1165,13 +1346,13 @@ TEST_F(llc_service_test, pdcp_buffer_status_comes_from_the_pdcp_seams_of_a_co_lo
   const uint64_t now_ns = static_cast<uint64_t>(
       std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch())
           .count());
-  // DRB 1 holds 4500 bytes whose oldest SDU arrived 30 ms ago, with a discard timer of 100 ms. DRB 2 is empty and has
-  // no finite discard timer. A third DRB belongs to no UE of the DU.
+  // DRB 1 holds 4500 bytes whose oldest SDU arrived 30 ms ago; its discard timer of 10 ms, which has expired, is not
+  // the budget. DRB 2 is empty. A third DRB belongs to no UE of the DU.
   seams::pdcp_dl_record record{};
   record.ue_index         = 70;
   record.rb_id            = 1;
   record.rb_type          = seams::l2_rb_drb;
-  record.discard_timer_ms = 100;
+  record.discard_timer_ms = 10;
   record.buffer_bytes     = 4500;
   record.buffer_sdus      = 3;
   record.flags            = seams::pdcp_dl_record::flag_hol_valid;
@@ -1185,7 +1366,7 @@ TEST_F(llc_service_test, pdcp_buffer_status_comes_from_the_pdcp_seams_of_a_co_lo
   seams::emit(empty);
   empty.ue_index = 71;
   seams::emit(empty);
-  std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  wait_for_drain();
 
   const slot_clock_reading clock = run_slot(2000, *make_snapshot(2));
   ASSERT_TRUE(sink.wait_for(1));
@@ -1203,10 +1384,13 @@ TEST_F(llc_service_test, pdcp_buffer_status_comes_from_the_pdcp_seams_of_a_co_lo
   EXPECT_EQ(drbs[0].dl_pdcp_buffer_occupancy, 4500);
   const uint64_t age = (clock.monotonic_ns - record.hol_toa_ns) / 500'000U;
   EXPECT_GE(age, 60U);
-  EXPECT_EQ(drbs[0].dl_pdcp_hol_time_to_live, 200 - age);
+  // The budget of 300 ms of the 5QI of the logical channel of DRB 1 (LCID 4), less the age of the SDU.
+  EXPECT_EQ(drbs[0].dl_pdcp_hol_time_to_live, age < 600 ? 600 - age : 0);
   EXPECT_EQ(drbs[1].drb_id, 2U);
   EXPECT_EQ(drbs[1].dl_pdcp_buffer_occupancy, 0);
-  EXPECT_EQ(drbs[1].dl_pdcp_hol_time_to_live, 1032U);
+  // The logical channel of DRB 2 (LCID 5) has no packet delay budget in the scheduler, as for a 5QI that is not
+  // standardised: the largest time to live of clause 8.3.22.
+  EXPECT_EQ(drbs[1].dl_pdcp_hol_time_to_live, 1023U);
   EXPECT_GE(service->stats().nof_unattributed_pdcp, 1U);
 
   admitted.admitted.reset();

@@ -241,6 +241,20 @@ public:
     emit_buffer_state_seam(connected.load(std::memory_order_relaxed) ? rlc_bs.pending_bytes : 0, rlc_bs);
   }
 
+  /// \brief Emits on seam \c rlc.dl_buffer_state the buffer state that the MAC reads after it pulled PDUs.
+  ///
+  /// An RLC entity does not report its buffer when the MAC pulls a PDU: this record states the packet that is at the
+  /// head of the line once the previous one left. It is emitted when the head is not the one of the previous record
+  /// of the pulls. Call it from the executor of the MAC of the cell and behind \c OCUDU_SEAM only.
+  void on_buffer_state_pulled(const rlc_buffer_state& rlc_bs) noexcept
+  {
+    if (rlc_bs.hol_toa.has_value() and rlc_bs.hol_toa == pulled_hol_toa) {
+      return;
+    }
+    pulled_hol_toa = rlc_bs.hol_toa;
+    on_buffer_state_withheld(rlc_bs);
+  }
+
 private:
   /// Emits the record of seam \c rlc.dl_buffer_state. Call it behind \c OCUDU_SEAM only.
   void emit_buffer_state_seam(unsigned pending_bytes, const rlc_buffer_state& rlc_bs) const noexcept
@@ -261,6 +275,8 @@ private:
   std::atomic<bool>                   connected{true};
   lcid_t                              lcid;
   mac_ue_control_information_handler* mac = nullptr;
+  /// Head-of-line arrival of the last record that followed a pull of the MAC.
+  std::optional<std::chrono::steady_clock::time_point> pulled_hol_toa;
 };
 
 // MAC
@@ -285,7 +301,12 @@ private:
 class mac_sdu_tx_adapter : public mac_sdu_tx_builder
 {
 public:
-  void connect(rlc_tx_lower_layer_interface& rlc_tx) { rlc_handler = &rlc_tx; }
+  /// Connects the RLC entity, and the updater whose seam records state the buffer after the pulls of the MAC, if any.
+  void connect(rlc_tx_lower_layer_interface& rlc_tx, rlc_tx_mac_buffer_state_updater* buffer_state_seam_ = nullptr)
+  {
+    rlc_handler       = &rlc_tx;
+    buffer_state_seam = buffer_state_seam_;
+  }
 
   void disconnect() { connected = false; }
 
@@ -298,13 +319,19 @@ public:
   rlc_buffer_state on_buffer_state_update() override
   {
     ocudu_assert(rlc_handler != nullptr, "MAC Rx SDU notifier is disconnected");
-    return OCUDU_LIKELY(connected.load(std::memory_order_relaxed)) ? rlc_handler->get_buffer_state()
-                                                                   : rlc_buffer_state{};
+    const rlc_buffer_state bs =
+        OCUDU_LIKELY(connected.load(std::memory_order_relaxed)) ? rlc_handler->get_buffer_state() : rlc_buffer_state{};
+    if (buffer_state_seam != nullptr) {
+      OCUDU_SEAM(rlc_dl_buffer_state, buffer_state_seam->on_buffer_state_pulled(bs));
+    }
+    return bs;
   }
 
 private:
   std::atomic<bool>             connected{true};
   rlc_tx_lower_layer_interface* rlc_handler = nullptr;
+  /// Updater of the same bearer, which emits the buffer state that follows the pulls on its seam, or nullptr.
+  rlc_tx_mac_buffer_state_updater* buffer_state_seam = nullptr;
 };
 
 } // namespace odu

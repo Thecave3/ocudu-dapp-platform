@@ -3,6 +3,7 @@
 
 #include "lib/du/du_high/du_manager/du_ue/du_ue_adapters.h"
 #include "tests/unittests/instrumentation/seam_test_helpers.h"
+#include <array>
 #include <gtest/gtest.h>
 
 using namespace ocudu;
@@ -81,4 +82,87 @@ TEST(rlc_buffer_state_seam, buffer_states_reach_the_seam_with_their_head_of_line
   updater.on_buffer_state_update(state);
   ASSERT_EQ(collector.drain(), 1U);
   EXPECT_EQ(collector.records[3].pending_bytes, 0U);
+}
+
+namespace {
+
+/// RLC entity whose queue of SDUs the test scripts: each pull takes the SDU at the head of the line.
+class scripted_rlc_tx final : public rlc_tx_lower_layer_interface
+{
+public:
+  size_t pull_pdu(span<uint8_t> rlc_pdu_buf) override
+  {
+    if (arrivals.empty()) {
+      return 0;
+    }
+    arrivals.erase(arrivals.begin());
+    return rlc_pdu_buf.size();
+  }
+
+  rlc_buffer_state get_buffer_state() override
+  {
+    rlc_buffer_state state;
+    state.pending_bytes = static_cast<unsigned>(arrivals.size()) * 1000U;
+    if (not arrivals.empty()) {
+      state.hol_toa = arrivals.front();
+    }
+    return state;
+  }
+
+  std::vector<std::chrono::steady_clock::time_point> arrivals;
+};
+
+uint64_t ns_of(std::chrono::steady_clock::time_point t)
+{
+  return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(t.time_since_epoch()).count());
+}
+
+} // namespace
+
+// A backlog that drains without new arrivals: the RLC entity reports nothing when the MAC pulls, and the buffer state
+// that the MAC reads after its pulls states the packet that is now at the head of the line, as per
+// O-RAN.WG3.TS.E2SM-LLC, Section 8.3.21.
+TEST(rlc_buffer_state_seam, the_head_of_line_after_each_pull_of_the_mac_reaches_the_seam)
+{
+  mac_buffer_state_spy            mac;
+  rlc_tx_mac_buffer_state_updater updater;
+  updater.connect(to_du_ue_index(1), uint_to_lcid(4), mac);
+  scripted_rlc_tx    rlc;
+  mac_sdu_tx_adapter adapter;
+  adapter.connect(rlc, &updater);
+
+  const auto now = std::chrono::steady_clock::now();
+  rlc.arrivals   = {now - std::chrono::milliseconds(30), now - std::chrono::milliseconds(20), now};
+  std::array<uint8_t, 100> pdu;
+
+  // Unarmed, the buffer state goes to the MAC and nothing to the seam.
+  ASSERT_EQ(adapter.on_buffer_state_update().pending_bytes, 3000U);
+
+  seams::seam_collector<seams::rlc_dl_buffer_state_record> collector;
+  ASSERT_EQ(adapter.on_new_tx_sdu(pdu), pdu.size());
+  ASSERT_EQ(adapter.on_buffer_state_update().pending_bytes, 2000U);
+  ASSERT_EQ(collector.drain(), 1U);
+  EXPECT_EQ(collector.records[0].du_ue_index, 1U);
+  EXPECT_EQ(collector.records[0].lcid, 4U);
+  EXPECT_EQ(collector.records[0].pending_bytes, 2000U);
+  EXPECT_EQ(collector.records[0].flags, seams::rlc_dl_buffer_state_record::flag_hol_toa_valid);
+  EXPECT_EQ(collector.records[0].hol_toa_monotonic_ns, ns_of(rlc.arrivals.front()));
+
+  // The same head after another reading: no record.
+  adapter.on_buffer_state_update();
+  EXPECT_EQ(collector.drain(), 0U);
+
+  ASSERT_EQ(adapter.on_new_tx_sdu(pdu), pdu.size());
+  adapter.on_buffer_state_update();
+  ASSERT_EQ(collector.drain(), 1U);
+  EXPECT_EQ(collector.records[1].hol_toa_monotonic_ns, ns_of(now));
+
+  // The buffer is empty: its head-of-line packet is gone.
+  ASSERT_EQ(adapter.on_new_tx_sdu(pdu), pdu.size());
+  adapter.on_buffer_state_update();
+  ASSERT_EQ(collector.drain(), 1U);
+  EXPECT_EQ(collector.records[2].pending_bytes, 0U);
+  EXPECT_EQ(collector.records[2].flags, 0);
+  // The MAC was not handed anything by the updater.
+  EXPECT_TRUE(mac.updates.empty());
 }

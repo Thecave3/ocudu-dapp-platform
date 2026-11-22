@@ -36,8 +36,7 @@ std::vector<uint8_t> without_received_timestamp(const std::vector<uint8_t>& outc
 class scheduler_llc_control_test : public scheduler_llc_e2_e3_test
 {
 protected:
-  static constexpr uint8_t  drb      = 4;
-  static constexpr uint64_t drb_mask = uint64_t{1} << drb;
+  static constexpr uint8_t drb = 4;
 
   explicit scheduler_llc_control_test(llc_bench_authority authority = {true, true, true}) :
     scheduler_llc_e2_e3_test(authority)
@@ -290,7 +289,7 @@ e2sm_llc_ran_function_definition_s e2_definition(const e2_message&     setup_req
   return definition;
 }
 
-// C-03, LLC-10, LLC-18: both adapters advertise the CONTROL style when the node gives them the authority.
+// Both adapters advertise the CONTROL style when the node gives them the authority.
 TEST_F(scheduler_llc_control_test, both_interfaces_advertise_the_control_style_with_the_authority)
 {
   std::vector<uint8_t>                     e2_octets;
@@ -381,7 +380,7 @@ TEST_F(scheduler_llc_control_no_core_authority_test, switches_of_the_interfaces_
   EXPECT_TRUE(e3_function()->control_identifiers.empty());
 }
 
-// LLC-10: the channel is held from exactly its starting slot to exactly its release slot, and the RIC Control
+// The channel is held from exactly its starting slot to exactly its release slot, and the RIC Control
 // Acknowledge leaves when the scheduler has passed the last of them.
 TEST_F(scheduler_llc_control_test,
        e2_control_holds_the_channel_from_its_starting_slot_and_is_acknowledged_after_its_last)
@@ -413,7 +412,7 @@ TEST_F(scheduler_llc_control_test,
   EXPECT_EQ(service->get_control_stats().nof_executed, 1U);
 }
 
-// COH-01, LLC-18: the same control over E2 and over E3 gives the same actuation and the same outcome octets.
+// The same control over E2 and over E3 gives the same actuation and the same outcome octets.
 TEST_F(scheduler_llc_control_test, the_same_control_over_e2_and_e3_gives_the_same_actuation_and_outcome)
 {
   for (unsigned i = 0; i != 10; ++i) {
@@ -528,7 +527,7 @@ TEST_F(scheduler_llc_control_test, e2_control_without_acknowledge_request_is_exe
   EXPECT_EQ(service->get_control_stats().nof_executed, 1U);
 }
 
-// LLC-17: a control that waits for a far slot holds up neither a later control nor a subscription.
+// A control that waits for a far slot holds up neither a later control nor a subscription.
 TEST_F(scheduler_llc_control_test, e2_controls_run_beside_each_other_and_beside_the_other_procedures)
 {
   e2_send_control(
@@ -549,7 +548,7 @@ TEST_F(scheduler_llc_control_test, e2_controls_run_beside_each_other_and_beside_
   EXPECT_TRUE(far->acknowledged);
 }
 
-// LLC-18: targetTime and validitySlots of the E3 envelope; appliedTime is the slot of the application.
+// The targetTime and validitySlots of the E3 envelope; appliedTime is the slot of the application.
 TEST_F(scheduler_llc_control_test, e3_control_with_target_and_validity_holds_the_channel_for_exactly_those_slots)
 {
   for (unsigned i = 0; i != 10; ++i) {
@@ -656,7 +655,7 @@ TEST_F(scheduler_llc_control_test, e3_controls_that_cannot_be_read_are_refused)
       e3ap_cause::not_found);
 }
 
-// LLC-18, IMP-02: one arbitration rule between the xApp and the dApp.
+// One arbitration rule between the xApp and the dApp.
 TEST_F(scheduler_llc_control_test, a_channel_that_the_xapp_holds_is_refused_to_the_dapp_and_the_reverse)
 {
   const std::vector<uint8_t> header = pack_control_header(1, 1);
@@ -686,7 +685,7 @@ TEST_F(scheduler_llc_control_test, a_channel_that_the_xapp_holds_is_refused_to_t
   EXPECT_EQ(e2_answer->cause.ric_request().value, cause_ric_request_e::ctrl_failed_to_execute);
 }
 
-// IMP-02: a dApp that goes away loses its channels at once, not after the watchdog time.
+// A dApp that goes away loses its channels at once, not after the watchdog time.
 TEST_F(scheduler_llc_control_test, the_channels_of_a_dapp_that_disconnects_return_to_the_du_at_once)
 {
   e3_send_control(1, pack_control_header(1, 1), pack_lc_handling(hold(100, {drb}, slot_after(4), {1}, slot_after(4))));
@@ -706,7 +705,7 @@ TEST_F(scheduler_llc_control_test, the_channels_of_a_dapp_that_disconnects_retur
   EXPECT_EQ(service->get_control_stats().nof_watchdog_ends, 0U);
 }
 
-// LLC-10: a controller that delegates and then grants nothing loses the channel to the watchdog.
+// A controller that delegates and then grants nothing loses the channel to the watchdog.
 TEST_F(scheduler_llc_control_watchdog_test, watchdog_returns_the_channel_of_a_controller_that_grants_nothing)
 {
   e3_send_control(1, pack_control_header(1, 1), pack_lc_handling(hold(100, {drb}, slot_after(4), {1}, slot_after(4))));
@@ -893,7 +892,7 @@ protected:
   bool    dynamic_allocation = false;
 };
 
-// LLC-11, LLC-16, LLC-17: an xApp drives a delegated bearer with per-slot grants built from the buffer status that
+// An xApp drives a delegated bearer with per-slot grants built from the buffer status that
 // it receives: REPORT in, CONTROL out.
 TEST_F(scheduler_llc_grant_test, e2_loop_of_buffer_status_reports_and_per_slot_grants_serves_the_delegated_bearer)
 {
@@ -1002,7 +1001,7 @@ TEST_F(scheduler_llc_grant_test, e2_loop_of_buffer_status_reports_and_per_slot_g
   RecordProperty("smallest_margin_units", std::to_string(smallest_margin));
 }
 
-// LLC-11: a control of several slots is executed at exactly its slots and answered after the last, with the 8.3.27
+// A control of several slots is executed at exactly its slots and answered after the last, with the 8.3.27
 // outcome: received timestamp, processing time margin, per-grant execution, additional allocations.
 TEST_F(scheduler_llc_grant_test, e3_control_of_several_slots_is_executed_at_its_slots_and_answered_with_the_outcome)
 {
@@ -1070,7 +1069,7 @@ TEST_F(scheduler_llc_grant_test, e3_control_of_several_slots_is_executed_at_its_
   EXPECT_EQ(additional, service_history[first - 1][1] + service_history[second - 1][1] + service_history[third - 1][1]);
 }
 
-// COH-01, LLC-18: the same DL scheduling control over E2 and over E3 gives the same grants and the same outcome.
+// The same DL scheduling control over E2 and over E3 gives the same grants and the same outcome.
 TEST_F(scheduler_llc_grant_test, the_same_scheduling_control_over_e2_and_e3_gives_the_same_grants_and_outcome)
 {
   // One controller per UE, since a channel belongs to the controller that delegated it. The two UEs are alike.
@@ -1164,7 +1163,7 @@ TEST_F(scheduler_llc_grant_test, the_same_scheduling_control_over_e2_and_e3_give
   EXPECT_EQ(normalised(e2_outcome), normalised(e3_outcome));
 }
 
-// LLC-12 to LLC-15: what the node does not serve of a DL scheduling control is refused by name.
+// What the node does not serve of a DL scheduling control is refused by name.
 TEST_F(scheduler_llc_grant_test, what_the_node_does_not_serve_of_a_scheduling_control_is_refused_by_name)
 {
   delegate(0, true);
@@ -1176,20 +1175,21 @@ TEST_F(scheduler_llc_grant_test, what_the_node_does_not_serve_of_a_scheduling_co
   };
   const unsigned lead = 6;
 
-  // An explicit precoder (LLC-13) and spatial multiplexing groups that share resources (LLC-12): the control fails.
+  // An explicit precoder and spatial multiplexing groups that share resources: the control fails.
   dl_slot_to_be_sched_item_s slot           = make_slot(lead, {make_grant(1, 0, 24, 10, 15, 300)});
   slot.precoder_list[0].precoder_coeff_list = {{1000, -1000}, {300, 4}};
   e3ap_control_response response            = send({slot});
   EXPECT_EQ(response.response_code, e3ap_response_code::negative);
   EXPECT_EQ(response.cause, std::optional<e3ap_cause>(e3ap_cause::unsupported_identifier));
-  EXPECT_NE(response.detail.find("LLC-13"), std::string::npos) << response.detail;
+  EXPECT_NE(response.detail.find("explicit precoders are not served"), std::string::npos) << response.detail;
   slot                = make_slot(lead, {make_grant(1, 0, 24, 10, 15, 300)});
   slot.pdsch_smg_list = {{0, std::nullopt, 0, 20, 2, 12}, {0, std::nullopt, 10, 20, 2, 12}};
   response            = send({slot});
   EXPECT_EQ(response.response_code, e3ap_response_code::negative);
-  EXPECT_NE(response.detail.find("LLC-12"), std::string::npos) << response.detail;
+  EXPECT_NE(response.detail.find("spatial multiplexing groups that share resources are not served"), std::string::npos)
+      << response.detail;
 
-  // Semi-persistent scheduling (LLC-15), by the CS-RNTI and without DCI, and a second transport block: the grant is
+  // Semi-persistent scheduling, by the CS-RNTI and without DCI, and a second transport block: the grant is
   // not executed, cause "other". With no other grant the control fails, and the outcome says which grant and why.
   dl_grant_item_s sps = make_grant(4, 0, 24, 10, 15, 300);
   std::get<dci_11_s>(sps.dl_ctrl_info_type).use_csi_rnti.emplace();
@@ -1199,13 +1199,13 @@ TEST_F(scheduler_llc_grant_test, what_the_node_does_not_serve_of_a_scheduling_co
   std::get<dci_11_s>(two.dl_ctrl_info_type).mcs_tb2 = 3;
   // A logical channel that the dApp does not hold, and a channel of a UE that another controller could hold.
   dl_grant_item_s other = make_grant(7, 1, 24, 10, 15, 300);
-  // CSI-RS precoding bands (LLC-14) are listed as not executed.
+  // CSI-RS precoding bands are listed as not executed.
   slot = make_slot(lead, {sps, semi, two, other});
   slot.csi_rs_precoding_band_list.push_back({0, du_ue_id(100), 3, 0, 10});
   slot.csi_rs_precoding_band_list.push_back({0, du_ue_id(100), 4, 10, 10});
   response = send({slot});
   EXPECT_EQ(response.response_code, e3ap_response_code::negative);
-  EXPECT_NE(response.detail.find("LLC-15"), std::string::npos) << response.detail;
+  EXPECT_NE(response.detail.find("semi-persistent scheduling"), std::string::npos) << response.detail;
   dl_sched_ctrl_outcome_s outcome = decode_outcome(response.control_outcome);
   ASSERT_EQ(outcome.sched_slot_outcome_list.size(), 1U);
   ASSERT_EQ(outcome.sched_slot_outcome_list[0].dl_grant_outcome_list.size(), 4U);
@@ -1244,7 +1244,7 @@ TEST_F(scheduler_llc_grant_test, what_the_node_does_not_serve_of_a_scheduling_co
   EXPECT_EQ(refused->cause, std::optional<e3ap_cause>(e3ap_cause::invalid_request));
 }
 
-// T-05, LLC-16: late grants are refused with targetTimeMissed, the slot seen, cause 1 and a negative margin.
+// Late grants are refused with targetTimeMissed, the slot seen, cause 1 and a negative margin.
 TEST_F(scheduler_llc_grant_test, late_grants_are_refused_with_target_time_missed_and_a_negative_margin)
 {
   delegate(0, true);
@@ -1314,6 +1314,70 @@ TEST_F(scheduler_llc_grant_test, release_returns_the_bearer_to_the_du_and_later_
   ASSERT_TRUE(response.has_value());
   EXPECT_EQ(response->response_code, e3ap_response_code::negative);
   EXPECT_NE(response->detail.find("not delegated to this controller"), std::string::npos) << response->detail;
+}
+
+// Each DCI field that the node does not serve leaves its grant unexecuted, cause "other", and the failure names it.
+TEST_F(scheduler_llc_grant_test, each_dci_field_that_the_node_does_not_serve_is_refused_by_name)
+{
+  delegate(0, true);
+  constexpr unsigned lead      = 6;
+  const auto         refuse_as = [this](const dl_grant_item_s& grant, const char* reason) {
+    e3_send_control(2, pack_control_header(2, 1), pack_scheduling({make_slot(lead, {grant})}));
+    auto response = e3_wait_answer(40);
+    ASSERT_TRUE(response.has_value()) << reason;
+    EXPECT_EQ(response->response_code, e3ap_response_code::negative) << reason;
+    EXPECT_NE(response->detail.find(reason), std::string::npos) << response->detail;
+    dl_sched_ctrl_outcome_s outcome = decode_outcome(response->control_outcome);
+    ASSERT_EQ(outcome.sched_slot_outcome_list.size(), 1U) << reason;
+    ASSERT_EQ(outcome.sched_slot_outcome_list[0].dl_grant_outcome_list.size(), 1U) << reason;
+    const grant_view seen = view(outcome.sched_slot_outcome_list[0].dl_grant_outcome_list[0]);
+    EXPECT_FALSE(seen.fully) << reason;
+    EXPECT_EQ(seen.causes, (std::vector<int64_t>{0})) << reason;
+  };
+  const auto dci11 = [](dl_grant_item_s& grant) -> dci_11_s& { return std::get<dci_11_s>(grant.dl_ctrl_info_type); };
+
+  dl_grant_item_s grant = make_grant(1, 0, 24, 10, 15, 300);
+  grant.bwp_id          = 1;
+  refuse_as(grant, "the UE has one DL BWP");
+
+  grant                    = make_grant(1, 0, 24, 10, 15, 300);
+  dci11(grant).carrier_ind = 1;
+  refuse_as(grant, "cross-carrier scheduling is not served");
+
+  grant                   = make_grant(1, 0, 24, 10, 15, 300);
+  dci11(grant).tx_cfg_ind = 1;
+  refuse_as(grant, "the UE has no TCI field in its DCI");
+
+  grant                    = make_grant(1, 0, 24, 10, 15, 300);
+  dci11(grant).srs_request = bits(1, 2);
+  refuse_as(grant, "the DU triggers aperiodic SRS itself");
+
+  grant                              = make_grant(1, 0, 24, 10, 15, 300);
+  dci11(grant).prb_bundling_size_ind = 1;
+  refuse_as(grant, "static PRB bundling");
+  grant                      = make_grant(1, 0, 24, 10, 15, 300);
+  dci11(grant).dmrs_seq_init = 1;
+  refuse_as(grant, "one DM-RS sequence initialization");
+
+  // A request of SRS with the value zero triggers nothing: it is served.
+  grant                    = make_grant(1, 0, 24, 10, 15, 300);
+  dci11(grant).srs_request = bits(0, 2);
+  e3_send_control(2, pack_control_header(2, 1), pack_scheduling({make_slot(lead_to_full_dl_slot(lead), {grant})}));
+  auto served = e3_wait_answer(40);
+  ASSERT_TRUE(served.has_value());
+  EXPECT_EQ(served->response_code, e3ap_response_code::positive) << served->detail;
+
+  // A logical channel with bytes of a second transport block.
+  grant                          = make_grant(1, 0, 24, 10, 15, 300);
+  grant.lc_list[0].nof_bytes_tb2 = 10;
+  refuse_as(grant, "second transport block");
+
+  // DCI format 1_0: activation of semi-persistent scheduling.
+  dci_10_s dci10;
+  dci10.use_csi_rnti.emplace();
+  grant                   = make_grant(1, 0, 24, 10, 15, 300);
+  grant.dl_ctrl_info_type = dci10;
+  refuse_as(grant, "with the CS-RNTI is not served");
 }
 
 } // namespace
