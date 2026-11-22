@@ -195,7 +195,8 @@ static odu::o_du_high_dependencies build_o_du_high_dependencies(const o_du_high_
                                                       .rlc_p                   = &dependencies.rlc_p,
                                                       .f1_setup_notifier       = nullptr,
                                                       .ntn_doppler_handler     = dependencies.ntn_doppler_handler,
-                                                      .phy_cell_op_controllers = {}},
+                                                      .phy_cell_op_controllers = {},
+                                                      .dapp_hooks              = dependencies.dapp_hooks},
       .e2_client          = is_e2_enabled ? &dependencies.e2_client_handler : nullptr,
       .e2_du_metric_iface = is_e2_enabled ? &dependencies.e2_metric_connectors.get_e2_metrics_interface(0) : nullptr};
 }

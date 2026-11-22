@@ -312,6 +312,11 @@ static void configure_cli11_expert_phy_args(CLI::App& app, du_low_unit_expert_up
              "FFT implementation type: auto, hwy, hwy:<arch>, fftw, fftw_fast, fftw_slow, fftz and generic.")
       ->capture_default_str()
       ->check(fft_type_check);
+  add_option(app,
+             "--zmq_diag_endpoint",
+             expert_phy_params.zmq_diag_endpoint,
+             "ZMQ PUB bind endpoint for real-time PHY diagnostics (e.g. tcp://127.0.0.1:5555). Empty disables.")
+      ->capture_default_str();
 
   auto acceleration_mode_check = [](const std::string& value) -> std::string {
     if ((value == "auto") || (value == "enabled") || (value == "disabled")) {

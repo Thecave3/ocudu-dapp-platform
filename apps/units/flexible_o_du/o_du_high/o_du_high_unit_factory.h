@@ -30,6 +30,7 @@ class e2_du_metrics_interface;
 class e2_connection_client;
 class mac_pcap;
 class rlc_pcap;
+class scheduler_dapp_hook_provider;
 struct du_high_unit_config;
 struct o_du_high_unit_config;
 using e2_du_metrics_connector_manager =
@@ -60,6 +61,7 @@ struct o_du_high_unit_dependencies {
   app_services::remote_server_metrics_gateway*    remote_metrics_gateway = nullptr;
   std::vector<odu::o_du_high_sector_dependencies> sectors;
   ocudu_ntn::ntn_doppler_compensation_handler*    ntn_doppler_handler = nullptr;
+  std::shared_ptr<scheduler_dapp_hook_provider>   dapp_hooks;
 };
 
 /// Creates the O-RAN DU high unit with the given configuration.

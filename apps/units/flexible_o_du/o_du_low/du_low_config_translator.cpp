@@ -45,7 +45,7 @@ static odu::du_low_config generate_du_low_config(const du_low_unit_config&      
   odu::du_low_config out_config;
   out_config.cells.reserve(cells.size());
 
-  unsigned          max_ul_bw_rb         = 0;
+  unsigned max_ul_bw_rb         = 0;
   unsigned          pusch_max_nof_layers = 0;
   modulation_scheme pusch_max_modulation = modulation_scheme::PI_2_BPSK;
   unsigned          max_nof_rx_antennas  = 0;
@@ -56,7 +56,7 @@ static odu::du_low_config generate_du_low_config(const du_low_unit_config&      
     if (get_bits_per_symbol(cell.pusch_max_modulation) > get_bits_per_symbol(pusch_max_modulation)) {
       pusch_max_modulation = cell.pusch_max_modulation;
     }
-    max_nof_rx_antennas = std::max(cell.nof_rx_antennas, max_nof_rx_antennas);
+    max_nof_rx_antennas                             = std::max(cell.nof_rx_antennas, max_nof_rx_antennas);
   }
 
   upper_phy_factory_configuration& upper_phy_factory_config = out_config.upper_phy_common_config;
@@ -125,6 +125,7 @@ static odu::du_low_config generate_du_low_config(const du_low_unit_config&      
   upper_phy_factory_config.doa_antenna_distance_over_wavelength =
       du_low.expert_phy_cfg.doa_antenna_distance_over_wavelength;
   upper_phy_factory_config.doa_cross_polarized = du_low.expert_phy_cfg.doa_cross_polarized;
+  upper_phy_factory_config.zmq_diag_endpoint   = du_low.expert_phy_cfg.zmq_diag_endpoint;
 
   // The flexible PDSCH processor implementation will be used by default.
   const auto& upper_phy_threads_cfg = du_low.expert_execution_cfg.threads;

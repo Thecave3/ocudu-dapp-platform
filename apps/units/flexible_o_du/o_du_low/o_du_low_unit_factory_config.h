@@ -11,10 +11,13 @@
 #include "ocudu/ran/sch/modulation_scheme.h"
 #include "ocudu/ran/tdd/tdd_ul_dl_config.h"
 #include <chrono>
+#include <memory>
 
 namespace ocudu {
 
 struct du_low_unit_config;
+class upper_phy_dapp_hook_provider;
+class phy_diagnostic_sink;
 
 /// O-RAN DU low unit configuration.
 struct o_du_low_unit_config {
@@ -29,10 +32,10 @@ struct o_du_low_unit_config {
     unsigned                               prach_config_index;
     unsigned                               pusch_max_nof_layers;
     /// Highest modulation of the PUSCH MCS table.
-    modulation_scheme pusch_max_modulation = modulation_scheme::QAM256;
-    unsigned          nof_rx_antennas;
-    unsigned          nof_tx_antennas;
-    antenna_topology  tx_ant_topology = antenna_topology::one_port;
+    modulation_scheme                      pusch_max_modulation = modulation_scheme::QAM256;
+    unsigned                               nof_rx_antennas;
+    unsigned                               nof_tx_antennas;
+    antenna_topology                       tx_ant_topology = antenna_topology::one_port;
     /// NTN cell-specific K-offset. Empty for terrestrial cells.
     std::optional<std::chrono::milliseconds> ntn_cs_koffset;
     /// NTN k_mac offset. Empty for terrestrial cells and for NTN cells with aligned DL/UL frame timing at the gNB.
@@ -46,10 +49,13 @@ struct o_du_low_unit_config {
 
 /// O-RAN DU low unit dependencies.
 struct o_du_low_unit_dependencies {
-  upper_phy_rg_gateway&                 rg_gateway;
-  upper_phy_rx_symbol_request_notifier& rx_symbol_request_notifier;
-  odu::du_low_executor_mapper&          workers;
-  task_executor&                        fapi_p5_executor;
+  upper_phy_rg_gateway&                         rg_gateway;
+  upper_phy_rx_symbol_request_notifier&         rx_symbol_request_notifier;
+  odu::du_low_executor_mapper&                  workers;
+  task_executor&                                fapi_p5_executor;
+  std::shared_ptr<upper_phy_dapp_hook_provider> dapp_hooks;
+  /// Optional upper-PHY diagnostic sink (E3 telemetry); overrides the ZMQ diagnostics endpoint.
+  std::shared_ptr<phy_diagnostic_sink> phy_diagnostics;
 };
 
 } // namespace ocudu

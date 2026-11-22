@@ -24,3 +24,7 @@ target_link_libraries(ocudu_flexible_o_du_helpers
         ocudu_o_du_low_unit_helpers
         ocudu_o_du_high_unit_helpers
         ocudu_flexible_o_du_unit_metrics_helpers)
+if (ENABLE_DAPP)
+  target_compile_definitions(ocudu_flexible_o_du_helpers PUBLIC OCUDU_FLEXIBLE_DU_DAPP=1)
+  target_link_libraries(ocudu_flexible_o_du_helpers ocudu_dapp_app_config ocudu_dapp_app_service)
+endif ()
