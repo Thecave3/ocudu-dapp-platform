@@ -714,3 +714,75 @@ TEST_F(cu_cp_ue_context_release_test,
     return this->get_cu_cp().get_metrics_handler().request_metrics_report().ues.empty();
   })) << "UE was not removed";
 }
+
+// The release of a UE that the RIC asks for, through the configurator of the CU (E2SM-RC CONTROL style 4 action 4),
+// is asked of the AMF with the cause of the request.
+TEST_F(cu_cp_ue_context_release_test, ue_release_asked_through_the_configurator_is_requested_from_the_amf)
+{
+  ASSERT_TRUE(attach_ue());
+  ASSERT_FALSE(this->get_amf().try_pop_rx_pdu(ngap_pdu));
+
+  // The first UE of the CU-CP has the first UE index. An index without UE is refused.
+  bool unknown_released = true;
+  bool released         = false;
+  run_on_cu_cp_worker([this, &unknown_released, &released]() {
+    cu_configurator& configurator = get_cu_cp().get_cu_configurator();
+    unknown_released              = configurator.trigger_ue_release(uint_to_ue_index(7), std::nullopt);
+    released                      = configurator.trigger_ue_release(cu_cp_ue_index_t::min, std::nullopt);
+  });
+  EXPECT_FALSE(unknown_released);
+  ASSERT_TRUE(released);
+
+  ASSERT_TRUE(this->wait_for_ngap_tx_pdu(ngap_pdu));
+  ASSERT_TRUE(test_helpers::is_valid_ue_context_release_request(ngap_pdu));
+  const auto& request = ngap_pdu.pdu.init_msg().value.ue_context_release_request();
+  EXPECT_EQ(uint_to_amf_ue_id(request->amf_ue_ngap_id), ue_ctx->amf_ue_id.value());
+  ASSERT_EQ(request->cause.type().value, asn1::ngap::cause_c::types_opts::misc);
+  EXPECT_EQ(request->cause.misc().value, asn1::ngap::cause_misc_opts::om_intervention);
+}
+
+// A release with a redirection states the cause redirection to the AMF.
+TEST_F(cu_cp_ue_context_release_test, ue_release_with_a_redirection_is_requested_with_the_cause_redirection)
+{
+  ASSERT_TRUE(attach_ue());
+  bool released = false;
+  run_on_cu_cp_worker([this, &released]() {
+    released = get_cu_cp().get_cu_configurator().trigger_ue_release(
+        cu_cp_ue_index_t::min, cu_cp_release_redirect_nr_info{643296, subcarrier_spacing::kHz30});
+  });
+  ASSERT_TRUE(released);
+  ASSERT_TRUE(this->wait_for_ngap_tx_pdu(ngap_pdu));
+  ASSERT_TRUE(test_helpers::is_valid_ue_context_release_request(ngap_pdu));
+  const auto& request = ngap_pdu.pdu.init_msg().value.ue_context_release_request();
+  ASSERT_EQ(request->cause.type().value, asn1::ngap::cause_c::types_opts::radio_network);
+  EXPECT_EQ(request->cause.radio_network().value, asn1::ngap::cause_radio_network_opts::redirection);
+}
+
+// An inter-CU handover asked through the configurator (E2SM-RC CONTROL style 3 action 1) is refused for an unknown UE,
+// for a cell of this CU-CP and for a cell that is no neighbour with a known TAC; the UE stays reconfigurable.
+TEST_F(cu_cp_ue_context_release_test, inter_cu_handover_to_a_cell_that_is_not_a_known_neighbour_is_refused)
+{
+  ASSERT_TRUE(attach_ue());
+  const nr_cell_global_id_t own_cell{plmn, nr_cell_identity::create(gnb_id_t{411, 22}, 0U).value()};
+  const nr_cell_global_id_t unknown_cell{plmn, nr_cell_identity::create(gnb_id_t{412, 22}, 1U).value()};
+  bool                      unknown_ue = true;
+  bool                      own        = true;
+  bool                      unknown    = true;
+  run_on_cu_cp_worker([&]() {
+    cu_configurator& configurator = get_cu_cp().get_cu_configurator();
+    unknown_ue                    = configurator.trigger_inter_cu_handover(uint_to_ue_index(7), unknown_cell);
+    own                           = configurator.trigger_inter_cu_handover(cu_cp_ue_index_t::min, own_cell);
+    unknown                       = configurator.trigger_inter_cu_handover(cu_cp_ue_index_t::min, unknown_cell);
+  });
+  EXPECT_FALSE(unknown_ue);
+  EXPECT_FALSE(own);
+  EXPECT_FALSE(unknown);
+  // No Handover Required reaches the AMF.
+  EXPECT_FALSE(this->get_amf().try_pop_rx_pdu(ngap_pdu));
+
+  // The UE can still be released through the configurator: a refused handover did not take it.
+  bool released = false;
+  run_on_cu_cp_worker(
+      [&]() { released = get_cu_cp().get_cu_configurator().trigger_ue_release(cu_cp_ue_index_t::min, std::nullopt); });
+  EXPECT_TRUE(released);
+}

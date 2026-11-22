@@ -47,3 +47,8 @@ target_link_libraries(mac_test_mode_adapter_test ocudu_du_high gtest ocudu_gtest
 target_include_directories(mac_test_mode_adapter_test PRIVATE ${CMAKE_SOURCE_DIR})
 add_test(mac_test_mode_adapter_test mac_test_mode_adapter_test)
 
+add_executable(f1c_test_mode_adapter_test f1c_test_mode_adapter_test.cpp)
+target_link_libraries(f1c_test_mode_adapter_test ocudu_du_high gtest ocudu_gtest_main)
+target_include_directories(f1c_test_mode_adapter_test PRIVATE ${CMAKE_SOURCE_DIR})
+add_test(f1c_test_mode_adapter_test f1c_test_mode_adapter_test)
+

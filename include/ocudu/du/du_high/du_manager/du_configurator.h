@@ -142,7 +142,10 @@ struct du_cell_admin_state_response {
     /// The cell failed to start or the DU is not running.
     failed,
     /// The DU does not change the administrative state of its cells.
-    not_supported
+    not_supported,
+    /// The cell took the requested state, and the gNB-CU did not acknowledge the gNB-DU Configuration Update that
+    /// states the new service state of the cell.
+    not_confirmed_by_cu
   };
   result_t result = result_t::not_supported;
   /// Administrative state of the cell after the request.

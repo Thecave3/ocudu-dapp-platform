@@ -25,7 +25,8 @@ void f1ap_du_gnbdu_config_update_procedure::operator()(coro_context<async_task<g
 {
   CORO_BEGIN(ctx);
 
-  transaction = ev_mng.transactions.create_transaction();
+  // A gNB-CU that does not answer fails the procedure once the wait ends, so that the procedures queued behind it run.
+  transaction = ev_mng.transactions.create_transaction(request.response_timeout);
 
   // Send request to CU.
   send_gnbdu_cu_update_request();
@@ -100,13 +101,17 @@ gnbdu_config_update_response f1ap_du_gnbdu_config_update_procedure::generate_du_
   resp.result = false;
 
   if (transaction.aborted()) {
-    // Timeout or cancellation case.
+    if (transaction.failure_cause() == protocol_transaction_failure::timeout) {
+      logger.warning("{}: no answer of the CU-CP within {} ms", name(), request.response_timeout.count());
+    } else {
+      logger.info("{}: cancelled before an answer of the CU-CP", name());
+    }
     return resp;
   }
 
   const f1ap_transaction_response& cu_pdu_response = transaction.response();
   if (not cu_pdu_response.has_value()) {
-    // Failure case.
+    logger.warning("{}: the CU-CP answered with a gNB-DU Configuration Update Failure", name());
     return resp;
   }
 

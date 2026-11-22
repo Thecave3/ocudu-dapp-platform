@@ -166,6 +166,55 @@ TEST_F(du_cell_admin_state_test, an_unlock_starts_a_locked_cell_unbarred_and_tel
   EXPECT_EQ(reported_state(), du_cell_param_report::state_t::active);
 }
 
+/// No parameter report of an unlock states an active cell that is still locked: the first report upon change after
+/// an unlock is consistent.
+TEST_F(du_cell_admin_state_test, an_unlock_never_reports_an_active_cell_as_locked)
+{
+  request(du_cell_admin_state::locked);
+  dependencies.param_report_notif.reports.clear();
+  request(du_cell_admin_state::unlocked);
+
+  const auto& reports = dependencies.param_report_notif.reports;
+  ASSERT_FALSE(reports.empty());
+  for (const du_param_report& report : reports) {
+    ASSERT_FALSE(report.cells.empty());
+    if (report.cells[0].state != du_cell_param_report::state_t::inactive) {
+      EXPECT_EQ(report.cells[0].admin_state, du_cell_admin_state::unlocked);
+    }
+  }
+  EXPECT_EQ(reports.front().cells[0].admin_state, du_cell_admin_state::unlocked);
+  EXPECT_EQ(reports.back().cells[0].state, du_cell_param_report::state_t::active);
+}
+
+/// A gNB-CU that does not acknowledge the new service state fails the request. The cell keeps the state that it took,
+/// and the response and the parameter reports state it.
+TEST_F(du_cell_admin_state_test, a_lock_that_the_cu_does_not_acknowledge_fails_and_states_the_locked_cell)
+{
+  dependencies.f1ap.du_cfg_update_acknowledged = false;
+  const auto [resp, ticks]                     = request(du_cell_admin_state::locked);
+  EXPECT_EQ(resp.result, du_cell_admin_state_response::result_t::not_confirmed_by_cu);
+  EXPECT_EQ(resp.state, du_cell_admin_state::locked);
+  EXPECT_FALSE(resp.active);
+  EXPECT_EQ(dependencies.mac.mac_cell.stop_count, 1U);
+  ASSERT_TRUE(dependencies.f1ap.last_du_cfg_req.has_value());
+  EXPECT_FALSE(last_cell_status().in_service);
+  EXPECT_EQ(reported_admin_state(), du_cell_admin_state::locked);
+  EXPECT_EQ(reported_state(), du_cell_param_report::state_t::inactive);
+
+  // The next request is served: the unanswered update does not hold up the procedures of the cell.
+  dependencies.f1ap.du_cfg_update_acknowledged = false;
+  const auto [unlock, unlock_ticks]            = request(du_cell_admin_state::unlocked);
+  EXPECT_EQ(unlock.result, du_cell_admin_state_response::result_t::not_confirmed_by_cu);
+  EXPECT_EQ(unlock.state, du_cell_admin_state::unlocked);
+  EXPECT_TRUE(unlock.active);
+  EXPECT_EQ(reported_admin_state(), du_cell_admin_state::unlocked);
+  EXPECT_EQ(reported_state(), du_cell_param_report::state_t::active);
+
+  dependencies.f1ap.du_cfg_update_acknowledged = true;
+  const auto [lock, lock_ticks]                = request(du_cell_admin_state::locked);
+  EXPECT_EQ(lock.result, du_cell_admin_state_response::result_t::applied);
+}
+
 TEST_F(du_cell_admin_state_test, shutting_down_a_locked_cell_is_an_incompatible_state)
 {
   request(du_cell_admin_state::locked);
