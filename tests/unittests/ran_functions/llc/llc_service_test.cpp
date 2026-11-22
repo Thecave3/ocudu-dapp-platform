@@ -306,7 +306,7 @@ TEST_F(llc_service_test, periodic_buffer_status_reports_follow_the_slot_grid)
   snapshot->lcs[3].flags |= slot_lower_layers_lc::flag_hol_age_valid;
   // UE 2: nothing buffered, and a budget above the largest time to live.
   snapshot->lcs[5].pdb_ms = 2000;
-  // The signalling bearer of UE 2 has data and no budget: it is not reported.
+  // The signalling bearer of UE 2 has data and no budget.
   snapshot->lcs[4].pending_bytes = 77;
 
   // Slots 12340 to 12379: two of them, 12340 and 12360, are on the grid of 20 slots.
@@ -356,19 +356,24 @@ TEST_F(llc_service_test, periodic_buffer_status_reports_follow_the_slot_grid)
       EXPECT_EQ(entry.ue_id.gnb_du_ue_id().cell_rnti->c_rnti, 0x4601U + ue);
       EXPECT_EQ(entry.ue_id.gnb_du_ue_id().cell_rnti->cell_global_id.nr_cgi().nr_cell_id.to_number(), 0x00066c001ULL);
       EXPECT_EQ(entry.ue_id.gnb_du_ue_id().cell_rnti->cell_global_id.nr_cgi().plmn_id.to_number(), 0x00f110U);
-      // The data radio bearer only.
-      ASSERT_EQ(entry.dl_rlc_ue_bearers_list.size(), 1U);
-      EXPECT_EQ(entry.dl_rlc_ue_bearers_list[0].lc_id, 4);
+      // SRB1 and the data radio bearer, in the order of the scheduler.
+      ASSERT_EQ(entry.dl_rlc_ue_bearers_list.size(), 2U);
+      EXPECT_EQ(entry.dl_rlc_ue_bearers_list[0].lc_id, 1);
+      EXPECT_EQ(entry.dl_rlc_ue_bearers_list[1].lc_id, 4);
     }
     // 300 ms less 10.5 ms, in units of 0.5 ms.
-    EXPECT_EQ(rlc.dl_rlc_ue_ids_list[0].dl_rlc_ue_bearers_list[0].dl_rlc_buffer_occupancy, 1500);
-    EXPECT_EQ(rlc.dl_rlc_ue_ids_list[0].dl_rlc_ue_bearers_list[0].dl_rlc_hol_time_to_live, 600 - 21);
+    EXPECT_EQ(rlc.dl_rlc_ue_ids_list[0].dl_rlc_ue_bearers_list[1].dl_rlc_buffer_occupancy, 1500);
+    EXPECT_EQ(rlc.dl_rlc_ue_ids_list[0].dl_rlc_ue_bearers_list[1].dl_rlc_hol_time_to_live, 600 - 21);
     // The budget is spent: the time to live is zero, not negative.
-    EXPECT_EQ(rlc.dl_rlc_ue_ids_list[1].dl_rlc_ue_bearers_list[0].dl_rlc_buffer_occupancy, 4000000);
-    EXPECT_EQ(rlc.dl_rlc_ue_ids_list[1].dl_rlc_ue_bearers_list[0].dl_rlc_hol_time_to_live, 0);
+    EXPECT_EQ(rlc.dl_rlc_ue_ids_list[1].dl_rlc_ue_bearers_list[1].dl_rlc_buffer_occupancy, 4000000);
+    EXPECT_EQ(rlc.dl_rlc_ue_ids_list[1].dl_rlc_ue_bearers_list[1].dl_rlc_hol_time_to_live, 0);
     // An empty buffer has its whole budget, which is clamped to 1023.
-    EXPECT_EQ(rlc.dl_rlc_ue_ids_list[2].dl_rlc_ue_bearers_list[0].dl_rlc_buffer_occupancy, 0);
+    EXPECT_EQ(rlc.dl_rlc_ue_ids_list[2].dl_rlc_ue_bearers_list[1].dl_rlc_buffer_occupancy, 0);
+    EXPECT_EQ(rlc.dl_rlc_ue_ids_list[2].dl_rlc_ue_bearers_list[1].dl_rlc_hol_time_to_live, 1023);
+    // A signalling radio bearer has no budget to violate: the largest time to live, with its buffer.
+    EXPECT_EQ(rlc.dl_rlc_ue_ids_list[2].dl_rlc_ue_bearers_list[0].dl_rlc_buffer_occupancy, 77);
     EXPECT_EQ(rlc.dl_rlc_ue_ids_list[2].dl_rlc_ue_bearers_list[0].dl_rlc_hol_time_to_live, 1023);
+    EXPECT_EQ(rlc.dl_rlc_ue_ids_list[0].dl_rlc_ue_bearers_list[0].dl_rlc_buffer_occupancy, 0);
   }
   EXPECT_EQ(service->stats().nof_collections, 2U);
   EXPECT_EQ(service->stats().nof_indications, 2U);
@@ -420,10 +425,10 @@ TEST_F(llc_service_test, head_of_line_arrival_comes_from_the_rlc_seam)
   // 300 ms less the age of the packet at the slot of the report, in units of 0.5 ms.
   const uint64_t age = (clock.monotonic_ns - record.hol_toa_monotonic_ns) / 500'000U;
   EXPECT_GE(age, 80U);
-  EXPECT_EQ(rlc.dl_rlc_ue_ids_list[0].dl_rlc_ue_bearers_list[0].dl_rlc_hol_time_to_live, 600 - age);
+  EXPECT_EQ(rlc.dl_rlc_ue_ids_list[0].dl_rlc_ue_bearers_list[1].dl_rlc_hol_time_to_live, 600 - age);
   // No arrival is known for the buffer of UE 1: its whole budget, and the core counts it.
-  EXPECT_EQ(rlc.dl_rlc_ue_ids_list[1].dl_rlc_ue_bearers_list[0].dl_rlc_buffer_occupancy, 500);
-  EXPECT_EQ(rlc.dl_rlc_ue_ids_list[1].dl_rlc_ue_bearers_list[0].dl_rlc_hol_time_to_live, 600);
+  EXPECT_EQ(rlc.dl_rlc_ue_ids_list[1].dl_rlc_ue_bearers_list[1].dl_rlc_buffer_occupancy, 500);
+  EXPECT_EQ(rlc.dl_rlc_ue_ids_list[1].dl_rlc_ue_bearers_list[1].dl_rlc_hol_time_to_live, 600);
   EXPECT_EQ(service->stats().nof_unknown_hol, 1U);
 
   admitted.admitted.reset();

@@ -36,7 +36,30 @@
 --   E3-IndicationMessage.radioTime is the slot of the report, the one that the
 --   slot time stamp of the indication message states.
 --
--- The function has no control in this version.
+-- Controls (appended to version 1; a RAN that executes none advertises no control
+-- identifier and its function definition lists no CONTROL style):
+--   E3-DAppControlAction.actionData        is an E3LLC-ControlData
+--   E3-ControlResponse.controlOutcome      is an E2SM-LLC-ControlOutcome, APER, as it is
+-- Control identifiers (E3-DAppControlAction.controlIdentifier) are the RIC Style
+-- Types of the CONTROL services of E2SM-LLC, Section 7.6.1:
+--   1 Logical Channels Handling Control (action 1, clause 8.3.25)
+--   2 Scheduling Parameters Control     (action 1, clause 8.3.26)
+-- The control header states the same style. The function advertises the
+-- identifiers of the styles it executes.
+--
+-- Timing of a control:
+--   Style 1. E3-DAppControlAction.targetTime, when present, is the starting slot
+--   of every logical channel of the control, and the starting slots of the
+--   control message are not read; absent, the starting slots of the message hold.
+--   E3-DAppControlAction.validitySlots, when present and not zero, returns the
+--   logical channels that the control adds to the DU that many slots after they
+--   were delegated.
+--   Style 2. The control message names its slots; targetTime and validitySlots
+--   are refused.
+--   E3-ControlResponse.appliedTime is the first slot at which the scheduler
+--   applied a part of the control; with cause targetTimeMissed it is the slot the
+--   RAN was in when it found a slot of the control too close or passed. The
+--   response is sent when the scheduler has passed the last slot of the control.
 
 E3SM-LLC DEFINITIONS AUTOMATIC TAGS ::= BEGIN
 
@@ -57,6 +80,16 @@ E3LLC-IndicationData ::= SEQUENCE {
   indicationHeader  OCTET STRING,
   -- APER encoding of E2SM-LLC-IndicationMessage.
   indicationMessage OCTET STRING,
+  ...
+}
+
+-- What E2AP carries as the RIC Control Header and the RIC Control Message of a
+-- RIC Control Request.
+E3LLC-ControlData ::= SEQUENCE {
+  -- APER encoding of E2SM-LLC-ControlHeader.
+  controlHeader     OCTET STRING,
+  -- APER encoding of E2SM-LLC-ControlMessage.
+  controlMessage    OCTET STRING,
   ...
 }
 

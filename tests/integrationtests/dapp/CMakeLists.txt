@@ -8,7 +8,7 @@ if (ENABLE_ASAN OR ENABLE_UBSAN OR ENABLE_TSAN OR ENABLE_RTSAN OR CMAKE_CXX_FLAG
   return()
 endif ()
 
-# Sensing benchmark without a radio (plan item ISAC-07): a synthetic scene in the uplink grids, the SRS estimator
+# Sensing benchmark without a radio: a synthetic scene in the uplink grids, the SRS estimator
 # and the Class-C route of the PHY, RAN function 12 over SCTP, and the products scored against the scene. The
 # measured values are the lines of its output that start with "ISAC-BENCH".
 if (TARGET ocudu_dapp_e3_sctp AND TARGET ocudu_phy_dapp_adapters AND TARGET ocudu_doa_estimator AND
@@ -47,6 +47,27 @@ if (DAPP_E3_SLOT_ASN1TOOLS_RESULT EQUAL 0 AND TARGET odu AND TARGET ocudu-dapp-p
   set_tests_properties(dapp_dummy_ru_e2e.e3_slot_control PROPERTIES
     ENVIRONMENT "OCUDU_E3_SCHEMA_DIR=${PROJECT_SOURCE_DIR}/schemas/e3"
     LABELS "dapp;integration;e2e;ru_dummy;e3"
+    RUN_SERIAL TRUE
+    TIMEOUT 120)
+  # The CONTROL services of E3SM-LLC against the same DU, whose test-mode UE carries its DL traffic on a data radio
+  # bearer: delegation of the bearer, DL grants per slot from the buffer status, late grants, release.
+  add_test(NAME dapp_dummy_ru_e2e.e3_llc_control
+    COMMAND ${DAPP_E2E_PYTHON_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/e3_llc_control_e2e_test.py
+      --odu $<TARGET_FILE:odu>
+      --preflight-helper $<TARGET_FILE:ocudu-dapp-preflight>)
+  set_tests_properties(dapp_dummy_ru_e2e.e3_llc_control PROPERTIES
+    ENVIRONMENT "OCUDU_E3_SCHEMA_DIR=${PROJECT_SOURCE_DIR}/schemas/e3"
+    LABELS "dapp;integration;e2e;ru_dummy;e3;e2ap"
+    RUN_SERIAL TRUE
+    TIMEOUT 180)
+  # E3SM-LLC of the same DU: periodic measurements and CSI copies of the test-mode UE.
+  add_test(NAME dapp_dummy_ru_e2e.e3_llc
+    COMMAND ${DAPP_E2E_PYTHON_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/e3_llc_e2e_test.py
+      --odu $<TARGET_FILE:odu>
+      --preflight-helper $<TARGET_FILE:ocudu-dapp-preflight>)
+  set_tests_properties(dapp_dummy_ru_e2e.e3_llc PROPERTIES
+    ENVIRONMENT "OCUDU_E3_SCHEMA_DIR=${PROJECT_SOURCE_DIR}/schemas/e3"
+    LABELS "dapp;integration;e2e;ru_dummy;e3;e2ap"
     RUN_SERIAL TRUE
     TIMEOUT 120)
 endif ()

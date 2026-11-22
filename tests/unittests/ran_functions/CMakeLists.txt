@@ -33,6 +33,7 @@ if (TARGET ocudu_e3_core_function)
   target_link_libraries(ran_function_core_test
           ocudu_e3_core_function
           ocudu_llc_function_core
+          ocudu_e3sm_llc
           e2sm_llc_asn1
           ocudu_slot_control
           ocudu_seams

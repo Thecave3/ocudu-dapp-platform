@@ -11,14 +11,20 @@ namespace ocudu {
 
 /// \brief E2SM-LLC service model: the E2 adapter of the Lower Layers Control core.
 ///
-/// It serves the REPORT services that the core offers and no other service.
+/// It serves the REPORT services that the core offers and, when the node gives the Near-RT RIC the authority, the
+/// CONTROL services that the core executes.
 class e2sm_llc_impl final : public e2sm_interface
 {
 public:
+  /// Controller of the Near-RT RIC of the E2 agent, as the core knows it: the owner of the logical channels that it
+  /// delegates.
+  static constexpr uint64_t ric_controller = 1;
+
   e2sm_llc_impl(ocudulog::basic_logger&           logger_,
                 e2sm_llc_asn1_packer&             packer_,
                 std::shared_ptr<llc::llc_service> service_,
-                task_executor&                    e2_exec_);
+                task_executor&                    e2_exec_,
+                bool                              control_enabled_ = false);
 
   // See interface for documentation.
   e2sm_handler& get_e2sm_packer() override;
@@ -31,12 +37,15 @@ public:
                                                 const byte_buffer& event_trigger_definition) override;
   bool                  add_e2sm_control_service(std::unique_ptr<e2sm_control_service> control_service) override;
   e2sm_control_service* get_e2sm_control_service(const e2sm_ric_control_request& req) override;
+  bool                  has_concurrent_controls() const override { return control_service != nullptr; }
 
 private:
   ocudulog::basic_logger&           logger;
   e2sm_llc_asn1_packer&             packer;
   std::shared_ptr<llc::llc_service> service;
   task_executor&                    e2_exec;
+  /// Control service of the function, or nullptr when the function accepts no control.
+  std::unique_ptr<e2sm_control_service> control_service;
 };
 
 } // namespace ocudu

@@ -930,9 +930,17 @@ if(ENABLE_DAPP)
       ${PROJECT_SOURCE_DIR}/schemas/e3/e3sm-ocudu-dapp-mgmt-carrier-v1.asn1
       ${PROJECT_SOURCE_DIR}/schemas/e3/e3sm-ocudu-ran-events-v1.asn1
       ${PROJECT_SOURCE_DIR}/schemas/e3/e3sm-rc-v1.asn1
+      ${PROJECT_SOURCE_DIR}/schemas/e3/e3sm-llc-v1.asn1
       ${PROJECT_SOURCE_DIR}/schemas/e3/e3sm-isac-v1.asn1
       ${PROJECT_SOURCE_DIR}/schemas/e3/interop/libe3/e3sm-spectrum-v1.asn1
       DESTINATION ${OCUDU_DAPP_SCHEMA_DIR}
+      COMPONENT dapp_sdk)
+    # The O-RAN modules that E3SM-LLC is read with, under the licence they are distributed with.
+    install(FILES
+      ${PROJECT_SOURCE_DIR}/schemas/e2/e2sm/o-ran-wg3-e2sm.asn
+      ${PROJECT_SOURCE_DIR}/schemas/e2/e2sm-llc/o-ran-wg3-e2sm-llc.asn
+      ${PROJECT_SOURCE_DIR}/schemas/e2/e2sm-llc/LICENSE
+      DESTINATION ${OCUDU_DAPP_SCHEMA_DIR}/o-ran
       COMPONENT dapp_sdk)
     install(FILES ${PROJECT_SOURCE_DIR}/schemas/e3/interop/libe3/e3ap-1.0.0.asn1
       ${PROJECT_SOURCE_DIR}/schemas/e3/interop/libe3/e3ap-1.0.0.proto

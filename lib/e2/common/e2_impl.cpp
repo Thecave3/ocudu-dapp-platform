@@ -84,6 +84,21 @@ void e2_impl::handle_ric_control_request(const asn1::e2ap::ric_ctrl_request_s ms
   logger.info("Received RIC Control Request");
   e2_ric_control_request request;
   request.request = msg;
+  e2sm_interface* e2sm_iface = e2sm_mngr.get_e2sm_interface(msg->ran_function_id);
+  if (e2sm_iface != nullptr and e2sm_iface->has_concurrent_controls()) {
+    // The control waits for the scheduler: it runs beside the queue of the agent, in one of a fixed number of lanes
+    // taken in turn. A lane runs its controls one after the other.
+    if (concurrent_control_tasks.empty()) {
+      for (unsigned i = 0; i != nof_concurrent_control_lanes; ++i) {
+        concurrent_control_tasks.push_back(std::make_unique<fifo_async_task_scheduler>(concurrent_control_lane_size));
+      }
+    }
+    fifo_async_task_scheduler& lane = *concurrent_control_tasks[next_control_lane++ % nof_concurrent_control_lanes];
+    if (not lane.schedule<e2ap_ric_control_procedure>(request, *tx_pdu_notifier, e2sm_mngr, logger)) {
+      logger.warning("RIC Control Request discarded: too many controls wait for the scheduler");
+    }
+    return;
+  }
   async_tasks.schedule<e2ap_ric_control_procedure>(request, *tx_pdu_notifier, e2sm_mngr, logger);
 }
 

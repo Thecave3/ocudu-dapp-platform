@@ -45,6 +45,25 @@ static void configure_cli11_e2_args(CLI::App&          app,
              e2_params.e2sm_llc_enabled,
              "Enable LLC service module (Lower Layers Control REPORT services, DU only)")
       ->capture_default_str();
+  add_option(app,
+             "--e2sm_llc_control_enabled",
+             e2_params.e2sm_llc_control_enabled,
+             "Accept the CONTROL services of the LLC service module: the Near-RT RIC may take DL logical channels "
+             "from the scheduler of the DU")
+      ->capture_default_str();
+  add_option(app,
+             "--e2sm_llc_delegation_timeout_slots",
+             e2_params.e2sm_llc_delegation_timeout_slots,
+             "Slots without a grant of the Near-RT RIC after which the DU takes the delegated logical channels of a "
+             "UE back (0: never)")
+      ->capture_default_str()
+      ->check(CLI::Range(0U, 1000000U));
+  add_option(app,
+             "--e2sm_llc_minimum_lead_slots",
+             e2_params.e2sm_llc_minimum_lead_slots,
+             "Smallest distance in slots between the arrival of an LLC control and the first slot that it names")
+      ->capture_default_str()
+      ->check(CLI::Range(1U, 20480U));
 }
 
 void ocudu::configure_cli11_with_e2_config_schema(CLI::App&          app,

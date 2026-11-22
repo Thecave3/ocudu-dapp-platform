@@ -342,15 +342,11 @@ TEST_F(llc_control_test, controls_that_cannot_be_read_or_served_are_refused_with
     ASSERT_TRUE(waiter->done());
     EXPECT_EQ(waiter->take().cause, control_cause::message_invalid);
   }
-  // A channel cannot be added and released from one slot.
-  auto waiter = send(hold(100, {5}, slot_after(6), {5}, slot_after(6)));
-  ASSERT_TRUE(waiter->done());
-  EXPECT_EQ(waiter->take().cause, control_cause::message_invalid);
   // A starting slot of another subcarrier spacing, or beyond the slots of a frame.
   slot_info_s wrong = slot_after(6);
   wrong.scs         = slot_info_s::scs_e::scs_15;
   wrong.slot_index  = 3;
-  waiter            = send(hold(100, {5}, wrong, {1}, wrong));
+  auto waiter       = send(hold(100, {5}, wrong, {1}, wrong));
   ASSERT_TRUE(waiter->done());
   EXPECT_EQ(waiter->take().cause, control_cause::message_invalid);
   // A UE that the DU does not have, and a UE that is not identified as a UE of a DU.
@@ -366,6 +362,19 @@ TEST_F(llc_control_test, controls_that_cannot_be_read_or_served_are_refused_with
 
   run_slots(10);
   EXPECT_TRUE(scheduler.applied.empty()) << "Nothing of a refused control reaches the scheduler";
+}
+
+TEST_F(llc_control_test, a_channel_in_both_lists_from_one_slot_is_released)
+{
+  ASSERT_TRUE(wait(send(hold(100, {5, 6}, slot_after(4), {1}, slot_after(4)))).success);
+  scheduler.applied.clear();
+  // The grammar asks for a channel to add: a control that only releases names the channel in both lists.
+  ASSERT_TRUE(wait(send(hold(100, {5}, slot_after(4), {5}, slot_after(4)))).success);
+  ASSERT_EQ(scheduler.applied.size(), 1U);
+  EXPECT_EQ(scheduler.applied[0].actuation.lc_delegation.ues[0].dl_lcids_to_add, 0U);
+  EXPECT_EQ(scheduler.applied[0].actuation.lc_delegation.ues[0].dl_lcids_to_release, uint64_t{1} << 5U);
+  EXPECT_EQ(scheduler.delegated(0), uint64_t{1} << 6U);
+  EXPECT_EQ(service->get_control_stats().nof_delegated_channels, 1U);
 }
 
 TEST_F(llc_control_test, a_channel_belongs_to_the_controller_that_delegated_it)

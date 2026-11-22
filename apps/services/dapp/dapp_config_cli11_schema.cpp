@@ -108,6 +108,29 @@ void configure_e3ap_sctp(CLI::App& app, std::optional<dapp_e3ap_sctp_config>& co
       ->default_str(std::to_string(config->indication_period.count()))
       ->check(CLI::Range(100U, 100000U));
   add_option(app,
+             "--llc",
+             config->llc,
+             "Serve RAN function 13 (E3SM-LLC): the REPORT services of O-RAN E2SM-LLC for subscribed dApps")
+      ->capture_default_str();
+  add_option(app,
+             "--llc_control",
+             config->llc_control,
+             "Accept the controls of RAN function 13: dApps may take DL logical channels from the scheduler of the DU")
+      ->capture_default_str();
+  add_option(app,
+             "--llc_delegation_timeout_slots",
+             config->llc_delegation_timeout_slots,
+             "Slots without a grant of the dApp after which the DU takes the delegated logical channels of a UE back "
+             "(0: never)")
+      ->capture_default_str()
+      ->check(CLI::Range(0U, 1000000U));
+  add_option(app,
+             "--llc_minimum_lead_slots",
+             config->llc_minimum_lead_slots,
+             "Smallest distance in slots between the arrival of a control of RAN function 13 and its first slot")
+      ->capture_default_str()
+      ->check(CLI::Range(1U, 20480U));
+  add_option(app,
              "--rc_control",
              config->rc_control,
              "Serve RAN function 15 (E3SM-RC): dApps may set the PRB quota of slices at a target slot")
@@ -130,58 +153,6 @@ void configure_e3ap_sctp(CLI::App& app, std::optional<dapp_e3ap_sctp_config>& co
              "Smallest distance in slots between the arrival of a control of RAN function 15 and its target slot")
       ->capture_default_str()
       ->check(CLI::Range(1U, 20480U));
-  add_option(app,
-             "--data_channel",
-             config->data_channel,
-             "Serve the local data channel that hands dApps the descriptors of their shared regions; without it no "
-             "dApp is granted delivery by reference")
-      ->capture_default_str();
-  add_option(app,
-             "--data_channel_path",
-             config->data_channel_path,
-             "Address of the data channel socket: empty for an abstract address of the network namespace, or a path "
-             "in the file system for dApps in other containers")
-      ->capture_default_str();
-  app.add_option_function<std::string>(
-         "--data_channel_mode",
-         [&config](const std::string& value) { config->data_channel_mode = std::stoul(value, nullptr, 8); },
-         "File mode of a data channel socket in the file system, in octal")
-      ->default_str("0660")
-      ->check(CLI::Validator(
-          [](std::string& value) {
-            return value.empty() || value.size() > 4 || value.find_first_not_of("01234567") != std::string::npos
-                       ? std::string("the mode is one to four octal digits")
-                       : std::string();
-          },
-          "OCTAL"));
-  app.add_option_function<uint32_t>(
-      "--data_channel_uid",
-      [&config](uint32_t value) { config->data_channel_uid = value; },
-      "User that a peer of the data channel must run as; absent admits every user that can reach the socket");
-  add_option(app, "--shared_region_rows", config->shared_region_rows, "Rows of a shared region; each holds one object")
-      ->capture_default_str()
-      ->check(CLI::Range(1U, 64U));
-  app.add_option_function<uint32_t>(
-         "--shared_region_row_retention_us",
-         [&config](uint32_t value) { config->shared_region_row_retention = std::chrono::microseconds(value); },
-         "Shortest time for which a row of a shared region keeps an object; zero gives no such guarantee")
-      ->default_str(std::to_string(config->shared_region_row_retention.count()))
-      ->check(CLI::Range(0U, 1000000U));
-  add_option(app,
-             "--shared_region_budget_mib",
-             config->shared_region_budget_mib,
-             "Memory of all shared regions together, in MiB")
-      ->capture_default_str()
-      ->check(CLI::Range(1U, 1024U));
-  add_option(app, "--shared_regions_per_dapp", config->shared_regions_per_dapp, "Shared regions that one dApp may hold")
-      ->capture_default_str()
-      ->check(CLI::Range(1U, 64U));
-  add_option(app,
-             "--shared_region_budget_per_dapp_mib",
-             config->shared_region_budget_per_dapp_mib,
-             "Memory of the shared regions that one dApp may hold, in MiB")
-      ->capture_default_str()
-      ->check(CLI::Range(1U, 1024U));
   add_option(app,
              "--isac",
              config->isac,
@@ -241,6 +212,58 @@ void configure_e3ap_sctp(CLI::App& app, std::optional<dapp_e3ap_sctp_config>& co
              "Serve RAN function 1 (the Spectrum service model of the OpenAirInterface dApp framework) over RAN "
              "function 12")
       ->capture_default_str();
+  add_option(app,
+             "--data_channel",
+             config->data_channel,
+             "Serve the local data channel that hands dApps the descriptors of their shared regions; without it no "
+             "dApp is granted delivery by reference")
+      ->capture_default_str();
+  add_option(app,
+             "--data_channel_path",
+             config->data_channel_path,
+             "Address of the data channel socket: empty for an abstract address of the network namespace, or a path "
+             "in the file system for dApps in other containers")
+      ->capture_default_str();
+  app.add_option_function<std::string>(
+         "--data_channel_mode",
+         [&config](const std::string& value) { config->data_channel_mode = std::stoul(value, nullptr, 8); },
+         "File mode of a data channel socket in the file system, in octal")
+      ->default_str("0660")
+      ->check(CLI::Validator(
+          [](std::string& value) {
+            return value.empty() || value.size() > 4 || value.find_first_not_of("01234567") != std::string::npos
+                       ? std::string("the mode is one to four octal digits")
+                       : std::string();
+          },
+          "OCTAL"));
+  app.add_option_function<uint32_t>(
+      "--data_channel_uid",
+      [&config](uint32_t value) { config->data_channel_uid = value; },
+      "User that a peer of the data channel must run as; absent admits every user that can reach the socket");
+  add_option(app, "--shared_region_rows", config->shared_region_rows, "Rows of a shared region; each holds one object")
+      ->capture_default_str()
+      ->check(CLI::Range(1U, 64U));
+  app.add_option_function<uint32_t>(
+         "--shared_region_row_retention_us",
+         [&config](uint32_t value) { config->shared_region_row_retention = std::chrono::microseconds(value); },
+         "Shortest time for which a row of a shared region keeps an object; zero gives no such guarantee")
+      ->default_str(std::to_string(config->shared_region_row_retention.count()))
+      ->check(CLI::Range(0U, 1000000U));
+  add_option(app,
+             "--shared_region_budget_mib",
+             config->shared_region_budget_mib,
+             "Memory of all shared regions together, in MiB")
+      ->capture_default_str()
+      ->check(CLI::Range(1U, 1024U));
+  add_option(app, "--shared_regions_per_dapp", config->shared_regions_per_dapp, "Shared regions that one dApp may hold")
+      ->capture_default_str()
+      ->check(CLI::Range(1U, 64U));
+  add_option(app,
+             "--shared_region_budget_per_dapp_mib",
+             config->shared_region_budget_per_dapp_mib,
+             "Memory of the shared regions that one dApp may hold, in MiB")
+      ->capture_default_str()
+      ->check(CLI::Range(1U, 1024U));
 }
 
 void configure_sensing_slots(CLI::App& app, std::optional<dapp_sensing_slots_config>& config)

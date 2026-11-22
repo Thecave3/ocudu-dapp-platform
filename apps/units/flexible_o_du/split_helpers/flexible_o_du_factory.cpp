@@ -38,8 +38,11 @@
 #include "ocudu/fapi_adaptor/phy/p7/phy_fapi_p7_sector_fastpath_adaptor.h"
 #include "ocudu/fapi_adaptor/phy/phy_fapi_fastpath_adaptor.h"
 #include "ocudu/fapi_adaptor/phy/phy_fapi_sector_fastpath_adaptor.h"
+#include "ocudu/instrumentation/seams/seam_drain_worker.h"
 #include "ocudu/ntn/ntn_configuration_manager.h"
 #include "ocudu/ran/ntn_cell_params.h"
+#include "ocudu/ran_functions/llc/llc_service.h"
+#include "ocudu/scheduler/slot_control/slot_control.h"
 #include <algorithm>
 #include <numeric>
 
@@ -282,9 +285,67 @@ o_du_unit flexible_o_du_factory::create_flexible_o_du(const o_du_unit_dependenci
 
   o_du_low_unit_config odu_low_cfg =
       generate_o_du_low_config(du_lo, config.ru_cfg.rx_gain_dB, du_cells, du_hi.cells_cfg);
+  // The Lower Layers Control core serves E2SM-LLC through the E2 agent of the DU and E3SM-LLC through the E3AP
+  // endpoint of the dApp service. It reads the slot control plane of the DU scheduler and the seams, which are
+  // created here when either interface asks for the function. Without a subscription the scheduler writes no
+  // snapshot for it and no seam is armed.
+  std::shared_ptr<slot_control_plane>       slot_control;
+  std::shared_ptr<seams::seam_drain_worker> seam_worker;
+  std::shared_ptr<llc::llc_service>         llc_service;
+  bool llc_wanted =
+      config.odu_high_cfg.e2_cfg.base_cfg.enable_unit_e2 and config.odu_high_cfg.e2_cfg.base_cfg.e2sm_llc_enabled;
+  std::chrono::microseconds seam_poll_period{1000};
+  // The core executes controls when an interface that serves the function is given the authority. Each interface
+  // then accepts controls only under its own switch. With both, the shorter watchdog and the longer lead hold.
+  llc::control_config llc_control;
+  if (llc_wanted and config.odu_high_cfg.e2_cfg.base_cfg.e2sm_llc_control_enabled) {
+    llc_control.enabled                   = true;
+    llc_control.delegation_watchdog_slots = config.odu_high_cfg.e2_cfg.base_cfg.e2sm_llc_delegation_timeout_slots;
+    llc_control.minimum_lead_slots        = config.odu_high_cfg.e2_cfg.base_cfg.e2sm_llc_minimum_lead_slots;
+  }
+#ifdef OCUDU_FLEXIBLE_DU_DAPP
+  if (config.dapp and config.dapp->e3ap_sctp) {
+    const auto& e3ap = *config.dapp->e3ap_sctp;
+    llc_wanted       = llc_wanted or e3ap.llc;
+    seam_poll_period = e3ap.seam_poll_period;
+    if (e3ap.llc and e3ap.llc_control) {
+      if (llc_control.enabled) {
+        // A watchdog of zero never fires: it is the longer one.
+        if (e3ap.llc_delegation_timeout_slots != 0) {
+          llc_control.delegation_watchdog_slots =
+              llc_control.delegation_watchdog_slots == 0
+                  ? e3ap.llc_delegation_timeout_slots
+                  : std::min(llc_control.delegation_watchdog_slots, e3ap.llc_delegation_timeout_slots);
+        }
+        llc_control.minimum_lead_slots = std::max(llc_control.minimum_lead_slots, e3ap.llc_minimum_lead_slots);
+      } else {
+        llc_control.enabled                   = true;
+        llc_control.delegation_watchdog_slots = e3ap.llc_delegation_timeout_slots;
+        llc_control.minimum_lead_slots        = e3ap.llc_minimum_lead_slots;
+      }
+    }
+  }
+#endif
+  if (llc_wanted) {
+    slot_control = create_slot_control_plane();
+    seam_worker  = std::make_shared<seams::seam_drain_worker>();
+    seam_worker->start(seam_poll_period);
+    llc::service_config llc_config;
+    llc_config.slot_control = slot_control;
+    llc_config.seams        = seam_worker;
+    llc_config.control      = llc_control;
+    for (unsigned i = 0, e = du_cells.size(); i != e; ++i) {
+      llc::cell_config cell;
+      cell.cell_index = to_du_cell_index(i);
+      cell.scs        = du_cells[i].ran.dl_cfg_common.init_dl_bwp.generic_params.scs;
+      cell.plmn       = du_cells[i].nr_cgi.plmn_id.to_bytes();
+      cell.nci        = du_cells[i].nr_cgi.nci.value();
+      llc_config.cells.push_back(cell);
+    }
+    llc_service = llc::create_llc_service(std::move(llc_config));
+  }
 #ifdef OCUDU_FLEXIBLE_DU_DAPP
   std::unique_ptr<app_services::dapp_service> dapp_service;
-  std::shared_ptr<slot_control_plane>         slot_control;
   if (config.dapp) {
     auto dapp_config =
         derive_dapp_service_config(*config.dapp,
@@ -297,8 +358,12 @@ o_du_unit flexible_o_du_factory::create_flexible_o_du(const o_du_unit_dependenci
     // The E3AP endpoint shares the slot control plane of the DU scheduler: slot clock, slot snapshots and the slot
     // mailbox. Without the endpoint the scheduler keeps a private plane and nothing else is created.
     if (dapp_config.e3ap_sctp) {
-      slot_control             = create_slot_control_plane();
+      if (slot_control == nullptr) {
+        slot_control = create_slot_control_plane();
+      }
       dapp_config.slot_control = slot_control;
+      dapp_config.llc_service  = llc_service;
+      dapp_config.seam_worker  = seam_worker;
     }
     auto created            = app_services::dapp_service::create(std::move(dapp_config));
     report_fatal_error_if_not(created, "Unable to create dApp service: {}", created.detail);
@@ -347,7 +412,6 @@ o_du_unit flexible_o_du_factory::create_flexible_o_du(const o_du_unit_dependenci
       dependencies.e2sm_dapp_relay->attach(dapp_service->e2sm_dapp_bridge());
     }
     odu_hi_unit_dependencies.o_du_hi_dependencies.du_hi.dapp_hooks = dapp_service->scheduler_hooks();
-    odu_hi_unit_dependencies.o_du_hi_dependencies.du_hi.slot_control = slot_control;
   }
 #endif
   // The readings of the slot clock state where the slot boundaries come from.
@@ -358,6 +422,9 @@ o_du_unit flexible_o_du_factory::create_flexible_o_du(const o_du_unit_dependenci
       }
     }
   }
+  // The scheduler of the DU shares the slot control plane with its readers. It keeps a private one when there is none.
+  odu_hi_unit_dependencies.o_du_hi_dependencies.du_hi.slot_control = slot_control;
+  odu_hi_unit_dependencies.o_du_hi_dependencies.llc_service        = llc_service;
 
   // Bridge the NTN configuration manager of the DU-high to the RU, which is created further below. The adapter is
   // owned by the flexible O-DU, so it outlives both.

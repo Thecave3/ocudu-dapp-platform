@@ -34,6 +34,14 @@ struct e2_config {
   bool e2sm_dapp_enabled = false;
   /// Whether to enable the E2SM-LLC service module (Lower Layers Control) on the DU.
   bool e2sm_llc_enabled = false;
+  /// Whether the E2SM-LLC service module accepts RIC Control Requests: the authority of the Near-RT RIC over the
+  /// scheduler of the DU.
+  bool e2sm_llc_control_enabled = false;
+  /// Slots without a grant of the Near-RT RIC after which the scheduler takes the delegated logical channels of a UE
+  /// back. Zero keeps them.
+  unsigned e2sm_llc_delegation_timeout_slots = 200;
+  /// Smallest distance in slots between the arrival of an E2SM-LLC control and the first slot that it names.
+  unsigned e2sm_llc_minimum_lead_slots = 2;
 };
 
 } // namespace ocudu

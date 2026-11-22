@@ -10,6 +10,15 @@ target_link_libraries(ocudu_llc_service
         PRIVATE e2sm_llc_asn1 ocudu_slot_control ocudu_seams Threads::Threads)
 add_to_exported_libs(ocudu_llc_service)
 
+# E3 adapter of the Lower Layers Control core: RAN function E3SM-LLC of the E3 agent.
+if (TARGET ocudu_dapp_e3_sctp)
+  add_library(ocudu_e3sm_llc STATIC llc/e3sm_llc_function.cpp)
+  set_target_properties(ocudu_e3sm_llc PROPERTIES POSITION_INDEPENDENT_CODE ON)
+  target_link_libraries(ocudu_e3sm_llc
+          PUBLIC ocudu_llc_service ocudu_dapp_e3_sctp
+          PRIVATE e2sm_llc_asn1)
+endif ()
+
 # Common interface of the RAN function cores and the codec of the containers that carry E2SM octets over E3.
 add_library(ocudu_ran_function_core STATIC core/octet_pair.cpp)
 set_target_properties(ocudu_ran_function_core PROPERTIES POSITION_INDEPENDENT_CODE ON)
