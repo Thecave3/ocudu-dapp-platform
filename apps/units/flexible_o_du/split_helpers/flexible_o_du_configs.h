@@ -11,6 +11,7 @@
 #include "ocudu/ran/cyclic_prefix.h"
 #include "ocudu/ran/tdd/tdd_ul_dl_config.h"
 #include "ocudu/scheduler/slot_control/slot_time.h"
+#include <chrono>
 
 namespace ocudu {
 
@@ -33,6 +34,8 @@ struct flexible_o_du_unit_config {
     std::optional<double> srate_MHz;
     /// Source of the slot boundaries of the cells.
     slot_timing_source slot_timing = slot_timing_source::radio;
+    /// Offset of the slot grid from the GPS epoch when the slot boundaries follow the host clock (GPS alpha and beta).
+    std::chrono::nanoseconds gps_epoch_offset{0};
   };
 
   /// O-RAN DU high configuration.

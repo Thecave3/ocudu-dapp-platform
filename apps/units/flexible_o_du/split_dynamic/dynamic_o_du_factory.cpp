@@ -10,6 +10,7 @@
 #include "dynamic_o_du_translators.h"
 #include "ocudu/adt/format.h"
 #include "ocudu/ru/dummy/ru_dummy_factory.h"
+#include <cmath>
 
 using namespace ocudu;
 
@@ -30,11 +31,16 @@ generate_ru_config(const std::variant<ru_sdr_unit_config, ru_ofh_unit_parsed_con
   }
 
   if (const auto* ru = std::get_if<ru_ofh_unit_parsed_config>(&ru_cfg)) {
-    // The real-time timing worker of the fronthaul counts the slots of the wall clock from the GPS epoch.
+    // The real-time timing worker of the fronthaul counts the slots of the wall clock from the GPS epoch, shifted by
+    // GPS alpha (units of 1/1.2288 ns) and GPS beta (units of 10 ms).
+    const std::chrono::nanoseconds gps_offset =
+        std::chrono::nanoseconds(static_cast<int64_t>(std::round(ru->config.gps_Alpha / 1.2288))) +
+        std::chrono::milliseconds(static_cast<int64_t>(ru->config.gps_Beta) * 10);
     return flexible_o_du_unit_config::ru_config{.config            = ru->config.metrics_cfg.metrics_cfg,
                                                 .enable_ru_metrics = ru->config.metrics_cfg.enable_ru_metrics,
                                                 .rx_gain_dB        = 0.F,
-                                                .slot_timing       = slot_timing_source::host_clock_gps_epoch};
+                                                .slot_timing       = slot_timing_source::host_clock_gps_epoch,
+                                                .gps_epoch_offset  = gps_offset};
   }
 
   return {};

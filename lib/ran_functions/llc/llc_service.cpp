@@ -4,6 +4,7 @@
 #include "ocudu/ran_functions/llc/llc_service.h"
 #include "llc_control_executor.h"
 #include "llc_octets.h"
+#include "llc_slot_start.h"
 #include "llc_srs_copy.h"
 #include "ocudu/asn1/e2sm_llc/e2sm_llc.h"
 #include "ocudu/instrumentation/seams/bearer_identity_map.h"
@@ -246,6 +247,8 @@ private:
     uint64_t last_snapshot_count = UINT64_MAX;
     /// Period of the lower layers snapshots of the cell in slots, or zero.
     uint32_t period = 0;
+    /// Estimate of the slot boundaries, from the readings of the slot clock of the cell.
+    slot_boundary_estimator boundaries;
   };
 
   /// Identity of a UE of the DU, as the reports state it.
@@ -263,10 +266,9 @@ private:
 
   /// Last TX window that a PDCP entity of the CU-UP reported, by CU-UP UE index and DRB.
   struct pdcp_entry {
-    uint32_t buffer_bytes     = 0;
-    uint64_t hol_toa_ns       = 0;
-    bool     hol_valid        = false;
-    uint16_t discard_timer_ms = seams::pdcp_dl_record::no_discard_timer;
+    uint32_t buffer_bytes = 0;
+    uint64_t hol_toa_ns   = 0;
+    bool     hol_valid    = false;
   };
 
   /// CSI report that waits for the worker.
@@ -398,6 +400,13 @@ private:
     const int64_t utc = static_cast<int64_t>(monotonic_ns) + utc_offset_ns;
     return utc > 0 ? static_cast<uint64_t>(utc) : 0;
   }
+
+  /// \brief UTC, in nanoseconds since the Unix epoch, of the start on the air of a slot. Called with the mutex.
+  ///
+  /// \param cell Cell of the slot.
+  /// \param clock Reading of the slot clock of the cell.
+  /// \param distance Distance in slots from the slot of the reading to the slot.
+  uint64_t slot_start_utc(const cell_state& cell, const slot_clock_reading& clock, int64_t distance) const noexcept;
 
   static slot_time_stamp_s make_stamp(const slot_time& slot, uint64_t utc_ns)
   {
@@ -1015,9 +1024,6 @@ void llc_service_impl::on_rlc_record(span<const uint8_t> payload) noexcept
   }
 }
 
-/// Largest DL PDCP head-of-line time to live, in units of 0.5 ms, as per O-RAN.WG3.TS.E2SM-LLC, Section 8.3.22.
-constexpr uint64_t max_pdcp_hol_time_to_live = 1032;
-
 void llc_service_impl::on_pdcp_record(const seams::seam_record_header& header, span<const uint8_t> payload) noexcept
 {
   try {
@@ -1050,11 +1056,10 @@ void llc_service_impl::on_pdcp_record(const seams::seam_record_header& header, s
       pdcp.erase(key);
       return;
     }
-    pdcp_entry& entry      = pdcp[key];
-    entry.buffer_bytes     = record.buffer_bytes;
-    entry.hol_valid        = (record.flags & seams::pdcp_dl_record::flag_hol_valid) != 0;
-    entry.hol_toa_ns       = record.hol_toa_ns;
-    entry.discard_timer_ms = record.discard_timer_ms;
+    pdcp_entry& entry  = pdcp[key];
+    entry.buffer_bytes = record.buffer_bytes;
+    entry.hol_valid    = (record.flags & seams::pdcp_dl_record::flag_hol_valid) != 0;
+    entry.hol_toa_ns   = record.hol_toa_ns;
   } catch (...) {
   }
 }
@@ -1064,8 +1069,14 @@ void llc_service_impl::collect_pdcp(stream&                             target,
                                     const slot_lower_layers_snapshot&   snap,
                                     std::vector<dl_pdcp_ue_ids_item_s>& out)
 {
+  // DRB of a UE of the DU with the PDCP state of its entity in the CU-UP.
+  struct drb_state {
+    uint8_t           drb_id;
+    uint8_t           lcid;
+    const pdcp_entry* entry;
+  };
   // DRBs of each UE of the DU, joined through the F1-U tunnels that seam bearer.identity reported.
-  std::unordered_map<uint16_t, std::vector<dl_pdcp_ue_bearers_item_s>> by_ue;
+  std::unordered_map<uint16_t, std::vector<drb_state>> by_ue;
   for (const auto& [key, entry] : pdcp) {
     const auto bearer = bearers.find(static_cast<uint32_t>(key >> 8U), static_cast<uint8_t>(key & 0xffU));
     if (not bearer.has_value()) {
@@ -1075,20 +1086,7 @@ void llc_service_impl::collect_pdcp(stream&                             target,
     if (bearer->drb_id < 1 or bearer->drb_id > 32) {
       continue;
     }
-    // The time to live of the head-of-line SDU is what is left of its discard timer, in units of 0.5 ms.
-    uint64_t ttl = max_pdcp_hol_time_to_live;
-    if (entry.discard_timer_ms != seams::pdcp_dl_record::no_discard_timer) {
-      const uint64_t budget = static_cast<uint64_t>(entry.discard_timer_ms) * 2U;
-      const uint64_t age    = entry.hol_valid and entry.buffer_bytes != 0 and snap.clock.monotonic_ns > entry.hol_toa_ns
-                                  ? (snap.clock.monotonic_ns - entry.hol_toa_ns) / 500'000U
-                                  : 0;
-      ttl                   = budget > age ? budget - age : 0;
-    }
-    dl_pdcp_ue_bearers_item_s item;
-    item.drb_id                   = bearer->drb_id;
-    item.dl_pdcp_buffer_occupancy = entry.buffer_bytes;
-    item.dl_pdcp_hol_time_to_live = static_cast<uint16_t>(std::min<uint64_t>(ttl, max_pdcp_hol_time_to_live));
-    by_ue[bearer->du_ue_index].push_back(item);
+    by_ue[bearer->du_ue_index].push_back({bearer->drb_id, bearer->lcid, &entry});
   }
   for (unsigned i = 0; i != snap.nof_ues; ++i) {
     const slot_lower_layers_ue& ue         = snap.ues[i];
@@ -1107,8 +1105,35 @@ void llc_service_impl::collect_pdcp(stream&                             target,
       bearers_of->second.resize(maxnoof_ue_bearers);
     }
     dl_pdcp_ue_ids_item_s item;
-    item.ue_id                   = make_ue_id(cell, *id, ue.rnti);
-    item.dl_pdcp_ue_bearers_list = std::move(bearers_of->second);
+    item.ue_id = make_ue_id(cell, *id, ue.rnti);
+    for (const drb_state& drb : bearers_of->second) {
+      // The packet delay budget of the DRB is that of the 5QI of its logical channel, which the scheduler holds.
+      std::optional<uint16_t> pdb_ms;
+      for (unsigned l = 0; l != ue.nof_lcs and ue.first_lc + l < snap.nof_lcs; ++l) {
+        const slot_lower_layers_lc& lc = snap.lcs[ue.first_lc + l];
+        if (lc.lcid == drb.lcid and (lc.flags & slot_lower_layers_lc::flag_pdb_valid) != 0) {
+          pdb_ms = lc.pdb_ms;
+        }
+      }
+      // The time to live of the head-of-line SDU is what is left of the packet delay budget, in units of 0.5 ms, as
+      // per O-RAN.WG3.TS.E2SM-LLC, Section 8.3.22. At most 1023, the bound of the table of that section, as for the
+      // RLC (8.3.21): the module allows 1032, which a value within both bounds satisfies. A DRB without a budget, whose
+      // 5QI is not standardised, has no budget to violate: the largest value.
+      const pdcp_entry& entry = *drb.entry;
+      uint64_t          ttl   = max_hol_time_to_live;
+      if (pdb_ms.has_value()) {
+        const uint64_t budget = static_cast<uint64_t>(*pdb_ms) * 2U;
+        const uint64_t age = entry.hol_valid and entry.buffer_bytes != 0 and snap.clock.monotonic_ns > entry.hol_toa_ns
+                                 ? (snap.clock.monotonic_ns - entry.hol_toa_ns) / 500'000U
+                                 : 0;
+        ttl                = budget > age ? budget - age : 0;
+      }
+      dl_pdcp_ue_bearers_item_s bearer;
+      bearer.drb_id                   = drb.drb_id;
+      bearer.dl_pdcp_buffer_occupancy = entry.buffer_bytes;
+      bearer.dl_pdcp_hol_time_to_live = static_cast<uint16_t>(std::min<uint64_t>(ttl, max_hol_time_to_live));
+      item.dl_pdcp_ue_bearers_list.push_back(bearer);
+    }
     out.push_back(std::move(item));
   }
 }
@@ -1193,7 +1218,8 @@ std::chrono::steady_clock::time_point llc_service_impl::process_snapshots() noex
         continue;
       }
       cell.last_snapshot_count = snapshot->clock.slot_count;
-      const uint64_t index     = slot_index(snapshot->clock.slot);
+      cell.boundaries.observe(snapshot->clock);
+      const uint64_t index = slot_index(snapshot->clock.slot);
       for (auto& item : streams) {
         if (item->style == report_style::measurements and item->cell == cell.cfg.cell_index and
             index % item->every == item->phase) {
@@ -1207,6 +1233,7 @@ std::chrono::steady_clock::time_point llc_service_impl::process_snapshots() noex
     slot_clock_reading clock;
     int64_t            next_ns = now_ns + 1'000'000LL;
     if (cell.control->read_clock(clock) and clock.slot.valid()) {
+      cell.boundaries.observe(clock);
       const uint64_t index   = slot_index(clock.slot);
       const int64_t  elapsed = now_ns - static_cast<int64_t>(clock.monotonic_ns);
       if (index % cell.period == 0 and cell.last_snapshot_count != clock.slot_count and
@@ -1249,7 +1276,8 @@ void llc_service_impl::collect(stream&                           target,
 {
   ++counters.nof_collections;
   try {
-    const uint64_t          utc_ns = utc_of(snap.clock.monotonic_ns);
+    // The start of the slot on the air, as per O-RAN.WG3.TS.E2SM-LLC, Section 8.3.18, not the start of its decision.
+    const uint64_t          utc_ns = slot_start_utc(cell, snap.clock, 0);
     const slot_time_stamp_s stamp  = make_stamp(snap.clock.slot, utc_ns);
     const auto              wants  = [&target](lower_layers_meas_type_e type) {
       return std::find(target.measurements.begin(), target.measurements.end(), type) != target.measurements.end();
@@ -1355,7 +1383,7 @@ void llc_service_impl::collect(stream&                           target,
       // The slot at the time the message is sent, as per O-RAN.WG3.TS.E2SM-LLC, Section 8.2.1.4.2.
       slot_clock_reading clock;
       if (cell.control->read_clock(clock) and clock.slot.valid()) {
-        now_stamp = make_stamp(clock.slot, utc_of(clock.monotonic_ns));
+        now_stamp = make_stamp(clock.slot, slot_start_utc(cell, clock, 0));
       } else {
         now_stamp = stamp;
       }
@@ -1476,10 +1504,37 @@ llc_service_impl::place_slot(cell_state& cell, uint16_t sfn, uint16_t slot_in_fr
     const int64_t all   = 1024 * cycle;
     const int64_t index = ((static_cast<int64_t>(slot_index(clock.slot)) + distance) % all + all) % all;
     slot.hyper_sfn      = static_cast<uint16_t>(index / cycle);
-    const int64_t start = static_cast<int64_t>(utc_of(clock.monotonic_ns)) + distance * (1'000'000LL >> numerology);
-    utc_ns              = start > 0 ? static_cast<uint64_t>(start) : 0;
+    cell.boundaries.observe(clock);
+    utc_ns = slot_start_utc(cell, clock, distance);
   }
   return {slot, utc_ns};
+}
+
+uint64_t llc_service_impl::slot_start_utc(const cell_state&         cell,
+                                          const slot_clock_reading& clock,
+                                          int64_t                   distance) const noexcept
+{
+  const uint8_t numerology = clock.slot.numerology;
+  int64_t       start      = 0;
+  if (clock.timing_source == slot_timing_source::host_clock_gps_epoch) {
+    // The slot grid is on the wall clock of the host: the start follows from the slot index alone.
+    const int64_t host_offset =
+        std::chrono::duration_cast<std::chrono::nanoseconds>(config.host_clock_utc_offset).count();
+    const int64_t cycle = 1024LL * 1024LL * slots_per_frame(numerology);
+    const int64_t index = ((static_cast<int64_t>(slot_index(clock.slot)) + distance) % cycle + cycle) % cycle;
+    const int64_t near  = static_cast<int64_t>(utc_of(clock.monotonic_ns)) + host_offset;
+    start =
+        gps_grid_slot_start_ns(static_cast<uint64_t>(index), numerology, near, cell.cfg.gps_epoch_offset) - host_offset;
+  } else {
+    // The radio sets the slot grid: its estimate, ahead of the decisions by the processing delay.
+    const std::optional<int64_t> monotonic =
+        cell.boundaries.start_ns(static_cast<int64_t>(clock.slot_count) + distance, cell.cfg.processing_delay_slots);
+    const int64_t at = monotonic.has_value()
+                           ? *monotonic
+                           : static_cast<int64_t>(clock.monotonic_ns) + distance * slot_duration_ns(numerology);
+    start            = at + utc_offset_ns;
+  }
+  return start > 0 ? static_cast<uint64_t>(start) : 0;
 }
 
 void llc_service_impl::process_srs(std::unique_lock<std::mutex>& lock) noexcept

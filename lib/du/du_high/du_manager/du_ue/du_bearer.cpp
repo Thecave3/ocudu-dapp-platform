@@ -83,8 +83,9 @@ void du_drb_connector::connect(du_ue_index_t                       ue_index,
   // > Connect MAC Rx SDU notifier -> RLC Rx PDU.
   mac_rx_sdu_notifier.connect(*rlc_bearer.get_rx_lower_layer_interface());
 
-  // > Connect MAC Tx SDU builder -> RLC Tx PDU builder.
-  mac_tx_sdu_notifier.connect(*rlc_bearer.get_tx_lower_layer_interface());
+  // > Connect MAC Tx SDU builder -> RLC Tx PDU builder. The head-of-line packet after each pull goes to the seam of the
+  // buffer state, whose observers measure its age against the packet delay budget of the DRB.
+  mac_tx_sdu_notifier.connect(*rlc_bearer.get_tx_lower_layer_interface(), &rlc_tx_buffer_state_notif);
 }
 
 void du_drb_connector::disconnect()
