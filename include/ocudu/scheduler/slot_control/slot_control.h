@@ -7,6 +7,7 @@
 #include "ocudu/ran/du_cell_index.h"
 #include "ocudu/scheduler/slot_control/slot_actor.h"
 #include "ocudu/scheduler/slot_control/slot_actuation.h"
+#include "ocudu/scheduler/slot_control/slot_lc_control.h"
 #include "ocudu/scheduler/slot_control/slot_lower_layers_snapshot.h"
 #include "ocudu/scheduler/slot_control/slot_snapshot.h"
 #include "ocudu/scheduler/slot_control/slot_time.h"
@@ -113,6 +114,24 @@ public:
 
   /// Returns the number of outcomes of a client that were lost because the client did not poll them in time.
   virtual uint64_t nof_lost_outcomes(slot_mailbox_client_id client) const noexcept = 0;
+
+  /// \brief Starts the records of the logical channel control of the cell: what the scheduler did with delegated DL
+  /// logical channels beyond the outcomes of the actuations.
+  ///
+  /// The cell has one reader of these records. The first call allocates their ring, thus the method is for
+  /// non-real-time threads. Without a reader the scheduler writes no record.
+  /// \return False if the ring cannot be allocated or the cell does not keep such records.
+  virtual bool open_lc_control_records() noexcept { return false; }
+
+  /// \brief Moves the pending records of the logical channel control into \c records, oldest first.
+  ///
+  /// One thread at a time polls the records of a cell.
+  /// \return The number of records written.
+  virtual size_t poll_lc_control_records(span<slot_lc_control_record> records) noexcept { return 0; }
+
+  /// Returns the number of records of the logical channel control that were lost because the reader did not poll them
+  /// in time.
+  virtual uint64_t nof_lost_lc_control_records() const noexcept { return 0; }
 
   /// \brief Copies the sensing state that slot actuations set: quiet windows and sensing-slot schedule.
   /// \return False if the scheduler changed the state during every attempt to copy it.

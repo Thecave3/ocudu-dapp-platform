@@ -446,6 +446,61 @@ unsigned cell_group_event_handler_impl::apply_slice_allocation(const slice_alloc
   return slice_sched.apply_slice_allocation(allocation);
 }
 
+bool cell_group_event_handler_impl::apply_lc_delegation(const lc_delegation_actuation& delegation,
+                                                        slot_point                     sl_tx,
+                                                        uint32_t                       validity_slots)
+{
+  const logical_channel_system& channels = ue_db.logical_channel_sys();
+
+  // The delegation is applied in full or not at all: every UE is a UE of this cell, every channel to add is a
+  // configured data radio bearer, and the UEs that become delegated fit the table.
+  unsigned nof_new_ues = 0;
+  for (unsigned i = 0; i != delegation.nof_ues; ++i) {
+    const lc_delegation_entry& entry = delegation.ues[i];
+    const ue*                  u     = ue_db.find(to_du_ue_index(entry.ue_index));
+    if (u == nullptr or u->get_pcell().cell_index != cfg.cell_index or
+        not u->logical_channels().can_delegate_dl_lcids(entry.dl_lcids_to_add)) {
+      return false;
+    }
+    if (entry.dl_lcids_to_add != 0 and u->logical_channels().delegated_dl_lcids() == 0) {
+      ++nof_new_ues;
+    }
+  }
+  if (channels.nof_dl_delegated_ues() + nof_new_ues > MAX_LC_DELEGATION_UES) {
+    return false;
+  }
+
+  if (delegation.release_others != 0) {
+    // Release the UEs of this cell that the actuation does not name. A release moves the last entry of the list of
+    // delegated UEs into the freed one, thus an entry is looked at again after a release.
+    for (unsigned i = 0; i < channels.nof_dl_delegated_ues();) {
+      const du_ue_index_t ue_index = channels.dl_delegated_ue(i);
+      const auto*         end      = delegation.ues + delegation.nof_ues;
+      const bool          named    = std::any_of(
+          delegation.ues, end, [ue_index](const lc_delegation_entry& entry) { return entry.ue_index == ue_index; });
+      ue* u = ue_db.find(ue_index);
+      if (named or u == nullptr or u->get_pcell().cell_index != cfg.cell_index) {
+        ++i;
+        continue;
+      }
+      u->logical_channels().set_delegated_dl_lcids(0);
+    }
+  }
+
+  for (unsigned i = 0; i != delegation.nof_ues; ++i) {
+    const lc_delegation_entry& entry = delegation.ues[i];
+    ue_db.find(to_du_ue_index(entry.ue_index))
+        ->logical_channels()
+        .change_delegated_dl_lcids(cfg.cell_index,
+                                   sl_tx,
+                                   entry.dl_lcids_to_add,
+                                   entry.dl_lcids_to_release,
+                                   validity_slots,
+                                   delegation.watchdog_slots);
+  }
+  return true;
+}
+
 void cell_group_event_handler_impl::handle_cg_activation_complete_indication(du_ue_index_t ue_index)
 {
   // This notification can come either from a MAC-CE Configured Grant Confirmation, or from the reception of a CRC OK.

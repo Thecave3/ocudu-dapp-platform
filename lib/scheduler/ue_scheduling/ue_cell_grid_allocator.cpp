@@ -4,12 +4,14 @@
 // Portions of this file may implement 3GPP specifications, which may be subject to additional licensing requirements.
 
 #include "ue_cell_grid_allocator.h"
+#include "../policy/scheduler_policy.h"
 #include "../support/csi_rs_helpers.h"
 #include "../support/dci_builder.h"
 #include "../support/dmrs_helpers.h"
 #include "../support/repetition_helpers.h"
 #include "../ue_context/ue_drx_controller.h"
 #include "grant_params_selector.h"
+#include "ocudu/ran/sch/tbs_calculator.h"
 #include "ocudu/scheduler/result/dci_info.h"
 #include "ocudu/support/error_handling.h"
 
@@ -199,6 +201,26 @@ std::optional<uci_allocation> ue_cell_grid_allocator::alloc_uci(const ue_cell&  
   return uci;
 }
 
+std::optional<vrb_interval> ue_cell_grid_allocator::dapp_override_vrbs(const ue_newtx_dapp_overrides& overrides,
+                                                                       const vrb_bitmap&              used_vrbs,
+                                                                       unsigned                       max_nof_rbs)
+{
+  if (overrides.prb_assign.has_value()) {
+    const vrb_interval& a = *overrides.prb_assign;
+    if (a.length() > 0 and a.stop() <= used_vrbs.size() and used_vrbs.find_lowest(a.start(), a.stop(), true) < 0) {
+      return a;
+    }
+  }
+  if (overrides.prb_pref.has_value()) {
+    const vrb_interval& p = *overrides.prb_pref;
+    if (p.length() > 0 and p.stop() <= used_vrbs.size() and p.length() <= max_nof_rbs and
+        used_vrbs.find_lowest(p.start(), p.stop(), true) < 0) {
+      return p;
+    }
+  }
+  return std::nullopt;
+}
+
 expected<ue_cell_grid_allocator::dl_newtx_grant_builder, dl_alloc_failure_cause>
 ue_cell_grid_allocator::allocate_dl_grant(const ue_newtx_dl_grant_request& request)
 {
@@ -218,31 +240,33 @@ ue_cell_grid_allocator::allocate_dl_grant(const ue_newtx_dl_grant_request& reque
     // (e.g. a special slot), the grant is deferred to a later one.
     return make_unexpected(dl_alloc_failure_cause::other);
   }
-  if (request.dapp_mcs.has_value()) {
-    sch_mcs_index mcs = *request.dapp_mcs;
-    if (request.dapp_max_mcs.has_value() && mcs > *request.dapp_max_mcs) {
-      mcs = *request.dapp_max_mcs;
+  if (OCUDU_UNLIKELY(request.dapp_overrides != nullptr)) {
+    const ue_newtx_dapp_overrides& ov = *request.dapp_overrides;
+    if (ov.mcs.has_value()) {
+      sch_mcs_index mcs = *ov.mcs;
+      if (ov.max_mcs.has_value() && mcs > *ov.max_mcs) {
+        mcs = *ov.max_mcs;
+      }
+      sched_ctxt->recommended_mcs = mcs;
     }
-    sched_ctxt->recommended_mcs = mcs;
-  }
-  if (request.dapp_layers.has_value() && *request.dapp_layers >= 1) {
-    // The PDSCH is a single-user transmission on the default DM-RS ports of the dApp number of layers, bounded by the
-    // layer configurations of the selected PDSCH time-domain resource.
-    const search_space_info&   dapp_ss    = ue_cc.cfg().search_space(sched_ctxt->ss_id);
-    const unsigned             nof_layers = std::min<unsigned>(
-        *request.dapp_layers, dapp_ss.get_nof_pdsch_layer_configs(sched_ctxt->pdsch_td_res_index));
-    const pdsch_config_params& dapp_pdsch_cfg = dapp_ss.get_pdsch_config(sched_ctxt->pdsch_td_res_index, nof_layers);
-    sched_ctxt->dmrs_ports                       = dapp_pdsch_cfg.dmrs.dmrs_ports;
-    sched_ctxt->nof_dmrs_cdm_groups_without_data = dapp_pdsch_cfg.dmrs.num_dmrs_cdm_grps_no_data;
-  }
-  if (request.dapp_prb_limits.has_value()) {
-    // expected_nof_rbs is a soft target; clamp to dApp max.
-    sched_ctxt->expected_nof_rbs =
-        std::min(sched_ctxt->expected_nof_rbs, request.dapp_prb_limits->stop() > 0
-                                                   ? request.dapp_prb_limits->stop() - 1
-                                                   : sched_ctxt->expected_nof_rbs);
-    if (request.dapp_prb_limits->start() > 0) {
-      sched_ctxt->expected_nof_rbs = std::max(sched_ctxt->expected_nof_rbs, request.dapp_prb_limits->start());
+    if (ov.layers.has_value() && *ov.layers >= 1) {
+      // The PDSCH is a single-user transmission on the default DM-RS ports of the dApp number of layers, bounded by the
+      // layer configurations of the selected PDSCH time-domain resource.
+      const search_space_info& dapp_ss = ue_cc.cfg().search_space(sched_ctxt->ss_id);
+      const unsigned           nof_layers =
+          std::min<unsigned>(*ov.layers, dapp_ss.get_nof_pdsch_layer_configs(sched_ctxt->pdsch_td_res_index));
+      const pdsch_config_params& dapp_pdsch_cfg = dapp_ss.get_pdsch_config(sched_ctxt->pdsch_td_res_index, nof_layers);
+      sched_ctxt->dmrs_ports                    = dapp_pdsch_cfg.dmrs.dmrs_ports;
+      sched_ctxt->nof_dmrs_cdm_groups_without_data = dapp_pdsch_cfg.dmrs.num_dmrs_cdm_grps_no_data;
+    }
+    if (ov.prb_limits.has_value()) {
+      // expected_nof_rbs is a soft target; clamp to dApp max.
+      sched_ctxt->expected_nof_rbs =
+          std::min(sched_ctxt->expected_nof_rbs,
+                   ov.prb_limits->stop() > 0 ? ov.prb_limits->stop() - 1 : sched_ctxt->expected_nof_rbs);
+      if (ov.prb_limits->start() > 0) {
+        sched_ctxt->expected_nof_rbs = std::max(sched_ctxt->expected_nof_rbs, ov.prb_limits->start());
+      }
     }
   }
 
@@ -261,8 +285,7 @@ ue_cell_grid_allocator::allocate_dl_grant(const ue_newtx_dl_grant_request& reque
   if (not result.has_value()) {
     return make_unexpected(result.error());
   }
-  result->dapp_prb_assign = request.dapp_prb_assign;
-  result->dapp_prb_pref   = request.dapp_prb_pref;
+  result->dapp_overrides = request.dapp_overrides;
 
   // Add DL grant to list of pending grants and create a newTx DL grant builder.
   dl_grants.push_back(*result);
@@ -480,7 +503,10 @@ ue_cell_grid_allocator::set_pdsch_params(dl_grant_info& grant, const vrb_alloc& 
                      prb_to_crb(ss_info.dl_crb_lims, prbs));
 
   sch_mcs_tbs mcs_tbs_info;
-  if (is_retx) {
+  if (OCUDU_UNLIKELY(grant.external != nullptr)) {
+    // The external scheduler states the MCS. Its grant was checked to give a valid transport block.
+    mcs_tbs_info = grant.external->mcs_tbs;
+  } else if (is_retx) {
     // It is a reTx.
     mcs_tbs_info = {grant.h_dl.get_grant_params().mcs, grant.h_dl.get_grant_params().tbs};
   } else {
@@ -509,7 +535,9 @@ ue_cell_grid_allocator::set_pdsch_params(dl_grant_info& grant, const vrb_alloc& 
   // Check if is possible to allocate an aperiodic SRS.
   // NOTE: if the prohibit time is not set, the scheduler doesn't allocate any aperiodic SRS.
   unsigned aperiodic_srs_res_trigger = 0U;
-  if (expert_cfg.srs_prohibit_time.has_value() and ss_info.get_dl_dci_format() == dci_dl_format::f1_1) {
+  // NOTE: a grant of an external scheduler requests no SRS.
+  if (expert_cfg.srs_prohibit_time.has_value() and ss_info.get_dl_dci_format() == dci_dl_format::f1_1 and
+      grant.external == nullptr) {
     const auto [srs_res_trigger, slot_offset] = srs_alloc.allocate_aperiodic_srs(
         cell_alloc, ue_cc.channel_state_manager().last_aperiodic_srs_slot, ue_cell_cfg, ue_cc.ntn_koffset());
     if (srs_res_trigger != 0) {
@@ -520,7 +548,8 @@ ue_cell_grid_allocator::set_pdsch_params(dl_grant_info& grant, const vrb_alloc& 
   }
 
   // Fill DL PDCCH DCI PDU.
-  const uint8_t rv = ue_cc.get_pdsch_rv(grant.h_dl.nof_retxs());
+  const uint8_t rv = OCUDU_UNLIKELY(grant.external != nullptr) ? grant.external->grant->rv
+                                                               : ue_cc.get_pdsch_rv(grant.h_dl.nof_retxs());
   // For allocation on PUSCH, we use a PUCCH resource indicator set to 0, as it will get ignored by the UE.
   const unsigned pucch_res_indicator = grant.uci_alloc.pucch_res_indicator.value_or(0);
   switch (ss_info.get_dl_dci_format()) {
@@ -609,10 +638,15 @@ ue_cell_grid_allocator::set_pdsch_params(dl_grant_info& grant, const vrb_alloc& 
     pdsch_sched_ctx.slice_id = grant.user->ran_slice_id();
   }
   pdsch_sched_ctx.cqi = ue_cc.channel_state_manager().get_wideband_cqi();
+  if (OCUDU_UNLIKELY(grant.external != nullptr)) {
+    pdsch_sched_ctx.external_until = grant.external->external_until;
+  }
 
   // Set MAC logical channels to schedule in this PDU for each new-TX codeword.
   for (const auto& cw : msg.pdsch_cfg.codewords) {
-    if (cw.new_data) {
+    if (cw.new_data and OCUDU_UNLIKELY(grant.external != nullptr)) {
+      build_external_dl_transport_block(msg.tb_list.emplace_back(), u, cw.tb_size_bytes, *grant.external);
+    } else if (cw.new_data) {
       build_dl_transport_block_info(
           msg.tb_list.emplace_back(),
           u.logical_channels(),
@@ -688,6 +722,297 @@ ue_cell_grid_allocator::set_pdsch_params(dl_grant_info& grant, const vrb_alloc& 
   return committed_repetition_slots;
 }
 
+void ue_cell_grid_allocator::build_external_dl_transport_block(dl_msg_tb_info&               tb_info,
+                                                               ue&                           u,
+                                                               units::bytes                  tb_size,
+                                                               const external_dl_grant_info& external) const
+{
+  ue_logical_channel_repository& channels  = u.logical_channels();
+  const slot_dl_grant&           grant     = *external.grant;
+  unsigned                       rem_bytes = tb_size.value();
+  // The bytes that the grant gives each of its logical channels, as far as the RLC entity has them.
+  for (unsigned i = 0; i != grant.nof_lcs and not tb_info.lc_chs_to_sched.full(); ++i) {
+    dl_msg_lc_info subpdu;
+    const unsigned alloc_bytes =
+        channels.allocate_delegated_mac_sdu(subpdu, uint_to_lcid(grant.lcs[i].lcid), grant.lcs[i].nof_bytes, rem_bytes);
+    if (alloc_bytes != 0) {
+      tb_info.lc_chs_to_sched.push_back(subpdu);
+      rem_bytes -= alloc_bytes;
+      external.result->lcs[i].nof_bytes = subpdu.sched_bytes;
+    }
+  }
+  // [Implementation-defined] A UE has one PDSCH per slot: what the grant leaves of the transport block goes to the
+  // other data of the UE instead of to padding.
+  while (not tb_info.lc_chs_to_sched.full()) {
+    dl_msg_lc_info subpdu;
+    const unsigned alloc_bytes = channels.allocate_mac_sdu(subpdu, rem_bytes);
+    if (alloc_bytes == 0) {
+      break;
+    }
+    tb_info.lc_chs_to_sched.push_back(subpdu);
+    rem_bytes -= alloc_bytes;
+  }
+  // The external scheduler is alive for this UE: its watchdog time restarts.
+  ues.logical_channel_sys().handle_dl_delegation_activity(u.ue_index);
+}
+
+std::optional<vrb_alloc> ue_cell_grid_allocator::allocate_dl_grant(const ue_external_dl_grant_request& request,
+                                                                   slot_dl_grant_result&               result)
+{
+  static constexpr search_space_id ue_ded_ss_id = to_search_space_id(2);
+  const slot_dl_grant&             grant        = request.grant;
+  const auto                       refuse       = [&result](slot_dl_grant_status status) {
+    result.status = status;
+    return std::nullopt;
+  };
+
+  ue&      u     = ues[request.user.ue_index()];
+  ue_cell* ue_cc = u.find_cell(cell_alloc.cell_index());
+  if (ue_cc == nullptr or not ue_cc->is_active() or ue_cc->is_in_fallback_mode() or
+      not ue_cc->is_pdsch_enabled(cell_alloc[0].slot, request.pdsch_slot)) {
+    return refuse(slot_dl_grant_status::ue_unavailable);
+  }
+  // Signalling and MAC control elements are not left to wait behind a grant that carries neither: the scheduler of
+  // the DU serves the UE in this slot.
+  if (u.logical_channels().has_pending_dl_signalling()) {
+    return refuse(slot_dl_grant_status::signalling_first);
+  }
+
+  // The DCI format of the grant is the one that the UE monitors.
+  const ue_cell_configuration& ue_cell_cfg = ue_cc->cfg();
+  const search_space_info&     ss_info     = ue_cell_cfg.search_space(ue_ded_ss_id);
+  const dci_dl_format          dci_format  = ss_info.get_dl_dci_format();
+  if ((dci_format == dci_dl_format::f1_1) != (grant.dci_format == slot_dl_grant::format_1_1)) {
+    return refuse(slot_dl_grant_status::invalid_allocation);
+  }
+
+  // The time domain resource is one that fits the slot, with the PDSCH in the slot of its PDCCH and one occasion.
+  const dl_time_domain_mapper& td_mapper     = ss_info.bwp->dl.td_mapper();
+  const span<const uint8_t>    valid_indices = td_mapper.pdsch_td_res_indices(dci_format, cell_alloc[0].slot.count());
+  if (std::find(valid_indices.begin(), valid_indices.end(), grant.time_resource) == valid_indices.end()) {
+    return refuse(slot_dl_grant_status::invalid_allocation);
+  }
+  const pdsch_time_domain_resource_allocation& pdsch_td_cfg =
+      td_mapper.pdsch_td_resources(dci_format)[grant.time_resource];
+  if (pdsch_td_cfg.k0 != 0 or pdsch_td_cfg.rep_number.has_value()) {
+    return refuse(slot_dl_grant_status::invalid_allocation);
+  }
+
+  // The frequency domain resource, as the DCI format and the resource allocation type of the UE read the field.
+  const crb_interval bwp_crbs    = ss_info.bwp->dl.cfg().crbs;
+  const unsigned     nof_vrbs    = ss_info.dl_crb_lims.length();
+  const bool         interleaved = grant.interleaved != 0;
+  vrb_alloc          vrbs;
+  bool               type0 = false;
+  uint32_t           field = grant.freq_resource;
+  if (dci_format == dci_dl_format::f1_1) {
+    const dci_size_config& dci_sz_cfg = ss_info.dci_sz_cfg;
+    unsigned               nof_bits   = grant.nof_freq_resource_bits;
+    type0 = dci_sz_cfg.pdsch_res_allocation_type == resource_allocation::resource_allocation_type_0;
+    if (dci_sz_cfg.pdsch_res_allocation_type == resource_allocation::dynamic_switch) {
+      // The most significant bit of the field selects the type, as per TS 38.212, Section 7.3.1.2.2.
+      if (nof_bits == 0) {
+        return refuse(slot_dl_grant_status::invalid_allocation);
+      }
+      --nof_bits;
+      type0 = ((field >> nof_bits) & 1U) == 0;
+      field &= (uint32_t{1} << nof_bits) - 1U;
+    }
+    if (type0) {
+      const nominal_rbg_size P        = get_nominal_rbg_size(bwp_crbs.length(), ss_info.bwp->dl.pdsch().ded()->rbg_sz);
+      const unsigned         nof_rbgs = get_nof_rbgs(bwp_crbs, P);
+      if (nof_bits < nof_rbgs or (nof_bits < 32 and (field >> nof_rbgs) != 0) or field == 0 or interleaved) {
+        return refuse(slot_dl_grant_status::invalid_allocation);
+      }
+      // The first RBG is the most significant bit of the field, as per TS 38.214, Section 5.1.2.2.1.
+      rbg_bitmap rbgs(nof_rbgs);
+      for (unsigned i = 0; i != nof_rbgs; ++i) {
+        if (((field >> (nof_rbgs - 1 - i)) & 1U) != 0) {
+          rbgs.set(i);
+        }
+      }
+      vrbs = convert_rbgs_to_vrbs(rbgs, bwp_crbs, P);
+    }
+  }
+  if (not type0) {
+    // Resource indication value of a run of VRBs, as per TS 38.214, Section 5.1.2.2.2.
+    const unsigned N_rb = dci_format == dci_dl_format::f1_1 ? bwp_crbs.length() : nof_vrbs;
+    if (field >= N_rb * (N_rb + 1) / 2) {
+      return refuse(slot_dl_grant_status::invalid_allocation);
+    }
+    const ra_frequency_type1_configuration run = ra_frequency_type1_from_riv(N_rb, field);
+    if (run.length_vrb == 0 or run.start_vrb + run.length_vrb > nof_vrbs) {
+      return refuse(slot_dl_grant_status::invalid_allocation);
+    }
+    vrbs = vrb_interval{run.start_vrb, run.start_vrb + run.length_vrb};
+  }
+  if (interleaved and not ss_info.interleaved_mapping.has_value()) {
+    return refuse(slot_dl_grant_status::invalid_allocation);
+  }
+  const prb_bitmap prbs = compute_pdsch_prbs(ss_info, vrbs, interleaved);
+  // The RBs lie within the limits that the configuration sets for UE PDSCH, and nothing holds them in the slot.
+  const crb_interval allowed_crbs = (cell_alloc.cfg.expert_cfg.ue.pdsch_crb_limits & ss_info.dl_crb_lims);
+  const prb_interval allowed_prbs = crb_to_prb(ss_info.dl_crb_lims, allowed_crbs);
+  if (prbs.none() or prbs.find_lowest() < static_cast<int>(allowed_prbs.start()) or
+      prbs.find_highest() >= static_cast<int>(allowed_prbs.stop())) {
+    return refuse(slot_dl_grant_status::invalid_allocation);
+  }
+  cell_slot_resource_allocator& pdsch_alloc = cell_alloc[0];
+  if (pdsch_collides(pdsch_alloc.dl_res_grid, ss_info, pdsch_td_cfg.symbols, prbs)) {
+    return refuse(slot_dl_grant_status::resources_occupied);
+  }
+
+  // The DM-RS ports. DCI format 1_1 states them; the scheduler serves the single-user port sets of the configuration.
+  std::optional<pdsch_config_params> pdsch_cfg;
+  if (dci_format == dci_dl_format::f1_1) {
+    const auto dmrs_type = ss_info.bwp->dl.pdsch().ded()->pdsch_mapping_type_a_dmrs.value();
+    for (unsigned nof_layers = 1, e = ss_info.get_nof_pdsch_layer_configs(grant.time_resource); nof_layers <= e;
+         ++nof_layers) {
+      const pdsch_config_params& candidate = ss_info.get_pdsch_config(grant.time_resource, nof_layers);
+      if (find_pdsch_antenna_ports_row_index(candidate.dmrs, dmrs_type) == grant.antenna_ports) {
+        pdsch_cfg = candidate;
+        break;
+      }
+    }
+    if (not pdsch_cfg.has_value()) {
+      return refuse(slot_dl_grant_status::invalid_allocation);
+    }
+  } else {
+    pdsch_cfg = ss_info.get_pdsch_config(grant.time_resource, 1);
+  }
+
+  // The MCS is one of the table of the UE that states a modulation and a code rate.
+  const sch_mcs_index mcs{grant.mcs};
+  const unsigned      nof_mcs =
+      pdsch_cfg->mcs_table == pdsch_mcs_table::qam64 or pdsch_cfg->mcs_table == pdsch_mcs_table::qam64LowSe ? 29U
+           : pdsch_cfg->mcs_table == pdsch_mcs_table::qam256                                                     ? 28U
+                                                                                                                 : 27U;
+  if (grant.mcs >= nof_mcs) {
+    return refuse(slot_dl_grant_status::invalid_allocation);
+  }
+
+  external_dl_grant_info                external{};
+  std::optional<dl_harq_process_handle> h_dl;
+  const bool                            is_retx = grant.rv != 0;
+  if (not is_retx) {
+    // A new transport block: its size is that of the stated MCS and RBs, within the code rate limit.
+    const unsigned nof_csi_rs_re = csi_helper::get_nof_csi_rs_re(
+        pdsch_alloc.result_reader().dl().csi_rs(), pdsch_cfg->symbols, prb_to_crb(ss_info.dl_crb_lims, prbs));
+    bool                           contains_dc = false;
+    const std::optional<unsigned>& tx_dc =
+        cell_alloc.cfg.params.dl_cfg_common.freq_info_dl.scs_carrier_list.back().tx_direct_current_location;
+    if (tx_dc.has_value()) {
+      for_each_pdsch_crb_interval(ss_info, prbs, [&](crb_interval crbs) {
+        contains_dc = contains_dc or dc_offset_helper::is_contained(tx_dc.value(), crbs);
+      });
+    }
+    const std::optional<sch_mcs_tbs> mcs_tbs =
+        compute_dl_mcs_tbs(*pdsch_cfg, mcs, prbs.count(), contains_dc, nof_csi_rs_re);
+    if (not mcs_tbs.has_value() or mcs_tbs->mcs != mcs or mcs_tbs->tbs.value() == 0) {
+      return refuse(slot_dl_grant_status::code_rate);
+    }
+    external.mcs_tbs = *mcs_tbs;
+    if (not ue_cc->harqs.has_empty_dl_harqs(harq_utils::harq_mode_t::normal)) {
+      return refuse(slot_dl_grant_status::no_harq_process);
+    }
+    // A HARQ process is not spent on padding: one logical channel of the grant at least is delegated and has data.
+    bool delegated = false;
+    bool has_data  = false;
+    for (unsigned i = 0; i != grant.nof_lcs; ++i) {
+      const lcid_t lcid = uint_to_lcid(grant.lcs[i].lcid);
+      delegated         = delegated or ((u.logical_channels().delegated_dl_lcids() >> grant.lcs[i].lcid) & 1U) != 0;
+      has_data = has_data or (grant.lcs[i].nof_bytes != 0 and u.logical_channels().delegated_pending_bytes(lcid) != 0);
+    }
+    if (not delegated) {
+      return refuse(slot_dl_grant_status::not_delegated);
+    }
+    if (not has_data) {
+      return refuse(slot_dl_grant_status::no_data);
+    }
+  } else {
+    // A retransmission: of the oldest transport block of the external scheduler that waits for one. The grant keeps
+    // its size, its number of layers and its DCI format.
+    for (unsigned h_id = 0, e = ue_cc->harqs.nof_dl_harqs(); h_id != e; ++h_id) {
+      std::optional<dl_harq_process_handle> candidate = ue_cc->harqs.dl_harq(to_harq_id(h_id));
+      if (candidate.has_value() and candidate->has_pending_retx() and
+          candidate->get_grant_params().external_until.valid() and
+          (not h_dl.has_value() or candidate->pdsch_slot() < h_dl->pdsch_slot())) {
+        h_dl = candidate;
+      }
+    }
+    if (not h_dl.has_value()) {
+      return refuse(slot_dl_grant_status::no_retransmission);
+    }
+    const dl_harq_process_handle::grant_params& first     = h_dl->get_grant_params();
+    const unsigned                              dmrs_prbs = calculate_nof_dmrs_per_rb(pdsch_cfg->dmrs);
+    const units::bytes                          tbs       = tbs_calculator_calculate(
+        tbs_calculator_configuration{.nof_symb_sh  = pdsch_cfg->symbols.length(),
+                                                                    .nof_dmrs_prb = dmrs_prbs,
+                                                                    .nof_oh_prb   = pdsch_cfg->nof_oh_prb,
+                                                                    .mcs_descr = pdsch_mcs_get_config(pdsch_cfg->mcs_table, mcs),
+                                                                    .nof_layers       = pdsch_cfg->nof_layers(),
+                                                                    .tb_scaling_field = pdsch_cfg->tb_scaling_field,
+                                                                    .n_prb            = static_cast<unsigned>(prbs.count())});
+    if (tbs != first.tbs or pdsch_cfg->nof_layers() != first.nof_layers or
+        pdsch_cfg->dmrs.num_dmrs_cdm_grps_no_data != first.nof_dmrs_cdm_groups_without_data or
+        first.nof_repetitions != 1 or
+        first.dci_cfg_type != (dci_format == dci_dl_format::f1_1 ? dci_dl_rnti_config_type::c_rnti_f1_1
+                                                                 : dci_dl_rnti_config_type::c_rnti_f1_0)) {
+      return refuse(slot_dl_grant_status::no_retransmission);
+    }
+    external.mcs_tbs = {mcs, first.tbs};
+  }
+
+  // The slot has room for one more PDCCH and one more PDSCH.
+  if (pdsch_alloc.result_builder().dl().dl_pdcchs().full() or pdsch_alloc.result_builder().dl().ue_grants().full() or
+      pdsch_alloc.result_reader().dl().sibs().size() + pdsch_alloc.result_reader().dl().paging_grants().size() +
+              pdsch_alloc.result_reader().dl().rar_grants().size() +
+              pdsch_alloc.result_builder().dl().ue_grants().size() >=
+          expert_cfg.max_pdschs_per_slot) {
+    return refuse(slot_dl_grant_status::no_pdcch);
+  }
+
+  // Allocate the PDCCH, the PUCCH and the HARQ process, which the scheduler of the DU chooses.
+  sched_helper::dl_sched_context params{};
+  params.ss_id                            = ue_ded_ss_id;
+  params.pdsch_td_res_index               = grant.time_resource;
+  params.recommended_mcs                  = mcs;
+  params.dmrs_ports                       = pdsch_cfg->dmrs.dmrs_ports;
+  params.nof_dmrs_cdm_groups_without_data = pdsch_cfg->dmrs.num_dmrs_cdm_grps_no_data;
+  params.restrictions                     = dl_transport_block_restrictions{dl_harq_feedback::enabled};
+  auto setup                              = setup_dl_grant_builder(request.user, params, h_dl);
+  if (not setup.has_value()) {
+    return refuse(setup.error() == dl_alloc_failure_cause::uci_alloc_failed ? slot_dl_grant_status::no_pucch
+                  : setup.error() == dl_alloc_failure_cause::pdcch_alloc_failed
+                      ? slot_dl_grant_status::no_pdcch
+                      : slot_dl_grant_status::no_harq_process);
+  }
+  // The retransmission of the block is left to the external scheduler until some slots after its HARQ-ACK.
+  external.grant          = &grant;
+  external.result         = &result;
+  external.external_until = setup->h_dl.uci_slot() + request.retx_grace_slots;
+  setup->external         = &external;
+
+  result.status         = slot_dl_grant_status::executed;
+  result.harq_id        = static_cast<uint8_t>(setup->h_dl.id());
+  result.retransmission = is_retx ? 1 : 0;
+  result.tbs_bytes      = external.mcs_tbs.tbs.value();
+  set_pdsch_params(setup.value(), vrbs, interleaved);
+  if (is_retx) {
+    // A retransmission carries the bytes of the first transmission.
+    const dl_harq_process_handle::grant_params& first = setup->h_dl.get_grant_params();
+    for (unsigned i = 0; i != grant.nof_lcs; ++i) {
+      for (const auto& lc : first.lc_sched_info) {
+        if (lc.lcid.is_sdu() and lc.lcid.to_lcid() == uint_to_lcid(grant.lcs[i].lcid)) {
+          result.lcs[i].nof_bytes = lc.sched_bytes.value();
+        }
+      }
+    }
+    ues.logical_channel_sys().handle_dl_delegation_activity(u.ue_index);
+  }
+  return vrbs;
+}
+
 expected<ue_cell_grid_allocator::dl_retx_grant_result, dl_alloc_failure_cause>
 ue_cell_grid_allocator::allocate_dl_grant(const ue_retx_dl_grant_request& request) const
 {
@@ -758,21 +1083,24 @@ ue_cell_grid_allocator::allocate_ul_grant(const ue_newtx_ul_grant_request& reque
   if (not sched_ctxt.has_value()) {
     return make_unexpected(alloc_status::skip_ue);
   }
-  if (request.dapp_mcs.has_value()) {
-    sch_mcs_index mcs = *request.dapp_mcs;
-    if (request.dapp_max_mcs.has_value() && mcs > *request.dapp_max_mcs) {
-      mcs = *request.dapp_max_mcs;
+  if (OCUDU_UNLIKELY(request.dapp_overrides != nullptr)) {
+    const ue_newtx_dapp_overrides& ov = *request.dapp_overrides;
+    if (ov.mcs.has_value()) {
+      sch_mcs_index mcs = *ov.mcs;
+      if (ov.max_mcs.has_value() && mcs > *ov.max_mcs) {
+        mcs = *ov.max_mcs;
+      }
+      sched_ctxt->recommended_mcs = mcs;
     }
-    sched_ctxt->recommended_mcs = mcs;
-  }
-  if (request.dapp_prb_limits.has_value()) {
-    sched_ctxt->nof_rb_lims.intersect(*request.dapp_prb_limits);
-    if (sched_ctxt->nof_rb_lims.empty()) {
-      return make_unexpected(alloc_status::skip_ue);
+    if (ov.prb_limits.has_value()) {
+      sched_ctxt->nof_rb_lims.intersect(*ov.prb_limits);
+      if (sched_ctxt->nof_rb_lims.empty()) {
+        return make_unexpected(alloc_status::skip_ue);
+      }
+      sched_ctxt->expected_nof_rbs =
+          std::min(sched_ctxt->expected_nof_rbs, std::max(1u, sched_ctxt->nof_rb_lims.stop() - 1));
+      sched_ctxt->expected_nof_rbs = std::max(sched_ctxt->expected_nof_rbs, sched_ctxt->nof_rb_lims.start());
     }
-    sched_ctxt->expected_nof_rbs =
-        std::min(sched_ctxt->expected_nof_rbs, std::max(1u, sched_ctxt->nof_rb_lims.stop() - 1));
-    sched_ctxt->expected_nof_rbs = std::max(sched_ctxt->expected_nof_rbs, sched_ctxt->nof_rb_lims.start());
   }
 
   // Build the repetition bundle when a repetition row was selected. A bundle that cannot be scheduled in this slot
@@ -802,9 +1130,7 @@ ue_cell_grid_allocator::allocate_ul_grant(const ue_newtx_ul_grant_request& reque
   if (not result.has_value()) {
     return make_unexpected(result.error());
   }
-  result->dapp_prb_assign = request.dapp_prb_assign;
-  result->dapp_prb_pref   = request.dapp_prb_pref;
-  result->dapp_tpc        = request.dapp_tpc;
+  result->dapp_overrides = request.dapp_overrides;
 
   // Add UL grant to list of pending grants and create a newTx UL grant builder.
   ul_grants.push_back(*result);
@@ -1310,8 +1636,8 @@ ue_cell_grid_allocator::set_pusch_params(ul_grant_info& grant, const vrb_interva
 
   // Compute TPC command before computing the nof_prbs adaptation based on PHR; this is because, when the TPC gets
   // computed, the channel state manager will update close-loop power control adjustment.
-  const uint8_t tpc_command = grant.dapp_tpc.has_value()
-                                  ? *grant.dapp_tpc
+  const uint8_t tpc_command = grant.dapp_overrides != nullptr and grant.dapp_overrides->tpc.has_value()
+                                  ? *grant.dapp_overrides->tpc
                                   : ue_cc.get_pusch_power_controller().compute_tpc_command(
                                         pdcch_alloc.slot + cell_cfg.ul_delay(pusch_td_cfg.k2 + ue_cc.ntn_koffset()));
 

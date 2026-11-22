@@ -328,6 +328,14 @@ void logical_channel_system::remove_ue(soa::row_id ue_rid)
   // Disable any slicing, QoS and CE tracking.
   deactivate(ue_rid);
 
+  if (OCUDU_UNLIKELY(nof_dl_delegations != 0)) {
+    // The delegated channels of the UE go with it.
+    if (dl_delegation_context* delegation = find_dl_delegation(ue_index)) {
+      add_dl_delegation_end(*delegation, delegation->lcids, slot_delegation_end_reason::ue_removed);
+      *delegation = dl_delegations[--nof_dl_delegations];
+    }
+  }
+
   // Remove all logical channels.
   auto& ue_ch = ues.row(ue_rid).at<ue_dl_channel_context>();
   for (const auto& [lcid, lc_rid] : ue_ch.channels) {
@@ -421,6 +429,230 @@ void logical_channel_system::configure(soa::row_id ue_rid, logical_channel_confi
 
   refresh_restricted_slices(ue_rid);
   refresh_fallback_pending_data(ue_rid);
+  if (OCUDU_UNLIKELY(nof_dl_delegations != 0)) {
+    drop_removed_dl_delegations(ue_rid);
+  }
+}
+
+uint64_t logical_channel_system::set_dl_delegation(soa::row_id ue_rid, uint64_t lcids)
+{
+  auto                u        = get_ue(ue_rid);
+  const du_ue_index_t ue_index = u.at<ue_config_context>().ue_index;
+  auto&               ue_ch    = u.at<ue_dl_channel_context>();
+
+  // Only a configured data radio bearer is delegated.
+  uint64_t accepted = 0;
+  for (const auto& [lcid, lc_rid] : ue_ch.channels) {
+    if (lcid >= LCID_MIN_DRB and ((lcids >> lcid) & 1U) != 0) {
+      accepted |= uint64_t{1} << lcid;
+    }
+  }
+
+  dl_delegation_context* delegation = find_dl_delegation(ue_index);
+  if (delegation == nullptr) {
+    if (accepted == 0 or nof_dl_delegations == dl_delegations.size()) {
+      return 0;
+    }
+    delegation           = &dl_delegations[nof_dl_delegations++];
+    *delegation          = {};
+    delegation->ue_index = ue_index;
+    delegation->ue_rid   = ue_rid;
+    delegation->release_at.fill(dl_delegation_context::no_deadline);
+    delegation->last_activity = dl_delegation_clock;
+  }
+
+  const uint64_t changed = delegation->lcids ^ accepted;
+  for (const auto& [lcid, lc_rid] : ue_ch.channels) {
+    if (((changed >> lcid) & 1U) == 0) {
+      continue;
+    }
+    auto&          buf_st = lc_mapper.dl_buf_st(lc_rid);
+    const unsigned prev   = buf_st.value();
+    // A channel that becomes delegated hands its buffer state over; a released one takes the held state back.
+    const unsigned next = ((accepted >> lcid) & 1U) != 0 ? 0 : delegation->held_bytes[lcid];
+    if (next == 0) {
+      delegation->held_bytes[lcid] = prev;
+    }
+    buf_st = units::bytes{next};
+    on_single_channel_buf_st_update(u, lc_mapper.dl_slice_id(lc_rid), next, prev);
+  }
+  delegation->lcids = accepted;
+  if (accepted == 0) {
+    *delegation = dl_delegations[--nof_dl_delegations];
+  }
+  return accepted;
+}
+
+bool logical_channel_system::can_delegate_dl(soa::row_id ue_rid, uint64_t lcids) const
+{
+  uint64_t delegable = 0;
+  for (const auto& [lcid, lc_rid] : get_ue(ue_rid).at<ue_dl_channel_context>().channels) {
+    if (lcid >= LCID_MIN_DRB) {
+      delegable |= uint64_t{1} << lcid;
+    }
+  }
+  return (lcids & ~delegable) == 0;
+}
+
+void logical_channel_system::change_dl_delegation(soa::row_id     ue_rid,
+                                                  du_cell_index_t cell_index,
+                                                  slot_point      sl_tx,
+                                                  uint64_t        add,
+                                                  uint64_t        release,
+                                                  uint32_t        validity_slots,
+                                                  uint32_t        watchdog_slots)
+{
+  sync_dl_delegation_clock(sl_tx);
+  const du_ue_index_t          ue_index = get_ue(ue_rid).at<ue_config_context>().ue_index;
+  const dl_delegation_context* previous = find_dl_delegation(ue_index);
+  const uint64_t               wanted   = ((previous != nullptr ? previous->lcids : 0) | add) & ~release;
+  if (set_dl_delegation(ue_rid, wanted) == 0) {
+    // The UE holds no delegated channel, and no entry.
+    return;
+  }
+  dl_delegation_context& delegation = *find_dl_delegation(ue_index);
+  delegation.cell_index             = cell_index;
+  for (unsigned lcid = LCID_MIN_DRB; lcid != MAX_NOF_RB_LCIDS; ++lcid) {
+    if (((add >> lcid) & 1U) != 0) {
+      // A channel that is added anew takes the validity of this change, also when it was delegated before.
+      delegation.release_at[lcid] =
+          validity_slots != 0 ? dl_delegation_clock + validity_slots : dl_delegation_context::no_deadline;
+    }
+  }
+  if (add != 0) {
+    delegation.watchdog_slots = watchdog_slots;
+    delegation.last_activity  = dl_delegation_clock;
+  }
+  refresh_dl_delegation_deadline(delegation);
+}
+
+void logical_channel_system::refresh_dl_delegation_deadline(dl_delegation_context& delegation)
+{
+  uint64_t deadline = delegation.watchdog_slots != 0 ? delegation.last_activity + delegation.watchdog_slots
+                                                     : dl_delegation_context::no_deadline;
+  for (unsigned lcid = LCID_MIN_DRB; lcid != MAX_NOF_RB_LCIDS; ++lcid) {
+    if (((delegation.lcids >> lcid) & 1U) != 0) {
+      deadline = std::min(deadline, delegation.release_at[lcid]);
+    }
+  }
+  delegation.next_deadline = deadline;
+}
+
+void logical_channel_system::sync_dl_delegation_clock(slot_point sl_tx)
+{
+  if (dl_delegation_slot.valid() and dl_delegation_slot == sl_tx) {
+    return;
+  }
+  // The clock matters while a channel is delegated, and the scheduler then moves it every slot. A slot that does not
+  // lie ahead of the last one is a first slot after a time without delegations.
+  const int advance = dl_delegation_slot.valid() and nof_dl_delegations != 0 ? sl_tx - dl_delegation_slot : 1;
+  dl_delegation_clock += advance > 0 ? advance : 1;
+  dl_delegation_slot = sl_tx;
+}
+
+void logical_channel_system::advance_dl_delegations(slot_point sl_tx)
+{
+  sync_dl_delegation_clock(sl_tx);
+  // The end of a delegation moves the last entry into the freed one, thus an entry is looked at again after an end.
+  for (unsigned i = 0; i < nof_dl_delegations;) {
+    dl_delegation_context& delegation = dl_delegations[i];
+    if (OCUDU_LIKELY(dl_delegation_clock < delegation.next_deadline)) {
+      ++i;
+      continue;
+    }
+    const du_ue_index_t ue_index = delegation.ue_index;
+    uint64_t            ended    = 0;
+    auto                reason   = slot_delegation_end_reason::validity_expired;
+    if (delegation.watchdog_slots != 0 and
+        dl_delegation_clock >= delegation.last_activity + delegation.watchdog_slots) {
+      ended  = delegation.lcids;
+      reason = slot_delegation_end_reason::watchdog;
+    } else {
+      for (unsigned lcid = LCID_MIN_DRB; lcid != MAX_NOF_RB_LCIDS; ++lcid) {
+        if (((delegation.lcids >> lcid) & 1U) != 0 and dl_delegation_clock >= delegation.release_at[lcid]) {
+          ended |= uint64_t{1} << lcid;
+        }
+      }
+    }
+    add_dl_delegation_end(delegation, ended, reason);
+    if (set_dl_delegation(delegation.ue_rid, delegation.lcids & ~ended) != 0) {
+      refresh_dl_delegation_deadline(*find_dl_delegation(ue_index));
+      ++i;
+    }
+  }
+}
+
+void logical_channel_system::add_dl_delegation_end(const dl_delegation_context& delegation,
+                                                   uint64_t                     lcids,
+                                                   slot_delegation_end_reason   reason)
+{
+  if (lcids == 0) {
+    return;
+  }
+  if (nof_dl_delegation_ends == dl_delegation_end_list.size()) {
+    ++nof_dropped_dl_delegation_ends;
+    return;
+  }
+  dl_delegation_end& out = dl_delegation_end_list[nof_dl_delegation_ends++];
+  out.cell_index         = delegation.cell_index;
+  out.end                = {};
+  out.end.ue_index       = static_cast<uint16_t>(delegation.ue_index);
+  out.end.reason         = reason;
+  out.end.dl_lcids       = lcids;
+}
+
+unsigned logical_channel_system::allocate_delegated_mac_sdu(soa::row_id     ue_rid,
+                                                            dl_msg_lc_info& subpdu,
+                                                            lcid_t          lcid,
+                                                            unsigned        sdu_bytes,
+                                                            unsigned        rem_bytes)
+{
+  dl_delegation_context* delegation = find_dl_delegation(get_ue(ue_rid).at<ue_config_context>().ue_index);
+  if (delegation == nullptr or ((delegation->lcids >> lcid) & 1U) == 0) {
+    return 0;
+  }
+  // The grant gives the channel no more than the RLC entity reported, and the transport block no more than it has.
+  unsigned sdu_size = std::min(sdu_bytes, delegation->held_bytes[lcid]);
+  if (sdu_size == 0 or rem_bytes <= MIN_MAC_SDU_SUBHEADER_SIZE) {
+    return 0;
+  }
+  unsigned alloc_bytes = get_mac_sdu_required_bytes(sdu_size);
+  if (alloc_bytes > rem_bytes) {
+    alloc_bytes = rem_bytes;
+    if (alloc_bytes == MAC_SDU_SUBHEADER_LENGTH_THRES + MIN_MAC_SDU_SUBHEADER_SIZE) {
+      // Avoid the combination of MAC subPDU and subheader size that does not exist.
+      --alloc_bytes;
+    }
+    sdu_size = get_mac_sdu_size(alloc_bytes);
+  }
+  if (sdu_size == 0) {
+    return 0;
+  }
+  // The RLC entity reports its buffer anew once the MAC has pulled the PDU.
+  delegation->held_bytes[lcid] -= std::min(sdu_size, delegation->held_bytes[lcid]);
+  subpdu.lcid        = lcid;
+  subpdu.sched_bytes = sdu_size;
+  return alloc_bytes;
+}
+
+void logical_channel_system::drop_removed_dl_delegations(soa::row_id ue_rid)
+{
+  auto                   u          = get_ue(ue_rid);
+  dl_delegation_context* delegation = find_dl_delegation(u.at<ue_config_context>().ue_index);
+  if (delegation == nullptr) {
+    return;
+  }
+  uint64_t configured = 0;
+  for (const auto& [lcid, lc_rid] : u.at<ue_dl_channel_context>().channels) {
+    configured |= uint64_t{1} << lcid;
+  }
+  add_dl_delegation_end(*delegation, delegation->lcids & ~configured, slot_delegation_end_reason::reconfigured);
+  delegation->lcids &= configured;
+  if (delegation->lcids == 0) {
+    *delegation = dl_delegations[--nof_dl_delegations];
+  } else {
+    refresh_dl_delegation_deadline(*delegation);
+  }
 }
 
 void logical_channel_system::refresh_fallback_pending_data(soa::row_id ue_rid)
@@ -671,9 +903,18 @@ void logical_channel_system::handle_dl_buffer_status_indication(soa::row_id ue_r
     return;
   }
 
-  soa::row_id lc_rid      = ue_ch.channels.at(lcid);
-  auto&       buf_st      = lc_mapper.dl_buf_st(lc_rid);
-  auto        prev_buf_st = buf_st.value();
+  soa::row_id lc_rid = ue_ch.channels.at(lcid);
+  if (OCUDU_UNLIKELY(nof_dl_delegations != 0)) {
+    // A delegated channel keeps a zero buffer state in the scheduler; what the RLC reports waits for the release.
+    dl_delegation_context* delegation = find_dl_delegation(u.at<ue_config_context>().ue_index);
+    if (delegation != nullptr and ((delegation->lcids >> lcid) & 1U) != 0) {
+      delegation->held_bytes[lcid] = std::min(buffer_status, max_buffer_status);
+      lc_mapper.hol_toa(lc_rid)    = hol_toa;
+      return;
+    }
+  }
+  auto& buf_st      = lc_mapper.dl_buf_st(lc_rid);
+  auto  prev_buf_st = buf_st.value();
 
   // Update LC buffer status.
   buf_st                    = units::bytes{std::min(buffer_status, max_buffer_status)};

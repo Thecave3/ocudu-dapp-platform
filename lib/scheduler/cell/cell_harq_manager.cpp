@@ -991,8 +991,9 @@ void dl_harq_process_handle::save_grant_params(const dl_harq_alloc_context& ctx,
                  "Number of PDSCH repetitions cannot change during HARQ retxs");
     ocudu_assert(prev_params.is_fallback == ctx.is_fallback, "Fallback state cannot change across DL HARQ retxs");
   }
-  prev_params.mcs_table   = pdsch.mcs_table;
-  prev_params.mcs         = cw.mcs_index;
+  prev_params.external_until = ctx.external_until;
+  prev_params.mcs_table      = pdsch.mcs_table;
+  prev_params.mcs            = cw.mcs_index;
   prev_params.rbs         = pdsch.rbs;
   prev_params.nof_symbols = pdsch.symbols.length();
   prev_params.dmrs_ports  = pdsch.dmrs.dmrs_ports;

@@ -97,6 +97,9 @@ void ue_repository::slot_indication(slot_point sl_tx)
 
   // Update state of existing UEs.
   lc_ch_sys.slot_indication();
+  if (OCUDU_UNLIKELY(lc_ch_sys.has_dl_delegation_work())) {
+    lc_ch_sys.advance_dl_delegations(sl_tx);
+  }
   ta_mgr_sys.slot_indication(sl_tx);
   for (auto& u : ues) {
     u.slot_indication(sl_tx);

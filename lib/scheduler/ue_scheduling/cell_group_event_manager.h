@@ -51,6 +51,8 @@ public:
   bool handle_ue_config_applied(du_ue_index_t ue_idx) override;
   bool handle_ue_deactivation_request(du_ue_index_t ue_idx) override;
   unsigned apply_slice_allocation(const slice_allocation_actuation& allocation) override;
+  bool
+  apply_lc_delegation(const lc_delegation_actuation& delegation, slot_point sl_tx, uint32_t validity_slots) override;
 
   // cell_group_ue_indication_handler methods.
   bool handle_ul_bsr_indication(const ul_bsr_indication_message& bsr) override;

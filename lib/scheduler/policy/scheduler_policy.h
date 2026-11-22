@@ -32,6 +32,22 @@ const ue_sched_priority lowest_sched_priority = forbid_sched_priority + std::num
 /// Maximum priority possible
 constexpr ue_sched_priority max_sched_priority = std::numeric_limits<ue_sched_priority>::max();
 
+/// Overrides that a dApp policy sets on the newTx grant of a UE candidate.
+struct ue_newtx_dapp_overrides {
+  std::optional<sch_mcs_index> mcs;
+  std::optional<sch_mcs_index> max_mcs;
+  /// Minimum and maximum number of PRBs.
+  std::optional<interval<unsigned>> prb_limits;
+  /// PRBs that the grant must take.
+  std::optional<vrb_interval> prb_assign;
+  /// PRBs that the grant prefers.
+  std::optional<vrb_interval> prb_pref;
+  /// TPC command, from 0 to 3.
+  std::optional<uint8_t> tpc;
+  /// Number of DL layers.
+  std::optional<uint8_t> layers;
+};
+
 /// UE candidate for DL or UL scheduling.
 struct ue_newtx_candidate {
   const slice_ue*   ue;
@@ -41,19 +57,9 @@ struct ue_newtx_candidate {
   dl_transport_block_restrictions dl_restrictions;
   /// Restrictions the grant satisfies, as selected for the pending bytes. Open for a DL candidate.
   ul_grant_restrictions ul_restrictions;
-
-  /// Optional Class-B overrides (nullopt = use host baseline path).
-  std::optional<sch_mcs_index>      dapp_mcs;
-  std::optional<sch_mcs_index>      dapp_max_mcs;
-  /// Minimum and maximum number of PRBs.
-  std::optional<interval<unsigned>> dapp_prb_limits;
-  /// PRBs that the grant must take.
-  std::optional<vrb_interval> dapp_prb_assign;
-  /// PRBs that the grant prefers.
-  std::optional<vrb_interval> dapp_prb_pref;
-  /// TPC command, from 0 to 3.
-  std::optional<uint8_t> dapp_tpc;
-  std::optional<uint8_t> dapp_layers;
+  /// Class-B overrides of the grant, or null when the host policy decides alone. The policy that sets them keeps them
+  /// unchanged until the newTx grants of the slice are allocated.
+  const ue_newtx_dapp_overrides* dapp_overrides = nullptr;
 };
 
 /// Interface of data scheduler that is used to allocate UE DL and UL grants in a given slot

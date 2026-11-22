@@ -186,6 +186,21 @@ void intra_slice_scheduler::slot_indication(slot_point sl_tx, unsigned nof_ran_s
   pdcch_cce_budget.slot_indication(sl_tx, has_pending_ul(ues, cell_harqs, cell_alloc.cfg, nof_ran_slices));
 }
 
+void intra_slice_scheduler::allocate_external_dl_grant(const slice_ue&       u,
+                                                       const slot_dl_grant&  grant,
+                                                       unsigned              retx_grace_slots,
+                                                       slot_dl_grant_result& result)
+{
+  // The PDSCH of the grant lies in the slot of its PDCCH. The slices compute the RBs that are left once they run.
+  if (dl_attempts_count >= expert_cfg.max_pdcch_alloc_attempts_per_slot) {
+    result.status = slot_dl_grant_status::no_pdcch;
+    return;
+  }
+  ++dl_attempts_count;
+  static_cast<void>(
+      ue_alloc.allocate_dl_grant(ue_external_dl_grant_request{u, pdcch_slot, grant, retx_grace_slots}, result));
+}
+
 void intra_slice_scheduler::post_process_results()
 {
   ue_alloc.post_process_results();
@@ -321,6 +336,13 @@ unsigned intra_slice_scheduler::schedule_dl_retx_candidates(dl_ran_slice_candida
     }
     const slice_ue& u = slice_ues[h.ue_index()];
     if (not can_allocate_pdsch(u, u.get_cc())) {
+      continue;
+    }
+    // A transport block that an external scheduler granted is left to that scheduler for some slots after its
+    // HARQ-ACK, while the UE has delegated logical channels. After them the DU retransmits it, as any other.
+    if (const slot_point external_until = h.get_grant_params().external_until;
+        OCUDU_UNLIKELY(external_until.valid()) and pdsch_slot < external_until and
+        ues[h.ue_index()].logical_channels().delegated_dl_lcids() != 0) {
       continue;
     }
 
@@ -534,18 +556,13 @@ unsigned intra_slice_scheduler::schedule_dl_newtx_candidates(dl_ran_slice_candid
     }
 
     // Create DL grant builder.
-    ue_newtx_dl_grant_request dl_req{.user                 = *ue_candidate.ue,
-                                     .pdsch_slot           = pdsch_slot,
-                                     .pending_bytes        = ue_candidate.pending_bytes,
-                                     .interleaving_enabled = enable_pdsch_interleaving,
-                                     .restrictions         = ue_candidate.dl_restrictions};
-    dl_req.dapp_mcs        = ue_candidate.dapp_mcs;
-    dl_req.dapp_max_mcs    = ue_candidate.dapp_max_mcs;
-    dl_req.dapp_prb_limits = ue_candidate.dapp_prb_limits;
-    dl_req.dapp_prb_assign = ue_candidate.dapp_prb_assign;
-    dl_req.dapp_prb_pref   = ue_candidate.dapp_prb_pref;
-    dl_req.dapp_layers     = ue_candidate.dapp_layers;
-    auto result            = ue_alloc.allocate_dl_grant(dl_req);
+    const ue_newtx_dl_grant_request request{.user                 = *ue_candidate.ue,
+                                            .pdsch_slot           = pdsch_slot,
+                                            .pending_bytes        = ue_candidate.pending_bytes,
+                                            .interleaving_enabled = enable_pdsch_interleaving,
+                                            .restrictions         = ue_candidate.dl_restrictions,
+                                            .dapp_overrides       = ue_candidate.dapp_overrides};
+    auto                            result = ue_alloc.allocate_dl_grant(request);
 
     if (result.has_value()) {
       // Allocation was successful. Move grant builder to list of pending newTx grants.
@@ -707,19 +724,13 @@ unsigned intra_slice_scheduler::schedule_ul_newtx_candidates(ul_ran_slice_candid
     // Create UL grant builder.
     // NOTE: the symbols passed to the grant are the symbols that are available for PUSCH and for which the used VRBs
     // have been computed.
-    ue_newtx_ul_grant_request ul_req{.user            = *ue_candidate.ue,
-                                     .pusch_slot      = pusch_slot,
-                                     .pending_bytes   = ue_candidate.pending_bytes,
-                                     .allowed_symbols = ofdm_symbol_range{0, min_srs_symbol},
-                                     .restrictions    = ue_candidate.ul_restrictions};
-    ul_req.dapp_mcs        = ue_candidate.dapp_mcs;
-    ul_req.dapp_max_mcs    = ue_candidate.dapp_max_mcs;
-    ul_req.dapp_prb_limits = ue_candidate.dapp_prb_limits;
-    ul_req.dapp_prb_assign = ue_candidate.dapp_prb_assign;
-    ul_req.dapp_prb_pref   = ue_candidate.dapp_prb_pref;
-    ul_req.dapp_tpc        = ue_candidate.dapp_tpc;
-    ul_req.dapp_layers     = ue_candidate.dapp_layers;
-    auto result            = ue_alloc.allocate_ul_grant(ul_req);
+    auto result =
+        ue_alloc.allocate_ul_grant(ue_newtx_ul_grant_request{.user            = *ue_candidate.ue,
+                                                             .pusch_slot      = pusch_slot,
+                                                             .pending_bytes   = ue_candidate.pending_bytes,
+                                                             .allowed_symbols = ofdm_symbol_range{0, min_srs_symbol},
+                                                             .restrictions    = ue_candidate.ul_restrictions,
+                                                             .dapp_overrides  = ue_candidate.dapp_overrides});
 
     if (result.has_value()) {
       // Allocation was successful. Move grant builder to list of pending newTx grants.

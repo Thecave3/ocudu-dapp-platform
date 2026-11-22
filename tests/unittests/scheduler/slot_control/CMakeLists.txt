@@ -6,6 +6,7 @@ target_link_libraries(slot_cell_control_test ocudu_slot_control ocudu_support oc
 gtest_discover_tests(slot_cell_control_test PROPERTIES LABELS "tsan")
 
 add_executable(scheduler_slot_control_test scheduler_slot_snapshot_test.cpp scheduler_slot_mailbox_test.cpp
+        scheduler_lc_delegation_test.cpp scheduler_dl_grant_test.cpp
         scheduler_lower_layers_snapshot_test.cpp scheduler_seams_test.cpp)
 target_link_libraries(scheduler_slot_control_test
         ocudu_sched

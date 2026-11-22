@@ -294,6 +294,136 @@ TEST_F(single_ue_dl_logical_channel_system_test, deactivate_ue)
   ASSERT_FALSE(ue_lchs.has_dl_pending_bytes());
 }
 
+TEST_F(single_ue_dl_logical_channel_system_test, delegated_channel_shows_no_pending_bytes_until_it_is_released)
+{
+  static constexpr uint64_t drb_mask = uint64_t{1} << LCID_MIN_DRB;
+  ue_lchs.set_lcid_ran_slice(LCID_MIN_DRB, ran_slice_id_t{1});
+  ue_lchs.handle_dl_buffer_status_indication(LCID_MIN_DRB, 1000);
+  ue_lchs.handle_dl_buffer_status_indication(LCID_SRB1, 50);
+  ASSERT_TRUE(lch_system.get_ues_with_dl_pending_data(ran_slice_id_t{1}).test(0));
+  ASSERT_EQ(ue_lchs.delegated_dl_lcids(), 0U);
+  ASSERT_EQ(ue_lchs.delegated_pending_bytes(LCID_MIN_DRB), 0U);
+
+  // The buffer state of the channel leaves the view of the scheduler, with its share of the slice.
+  ASSERT_EQ(ue_lchs.set_delegated_dl_lcids(drb_mask), drb_mask);
+  EXPECT_EQ(lch_system.nof_dl_delegated_ues(), 1U);
+  EXPECT_EQ(ue_lchs.delegated_dl_lcids(), drb_mask);
+  EXPECT_FALSE(ue_lchs.has_pending_bytes(LCID_MIN_DRB));
+  EXPECT_EQ(ue_lchs.pending_bytes(LCID_MIN_DRB), 0U);
+  EXPECT_EQ(ue_lchs.dl_pending_bytes(ran_slice_id_t{1}), 0U);
+  EXPECT_FALSE(lch_system.get_ues_with_dl_pending_data(ran_slice_id_t{1}).test(0));
+  EXPECT_EQ(ue_lchs.delegated_pending_bytes(LCID_MIN_DRB), get_mac_sdu_required_bytes(1000));
+  EXPECT_EQ(ue_lchs.pending_bytes(LCID_SRB1), get_mac_sdu_required_bytes(50));
+  dl_msg_lc_info subpdu;
+  EXPECT_EQ(ue_lchs.allocate_mac_sdu(subpdu, 500, LCID_MIN_DRB), 0U);
+  assert_ue_lch_valid(ue_lchs);
+
+  // What the RLC reports meanwhile is held, not scheduled.
+  ue_lchs.handle_dl_buffer_status_indication(LCID_MIN_DRB, 3000);
+  EXPECT_FALSE(ue_lchs.has_pending_bytes(LCID_MIN_DRB));
+  EXPECT_EQ(ue_lchs.delegated_pending_bytes(LCID_MIN_DRB), get_mac_sdu_required_bytes(3000));
+  assert_ue_lch_valid(ue_lchs);
+
+  // The release hands the last reported state back.
+  ASSERT_EQ(ue_lchs.set_delegated_dl_lcids(0), 0U);
+  EXPECT_EQ(lch_system.nof_dl_delegated_ues(), 0U);
+  EXPECT_EQ(ue_lchs.pending_bytes(LCID_MIN_DRB), get_mac_sdu_required_bytes(3000));
+  EXPECT_EQ(ue_lchs.dl_pending_bytes(ran_slice_id_t{1}), get_mac_sdu_required_bytes(3000));
+  EXPECT_TRUE(lch_system.get_ues_with_dl_pending_data(ran_slice_id_t{1}).test(0));
+  EXPECT_EQ(ue_lchs.delegated_pending_bytes(LCID_MIN_DRB), 0U);
+  assert_ue_lch_valid(ue_lchs);
+}
+
+TEST_F(single_ue_dl_logical_channel_system_test, only_configured_data_radio_bearers_are_delegated)
+{
+  static constexpr uint64_t drb_mask = uint64_t{1} << LCID_MIN_DRB;
+  ue_lchs.handle_dl_buffer_status_indication(LCID_SRB1, 50);
+
+  // SRB0, SRB1 and an LCID that is not configured are left out.
+  EXPECT_EQ(ue_lchs.set_delegated_dl_lcids(0x3U | (uint64_t{1} << 9U)), 0U);
+  EXPECT_EQ(lch_system.nof_dl_delegated_ues(), 0U);
+  EXPECT_EQ(ue_lchs.set_delegated_dl_lcids(0x3U | drb_mask), drb_mask);
+  EXPECT_EQ(ue_lchs.pending_bytes(LCID_SRB1), get_mac_sdu_required_bytes(50));
+  EXPECT_TRUE(ue_lchs.has_fallback_dl_pending_bytes());
+}
+
+TEST_F(single_ue_dl_logical_channel_system_test, delegation_ends_with_the_channel_or_the_ue)
+{
+  static constexpr uint64_t drb_mask = uint64_t{1} << LCID_MIN_DRB;
+  ue_lchs.handle_dl_buffer_status_indication(LCID_MIN_DRB, 1000);
+  ASSERT_EQ(ue_lchs.set_delegated_dl_lcids(drb_mask), drb_mask);
+
+  // A reconfiguration that removes the bearer ends its delegation; the bearer added again starts as any other.
+  ue_lchs.configure(create_lcid_config(std::vector<lcid_t>{LCID_SRB0, LCID_SRB1}));
+  EXPECT_EQ(lch_system.nof_dl_delegated_ues(), 0U);
+  ASSERT_EQ(lch_system.dl_delegation_ends().size(), 1U);
+  EXPECT_EQ(lch_system.dl_delegation_ends()[0].end.reason, slot_delegation_end_reason::reconfigured);
+  EXPECT_EQ(lch_system.dl_delegation_ends()[0].end.dl_lcids, drb_mask);
+  EXPECT_TRUE(lch_system.has_dl_delegation_work());
+  lch_system.clear_dl_delegation_ends();
+  EXPECT_FALSE(lch_system.has_dl_delegation_work());
+  ue_lchs.configure(create_lcid_config(lcids));
+  ue_lchs.handle_dl_buffer_status_indication(LCID_MIN_DRB, 700);
+  EXPECT_EQ(ue_lchs.pending_bytes(LCID_MIN_DRB), get_mac_sdu_required_bytes(700));
+
+  // So does the removal of the UE: a UE that takes its index has no delegated channel.
+  ASSERT_EQ(ue_lchs.set_delegated_dl_lcids(drb_mask), drb_mask);
+  ue_lchs.reset();
+  EXPECT_EQ(lch_system.nof_dl_delegated_ues(), 0U);
+  ue_lchs = lch_system.create_ue(to_du_ue_index(0), subcarrier_spacing::kHz30, create_lcid_config(lcids));
+  ue_lchs.handle_dl_buffer_status_indication(LCID_MIN_DRB, 400);
+  EXPECT_EQ(ue_lchs.delegated_dl_lcids(), 0U);
+  EXPECT_EQ(ue_lchs.pending_bytes(LCID_MIN_DRB), get_mac_sdu_required_bytes(400));
+}
+
+TEST_F(single_ue_dl_logical_channel_system_test, delegated_channels_return_at_their_own_deadlines)
+{
+  static constexpr uint64_t first_mask  = uint64_t{1} << LCID_MIN_DRB;
+  static constexpr uint64_t second_mask = uint64_t{1} << (LCID_MIN_DRB + 1U);
+  // The UE gets a second data radio bearer.
+  ue_lchs.configure(
+      create_lcid_config(std::vector<lcid_t>{LCID_SRB0, LCID_SRB1, LCID_MIN_DRB, uint_to_lcid(LCID_MIN_DRB + 1U)}));
+  const du_cell_index_t cell = to_du_cell_index(0);
+  slot_point            slot{subcarrier_spacing::kHz30, 100};
+
+  ASSERT_TRUE(ue_lchs.can_delegate_dl_lcids(first_mask | second_mask));
+  ASSERT_FALSE(ue_lchs.can_delegate_dl_lcids(uint64_t{1} << LCID_SRB1));
+  ASSERT_FALSE(ue_lchs.can_delegate_dl_lcids(uint64_t{1} << 30U));
+
+  // The first bearer for 5 slots, the second one three slots later for 10 slots.
+  ue_lchs.change_delegated_dl_lcids(cell, slot, first_mask, 0, 5, 0);
+  lch_system.advance_dl_delegations(slot);
+  for (unsigned i = 1; i != 20; ++i) {
+    ++slot;
+    if (i == 3) {
+      ue_lchs.change_delegated_dl_lcids(cell, slot, second_mask, 0, 10, 0);
+    }
+    lch_system.advance_dl_delegations(slot);
+    const uint64_t expected = (i < 5 ? first_mask : 0) | (i >= 3 and i < 13 ? second_mask : 0);
+    EXPECT_EQ(ue_lchs.delegated_dl_lcids(), expected) << "slot " << i;
+  }
+  ASSERT_EQ(lch_system.dl_delegation_ends().size(), 2U);
+  EXPECT_EQ(lch_system.dl_delegation_ends()[0].end.dl_lcids, first_mask);
+  EXPECT_EQ(lch_system.dl_delegation_ends()[1].end.dl_lcids, second_mask);
+  EXPECT_EQ(lch_system.dl_delegation_ends()[1].end.reason, slot_delegation_end_reason::validity_expired);
+  lch_system.clear_dl_delegation_ends();
+
+  // The watchdog time restarts with the activity of the external scheduler and then ends every channel of the UE.
+  ue_lchs.change_delegated_dl_lcids(cell, slot, first_mask | second_mask, 0, 0, 4);
+  for (unsigned i = 1; i != 12; ++i) {
+    ++slot;
+    lch_system.advance_dl_delegations(slot);
+    if (i == 3) {
+      lch_system.handle_dl_delegation_activity(to_du_ue_index(0));
+    }
+    EXPECT_EQ(ue_lchs.delegated_dl_lcids(), i < 7 ? first_mask | second_mask : 0) << "slot " << i;
+  }
+  ASSERT_EQ(lch_system.dl_delegation_ends().size(), 1U);
+  EXPECT_EQ(lch_system.dl_delegation_ends()[0].end.reason, slot_delegation_end_reason::watchdog);
+  EXPECT_EQ(lch_system.dl_delegation_ends()[0].end.dl_lcids, first_mask | second_mask);
+  assert_ue_lch_valid(ue_lchs);
+}
+
 TEST_F(single_ue_dl_logical_channel_system_test, total_pending_bytes_equal_sum_of_logical_channel_pending_bytes)
 {
   std::vector<unsigned> buf_st_inds;

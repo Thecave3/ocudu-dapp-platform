@@ -52,16 +52,6 @@ ocudu_dapp_radio_time_v1 to_radio_time(slot_point slot) noexcept
           0};
 }
 
-struct committed_intent_overrides {
-  std::optional<sch_mcs_index>      mcs;
-  std::optional<sch_mcs_index>      max_mcs;
-  std::optional<interval<unsigned>> prb_limits;
-  std::optional<vrb_interval>       prb_assign;
-  std::optional<vrb_interval>       prb_pref;
-  std::optional<uint8_t>            tpc;
-  std::optional<uint8_t>            layers;
-};
-
 /// Directional served-rate history owned by the Class-B boundary rather than a
 /// particular fallback policy. This keeps the feature available with both the
 /// time-QoS and round-robin host schedulers.
@@ -194,7 +184,7 @@ struct scheduler_workspace {
   std::vector<ocudu_dapp_scheduler_intent_v1>    intents;
   std::vector<ue_sched_priority>                 priorities;
   std::vector<uint8_t>                           seen;
-  std::vector<committed_intent_overrides>        overrides;
+  std::vector<ue_newtx_dapp_overrides>           overrides;
   std::vector<uint8_t>                           requested_avoidance;
   std::vector<uint8_t>                           reserved_avoidance;
   std::vector<uint8_t>                           committed_avoidance;
@@ -462,13 +452,7 @@ private:
         return;
       }
       // Clear any stale Class-B overrides before this invocation.
-      candidates[index].dapp_mcs.reset();
-      candidates[index].dapp_max_mcs.reset();
-      candidates[index].dapp_prb_limits.reset();
-      candidates[index].dapp_prb_assign.reset();
-      candidates[index].dapp_prb_pref.reset();
-      candidates[index].dapp_tpc.reset();
-      candidates[index].dapp_layers.reset();
+      candidates[index].dapp_overrides = nullptr;
       workspace->overrides[index] = {};
 
       auto& feature                 = workspace->candidates[index];
@@ -729,15 +713,8 @@ private:
     }
     const uint64_t commit_start = monotonic_now_ns();
     for (uint32_t index = 0; index != candidates.size(); ++index) {
-      candidates[index].priority        = workspace->priorities[index];
-      const auto& ov                    = workspace->overrides[index];
-      candidates[index].dapp_mcs        = ov.mcs;
-      candidates[index].dapp_max_mcs    = ov.max_mcs;
-      candidates[index].dapp_prb_limits = ov.prb_limits;
-      candidates[index].dapp_prb_assign = ov.prb_assign;
-      candidates[index].dapp_prb_pref   = ov.prb_pref;
-      candidates[index].dapp_tpc        = ov.tpc;
-      candidates[index].dapp_layers     = ov.layers;
+      candidates[index].priority       = workspace->priorities[index];
+      candidates[index].dapp_overrides = &workspace->overrides[index];
     }
     if ((output.flags & OCUDU_DAPP_SCHEDULER_OUTPUT_AVOID_PRB_MASK_V1) != 0) {
       for (uint32_t prb = 0; prb != workspace->requested_avoidance.size(); ++prb) {
@@ -750,13 +727,7 @@ private:
     if (elapsed_ns(boundary_start_ns, commit_end) > static_cast<uint64_t>(deadline.count())) {
       for (uint32_t index = 0; index != candidates.size(); ++index) {
         candidates[index].priority = workspace->candidates[index].conventional_priority;
-        candidates[index].dapp_mcs.reset();
-        candidates[index].dapp_max_mcs.reset();
-        candidates[index].dapp_prb_limits.reset();
-        candidates[index].dapp_prb_assign.reset();
-        candidates[index].dapp_prb_pref.reset();
-        candidates[index].dapp_tpc.reset();
-        candidates[index].dapp_layers.reset();
+        candidates[index].dapp_overrides = nullptr;
       }
       accepted_avoidance_slot.clear();
       if (direction == OCUDU_DAPP_SCHEDULER_UL_V1) {

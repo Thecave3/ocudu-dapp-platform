@@ -43,6 +43,14 @@ public:
   /// Applies the RB limits of a slice allocation to the slices of the cell.
   /// \return The number of entries of the allocation that match a slice of the cell.
   virtual unsigned apply_slice_allocation(const slice_allocation_actuation& allocation) = 0;
+
+  /// \brief Applies a delegation of DL logical channels to the UEs whose primary cell is this cell, in full or not at
+  /// all.
+  /// \param[in] sl_tx          Slot that the scheduler decides.
+  /// \param[in] validity_slots Slots after which the channels that the delegation adds return to the DU, or zero.
+  /// \return False if the delegation names a UE or a channel that cannot be delegated. Nothing is then applied.
+  virtual bool
+  apply_lc_delegation(const lc_delegation_actuation& delegation, slot_point sl_tx, uint32_t validity_slots) = 0;
 };
 
 /// \brief Interface used to apply to a cell group the UE indications that a cell dispatched, and the outcomes that a

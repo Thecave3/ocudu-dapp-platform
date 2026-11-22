@@ -15,11 +15,13 @@
 #include "ocudu/adt/noop_functor.h"
 #include "ocudu/ran/resource_allocation/rb_interval.h"
 #include "ocudu/ran/sch/sch_mcs.h"
+#include "ocudu/scheduler/slot_control/slot_lc_control.h"
 #include <optional>
 
 namespace ocudu {
 
 struct scheduler_ue_expert_config;
+struct ue_newtx_dapp_overrides;
 
 /// Request to reserve space for control channels of a DL grant.
 struct ue_newtx_dl_grant_request {
@@ -33,13 +35,8 @@ struct ue_newtx_dl_grant_request {
   bool interleaving_enabled;
   /// Restrictions the transport block carries, as selected for the pending bytes.
   dl_transport_block_restrictions restrictions;
-  /// Optional Class-B overrides.
-  std::optional<sch_mcs_index>      dapp_mcs;
-  std::optional<sch_mcs_index>      dapp_max_mcs;
-  std::optional<interval<unsigned>> dapp_prb_limits;
-  std::optional<vrb_interval>       dapp_prb_assign;
-  std::optional<vrb_interval>       dapp_prb_pref;
-  std::optional<uint8_t>            dapp_layers;
+  /// Class-B overrides of the grant, or null for none.
+  const ue_newtx_dapp_overrides* dapp_overrides = nullptr;
 };
 
 /// Request for a reTx DL grant allocation.
@@ -58,6 +55,18 @@ struct ue_retx_dl_grant_request {
   unsigned max_rbs = MAX_NOF_PRBS;
 };
 
+/// Request to place a DL grant of an external scheduler.
+struct ue_external_dl_grant_request {
+  /// UE of the grant, in the slice of its first logical channel.
+  const slice_ue& user;
+  /// Slot of the PDCCH and of the PDSCH.
+  slot_point pdsch_slot;
+  /// Grant, as the external scheduler stated it.
+  const slot_dl_grant& grant;
+  /// Slots after the HARQ-ACK of the grant during which its retransmission is left to the external scheduler.
+  unsigned retx_grace_slots;
+};
+
 /// Request to reserve space for control channels of a UL grant.
 struct ue_newtx_ul_grant_request {
   /// UE to allocate.
@@ -70,14 +79,8 @@ struct ue_newtx_ul_grant_request {
   ofdm_symbol_range allowed_symbols;
   /// Restrictions the grant satisfies, as selected for the pending bytes.
   ul_grant_restrictions restrictions;
-  /// Optional Class-B overrides.
-  std::optional<sch_mcs_index>      dapp_mcs;
-  std::optional<sch_mcs_index>      dapp_max_mcs;
-  std::optional<interval<unsigned>> dapp_prb_limits;
-  std::optional<vrb_interval>       dapp_prb_assign;
-  std::optional<vrb_interval>       dapp_prb_pref;
-  std::optional<uint8_t>            dapp_tpc;
-  std::optional<uint8_t>            dapp_layers;
+  /// Class-B overrides of the grant, or null for none.
+  const ue_newtx_dapp_overrides* dapp_overrides = nullptr;
 };
 
 /// Request for a reTx UL grant allocation.
@@ -128,6 +131,17 @@ class ue_cell_grid_allocator
     static_vector<uint8_t, 15> tx_offsets;
   };
 
+  // Parameters of a DL grant of an external scheduler, which replace the choices of the scheduler of the DU.
+  struct external_dl_grant_info {
+    // Grant, and where to write the bytes that the transport block takes from each of its logical channels.
+    const slot_dl_grant*  grant;
+    slot_dl_grant_result* result;
+    // MCS of the grant and the transport block size that it gives, or that of the first transmission.
+    sch_mcs_tbs mcs_tbs;
+    // Slot until which the retransmission of the transport block is left to the external scheduler.
+    slot_point external_until;
+  };
+
   // Information relative to a pending DL grant for this slot.
   struct dl_grant_info {
     const slice_ue*                   user;
@@ -137,8 +151,9 @@ class ue_cell_grid_allocator
     dl_msg_alloc*                     pdsch;
     uci_allocation                    uci_alloc;
     std::optional<dl_repetition_info> reps;
-    std::optional<vrb_interval>       dapp_prb_assign;
-    std::optional<vrb_interval>       dapp_prb_pref;
+    const ue_newtx_dapp_overrides*    dapp_overrides = nullptr;
+    // Set for a grant of an external scheduler.
+    const external_dl_grant_info* external = nullptr;
   };
 
   // Parameters of a UL grant using Rel-16 PUSCH repetitions. Occasion 0 is the PUSCH at the PUSCH slot, the rest are
@@ -161,10 +176,14 @@ class ue_cell_grid_allocator
     pdcch_ul_information*             pdcch;
     ul_sched_info*                    pusch;
     std::optional<ul_repetition_info> reps;
-    std::optional<vrb_interval>       dapp_prb_assign;
-    std::optional<vrb_interval>       dapp_prb_pref;
-    std::optional<uint8_t>            dapp_tpc;
+    const ue_newtx_dapp_overrides*    dapp_overrides = nullptr;
   };
+
+  // VRBs that the Class-B overrides of a newTx grant ask for, when they are free: the assigned PRBs, or else the
+  // preferred PRBs if they fit in max_nof_rbs. Otherwise nullopt, and the grant takes the VRBs that the scheduler
+  // picks, so that a PDCCH already reserved for it is not cancelled.
+  static std::optional<vrb_interval>
+  dapp_override_vrbs(const ue_newtx_dapp_overrides& overrides, const vrb_bitmap& used_vrbs, unsigned max_nof_rbs);
 
 public:
   /// \brief List of slots where a PDSCH repetition occasion was actually committed to the resource grid. This is a
@@ -235,20 +254,9 @@ public:
                                bool              interleaving_enabled) const
     {
       const dl_grant_info& grant = grant_info();
-      if (grant.dapp_prb_assign.has_value()) {
-        const auto& a = *grant.dapp_prb_assign;
-        if (a.length() > 0 && a.stop() <= used_vrbs.size() &&
-            used_vrbs.find_lowest(a.start(), a.stop(), true) < 0) {
-          return a;
-        }
-        // Assigned run is not free (retx / avoid / overlap). Fall back so a PDCCH
-        // already reserved in stage 1 is not cancelled.
-      }
-      if (grant.dapp_prb_pref.has_value()) {
-        const auto& p = *grant.dapp_prb_pref;
-        if (p.length() > 0 && p.stop() <= used_vrbs.size() && p.length() <= max_nof_rbs &&
-            used_vrbs.find_lowest(p.start(), p.stop(), true) < 0) {
-          return p;
+      if (OCUDU_UNLIKELY(grant.dapp_overrides != nullptr)) {
+        if (const auto vrbs = dapp_override_vrbs(*grant.dapp_overrides, used_vrbs, max_nof_rbs)) {
+          return *vrbs;
         }
       }
       return compute_newtx_dl_vrbs(grant.cfg,
@@ -306,20 +314,9 @@ public:
       const vrb_bitmap free_check_vrbs =
           grant.reps.has_value() ? parent->bundle_used_vrbs(used_vrbs, *grant.user, grant.cfg, *grant.reps)
                                  : used_vrbs;
-      if (grant.dapp_prb_assign.has_value()) {
-        const auto& a = *grant.dapp_prb_assign;
-        if (a.length() > 0 && a.stop() <= free_check_vrbs.size() &&
-            free_check_vrbs.find_lowest(a.start(), a.stop(), true) < 0) {
-          return a;
-        }
-        // Assigned run is not free (retx / avoid / overlap). Fall back so a PDCCH
-        // already reserved in stage 1 is not cancelled.
-      }
-      if (grant.dapp_prb_pref.has_value()) {
-        const auto& p = *grant.dapp_prb_pref;
-        if (p.length() > 0 && p.stop() <= free_check_vrbs.size() && p.length() <= max_nof_rbs &&
-            free_check_vrbs.find_lowest(p.start(), p.stop(), true) < 0) {
-          return p;
+      if (OCUDU_UNLIKELY(grant.dapp_overrides != nullptr)) {
+        if (const auto vrbs = dapp_override_vrbs(*grant.dapp_overrides, free_check_vrbs, max_nof_rbs)) {
+          return *vrbs;
         }
       }
       return compute_newtx_ul_vrbs(grant.cfg, free_check_vrbs, max_nof_rbs);
@@ -358,6 +355,15 @@ public:
   /// Allocates DL grant for a UE HARQ reTx.
   expected<dl_retx_grant_result, dl_alloc_failure_cause>
   allocate_dl_grant(const ue_retx_dl_grant_request& request) const;
+
+  /// \brief Places a DL grant of an external scheduler, when it is valid against the state of the slot.
+  ///
+  /// The grant is placed as stated or not at all. The transport block carries bytes of the delegated logical channels
+  /// that the grant names, and, in the room that they leave, of other data radio bearers of the UE.
+  /// \param[out] result Status of the grant and, when it is executed, HARQ process, transport block size and bytes of
+  ///                    each logical channel.
+  /// \return The VRBs of the grant, or nullopt when the grant is not placed.
+  std::optional<vrb_alloc> allocate_dl_grant(const ue_external_dl_grant_request& request, slot_dl_grant_result& result);
 
   /// Allocate PDCCH, UCI and PUSCH PDUs for a UE UL grant and return a builder to set the PUSCH parameters.
   expected<ul_newtx_grant_builder, alloc_status> allocate_ul_grant(const ue_newtx_ul_grant_request& request);
@@ -415,6 +421,12 @@ private:
                          const sched_helper::ul_sched_context& params,
                          std::optional<ul_harq_process_handle> h_ul,
                          std::optional<ul_repetition_info>     reps = std::nullopt) const;
+
+  // Fills the transport block of a grant of an external scheduler from the logical channels that the grant names.
+  void build_external_dl_transport_block(dl_msg_tb_info&               tb_info,
+                                         ue&                           u,
+                                         units::bytes                  tb_size,
+                                         const external_dl_grant_info& external) const;
 
   // Set final PDSCH parameters and allocate remaining DL grant resources. Returns the slots of any PDSCH repetition
   // occasions actually committed to the resource grid.

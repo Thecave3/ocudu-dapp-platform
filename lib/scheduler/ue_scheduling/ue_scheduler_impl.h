@@ -49,6 +49,9 @@ private:
 
     cell_resource_allocator* cell_res_alloc;
 
+    /// Slot control of the cell, or nullptr.
+    slot_cell_control_impl* slot_ctrl;
+
     /// Repository of UEs for this cell.
     ue_cell_repository& ue_cell_db;
 
@@ -86,6 +89,26 @@ private:
     void fill_lower_layers_snapshot(slot_point sl_tx, slot_lower_layers_snapshot& snapshot) override;
 
     void capture_slice_allocation(slice_allocation_actuation& allocation) const override;
+
+    void set_external_dl_grants(const slot_dl_grant_batch& batch, slot_point sl_tx) override
+    {
+      external_grants      = &batch;
+      external_grants_slot = sl_tx;
+    }
+
+    /// Places the DL grants of external schedulers for the slot, before the allocations of the slices.
+    void run_external_dl_grants(slot_point sl_tx);
+
+    /// Writes what the scheduler did with the DL grants of external schedulers, and what else it allocated in the
+    /// slot, to the slot control of the cell.
+    void report_external_dl_grants();
+
+    /// DL grants of external schedulers for the slot \c external_grants_slot, or nullptr. Null in a slot without any:
+    /// the one test that such a slot pays.
+    const slot_dl_grant_batch* external_grants = nullptr;
+    slot_point                 external_grants_slot;
+    /// What the scheduler did with each grant of \c external_grants.
+    std::array<slot_dl_grant_result, MAX_SLOT_DL_GRANTS> external_results;
   };
   const scheduler_ue_expert_config&             expert_cfg;
   std::shared_ptr<scheduler_dapp_hook_provider> dapp_hooks;
@@ -99,6 +122,9 @@ private:
 
   /// Processor of UE input events.
   cell_group_event_manager event_mng;
+
+  /// Writes the ends of delegations of DL logical channels to the slot controls of their cells.
+  void report_dl_delegation_ends();
 
   // Mutex to lock cells of the same cell group (when CA enabled) for joint carrier scheduling
   std::mutex cell_group_mutex;

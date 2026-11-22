@@ -52,7 +52,8 @@ cell_scheduler::cell_scheduler(const scheduler_expert_config&                  s
                                                                  &metrics,
                                                                  &event_logger,
                                                                  &ra_ue_repo,
-                                                                 &ue_cell_db})),
+                                                                 &ue_cell_db,
+                                                                 &slot_ctrl_})),
   ev_mng(cell_cfg,
          res_grid,
          ue_cell_db,
@@ -143,12 +144,32 @@ slot_actuation_result cell_scheduler::apply(const slot_actuation& actuation) noe
       return nof_applied == alloc.nof_slices ? slot_actuation_result::applied
                                              : slot_actuation_result::applied_partially;
     }
+    case slot_actuation_kind::lc_delegation: {
+      const lc_delegation_actuation& delegation = actuation.lc_delegation;
+      const bool                     applied    = ue_sched->get_event_handler().apply_lc_delegation(
+          delegation, slot_ctrl.current_slot().without_hyper_sfn(), actuation.validity_slots);
+      // A delegated channel is served by its external scheduler alone: leave a trace of who holds what.
+      logger.info("cell={}: Delegation of DL logical channels for {} UEs {}{}",
+                  cell_cfg.cell_index,
+                  delegation.nof_ues,
+                  applied ? "applied" : "refused: it names a UE or a channel that cannot be delegated",
+                  applied and delegation.release_others != 0 ? ", other UEs released" : "");
+      return applied ? slot_actuation_result::applied : slot_actuation_result::discarded;
+    }
     case slot_actuation_kind::quiet_window:
     case slot_actuation_kind::sensing_schedule:
       // The slot control of the cell keeps the sensing state itself; the scheduler policy reads it there.
       break;
+    case slot_actuation_kind::dl_grant_set:
+      // The slot control keeps the grants by slot and hands them over with apply_dl_grants().
+      break;
   }
   return slot_actuation_result::applied_partially;
+}
+
+void cell_scheduler::apply_dl_grants(const slot_dl_grant_batch& batch) noexcept
+{
+  ue_sched->set_external_dl_grants(batch, slot_ctrl.current_slot().without_hyper_sfn());
 }
 
 void cell_scheduler::capture(slot_actuation_kind kind, slot_actuation& baseline) noexcept
@@ -159,8 +180,11 @@ void cell_scheduler::capture(slot_actuation_kind kind, slot_actuation& baseline)
     case slot_actuation_kind::slice_allocation:
       ue_sched->capture_slice_allocation(baseline.slice_allocation);
       break;
+    case slot_actuation_kind::lc_delegation:
+      // The scheduler keeps the validity of a delegation with its channels: there is no state to restore.
     case slot_actuation_kind::quiet_window:
     case slot_actuation_kind::sensing_schedule:
+    case slot_actuation_kind::dl_grant_set:
       break;
   }
 }

@@ -151,6 +151,9 @@ struct dl_harq_process_impl : public base_harq_process {
     std::optional<ran_slice_id_t> slice_id;
     /// \brief MCS originally suggested by the OLLA. It might differ from the actual MCS used.
     std::optional<sch_mcs_index> olla_mcs;
+    /// \brief Slot until which the retransmission of the transport block is left to the external scheduler that
+    /// granted it. Invalid for a transport block that the scheduler of the DU retransmits.
+    slot_point external_until;
   };
 
   /// Parameters used for the last Tx of this HARQ process.
@@ -376,6 +379,9 @@ struct dl_harq_alloc_context {
   bool is_fallback = false;
   /// Number of Rel-16 slot-based PDSCH repetitions of the grant (1 = single transmission).
   uint8_t nof_repetitions = 1;
+  /// \brief Slot until which the retransmission of the transport block is left to the external scheduler that granted
+  /// it. Invalid for an allocation of the scheduler of the DU.
+  slot_point external_until;
 };
 
 /// \brief Context of the scheduler during the current PUSCH allocation.
