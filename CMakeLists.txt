@@ -78,6 +78,11 @@ option(ENABLE_TRX_DRIVER      "Enable Amarisoft TRX driver library"          OFF
 option(ENABLE_TRX_DIFI_DRIVER "Enable Amarisoft DIFI TRX driver library"     OFF)
 option(ENABLE_PLUGINS         "Compile plugins in the plugin folder"         ON)
 option(ENABLE_SCHEDTRACE      "Enable the scheduler event tracer"            OFF)
+# ON by default on this branch: it exists to carry the E3/dApp work, and a build
+# without it silently produces a gNB the dApp launcher refuses to start.
+option(ENABLE_DAPP            "Enable the stable OCUDU dApp SDK and runtime"  ON)
+option(ENABLE_E3              "Enable the embedded E3 dApp management agent" ON)
+option(ENABLE_E3_ASN1_CODEC   "Generate the E3 dApp management APER codec"    ON)
 option(DISABLE_MBEDTLS        "Disable MBEDTLS library and related apps"     OFF)
 option(DISABLE_SCTP           "Disable SCTP library and related apps"        OFF)
 option(BUILD_TESTING          "Compile tests"                                ON)
