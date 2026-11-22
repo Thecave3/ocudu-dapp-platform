@@ -8,6 +8,7 @@
 #include "ocudu/dapp/e3/telemetry_publisher.h"
 #include "ocudu/scheduler/slot_control/slot_control.h"
 #include <gtest/gtest.h>
+#include <map>
 #include <mutex>
 #include <thread>
 
@@ -245,6 +246,53 @@ TEST(dapp_e3_ran_function, a_function_that_repeats_an_identifier_is_refused_at_c
   auto created         = e3ap_sctp_server::create(nullptr, make_test_store(), config);
   EXPECT_FALSE(created);
   EXPECT_FALSE(created.detail.empty());
+}
+
+TEST(dapp_e3_ran_function, the_built_in_functions_are_served_under_the_identifiers_of_the_configuration)
+{
+  auto config                        = server_config();
+  config.slot_control                = create_slot_control_plane();
+  config.rc_control.enabled          = true;
+  config.rc_control.cells            = {{0, 51}};
+  config.ran_function_ids.telemetry  = 40;
+  config.ran_function_ids.rc         = 45;
+  config.ran_function_ids.ran_events = 47;
+  auto created                       = e3ap_sctp_server::create(nullptr, make_test_store(), config);
+  ASSERT_TRUE(created) << created.detail;
+  e3_test_peer peer(created.server->port(), with_radio_time());
+  auto         setup = peer.setup();
+  ASSERT_TRUE(setup);
+  // The name says which service model a function serves; the identifier is the choice of this RAN.
+  std::map<std::string, uint16_t> served;
+  for (const auto& function : setup->ran_functions) {
+    served[function.ran_function_name] = function.ran_function_identifier;
+  }
+  EXPECT_EQ(
+      served,
+      (std::map<std::string, uint16_t>{{"E3SM-OCUDU-PHY-DATA", 40}, {"E3SM-RC", 45}, {"E3SM-OCUDU-RAN-EVENTS", 47}}));
+
+  e3ap_subscription_request request;
+  request.dapp_identifier         = peer.dapp_id;
+  request.ran_function_identifier = 40;
+  request.telemetry_identifiers   = {telemetry_id_pusch_crc};
+  auto admitted                   = peer.request_as<e3ap_subscription_response>(request);
+  ASSERT_TRUE(admitted);
+  EXPECT_EQ(admitted->response_code, e3ap_response_code::positive);
+  EXPECT_EQ(admitted->ran_function_identifier, 40);
+  // The default identifier names no function of this agent.
+  request.ran_function_identifier = e3ap_ran_function_telemetry;
+  auto refused                    = peer.request_as<e3ap_subscription_response>(request);
+  ASSERT_TRUE(refused);
+  EXPECT_EQ(refused->response_code, e3ap_response_code::negative);
+  EXPECT_EQ(refused->cause, e3ap_cause::unsupported_ran_function);
+
+  // Two functions cannot share an identifier, and zero is none.
+  for (const uint16_t clash : {uint16_t{47}, uint16_t{0}}) {
+    config.ran_function_ids.telemetry = clash;
+    auto again                        = e3ap_sctp_server::create(nullptr, make_test_store(), config);
+    EXPECT_FALSE(again);
+    EXPECT_NE(again.detail.find("identifier"), std::string::npos) << again.detail;
+  }
 }
 
 TEST(dapp_e3_ran_function, radio_time_is_granted_only_by_an_agent_with_a_slot_control_plane)

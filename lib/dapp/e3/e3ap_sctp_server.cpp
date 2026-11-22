@@ -12,6 +12,7 @@
 #include "ocudu/dapp/e3/management_service.h"
 #include "ran_functions/management_function.h"
 #include "ran_functions/ran_events_function.h"
+#include "ran_functions/rc_function.h"
 #include "ran_functions/telemetry_function.h"
 #include "ocudu/dapp/e3/shared_region.h"
 #include <algorithm>
@@ -1845,6 +1846,16 @@ void e3ap_sctp_server::on_timer(std::vector<sctp_association*>& associations)
   }
 }
 
+std::chrono::microseconds e3ap_sctp_server::wanted_timer_interval() noexcept
+{
+  for (const auto& function : state->functions) {
+    if (function->has_deferred_controls()) {
+      return state->config.deferred_control_interval;
+    }
+  }
+  return std::chrono::microseconds(0);
+}
+
 int e3ap_sctp_server::event_descriptor() noexcept
 {
   return state->channel != nullptr ? state->channel->event_descriptor() : -1;
@@ -1913,6 +1924,7 @@ e3ap_sctp_server_create_result e3ap_sctp_server::create(management_service*     
     std::memcpy(state->ran_instance.bytes.data() + 8, &seed, sizeof(seed));
     {
       telemetry_function_config telemetry;
+      telemetry.ran_function_id       = state->config.ran_function_ids.telemetry;
       telemetry.streams               = state->config.streams;
       telemetry.cell_ids              = state->config.cell_ids;
       telemetry.maximum_payload_bytes = state->config.maximum_payload_bytes;
@@ -1922,23 +1934,43 @@ e3ap_sctp_server_create_result e3ap_sctp_server::create(management_service*     
       telemetry.slot_control          = state->config.slot_control;
       state->functions.push_back(create_telemetry_function(std::move(store), std::move(telemetry)));
     }
-    if (management != nullptr) {
-      state->functions.push_back(create_management_function(*management));
+    // Every function is served under an identifier of its own, whatever the configuration says.
+    const auto add_function = [&state](std::shared_ptr<e3_ran_function> function) {
+      const uint16_t id = function->definition().ran_function_identifier;
+      if (id == 0 || state->function_of(id) != nullptr) {
+        return false;
+      }
+      state->functions.push_back(std::move(function));
+      return true;
+    };
+    static constexpr const char* identifier_clash = "a RAN function identifier is zero or served twice";
+    if (state->functions.front()->definition().ran_function_identifier == 0) {
+      return {nullptr, identifier_clash};
+    }
+    if (management != nullptr &&
+        !add_function(create_management_function(*management, state->config.ran_function_ids.management))) {
+      return {nullptr, identifier_clash};
     }
     if (state->config.ran_events && (state->config.seams || state->config.slot_control)) {
       ran_events_function_config events;
+      events.ran_function_id = state->config.ran_function_ids.ran_events;
       events.seams        = state->config.seams;
       events.slot_control = state->config.slot_control;
       events.cell_ids     = state->config.cell_ids;
       events.message_copy    = state->config.ran_events_message_copy;
-      state->functions.push_back(create_ran_events_function(std::move(events)));
+      if (!add_function(create_ran_events_function(std::move(events)))) {
+        return {nullptr, identifier_clash};
+      }
+    }
+    if (state->config.rc_control.enabled &&
+        !add_function(create_rc_function(
+            state->config.slot_control, state->config.rc_control, state->config.ran_function_ids.rc))) {
+      return {nullptr, identifier_clash};
     }
     for (const auto& function : state->config.ran_functions) {
-      if (function == nullptr || function->definition().ran_function_identifier == 0 ||
-          state->function_of(function->definition().ran_function_identifier) != nullptr) {
+      if (function == nullptr || !add_function(function)) {
         return {nullptr, "an additional RAN function is missing or repeats an identifier"};
       }
-      state->functions.push_back(function);
     }
     if (state->config.slot_control) {
       state->supported_capabilities.set(e3ap_capability::radio_time);
@@ -2133,5 +2165,9 @@ bool e3ap_sctp_server::send_xapp_control_action(uint16_t                dapp_ide
     return false;
   }
   state->pending_xapp_count.fetch_add(1, std::memory_order_relaxed);
+  // The control leaves now, not at the next tick: the xApp's loop does not pay the timer period.
+  if (state->transport != nullptr) {
+    state->transport->wake();
+  }
   return true;
 }

@@ -14,6 +14,12 @@ Typical use::
         for indication in client.indications(timeout=1.0):
             print(indication.stream, indication.record)
 
+A RAN function is found by the name of its service model, never by its number: the number is the
+RAN's choice and two RANs may number the same service model differently::
+
+        events = client.ran_function("E3SM-OCUDU-RAN-EVENTS")      # RanFunction, or E3ProtocolError
+        client.subscribe(["fapi.crc"], ran_function=events)
+
 Every E3 PDU is one SCTP message. Indications and control outcomes larger than
 one message are reassembled here; callers only ever see complete objects.
 
@@ -35,6 +41,7 @@ from typing import Callable, Dict, Iterable, Iterator, List, Optional, Sequence,
 
 from . import management as mgmt
 from . import ran_events
+from . import rc as e3rc
 from .radio_time import RadioTime, TimeAlignment, TimeTarget, encode_time_target
 from .schema import (
     E3AP_DEFAULT_CAPABILITIES,
@@ -46,9 +53,12 @@ from .schema import (
     E3AP_SUPPORTED_CAPABILITIES,
     MANAGEMENT_CONTROL_REQUEST,
     RAN_EVENTS_IDS,
-    RAN_FUNCTION_MANAGEMENT,
-    RAN_FUNCTION_RAN_EVENTS,
-    RAN_FUNCTION_TELEMETRY,
+    RC_CONTROL_SLICE_PRB_QUOTA,
+    SERVICE_MODEL_MANAGEMENT,
+    SERVICE_MODEL_RAN_EVENTS,
+    SERVICE_MODEL_RC,
+    SERVICE_MODEL_TELEMETRY,
+    WELL_KNOWN_RAN_FUNCTIONS,
     TELEMETRY_IDS,
     E3Codec,
     decode_capabilities,
@@ -113,6 +123,12 @@ class RanFunction:
     ``name``, ``version`` and ``oid`` say what the function is independently of the number this RAN
     gave it. They are additions of the shared grammar: empty / ``None`` from a RAN that states
     none, and always so when the client set up as a root-grammar peer.
+
+    ``service_model`` is what the client takes the function for: the advertised ``name``, or, for
+    a function that states no name, the service model OCUDU serves under that number by default
+    (10, 11, 15, 17) unless another function of the RAN advertises that name. Empty when neither
+    tells. It selects the stream names and the decoders, and is what
+    :meth:`E3Client.ran_function` matches.
     """
 
     ran_function_id: int
@@ -127,8 +143,10 @@ class RanFunction:
     #: Object identifier of the service model in dotted form, as E2AP's RANfunctionOID.
     oid: Optional[str] = None
     #: Decoded ``ranFunctionData`` of the functions whose service model this client knows beyond
-    #: functions 10 and 11 (17: ``RanEvents-RanFunctionData``, 15: ``E3RC-RanFunctionData``).
+    #: telemetry and management (``E3SM-OCUDU-RAN-EVENTS``: ``RanEvents-RanFunctionData``,
+    #: ``E3SM-RC``: ``E3RC-RanFunctionData``).
     data: Optional[dict] = None
+    service_model: str = ""
 
 
 @dataclass
@@ -151,13 +169,25 @@ class SetupResult:
         """True when the named capability is in use on this connection."""
         return self.capabilities is not None and capability in self.capabilities
 
+    def ran_function(self, service_model: str, version: Optional[str] = None) -> Optional[RanFunction]:
+        """The RAN function that serves the named service model (``"E3SM-OCUDU-RAN-EVENTS"``), or
+        ``None`` when this RAN serves none. ``version`` narrows the match to that version or its
+        minor versions (``"1"`` matches ``"1.0.0"``). The number of the function is
+        ``ran_function_id`` of the result; it is this RAN's and need not be another's."""
+        for function in self.ran_functions.values():
+            if function.service_model != service_model:
+                continue
+            if version is None or function.version == version or function.version.startswith(version + "."):
+                return function
+        return None
+
     @property
     def telemetry(self) -> Optional[RanFunction]:
-        return self.ran_functions.get(RAN_FUNCTION_TELEMETRY)
+        return self.ran_function(SERVICE_MODEL_TELEMETRY)
 
     @property
     def management(self) -> Optional[RanFunction]:
-        return self.ran_functions.get(RAN_FUNCTION_MANAGEMENT)
+        return self.ran_function(SERVICE_MODEL_MANAGEMENT)
 
 
 @dataclass
@@ -213,6 +243,9 @@ class _SubscriptionParameters:
     by_reference: bool = False
     minimum_by_reference_bytes: Optional[int] = None
     time_alignment: Optional[TimeAlignment] = None
+    #: Service model the caller named, when it named one: a reconnect finds the function again by
+    #: it, since a RAN that restarted may number its functions differently. Not sent.
+    service_model: Optional[str] = None
 
     def to_asn(self, dapp_id: int, subscription_time_s: Optional[int]) -> dict:
         body = {
@@ -361,10 +394,11 @@ def _text(value) -> str:
     return str(value)
 
 
-def _telemetry_id(value: Union[int, str], ran_function_id: int = RAN_FUNCTION_TELEMETRY) -> int:
+def _telemetry_id(value: Union[int, str], service_model: str = SERVICE_MODEL_TELEMETRY) -> int:
+    """The telemetry identifier of a stream name of the given service model."""
     if isinstance(value, int):
         return value
-    names = RAN_EVENTS_IDS if ran_function_id == RAN_FUNCTION_RAN_EVENTS else TELEMETRY_IDS
+    names = RAN_EVENTS_IDS if service_model == SERVICE_MODEL_RAN_EVENTS else TELEMETRY_IDS
     try:
         return names[value]
     except KeyError as error:
@@ -699,7 +733,11 @@ class E3Client:
                         expired.append(old_id)
                         continue
                 try:
-                    restored.append((old_id, subscription, self._request_subscription(subscription._parameters, remaining)))
+                    parameters = subscription._parameters
+                    if parameters.service_model is not None:
+                        # The RAN that answers now may number the service model differently.
+                        parameters.ran_function_id = self.ran_function(parameters.service_model).ran_function_id
+                    restored.append((old_id, subscription, self._request_subscription(parameters, remaining)))
                 except E3ProtocolError as error:
                     failed[old_id] = error
         except E3Error:
@@ -882,7 +920,11 @@ class E3Client:
             body.get("payloadBytes"),
         )
         if payload is not None:
-            if body.get("ranFunctionIdentifier") == RAN_FUNCTION_RAN_EVENTS:
+            # The function of the subscription says how to read the payload. An indication of the
+            # root grammar names no subscription: there the function number of the message does.
+            subscription = self.subscriptions.get(subscription_id) if subscription_id is not None else None
+            function_id = subscription.ran_function_id if subscription is not None else body.get("ranFunctionIdentifier")
+            if self._service_model_of(function_id) == SERVICE_MODEL_RAN_EVENTS:
                 indication = ran_events.decode_indication(self.codec, payload, body.get("telemetryIdentifier"))
                 indication.sequence = sequence
             else:
@@ -894,7 +936,6 @@ class E3Client:
             if "byReference" in body:
                 descriptor = TensorDescriptor.from_asn(body["byReference"])
                 indication.by_reference = descriptor
-                subscription = self.subscriptions.get(subscription_id) if subscription_id is not None else None
                 reader = subscription.region_reader if subscription is not None else None
                 data = reader.read(descriptor) if reader is not None else None
                 if data is None:
@@ -1018,7 +1059,10 @@ class E3Client:
             raise E3TransportError("the client is closed")
         return self._setup_once()
 
-    def _ran_function(self, entry: dict) -> RanFunction:
+    def _ran_function(self, entry: dict, advertised: Iterable[str] = ()) -> RanFunction:
+        """One entry of the setup response. ``advertised`` are the names the RAN states for its
+        functions: a function without a name is taken for the service model of its well-known
+        number only when no function of the RAN advertises that service model."""
         function = RanFunction(
             ran_function_id=entry["ranFunctionIdentifier"],
             name=_text(entry.get("ranFunctionName")),
@@ -1027,8 +1071,12 @@ class E3Client:
             control_ids=list(entry.get("controlIdentifierList", [])),
             oid=entry.get("ranFunctionOid"),
         )
+        function.service_model = function.name
+        if not function.name:
+            well_known = WELL_KNOWN_RAN_FUNCTIONS.get(function.ran_function_id, "")
+            function.service_model = "" if well_known in advertised else well_known
         data = entry.get("ranFunctionData", b"")
-        if function.ran_function_id == RAN_FUNCTION_TELEMETRY and data:
+        if function.service_model == SERVICE_MODEL_TELEMETRY and data:
             decoded = self.codec.decode("Telemetry-RanFunctionData", data)
             function.maximum_object_bytes = decoded.get("maximumObjectBytes")
             function.maximum_subscriptions = decoded.get("maximumSubscriptions")
@@ -1045,12 +1093,14 @@ class E3Client:
                         hard_floor_interval_us=read_u64(stream["hardFloorIntervalUs"]) if "hardFloorIntervalUs" in stream else None,
                     )
                 )
-        elif function.ran_function_id == RAN_FUNCTION_MANAGEMENT and data:
+        elif function.service_model == SERVICE_MODEL_MANAGEMENT and data:
             decoded = self.codec.decode("Mgmt-RanFunctionData", data)
             function.schema_module = decoded.get("schemaModule", b"").decode("utf-8", "replace")
             function.maximum_object_bytes = decoded.get("maximumBytes")
-        elif function.ran_function_id == RAN_FUNCTION_RAN_EVENTS and data:
+        elif function.service_model == SERVICE_MODEL_RAN_EVENTS and data:
             function.data = ran_events.decode_function_data(self.codec, data)
+        elif function.service_model == SERVICE_MODEL_RC and data:
+            function.data = e3rc.decode_function_data(self.codec, data)
         return function
 
     def _setup_once(self) -> SetupResult:
@@ -1080,7 +1130,9 @@ class E3Client:
         if self.capabilities is not None and "capabilities" in body:
             # A feature is in use only when it is in both sets, whatever else the RAN names.
             granted = decode_capabilities(body["capabilities"]) & self.capabilities
-        functions = {entry["ranFunctionIdentifier"]: self._ran_function(entry) for entry in body.get("ranFunctionList", [])}
+        entries = body.get("ranFunctionList", [])
+        advertised = {_text(entry.get("ranFunctionName")) for entry in entries} - {""}
+        functions = {entry["ranFunctionIdentifier"]: self._ran_function(entry, advertised) for entry in entries}
         result = SetupResult(
             dapp_id=body["dAppIdentifier"],
             ran_identifier=_text(body["ranIdentifier"]),
@@ -1103,6 +1155,51 @@ class E3Client:
     def granted(self, capability: str) -> bool:
         """True when setup completed and the RAN granted the named capability."""
         return self.setup_result is not None and self.setup_result.granted(capability)
+
+    def ran_function(self, service_model: Union[str, int, RanFunction], version: Optional[str] = None) -> RanFunction:
+        """The RAN function of this RAN that serves a service model, found by the name the RAN
+        advertises for it (``client.ran_function("E3SM-OCUDU-RAN-EVENTS")``).
+
+        The number a RAN serves a service model under is that RAN's choice, so a dApp names the
+        service model and reads the number from the result (``ran_function_id``); every method
+        that takes a RAN function takes the name as well. Only a function that states no name
+        (a RAN of the root grammar, or this client set up with ``capabilities=None``) is matched
+        by the number OCUDU uses by default: 10, 11, 15, 17. A number looks the function up as is.
+        Raises :class:`E3ProtocolError` with cause ``unsupportedRanFunction`` when this RAN serves
+        no such function; :meth:`SetupResult.ran_function` returns ``None`` instead.
+        """
+        if isinstance(service_model, RanFunction):
+            return service_model
+        if self.setup_result is None:
+            raise E3ProtocolError("call setup() before other procedures")
+        if isinstance(service_model, int):
+            function = self.setup_result.ran_functions.get(service_model)
+        else:
+            function = self.setup_result.ran_function(service_model, version)
+        if function is None:
+            served = ", ".join(
+                f"{item.ran_function_id} {item.service_model or '(unnamed)'} {item.version}".strip()
+                for item in self.setup_result.ran_functions.values()
+            )
+            raise E3ProtocolError(
+                f"the RAN serves no RAN function {service_model!r}" + (f" version {version}" if version else ""),
+                "unsupportedRanFunction", f"it serves: {served or 'none'}",
+            )
+        return function
+
+    def _function_number(self, ran_function: Union[int, str, RanFunction]) -> int:
+        """The number to put on the wire for a function given by number, name or object. A number
+        is sent as it is: the RAN is the one to refuse a function it does not serve."""
+        if isinstance(ran_function, int) and not isinstance(ran_function, bool):
+            return ran_function
+        return self.ran_function(ran_function).ran_function_id
+
+    def _service_model_of(self, ran_function_id: Optional[int]) -> str:
+        """The service model this RAN serves under a number; empty when the setup does not tell."""
+        if self.setup_result is None or ran_function_id is None:
+            return ""
+        function = self.setup_result.ran_functions.get(ran_function_id)
+        return function.service_model if function is not None else ""
 
     def _subscription_data(self, configs: Sequence[SubscriptionConfig], subscription_data: Optional[bytes]) -> Optional[bytes]:
         if configs and subscription_data is not None:
@@ -1174,7 +1271,8 @@ class E3Client:
         telemetries: Iterable[Union[int, str]] = (),
         *,
         controls: Iterable[int] = (),
-        ran_function_id: int = RAN_FUNCTION_TELEMETRY,
+        ran_function: Union[None, str, int, RanFunction] = None,
+        ran_function_id: Optional[int] = None,
         configs: Sequence[SubscriptionConfig] = (),
         subscription_data: Optional[bytes] = None,
         periodicity_us: Optional[int] = None,
@@ -1183,12 +1281,22 @@ class E3Client:
         minimum_by_reference_bytes: Optional[int] = None,
         time_alignment: Optional[TimeAlignment] = None,
     ) -> E3Subscription:
-        """Subscribe to telemetry of one RAN function (function 10, OCUDU telemetry, by default)
-        and name the controls of that function the dApp intends to send.
+        """Subscribe to telemetry of one RAN function and name the controls of that function the
+        dApp intends to send.
+
+        ``ran_function`` says which: the name of its service model
+        (``"E3SM-OCUDU-RAN-EVENTS"``), a :class:`RanFunction` from :meth:`ran_function`, or a
+        number. Absent, it is OCUDU telemetry (``"E3SM-OCUDU-PHY-DATA"``). A name is looked up in
+        what this RAN advertises, so the same call works on a RAN that numbers its functions
+        differently, and after a reconnect to one; :class:`E3ProtocolError` with cause
+        ``unsupportedRanFunction`` when the RAN serves none. Stream names in ``telemetries`` are
+        those of the function's service model. ``ran_function_id`` is the earlier spelling for a
+        number and still works.
 
         ``time_alignment`` (needs the granted ``radioTime`` capability) asks for indications on
         the RAN's slot grid instead of at a period: every N slots, at a phase. Only slot-aligned
-        streams take it (``slot.snapshot`` of RAN function 17); the RAN refuses it for the others.
+        streams take it (``slot.snapshot`` of E3SM-OCUDU-RAN-EVENTS); the RAN refuses it for the
+        others.
 
         ``periodicity_us`` is the requested interval between indications in **microseconds**
         (0..60 000 000; ``0`` asks for every event, ``None`` keeps each stream's default). The RAN
@@ -1211,15 +1319,27 @@ class E3Client:
         same object and identifier); the RAN creates no second one.
         """
         self._require_session()
+        if ran_function is not None and ran_function_id is not None:
+            raise ValueError("give ran_function or ran_function_id, not both")
+        named = ran_function if ran_function is not None else ran_function_id
+        if named is None:
+            named = SERVICE_MODEL_TELEMETRY
+        function_id = self._function_number(named)
+        if isinstance(named, RanFunction):
+            # The object may come from an earlier session; its service model is what was meant.
+            service_model = named.service_model or None
+        else:
+            service_model = named if isinstance(named, str) else None
         parameters = _SubscriptionParameters(
-            ran_function_id=int(ran_function_id),
-            telemetry_ids=[_telemetry_id(item, int(ran_function_id)) for item in telemetries],
+            ran_function_id=function_id,
+            telemetry_ids=[_telemetry_id(item, service_model or self._service_model_of(function_id)) for item in telemetries],
             control_ids=[int(item) for item in controls],
             subscription_data=self._subscription_data(configs, subscription_data),
             periodicity_us=_bounded("periodicity_us", periodicity_us, E3AP_MAX_PERIODICITY_US),
             by_reference=bool(by_reference),
             minimum_by_reference_bytes=_bounded("minimum_by_reference_bytes", minimum_by_reference_bytes, E3AP_MAX_PAYLOAD_BYTES),
             time_alignment=time_alignment,
+            service_model=service_model,
         )
         if time_alignment is not None:
             self._require_radio_time("a slot-aligned subscription")
@@ -1320,8 +1440,11 @@ class E3Client:
         self._apply_subscription_response(held, response)
         return held
 
-    def report(self, ran_function_id: int, data: bytes, sequence_id: Optional[int] = None) -> int:
+    def report(self, ran_function_id: Union[int, str, RanFunction], data: bytes, sequence_id: Optional[int] = None) -> int:
         """Send an E3 dApp Report (northbound, for the agent's E2SM-DAPP bridge).
+
+        ``ran_function_id`` is the number the report states, or a service-model name or
+        :class:`RanFunction` to state the number this RAN serves it under.
 
         A report is not answered: the call returns as soon as it is sent. The RAN refuses one it
         cannot take (before setup, wrong dApp identifier) with a negative ``E3-MessageAck``,
@@ -1344,7 +1467,7 @@ class E3Client:
             "dAppReport",
             {
                 "dAppIdentifier": dapp_id,
-                "ranFunctionIdentifier": int(ran_function_id),
+                "ranFunctionIdentifier": self._function_number(ran_function_id),
                 "sequenceId": int(sequence_id),
                 "reportData": bytes(data),
             },
@@ -1438,7 +1561,7 @@ class E3Client:
     # ------------------------------------------------------------------
     def control(
         self,
-        ran_function_id: int,
+        ran_function_id: Union[int, str, RanFunction],
         control_id: int,
         data: bytes,
         *,
@@ -1449,7 +1572,8 @@ class E3Client:
         target_time: Optional[TimeTarget] = None,
         validity_slots: Optional[int] = None,
     ) -> Optional[ControlResult]:
-        """Send one ``E3-DAppControlAction``.
+        """Send one ``E3-DAppControlAction`` to a RAN function, given by the name of its service
+        model (``"E3SM-RC"``), a :class:`RanFunction`, or its number on this RAN.
 
         There is no early acknowledgement. The RAN answers a control with exactly one
         ``E3-ControlResponse`` when the control carried ``requestAck``, and always when it refuses
@@ -1466,7 +1590,7 @@ class E3Client:
         A payload above one message travels in fragments when fragmentation was granted.
 
         ``target_time`` and ``validity_slots`` (granted ``radioTime`` capability, and a RAN function
-        whose controls are slot targeted, such as function 15) say at which slot the RAN applies
+        whose controls are slot targeted, such as E3SM-RC) say at which slot the RAN applies
         the control and after how many slots it reverts it: ``"next"``, a number of slots after
         the slot in which the control reaches the RAN, or a :class:`RadioTime`. The response then
         arrives once the scheduler acted and carries ``applied_time``. A control that reaches the
@@ -1478,7 +1602,7 @@ class E3Client:
             raise ValueError("control data must not be empty")
         body = {
             "dAppIdentifier": dapp_id,
-            "ranFunctionIdentifier": int(ran_function_id),
+            "ranFunctionIdentifier": self._function_number(ran_function_id),
             "controlIdentifier": int(control_id),
         }
         if sequence_id is not None:
@@ -1524,6 +1648,39 @@ class E3Client:
                 )
             return self._control_result(response, outcome) if outcome is not None else self._control_result(response)
 
+    def slice_prb_quota(
+        self,
+        groups: Sequence["e3rc.PolicyRatioGroup"],
+        *,
+        cell: Optional[int] = None,
+        target_time: Optional[TimeTarget] = None,
+        validity_slots: Optional[int] = None,
+        timeout: Optional[float] = None,
+    ) -> "e3rc.SliceQuotaResult":
+        """Set the PRB quota of slices through the RAN function that serves E3SM-RC (E2SM-RC
+        CONTROL style 2, action 6; 15 on OCUDU by default) and wait until the scheduler applied it.
+
+        ``groups`` are RRM policy ratio groups: members (PLMN, S-NSSAI) and their minimum, maximum
+        and dedicated PRB ratios in percent of the cell. ``target_time`` and ``validity_slots`` are
+        those of :meth:`control`; without a target the quota applies at the next slot. The result
+        states the slot at which the scheduler applied it (``applied_time``, with ``radioTime``).
+        A target that is closer than the cell's minimum lead, or has passed, raises
+        :class:`E3ProtocolError` with cause ``targetTimeMissed`` and the slot seen.
+        """
+        if timeout is None:
+            # The answer comes at the target slot: wait for it, however far it is.
+            timeout = max(self.timeout, 15.0)
+        result = self.control(
+            SERVICE_MODEL_RC,
+            RC_CONTROL_SLICE_PRB_QUOTA,
+            e3rc.control_message(self.codec, groups, cell=cell),
+            request_ack=True,
+            timeout=timeout,
+            target_time=target_time,
+            validity_slots=validity_slots,
+        )
+        return e3rc.SliceQuotaResult.from_control(self.codec, result)
+
     def management(self, request: dict, timeout: Optional[float] = None) -> dict:
         """Send one ``ManagementRequest`` as a control action that asks for its answer and return
         the decoded ``ManagementResponse`` (the outcome of the single ``E3-ControlResponse``).
@@ -1535,7 +1692,7 @@ class E3Client:
         payload = self.codec.encode("ManagementRequest", request)
         try:
             result = self.control(
-                RAN_FUNCTION_MANAGEMENT, MANAGEMENT_CONTROL_REQUEST, payload, request_ack=True, timeout=timeout
+                SERVICE_MODEL_MANAGEMENT, MANAGEMENT_CONTROL_REQUEST, payload, request_ack=True, timeout=timeout
             )
             outcome = result.outcome
         except E3ProtocolError as refusal:

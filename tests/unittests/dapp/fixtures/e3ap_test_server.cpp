@@ -7,12 +7,30 @@
 // few milliseconds until stdin is closed. The bound port is printed as
 // "e3ap_port N". The endpoint listens on 127.0.0.1 unless --bind-address names
 // another address (0.0.0.0 to serve other containers or hosts).
+//
+// SYNTHETIC RAN (--synthetic-ran 1; off by default). There is no scheduler behind
+// this agent. A synthetic cell (tests/unittests/dapp/fixtures/synthetic_slot_cell.h)
+// stands in for it so that clients can exercise RAN functions 15 (E3SM-RC) and
+// 17 (E3SM-OCUDU-RAN-EVENTS): cell 0, 30 kHz, 51 RBs, two slices
+// {001/01, SST 1, SD 1} and {001/01, SST 1, SD 2}, one slot every 500 us of
+// wall-clock time from frame 0 slot 0. It publishes the slot clock, applies the
+// slot mailbox, writes the slot snapshot and emits slice.allocation records,
+// and the telemetry producer below also emits fapi.crc records. It schedules
+// nothing: the snapshot has no grant and no UE.
+//
+// RAN FUNCTION NUMBERS (--ran-function-ids T,M,R,E; default 10,11,15,17). The
+// agent serves its service models (telemetry, management, E3SM-RC, RAN events)
+// under these numbers. A client that finds a function by its advertised name
+// works whatever they are.
 
 #include "ocudu/dapp/e3/e3_connection_registry.h"
 #include "ocudu/dapp/e3/e3ap_sctp_server.h"
 #include "ocudu/dapp/e3/embedded_agent.h"
 #include "ocudu/dapp/e3/management_service.h"
 #include "ocudu/dapp/e3/telemetry_publisher.h"
+#include "ocudu/instrumentation/seams/seam_drain_worker.h"
+#include "ocudu/scheduler/slot_control/slot_control.h"
+#include "synthetic_slot_cell.h"
 #include "ocudu/dapp/runtime/instance_manager.h"
 #include "ocudu/dapp/runtime/pusch_route_table.h"
 #include <atomic>
@@ -45,6 +63,10 @@ struct options {
   uint16_t    zmq_tcp_port{0};
   /// ZMQ link encoding: "asn1" (APER, default) or "protobuf". SCTP detects it per association.
   std::string zmq_encoding{"asn1"};
+  /// Synthetic cell behind RAN functions 15 and 17, see the head of this file.
+  bool synthetic_ran{false};
+  /// Identifiers of the RAN functions: telemetry, management, RC, RAN events.
+  e3ap_ran_function_identifiers ran_function_ids;
 };
 
 options parse(int argc, char** argv)
@@ -71,6 +93,18 @@ options parse(int argc, char** argv)
         std::exit(2);
       }
       result.zmq_encoding = value;
+    } else if (option == "--ran-function-ids") {
+      unsigned ids[4] = {};
+      if (std::sscanf(value.c_str(), "%u,%u,%u,%u", &ids[0], &ids[1], &ids[2], &ids[3]) != 4) {
+        std::fprintf(stderr, "--ran-function-ids takes telemetry,management,rc,ran-events\n");
+        std::exit(2);
+      }
+      result.ran_function_ids = {static_cast<uint16_t>(ids[0]),
+                                 static_cast<uint16_t>(ids[1]),
+                                 static_cast<uint16_t>(ids[2]),
+                                 static_cast<uint16_t>(ids[3])};
+    } else if (option == "--synthetic-ran") {
+      result.synthetic_ran = value != "0" && value != "off";
     } else if (option == "--data-channel-path") {
       result.data_channel_path = value;
     } else if (option == "--e3dp" || option == "--e3dp-port") {
@@ -133,6 +167,7 @@ int main(int argc, char** argv)
   e3ap_config.transport.timer_period = std::chrono::milliseconds(2);
   e3ap_config.ran_identifier         = "ocudu-e3-test-agent";
   e3ap_config.cell_ids               = {0};
+  e3ap_config.ran_function_ids       = opts.ran_function_ids;
   // Empty: an abstract address of the network namespace. A path serves a dApp in another container.
   e3ap_config.data_channel.path      = opts.data_channel_path;
   const bool zmq                     = !opts.zmq_ipc_dir.empty() || opts.zmq_tcp_port != 0;
@@ -153,6 +188,22 @@ int main(int argc, char** argv)
     zmq_config.timer_period        = std::chrono::milliseconds(2);
     zmq_config.encoding = opts.zmq_encoding == "protobuf" ? e3ap_encoding::protobuf : e3ap_encoding::aper;
     e3ap_config.zmq                = zmq_config;
+  }
+  // Synthetic RAN: a slot control plane without a scheduler and the seam drain worker of the process.
+  std::shared_ptr<slot_control_plane>       plane;
+  std::shared_ptr<seams::seam_drain_worker> seam_worker;
+  std::unique_ptr<synthetic_slot_cell>      synthetic_cell;
+  if (opts.synthetic_ran) {
+    plane          = create_slot_control_plane();
+    seam_worker    = std::make_shared<seams::seam_drain_worker>();
+    synthetic_cell = std::make_unique<synthetic_slot_cell>(*plane, to_du_cell_index(0), slot_point{1, 0, 0});
+    // The first slot runs before any dApp connects, so that the cell has a clock.
+    synthetic_cell->run_slot();
+    seam_worker->start(std::chrono::milliseconds(1));
+    e3ap_config.slot_control       = plane;
+    e3ap_config.seams              = seam_worker;
+    e3ap_config.rc_control.enabled = true;
+    e3ap_config.rc_control.cells   = {{0, synthetic_slot_cell::cell_nof_rbs}};
   }
   auto e3ap                          = e3ap_sctp_server::create(&service, store.first, e3ap_config, connections);
   if (!e3ap) {
@@ -182,7 +233,19 @@ int main(int argc, char** argv)
   std::fflush(stdout);
 
   std::atomic<bool> stop{false};
-  std::thread       producer([&] {
+  // Synthetic RAN: one slot every 500 us of wall-clock time.
+  std::thread slot_thread;
+  if (synthetic_cell) {
+    slot_thread = std::thread([&] {
+      auto next = std::chrono::steady_clock::now();
+      while (!stop.load(std::memory_order_acquire)) {
+        next += std::chrono::microseconds(500);
+        std::this_thread::sleep_until(next);
+        synthetic_cell->run_slot();
+      }
+    });
+  }
+  std::thread producer([&] {
     std::vector<std::complex<float>> symbols(52 * 12 * 12);
     std::vector<std::complex<float>> coefficient(1);
     uint32_t                         counter = 0;
@@ -214,6 +277,24 @@ int main(int argc, char** argv)
       }
       if (publisher.first->should_collect(phy_diagnostic_stream::pusch_crc, rnti)) {
         publisher.first->on_pusch_crc({rnti, slot, counter % 7 != 0});
+      }
+      // Synthetic RAN: the same CRC outcome as a record of seam fapi.crc, while a subscription arms it.
+      if (OCUDU_UNLIKELY(seams::armed(seams::seam_id::fapi_crc))) {
+        seams::fapi_crc_record crc{};
+        crc.handle  = counter;
+        crc.rnti    = rnti;
+        crc.harq_id = static_cast<uint8_t>(counter % 16);
+        crc.crc_ok  = counter % 7 != 0 ? 1 : 0;
+        crc.rapid   = 0xff;
+        crc.valid   = seams::fapi_valid_sinr;
+        crc.sinr_db = 20.0F + static_cast<float>(counter % 5);
+        seams::seam_point where;
+        where.cell       = 0;
+        where.rnti       = rnti;
+        where.sfn        = static_cast<uint16_t>(slot.sfn());
+        where.slot       = static_cast<uint16_t>(slot.slot_index());
+        where.numerology = static_cast<uint8_t>(slot.numerology());
+        seams::emit(crc, where);
       }
       if (publisher.first->should_collect(phy_diagnostic_stream::srs_channel, rnti)) {
         coefficient[0] = {0.7F, -0.2F};
@@ -270,7 +351,15 @@ int main(int argc, char** argv)
   }
   stop.store(true, std::memory_order_release);
   producer.join();
+  if (slot_thread.joinable()) {
+    slot_thread.join();
+  }
   const auto metrics = e3ap.server->metrics();
+  // The agent releases its subscriptions, and with them the seams, before the drain worker stops.
+  e3ap.server->stop();
+  if (seam_worker) {
+    seam_worker->stop();
+  }
   std::fprintf(stderr,
                "e3ap: setups=%llu subscriptions=%llu indications=%llu dropped=%llu filtered=%llu\n",
                static_cast<unsigned long long>(metrics.setups_completed),

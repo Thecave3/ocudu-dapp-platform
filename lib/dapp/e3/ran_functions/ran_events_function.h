@@ -18,6 +18,8 @@ namespace ocudu::dapp::e3 {
 
 /// Parameters of the RAN events function.
 struct ran_events_function_config {
+  /// Identifier under which the function is served.
+  uint16_t ran_function_id{e3ap_ran_function_ran_events};
   /// Worker that drains the seams. Without it the function advertises no seam stream.
   std::shared_ptr<seams::seam_drain_worker> seams;
   /// Slot control plane. Without it the function advertises no slot snapshot stream.

@@ -932,7 +932,7 @@ public:
     if (!encoded) {
       throw std::runtime_error("cannot encode the telemetry RAN function data: " + encoded.detail);
     }
-    function.ran_function_identifier = e3ap_ran_function_telemetry;
+    function.ran_function_identifier = config.ran_function_id;
     for (const auto& stream : config.streams) {
       function.telemetry_identifiers.push_back(stream.telemetry_id);
     }

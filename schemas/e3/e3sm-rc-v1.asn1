@@ -1,0 +1,129 @@
+-- SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
+-- SPDX-License-Identifier: BSD-3-Clause-Clear
+--
+-- E3SM-RC, version 1: selected O-RAN E2SM-RC controls over E3.
+--
+-- Usage with the E3 protocol:
+--   E3RC-RanFunctionData is encoded into E3-RanFunctionDefinition.ranFunctionData
+--   E3RC-ControlMessage  is the reassembled E3-DAppControlAction.actionData
+--   E3RC-ControlOutcome  is E3-ControlResponse.controlOutcome
+--
+-- RAN function identifier: 15. The function has no telemetry.
+-- Control identifiers (E3-DAppControlAction.controlIdentifier):
+--   1 Slice-level PRB quota: E2SM-RC CONTROL style 2 (Radio Resource Allocation
+--     Control), action 6, which is also the E2SM-CCC attribute O-RRMPolicyRatio.
+--
+-- The information elements mirror, field for field, the RAN parameters of that
+-- action in O-RAN.WG3.E2SM-RC (Section 8.4.3.6): RRM Policy Ratio List (1), RRM
+-- Policy Ratio Group (2), RRM Policy (3), RRM Policy Member List (5), RRM Policy
+-- Member (6), PLMN Identity (7), S-NSSAI (8), SST (9), SD (10), Min PRB Policy
+-- Ratio (11), Max PRB Policy Ratio (12), Dedicated PRB Policy Ratio (13). They
+-- are typed here instead of carried as the generic RAN parameter tree of
+-- E2SM-RC, so that a dApp encodes them from this module alone.
+--
+-- Timing is E3AP's: E3-DAppControlAction.targetTime and validitySlots say when
+-- the scheduler applies the quota and for how long; E3-ControlResponse.appliedTime
+-- reports the slot. A control without targetTime applies at the next slot.
+
+E3SM-RC DEFINITIONS AUTOMATIC TAGS ::= BEGIN
+
+maxE3RcPolicyRatioGroups INTEGER ::= 16
+maxE3RcPolicyMembers     INTEGER ::= 16
+
+E3RC-Unsigned64 ::= OCTET STRING (SIZE (8))
+
+-- ==========================================================================
+-- RAN function data
+-- ==========================================================================
+
+E3RC-ControlAction ::= SEQUENCE {
+  -- E3 control identifier of the action.
+  controlIdentifier  INTEGER (1..65535),
+  -- RIC Style Type and RIC Control Action ID of the action in E2SM-RC.
+  ricStyleType       INTEGER (0..65535),
+  ricControlActionID INTEGER (0..65535),
+  name               OCTET STRING (SIZE (1..64)),
+  -- The action accepts E3-DAppControlAction.targetTime and validitySlots.
+  slotTargeted       BOOLEAN,
+  ...
+}
+
+E3RC-Cell ::= SEQUENCE {
+  -- DU cell index, as in E3-RadioTime.cell.
+  cell             INTEGER (0..65535),
+  -- RBs of the downlink bandwidth, to which the ratios apply.
+  nofPrbs          INTEGER (1..275),
+  -- Smallest distance in slots between the slot in which a control arrives and
+  -- its target. A closer target is refused with cause targetTimeMissed.
+  minimumLeadSlots INTEGER (1..20480),
+  ...
+}
+
+E3RC-RanFunctionData ::= SEQUENCE {
+  actions SEQUENCE (SIZE (1..64)) OF E3RC-ControlAction,
+  cells   SEQUENCE (SIZE (0..32)) OF E3RC-Cell,
+  ...
+}
+
+-- ==========================================================================
+-- Control
+-- ==========================================================================
+
+-- E2SM-RC RIC Control Header Format 1 without the UE ID, which a slice-level
+-- action does not use, and with the cell that E2SM-RC leaves to the E2 node.
+E3RC-ControlHeader ::= SEQUENCE {
+  ricStyleType       INTEGER (0..65535),
+  ricControlActionID INTEGER (0..65535),
+  -- DU cell index. Absent: the only cell of the DU.
+  cell               INTEGER (0..65535) OPTIONAL,
+  ...
+}
+
+E3RC-SNSSAI ::= SEQUENCE {
+  sST OCTET STRING (SIZE (1)),
+  sD  OCTET STRING (SIZE (3)) OPTIONAL
+}
+
+E3RC-RRMPolicyMember ::= SEQUENCE {
+  plmnIdentity OCTET STRING (SIZE (3)),
+  sNSSAI       E3RC-SNSSAI,
+  ...
+}
+
+E3RC-RRMPolicyRatioGroup ::= SEQUENCE {
+  rrmPolicyMemberList     SEQUENCE (SIZE (1..maxE3RcPolicyMembers)) OF E3RC-RRMPolicyMember,
+  -- Percent of the RBs of the cell: dedicated plus prioritized.
+  minPRBPolicyRatio       INTEGER (0..100),
+  -- Percent of the RBs of the cell: dedicated plus prioritized plus shared.
+  maxPRBPolicyRatio       INTEGER (0..100),
+  -- Percent of the RBs of the cell: dedicated.
+  dedicatedPRBPolicyRatio INTEGER (0..100),
+  ...
+}
+
+E3RC-RRMPolicyRatioList ::= SEQUENCE (SIZE (1..maxE3RcPolicyRatioGroups)) OF E3RC-RRMPolicyRatioGroup
+
+E3RC-ControlMessage ::= SEQUENCE {
+  header  E3RC-ControlHeader,
+  message CHOICE {
+    -- Style 2, action 6.
+    sliceLevelPrbQuota E3RC-RRMPolicyRatioList,
+    ...
+  },
+  ...
+}
+
+E3RC-ControlOutcome ::= SEQUENCE {
+  result ENUMERATED {
+    -- Every member of the control was applied.
+    applied(0),
+    -- The cell has no slice for some members; the others were applied.
+    appliedPartially(1),
+    ...
+  },
+  -- Number of slots that the scheduler of the cell had run or skipped before the slot of appliedTime.
+  slotCount E3RC-Unsigned64,
+  ...
+}
+
+END

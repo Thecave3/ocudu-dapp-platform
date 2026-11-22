@@ -16,15 +16,37 @@ E3AP_SCHEMA = "e3ap-shared-1.0.0.asn1"
 TELEMETRY_SCHEMA = "e3sm-ocudu-telemetry-v1.asn1"
 MANAGEMENT_CARRIER_SCHEMA = "e3sm-ocudu-dapp-mgmt-carrier-v1.asn1"
 RAN_EVENTS_SCHEMA = "e3sm-ocudu-ran-events-v1.asn1"
-ALL_SCHEMAS = (E3AP_SCHEMA, TELEMETRY_SCHEMA, MANAGEMENT_CARRIER_SCHEMA, MANAGEMENT_SCHEMA, RAN_EVENTS_SCHEMA)
+RC_SCHEMA = "e3sm-rc-v1.asn1"
+ALL_SCHEMAS = (E3AP_SCHEMA, TELEMETRY_SCHEMA, MANAGEMENT_CARRIER_SCHEMA, MANAGEMENT_SCHEMA, RAN_EVENTS_SCHEMA, RC_SCHEMA)
 
+#: Names of the service models this package implements, as a RAN advertises them in
+#: ``ranFunctionName``. A dApp finds a RAN function by this name: the number a RAN serves it under
+#: is that RAN's choice (``E3Client.ran_function(name)``).
+SERVICE_MODEL_TELEMETRY = "E3SM-OCUDU-PHY-DATA"
+SERVICE_MODEL_MANAGEMENT = "E3SM-DAPP-MGMT"
+#: Selected E2SM-RC controls over E3. Served only when the RAN enables it.
+SERVICE_MODEL_RC = "E3SM-RC"
+#: The RAN seams and the slot snapshot.
+SERVICE_MODEL_RAN_EVENTS = "E3SM-OCUDU-RAN-EVENTS"
+
+#: The numbers OCUDU serves these service models under by default. They identify a service model
+#: only for a RAN function that states no name (a RAN of the root grammar, or a client that set up
+#: as a root-grammar peer); everywhere else the advertised name decides.
 RAN_FUNCTION_TELEMETRY = 10
 RAN_FUNCTION_MANAGEMENT = 11
 MANAGEMENT_CONTROL_REQUEST = 1
-#: E3SM-OCUDU-RAN-EVENTS: the RAN seams and the slot snapshot.
 RAN_FUNCTION_RAN_EVENTS = 17
+RAN_FUNCTION_RC = 15
+WELL_KNOWN_RAN_FUNCTIONS = {
+    RAN_FUNCTION_TELEMETRY: SERVICE_MODEL_TELEMETRY,
+    RAN_FUNCTION_MANAGEMENT: SERVICE_MODEL_MANAGEMENT,
+    RAN_FUNCTION_RC: SERVICE_MODEL_RC,
+    RAN_FUNCTION_RAN_EVENTS: SERVICE_MODEL_RAN_EVENTS,
+}
+#: Control of RAN function 15: slice-level PRB quota (E2SM-RC CONTROL style 2, action 6).
+RC_CONTROL_SLICE_PRB_QUOTA = 1
 
-#: Telemetry identifiers of RAN function 17.
+#: Telemetry identifiers of E3SM-OCUDU-RAN-EVENTS.
 RAN_EVENTS_IDS = {
     "ue.identity": 1,
     "fapi.dl_tti": 2,

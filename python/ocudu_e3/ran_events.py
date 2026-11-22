@@ -1,13 +1,13 @@
 # SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
 # SPDX-License-Identifier: BSD-3-Clause-Clear
-"""Typed views of E3SM-OCUDU-RAN-EVENTS (RAN function 17): the RAN seams as event streams and the
-slot snapshot as a slot-aligned stream. See ``schemas/e3/e3sm-ocudu-ran-events-v1.asn1``.
+"""Typed views of E3SM-OCUDU-RAN-EVENTS (RAN function 17 on OCUDU by default): the RAN seams as event
+streams and the slot snapshot as a slot-aligned stream. See ``schemas/e3/e3sm-ocudu-ran-events-v1.asn1``.
 
     with E3Client(host, capabilities=E3AP_SUPPORTED_CAPABILITIES) as client:   # with radioTime
         client.setup()
-        events = client.subscribe(["slice.allocation", "fapi.crc"], ran_function_id=17,
+        events = client.subscribe(["slice.allocation", "fapi.crc"], ran_function="E3SM-OCUDU-RAN-EVENTS",
                                   subscription_data=ran_events.subscription_data(client.codec, rnti_filter=[0x4601]))
-        slots = client.subscribe(["slot.snapshot"], ran_function_id=17,
+        slots = client.subscribe(["slot.snapshot"], ran_function="E3SM-OCUDU-RAN-EVENTS",
                                  time_alignment=TimeAlignment(every_n_slots=20, phase=0))
         for indication in client.indications():
             for record in indication.records:
@@ -224,7 +224,7 @@ def decode_records(codec: E3Codec, payload: bytes) -> List[RanEvent]:
 
 
 def decode_indication(codec: E3Codec, payload: bytes, telemetry_id: Optional[int] = None) -> RanEventsIndication:
-    """Decode one reassembled payload of RAN function 17."""
+    """Decode one reassembled payload of E3SM-OCUDU-RAN-EVENTS."""
     records = decode_records(codec, payload)
     if telemetry_id is None:
         telemetry_id = records[0].telemetry_id

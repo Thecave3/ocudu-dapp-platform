@@ -16,6 +16,14 @@ namespace ocudu::dapp::e3 {
 
 class e3_shared_region;
 
+/// Encoding of the E3AP messages of a session.
+enum class e3_peer_encoding : uint8_t {
+  /// ASN.1 aligned PER.
+  aper,
+  /// Protocol Buffers.
+  protobuf
+};
+
 /// \brief dApp session that a RAN function serves.
 ///
 /// The identifiers are stable for the life of the association.
@@ -25,6 +33,9 @@ struct e3_peer {
   uint16_t dapp_id{};
   /// Capabilities granted at setup. Empty for a peer of the root grammar.
   e3ap_capabilities capabilities;
+  /// Encoding of the session. The agent encodes the E3AP envelope; the octets of a service model are those of its
+  /// function, which may refuse a session whose peer would read them in another encoding.
+  e3_peer_encoding encoding{e3_peer_encoding::aper};
 };
 
 /// \brief Shared memory that the agent lends to its RAN functions for delivery by reference.
@@ -235,11 +246,16 @@ public:
   virtual std::optional<e3_control_outcome> execute(const e3_control_request& request)
   {
     static_cast<void>(request);
-    return e3_control_outcome::refuse(e3ap_cause::unsupported_ran_function, "no control endpoint for this RAN function");
+    return e3_control_outcome::refuse(e3ap_cause::unsupported_ran_function,
+                                      "no control endpoint for this RAN function");
   }
 
   /// Runs the periodic work of the function and completes the controls that are due. Called at every tick of the agent.
   virtual void poll(e3_control_completer& completer) noexcept { static_cast<void>(completer); }
+
+  /// True while a control waits for an outcome that \c poll() will collect. The agent then polls at its short
+  /// interval, so the answer leaves within that interval of the outcome instead of at the next regular tick.
+  virtual bool has_deferred_controls() const noexcept { return false; }
 };
 
 } // namespace ocudu::dapp::e3

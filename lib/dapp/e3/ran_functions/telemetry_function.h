@@ -16,6 +16,8 @@ namespace ocudu::dapp::e3 {
 
 /// Parameters of the PHY data RAN function.
 struct telemetry_function_config {
+  /// Identifier under which the function is served.
+  uint16_t ran_function_id{e3ap_ran_function_telemetry};
   /// Advertised telemetry streams.
   std::vector<telemetry_stream_record> streams;
   /// Cells advertised for the streams that name none.
