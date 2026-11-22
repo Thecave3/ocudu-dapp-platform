@@ -57,6 +57,9 @@ struct e2ap_config {
   e2sm_dapp_config e2sm_dapp;
   /// Enables E2SM-LLC. It takes effect on the E2 agent of a DU that is given the Lower Layers Control core.
   bool e2sm_llc_enabled = false;
+  /// Whether the E2SM-LLC RAN function accepts RIC Control Requests: the authority of the Near-RT RIC over the
+  /// scheduler of the DU.
+  bool e2sm_llc_control_enabled = false;
   /// RAN functions that the agent serves through the adapter of a RAN function core, as identifier and object
   /// identifier. The agent factory fills it from \c e2ap_dependencies::function_cores.
   std::vector<std::pair<uint16_t, std::string>> core_ran_functions;

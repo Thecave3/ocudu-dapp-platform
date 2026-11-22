@@ -16,6 +16,10 @@ namespace app_services {
 class remote_server_metrics_gateway;
 } // namespace app_services
 
+namespace llc {
+class llc_service;
+} // namespace llc
+
 namespace odu {
 class du_high_executor_mapper;
 class f1c_connection_client;
@@ -66,6 +70,7 @@ struct o_du_high_unit_dependencies {
   std::shared_ptr<scheduler_dapp_hook_provider>   dapp_hooks;
   std::shared_ptr<slot_control_plane>             slot_control;
   std::shared_ptr<e2sm_dapp_e3_bridge>            e2sm_dapp_bridge;
+  std::shared_ptr<llc::llc_service>               llc_service;
 };
 
 /// Creates the O-RAN DU high unit with the given configuration.

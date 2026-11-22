@@ -318,11 +318,18 @@ private:
   std::optional<uint64_t> resolve(uint16_t ue_index, uint16_t rnti) noexcept;
   asn1::e2sm::ue_id_c     make_ue_id(const cell_state& cell, uint64_t id, uint16_t rnti) const;
 
+  /// Reads the distance between the monotonic clock and UTC. The worker does it once per turn, so that the slots of
+  /// one turn are stamped on one time scale.
+  void read_utc_offset() noexcept
+  {
+    utc_offset_ns = realtime_now_ns() - monotonic_now_ns() -
+                    std::chrono::duration_cast<std::chrono::nanoseconds>(config.host_clock_utc_offset).count();
+  }
+
   /// UTC, in nanoseconds since the Unix epoch, of an instant of the monotonic clock.
   uint64_t utc_of(uint64_t monotonic_ns) const noexcept
   {
-    const int64_t utc = realtime_now_ns() - (monotonic_now_ns() - static_cast<int64_t>(monotonic_ns)) -
-                        std::chrono::duration_cast<std::chrono::nanoseconds>(config.host_clock_utc_offset).count();
+    const int64_t utc = static_cast<int64_t>(monotonic_ns) + utc_offset_ns;
     return utc > 0 ? static_cast<uint64_t>(utc) : 0;
   }
 
@@ -358,6 +365,8 @@ private:
   std::unordered_map<uint32_t, hol_entry>   hol;
   std::deque<queued_csi>                   csi_queue;
   service_stats                            counters;
+  /// Nanoseconds to add to the monotonic clock to obtain UTC.
+  int64_t utc_offset_ns = 0;
   std::unique_ptr<slot_lower_layers_snapshot> snapshot;
 
   /// Users of the seams. Touched with the administration mutex.
@@ -845,6 +854,7 @@ void llc_service_impl::worker_loop() noexcept
       wake.wait(lock, [this]() { return stopping or not streams.empty(); });
       continue;
     }
+    read_utc_offset();
     process_csi();
     const auto     next = process_snapshots();
     const uint64_t seen = generation;
@@ -955,9 +965,18 @@ void llc_service_impl::collect(stream&                           target,
         dl_rlc_ue_ids_item_s item;
         for (unsigned l = 0; l != ue.nof_lcs and ue.first_lc + l < snap.nof_lcs; ++l) {
           const slot_lower_layers_lc& lc = snap.lcs[ue.first_lc + l];
-          // The time to live is against the packet delay budget, which the signalling radio bearers do not have.
-          if ((lc.flags & slot_lower_layers_lc::flag_pdb_valid) == 0 or lc.lcid < 1 or lc.lcid > 32 or
-              item.dl_rlc_ue_bearers_list.size() == maxnoof_ue_bearers) {
+          // The grammar has no logical channel 0, the channel of SRB0.
+          if (lc.lcid < 1 or lc.lcid > 32 or item.dl_rlc_ue_bearers_list.size() == maxnoof_ue_bearers) {
+            continue;
+          }
+          if ((lc.flags & slot_lower_layers_lc::flag_pdb_valid) == 0) {
+            // A logical channel without a 5QI, which the signalling radio bearers are, has no packet delay budget
+            // that its head-of-line packet could violate: its time to live is the largest that the element holds.
+            dl_rlc_ue_bearers_item_s bearer;
+            bearer.lc_id                   = lc.lcid;
+            bearer.dl_rlc_buffer_occupancy = lc.pending_bytes;
+            bearer.dl_rlc_hol_time_to_live = max_hol_time_to_live;
+            item.dl_rlc_ue_bearers_list.push_back(bearer);
             continue;
           }
           // Age of the head-of-line packet in units of 0.5 ms.
@@ -1275,6 +1294,18 @@ llc_service_impl::llc_service_impl(service_config config_) : config(std::move(co
     style.ric_ctrl_action_list.emplace_back();
     style.ric_ctrl_action_list.back().ric_ctrl_action_id = 1;
     style.ric_ctrl_action_list.back().ric_ctrl_action_name.from_string("DL Logical Channels Handling Control");
+    style.ric_ctrl_hdr_format_type     = 1;
+    style.ric_ctrl_msg_format_type     = 1;
+    style.ric_ctrl_outcome_format_type = 1;
+  }
+  if (offers(control_style::scheduling_parameters)) {
+    def.ric_ctrl_style_list.emplace_back();
+    ran_function_definition_ctrl_item_s& style = def.ric_ctrl_style_list.back();
+    style.ric_ctrl_style_type                  = static_cast<int64_t>(control_style::scheduling_parameters);
+    style.ric_ctrl_style_name.from_string("Scheduling Parameters Control");
+    style.ric_ctrl_action_list.emplace_back();
+    style.ric_ctrl_action_list.back().ric_ctrl_action_id = 1;
+    style.ric_ctrl_action_list.back().ric_ctrl_action_name.from_string("DL Scheduling Parameters Control");
     style.ric_ctrl_hdr_format_type     = 1;
     style.ric_ctrl_msg_format_type     = 1;
     style.ric_ctrl_outcome_format_type = 1;

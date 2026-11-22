@@ -21,7 +21,9 @@ public:
   static const uint32_t    ran_func_id;
   static const uint32_t    revision;
 
-  explicit e2sm_llc_asn1_packer(std::shared_ptr<llc::llc_service> service_);
+  /// \param[in] control_enabled_ Whether the RAN function accepts controls: its description then lists the CONTROL
+  ///                             styles that the core executes.
+  explicit e2sm_llc_asn1_packer(std::shared_ptr<llc::llc_service> service_, bool control_enabled_ = false);
 
   // See interface for documentation.
   e2sm_action_definition   handle_packed_e2sm_action_definition(const byte_buffer& action_definition) override;
@@ -33,6 +35,7 @@ public:
 
 private:
   std::shared_ptr<llc::llc_service> service;
+  const bool                        control_enabled;
   ocudulog::basic_logger&           logger;
 };
 

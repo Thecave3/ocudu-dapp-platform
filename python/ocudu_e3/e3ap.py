@@ -39,6 +39,7 @@ from collections import deque
 from dataclasses import dataclass, field
 from typing import Callable, Dict, Iterable, Iterator, List, Optional, Sequence, Tuple, Union
 
+from . import llc as e3llc
 from . import management as mgmt
 from . import ran_events
 from . import isac
@@ -582,7 +583,7 @@ class E3Client:
         port: int = E3AP_DEFAULT_PORT,
         *,
         dapp_name: str = "ocudu-e3-python",
-        dapp_version: str = "0.4.0",
+        dapp_version: str = "0.5.0",
         vendor: str = "OCUDU",
         codec: Optional[E3Codec] = None,
         schema_dir=None,
@@ -1077,6 +1078,10 @@ class E3Client:
         elif service_model == SERVICE_MODEL_ISAC:
             indication = isac.decode_indication(self.codec, payload)
             indication.indication_sequence = sequence
+        elif service_model == e3llc.SERVICE_MODEL_LLC:
+            # E3SM-LLC has a codec of its own: the O-RAN module of E2SM-LLC.
+            indication = e3llc.decode_indication(payload, body.get("telemetryIdentifier"))
+            indication.sequence = sequence
         elif service_model not in (SERVICE_MODEL_TELEMETRY, ""):
             # Another service model, for example a compatibility function: its octets go to the caller.
             indication = RawIndication(body.get("telemetryIdentifier"), function_id, bytes(payload))
@@ -1231,6 +1236,12 @@ class E3Client:
             function.data = e3rc.decode_function_data(self.codec, data)
         elif function.service_model == SERVICE_MODEL_ISAC and data:
             function.data = isac.decode_function_data(self.codec, data)
+        elif function.service_model == e3llc.SERVICE_MODEL_LLC and data:
+            try:
+                function.data = e3llc.decode_function_data(data)
+            except (FileNotFoundError, RuntimeError):
+                # The O-RAN modules are not installed: the function is listed without its styles.
+                function.data = None
         return function
 
     def _setup_once(self) -> SetupResult:

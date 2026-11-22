@@ -40,4 +40,33 @@ if (TARGET ocudu_dapp_e3_sctp)
           gtest
           ocudu_gtest_main)
   gtest_discover_tests(scheduler_e3_slot_control_test PROPERTIES LABELS "sched;dapp;e3")
+
+  # The Lower Layers Control REPORT services of the scheduler of the test bench, served by one core to a scripted RIC
+  # over E2 and to a dApp on SCTP over E3.
+  add_executable(scheduler_llc_e2_e3_test scheduler_llc_e2_e3_test.cpp scheduler_llc_control_test.cpp)
+  target_link_libraries(scheduler_llc_e2_e3_test
+          ocudu_e3sm_llc
+          ocudu_llc_service
+          e2sm_llc_asn1
+          ocudu_e2
+          e2ap_asn1
+          e2_test_helpers
+          f1ap_test_doubles
+          ocudu_dapp_e3_sctp
+          ocudu_dapp_runtime
+          ocudu_sched
+          ocudu_slot_control
+          ocudu_seams
+          sched_config
+          scheduler_test_suite
+          scheduler_test_utils
+          sched_test_doubles
+          sched_rrm
+          ocudu_du_config_validators
+          ocudu_pcap
+          ocudu_gateway
+          gtest
+          ocudu_gtest_main)
+  target_include_directories(scheduler_llc_e2_e3_test PRIVATE ${CMAKE_SOURCE_DIR})
+  gtest_discover_tests(scheduler_llc_e2_e3_test PROPERTIES LABELS "sched;dapp;e3;e2ap")
 endif ()

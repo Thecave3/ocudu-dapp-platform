@@ -19,6 +19,13 @@
 // and the telemetry producer below also emits fapi.crc records. It schedules
 // nothing: the snapshot has no grant and no UE.
 //
+// E3SM-LLC (--llc 1, with --synthetic-ran 1; off by default). The agent also
+// serves RAN function 13 (E3SM-LLC) from a Lower Layers Control core over the
+// plane and the seams of the synthetic RAN. Its reports are
+// SYNTHETIC: two UEs (gNB-CU UE F1AP ID 1000 and 1001, C-RNTI 0x4601 and 0x4602)
+// whose buffers, head-of-line ages, HARQ counters and CSI bits are patterns that
+// synthetic_slot_cell.h describes, not measurements of a radio.
+//
 // RAN FUNCTION NUMBERS (--ran-function-ids T,M,R,E[,I]; default 10,11,15,17,12). The
 // agent serves its service models (telemetry, management, E3SM-RC, RAN events, E3SM-ISAC)
 // under these numbers. A client that finds a function by its advertised name
@@ -31,10 +38,12 @@
 #include "ocudu/dapp/e3/embedded_agent.h"
 #include "ocudu/dapp/e3/management_service.h"
 #include "ocudu/dapp/e3/telemetry_publisher.h"
+#include "ocudu/instrumentation/seams/seam_drain_worker.h"
+#include "ocudu/ran_functions/llc/e3sm_llc_function.h"
+#include "ocudu/scheduler/slot_control/slot_control.h"
+#include "synthetic_slot_cell.h"
 #include "ocudu/dapp/runtime/instance_manager.h"
 #include "ocudu/dapp/runtime/pusch_route_table.h"
-#include "ocudu/instrumentation/seams/seam_drain_worker.h"
-#include "ocudu/scheduler/slot_control/slot_control.h"
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -53,6 +62,16 @@ using namespace ocudu::dapp::e3;
 
 namespace {
 
+/// Identifiers of the synthetic UEs of the Lower Layers Control reports: 1000 plus the DU UE index.
+class synthetic_ue_ids final : public llc::ue_id_resolver
+{
+public:
+  std::optional<uint64_t> gnb_cu_ue_f1ap_id(du_ue_index_t ue_index) override
+  {
+    return static_cast<uint64_t>(1000U + static_cast<unsigned>(ue_index));
+  }
+};
+
 struct options {
   std::string catalog{"/tmp"};
   std::string bind_address{"127.0.0.1"};
@@ -69,6 +88,7 @@ struct options {
   bool synthetic_ran{false};
   /// With the synthetic RAN: also serve RAN function 1, the Spectrum service model, which creates /e3_l2_sensing.
   bool spectrum_sm{false};
+  bool llc{false};
   /// Identifiers of the RAN functions: telemetry, management, RC, RAN events.
   e3ap_ran_function_identifiers ran_function_ids;
 };
@@ -108,12 +128,14 @@ options parse(int argc, char** argv)
                                  static_cast<uint16_t>(ids[2]),
                                  static_cast<uint16_t>(ids[3]),
                                  static_cast<uint16_t>(ids[4])};
+    } else if (option == "--llc") {
+      result.llc = value != "0" && value != "off";
     } else if (option == "--synthetic-ran") {
       result.synthetic_ran = value != "0" && value != "off";
-    } else if (option == "--data-channel-path") {
-      result.data_channel_path = value;
     } else if (option == "--spectrum-sm") {
       result.spectrum_sm = value != "0" && value != "off";
+    } else if (option == "--data-channel-path") {
+      result.data_channel_path = value;
     } else if (option == "--e3dp" || option == "--e3dp-port") {
       // Accepted and ignored: external test launchers pass them.
     } else {
@@ -200,6 +222,8 @@ int main(int argc, char** argv)
   std::shared_ptr<slot_control_plane>       plane;
   std::shared_ptr<seams::seam_drain_worker> seam_worker;
   std::unique_ptr<synthetic_slot_cell>      synthetic_cell;
+  synthetic_ue_ids                          llc_ue_ids;
+  std::shared_ptr<llc::llc_service>         llc_core;
   if (opts.synthetic_ran) {
     plane          = create_slot_control_plane();
     seam_worker    = std::make_shared<seams::seam_drain_worker>();
@@ -230,6 +254,20 @@ int main(int argc, char** argv)
     e3ap_config.isac.cells              = {context};
     e3ap_config.isac.tasks_enabled      = true;
     e3ap_config.spectrum_compatibility  = opts.spectrum_sm;
+  }
+  if (opts.synthetic_ran && opts.llc) {
+    // RAN function 13 over the synthetic cell.
+    llc::service_config llc_config;
+    llc_config.slot_control = plane;
+    llc_config.seams        = seam_worker;
+    llc::cell_config llc_cell;
+    llc_cell.scs  = subcarrier_spacing::kHz30;
+    llc_cell.plmn = plmn_identity::test_value().to_bytes();
+    llc_cell.nci  = 0x66c000;
+    llc_config.cells.push_back(llc_cell);
+    llc_core = llc::create_llc_service(std::move(llc_config));
+    llc_core->set_ue_id_resolver(&llc_ue_ids);
+    e3ap_config.ran_functions.push_back(llc::create_e3sm_llc_function({.service = llc_core}));
   }
   auto e3ap                          = e3ap_sctp_server::create(&service, store.first, e3ap_config, connections);
   if (!e3ap) {

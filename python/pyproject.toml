@@ -33,5 +33,7 @@ include = ["ocudu_e3*"]
 [tool.setuptools.package-data]
 ocudu_e3 = [
     "schema/*.asn1",
+    "schema/o-ran/*.asn",
+    "schema/o-ran/LICENSE",
     "schema/README.md",
 ]

@@ -57,6 +57,7 @@
 #include "dapp_e2sm_bridge.h"
 #include "ocudu/dapp/e3/e3ap_sctp_server.h"
 #include "ocudu/instrumentation/seams/seam_drain_worker.h"
+#include "ocudu/ran_functions/llc/e3sm_llc_function.h"
 #include "ocudu/scheduler/slot_control/slot_control.h"
 #include "ocudu/dapp/e3/telemetry_publisher.h"
 #endif
@@ -1790,10 +1791,22 @@ dapp_service_create_result dapp_service::create(dapp_service_config config) noex
       e3ap.maximum_shared_regions_per_dapp = config.e3ap_sctp->shared_regions_per_dapp;
       e3ap.maximum_shared_region_bytes_per_dapp =
           config.e3ap_sctp->shared_region_budget_per_dapp_mib * 1024ULL * 1024ULL;
+      // One worker drains the seams of the process: the one that the application made for the Lower Layers Control
+      // core, when there is one.
+      service->seam_worker = config.seam_worker;
       if (config.e3ap_sctp->ran_events) {
-        service->seam_worker = std::make_shared<seams::seam_drain_worker>();
-        service->seam_worker->start(config.e3ap_sctp->seam_poll_period);
+        if (service->seam_worker == nullptr) {
+          service->seam_worker = std::make_shared<seams::seam_drain_worker>();
+          service->seam_worker->start(config.e3ap_sctp->seam_poll_period);
+        }
         e3ap.seams = service->seam_worker;
+      }
+      if (config.e3ap_sctp->llc && config.llc_service != nullptr) {
+        // RAN function 13. It is left out when the core has no source for any of its reports.
+        if (auto function = llc::create_e3sm_llc_function(
+                {.service = config.llc_service, .control_enabled = config.e3ap_sctp->llc_control})) {
+          e3ap.ran_functions.push_back(std::move(function));
+        }
       }
       if (config.e3ap_sctp->rc_control) {
         if (!config.slot_control) {

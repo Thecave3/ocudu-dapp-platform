@@ -105,9 +105,13 @@ std::unique_ptr<e2_agent> ocudu::create_e2_du_agent(const e2ap_config& e2ap_cfg_
           "E2SM-LLC is enabled but this node has no source for its reports. The service model is left out");
       e2ap_cfg.e2sm_llc_enabled = false;
     } else {
-      auto e2sm_llc_packer = std::make_unique<e2sm_llc_asn1_packer>(service);
-      auto e2sm_llc_iface =
-          std::make_unique<e2sm_llc_impl>(dependencies.logger, *e2sm_llc_packer, service, dependencies.e2_exec);
+      // The Near-RT RIC has authority over the scheduler when the configuration gives it and the core executes
+      // controls.
+      const bool control_enabled =
+          e2ap_cfg.e2sm_llc_control_enabled and service->offers(llc::control_style::logical_channel_handling);
+      auto e2sm_llc_packer = std::make_unique<e2sm_llc_asn1_packer>(service, control_enabled);
+      auto e2sm_llc_iface  = std::make_unique<e2sm_llc_impl>(
+          dependencies.logger, *e2sm_llc_packer, service, dependencies.e2_exec, control_enabled);
       agent_dependencies.e2sm_modules.emplace_back(e2sm_module{e2sm_llc_asn1_packer::ran_func_id,
                                                                e2sm_llc_asn1_packer::oid,
                                                                std::move(e2sm_llc_packer),

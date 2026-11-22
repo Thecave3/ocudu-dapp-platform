@@ -1,0 +1,96 @@
+-- SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
+-- SPDX-License-Identifier: BSD-3-Clause-Clear
+--
+-- E3SM-LLC, version 1: the information elements of O-RAN E2SM-LLC over E3.
+--
+-- E2SM-LLC is the O-RAN WG3 service model "Lower Layers Control"
+-- (O-RAN.WG3.TS.E2SM-LLC-R005-v01.00.05, module E2SM-LLC-IEs, object identifier
+-- 1.3.6.1.4.1.53148.1.1.2.5, file schemas/e2/e2sm-llc/o-ran-wg3-e2sm-llc.asn).
+-- E3SM-LLC defines no information element of its own: a dApp exchanges with the
+-- RAN the octets that an xApp exchanges with it over E2, encoded in APER from
+-- that module. This module only says where they travel in E3AP, and holds the
+-- two containers for the places where E2AP has two fields and E3AP has one.
+--
+-- Usage with the E3 protocol:
+--   E3-RanFunctionDefinition.ranFunctionData   is an E2SM-LLC-RANFunctionDefinition
+--   E3-RanFunctionDefinition.ranFunctionName   is "E3SM-LLC"
+--   E3-RanFunctionDefinition.ranFunctionVersion is the version of the E2SM-LLC specification, "01.00.05"
+--   E3-RanFunctionDefinition.ranFunctionOid    is the object identifier of E2SM-LLC-IEs
+--   E3-SubscriptionRequest.subscriptionData    is an E3LLC-SubscriptionData
+--   E3-IndicationMessage.protocolData          is an E3LLC-IndicationData
+--
+-- RAN function identifier: 13 by default; a dApp finds the function by its name.
+-- Telemetry identifiers (E3-SubscriptionRequest.telemetryIdentifierList) are the
+-- RIC Style Types of the REPORT services of E2SM-LLC, Section 7.4.1:
+--   1 Lower Layers Information Copy (event trigger style 1)
+--   2 Lower Layers Measurements     (event trigger style 2)
+-- A subscription names one of them, and its action definition states the same
+-- style. The function advertises the identifiers of the styles it serves.
+--
+-- Timing is E3AP's as well as E2SM-LLC's:
+--   The reporting period of event trigger format 2 (milliseconds) is the period
+--   of the reports. E3-SubscriptionRequest.timeAlignment, when present, replaces
+--   it by a slot grid (everyNSlots, phase): this is how a dApp asks for periods
+--   in slots. E3-SubscriptionRequest.periodicity is not used and must be absent
+--   or equal to the period that results.
+--   E3-IndicationMessage.radioTime is the slot of the report, the one that the
+--   slot time stamp of the indication message states.
+--
+-- Controls (appended to version 1; a RAN that executes none advertises no control
+-- identifier and its function definition lists no CONTROL style):
+--   E3-DAppControlAction.actionData        is an E3LLC-ControlData
+--   E3-ControlResponse.controlOutcome      is an E2SM-LLC-ControlOutcome, APER, as it is
+-- Control identifiers (E3-DAppControlAction.controlIdentifier) are the RIC Style
+-- Types of the CONTROL services of E2SM-LLC, Section 7.6.1:
+--   1 Logical Channels Handling Control (action 1, clause 8.3.25)
+--   2 Scheduling Parameters Control     (action 1, clause 8.3.26)
+-- The control header states the same style. The function advertises the
+-- identifiers of the styles it executes.
+--
+-- Timing of a control:
+--   Style 1. E3-DAppControlAction.targetTime, when present, is the starting slot
+--   of every logical channel of the control, and the starting slots of the
+--   control message are not read; absent, the starting slots of the message hold.
+--   E3-DAppControlAction.validitySlots, when present and not zero, returns the
+--   logical channels that the control adds to the DU that many slots after they
+--   were delegated.
+--   Style 2. The control message names its slots; targetTime and validitySlots
+--   are refused.
+--   E3-ControlResponse.appliedTime is the first slot at which the scheduler
+--   applied a part of the control; with cause targetTimeMissed it is the slot the
+--   RAN was in when it found a slot of the control too close or passed. The
+--   response is sent when the scheduler has passed the last slot of the control.
+
+E3SM-LLC DEFINITIONS AUTOMATIC TAGS ::= BEGIN
+
+-- What E2AP carries as the RIC Event Trigger Definition and the RIC Action
+-- Definition of a RIC Subscription Request.
+E3LLC-SubscriptionData ::= SEQUENCE {
+  -- APER encoding of E2SM-LLC-EventTrigger.
+  eventTrigger      OCTET STRING,
+  -- APER encoding of E2SM-LLC-ActionDefinition.
+  actionDefinition  OCTET STRING,
+  ...
+}
+
+-- What E2AP carries as the RIC Indication Header and the RIC Indication Message
+-- of a RIC Indication.
+E3LLC-IndicationData ::= SEQUENCE {
+  -- APER encoding of E2SM-LLC-IndicationHeader.
+  indicationHeader  OCTET STRING,
+  -- APER encoding of E2SM-LLC-IndicationMessage.
+  indicationMessage OCTET STRING,
+  ...
+}
+
+-- What E2AP carries as the RIC Control Header and the RIC Control Message of a
+-- RIC Control Request.
+E3LLC-ControlData ::= SEQUENCE {
+  -- APER encoding of E2SM-LLC-ControlHeader.
+  controlHeader     OCTET STRING,
+  -- APER encoding of E2SM-LLC-ControlMessage.
+  controlMessage    OCTET STRING,
+  ...
+}
+
+END

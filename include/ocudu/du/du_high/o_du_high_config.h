@@ -14,6 +14,10 @@ class e2_du_metrics_interface;
 class e2_connection_client;
 class e2sm_dapp_e3_bridge;
 
+namespace llc {
+class llc_service;
+} // namespace llc
+
 namespace fapi {
 class p5_requests_gateway;
 class p7_last_request_notifier;

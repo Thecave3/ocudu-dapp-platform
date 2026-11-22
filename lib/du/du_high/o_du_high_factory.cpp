@@ -38,6 +38,15 @@ public:
     return id.has_value() ? std::optional<uint64_t>(static_cast<uint64_t>(*id)) : std::nullopt;
   }
 
+  std::optional<du_ue_index_t> ue_index(uint64_t gnb_cu_ue_f1ap_id) override
+  {
+    if (gnb_cu_ue_f1ap_id > static_cast<uint64_t>(gnb_cu_ue_f1ap_id_t::max)) {
+      return std::nullopt;
+    }
+    const du_ue_index_t index = translator.get_ue_index(int_to_gnb_cu_ue_f1ap_id(gnb_cu_ue_f1ap_id));
+    return index < MAX_NOF_DU_UES ? std::optional<du_ue_index_t>(index) : std::nullopt;
+  }
+
 private:
   f1ap_ue_id_translator& translator;
 };

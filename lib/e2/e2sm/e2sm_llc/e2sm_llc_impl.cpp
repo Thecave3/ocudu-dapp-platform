@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: BSD-3-Clause-Open-MPI
 
 #include "e2sm_llc_impl.h"
+#include "ocudu/support/async/manual_event.h"
 #include <atomic>
 
 using namespace asn1::e2ap;
@@ -104,14 +105,133 @@ std::vector<uint8_t> to_octets(const byte_buffer& buffer)
   return std::vector<uint8_t>(buffer.begin(), buffer.end());
 }
 
+/// Maps the cause for which the core did not execute a control to the cause of a RIC Control Failure.
+cause_c to_e2ap_cause(llc::control_cause cause)
+{
+  cause_c out;
+  switch (cause) {
+    case llc::control_cause::header_invalid:
+    case llc::control_cause::message_invalid:
+      out.set_ric_request() = cause_ric_request_e::ctrl_msg_invalid;
+      break;
+    case llc::control_cause::not_enabled:
+    case llc::control_cause::not_supported:
+      out.set_ric_request() = cause_ric_request_e::action_not_supported;
+      break;
+    case llc::control_cause::overloaded:
+      out.set_ric_request() = cause_ric_request_e::function_res_limit;
+      break;
+    case llc::control_cause::not_ready:
+      out.set_ric_request() = cause_ric_request_e::sys_not_ready;
+      break;
+    case llc::control_cause::timeout:
+      out.set_ric_request() = cause_ric_request_e::ctrl_timer_expired;
+      break;
+    case llc::control_cause::ue_unknown:
+    case llc::control_cause::not_owner:
+    case llc::control_cause::target_missed:
+    case llc::control_cause::refused:
+    case llc::control_cause::none:
+      // E2AP has no cause for a control that names an unknown UE, a channel of another controller or a slot that has
+      // passed. The text of the core goes to the log of the node.
+      out.set_ric_request() = cause_ric_request_e::ctrl_failed_to_execute;
+      break;
+  }
+  return out;
+}
+
+/// \brief Control service of E2SM-LLC: hands a RIC Control Request to the core and answers with its outcome.
+///
+/// The core answers when the scheduler has passed the slots that the control names. The wait is that of the core,
+/// which bounds it.
+class e2sm_llc_control_service final : public e2sm_control_service
+{
+public:
+  e2sm_llc_control_service(ocudulog::basic_logger&           logger_,
+                           std::shared_ptr<llc::llc_service> service_,
+                           task_executor&                    e2_exec_) :
+    logger(logger_), service(std::move(service_)), e2_exec(e2_exec_)
+  {
+  }
+
+  // See interface for documentation.
+  uint32_t                                        get_style_type() override { return 1; }
+  asn1::e2sm::ran_function_definition_ctrl_item_s get_control_style_definition() override { return {}; }
+  bool add_e2sm_rc_control_action_executor(std::unique_ptr<e2sm_control_action_executor> act_executor) override
+  {
+    return false;
+  }
+  bool control_request_supported(const e2sm_ric_control_request& req) override
+  {
+    // The core tells what it does not read or serve, with a cause of its own.
+    return req.service_model == e2sm_service_model_t::LLC;
+  }
+
+  async_task<e2sm_ric_control_response> execute_control_request(const e2sm_ric_control_request& req) override
+  {
+    return launch_async(
+        [this,
+         header  = req.ctrl_hdr_octets,
+         message = req.ctrl_msg_octets,
+         wait    = std::shared_ptr<manual_event<llc::control_outcome>>{},
+         outcome = llc::control_outcome{}](coro_context<async_task<e2sm_ric_control_response>>& ctx) mutable {
+          CORO_BEGIN(ctx);
+
+          wait = std::make_shared<manual_event<llc::control_outcome>>();
+          {
+            llc::control_request request;
+            request.controller = e2sm_llc_impl::ric_controller;
+            request.header     = header;
+            request.message    = message;
+            // The outcome comes from the caller or from the control thread of the core. It reaches the wait through the
+            // E2 executor, and only while the procedure is still there.
+            service->execute_control(request,
+                                     [&exec = e2_exec, weak = std::weak_ptr<manual_event<llc::control_outcome>>(wait)](
+                                         llc::control_outcome&& result) {
+                                       bool dispatched = exec.defer([weak, result = std::move(result)]() mutable {
+                                         if (std::shared_ptr<manual_event<llc::control_outcome>> event = weak.lock()) {
+                                           event->set(std::move(result));
+                                         }
+                                       });
+                                       (void)dispatched;
+                                     });
+          }
+
+          CORO_AWAIT_VALUE(outcome, *wait);
+
+          e2sm_ric_control_response response   = {};
+          response.service_model               = e2sm_service_model_t::LLC;
+          response.ric_call_process_id_present = false;
+          response.success                     = outcome.success;
+          response.ctrl_outcome_octets         = std::move(outcome.outcome);
+          if (not outcome.success) {
+            response.cause = to_e2ap_cause(outcome.cause);
+            logger.info("E2SM-LLC: control not executed: {}", outcome.detail);
+          }
+          CORO_RETURN(response);
+        });
+  }
+
+private:
+  ocudulog::basic_logger&           logger;
+  std::shared_ptr<llc::llc_service> service;
+  task_executor&                    e2_exec;
+};
+
 } // namespace
 
 e2sm_llc_impl::e2sm_llc_impl(ocudulog::basic_logger&           logger_,
                              e2sm_llc_asn1_packer&             packer_,
                              std::shared_ptr<llc::llc_service> service_,
-                             task_executor&                    e2_exec_) :
+                             task_executor&                    e2_exec_,
+                             bool                              control_enabled_) :
   logger(logger_), packer(packer_), service(std::move(service_)), e2_exec(e2_exec_)
 {
+  // A function that executes no control has no control service: a RIC Control Request is then answered with a
+  // failure, as for any function without the service.
+  if (control_enabled_ and service->offers(llc::control_style::logical_channel_handling)) {
+    control_service = std::make_unique<e2sm_llc_control_service>(logger, service, e2_exec);
+  }
 }
 
 e2sm_handler& e2sm_llc_impl::get_e2sm_packer()
@@ -170,5 +290,5 @@ bool e2sm_llc_impl::add_e2sm_control_service(std::unique_ptr<e2sm_control_servic
 
 e2sm_control_service* e2sm_llc_impl::get_e2sm_control_service(const e2sm_ric_control_request& req)
 {
-  return nullptr;
+  return control_service.get();
 }

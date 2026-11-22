@@ -105,6 +105,13 @@ private:
   e2sm_manager&                     e2sm_mngr;
   std::unique_ptr<e2_event_manager> events;
   fifo_async_task_scheduler         async_tasks;
+  /// [Implementation-defined] Number of RIC Control procedures that run at a time for the service models whose
+  /// controls wait for the scheduler, and number of controls that wait behind each.
+  static constexpr unsigned nof_concurrent_control_lanes = 32;
+  static constexpr size_t   concurrent_control_lane_size = 4;
+  /// Lanes of those procedures, created with the first such control.
+  std::vector<std::unique_ptr<fifo_async_task_scheduler>> concurrent_control_tasks;
+  unsigned                                                next_control_lane = 0;
 
   e2_connection_handler                connection_handler;
   std::unique_ptr<e2_message_notifier> tx_pdu_notifier;

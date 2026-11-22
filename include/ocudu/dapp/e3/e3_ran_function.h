@@ -253,6 +253,12 @@ public:
   /// Runs the periodic work of the function and completes the controls that are due. Called at every tick of the agent.
   virtual void poll(e3_control_completer& completer) noexcept { static_cast<void>(completer); }
 
+  /// \brief Tells the function that the association of a dApp closed.
+  ///
+  /// For a function that holds state of a dApp beyond its subscriptions, such as what its controls put in force. The
+  /// subscriptions of the dApp are destroyed apart from this call. A dApp that returns does so on another association.
+  virtual void on_peer_closed(const e3_peer& peer) noexcept { static_cast<void>(peer); }
+
   /// True while a control waits for an outcome that \c poll() will collect. The agent then polls at its short
   /// interval, so the answer leaves within that interval of the outcome instead of at the next regular tick.
   virtual bool has_deferred_controls() const noexcept { return false; }

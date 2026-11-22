@@ -19,6 +19,80 @@ constexpr std::chrono::milliseconds idle_poll_interval{10};
 /// Section 7.6.2.
 constexpr int64_t  style_lc_handling  = 1;
 constexpr uint32_t action_lc_handling = 1;
+/// RIC Style Type and Control Action ID of the Scheduling Parameters Control, as per O-RAN.WG3.TS.E2SM-LLC, Section
+/// 7.6.3.
+constexpr int64_t  style_scheduling  = 2;
+constexpr uint32_t action_scheduling = 1;
+
+/// Causes for which a logical channel of a DL grant did not get the bytes asked for, as per O-RAN.WG3.TS.E2SM-LLC,
+/// Section 8.3.27.
+constexpr int64_t cause_other           = 0;
+constexpr int64_t cause_too_late        = 1;
+constexpr int64_t cause_overwritten     = 2;
+constexpr int64_t cause_max_dcis        = 3;
+constexpr int64_t cause_ue_unavailable  = 4;
+constexpr int64_t cause_retransmissions = 5;
+constexpr int64_t cause_rlc_queue       = 6;
+
+/// Cause of clause 8.3.27 and name of what the scheduler did with a grant.
+std::pair<int64_t, const char*> describe(slot_dl_grant_status status) noexcept
+{
+  switch (status) {
+    case slot_dl_grant_status::executed:
+      return {cause_other, "executed"};
+    case slot_dl_grant_status::ue_unavailable:
+      return {cause_ue_unavailable, "the UE cannot receive a PDSCH in the slot"};
+    case slot_dl_grant_status::not_delegated:
+      return {cause_other, "no logical channel of the grant is delegated"};
+    case slot_dl_grant_status::invalid_allocation:
+      return {cause_other, "a field of the grant does not fit the configuration of the UE"};
+    case slot_dl_grant_status::resources_occupied:
+      return {cause_overwritten, "the RBs are taken by another transmission of the slot"};
+    case slot_dl_grant_status::signalling_first:
+      return {cause_overwritten, "signalling of the UE goes first"};
+    case slot_dl_grant_status::no_harq_process:
+      return {cause_retransmissions, "the UE has no free HARQ process"};
+    case slot_dl_grant_status::no_retransmission:
+      return {cause_other, "no transport block of the controller waits for this retransmission"};
+    case slot_dl_grant_status::code_rate:
+      return {cause_other, "the MCS and the RBs exceed the code rate limit"};
+    case slot_dl_grant_status::no_pdcch:
+      return {cause_max_dcis, "the slot has no PDCCH candidate or PDSCH left"};
+    case slot_dl_grant_status::no_pucch:
+      return {cause_other, "the slot has no PUCCH resource for the HARQ-ACK"};
+    case slot_dl_grant_status::no_data:
+      return {cause_rlc_queue, "no logical channel of the grant has bytes waiting"};
+    case slot_dl_grant_status::too_many_grants:
+      return {cause_max_dcis, "the cell executes no more grants in the slot"};
+    case slot_dl_grant_status::too_late:
+      return {cause_too_late, "the grant reached the scheduler after the decision of its slot"};
+  }
+  return {cause_other, "unknown"};
+}
+
+/// Returns true if two rectangles of VRBs and symbols share a resource element.
+bool overlap(const pdsch_smg_item_s& a, const pdsch_smg_item_s& b) noexcept
+{
+  return a.nof_rbs > 0 and b.nof_rbs > 0 and a.nof_symbols > 0 and b.nof_symbols > 0 and
+         a.start_rb < b.start_rb + b.nof_rbs and b.start_rb < a.start_rb + a.nof_rbs and
+         a.start_symbol < b.start_symbol + b.nof_symbols and b.start_symbol < a.start_symbol + a.nof_symbols;
+}
+
+/// Reads up to 32 bits of a BIT STRING as a number, first bit in the most significant position.
+uint32_t to_number(const bit_string_s& bits) noexcept
+{
+  uint32_t value = 0;
+  for (uint32_t i = 0; i != bits.nof_bits and i != 32; ++i) {
+    value = (value << 1U) | ((bits.octets[i / 8] >> (7U - i % 8)) & 1U);
+  }
+  return value;
+}
+
+int64_t monotonic_now_ns() noexcept
+{
+  return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch())
+      .count();
+}
 /// Data radio bearers: the logical channels that a control can delegate.
 constexpr unsigned first_drb_lcid = 4;
 constexpr unsigned last_lcid      = 32;
@@ -100,7 +174,7 @@ bool control_executor::offers(control_style style) const noexcept
   if (not config.enabled or plane == nullptr or cells.empty()) {
     return false;
   }
-  return style == control_style::logical_channel_handling;
+  return style == control_style::logical_channel_handling or style == control_style::scheduling_parameters;
 }
 
 void control_executor::set_ue_id_resolver(ue_id_resolver* resolver_) noexcept
@@ -201,25 +275,38 @@ void control_executor::execute(const control_request& request, control_completio
 
     e2sm_llc_ctrl_hdr_s header;
     e2sm_llc_ctrl_msg_s message;
+    control.received_monotonic_ns = monotonic_now_ns();
     if (not config.enabled or plane == nullptr or cells.empty()) {
       refuse(control_cause::not_enabled, "the node executes no control of the Lower Layers Control RAN function");
     } else if (not unpack_octets(header, request.header)) {
       refuse(control_cause::header_invalid, "the control header is not an E2SM-LLC-ControlHeader");
-    } else if (header.ric_style_type != style_lc_handling or header.ric_ctrl_action_id != action_lc_handling) {
+    } else if (not((header.ric_style_type == style_lc_handling and header.ric_ctrl_action_id == action_lc_handling) or
+                   (header.ric_style_type == style_scheduling and header.ric_ctrl_action_id == action_scheduling))) {
       refuse(control_cause::not_supported,
-             "the node serves CONTROL style 1 (Logical Channels Handling Control), action 1, and no other");
+             "the node serves CONTROL style 1 (Logical Channels Handling Control), action 1, and CONTROL style 2 "
+             "(Scheduling Parameters Control), action 1");
     } else if (not unpack_octets(message, request.message)) {
       refuse(control_cause::message_invalid, "the control message is not an E2SM-LLC-ControlMessage");
-    } else if (message.ctrl_type != e2sm_llc_ctrl_msg_s::ctrl_type_e::lc_handling_ctrl) {
+    } else if ((header.ric_style_type == style_lc_handling) !=
+               (message.ctrl_type == e2sm_llc_ctrl_msg_s::ctrl_type_e::lc_handling_ctrl)) {
       refuse(control_cause::message_invalid,
-             "the control message of style 1, action 1 holds a logicalChannelHandlingControl");
+             "the control message of style 1 holds a logicalChannelHandlingControl and that of style 2 a "
+             "dlSchedulingControl");
     } else if (pending.size() >= max_pending) {
       refuse(control_cause::overloaded, "too many controls wait for the scheduler");
-    } else {
+    } else if (header.ric_style_type == style_lc_handling) {
       // The received timestamp accompanies the answer to every control that the executor could read.
       control.result.outcome = make_lc_handling_outcome(control.received);
       const uint64_t id      = next_id++;
       waits                  = execute_lc_handling(request, message.lc_handling_ctrl, control, id);
+      if (waits) {
+        control.on_complete = std::move(on_complete);
+        pending.emplace(id, std::move(control));
+      }
+    } else {
+      const uint64_t id  = next_id++;
+      control.scheduling = true;
+      waits              = execute_dl_scheduling(request, message.dl_sched_ctrl, control, id);
       if (waits) {
         control.on_complete = std::move(on_complete);
         pending.emplace(id, std::move(control));
@@ -372,11 +459,10 @@ bool control_executor::execute_lc_handling(const control_request&    request,
       }
     }
     planned_part* current = nullptr;
-    for (const delegation_group::ue_entry& ue : group.ues) {
-      if ((ue.add & ue.release) != 0) {
-        return refuse(control_cause::message_invalid,
-                      "a logical channel is both added and released from the same slot");
-      }
+    for (delegation_group::ue_entry ue : group.ues) {
+      // The grammar asks every UE of a control for a channel to add and one to release. A channel that is named in
+      // both lists from one slot is released: this is how a control releases without adding.
+      ue.add &= ~ue.release;
       if ((ue.add | ue.release) == 0) {
         continue;
       }
@@ -535,7 +621,8 @@ void control_executor::handle_outcome(unsigned                        cell,
                                       const slot_actuation_outcome&   outcome,
                                       std::vector<completed_control>& done) noexcept
 {
-  if ((outcome.request_id & rollback_request_bit) != 0 or outcome.kind != slot_actuation_kind::lc_delegation) {
+  if ((outcome.request_id & rollback_request_bit) != 0 or
+      (outcome.kind != slot_actuation_kind::lc_delegation and outcome.kind != slot_actuation_kind::dl_grant_set)) {
     return;
   }
   const auto it = pending.find(outcome.request_id >> 8U);
@@ -548,6 +635,32 @@ void control_executor::handle_outcome(unsigned                        cell,
     return;
   }
   part& current = control.parts[index];
+  if (outcome.kind == slot_actuation_kind::dl_grant_set) {
+    // The record of the slot tells what the scheduler did with the grants that reached it. The mailbox tells of the
+    // sets that did not: their slot had passed, or the cell took no more grants for it.
+    if (outcome.result != slot_actuation_result::target_slot_missed and
+        outcome.result != slot_actuation_result::discarded) {
+      return;
+    }
+    const bool missed = outcome.result == slot_actuation_result::target_slot_missed;
+    for (const unsigned grant_index : current.grant_indices) {
+      grant_state& grant = control.slots[current.slot_index].grants[grant_index];
+      grant.done         = true;
+      grant.cause        = missed ? cause_too_late : cause_max_dcis;
+      grant.reason       = missed ? "the slot had passed when the scheduler saw the grant"
+                                  : "the cell executes no more grants in the slot";
+    }
+    if (not control.result.slot.valid()) {
+      control.result.cell              = cells[cell].cfg.cell_index;
+      control.result.slot              = outcome.slot;
+      control.result.slot_monotonic_ns = outcome.monotonic_ns;
+    }
+    current.state = part::state_t::failed;
+    if (--control.nof_waiting == 0) {
+      finish(it, done);
+    }
+    return;
+  }
   switch (outcome.result) {
     case slot_actuation_result::applied:
     case slot_actuation_result::applied_partially:
@@ -599,8 +712,14 @@ void control_executor::handle_outcome(unsigned                        cell,
   }
 }
 
-void control_executor::handle_record(unsigned cell, const slot_lc_control_record& record) noexcept
+void control_executor::handle_record(unsigned                        cell,
+                                     const slot_lc_control_record&   record,
+                                     std::vector<completed_control>& done) noexcept
 {
+  if (record.kind == slot_lc_control_record_kind::dl_grant_outcome) {
+    handle_grant_record(cell, record, done);
+    return;
+  }
   if (record.kind != slot_lc_control_record_kind::delegation_end) {
     return;
   }
@@ -620,6 +739,9 @@ void control_executor::finish(std::map<uint64_t, pending_control>::iterator it,
 {
   pending_control& control = it->second;
   if (not control.answered) {
+    if (control.scheduling) {
+      conclude_dl_scheduling(control);
+    }
     control.result.success = not control.failed;
     ++(control.failed ? counters.nof_failed : counters.nof_executed);
     try {
@@ -645,6 +767,21 @@ void control_executor::check_deadlines(std::vector<completed_control>& done) noe
       it = pending.erase(it);
       continue;
     }
+    if (control.scheduling) {
+      // The grants whose slot the scheduler did not report on are answered as not executed.
+      conclude_dl_scheduling(control);
+      if (not control.any_executed) {
+        fail(control, control_cause::timeout, "the scheduler reported on no slot of the control");
+      }
+      ++(control.failed ? counters.nof_failed : counters.nof_executed);
+      control.result.success = not control.failed;
+      try {
+        done.push_back({std::move(control.on_complete), std::move(control.result)});
+      } catch (...) {
+      }
+      it = pending.erase(it);
+      continue;
+    }
     fail(control, control_cause::timeout, "the scheduler reported no outcome");
     for (part& earlier : control.parts) {
       if (earlier.state == part::state_t::applied) {
@@ -667,7 +804,7 @@ void control_executor::check_deadlines(std::vector<completed_control>& done) noe
 void control_executor::poll_cells(std::vector<completed_control>& done) noexcept
 {
   slot_actuation_outcome outcomes[16];
-  slot_lc_control_record records[8];
+  slot_lc_control_record records[4];
   for (unsigned index = 0; index != cells.size(); ++index) {
     cell_state& cell = cells[index];
     if (cell.control == nullptr) {
@@ -685,7 +822,7 @@ void control_executor::poll_cells(std::vector<completed_control>& done) noexcept
     while (true) {
       const size_t count = cell.control->poll_lc_control_records(records);
       for (size_t i = 0; i != count; ++i) {
-        handle_record(index, records[i]);
+        handle_record(index, records[i], done);
       }
       if (count < std::size(records)) {
         break;
@@ -769,5 +906,485 @@ void control_executor::release_controller(uint64_t controller)
       it = owners.erase(it);
     }
     flush();
+  }
+}
+
+bool control_executor::execute_dl_scheduling(const control_request& request,
+                                             const dl_sched_ctrl_s& message,
+                                             pending_control&       control,
+                                             uint64_t               id)
+{
+  const auto refuse = [&control](control_cause cause, std::string detail) {
+    control.result.success = false;
+    control.result.cause   = cause;
+    control.result.detail  = std::move(detail);
+    return false;
+  };
+  if (request.target.has_value() or request.validity_slots != 0) {
+    return refuse(control_cause::message_invalid,
+                  "a DL Scheduling Control names its slots: it takes neither a target nor a validity");
+  }
+
+  // What the node does not serve, and what the grammar asks for all the same: every slot carries a spatial
+  // multiplexing group and a precoder. The node reads a precoder of one coefficient (0, 0) without compression as
+  // "the precoding of the DU", and groups that do not overlap as a single-user slot.
+  for (const dl_slot_to_be_sched_item_s& slot : message.dl_slot_to_be_sched_list) {
+    for (const precoder_item_s& precoder : slot.precoder_list) {
+      if (precoder.compression_info.has_value() or precoder.precoder_coeff_list.size() != 1 or
+          precoder.precoder_coeff_list[0].precoder_coeff_i != 0 or
+          precoder.precoder_coeff_list[0].precoder_coeff_q != 0) {
+        return refuse(control_cause::not_supported,
+                      "explicit precoders are not served (LLC-13): the node takes the precoder of one coefficient "
+                      "(0, 0), which leaves the precoding to the DU");
+      }
+    }
+    for (size_t a = 0; a != slot.pdsch_smg_list.size(); ++a) {
+      if (slot.pdsch_smg_list[a].precoder_id >= slot.precoder_list.size()) {
+        return refuse(control_cause::message_invalid,
+                      "a spatial multiplexing group names a precoder that is not listed");
+      }
+      for (size_t b = a + 1; b != slot.pdsch_smg_list.size(); ++b) {
+        if (overlap(slot.pdsch_smg_list[a], slot.pdsch_smg_list[b])) {
+          return refuse(control_cause::not_supported,
+                        "spatial multiplexing groups that share resources are not served (LLC-12): the node "
+                        "schedules one UE on a resource");
+        }
+      }
+    }
+  }
+
+  // The grants of a slot and of a cell travel in one set.
+  struct planned_set {
+    unsigned              cell       = 0;
+    unsigned              slot_index = 0;
+    slot_actuation        actuation;
+    std::vector<unsigned> grant_indices;
+  };
+  std::vector<planned_set> planned;
+  slot_clock_reading       now{};
+  bool                     has_clock   = false;
+  int64_t                  first_lead  = std::numeric_limits<int64_t>::max();
+  bool                     any_in_time = false;
+
+  control.slots.reserve(message.dl_slot_to_be_sched_list.size());
+  for (unsigned slot_index = 0; slot_index != message.dl_slot_to_be_sched_list.size(); ++slot_index) {
+    const dl_slot_to_be_sched_item_s& item = message.dl_slot_to_be_sched_list[slot_index];
+    control.slots.emplace_back();
+    sched_slot& slot      = control.slots.back();
+    slot.slot             = item.slot_info;
+    slot.nof_csi_rs_bands = static_cast<unsigned>(item.csi_rs_precoding_band_list.size());
+    slot.grants.resize(item.dl_grant_list.size());
+    bool lead_known = false;
+
+    for (unsigned grant_index = 0; grant_index != item.dl_grant_list.size(); ++grant_index) {
+      const dl_grant_item_s& in    = item.dl_grant_list[grant_index];
+      grant_state&           grant = slot.grants[grant_index];
+      grant.grant_id               = in.grant_id;
+      for (const lc_item_s& lc : in.lc_list) {
+        grant.lcids.push_back(lc.lc_id);
+        grant.requested.push_back(lc.nof_bytes_tb1);
+        grant.scheduled.push_back(0);
+      }
+      const auto skip = [&grant](int64_t cause, const char* reason) {
+        grant.done   = true;
+        grant.cause  = cause;
+        grant.reason = reason;
+      };
+
+      // The UE and its cell.
+      if (in.ue_id.type().value != asn1::e2sm::ue_id_c::types::gnb_du_ue_id) {
+        skip(cause_ue_unavailable, "a UE of a DU is identified by gNB-DU-UEID");
+        continue;
+      }
+      const asn1::e2sm::ue_id_gnb_du_s&  ue_id = in.ue_id.gnb_du_ue_id();
+      const std::optional<du_ue_index_t> ue_index =
+          resolver != nullptr ? resolver->ue_index(ue_id.gnb_cu_ue_f1ap_id) : std::nullopt;
+      cell_state* cell = nullptr;
+      if (ue_id.cell_rnti.get() != nullptr) {
+        cell = find_cell(ue_id.cell_rnti->cell_global_id);
+      } else if (cells.size() == 1) {
+        cell = &cells.front();
+      }
+      if (not ue_index.has_value() or cell == nullptr) {
+        skip(cause_ue_unavailable, "the DU has no such UE, or its cell cannot be told");
+        continue;
+      }
+      const unsigned cell_pos   = static_cast<unsigned>(cell - cells.data());
+      const uint8_t  numerology = static_cast<uint8_t>(to_numerology_value(cell->cfg.scs));
+      if (static_cast<uint8_t>(item.slot_info.scs) != numerology or
+          item.slot_info.slot_index >= slots_per_frame(numerology)) {
+        return refuse(control_cause::message_invalid,
+                      "a slot of the control does not lie on the slot grid of the cell");
+      }
+      if (not open_cell(*cell)) {
+        return refuse(control_cause::overloaded, "the slot mailbox of the cell has no client left");
+      }
+      slot_clock_reading cell_now;
+      if (not cell->control->read_clock(cell_now) or not cell_now.slot.valid()) {
+        return refuse(control_cause::not_ready, "the scheduler of the cell has not run a slot yet");
+      }
+      if (not has_clock) {
+        now                 = cell_now;
+        has_clock           = true;
+        control.result.cell = cell->cfg.cell_index;
+        control.result.slot = cell_now.slot;
+      }
+      const int64_t lead = lead_of(item.slot_info, cell_now.slot);
+      if (not lead_known) {
+        lead_known = true;
+        slot.lead  = lead;
+        if (lead < first_lead) {
+          first_lead = lead;
+          // The latest arrival that the slot allowed: the start of the decision of the slot that lies the minimum lead
+          // before it, less one slot, since the lead counts from the slot that the scheduler has started.
+          const int64_t slot_ns     = 1'000'000LL >> numerology;
+          control.first_deadline_ns = static_cast<int64_t>(cell_now.monotonic_ns) +
+                                      (lead - static_cast<int64_t>(cell->control->minimum_lead_slots()) + 1) * slot_ns;
+        }
+      }
+      if (lead >= static_cast<int64_t>(SLOT_DL_GRANT_HORIZON)) {
+        return refuse(control_cause::message_invalid,
+                      "a slot of the control lies more than 63 slots ahead: the cell keeps the grants of the next 63 "
+                      "slots");
+      }
+      if (lead < static_cast<int64_t>(cell->control->minimum_lead_slots())) {
+        skip(cause_too_late, "the slot is closer than the minimum lead of the cell, or has passed");
+        continue;
+      }
+      any_in_time = true;
+
+      // What the node does not serve of a grant.
+      slot_dl_grant out{};
+      out.grant_id = in.grant_id;
+      out.ue_index = static_cast<uint16_t>(*ue_index);
+      if (in.bwp_id.value_or(0) != 0) {
+        skip(cause_other, "the UE has one DL BWP: the grant names another");
+        continue;
+      }
+      if (std::holds_alternative<semi_persistence_s>(in.dl_ctrl_info_type)) {
+        skip(cause_other, "semi-persistent scheduling is not served (LLC-15)");
+        continue;
+      }
+      if (const auto* dci = std::get_if<dci_10_s>(&in.dl_ctrl_info_type)) {
+        if (dci->use_csi_rnti.has_value()) {
+          skip(cause_other, "activation of semi-persistent scheduling with the CS-RNTI is not served (LLC-15)");
+          continue;
+        }
+        if (dci->freq_domain_res < 0 or dci->freq_domain_res > std::numeric_limits<uint32_t>::max()) {
+          skip(cause_other, "the frequency domain resource is no resource indication value");
+          continue;
+        }
+        out.dci_format    = slot_dl_grant::format_1_0;
+        out.freq_resource = static_cast<uint32_t>(dci->freq_domain_res);
+        out.time_resource = dci->time_domain_res;
+        out.interleaved   = dci->vrb_to_prb_map_interleaved ? 1 : 0;
+        out.mcs           = dci->mcs;
+        out.rv            = dci->redundancy_version;
+      } else {
+        const dci_11_s& dci11 = std::get<dci_11_s>(in.dl_ctrl_info_type);
+        if (dci11.use_csi_rnti.has_value()) {
+          skip(cause_other, "activation of semi-persistent scheduling with the CS-RNTI is not served (LLC-15)");
+          continue;
+        }
+        if (dci11.mcs_tb2.has_value() or dci11.redundancy_version_tb2.has_value()) {
+          skip(cause_other, "a second transport block is not served: the node transmits one codeword");
+          continue;
+        }
+        if (dci11.carrier_ind.has_value()) {
+          skip(cause_other, "cross-carrier scheduling is not served");
+          continue;
+        }
+        if (dci11.tx_cfg_ind.has_value()) {
+          skip(cause_other, "the UE has no TCI field in its DCI");
+          continue;
+        }
+        if (dci11.srs_request.has_value() and to_number(*dci11.srs_request) != 0) {
+          skip(cause_other, "the DU triggers aperiodic SRS itself");
+          continue;
+        }
+        if (dci11.prb_bundling_size_ind != 0 or dci11.dmrs_seq_init != 0) {
+          skip(cause_other, "the UE has static PRB bundling and one DM-RS sequence initialization");
+          continue;
+        }
+        if (dci11.freq_domain_res.nof_bits == 0 or dci11.freq_domain_res.nof_bits > 32) {
+          skip(cause_other, "the frequency domain resource has more bits than a DCI of the node");
+          continue;
+        }
+        out.dci_format             = slot_dl_grant::format_1_1;
+        out.freq_resource          = to_number(dci11.freq_domain_res);
+        out.nof_freq_resource_bits = static_cast<uint8_t>(dci11.freq_domain_res.nof_bits);
+        out.time_resource          = dci11.time_domain_res;
+        out.interleaved            = dci11.vrb_to_prb_map_interleaved ? 1 : 0;
+        out.mcs                    = dci11.mcs_tb1;
+        out.rv                     = dci11.redundancy_version_tb1;
+        out.antenna_ports          = static_cast<uint8_t>(to_number(dci11.ant_ports));
+      }
+      if (out.time_resource > 15 or out.mcs > 31 or out.rv > 3) {
+        skip(cause_other, "a field of the DCI is outside its range");
+        continue;
+      }
+      // The logical channels: data radio bearers that this controller holds.
+      if (in.lc_list.empty() or in.lc_list.size() > MAX_SLOT_DL_GRANT_LCS) {
+        skip(cause_other, "a grant serves 1 to 4 logical channels");
+        continue;
+      }
+      bool valid = true;
+      for (const lc_item_s& lc : in.lc_list) {
+        const auto owner = owners.find(channel_key(cell_pos, *ue_index, lc.lc_id));
+        if (lc.lc_id < first_drb_lcid or lc.lc_id > last_lcid or lc.nof_bytes_tb1 < 0 or lc.nof_bytes_tb2.has_value() or
+            owner == owners.end() or owner->second != request.controller) {
+          valid = false;
+          break;
+        }
+        slot_dl_grant_lc& out_lc = out.lcs[out.nof_lcs++];
+        out_lc.lcid              = lc.lc_id;
+        out_lc.nof_bytes =
+            static_cast<uint32_t>(std::min<int64_t>(lc.nof_bytes_tb1, std::numeric_limits<uint32_t>::max()));
+      }
+      if (not valid) {
+        skip(cause_other,
+             "a logical channel of the grant is not delegated to this controller, or carries bytes of a second "
+             "transport block");
+        continue;
+      }
+
+      // The set of the slot and of the cell with room for the grant.
+      planned_set* set = nullptr;
+      for (planned_set& candidate : planned) {
+        if (candidate.cell == cell_pos and candidate.slot_index == slot_index) {
+          set = &candidate;
+        }
+      }
+      if (set != nullptr and set->actuation.dl_grant_set.nof_grants == MAX_SLOT_DL_GRANTS) {
+        skip(cause_max_dcis, "the cell executes 16 grants of a controller in a slot");
+        continue;
+      }
+      if (set == nullptr) {
+        planned.emplace_back();
+        set                                          = &planned.back();
+        set->cell                                    = cell_pos;
+        set->slot_index                              = slot_index;
+        set->actuation.kind                          = slot_actuation_kind::dl_grant_set;
+        set->actuation.dl_grant_set                  = {};
+        set->actuation.dl_grant_set.retx_grace_slots = config.retx_grace_slots;
+        // The slot with its hyper frame: the grants of a slot are kept by its count.
+        const slot_point_extended target = to_slot_point_extended(cell_now.slot) + static_cast<uint32_t>(lead);
+        set->actuation.target            = slot_target::at(static_cast<uint16_t>(target.hyper_sfn()),
+                                                static_cast<uint16_t>(target.sfn()),
+                                                static_cast<uint16_t>(target.slot_index()));
+      }
+      set->actuation.dl_grant_set.grants[set->actuation.dl_grant_set.nof_grants++] = out;
+      set->grant_indices.push_back(grant_index);
+    }
+  }
+  if (planned.size() > max_parts) {
+    return refuse(control_cause::overloaded, "the control names more slots and cells than a control can");
+  }
+
+  // Hand the sets to the scheduler, earliest slot first.
+  std::stable_sort(planned.begin(), planned.end(), [&control](const planned_set& a, const planned_set& b) {
+    return control.slots[a.slot_index].lead < control.slots[b.slot_index].lead;
+  });
+  int64_t longest_lead = 0;
+  for (planned_set& set : planned) {
+    const unsigned part_index       = static_cast<unsigned>(control.parts.size());
+    set.actuation.request_id        = (id << 8U) | part_index;
+    cell_state&              cell   = cells[set.cell];
+    const slot_submit_result result = cell.control->submit(cell.client, set.actuation);
+    if (result.status != slot_submit_status::queued) {
+      const bool missed = result.status == slot_submit_status::target_slot_missed;
+      for (const unsigned grant_index : set.grant_indices) {
+        grant_state& grant = control.slots[set.slot_index].grants[grant_index];
+        grant.done         = true;
+        grant.cause        = missed ? cause_too_late : cause_other;
+        grant.reason       = missed ? "the slot is closer than the minimum lead of the cell, or has passed"
+                                    : "the slot mailbox of the cell did not take the grants";
+      }
+      continue;
+    }
+    counters.nof_grants += set.grant_indices.size();
+    longest_lead = std::max(longest_lead, control.slots[set.slot_index].lead);
+    part next;
+    next.cell          = set.cell;
+    next.actuation     = set.actuation;
+    next.slot_index    = set.slot_index;
+    next.grant_indices = std::move(set.grant_indices);
+    control.parts.push_back(std::move(next));
+    ++control.nof_waiting;
+  }
+
+  if (control.parts.empty()) {
+    // Nothing reached the scheduler: the outcome says why, grant by grant.
+    conclude_dl_scheduling(control);
+    if (has_clock and not any_in_time) {
+      control.result.cause  = control_cause::target_missed;
+      control.result.detail = "every slot of the control is closer than the minimum lead of the cell, or has passed";
+    }
+    control.result.success = false;
+    return false;
+  }
+  const uint64_t slot_ns = 1'000'000ULL >> now.slot.numerology;
+  control.deadline       = std::chrono::steady_clock::now() + config.outcome_grace +
+                     std::chrono::nanoseconds(static_cast<uint64_t>(longest_lead) * slot_ns);
+  // The slot of the answer is the first one that the scheduler decides with grants of the control.
+  control.result.slot = {};
+  return true;
+}
+
+void control_executor::handle_grant_record(unsigned                        cell,
+                                           const slot_lc_control_record&   record,
+                                           std::vector<completed_control>& done) noexcept
+{
+  const slot_dl_grant_outcome& outcome = record.dl_grants;
+  const auto                   it      = pending.find(outcome.request_id >> 8U);
+  if (it == pending.end()) {
+    return;
+  }
+  pending_control& control = it->second;
+  const unsigned   index   = static_cast<unsigned>(outcome.request_id & 0xffU);
+  if (not control.scheduling or index >= control.parts.size() or control.parts[index].state != part::state_t::waiting) {
+    return;
+  }
+  part&       current = control.parts[index];
+  sched_slot& slot    = control.slots[current.slot_index];
+  try {
+    for (unsigned i = 0; i != outcome.nof_grants and i != current.grant_indices.size(); ++i) {
+      const slot_dl_grant_result& result = outcome.grants[i];
+      grant_state&                grant  = slot.grants[current.grant_indices[i]];
+      const auto                  what   = describe(result.status);
+      grant.done                         = true;
+      grant.executed                     = result.status == slot_dl_grant_status::executed;
+      grant.cause                        = what.first;
+      grant.reason                       = grant.executed ? nullptr : what.second;
+      if (grant.executed) {
+        ++counters.nof_grants_executed;
+        control.any_executed = true;
+        uint64_t carried     = 0;
+        for (unsigned lc = 0; lc != result.nof_lcs and lc != grant.scheduled.size(); ++lc) {
+          grant.scheduled[lc] = result.lcs[lc].nof_bytes;
+          carried += result.lcs[lc].nof_bytes + 3;
+        }
+        // A transport block that its channels fill has no room for the bytes that are missing.
+        grant.block_full = carried + 3 >= result.tbs_bytes;
+      }
+    }
+    if (not slot.has_additional) {
+      slot.has_additional = true;
+      for (unsigned i = 0; i != outcome.nof_additional; ++i) {
+        const slot_dl_additional_alloc& in = outcome.additional[i];
+        add_dl_alloc_item_s             out;
+        out.nof_bytes_sched = in.nof_bytes;
+        if (in.ue_index != slot_dl_additional_alloc::no_ue and resolver != nullptr) {
+          if (const auto id = resolver->gnb_cu_ue_f1ap_id(to_du_ue_index(in.ue_index))) {
+            asn1::e2sm::ue_id_c ue_id;
+            ue_id.set(asn1::e2sm::ue_id_c::types::gnb_du_ue_id);
+            ue_id.gnb_du_ue_id().gnb_cu_ue_f1ap_id = *id;
+            out.ue_id                              = std::move(ue_id);
+          }
+        }
+        if (in.lcid != 0) {
+          out.lc_id = in.lcid;
+        } else {
+          // An allocation that is not that of a logical channel states its resources.
+          out.start_symbol = in.start_symbol;
+          out.nof_symbols  = in.nof_symbols;
+          out.start_rb     = in.rb_start;
+          out.nof_rbs      = in.nof_rbs;
+        }
+        slot.additional.push_back(std::move(out));
+      }
+    }
+  } catch (...) {
+    // Without memory the outcome lists less.
+  }
+  if (not control.result.slot.valid()) {
+    control.result.cell              = cells[cell].cfg.cell_index;
+    control.result.slot              = record.slot;
+    control.result.slot_monotonic_ns = record.monotonic_ns;
+  }
+  if (control.first_deadline_ns.has_value() and
+      slot.lead ==
+          std::min_element(control.slots.begin(), control.slots.end(), [](const sched_slot& a, const sched_slot& b) {
+            return a.lead < b.lead;
+          })->lead) {
+    // The first slot of the control was decided: the latest arrival that it allowed is known exactly.
+    const int64_t slot_ns     = 1'000'000LL >> record.slot.numerology;
+    const int64_t min_lead    = cells[cell].control->minimum_lead_slots();
+    control.first_deadline_ns = static_cast<int64_t>(record.monotonic_ns) - (min_lead - 1) * slot_ns;
+  }
+  current.state = part::state_t::applied;
+  if (--control.nof_waiting == 0) {
+    finish(it, done);
+  }
+}
+
+void control_executor::conclude_dl_scheduling(pending_control& control)
+{
+  e2sm_llc_ctrl_outcome_s outcome;
+  outcome.ctrl_type                          = e2sm_llc_ctrl_outcome_s::ctrl_type_e::dl_sched_params;
+  outcome.dl_sched_params.received_timestamp = control.received;
+  // Time between the reception of the control and the latest arrival that its first slot allowed, in units of
+  // 2^-15 s. Negative for a control that came too late for its first slot.
+  if (control.first_deadline_ns.has_value()) {
+    const int64_t margin_ns                        = *control.first_deadline_ns - control.received_monotonic_ns;
+    const int64_t units                            = margin_ns >= 0 ? (margin_ns * 32768) / 1'000'000'000LL
+                                                                    : -((-margin_ns * 32768 + 999'999'999LL) / 1'000'000'000LL);
+    outcome.dl_sched_params.processing_time_margin = static_cast<int16_t>(std::clamp<int64_t>(units, -32767, 32767));
+  }
+
+  std::string not_executed;
+  for (const sched_slot& slot : control.slots) {
+    dl_sched_slot_outcome_item_s item;
+    item.slot_info = slot.slot;
+    for (const grant_state& grant : slot.grants) {
+      dl_grant_outcome_item_s out;
+      out.grant_id = grant.grant_id;
+      bool fully   = grant.executed;
+      for (size_t lc = 0; fully and lc != grant.lcids.size(); ++lc) {
+        fully = grant.scheduled[lc] >= grant.requested[lc];
+      }
+      if (fully) {
+        out.execution_level = fully_executed_s{};
+      } else {
+        not_fully_executed_s partial;
+        for (size_t lc = 0; lc != grant.lcids.size(); ++lc) {
+          sched_lc_outcome_item_s lc_out;
+          lc_out.lc_id           = grant.lcids[lc];
+          lc_out.nof_bytes_sched = grant.scheduled[lc];
+          // An executed grant misses bytes for want of data, or of room in its transport block. The grammar has no
+          // cause for a channel that got its bytes while another of the grant did not: it is stated as "other".
+          lc_out.cause = not grant.executed ? (grant.done ? grant.cause : cause_other)
+                         : grant.scheduled[lc] >= grant.requested[lc] or grant.block_full ? cause_other
+                                                                                          : cause_rlc_queue;
+          partial.sched_lc_outcome_list.push_back(lc_out);
+        }
+        out.execution_level = std::move(partial);
+        if (not grant.executed and not_executed.size() < 400) {
+          not_executed += (not_executed.empty() ? "grant " : "; grant ") + std::to_string(grant.grant_id) +
+                          " of slot " + std::to_string(slot.slot.sfn) + "." + std::to_string(slot.slot.slot_index) +
+                          ": " + (grant.reason != nullptr ? grant.reason : "the scheduler did not report on its slot");
+        }
+      }
+      item.dl_grant_outcome_list.push_back(std::move(out));
+    }
+    item.add_dl_alloc_list = slot.additional;
+    // CSI-RS precoding bands are not served (LLC-14): each is listed as not executed, cause "other".
+    for (unsigned band = 0; band != slot.nof_csi_rs_bands; ++band) {
+      item.csi_rs_precoding_bands_not_executed_list.push_back({static_cast<uint8_t>(band), cause_other});
+    }
+    outcome.dl_sched_params.sched_slot_outcome_list.push_back(std::move(item));
+  }
+  if (not pack_octets(control.result.outcome, outcome)) {
+    control.result.outcome.clear();
+  }
+  if (not control.any_executed) {
+    // No grant of the control was executed: the control fails, with the outcome that says why.
+    if (not control.failed) {
+      control.failed       = true;
+      control.result.cause = control_cause::refused;
+    }
+  }
+  if (not not_executed.empty()) {
+    control.result.detail = std::move(not_executed);
   }
 }

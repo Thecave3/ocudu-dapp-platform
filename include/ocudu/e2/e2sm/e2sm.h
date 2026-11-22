@@ -265,6 +265,13 @@ public:
   /// \return Returns a unique_ptr to the e2sm report service.
   virtual e2sm_control_service* get_e2sm_control_service(const e2sm_ric_control_request& req) = 0;
 
+  /// \brief Returns true if the RIC Control procedures of the service model run beside the other procedures of the
+  /// agent instead of in their queue.
+  ///
+  /// For a service model that answers a control when the scheduler has passed the slots that the control names: such
+  /// a control neither holds up the procedures behind it nor waits for the one before it.
+  virtual bool has_concurrent_controls() const { return false; }
+
   /// Sets the receiver of the changes to the description of the RAN function, for a service model that makes any.
   virtual void set_ran_function_update_notifier(e2sm_ran_function_update_notifier* notifier) {}
 };

@@ -47,6 +47,9 @@ struct control_config {
   uint32_t minimum_lead_slots = 2;
   /// [Implementation-defined] Time that the scheduler has to report on a control after its last slot.
   std::chrono::milliseconds outcome_grace{2000};
+  /// \brief [Implementation-defined] Slots after the HARQ-ACK of a transport block of a DL grant of the controller
+  /// during which the DU leaves its retransmission to the controller. After them the DU retransmits the block itself.
+  uint32_t retx_grace_slots = 16;
 };
 
 /// Control as both adapters state it.
@@ -138,6 +141,9 @@ struct control_stats {
   uint64_t nof_delegation_ends = 0;
   /// Of those, the ones that the watchdog ended.
   uint64_t nof_watchdog_ends = 0;
+  /// DL grants of controllers that reached the scheduler, and those of them that it executed.
+  uint64_t nof_grants          = 0;
+  uint64_t nof_grants_executed = 0;
   /// Logical channels that controllers hold.
   uint32_t nof_delegated_channels = 0;
   /// Controls that wait for the scheduler.

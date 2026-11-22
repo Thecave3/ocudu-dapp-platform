@@ -18,6 +18,8 @@
 #include "ocudu/scheduler/scheduler_feedback_handler.h"
 #include "ocudu/support/benchmark_utils.h"
 #include <chrono>
+#include "ocudu/ran/resource_allocation/resource_allocation_frequency.h"
+#include "ocudu/scheduler/slot_control/slot_control.h"
 #include <getopt.h>
 
 using namespace ocudu;
@@ -34,7 +36,10 @@ struct bench_params {
   /// Number of slots between two reconfigurations of the RB limits of the slice of the first DRB. Zero configures no
   /// slice.
   unsigned slice_reconf_period = 0;
-  bool     debug               = false;
+  /// Number of UEs whose second DRB is delegated to an external scheduler, which grants each of them in every full DL
+  /// slot through the slot mailbox. Zero delegates nothing.
+  unsigned nof_granted_ues = 0;
+  bool     debug           = false;
 };
 
 static void usage(const char* prog, const bench_params& params)
@@ -58,6 +63,9 @@ static void usage(const char* prog, const bench_params& params)
   fmt::print("\t-s Put the first DRB of each UE in a slice and reconfigure the RB limits of the slice every given "
              "number of slots. Zero configures no slice [Default {}]\n",
              params.slice_reconf_period);
+  fmt::print("\t-g Delegate the second DRB of this many UEs (at most 16) to an external scheduler that grants each of "
+             "them 12 RBs in every full DL slot [Default {}]\n",
+             params.nof_granted_ues);
   fmt::print("\t-d Debug mode [Default {}]\n", params.debug);
   fmt::print("\t-h Show this message\n");
 }
@@ -65,7 +73,7 @@ static void usage(const char* prog, const bench_params& params)
 static void parse_args(int argc, char** argv, bench_params& params)
 {
   int opt = 0;
-  while ((opt = getopt(argc, argv, "R:u:b:B:m:D:n:k:s:d:h")) != -1) {
+  while ((opt = getopt(argc, argv, "R:u:b:B:m:D:n:k:s:g:d:h")) != -1) {
     switch (opt) {
       case 'R':
         params.nof_repetitions = std::strtol(optarg, nullptr, 10);
@@ -101,6 +109,9 @@ static void parse_args(int argc, char** argv, bench_params& params)
         break;
       case 's':
         params.slice_reconf_period = std::strtol(optarg, nullptr, 10);
+        break;
+      case 'g':
+        params.nof_granted_ues = std::min<unsigned>(std::strtol(optarg, nullptr, 10), MAX_SLOT_DL_GRANTS);
         break;
       case 'd':
         params.debug = std::strtol(optarg, nullptr, 10) > 0;
@@ -150,17 +161,22 @@ class multi_ue_sched_simulator
 public:
   multi_ue_sched_simulator(const scheduler_expert_config&    expert_cfg_,
                            const cell_config_builder_params& builder_params_,
-                           bool                              ntn_harq_modes_ = false,
-                           unsigned                          ntn_koffset_ms_ = 5,
-                           bool                              with_slice_     = false) :
+                           bool                              ntn_harq_modes_  = false,
+                           unsigned                          ntn_koffset_ms_  = 5,
+                           bool                              with_slice_      = false,
+                           unsigned                          nof_granted_ues_ = 0) :
     with_slice(with_slice_),
+    nof_granted_ues(nof_granted_ues_),
     ntn_harq_modes(ntn_harq_modes_),
     ntn_koffset_ms(ntn_koffset_ms_),
+    plane(observation.plane != nullptr ? observation.plane
+          : nof_granted_ues_ != 0      ? create_slot_control_plane()
+                                       : nullptr),
     expert_cfg(expert_cfg_),
     builder_params(builder_params_),
     logger(ocudulog::fetch_basic_logger("SCHED")),
     pucch_res_mng(expert_cfg_.ue.max_pucchs_per_slot),
-    sch(create_scheduler(scheduler_config{expert_cfg, cfg_notif, nullptr, observation.plane})),
+    sch(create_scheduler(scheduler_config{expert_cfg, cfg_notif, nullptr, plane})),
     next_sl_tx(builder_params.scs_common, 0)
   {
     sched_cell_configuration_request_message cell_cfg_msg =
@@ -257,11 +273,112 @@ public:
         dl_buffer_state_indication_message dl_bs{};
         dl_bs.ue_index = to_du_ue_index(ue_index);
         dl_bs.lcid     = static_cast<lcid_t>(lcid_t::LCID_MIN_DRB + offset);
-        dl_bs.bs       = dl_bs_val;
+        // A delegated bearer always has data for its grants, whatever the DU is given to schedule.
+        dl_bs.bs = offset == 1 and ue_index < nof_granted_ues and delegated ? 1000000U : dl_bs_val;
         sch->handle_dl_buffer_state_indication(dl_bs);
       }
     }
   }
+
+  /// \brief Learns the DCI fields of a grant of the DU for the first UE in a full DL slot, and delegates the second
+  /// DRB of the first UEs to the external scheduler of the benchmark.
+  /// \return False if the DU served the first UE in no full DL slot of the last results.
+  bool delegate_bearers()
+  {
+    control = plane->cell(to_du_cell_index(0));
+    client  = control->open_mailbox_client();
+    control->open_lc_control_records();
+    bool learned = false;
+    for (unsigned i = 0; i != nof_stored_sched_results and not learned; ++i) {
+      const slot_point         slot = next_sl_tx.without_hyper_sfn() - (i + 1);
+      const sched_result_copy& res  = sched_results[slot.count()];
+      if (not res.success or not is_full_dl_slot(slot)) {
+        continue;
+      }
+      for (const pdcch_dl_information& pdcch : res.dl.dl_pdcchs) {
+        if (pdcch.ctx.rnti == to_rnti(0x4601) and pdcch.dci.type() == dci_dl_rnti_config_type::c_rnti_f1_1) {
+          const dci_1_1_configuration& dci = pdcch.dci.as_c_rnti_f1_1();
+          grant_time_resource              = static_cast<uint8_t>(dci.time_resource);
+          grant_antenna_ports              = static_cast<uint8_t>(dci.antenna_ports);
+          grant_dynamic_allocation         = dci.dynamic_pdsch_res_allocation_type.has_value();
+          learned                          = true;
+        }
+      }
+    }
+    slot_actuation delegation;
+    delegation.kind                  = slot_actuation_kind::lc_delegation;
+    delegation.target                = slot_target::next();
+    delegation.lc_delegation         = {};
+    delegation.lc_delegation.nof_ues = nof_granted_ues;
+    for (unsigned ue = 0; ue != nof_granted_ues; ++ue) {
+      delegation.lc_delegation.ues[ue].ue_index        = static_cast<uint16_t>(ue);
+      delegation.lc_delegation.ues[ue].dl_lcids_to_add = uint64_t{1} << (lcid_t::LCID_MIN_DRB + 1U);
+    }
+    delegated = control->submit(client, delegation).status == slot_submit_status::queued;
+    return learned and delegated;
+  }
+
+  /// Submits, for the slot that the scheduler decides next, one grant of 12 RBs at MCS 20 for each delegated bearer,
+  /// when that slot is a full DL slot, and takes what the scheduler reported on the grants of the slots before.
+  void submit_grants()
+  {
+    slot_actuation_outcome outcomes[16];
+    while (control->poll_outcomes(client, outcomes) == std::size(outcomes)) {
+    }
+    slot_lc_control_record records[4];
+    for (size_t count = control->poll_lc_control_records(records); count != 0;
+         count        = control->poll_lc_control_records(records)) {
+      for (size_t i = 0; i != count; ++i) {
+        if (records[i].kind != slot_lc_control_record_kind::dl_grant_outcome) {
+          continue;
+        }
+        for (unsigned grant = 0; grant != records[i].dl_grants.nof_grants; ++grant) {
+          ++(records[i].dl_grants.grants[grant].status == slot_dl_grant_status::executed ? nof_grants_executed
+                                                                                         : nof_grants_refused);
+        }
+      }
+    }
+    if (not is_full_dl_slot(next_sl_tx.without_hyper_sfn())) {
+      return;
+    }
+    static constexpr unsigned grant_rbs = 12;
+    const unsigned            N         = cell_cfgs[0].dl_cfg_common.init_dl_bwp.generic_params.crbs.length();
+    unsigned                  nof_bits  = 0;
+    while ((1U << nof_bits) < N * (N + 1) / 2) {
+      ++nof_bits;
+    }
+    slot_actuation set;
+    set.kind                          = slot_actuation_kind::dl_grant_set;
+    set.target                        = slot_target::after(1);
+    set.dl_grant_set                  = {};
+    set.dl_grant_set.nof_grants       = nof_granted_ues;
+    set.dl_grant_set.retx_grace_slots = 16;
+    for (unsigned ue = 0; ue != nof_granted_ues; ++ue) {
+      slot_dl_grant& grant = set.dl_grant_set.grants[ue];
+      grant.grant_id       = static_cast<uint8_t>(ue + 1);
+      grant.ue_index       = static_cast<uint16_t>(ue);
+      grant.dci_format     = slot_dl_grant::format_1_1;
+      // The grants lie above the RBs of the SSB.
+      grant.freq_resource =
+          ra_frequency_type1_get_riv(ra_frequency_type1_configuration{N, 40 + ue * grant_rbs, grant_rbs});
+      grant.nof_freq_resource_bits = static_cast<uint8_t>(nof_bits);
+      if (grant_dynamic_allocation) {
+        grant.freq_resource |= 1U << nof_bits;
+        ++grant.nof_freq_resource_bits;
+      }
+      grant.time_resource    = grant_time_resource;
+      grant.antenna_ports    = grant_antenna_ports;
+      grant.mcs              = 20;
+      grant.nof_lcs          = 1;
+      grant.lcs[0].lcid      = lcid_t::LCID_MIN_DRB + 1;
+      grant.lcs[0].nof_bytes = 1000000;
+    }
+    nof_grants_submitted += control->submit(client, set).status == slot_submit_status::queued ? nof_granted_ues : 0;
+  }
+
+  unsigned nof_grants_submitted = 0;
+  unsigned nof_grants_executed  = 0;
+  unsigned nof_grants_refused   = 0;
 
   /// Reports the given buffer for the UEs of the half-open range, which a caller keeps inside the event pool.
   void push_ul_bsr(unsigned ul_bs_val, unsigned first_ue, unsigned last_ue)
@@ -401,6 +518,15 @@ public:
   mac_scheduler& sched() const { return *sch; }
 
 private:
+  bool is_full_dl_slot(slot_point slot) const
+  {
+    if (not builder_params.tdd_ul_dl_cfg_common.has_value()) {
+      return true;
+    }
+    return get_active_tdd_dl_symbols(*builder_params.tdd_ul_dl_cfg_common, slot.slot_index(), cyclic_prefix::NORMAL)
+               .length() == NOF_OFDM_SYM_PER_SLOT_NORMAL_CP;
+  }
+
   static rrm_policy_member slice_member()
   {
     return rrm_policy_member{plmn_identity::test_value(),
@@ -412,8 +538,14 @@ private:
     return alternative ? rrm_policy_ratio_rb_limits{20, 120} : rrm_policy_ratio_rb_limits{10, 100};
   }
 
-  const bool with_slice;
-  bool       slice_toggle = false;
+  const bool     with_slice;
+  const unsigned nof_granted_ues;
+  bool           delegated = false;
+  bool           slice_toggle = false;
+  /// DCI fields of the grants of the external scheduler of the benchmark, as the DU sets them for the first UE.
+  uint8_t grant_time_resource      = 0;
+  uint8_t grant_antenna_ports      = 0;
+  bool    grant_dynamic_allocation = false;
 
   const unsigned dl_pipeline_delay = 4;
   const unsigned uci_process_delay = 2;
@@ -424,8 +556,12 @@ private:
   std::vector<sched_ue_creation_request_message> pending_splits;
 
   /// Seams and slot control plane as an E3 agent would hold them, see \c bench_observation.
-  bench_observation            observation;
-  sched_cfg_dummy_notifier     cfg_notif;
+  bench_observation observation;
+  /// Slot control plane of the scheduler: that of the observation, or one of its own for the grants.
+  std::shared_ptr<slot_control_plane> plane;
+  slot_cell_control*                  control = nullptr;
+  slot_mailbox_client_id              client  = no_slot_mailbox_client;
+  sched_cfg_dummy_notifier            cfg_notif;
   sched_dummy_metric_notifier  metric_notif;
   scheduler_expert_config      expert_cfg;
   cell_config_builder_params   builder_params;
@@ -461,7 +597,12 @@ void benchmark_sched(benchmarker& bm, const bench_params& params)
 
   // Instantiate the simulator on the heap because of huge object size
   std::unique_ptr<multi_ue_sched_simulator> sim = std::make_unique<multi_ue_sched_simulator>(
-      sched_cfg, builder_params, params.ntn_harq_modes, params.ntn_koffset_ms, params.slice_reconf_period != 0);
+      sched_cfg,
+      builder_params,
+      params.ntn_harq_modes,
+      params.ntn_koffset_ms,
+      params.slice_reconf_period != 0,
+      params.nof_granted_ues);
 
   // Add UEs.
   for (unsigned ue_count = 0; ue_count != params.nof_ues; ++ue_count) {
@@ -496,6 +637,20 @@ void benchmark_sched(benchmarker& bm, const bench_params& params)
     run_slots(nof_warmup_slots);
   }
 
+  if (params.nof_granted_ues != 0) {
+    // The DU serves every UE for a while, so that the form of its grants is known; then the bearers are delegated.
+    sim->push_dl_bs(1000);
+    for (unsigned i = 0; i != 3 * nof_warmup_slots; ++i) {
+      sim->run_slot();
+      sim->process_results();
+      sim->push_dl_bs(1000);
+    }
+    report_fatal_error_if_not(sim->delegate_bearers(), "The bearers could not be delegated");
+    run_slots(nof_warmup_slots);
+    sim->push_dl_bs(params.dl_bs);
+    sim->submit_grants();
+  }
+
   // Run benchmark. The DL buffer is drained as it is allocated, so it is refilled every slot. A reported UL buffer
   // stands until the next report, so the one above keeps the UL busy for the whole run.
   bm.new_measure(
@@ -508,11 +663,22 @@ void benchmark_sched(benchmarker& bm, const bench_params& params)
       [&, slot_count = 0U]() mutable {
         sim->process_results();
         sim->push_dl_bs(params.dl_bs);
+        if (params.nof_granted_ues != 0) {
+          // The grants are submitted between two slots: the next measured slot places them.
+          sim->submit_grants();
+        }
         // The request is made between two slots, so that the next measured slot applies it.
         if (params.slice_reconf_period != 0 and ++slot_count % params.slice_reconf_period == 0) {
           sim->reconfigure_slice();
         }
       });
+
+  if (params.nof_granted_ues != 0) {
+    fmt::print("grants of the external scheduler: {} submitted, {} executed, {} refused\n",
+               sim->nof_grants_submitted,
+               sim->nof_grants_executed,
+               sim->nof_grants_refused);
+  }
 
   if (params.slice_reconf_period != 0) {
     // Cost of the request on the thread that makes it. Each request is applied by a slot before the next one.
@@ -544,4 +710,8 @@ int main(int argc, char** argv)
 
   // Output results.
   bm->print_percentiles_time();
+  // The slots of a TDD pattern differ, and grants are placed in the full DL slots only: the mean per slot tells what
+  // the grants cost in all.
+  fmt::print("mean slot {:.1f} ns\n",
+             static_cast<double>(bm->get_total_meas_time_ns()) / static_cast<double>(params.nof_repetitions));
 }

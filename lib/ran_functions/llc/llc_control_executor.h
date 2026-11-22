@@ -59,6 +59,37 @@ private:
     state_t        state = state_t::waiting;
     /// Per UE of the actuation, the channels that it added and that the controller did not hold before.
     std::array<uint64_t, MAX_LC_DELEGATION_UES> fresh{};
+    /// For a set of DL grants: its slot of the control and the grants of that slot that it carries, in its order.
+    unsigned              slot_index = 0;
+    std::vector<unsigned> grant_indices;
+  };
+
+  /// One DL grant of a DL Scheduling Control and what became of it.
+  struct grant_state {
+    uint8_t grant_id = 0;
+    /// Logical channels of the grant with the bytes asked for and the bytes scheduled.
+    std::vector<uint8_t> lcids;
+    std::vector<int64_t> requested;
+    std::vector<int64_t> scheduled;
+    /// Cause of clause 8.3.27 for the bytes that were not scheduled.
+    int64_t cause = 0;
+    /// Set once the fate of the grant is known.
+    bool done     = false;
+    bool executed = false;
+    /// The transport block of the executed grant had no room for more.
+    bool block_full = false;
+    /// Name of what the scheduler or the executor found, for the log and the text of a refusal.
+    const char* reason = nullptr;
+  };
+
+  /// One slot of a DL Scheduling Control.
+  struct sched_slot {
+    asn1::e2sm_llc::slot_info_s                      slot;
+    int64_t                                          lead = 0;
+    std::vector<grant_state>                         grants;
+    unsigned                                         nof_csi_rs_bands = 0;
+    std::vector<asn1::e2sm_llc::add_dl_alloc_item_s> additional;
+    bool                                             has_additional = false;
   };
 
   /// Control that waits for the scheduler.
@@ -70,6 +101,13 @@ private:
     unsigned               nof_waiting = 0;
     control_outcome        result;
     bool                   failed = false;
+    /// For a DL Scheduling Control: its slots, the monotonic time of its reception and of the latest arrival that
+    /// its first slot allowed, and whether a slot of it was decided.
+    bool                    scheduling = false;
+    std::vector<sched_slot> slots;
+    int64_t                 received_monotonic_ns = 0;
+    std::optional<int64_t>  first_deadline_ns;
+    bool                    any_executed = false;
     /// Set once the outcome was handed over: the control stays to take back what its late actuations delegate.
     bool                                  answered = false;
     std::chrono::steady_clock::time_point deadline;
@@ -98,6 +136,19 @@ private:
                            pending_control&                          pending,
                            uint64_t                                  id);
 
+  /// Executes a DL Scheduling Control. Returns true if the control waits for the scheduler.
+  bool execute_dl_scheduling(const control_request&                 request,
+                             const asn1::e2sm_llc::dl_sched_ctrl_s& control,
+                             pending_control&                       pending,
+                             uint64_t                               id);
+
+  /// Encodes the outcome of a DL Scheduling Control from what is known of its grants, and sets its result.
+  void conclude_dl_scheduling(pending_control& control);
+
+  void handle_grant_record(unsigned                        cell,
+                           const slot_lc_control_record&   record,
+                           std::vector<completed_control>& done) noexcept;
+
   /// Encodes the outcome of a Logical Channel Handling Control.
   std::vector<uint8_t> make_lc_handling_outcome(const std::array<uint8_t, 8>& received) const;
 
@@ -106,7 +157,8 @@ private:
   void poll_cells(std::vector<completed_control>& done) noexcept;
   void
   handle_outcome(unsigned cell, const slot_actuation_outcome& outcome, std::vector<completed_control>& done) noexcept;
-  void handle_record(unsigned cell, const slot_lc_control_record& record) noexcept;
+  void
+  handle_record(unsigned cell, const slot_lc_control_record& record, std::vector<completed_control>& done) noexcept;
   /// Records in the table of owners what an applied actuation of a control changed.
   void apply_ownership(const pending_control& control, part& applied) noexcept;
   /// \brief Submits the actuation that releases the channels that an applied actuation of a failed control added

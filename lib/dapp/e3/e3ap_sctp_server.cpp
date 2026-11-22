@@ -2018,6 +2018,13 @@ void e3ap_sctp_server::on_closed(sctp_association& association)
     state->remove_subscription(*session, item.second);
   }
   session->subscriptions.clear();
+  if (session->setup_done) {
+    // What the controls of the dApp put in force beyond a subscription goes with its association.
+    const e3_peer peer = state->peer_of(*session);
+    for (const auto& function : state->functions) {
+      function->on_peer_closed(peer);
+    }
+  }
   if (session->setup_done && !(keep && session->dapp_instance)) {
     state->release_dapp_id(*session);
   }

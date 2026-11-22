@@ -81,3 +81,13 @@ OCUDUASN_CODE e3_llc_ind_data_s::unpack(cbit_ref& bref)
 {
   return unpack_pair(ind_hdr, ind_msg, bref);
 }
+
+OCUDUASN_CODE e3_llc_ctrl_data_s::pack(bit_ref& bref) const
+{
+  return pack_pair(bref, ctrl_hdr, ctrl_msg);
+}
+
+OCUDUASN_CODE e3_llc_ctrl_data_s::unpack(cbit_ref& bref)
+{
+  return unpack_pair(ctrl_hdr, ctrl_msg, bref);
+}

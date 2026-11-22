@@ -122,7 +122,8 @@ if (ENABLE_E3)
     add_executable(e3ap_test_server fixtures/e3ap_test_server.cpp)
     target_include_directories(e3ap_test_server PRIVATE ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}
       ${CMAKE_CURRENT_SOURCE_DIR}/fixtures)
-    target_link_libraries(e3ap_test_server ocudu_dapp_e3_sctp ocudu_dapp_e3_codec ocudu_dapp_runtime ocudu_support)
+    target_link_libraries(e3ap_test_server ocudu_e3sm_llc ocudu_dapp_e3_sctp ocudu_dapp_e3_codec ocudu_dapp_runtime
+      ocudu_support)
 
     find_program(DAPP_TEST_PYTHON_EXECUTABLE python3)
     if (DAPP_TEST_PYTHON_EXECUTABLE)
@@ -183,6 +184,15 @@ if (ENABLE_E3)
           TIMEOUT 180
           RESOURCE_LOCK e3_l2_sensing
           LABELS "dapp;e3;python;interop")
+        # RAN function 13 (E3SM-LLC) in the Python client: the reference vectors of the E2SM-LLC codec, and the reports
+        # of the loopback agent, whose RAN is synthetic.
+        add_test(NAME dapp_e3ap_python.llc
+          COMMAND ${DAPP_TEST_PYTHON_EXECUTABLE} ${PROJECT_SOURCE_DIR}/python/tests/test_llc.py
+            --server $<TARGET_FILE:e3ap_test_server>)
+        set_tests_properties(dapp_e3ap_python.llc PROPERTIES
+          ENVIRONMENT "OCUDU_E3_SCHEMA_DIR=${PROJECT_SOURCE_DIR}/schemas/e3"
+          TIMEOUT 120
+          LABELS "dapp;e3;python;e2ap")
         # Structural and byte-level gate against the vendored upstream libe3 E3AP module.
         add_test(NAME dapp_e3ap_libe3.interop
           COMMAND ${DAPP_TEST_PYTHON_EXECUTABLE} ${PROJECT_SOURCE_DIR}/python/tests/test_libe3_interop.py)

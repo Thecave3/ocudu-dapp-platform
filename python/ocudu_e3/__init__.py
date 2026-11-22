@@ -34,6 +34,8 @@ from .e3ap import (
     XAppControlAction,
     XAppControlAnswer,
 )
+from . import llc
+from .llc import LlcIndication
 from .radio_time import RadioTime, TimeAlignment
 from .shared_region import ReadCounters
 from .ran_events import RanEvent, RanEventsIndication, Snssai
@@ -142,4 +144,4 @@ __all__ = [
     "decode_store_publication",
 ]
 
-__version__ = "0.4.0"
+__version__ = "0.5.0"
