@@ -17,17 +17,38 @@ from __future__ import annotations
 import argparse
 import os
 import sys
+import time
 import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from ocudu_e3 import RadioTime, Snssai, TimeAlignment, load_codec, ran_events  # noqa: E402
+import ocudu_e3  # noqa: E402
+from e3_test_agent import TestAgent, sctp_available  # noqa: E402
+from ocudu_e3 import (  # noqa: E402
+    E3AP_SUPPORTED_CAPABILITIES,
+    RAN_FUNCTION_MANAGEMENT,
+    RAN_FUNCTION_RAN_EVENTS,
+    RAN_FUNCTION_RC,
+    RAN_FUNCTION_TELEMETRY,
+    E3Client,
+    E3ProtocolError,
+    PolicyMember,
+    PolicyRatioGroup,
+    RadioTime,
+    Snssai,
+    TimeAlignment,
+    load_codec,
+    ran_events,
+    rc,
+)
 from ocudu_e3.radio_time import encode_time_target  # noqa: E402
 from ocudu_e3.schema import RAN_EVENTS_IDS  # noqa: E402
 
 SERVER = os.environ.get("OCUDU_E3AP_TEST_SERVER")
+#: The service model of the RAN events, by the name a RAN advertises for it.
+EVENTS = "E3SM-OCUDU-RAN-EVENTS"
 
 # tests/unittests/dapp/e3_ran_events_vectors.h: golden_indication_hex, golden_subscription_hex.
 INDICATION_GOLDEN_HEX = (
@@ -410,6 +431,38 @@ class RanEventsCodecTests(unittest.TestCase):
             ran_events.plmn_from_text("1")
 
 
+# tests/unittests/dapp/e3_rc_function_test.cpp: the_codec_matches_the_golden_vectors_that_python_shares.
+RC_CONTROL_GOLDEN_HEX = "20000200060000004000f11080800000010000f11000a87850"
+RC_OUTCOME_GOLDEN_HEX = "20000000000001e240"
+
+
+class RcCodecTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.codec = load_codec()
+
+    def test_the_control_message_is_what_the_agent_reads(self):
+        group = PolicyRatioGroup([PolicyMember("00101", sst=1, sd=1), PolicyMember("00101", sst=1)], min_ratio=40, max_ratio=60, dedicated_ratio=20)
+        self.assertEqual(rc.control_message(self.codec, [group], cell=0).hex(), RC_CONTROL_GOLDEN_HEX)
+        decoded = self.codec.decode("E3RC-ControlMessage", bytes.fromhex(RC_CONTROL_GOLDEN_HEX))
+        self.assertEqual(decoded["header"], {"ricStyleType": 2, "ricControlActionID": 6, "cell": 0})
+        self.assertEqual(decoded["message"][0], "sliceLevelPrbQuota")
+
+    def test_the_outcome_is_what_the_agent_writes(self):
+        outcome = self.codec.decode("E3RC-ControlOutcome", bytes.fromhex(RC_OUTCOME_GOLDEN_HEX))
+        self.assertEqual(outcome["result"], "appliedPartially")
+        result = rc.SliceQuotaResult.from_control(self.codec, type("R", (), {"outcome": bytes.fromhex(RC_OUTCOME_GOLDEN_HEX), "applied_time": None}))
+        self.assertEqual((result.applied_partially, result.slot_count, result.applied_time), (True, 123456, None))
+
+    def test_ratios_and_members_are_checked_before_they_are_sent(self):
+        member = PolicyMember("00101", sst=1, sd=1)
+        for minimum, maximum, dedicated in ((30, 20, 0), (10, 20, 15), (0, 101, 0)):
+            with self.assertRaises(ValueError):
+                PolicyRatioGroup([member], min_ratio=minimum, max_ratio=maximum, dedicated_ratio=dedicated)
+        with self.assertRaises(ValueError):
+            PolicyRatioGroup([])
+
+
 class RadioTimeTests(unittest.TestCase):
     def test_a_slot_advances_across_frames_and_hyper_frames(self):
         start = RadioTime(frame=1023, slot=18, slots_per_frame=20, hyper_frame=1023, utc_ns=5, cell=1)
@@ -444,12 +497,16 @@ class LiveRanFunctionTests(unittest.TestCase):
     tests/unittests/dapp/fixtures/e3ap_test_server.cpp."""
 
     agent: TestAgent
+    #: Numbers under which the agent serves telemetry, management, E3SM-RC and the RAN events.
+    function_ids = (RAN_FUNCTION_TELEMETRY, RAN_FUNCTION_MANAGEMENT, RAN_FUNCTION_RC, RAN_FUNCTION_RAN_EVENTS)
 
     @classmethod
     def setUpClass(cls):
         if not sctp_available():
             raise unittest.SkipTest("this kernel cannot open an SCTP association over loopback")
-        cls.agent = TestAgent(SERVER, extra_arguments=("--synthetic-ran", "1"))
+        cls.agent = TestAgent(
+            SERVER, extra_arguments=("--synthetic-ran", "1", "--ran-function-ids", ",".join(str(i) for i in cls.function_ids))
+        )
         cls.agent.start()
 
     @classmethod
@@ -482,12 +539,14 @@ class LiveRanFunctionTests(unittest.TestCase):
         client = self.client()
         setup = client.setup_result
         self.assertTrue(setup.granted("radioTime"))
-        events = setup.ran_functions[RAN_FUNCTION_RAN_EVENTS]
+        events = client.ran_function(EVENTS)
+        self.assertIs(events, setup.ran_functions[self.function_ids[3]])
         self.assertEqual((events.name, events.version, events.control_ids), ("E3SM-OCUDU-RAN-EVENTS", "1.0.0", []))
         self.assertEqual(events.telemetry_ids, sorted(RAN_EVENTS_IDS.values()))
         self.assertEqual({stream["name"]: stream["telemetryId"] for stream in events.data["streams"]}, RAN_EVENTS_IDS)
         self.assertEqual([stream["name"] for stream in events.data["streams"] if stream["slotAligned"]], ["slot.snapshot"])
-        control = setup.ran_functions[RAN_FUNCTION_RC]
+        control = client.ran_function("E3SM-RC")
+        self.assertIs(control, setup.ran_functions[self.function_ids[2]])
         self.assertEqual((control.name, control.telemetry_ids, control.control_ids), ("E3SM-RC", [], [1]))
         self.assertEqual(control.data["cells"], [{"cell": 0, "nofPrbs": 51, "minimumLeadSlots": 2}])
         action = control.data["actions"][0]
@@ -496,7 +555,57 @@ class LiveRanFunctionTests(unittest.TestCase):
         plain = self.client(capabilities=ocudu_e3.E3AP_DEFAULT_CAPABILITIES)
         self.assertFalse(plain.granted("radioTime"))
         with self.assertRaises(E3ProtocolError):
-            plain.subscribe(["slot.snapshot"], ran_function_id=RAN_FUNCTION_RAN_EVENTS, time_alignment=TimeAlignment(10))
+            plain.subscribe(["slot.snapshot"], ran_function=EVENTS, time_alignment=TimeAlignment(10))
+
+    def test_every_service_model_is_found_by_its_name_under_the_number_of_this_ran(self):
+        client = self.client()
+        setup = client.setup_result
+        names = ("E3SM-OCUDU-PHY-DATA", "E3SM-DAPP-MGMT", "E3SM-RC", "E3SM-OCUDU-RAN-EVENTS")
+        self.assertEqual(tuple(client.ran_function(name).ran_function_id for name in names), self.function_ids)
+        self.assertEqual(sorted(setup.ran_functions), sorted(self.function_ids))
+        self.assertEqual((setup.telemetry.ran_function_id, setup.management.ran_function_id), self.function_ids[:2])
+        self.assertIs(client.ran_function(self.function_ids[3]), client.ran_function(EVENTS))
+        self.assertIs(client.ran_function(EVENTS, version="1"), client.ran_function(EVENTS))
+        self.assertIsNone(setup.ran_function(EVENTS, version="2"))
+        self.assertTrue(setup.telemetry.streams, "the telemetry function data is read whatever its number")
+        # Telemetry by default, its stream names and its decoder; management through its helpers.
+        telemetry = client.subscribe(["pusch.crc"], periodicity_us=0)
+        self.assertEqual((telemetry.ran_function_id, telemetry.telemetry_ids), (self.function_ids[0], [2]))
+        # The RAN events by name: its stream names, and its decoder for the indications of that subscription.
+        events = client.subscribe(["fapi.crc"], ran_function=EVENTS)
+        self.assertEqual((events.ran_function_id, events.telemetry_ids), (self.function_ids[3], [6]))
+        seen = {}
+        deadline = time.monotonic() + 10
+        while len(seen) < 2 and time.monotonic() < deadline:
+            indication = client.next_indication(timeout=1.0)
+            if indication is not None:
+                seen[indication.subscription_id] = indication
+        self.assertEqual(type(seen[telemetry.subscription_id].record).__name__, "PuschCrcRecord")
+        self.assertEqual((seen[events.subscription_id].stream, seen[events.subscription_id].records[0].stream), ("fapi.crc", "fapi.crc"))
+        self.assertEqual(client.health()["code"], "success")
+        # A service model that this RAN does not serve is refused before anything is sent.
+        with self.assertRaises(E3ProtocolError) as unknown:
+            client.subscribe(["fapi.crc"], ran_function="E3SM-NOT-SERVED")
+        self.assertEqual(unknown.exception.cause, "unsupportedRanFunction")
+        self.assertIn("E3SM-OCUDU-RAN-EVENTS", unknown.exception.detail)
+        self.assertIsNone(setup.ran_function("E3SM-NOT-SERVED"))
+
+    def test_a_root_grammar_client_knows_the_functions_by_the_default_numbers_only(self):
+        # A peer of the root grammar is sent no name: only the numbers OCUDU uses by default tell the service model.
+        client = self.client(capabilities=None)
+        self.assertEqual({function.name for function in client.setup_result.ran_functions.values()}, {""})
+        if self.function_ids == LiveRanFunctionTests.function_ids:
+            self.assertEqual(client.ran_function(EVENTS).ran_function_id, RAN_FUNCTION_RAN_EVENTS)
+            self.assertIsNotNone(client.ran_function(EVENTS).data)
+            self.assertEqual(client.health()["code"], "success")
+        else:
+            self.assertEqual({function.service_model for function in client.setup_result.ran_functions.values()}, {""})
+            with self.assertRaises(E3ProtocolError) as unknown:
+                client.ran_function(EVENTS)
+            self.assertEqual(unknown.exception.cause, "unsupportedRanFunction")
+            # The number still reaches the function: the dApp then names the streams by their identifiers.
+            subscription = client.subscribe([2], ran_function=self.function_ids[0])
+            self.assertEqual(subscription.ran_function_id, self.function_ids[0])
 
     def test_a_slot_snapshot_by_reference_is_read_from_the_shared_region(self):
         client = self.client()
@@ -530,7 +639,7 @@ class LiveRanFunctionTests(unittest.TestCase):
     def test_slot_snapshot_arrives_on_the_slot_grid(self):
         client = self.client()
         subscription = client.subscribe(
-            ["slot.snapshot"], ran_function_id=RAN_FUNCTION_RAN_EVENTS, time_alignment=TimeAlignment(every_n_slots=20, phase=5)
+            ["slot.snapshot"], ran_function=EVENTS, time_alignment=TimeAlignment(every_n_slots=20, phase=5)
         )
         # Twenty slots of 500 us.
         self.assertEqual(subscription.granted_periodicity_us, 10000)
@@ -562,11 +671,24 @@ class LiveRanFunctionTests(unittest.TestCase):
         self.assertAlmostEqual((times[-1] - times[0]) / 1e6, 50.0, delta=25.0)
         # A stream that follows events cannot be put on the grid.
         with self.assertRaises(E3ProtocolError) as refused:
-            client.subscribe(["slice.allocation"], ran_function_id=RAN_FUNCTION_RAN_EVENTS, time_alignment=TimeAlignment(20))
+            client.subscribe(["slice.allocation"], ran_function=EVENTS, time_alignment=TimeAlignment(20))
         self.assertEqual(refused.exception.cause, "invalidRequest")
         self.assertIn("slot aligned", refused.exception.detail)
         with self.assertRaises(E3ProtocolError):
-            client.subscribe(["slot.snapshot"], ran_function_id=RAN_FUNCTION_RAN_EVENTS)
+            client.subscribe(["slot.snapshot"], ran_function=EVENTS)
+        # A cell that the function does not serve would never deliver: it is refused, and the refusal says which
+        # cells there are.
+        with self.assertRaises(E3ProtocolError) as other_cell:
+            client.subscribe(["slot.snapshot"], ran_function=EVENTS, time_alignment=TimeAlignment(20, cell=3))
+        self.assertEqual(other_cell.exception.cause, "invalidRequest")
+        self.assertIn("names cell 3, which this RAN function does not serve (cells: 0)", other_cell.exception.detail)
+        with self.assertRaises(E3ProtocolError) as other_cell:
+            client.subscribe(["fapi.crc"], ran_function=EVENTS, subscription_data=ran_events.subscription_data(client.codec, cell=3))
+        self.assertIn("does not serve", other_cell.exception.detail)
+        with self.assertRaises(E3ProtocolError) as other_cell:
+            client.slice_prb_quota([PolicyRatioGroup([PolicyMember("00101", sst=1, sd=1)])], cell=3)
+        self.assertEqual(other_cell.exception.cause, "invalidRequest")
+        self.assertIn("does not control", other_cell.exception.detail)
 
     def test_a_modification_restarts_neither_the_sequence_nor_the_loss_count(self):
         client = self.client()
@@ -601,7 +723,7 @@ class LiveRanFunctionTests(unittest.TestCase):
     def test_seam_records_arrive_typed_and_filtered_by_ue(self):
         client = self.client()
         client.subscribe(
-            ["fapi.crc"], ran_function_id=RAN_FUNCTION_RAN_EVENTS,
+            ["fapi.crc"], ran_function=EVENTS,
             subscription_data=ran_events.subscription_data(client.codec, rnti_filter=[0x4602]),
         )
         records = []
@@ -624,7 +746,7 @@ class LiveRanFunctionTests(unittest.TestCase):
 
     def test_a_slice_quota_is_applied_at_its_target_slot_and_reverts_after_its_validity(self):
         client = self.client()
-        client.subscribe(["slice.allocation"], ran_function_id=RAN_FUNCTION_RAN_EVENTS, periodicity_us=20000)
+        client.subscribe(["slice.allocation"], ran_function=EVENTS, periodicity_us=20000)
         first = self.slice_records(client, 0)[-1]
         self.assertEqual((first["minRbs"], first["maxRbs"], first["cellNofRbs"]), (10, 20, 51))
 
@@ -665,12 +787,20 @@ class LiveRanFunctionTests(unittest.TestCase):
         self.assertEqual(passed.exception.cause, "targetTimeMissed")
         # Ratios that the scheduler cannot hold, and a slice of another PLMN.
         with self.assertRaises(E3ProtocolError) as unknown:
-            client.control(RAN_FUNCTION_RC, 1, b"\xff\xff\xff", request_ack=True)
+            client.control("E3SM-RC", 1, b"\xff\xff\xff", request_ack=True)
         self.assertEqual(unknown.exception.cause, "invalidRequest")
         partial = client.slice_prb_quota(
             [PolicyRatioGroup([PolicyMember("00101", sst=1, sd=2), PolicyMember("99999", sst=1, sd=2)], max_ratio=100)], target_time="next"
         )
         self.assertTrue(partial.applied_partially)
+
+
+@live
+class RenumberedRanFunctionTests(LiveRanFunctionTests):
+    """The same RAN serving its service models under other numbers, as another RAN may: a client that finds a function
+    by its advertised name does everything it does under the default numbers."""
+
+    function_ids = (40, 41, 45, 47)
 
 
 def main() -> int:
@@ -679,4 +809,13 @@ def main() -> int:
     parser.add_argument("--server", default=SERVER)
     arguments, remaining = parser.parse_known_args()
     SERVER = arguments.server
-    unittest.main(argv=[sys.argv[0]] + remaining, verbosity=2)
+    # Re-evaluate the skip decorator now that SERVER may be set.
+    if SERVER:
+        LiveRanFunctionTests.__unittest_skip__ = False
+        RenumberedRanFunctionTests.__unittest_skip__ = False
+    program = unittest.main(argv=[sys.argv[0]] + remaining, exit=False, verbosity=2)
+    return 0 if program.result.wasSuccessful() else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

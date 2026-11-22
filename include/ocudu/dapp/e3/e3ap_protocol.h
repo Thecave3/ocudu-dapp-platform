@@ -29,9 +29,16 @@ constexpr uint16_t    e3ap_procedure_stream       = 0;
 constexpr uint16_t    e3ap_indication_stream      = 1;
 constexpr uint16_t    e3ap_default_port           = 36423;
 
-/// Registered RAN functions.
+/// \brief Default identifiers of the RAN functions.
+///
+/// A RAN function is identified by the name of its service model. The agent serves each function under the
+/// identifier of its configuration, which defaults to these values.
 constexpr uint16_t e3ap_ran_function_telemetry  = 10;
 constexpr uint16_t e3ap_ran_function_management = 11;
+/// Service model E3SM-RC (schemas/e3/e3sm-rc-v1.asn1): selected O-RAN E2SM-RC controls over E3.
+constexpr uint16_t e3ap_ran_function_rc = 15;
+/// Service model E3SM-OCUDU-RAN-EVENTS (schemas/e3/e3sm-ocudu-ran-events-v1.asn1).
+constexpr uint16_t e3ap_ran_function_ran_events = 17;
 /// Control identifier of the management RAN function.
 constexpr uint16_t e3ap_management_control_request = 1;
 

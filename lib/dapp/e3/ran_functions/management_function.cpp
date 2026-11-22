@@ -17,13 +17,13 @@ namespace {
 class management_function final : public e3_ran_function
 {
 public:
-  explicit management_function(management_service& management_) : management(management_)
+  management_function(management_service& management_, uint16_t ran_function_id) : management(management_)
   {
     auto encoded = e3ap_codec::encode(management_ran_function_data{});
     if (!encoded) {
       throw std::runtime_error("cannot encode the management RAN function data: " + encoded.detail);
     }
-    function.ran_function_identifier = e3ap_ran_function_management;
+    function.ran_function_identifier = ran_function_id;
     function.control_identifiers     = {e3ap_management_control_request};
     function.ran_function_data       = std::move(*encoded.value);
     function.ran_function_name       = "E3SM-DAPP-MGMT";
@@ -47,7 +47,7 @@ public:
           e3ap_cause::invalid_request, "actionData is not an APER ManagementRequest: " + request.detail, true);
     }
     // Remote-facing ceiling: the wire schema permits timeoutUs up to one hour,
-    // but the runtime has a single lifecycle job worker — one long remote
+    // but the runtime has a single lifecycle job worker: one long remote
     // action would pin it and starve every subsequent management operation,
     // including operator-initiated ones on the local UNIX socket.
     constexpr uint64_t maximum_remote_lifecycle_timeout_us = 30'000'000ULL;
@@ -88,7 +88,8 @@ private:
 
 } // namespace
 
-std::unique_ptr<e3_ran_function> ocudu::dapp::e3::create_management_function(management_service& management)
+std::unique_ptr<e3_ran_function> ocudu::dapp::e3::create_management_function(management_service& management,
+                                                                             uint16_t            ran_function_id)
 {
-  return std::make_unique<management_function>(management);
+  return std::make_unique<management_function>(management, ran_function_id);
 }

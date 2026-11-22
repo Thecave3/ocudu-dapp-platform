@@ -92,6 +92,7 @@ if (ENABLE_E3)
       e3_ran_function_test.cpp
       e3_ran_events_codec_test.cpp
       e3_ran_events_function_test.cpp
+      e3_rc_function_test.cpp
       dapp_service_e3_wiring_test.cpp)
     target_link_libraries(dapp_runtime_test
       ocudu_dapp_e3_codec ocudu_dapp_e3_client ocudu_dapp_e3_local ocudu_dapp_e3ap_codec ocudu_dapp_e3_sctp)
@@ -104,7 +105,8 @@ if (ENABLE_E3)
 
     # Loopback E3 agent used by the Python client tests and manual interop runs.
     add_executable(e3ap_test_server fixtures/e3ap_test_server.cpp)
-    target_include_directories(e3ap_test_server PRIVATE ${PROJECT_SOURCE_DIR}/include)
+    target_include_directories(e3ap_test_server PRIVATE ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}
+      ${CMAKE_CURRENT_SOURCE_DIR}/fixtures)
     target_link_libraries(e3ap_test_server ocudu_dapp_e3_sctp ocudu_dapp_e3_codec ocudu_dapp_runtime ocudu_support)
 
     find_program(DAPP_TEST_PYTHON_EXECUTABLE python3)

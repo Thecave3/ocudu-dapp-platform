@@ -29,6 +29,35 @@ class management_service;
 class e3_connection_registry;
 class e3_ran_function;
 
+/// Parameters of RAN function 15, E3SM-RC.
+struct e3ap_rc_control_config {
+  /// Cell that the function controls.
+  struct cell_config {
+    /// DU cell index.
+    uint16_t cell{};
+    /// RBs of the downlink bandwidth of the cell, to which the PRB ratios apply.
+    uint16_t nof_prbs{};
+  };
+
+  /// Whether dApps may control the RAN through this function. It is the authority of the function: there is no
+  /// per-dApp role yet.
+  bool                     enabled{false};
+  std::vector<cell_config> cells;
+  /// Smallest distance in slots between the slot in which a control arrives and its target.
+  unsigned minimum_lead_slots{2};
+};
+
+/// \brief Identifiers under which the agent serves its built-in RAN functions.
+///
+/// They are nonzero and differ from each other. A dApp finds a function by the name that the setup response states,
+/// so a deployment may renumber them.
+struct e3ap_ran_function_identifiers {
+  uint16_t telemetry{e3ap_ran_function_telemetry};
+  uint16_t management{e3ap_ran_function_management};
+  uint16_t rc{e3ap_ran_function_rc};
+  uint16_t ran_events{e3ap_ran_function_ran_events};
+};
+
 struct e3ap_sctp_server_config {
   /// Transport policy. Port zero binds an ephemeral port (tests); production
   /// deployments set \ref e3ap_default_port or an operator-chosen port.
@@ -79,6 +108,10 @@ struct e3ap_sctp_server_config {
   ///
   /// Accept Protobuf-encoded peers on the same port.
   bool protobuf{true};
+  /// Tick of the agent while a control waits for its outcome (a slot-targeted control waiting for its
+  /// slot): the answer leaves within this interval of the outcome, instead of at the next regular
+  /// tick of \c transport.timer_period. Used only while such a control is pending.
+  std::chrono::microseconds deferred_control_interval{200};
   /// Time a freed dApp identifier stays unused, so a late message of the dApp that held it cannot
   /// reach the next one. Identifiers that were never used are handed out first.
   std::chrono::seconds identifier_quarantine{60};
@@ -96,6 +129,10 @@ struct e3ap_sctp_server_config {
   /// Whether RAN function 17 offers stream \c msg.copy: the RRC, F1AP, NGAP, E1AP and XnAP messages of the CU-CP as
   /// encoded. The copies carry UE identities and NAS messages, so it is off unless the operator enables it.
   bool ran_events_message_copy{false};
+  /// RAN function 15 (E3SM-RC): slot-targeted slice PRB quota through the slot mailbox. Needs \c slot_control.
+  e3ap_rc_control_config rc_control;
+  /// Identifiers of the built-in RAN functions.
+  e3ap_ran_function_identifiers ran_function_ids;
   /// RAN functions served in addition to the built-in ones. Their identifiers differ from each other and from the
   /// built-in ones. The agent calls them from its worker thread only.
   std::vector<std::shared_ptr<e3_ran_function>> ran_functions;
@@ -248,6 +285,7 @@ private:
   void on_closed(sctp_association& association) override;
   bool retain_idle_association(sctp_association& association) noexcept override;
   void on_timer(std::vector<sctp_association*>& associations) override;
+  std::chrono::microseconds wanted_timer_interval() noexcept override;
   int                       event_descriptor() noexcept override;
   void                      on_event() override;
 

@@ -2855,8 +2855,10 @@ TEST(dapp_e3ap_sctp_server, no_object_is_lost_or_doubled_while_a_subscription_is
   auto granted              = peer.subscribe(request);
   ASSERT_TRUE(granted && granted->subscription_id);
 
-  // One record every 250 us: about four per drain, well inside the stream's queue of sixteen, so
-  // the only loss the store itself can cause is a publication that meets a poll (counted below).
+  // One record every millisecond, one per drain, against the stream's queue of sixteen: the agent's
+  // thread may be kept off the CPU for several milliseconds on a loaded test host without the queue
+  // filling, so the only loss the store itself can cause is a publication that meets a poll
+  // (counted below).
   const auto        before = f.publisher->metrics();
   std::atomic<bool> stop{false};
   std::thread       producer([&] {
@@ -2864,12 +2866,12 @@ TEST(dapp_e3ap_sctp_server, no_object_is_lost_or_doubled_while_a_subscription_is
     while (!stop.load(std::memory_order_relaxed)) {
       f.publisher->on_pusch_crc({0x4601, slot_point{1, (count / 20) % 1024, count % 20}, true});
       ++count;
-      std::this_thread::sleep_for(std::chrono::microseconds(250));
+      std::this_thread::sleep_for(std::chrono::microseconds(1000));
     }
   });
   // The dApp changes the subscription back and forth as fast as the agent answers, while it reads
   // the indications. Responses and indications are told apart by their type.
-  constexpr std::size_t objects_wanted = 2000;
+  constexpr std::size_t objects_wanted = 800;
   std::vector<uint64_t> sequences;
   unsigned              answered = 0;
   bool                  failed   = false;

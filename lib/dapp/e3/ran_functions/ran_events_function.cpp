@@ -214,7 +214,7 @@ public:
     if (!encoded) {
       throw std::runtime_error("cannot encode the RAN events function data: " + encoded.detail);
     }
-    function.ran_function_identifier = e3ap_ran_function_ran_events;
+    function.ran_function_identifier = config.ran_function_id;
     function.ran_function_data       = std::move(*encoded.value);
     function.ran_function_name       = "E3SM-OCUDU-RAN-EVENTS";
     function.ran_function_version    = "1.0.0";
@@ -776,6 +776,32 @@ e3_subscription_admission ran_events_function::admit(const e3_subscription_conte
     created->data = std::move(*decoded.value);
   }
   created->interval = request.periodicity.value_or(std::chrono::microseconds(0));
+
+  // A cell that the function does not serve has no record and no snapshot: the subscription would deliver nothing.
+  const auto unserved = [this](uint16_t cell) {
+    return !config.cell_ids.empty() &&
+           std::find(config.cell_ids.begin(), config.cell_ids.end(), cell) == config.cell_ids.end();
+  };
+  const auto refuse_cell = [this, &refuse](const char* field, uint16_t cell) {
+    std::string served;
+    for (const uint16_t id : config.cell_ids) {
+      served += (served.empty() ? "" : ", ") + std::to_string(id);
+    }
+    return refuse(e3ap_cause::invalid_request,
+                  std::string(field) + " names cell " + std::to_string(cell) +
+                      ", which this RAN function does not serve (cells: " + served + ")");
+  };
+  if (created->data.cell && unserved(*created->data.cell)) {
+    return refuse_cell("the cell of RanEvents-SubscriptionData", *created->data.cell);
+  }
+  if (request.time_alignment && request.time_alignment->cell) {
+    if (unserved(*request.time_alignment->cell)) {
+      return refuse_cell("timeAlignment", *request.time_alignment->cell);
+    }
+    if (created->data.cell && *created->data.cell != *request.time_alignment->cell) {
+      return refuse(e3ap_cause::invalid_request, "timeAlignment and RanEvents-SubscriptionData name different cells");
+    }
+  }
 
   bool has_snapshot = false;
   for (const uint16_t telemetry_id : request.telemetry_identifiers) {

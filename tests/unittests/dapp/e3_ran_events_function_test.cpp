@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: BSD-3-Clause-Clear
 
 #include "fixtures/e3_test_peer.h"
+#include "fixtures/sanitized_build.h"
 #include "fixtures/synthetic_slot_cell.h"
 #include "ocudu/dapp/e3/e3ap_sctp_server.h"
 #include "ocudu/dapp/e3/ran_events.h"
@@ -315,7 +316,7 @@ TEST(dapp_e3_ran_events, slice_allocation_records_arrive_typed_with_their_slot_a
   }
 }
 
-// Streams 28 and 29 (T-01, T-06): the slot clock of every slot, and the outcome of a slot-targeted control with the
+// Streams 28 and 29: the slot clock of every slot, and the outcome of a slot-targeted control with the
 // slot of its application, as the dApp that sent the control sees them.
 TEST(dapp_e3_ran_events, the_slot_clock_and_the_applied_controls_arrive_with_their_slots)
 {
@@ -707,6 +708,9 @@ TEST(dapp_e3_ran_events, a_slot_snapshot_with_every_list_full_fits_a_row_of_its_
 
 TEST(dapp_e3_ran_events, a_reader_sixty_snapshots_behind_copies_them_all_and_one_further_behind_counts_what_it_lost)
 {
+  if (test::sanitized_build) {
+    GTEST_SKIP() << "the retention of the rows is a wall-clock bound that an instrumented build does not keep up with";
+  }
   events_bench b;
   ASSERT_TRUE(b.created) << b.created.detail;
   e3ap_capabilities capabilities = all_capabilities();
@@ -1217,7 +1221,23 @@ TEST(dapp_e3_ran_events, requests_that_the_function_cannot_honour_are_refused_wi
   // A cell that does not exist.
   request                = b.request(peer.dapp_id, {ran_events_stream::slot_snapshot});
   request.time_alignment = e3ap_time_alignment{10, 0, uint16_t{4000}};
-  refused(request, e3ap_cause::invalid_request, "cell");
+  refused(
+      request, e3ap_cause::invalid_request, "timeAlignment names cell 4000, which this RAN function does not serve");
+  // A cell that the DU could have and this function does not serve: it would never deliver a snapshot or a record.
+  request.time_alignment = e3ap_time_alignment{10, 0, uint16_t{1}};
+  refused(request,
+          e3ap_cause::invalid_request,
+          "timeAlignment names cell 1, which this RAN function does not serve (cells: 0)");
+  ran_events_subscription_data other_cell;
+  other_cell.cell           = 1;
+  request.time_alignment    = e3ap_time_alignment{10, 0, std::nullopt};
+  request.subscription_data = events_bench::data(other_cell);
+  refused(request, e3ap_cause::invalid_request, "RanEvents-SubscriptionData names cell 1");
+  request = b.request(peer.dapp_id, {ran_events_stream::fapi_crc, ran_events_stream::slice_allocation});
+  request.subscription_data = events_bench::data(other_cell);
+  refused(request,
+          e3ap_cause::invalid_request,
+          "RanEvents-SubscriptionData names cell 1, which this RAN function does not serve");
   // Subscription data of another service model.
   request                   = b.request(peer.dapp_id, {ran_events_stream::fapi_crc});
   request.subscription_data = {0xff, 0xff, 0xff};

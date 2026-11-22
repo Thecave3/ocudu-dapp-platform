@@ -36,9 +36,11 @@ def sctp_available() -> bool:
 class TestAgent:
     __test__ = False  # not a test case, whatever a collector thinks of the name
 
-    def __init__(self, server: str, period_ms: int = 5):
+    def __init__(self, server: str, period_ms: int = 5, extra_arguments=()):
         self.server = server
         self.period_ms = period_ms
+        #: Further "--option value" pairs of the agent, e.g. ("--synthetic-ran", "1").
+        self.extra_arguments = list(extra_arguments)
         self.tempdir = tempfile.TemporaryDirectory()
         self.process: Optional[subprocess.Popen] = None
         self.port = 0
@@ -50,7 +52,7 @@ class TestAgent:
         while True:
             self.process = subprocess.Popen(
                 [self.server, "--catalog", self.tempdir.name, "--period-ms", str(self.period_ms),
-                 "--e3ap-port", str(port)],
+                 "--e3ap-port", str(port)] + self.extra_arguments,
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
             )
             self.port = 0

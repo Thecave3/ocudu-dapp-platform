@@ -105,6 +105,9 @@ public:
   }
   /// Periodic hook while associations exist; used for publication draining.
   virtual void on_timer(std::vector<sctp_association*>& associations) { static_cast<void>(associations); }
+  /// Asked before every wait: the longest the carrier wants to wait for its next \ref on_timer, when that is
+  /// shorter than the configured timer period (work with a deadline is pending). Zero keeps the timer period.
+  virtual std::chrono::microseconds wanted_timer_interval() noexcept { return std::chrono::microseconds(0); }
   /// Returns a descriptor that the server thread watches for input on behalf of the carrier, or -1. It is asked once,
   /// when the server starts.
   virtual int event_descriptor() noexcept { return -1; }
@@ -134,6 +137,9 @@ public:
   void                stop() noexcept;
   uint16_t            port() const noexcept;
   sctp_server_metrics metrics() const noexcept;
+  /// Makes the server thread run \ref sctp_carrier::on_timer now instead of at its next tick. Callable from any
+  /// thread that may make a system call (never a radio thread): one write to an eventfd.
+  void wake() noexcept;
 
 private:
   struct implementation;

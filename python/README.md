@@ -80,6 +80,25 @@ unchanged for a caller: `subscribe(..., by_reference=True)`, records with their 
 - **RAN events by reference**: `slot.snapshot` with `by_reference=True` returns the complete record (with
   its UE list) read from the region; `indication.by_reference` holds the descriptor.
 
+## Changes in 0.3.0
+
+The package keeps no separate changelog; this section is it. 0.3.0 follows the agent of
+`wg2_e3_convergence` and changes the API in these places (each is described further down):
+
+- **RAN functions are found by name.** `client.ran_function("E3SM-RC")` and
+  `setup_result.ran_function(...)`; the numbers 10, 11, 15 and 17 are the agent's defaults and its
+  configuration may change them. The `RAN_FUNCTION_*` constants remain as those defaults.
+- **xApp control handlers return their answer.** `on_xapp_control` returns `None`, `bytes` or an
+  `XAppControlAnswer` (`accept(outcome)` / `refuse(cause, detail, outcome)`). A handler that raises
+  no longer stops the receive loop; the control is answered negatively.
+- **Indication `sequence` is the agent's**, per (subscription, telemetry), from 1, and continues
+  through a modification. For function 10 it used to be the producer's publication number.
+- **An indication is decoded when the dApp takes it** (`next_indication()`), not while a procedure
+  waits for its answer.
+- **New service models:** `E3SM-RC` (slot-targeted slice quota, `radioTime` capability) and
+  `E3SM-OCUDU-RAN-EVENTS` (seam streams and `slot.snapshot`). Both refuse a cell they do not serve.
+- **A fragmented control that is refused is answered once.**
+
 ## One wire, capabilities instead of profiles
 
 There is one E3AP grammar and no profile to choose. A dApp states the optional features it
@@ -101,7 +120,30 @@ slot at which the RAN applies a control; the response carries `applied_time`, an
 `dataChannel` and `serviceUpdate` are declared in the grammar but not implemented by this client, so it refuses
 to ask for them (`ValueError`).
 
-## RAN functions 15 and 17
+## RAN functions are found by name
+
+A RAN states, for each of its RAN functions, the name and version of the service model it serves
+(`ranFunctionName`, `ranFunctionVersion`). The number is that RAN's choice: OCUDU serves its service
+models under 10, 11, 15 and 17 by default, another RAN or another OCUDU configuration may not.
+
+```python
+events = client.ran_function("E3SM-OCUDU-RAN-EVENTS")       # RanFunction; E3ProtocolError(unsupportedRanFunction) if absent
+print(events.ran_function_id, events.version, events.data)  # the number on this RAN, and the decoded function data
+client.setup_result.ran_function("E3SM-RC")                 # the same lookup, None if absent
+client.subscribe(["fapi.crc"], ran_function="E3SM-OCUDU-RAN-EVENTS")    # or ran_function=events, or a number
+client.control("E3SM-DAPP-MGMT", 1, payload, request_ack=True)
+```
+
+`subscribe()` without `ran_function` means `E3SM-OCUDU-PHY-DATA`; `management()` and its wrappers find
+`E3SM-DAPP-MGMT` and `slice_prb_quota()` finds `E3SM-RC`. Stream names are those of the function's
+service model and an indication is decoded with the service model of its subscription. A subscription
+made by name is made by name again after a reconnect, so a RAN that restarted under other numbers is
+followed. Only a function that states no name (a RAN of the root grammar, or this client with
+`capabilities=None`) is taken for the service model of its number, by the OCUDU defaults
+(`RAN_FUNCTION_TELEMETRY` 10, `RAN_FUNCTION_MANAGEMENT` 11, `RAN_FUNCTION_RC` 15,
+`RAN_FUNCTION_RAN_EVENTS` 17); the resolved service model of a function is `RanFunction.service_model`.
+
+## E3SM-RC and E3SM-OCUDU-RAN-EVENTS
 
 ```python
 from ocudu_e3 import (E3Client, E3AP_SUPPORTED_CAPABILITIES, TimeAlignment, PolicyMember, PolicyRatioGroup,
@@ -109,14 +151,15 @@ from ocudu_e3 import (E3Client, E3AP_SUPPORTED_CAPABILITIES, TimeAlignment, Poli
 
 with E3Client("127.0.0.1", 36423, capabilities=E3AP_SUPPORTED_CAPABILITIES) as client:
     client.setup()
-    # Function 17, E3SM-OCUDU-RAN-EVENTS: RAN seams as typed records, and the slot snapshot on the slot grid.
-    client.subscribe(["slice.allocation", "fapi.crc"], ran_function_id=17, periodicity_us=20_000,
+    # E3SM-OCUDU-RAN-EVENTS (17 by default): RAN seams as typed records, and the slot snapshot on the slot grid.
+    events = client.ran_function("E3SM-OCUDU-RAN-EVENTS")
+    client.subscribe(["slice.allocation", "fapi.crc"], ran_function=events, periodicity_us=20_000,
                      subscription_data=ran_events.subscription_data(client.codec, rnti_filter=[0x4601]))
-    client.subscribe(["slot.snapshot"], ran_function_id=17, time_alignment=TimeAlignment(every_n_slots=20))
+    client.subscribe(["slot.snapshot"], ran_function=events, time_alignment=TimeAlignment(every_n_slots=20))
     indication = client.next_indication()             # RanEventsIndication
     for record in indication.records:                 # RanEvent: stream, cell, radio_time, sequence, dropped, fields
         print(record.stream, record.radio_time, record.fields)
-    # Function 15, E3SM-RC (when the RAN enables it): slice PRB quota at a target slot, for 100 slots.
+    # E3SM-RC (15 by default, when the RAN enables it): slice PRB quota at a target slot, for 100 slots.
     target = indication.records[-1].radio_time.advanced(200)
     result = client.slice_prb_quota([PolicyRatioGroup([PolicyMember("00101", sst=1, sd=1)], min_ratio=20, max_ratio=60)],
                                     target_time=target, validity_slots=100)
@@ -124,7 +167,8 @@ with E3Client("127.0.0.1", 36423, capabilities=E3AP_SUPPORTED_CAPABILITIES) as c
 ```
 
 The functions, their streams and parameters are described in `docs/dapp/e3_ran_functions.md`.
-`e3ap_test_server --synthetic-ran 1` serves both without a gNB, over a synthetic cell.
+`e3ap_test_server --synthetic-ran 1` serves both without a gNB, over a synthetic cell;
+`--ran-function-ids T,M,R,E` makes it serve telemetry, management, E3SM-RC and the RAN events under other numbers.
 
 ## Procedures on the shared grammar
 
@@ -137,7 +181,7 @@ The functions, their streams and parameters are described in `docs/dapp/e3_ran_f
   passing it raises `TypeError`.
 - **Subscriptions** carry `ran_function_id`, `telemetry_ids`, `control_ids` and
   `granted_periodicity_us` from the response. A request equal to one the dApp already holds
-  returns the same `E3Subscription`. `subscribe(controls=[1], ran_function_id=11)` is a valid
+  returns the same `E3Subscription`. `subscribe(controls=[1], ran_function="E3SM-DAPP-MGMT")` is a valid
   control-only subscription. `modify_subscription(sub, periodicity_us=..., configs=...)` changes
   one in place (same identifier, nothing lost); `unsubscribe()` is confirmed by an
   `E3-SubscriptionResponse`.
@@ -205,8 +249,8 @@ for indication in client.indications(timeout=1.0):    # keeps running across a g
 | `ocudu_e3/libe3.py` | libe3's own (vendored) grammar, for interoperability tests |
 | `ocudu_e3/telemetry.py` | Record dataclasses, `decode_indication`, `decode_store_publication` |
 | `ocudu_e3/radio_time.py` | `RadioTime`, `TimeAlignment`, time targets (E3AP `radioTime` capability) |
-| `ocudu_e3/ran_events.py` | RAN function 17: subscription parameters, `RanEvent` records, `RanEventsIndication` |
-| `ocudu_e3/rc.py` | RAN function 15: `PolicyMember`, `PolicyRatioGroup`, the control message and its outcome |
+| `ocudu_e3/ran_events.py` | E3SM-OCUDU-RAN-EVENTS: subscription parameters, `RanEvent` records, `RanEventsIndication` |
+| `ocudu_e3/rc.py` | E3SM-RC: `PolicyMember`, `PolicyRatioGroup`, the control message and its outcome |
 | `ocudu_e3/management.py` | `ManagementRequest` builders and response normalization |
 | `ocudu_e3/cli.py` | `python3 -m ocudu_e3` |
 | `tests/test_e3ap_client.py` | Offline codec, negotiation and reconnect tests, plus live runs against `e3ap_test_server`, restarted under the client too (`ctest -R dapp_e3ap_python`) |

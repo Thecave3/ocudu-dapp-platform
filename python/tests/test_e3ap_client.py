@@ -91,7 +91,18 @@ class FakeRan:
         self.received = []
         self.inbox = deque()
         self.drop = None  # set to a reason: the next receive finds the association gone
+        self.functions = self.function_list()
         self.restart()
+
+    @staticmethod
+    def function_list(telemetry=10, management=11) -> list:
+        """The RAN functions of the setup response, under the numbers given."""
+        return [
+            {"ranFunctionIdentifier": telemetry, "telemetryIdentifierList": list(range(1, 9)), "controlIdentifierList": [],
+             "ranFunctionData": b"", "ranFunctionName": b"E3SM-OCUDU-PHY-DATA", "ranFunctionVersion": b"1.0.0"},
+            {"ranFunctionIdentifier": management, "telemetryIdentifierList": [], "controlIdentifierList": [1],
+             "ranFunctionData": b"", "ranFunctionName": b"E3SM-DAPP-MGMT", "ranFunctionVersion": b"1.0.0"},
+        ]
 
     def restart(self) -> None:
         """Forget every dApp, as a restarted RAN does."""
@@ -119,8 +130,14 @@ class FakeRan:
         if self.drop:
             return  # the association failed before the RAN could answer
         if name == "setupRequest":
+            # Names, versions and OIDs are shared-grammar fields: a root-grammar peer is sent none.
+            shared = "capabilities" in body
+            functions = [
+                {key: value for key, value in function.items() if shared or key not in ("ranFunctionName", "ranFunctionVersion")}
+                for function in self.functions
+            ]
             response = {"requestId": pdu_id, "responseCode": "positive", "ranIdentifier": b"fake-ran",
-                        "e3apProtocolVersion": b"1.0.0", "ranFunctionList": []}
+                        "e3apProtocolVersion": b"1.0.0", "ranFunctionList": functions}
             instance = body.get("dAppInstance")
             if instance in self.sessions:
                 self.dapp_id, self.keys = self.sessions[instance]
@@ -454,6 +471,72 @@ class ClientProcedureTests(OfflineClientCase):
                 self.assertFalse(client.subscriptions)
                 self.assertIsNone(client.dapp_id)
 
+    def test_a_ran_function_is_found_by_its_name_whatever_its_number(self):
+        self.ran.functions = FakeRan.function_list(telemetry=42, management=43)
+        events_data = self.codec.encode("RanEvents-RanFunctionData", {
+            "streams": [{"telemetryId": 6, "name": b"fapi.crc", "trigger": "event", "recordVersion": 1, "hasRnti": True,
+                         "slotAligned": False}],
+            "cells": [0], "maximumRecordsPerIndication": 64, "queueRecords": 2048})
+        self.ran.functions.append({"ranFunctionIdentifier": 44, "telemetryIdentifierList": [6], "controlIdentifierList": [],
+                                   "ranFunctionData": events_data, "ranFunctionName": b"E3SM-OCUDU-RAN-EVENTS",
+                                   "ranFunctionVersion": b"1.2.0"})
+        # A function without a name on a default number of a service model that another function advertises
+        # is not that service model.
+        self.ran.functions.append({"ranFunctionIdentifier": 17, "telemetryIdentifierList": [1], "controlIdentifierList": [],
+                                   "ranFunctionData": b"\x00"})
+        client = self.client()
+        setup = client.setup()
+        self.assertEqual([(f.ran_function_id, f.service_model) for f in setup.ran_functions.values()],
+                         [(42, "E3SM-OCUDU-PHY-DATA"), (43, "E3SM-DAPP-MGMT"), (44, "E3SM-OCUDU-RAN-EVENTS"), (17, "")])
+        events = client.ran_function("E3SM-OCUDU-RAN-EVENTS")
+        self.assertEqual((events.ran_function_id, events.version, events.data["streams"][0]["name"]), (44, "1.2.0", "fapi.crc"))
+        self.assertIs(client.ran_function("E3SM-OCUDU-RAN-EVENTS", version="1.2"), events)
+        self.assertIsNone(setup.ran_function("E3SM-OCUDU-RAN-EVENTS", version="2"))
+        self.assertIs(client.ran_function(events), events)
+        self.assertEqual((setup.telemetry.ran_function_id, setup.management.ran_function_id), (42, 43))
+        # Every procedure states the number of this RAN for the service model that was named.
+        client.subscribe(["pusch.crc"])
+        client.subscribe(["fapi.crc"], ran_function="E3SM-OCUDU-RAN-EVENTS")
+        client.subscribe([6], ran_function=events)
+        client.subscribe([1], ran_function_id=17)
+        self.assertEqual([(b["ranFunctionIdentifier"], b["telemetryIdentifierList"]) for b in self.sent("subscriptionRequest")],
+                         [(42, [2]), (44, [6]), (44, [6]), (17, [1])])
+        client.control("E3SM-DAPP-MGMT", 1, b"\x01", request_ack=True)
+        client.report("E3SM-OCUDU-RAN-EVENTS", b"\x02")
+        self.assertEqual(self.sent("dAppControlAction")[0]["ranFunctionIdentifier"], 43)
+        self.assertEqual(self.sent("dAppReport")[0]["ranFunctionIdentifier"], 44)
+        # An indication is read with the service model of its subscription, not with that of a number.
+        record = {"header": {"cell": 0, "monotonicNs": u64(5), "sequence": 9, "dropped": u64(0)},
+                  "body": ("fapiCrc", {"handle": 1, "rnti": 0x4601, "harqId": 0, "tbCrcStatus": True})}
+        payload = self.codec.encode("RanEvents-IndicationData", {"records": [record]})
+        self.ran.push("indicationMessage", {"dAppIdentifier": 1, "ranFunctionIdentifier": 44, "protocolData": payload,
+                                            "subscriptionId": 2, "telemetryIdentifier": 6, "sequence": u64(1)})
+        indication = client.next_indication(timeout=0.1)
+        self.assertEqual((indication.stream, indication.records[0]["rnti"], indication.sequence), ("fapi.crc", 0x4601, 1))
+        with self.assertRaises(E3ProtocolError) as unknown:
+            client.control("E3SM-RC", 1, b"\x01")
+        self.assertEqual(unknown.exception.cause, "unsupportedRanFunction")
+        with self.assertRaises(ValueError):
+            client.subscribe([1], ran_function=17, ran_function_id=17)
+
+    def test_functions_without_a_name_are_known_by_the_default_numbers(self):
+        # A root-grammar peer is sent no names: 10 and 11 are then telemetry and management.
+        client = self.client(capabilities=None)
+        setup = client.setup()
+        self.assertEqual([(f.ran_function_id, f.name, f.service_model) for f in setup.ran_functions.values()],
+                         [(10, "", "E3SM-OCUDU-PHY-DATA"), (11, "", "E3SM-DAPP-MGMT")])
+        client.subscribe(["pusch.crc"])
+        self.assertEqual(self.sent("subscriptionRequest")[0]["ranFunctionIdentifier"], 10)
+        # Under other numbers nothing says which function is which, and the client does not guess.
+        self.ran.functions = FakeRan.function_list(telemetry=42, management=43)
+        other = self.client(capabilities=None)
+        other.setup()
+        with self.assertRaises(E3ProtocolError) as unknown:
+            other.subscribe(["pusch.crc"])
+        self.assertEqual(unknown.exception.cause, "unsupportedRanFunction")
+        other.subscribe([2], ran_function=42)
+        self.assertEqual(self.sent("subscriptionRequest")[-1]["ranFunctionIdentifier"], 42)
+
     def test_xapp_control_is_answered_when_the_ran_asks(self):
         client = self.client()
         client.setup()
@@ -539,6 +622,18 @@ class ReconnectOfflineTests(OfflineClientCase):
         for _ in range(5):
             client.next_indication(timeout=1.0)
         self.assertTrue(client.connected)
+
+    def test_a_restarted_ran_that_renumbers_its_functions_is_subscribed_to_by_name(self):
+        client, crc, srs = self.subscribed(reconnect=True)
+        numbered = client.subscribe([5], ran_function=10)
+        self.ran.functions = FakeRan.function_list(telemetry=52, management=53)
+        self.ran.restart()
+        self.ran.drop = "association closed by peer"
+        client.next_indication(timeout=None)
+        requests = self.sent("subscriptionRequest")[-3:]
+        # The subscriptions made by name follow the service model; the one made by number keeps its number.
+        self.assertEqual([body["ranFunctionIdentifier"] for body in requests], [52, 52, 10])
+        self.assertEqual((crc.ran_function_id, srs.ran_function_id, numbered.ran_function_id), (52, 52, 10))
 
     def test_an_interrupted_dapp_keeps_its_identifiers(self):
         client, crc, srs = self.subscribed(reconnect=True)

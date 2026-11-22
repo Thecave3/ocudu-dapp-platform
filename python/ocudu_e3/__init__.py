@@ -34,14 +34,20 @@ from .e3ap import (
 from .radio_time import RadioTime, TimeAlignment
 from .shared_region import ReadCounters
 from .ran_events import RanEvent, RanEventsIndication, Snssai
+from .rc import PolicyMember, PolicyRatioGroup, SliceQuotaResult
 from .schema import (
     RAN_EVENTS_IDS,
     RAN_FUNCTION_RAN_EVENTS,
+    RAN_FUNCTION_RC,
     E3AP_CAPABILITIES,
     E3AP_DEFAULT_CAPABILITIES,
     E3AP_SUPPORTED_CAPABILITIES,
     RAN_FUNCTION_MANAGEMENT,
     RAN_FUNCTION_TELEMETRY,
+    SERVICE_MODEL_MANAGEMENT,
+    SERVICE_MODEL_RAN_EVENTS,
+    SERVICE_MODEL_RC,
+    SERVICE_MODEL_TELEMETRY,
     TELEMETRY_IDS,
     TELEMETRY_NAMES,
     E3Codec,
@@ -81,6 +87,10 @@ __all__ = [
     "Snssai",
     "RAN_EVENTS_IDS",
     "RAN_FUNCTION_RAN_EVENTS",
+    "RAN_FUNCTION_RC",
+    "PolicyMember",
+    "PolicyRatioGroup",
+    "SliceQuotaResult",
     "SpectrumSnapshot",
     "decode_spectrum",
     "SrsIsacSnapshot",
@@ -106,6 +116,10 @@ __all__ = [
     "TelemetryStream",
     "RAN_FUNCTION_MANAGEMENT",
     "RAN_FUNCTION_TELEMETRY",
+    "SERVICE_MODEL_MANAGEMENT",
+    "SERVICE_MODEL_RAN_EVENTS",
+    "SERVICE_MODEL_RC",
+    "SERVICE_MODEL_TELEMETRY",
     "TELEMETRY_IDS",
     "TELEMETRY_NAMES",
     "E3Codec",

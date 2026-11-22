@@ -11,6 +11,8 @@ namespace ocudu::dapp::e3 {
 class management_service;
 
 /// Creates RAN function 11: one control that carries a management request to the management service.
-std::unique_ptr<e3_ran_function> create_management_function(management_service& management);
+/// Creates the management function, served under the given identifier.
+std::unique_ptr<e3_ran_function> create_management_function(management_service& management,
+                                                            uint16_t ran_function_id = e3ap_ran_function_management);
 
 } // namespace ocudu::dapp::e3

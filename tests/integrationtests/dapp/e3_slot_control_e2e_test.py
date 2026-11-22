@@ -6,7 +6,7 @@
 
 A dApp (the Python E3 client) connects to the E3AP endpoint of the DU and
 
-* checks that the DU serves RAN functions 15 (E3SM-RC) and 17 (E3SM-OCUDU-RAN-EVENTS) and grants radioTime;
+* checks that the DU serves E3SM-RC and E3SM-OCUDU-RAN-EVENTS (found by name) and grants radioTime;
 * reads slot snapshots on the slot grid and the ``slice.allocation`` seam;
 * sets the PRB quota of a slice at a target slot with a validity, and checks in the ``slice.allocation``
   stream that the scheduler applied it at exactly that slot and restored the configured limits at exactly
@@ -30,8 +30,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "python"))
 
 from ocudu_e3 import (  # noqa: E402
     E3AP_SUPPORTED_CAPABILITIES,
-    RAN_FUNCTION_RAN_EVENTS,
-    RAN_FUNCTION_RC,
     E3Client,
     E3Error,
     E3ProtocolError,
@@ -43,6 +41,7 @@ from ocudu_e3 import (  # noqa: E402
 )
 
 SLICE = Snssai(1, 1)
+RAN_EVENTS = "E3SM-OCUDU-RAN-EVENTS"
 CONFIGURED_MIN_RATIO = 10
 CONFIGURED_MAX_RATIO = 40
 
@@ -155,9 +154,9 @@ def run(client, nof_latency_controls):
     report = {}
     setup = client.setup_result
     require(setup.granted("radioTime"), "the DU did not grant radioTime")
-    require(RAN_FUNCTION_RAN_EVENTS in setup.ran_functions, "the DU does not serve RAN function 17")
-    require(RAN_FUNCTION_RC in setup.ran_functions, "the DU does not serve RAN function 15 although rc_control is on")
-    cell = setup.ran_functions[RAN_FUNCTION_RC].data["cells"][0]
+    require(setup.ran_function(RAN_EVENTS) is not None, "the DU does not serve E3SM-OCUDU-RAN-EVENTS")
+    require(setup.ran_function("E3SM-RC") is not None, "the DU does not serve E3SM-RC although rc_control is on")
+    cell = setup.ran_function("E3SM-RC").data["cells"][0]
     nof_prbs, minimum_lead = cell["nofPrbs"], cell["minimumLeadSlots"]
     require(minimum_lead == 2, f"unexpected minimum lead {minimum_lead}")
     report["cell"] = {"nofPrbs": nof_prbs, "minimumLeadSlots": minimum_lead}
@@ -165,7 +164,7 @@ def run(client, nof_latency_controls):
 
     # Slot snapshots of the real scheduler, every 20 slots, with the per-UE state.
     snapshots = client.subscribe(
-        ["slot.snapshot"], ran_function_id=RAN_FUNCTION_RAN_EVENTS, time_alignment=TimeAlignment(every_n_slots=20, phase=3),
+        ["slot.snapshot"], ran_function=RAN_EVENTS, time_alignment=TimeAlignment(every_n_slots=20, phase=3),
         subscription_data=ran_events.subscription_data(client.codec, snapshot_ues=True),
     )
     seen = []
@@ -186,7 +185,7 @@ def run(client, nof_latency_controls):
     client.unsubscribe(snapshots)
 
     # The slice.allocation seam, batched every 20 ms.
-    client.subscribe(["slice.allocation"], ran_function_id=RAN_FUNCTION_RAN_EVENTS, periodicity_us=20000)
+    client.subscribe(["slice.allocation"], ran_function=RAN_EVENTS, periodicity_us=20000)
     first = slice_records(client)[-1]
     plmn = first["plmnIdentity"]
     configured = (0, rbs(CONFIGURED_MIN_RATIO), rbs(CONFIGURED_MAX_RATIO))

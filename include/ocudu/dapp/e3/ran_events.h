@@ -38,9 +38,6 @@ inline constexpr uint64_t ran_events_maximum_snapshot_bytes = 128 * 1024;
 /// the operating system holds up for one scheduling quantum does not meet.
 inline constexpr uint16_t ran_events_snapshot_region_rows = 64;
 
-/// RAN function of the service model E3SM-OCUDU-RAN-EVENTS (schemas/e3/e3sm-ocudu-ran-events-v1.asn1).
-constexpr uint16_t e3ap_ran_function_ran_events = 17;
-
 /// Telemetry identifiers of RAN function 17. The values are stable.
 enum class ran_events_stream : uint16_t {
   ue_identity      = 1,
