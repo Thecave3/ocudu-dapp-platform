@@ -3,6 +3,7 @@
 
 #include "fixtures/e3_test_peer.h"
 #include "fixtures/sanitized_build.h"
+#include "fixtures/sctp_support.h"
 #include "fixtures/synthetic_slot_cell.h"
 #include "ocudu/dapp/e3/e3ap_sctp_server.h"
 #include "ocudu/dapp/e3/ran_events.h"
@@ -151,6 +152,7 @@ const e3ap_ran_function_definition* events_function_of(const std::optional<e3ap_
 
 TEST(dapp_e3_ran_events, the_function_advertises_the_streams_that_its_sources_can_feed)
 {
+  OCUDU_SKIP_WITHOUT_SCTP();
   events_bench b;
   ASSERT_TRUE(b.created) << b.created.detail;
   e3_test_peer peer(b.created.server->port(), all_capabilities());
@@ -241,6 +243,7 @@ TEST(dapp_e3_ran_events, the_function_advertises_the_streams_that_its_sources_ca
 
 TEST(dapp_e3_ran_events, a_seam_is_armed_only_while_a_subscription_names_it)
 {
+  OCUDU_SKIP_WITHOUT_SCTP();
   events_bench b;
   ASSERT_TRUE(b.created) << b.created.detail;
   auto& registry = seams::seam_registry::instance();
@@ -277,6 +280,7 @@ TEST(dapp_e3_ran_events, a_seam_is_armed_only_while_a_subscription_names_it)
 
 TEST(dapp_e3_ran_events, slice_allocation_records_arrive_typed_with_their_slot_and_time)
 {
+  OCUDU_SKIP_WITHOUT_SCTP();
   events_bench b;
   ASSERT_TRUE(b.created) << b.created.detail;
   e3_test_peer peer(b.created.server->port(), all_capabilities());
@@ -320,6 +324,7 @@ TEST(dapp_e3_ran_events, slice_allocation_records_arrive_typed_with_their_slot_a
 // slot of its application, as the dApp that sent the control sees them.
 TEST(dapp_e3_ran_events, the_slot_clock_and_the_applied_controls_arrive_with_their_slots)
 {
+  OCUDU_SKIP_WITHOUT_SCTP();
   events_bench b;
   ASSERT_TRUE(b.created) << b.created.detail;
   e3_test_peer peer(b.created.server->port(), all_capabilities());
@@ -376,6 +381,7 @@ TEST(dapp_e3_ran_events, the_slot_clock_and_the_applied_controls_arrive_with_the
 
 TEST(dapp_e3_ran_events, the_rnti_filter_and_the_sampling_select_the_records_of_a_subscription)
 {
+  OCUDU_SKIP_WITHOUT_SCTP();
   events_bench b;
   ASSERT_TRUE(b.created) << b.created.detail;
   e3_test_peer filtered(b.created.server->port(), all_capabilities());
@@ -437,6 +443,7 @@ TEST(dapp_e3_ran_events, the_rnti_filter_and_the_sampling_select_the_records_of_
 
 TEST(dapp_e3_ran_events, the_rate_cap_and_the_drop_policy_bound_a_subscription_and_count_what_they_drop)
 {
+  OCUDU_SKIP_WITHOUT_SCTP();
   events_bench b;
   ASSERT_TRUE(b.created) << b.created.detail;
   e3_test_peer capped(b.created.server->port(), all_capabilities());
@@ -495,6 +502,7 @@ TEST(dapp_e3_ran_events, the_rate_cap_and_the_drop_policy_bound_a_subscription_a
 
 TEST(dapp_e3_ran_events, the_slot_snapshot_arrives_every_n_slots_at_its_phase)
 {
+  OCUDU_SKIP_WITHOUT_SCTP();
   events_bench b;
   ASSERT_TRUE(b.created) << b.created.detail;
   e3_test_peer peer(b.created.server->port(), all_capabilities());
@@ -571,6 +579,7 @@ TEST(dapp_e3_ran_events, the_slot_snapshot_arrives_every_n_slots_at_its_phase)
 
 TEST(dapp_e3_ran_events, a_large_slot_snapshot_goes_by_reference_and_a_small_one_stays_in_band)
 {
+  OCUDU_SKIP_WITHOUT_SCTP();
   events_bench b;
   ASSERT_TRUE(b.created) << b.created.detail;
   e3ap_capabilities capabilities = all_capabilities();
@@ -708,6 +717,7 @@ TEST(dapp_e3_ran_events, a_slot_snapshot_with_every_list_full_fits_a_row_of_its_
 
 TEST(dapp_e3_ran_events, a_reader_sixty_snapshots_behind_copies_them_all_and_one_further_behind_counts_what_it_lost)
 {
+  OCUDU_SKIP_WITHOUT_SCTP();
   if (test::sanitized_build) {
     GTEST_SKIP() << "the retention of the rows is a wall-clock bound that an instrumented build does not keep up with";
   }
@@ -813,6 +823,7 @@ TEST(dapp_e3_ran_events, a_reader_sixty_snapshots_behind_copies_them_all_and_one
 
 TEST(dapp_e3_ran_events, slots_decided_in_a_row_cost_a_slot_aligned_subscription_no_snapshot)
 {
+  OCUDU_SKIP_WITHOUT_SCTP();
   // A scheduler that was held up decides the slots that it owes one after the other, a few microseconds apart, and
   // the sampler of the function is a thread that sleeps between its looks at the cell. Neither may cost a snapshot.
   for (const uint16_t every : {uint16_t{1}, uint16_t{2}, uint16_t{7}}) {
@@ -859,6 +870,7 @@ TEST(dapp_e3_ran_events, slots_decided_in_a_row_cost_a_slot_aligned_subscription
 // the snapshots that the cell keeps, not only the newest one.
 TEST(dapp_e3_ran_events, the_first_look_of_the_sampler_takes_the_snapshots_that_the_cell_keeps)
 {
+  OCUDU_SKIP_WITHOUT_SCTP();
   events_bench b;
   ASSERT_TRUE(b.created) << b.created.detail;
   e3_test_peer peer(b.created.server->port(), all_capabilities());
@@ -889,6 +901,7 @@ TEST(dapp_e3_ran_events, the_first_look_of_the_sampler_takes_the_snapshots_that_
 
 TEST(dapp_e3_ran_events, a_sampler_further_behind_than_the_cell_keeps_snapshots_counts_what_it_lost)
 {
+  OCUDU_SKIP_WITHOUT_SCTP();
   events_bench b;
   ASSERT_TRUE(b.created) << b.created.detail;
   e3_test_peer peer(b.created.server->port(), all_capabilities());
@@ -926,6 +939,7 @@ TEST(dapp_e3_ran_events, a_sampler_further_behind_than_the_cell_keeps_snapshots_
 
 TEST(dapp_e3_ran_events, slots_that_produce_no_snapshot_are_counted_as_dropped)
 {
+  OCUDU_SKIP_WITHOUT_SCTP();
   events_bench b;
   ASSERT_TRUE(b.created) << b.created.detail;
   e3_test_peer peer(b.created.server->port(), all_capabilities());
@@ -952,6 +966,7 @@ TEST(dapp_e3_ran_events, slots_that_produce_no_snapshot_are_counted_as_dropped)
 
 TEST(dapp_e3_ran_events, the_sequence_and_the_loss_count_of_a_stream_go_on_across_a_modification)
 {
+  OCUDU_SKIP_WITHOUT_SCTP();
   events_bench b;
   ASSERT_TRUE(b.created) << b.created.detail;
   e3_test_peer peer(b.created.server->port(), all_capabilities());
@@ -1073,6 +1088,7 @@ TEST(dapp_e3_ran_events, the_sequence_and_the_loss_count_of_a_stream_go_on_acros
 
 TEST(dapp_e3_ran_events, records_that_wait_for_their_batch_survive_a_modification_of_the_batching_interval)
 {
+  OCUDU_SKIP_WITHOUT_SCTP();
   events_bench b;
   ASSERT_TRUE(b.created) << b.created.detail;
   e3_test_peer peer(b.created.server->port(), all_capabilities());
@@ -1155,6 +1171,7 @@ TEST(dapp_e3_ran_events, records_that_wait_for_their_batch_survive_a_modificatio
 
 TEST(dapp_e3_ran_events, a_snapshot_subscription_starts_at_its_own_slot_and_not_at_a_snapshot_left_by_an_earlier_one)
 {
+  OCUDU_SKIP_WITHOUT_SCTP();
   events_bench b;
   ASSERT_TRUE(b.created) << b.created.detail;
   e3_test_peer peer(b.created.server->port(), all_capabilities());
@@ -1197,6 +1214,7 @@ TEST(dapp_e3_ran_events, a_snapshot_subscription_starts_at_its_own_slot_and_not_
 
 TEST(dapp_e3_ran_events, requests_that_the_function_cannot_honour_are_refused_with_a_cause)
 {
+  OCUDU_SKIP_WITHOUT_SCTP();
   events_bench b;
   ASSERT_TRUE(b.created) << b.created.detail;
   e3_test_peer peer(b.created.server->port(), all_capabilities());
@@ -1258,6 +1276,7 @@ TEST(dapp_e3_ran_events, requests_that_the_function_cannot_honour_are_refused_wi
 
 TEST(dapp_e3_ran_events, seam_stats_reports_the_counters_of_the_armed_seams_by_name)
 {
+  OCUDU_SKIP_WITHOUT_SCTP();
   events_bench b;
   ASSERT_TRUE(b.created) << b.created.detail;
   b.worker->set_stats_period(std::chrono::milliseconds(20));
@@ -1290,6 +1309,7 @@ TEST(dapp_e3_ran_events, seam_stats_reports_the_counters_of_the_armed_seams_by_n
 // its length, also when it is longer than the typed records.
 TEST(dapp_e3_ran_events, message_copies_are_offered_only_when_configured_and_arrive_whole)
 {
+  OCUDU_SKIP_WITHOUT_SCTP();
   {
     events_bench b;
     ASSERT_TRUE(b.created) << b.created.detail;

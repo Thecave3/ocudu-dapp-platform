@@ -3,6 +3,7 @@
 
 #include "scheduler_slot_control_test_bench.h"
 #include "tests/unittests/dapp/fixtures/e3_test_peer.h"
+#include "tests/unittests/dapp/fixtures/sctp_support.h"
 #include "ocudu/dapp/e3/e3ap_sctp_server.h"
 #include "ocudu/dapp/e3/e3sm_rc.h"
 #include "ocudu/dapp/e3/ran_events.h"
@@ -37,7 +38,11 @@ protected:
     config.cell_ids               = {0};
     config.rc_control.enabled     = true;
     config.rc_control.cells       = {{0, nof_prbs}};
-    agent                         = e3ap_sctp_server::create(nullptr, make_test_store(), config);
+    // Without kernel SCTP there is no E3 agent and SetUp() skips the test.
+    if (!ocudu::dapp::test::sctp_sockets_available()) {
+      return;
+    }
+    agent = e3ap_sctp_server::create(nullptr, make_test_store(), config);
     EXPECT_TRUE(agent) << agent.detail;
 
     rnti = add_slice_ue(get_nssai(1, 1));
@@ -62,6 +67,8 @@ protected:
     auto second                    = dapp->request_as<e3ap_subscription_response>(slices);
     EXPECT_TRUE(second && second->response_code == e3ap_response_code::positive);
   }
+
+  void SetUp() override { OCUDU_SKIP_WITHOUT_SCTP(); }
 
   ~dapp_e3_scheduler_slot_control() override
   {
@@ -131,8 +138,8 @@ protected:
     action.request_ack             = true;
     action.target_time             = target;
     action.validity_slots          = validity;
-    const uint64_t before          = agent.server->metrics().control_requests + agent.server->metrics().control_failures;
-    const uint32_t id              = dapp->post(action);
+    const uint64_t before = agent.server->metrics().control_requests + agent.server->metrics().control_failures;
+    const uint32_t id     = dapp->post(action);
     // The control reaches the mailbox before the scheduler runs another slot.
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
     while (agent.server->metrics().control_requests + agent.server->metrics().control_failures == before &&
@@ -159,7 +166,8 @@ protected:
 
   static uint64_t radio_index(const e3ap_radio_time& time)
   {
-    return (static_cast<uint64_t>(time.hyper_frame.value_or(0)) * 1024U + time.frame) * time.slots_per_frame + time.slot;
+    return (static_cast<uint64_t>(time.hyper_frame.value_or(0)) * 1024U + time.frame) * time.slots_per_frame +
+           time.slot;
   }
 
   static bool same_slot(const e3ap_radio_time& left, const e3ap_radio_time& right)

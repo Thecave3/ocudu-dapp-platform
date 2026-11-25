@@ -7,6 +7,7 @@
 
 #include "apps/services/dapp/dapp_e2sm_bridge.h"
 #include "fixtures/sanitized_build.h"
+#include "fixtures/sctp_support.h"
 #include "lib/e2/common/e2ap_asn1_utils.h"
 #include "tests/unittests/e2/common/e2_test_helpers.h"
 #include "ocudu/asn1/e2sm/e2sm_dapp.h"
@@ -1033,6 +1034,7 @@ class e2sm_dapp_e3_loop_test : public ::testing::Test
 protected:
   void SetUp() override
   {
+    OCUDU_SKIP_WITHOUT_SCTP();
     ocudulog::init();
     manager     = make_manager();
     agent       = std::make_unique<embedded_agent>(*manager, 8, 32);
@@ -1055,6 +1057,9 @@ protected:
 
   void TearDown() override
   {
+    if (!e3_server) {
+      return;
+    }
     node.e2agent.reset();
     bridge->detach();
     e3_server->stop();

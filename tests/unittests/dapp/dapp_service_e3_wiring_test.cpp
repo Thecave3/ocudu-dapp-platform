@@ -3,6 +3,7 @@
 
 #include "apps/services/dapp/dapp_service.h"
 #include "fixtures/e3_test_peer.h"
+#include "fixtures/sctp_support.h"
 #include "fixtures/synthetic_slot_cell.h"
 #include "ocudu/dapp/e3/e3sm_isac.h"
 #include "ocudu/dapp/e3/e3sm_rc.h"
@@ -107,6 +108,7 @@ TEST(dapp_service_e3_wiring, a_service_without_the_endpoint_creates_and_arms_not
 
 TEST(dapp_service_e3_wiring, the_endpoint_serves_the_ran_events_by_default_and_the_ran_control_on_request)
 {
+  OCUDU_SKIP_WITHOUT_SCTP();
   auto               plane = create_slot_control_plane();
   temporary_endpoint local;
 
@@ -244,6 +246,7 @@ TEST(dapp_service_e3_wiring, the_endpoint_serves_the_ran_events_by_default_and_t
 
 TEST(dapp_service_e3_wiring, a_dapp_reads_the_scheduler_plane_that_the_application_shares_with_the_endpoint)
 {
+  OCUDU_SKIP_WITHOUT_SCTP();
   temporary_endpoint local;
   auto               plane  = create_slot_control_plane();
   auto               config = service_config(local);

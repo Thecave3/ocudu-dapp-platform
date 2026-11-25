@@ -50,6 +50,19 @@ def require(condition, detail):
         raise RuntimeError(detail)
 
 
+# ctest reports a test that exits with this code as skipped (SKIP_RETURN_CODE).
+SKIP_RETURN_CODE = 77
+
+
+def sctp_available():
+    """Whether the kernel opens SCTP sockets (the sctp module): the DU's E3 agent needs them."""
+    try:
+        socket.socket(socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_SCTP).close()
+        return True
+    except OSError:
+        return False
+
+
 def free_sctp_port():
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_SCTP) as probe:
         probe.bind(("127.0.0.1", 0))
@@ -348,6 +361,9 @@ def main():
     parser.add_argument("--controls", type=int, default=200)
     parser.add_argument("--report")
     args = parser.parse_args()
+    if not sctp_available():
+        print("SKIPPED: this kernel cannot open SCTP sockets (load the sctp module); the DU's E3 agent needs them")
+        return SKIP_RETURN_CODE
 
     with tempfile.TemporaryDirectory(prefix="ocudu-e3-llc-control-") as temporary:
         root = Path(temporary)

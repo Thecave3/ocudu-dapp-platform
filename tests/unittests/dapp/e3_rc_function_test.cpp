@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: BSD-3-Clause-Clear
 
 #include "fixtures/e3_test_peer.h"
+#include "fixtures/sctp_support.h"
 #include "fixtures/synthetic_slot_cell.h"
 #include "lib/ran_functions/core/octet_pair.h"
 #include "tests/unittests/ran_functions/core/scripted_function_core.h"
@@ -112,6 +113,7 @@ bool same_slot(const e3ap_radio_time& time, slot_point_extended slot)
 
 TEST(dapp_e3_rc_function, the_function_is_served_only_when_it_is_enabled_and_has_a_slot_control_plane)
 {
+  OCUDU_SKIP_WITHOUT_SCTP();
   // Off by default.
   {
     auto                    plane = create_slot_control_plane();
@@ -176,6 +178,7 @@ TEST(dapp_e3_rc_function, the_function_is_served_only_when_it_is_enabled_and_has
 
 TEST(dapp_e3_rc_function, a_quota_targeted_n_slots_ahead_is_applied_at_exactly_that_slot_and_reported)
 {
+  OCUDU_SKIP_WITHOUT_SCTP();
   rc_bench b;
   ASSERT_TRUE(b.created) << b.created.detail;
   e3_test_peer peer(b.created.server->port(), with_radio_time());
@@ -222,6 +225,7 @@ TEST(dapp_e3_rc_function, a_quota_targeted_n_slots_ahead_is_applied_at_exactly_t
 
 TEST(dapp_e3_rc_function, absolute_and_next_slot_targets_are_applied_at_their_slot)
 {
+  OCUDU_SKIP_WITHOUT_SCTP();
   // The absolute target lies across a frame and hyper frame boundary.
   rc_bench b(slot_point{1, 1023, 14});
   ASSERT_TRUE(b.created) << b.created.detail;
@@ -276,6 +280,7 @@ TEST(dapp_e3_rc_function, absolute_and_next_slot_targets_are_applied_at_their_sl
 
 TEST(dapp_e3_rc_function, a_late_control_is_refused_with_target_time_missed_and_the_slot_seen)
 {
+  OCUDU_SKIP_WITHOUT_SCTP();
   rc_bench b;
   ASSERT_TRUE(b.created) << b.created.detail;
   e3_test_peer peer(b.created.server->port(), with_radio_time());
@@ -330,6 +335,7 @@ TEST(dapp_e3_rc_function, a_late_control_is_refused_with_target_time_missed_and_
 
 TEST(dapp_e3_rc_function, a_quota_with_a_validity_reverts_to_the_configured_limits)
 {
+  OCUDU_SKIP_WITHOUT_SCTP();
   rc_bench b;
   ASSERT_TRUE(b.created) << b.created.detail;
   e3_test_peer peer(b.created.server->port(), with_radio_time());
@@ -355,6 +361,7 @@ TEST(dapp_e3_rc_function, a_quota_with_a_validity_reverts_to_the_configured_limi
 
 TEST(dapp_e3_rc_function, e3_and_other_submitters_share_the_one_mailbox_of_the_cell)
 {
+  OCUDU_SKIP_WITHOUT_SCTP();
   rc_bench b;
   ASSERT_TRUE(b.created) << b.created.detail;
   e3_test_peer peer(b.created.server->port(), with_radio_time());
@@ -399,6 +406,7 @@ TEST(dapp_e3_rc_function, e3_and_other_submitters_share_the_one_mailbox_of_the_c
 
 TEST(dapp_e3_rc_function, controls_that_the_function_cannot_apply_are_refused_with_a_cause)
 {
+  OCUDU_SKIP_WITHOUT_SCTP();
   rc_bench b;
   ASSERT_TRUE(b.created) << b.created.detail;
   e3_test_peer peer(b.created.server->port(), with_radio_time());
@@ -457,6 +465,7 @@ TEST(dapp_e3_rc_function, controls_that_the_function_cannot_apply_are_refused_wi
 
 TEST(dapp_e3_rc_function, a_peer_without_radio_time_controls_at_the_next_slot_and_is_told_no_slot)
 {
+  OCUDU_SKIP_WITHOUT_SCTP();
   rc_bench b;
   ASSERT_TRUE(b.created) << b.created.detail;
   e3_test_peer peer(b.created.server->port(), e3ap_capabilities{e3ap_capability::fragmentation});
@@ -523,6 +532,7 @@ TEST(dapp_e3_rc_function, the_codec_matches_the_golden_vectors_that_python_share
 // authority.
 TEST(dapp_e3_rc_function, the_report_services_of_a_core_are_telemetry_of_the_function_also_without_its_control)
 {
+  OCUDU_SKIP_WITHOUT_SCTP();
   auto core    = std::make_shared<ran_functions::scripted_function_core>();
   auto plane   = create_slot_control_plane();
   auto reports = ran_functions::create_e3_core_function(

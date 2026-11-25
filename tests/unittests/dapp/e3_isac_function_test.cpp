@@ -4,6 +4,7 @@
 #include "fixtures/e3_test_peer.h"
 #include "fixtures/isac_test_source.h"
 #include "fixtures/sanitized_build.h"
+#include "fixtures/sctp_support.h"
 #include "fixtures/synthetic_slot_cell.h"
 #include "ocudu/dapp/e3/e3ap_sctp_server.h"
 #include "ocudu/dapp/e3/e3sm_isac.h"
@@ -218,6 +219,7 @@ std::vector<float> floats(const isac_tensor& tensor)
 
 TEST(dapp_e3_isac_function, the_function_advertises_the_products_that_it_has_a_source_for)
 {
+  OCUDU_SKIP_WITHOUT_SCTP();
   {
     isac_bench bench;
     ASSERT_TRUE(bench.created) << bench.created.detail;
@@ -289,6 +291,7 @@ TEST(dapp_e3_isac_function, the_function_advertises_the_products_that_it_has_a_s
 
 TEST(dapp_e3_isac_function, a_grid_becomes_the_iq_grid_the_power_spectrum_and_the_emitters)
 {
+  OCUDU_SKIP_WITHOUT_SCTP();
   isac_bench bench;
   ASSERT_TRUE(bench.source.available());
   e3_test_peer peer(bench.created.server->port(), capabilities());
@@ -368,6 +371,7 @@ TEST(dapp_e3_isac_function, a_grid_becomes_the_iq_grid_the_power_spectrum_and_th
 
 TEST(dapp_e3_isac_function, a_sounding_becomes_the_channel_products_and_the_paths)
 {
+  OCUDU_SKIP_WITHOUT_SCTP();
   isac_bench   bench;
   e3_test_peer peer(bench.created.server->port(), capabilities());
   ASSERT_TRUE(peer.setup());
@@ -449,6 +453,7 @@ TEST(dapp_e3_isac_function, a_sounding_becomes_the_channel_products_and_the_path
 
 TEST(dapp_e3_isac_function, an_occasion_that_the_ran_did_not_measure_states_no_power_noise_or_delay)
 {
+  OCUDU_SKIP_WITHOUT_SCTP();
   // On the live cell, one sounding record in four stated a delay, a power and a noise of zero while the channel
   // estimate was the one of every other record: the estimator of the PHY had measured nothing for it. Such an
   // occasion arrives with the quantities absent, and the channel products are still made from its estimate.
@@ -480,6 +485,7 @@ TEST(dapp_e3_isac_function, an_occasion_that_the_ran_did_not_measure_states_no_p
 
 TEST(dapp_e3_isac_function, soundings_at_one_interval_become_a_delay_doppler_map_and_moving_paths)
 {
+  OCUDU_SKIP_WITHOUT_SCTP();
   if (test::sanitized_build) {
     GTEST_SKIP() << "the soundings arrive at a real-time rate that an instrumented build does not keep up with";
   }
@@ -555,6 +561,7 @@ TEST(dapp_e3_isac_function, soundings_at_one_interval_become_a_delay_doppler_map
 
 TEST(dapp_e3_isac_function, a_large_tensor_travels_by_reference_and_small_products_stay_in_band)
 {
+  OCUDU_SKIP_WITHOUT_SCTP();
   isac_bench   bench;
   e3_test_peer peer(bench.created.server->port(), capabilities());
   ASSERT_TRUE(peer.setup());
@@ -612,6 +619,7 @@ TEST(dapp_e3_isac_function, a_large_tensor_travels_by_reference_and_small_produc
 
 TEST(dapp_e3_isac_function, a_subscription_by_reference_without_a_tensor_product_takes_no_region)
 {
+  OCUDU_SKIP_WITHOUT_SCTP();
   isac_bench   bench;
   e3_test_peer peer(bench.created.server->port(), capabilities());
   ASSERT_TRUE(peer.setup());
@@ -625,6 +633,7 @@ TEST(dapp_e3_isac_function, a_subscription_by_reference_without_a_tensor_product
 
 TEST(dapp_e3_isac_function, filters_and_rates_apply_per_product)
 {
+  OCUDU_SKIP_WITHOUT_SCTP();
   isac_bench   bench;
   e3_test_peer peer(bench.created.server->port(), capabilities());
   ASSERT_TRUE(peer.setup());
@@ -680,6 +689,7 @@ TEST(dapp_e3_isac_function, filters_and_rates_apply_per_product)
 
 TEST(dapp_e3_isac_function, requests_that_the_function_cannot_serve_are_refused_with_a_reason)
 {
+  OCUDU_SKIP_WITHOUT_SCTP();
   isac_bench   bench(true, false);
   e3_test_peer peer(bench.created.server->port(), capabilities());
   ASSERT_TRUE(peer.setup());
@@ -716,6 +726,7 @@ TEST(dapp_e3_isac_function, requests_that_the_function_cannot_serve_are_refused_
 
 TEST(dapp_e3_isac_function, tasks_are_served_only_when_the_configuration_gives_dapps_that_authority)
 {
+  OCUDU_SKIP_WITHOUT_SCTP();
   {
     isac_bench   bench;
     e3_test_peer peer(bench.created.server->port(), capabilities());
@@ -763,6 +774,7 @@ TEST(dapp_e3_isac_function, tasks_are_served_only_when_the_configuration_gives_d
 
 TEST(dapp_e3_isac_function, a_quiet_window_opens_at_its_target_slot_on_the_air_and_closes_after_its_validity)
 {
+  OCUDU_SKIP_WITHOUT_SCTP();
   isac_bench bench(true, true, true, true);
   ASSERT_TRUE(bench.created) << bench.created.detail;
   e3_test_peer peer(bench.created.server->port(), capabilities());
@@ -855,6 +867,7 @@ TEST(dapp_e3_isac_function, a_quiet_window_opens_at_its_target_slot_on_the_air_a
 
 TEST(dapp_e3_isac_function, the_plan_of_a_grid_states_reserved_quiet_on_exactly_the_blocks_that_a_window_keeps_quiet)
 {
+  OCUDU_SKIP_WITHOUT_SCTP();
   isac_bench bench(true, true, true, true);
   ASSERT_TRUE(bench.created) << bench.created.detail;
   e3_test_peer peer(bench.created.server->port(), capabilities());
@@ -934,6 +947,7 @@ TEST(dapp_e3_isac_function, the_plan_of_a_grid_states_reserved_quiet_on_exactly_
 
 TEST(dapp_e3_isac_function, a_task_is_taken_up_as_far_ahead_of_the_air_as_the_scheduler_decides_its_uplink_grants)
 {
+  OCUDU_SKIP_WITHOUT_SCTP();
   isac_bench bench(true, true, true, true);
   ASSERT_TRUE(bench.created) << bench.created.detail;
   // The scheduler of the cell states that it decides an uplink grant up to eleven slots before its slot on the air:
@@ -1000,6 +1014,7 @@ TEST(dapp_e3_isac_function, a_task_is_taken_up_as_far_ahead_of_the_air_as_the_sc
 
 TEST(dapp_e3_isac_function, the_reservations_that_the_host_granted_to_its_applications_are_listed_in_the_sensing_tasks)
 {
+  OCUDU_SKIP_WITHOUT_SCTP();
   std::array<uint16_t, 2> widths{52, 24};
   auto                    reservations = create_quiet_reservation_manager(widths);
   ASSERT_NE(reservations, nullptr);
@@ -1078,6 +1093,7 @@ TEST(dapp_e3_isac_function, the_reservations_that_the_host_granted_to_its_applic
 
 TEST(dapp_e3_isac_function, a_task_without_a_target_applies_at_the_first_slot_the_ran_can_keep_and_stays_until_cleared)
 {
+  OCUDU_SKIP_WITHOUT_SCTP();
   isac_bench   bench(true, true, true, true);
   e3_test_peer peer(bench.created.server->port(), capabilities());
   ASSERT_TRUE(peer.setup());
@@ -1112,6 +1128,7 @@ TEST(dapp_e3_isac_function, a_task_without_a_target_applies_at_the_first_slot_th
 
 TEST(dapp_e3_isac_function, a_task_that_is_late_over_budget_or_unsupported_is_refused_and_changes_nothing)
 {
+  OCUDU_SKIP_WITHOUT_SCTP();
   isac_bench   bench(true, true, true, true);
   e3_test_peer peer(bench.created.server->port(), capabilities());
   ASSERT_TRUE(peer.setup());
@@ -1191,6 +1208,7 @@ TEST(dapp_e3_isac_function, a_task_that_is_late_over_budget_or_unsupported_is_re
 
 TEST(dapp_e3_isac_function, a_sensing_schedule_task_replaces_the_configured_schedule_from_its_target_slot)
 {
+  OCUDU_SKIP_WITHOUT_SCTP();
   isac_bench   bench(true, true, true, true);
   e3_test_peer peer(bench.created.server->port(), capabilities());
   ASSERT_TRUE(peer.setup());

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: BSD-3-Clause-Clear
 
 #include "fixtures/e3_test_peer.h"
+#include "fixtures/sctp_support.h"
 #include "fixtures/synthetic_slot_cell.h"
 #include "ocudu/dapp/e3/e3_ran_function.h"
 #include "ocudu/dapp/e3/e3ap_sctp_server.h"
@@ -219,6 +220,7 @@ struct bench {
 
 TEST(dapp_e3_ran_function, the_setup_response_lists_what_each_function_advertises)
 {
+  OCUDU_SKIP_WITHOUT_SCTP();
   bench b(false);
   ASSERT_TRUE(b.created) << b.created.detail;
   e3_test_peer peer(b.created.server->port(), without_radio_time());
@@ -250,6 +252,7 @@ TEST(dapp_e3_ran_function, a_function_that_repeats_an_identifier_is_refused_at_c
 
 TEST(dapp_e3_ran_function, the_built_in_functions_are_served_under_the_identifiers_of_the_configuration)
 {
+  OCUDU_SKIP_WITHOUT_SCTP();
   auto config                        = server_config();
   config.slot_control                = create_slot_control_plane();
   config.rc_control.enabled          = true;
@@ -297,6 +300,7 @@ TEST(dapp_e3_ran_function, the_built_in_functions_are_served_under_the_identifie
 
 TEST(dapp_e3_ran_function, radio_time_is_granted_only_by_an_agent_with_a_slot_control_plane)
 {
+  OCUDU_SKIP_WITHOUT_SCTP();
   for (const bool with_plane : {false, true}) {
     SCOPED_TRACE(with_plane);
     bench b(with_plane);
@@ -312,6 +316,7 @@ TEST(dapp_e3_ran_function, radio_time_is_granted_only_by_an_agent_with_a_slot_co
 
 TEST(dapp_e3_ran_function, a_function_sees_the_peer_and_the_time_alignment_only_with_the_capability)
 {
+  OCUDU_SKIP_WITHOUT_SCTP();
   bench b(true);
   ASSERT_TRUE(b.created) << b.created.detail;
 
@@ -362,6 +367,7 @@ TEST(dapp_e3_ran_function, a_function_sees_the_peer_and_the_time_alignment_only_
 
 TEST(dapp_e3_ran_function, streams_that_cannot_be_slot_aligned_refuse_a_time_alignment_with_a_cause)
 {
+  OCUDU_SKIP_WITHOUT_SCTP();
   bench b(true);
   ASSERT_TRUE(b.created) << b.created.detail;
   e3_test_peer peer(b.created.server->port(), with_radio_time());
@@ -396,6 +402,7 @@ TEST(dapp_e3_ran_function, streams_that_cannot_be_slot_aligned_refuse_a_time_ali
 
 TEST(dapp_e3_ran_function, indications_state_their_radio_time_to_peers_that_were_granted_it)
 {
+  OCUDU_SKIP_WITHOUT_SCTP();
   bench b(true);
   ASSERT_TRUE(b.created) << b.created.detail;
   for (const bool granted : {true, false}) {
@@ -431,6 +438,7 @@ TEST(dapp_e3_ran_function, indications_state_their_radio_time_to_peers_that_were
 
 TEST(dapp_e3_ran_function, the_agent_numbers_the_indications_of_a_stream_through_modifications_and_a_loss_is_a_gap)
 {
+  OCUDU_SKIP_WITHOUT_SCTP();
   bench b(false);
   ASSERT_TRUE(b.created) << b.created.detail;
   e3_test_peer peer(b.created.server->port(), without_radio_time());
@@ -486,6 +494,7 @@ TEST(dapp_e3_ran_function, the_agent_numbers_the_indications_of_a_stream_through
 
 TEST(dapp_e3_ran_function, phy_data_indications_carry_the_slot_of_the_record_and_its_utc_once_the_clock_runs)
 {
+  OCUDU_SKIP_WITHOUT_SCTP();
   auto plane               = create_slot_control_plane();
   auto store               = make_test_store();
   auto config              = server_config();
@@ -557,6 +566,7 @@ TEST(dapp_e3_ran_function, phy_data_indications_carry_the_slot_of_the_record_and
 
 TEST(dapp_e3_ran_function, a_target_slot_needs_the_capability_and_a_function_that_accepts_it)
 {
+  OCUDU_SKIP_WITHOUT_SCTP();
   // An agent without a plane grants no radioTime.
   {
     bench b(false);
@@ -593,6 +603,7 @@ TEST(dapp_e3_ran_function, a_target_slot_needs_the_capability_and_a_function_tha
 
 TEST(dapp_e3_ran_function, a_control_completed_later_is_answered_once_with_its_applied_time)
 {
+  OCUDU_SKIP_WITHOUT_SCTP();
   bench b(true);
   ASSERT_TRUE(b.created) << b.created.detail;
   e3_test_peer peer(b.created.server->port(), with_radio_time());
@@ -662,6 +673,7 @@ TEST(dapp_e3_ran_function, a_control_completed_later_is_answered_once_with_its_a
 
 TEST(dapp_e3_ran_function, applied_time_is_not_sent_to_a_peer_without_the_capability)
 {
+  OCUDU_SKIP_WITHOUT_SCTP();
   bench b(true);
   ASSERT_TRUE(b.created) << b.created.detail;
   e3_test_peer peer(b.created.server->port(), without_radio_time());
