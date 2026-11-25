@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: BSD-3-Clause-Clear
 
 #include "fixtures/sanitized_build.h"
+#include "fixtures/sctp_support.h"
 #include "ocudu/adt/scope_exit.h"
 #include "ocudu/dapp/e3/aper_codec.h"
 #include "ocudu/dapp/e3/data_channel_client.h"
@@ -636,6 +637,7 @@ e3ap_sctp_server_config full_rate_config()
 
 TEST(dapp_e3ap_sctp_server, accepts_any_version_of_major_one_and_refuses_others_before_allocating_an_id)
 {
+  OCUDU_SKIP_WITHOUT_SCTP();
   for (const auto& kind : every_peer()) {
     SCOPED_TRACE(kind.name);
     fixture f;
@@ -678,6 +680,7 @@ TEST(dapp_e3ap_sctp_server, accepts_any_version_of_major_one_and_refuses_others_
 
 TEST(dapp_e3ap_sctp_server, grants_the_requested_capabilities_that_the_agent_supports)
 {
+  OCUDU_SKIP_WITHOUT_SCTP();
   fixture f;
   auto    config                        = test_server_config();
   config.transport.maximum_associations = 32;
@@ -744,6 +747,7 @@ TEST(dapp_e3ap_sctp_server, grants_the_requested_capabilities_that_the_agent_sup
 
 TEST(dapp_e3ap_sctp_server, root_grammar_peer_is_sent_only_what_its_grammar_has)
 {
+  OCUDU_SKIP_WITHOUT_SCTP();
   for (const auto& kind : {root_aper(), root_protobuf()}) {
     SCOPED_TRACE(kind.name);
     fixture f;
@@ -827,6 +831,7 @@ TEST(dapp_e3ap_sctp_server, root_grammar_peer_is_sent_only_what_its_grammar_has)
 
 TEST(dapp_e3ap_sctp_server, shared_grammar_peer_without_capabilities_gets_the_additions_that_need_none)
 {
+  OCUDU_SKIP_WITHOUT_SCTP();
   for (const bool protobuf : {false, true}) {
     SCOPED_TRACE(protobuf);
     fixture f;
@@ -855,6 +860,7 @@ TEST(dapp_e3ap_sctp_server, shared_grammar_peer_without_capabilities_gets_the_ad
 
 TEST(dapp_e3ap_sctp_server, refused_setup_does_not_bind_the_encoding)
 {
+  OCUDU_SKIP_WITHOUT_SCTP();
   for (const bool protobuf_first : {false, true}) {
     SCOPED_TRACE(protobuf_first);
     fixture f;
@@ -894,6 +900,7 @@ TEST(dapp_e3ap_sctp_server, refused_setup_does_not_bind_the_encoding)
 
 TEST(dapp_e3ap_sctp_server, protobuf_peer_is_not_served_when_the_encoding_is_disabled)
 {
+  OCUDU_SKIP_WITHOUT_SCTP();
   fixture f;
   auto    config       = test_server_config();
   config.protobuf      = false;
@@ -922,6 +929,7 @@ TEST(dapp_e3ap_sctp_server, protobuf_peer_is_not_served_when_the_encoding_is_dis
 
 TEST(dapp_e3ap_sctp_server, completes_setup_and_advertises_ran_functions)
 {
+  OCUDU_SKIP_WITHOUT_SCTP();
   fixture f;
   auto    server = e3ap_sctp_server::create(&f.service, f.store, test_server_config(), f.connections);
   ASSERT_TRUE(server) << server.detail;
@@ -962,6 +970,7 @@ TEST(dapp_e3ap_sctp_server, completes_setup_and_advertises_ran_functions)
 
 TEST(dapp_e3ap_sctp_server, serves_both_encodings_and_both_kinds_of_peer_on_one_port)
 {
+  OCUDU_SKIP_WITHOUT_SCTP();
   fixture f;
   auto    server = e3ap_sctp_server::create(&f.service, f.store, full_rate_config(), f.connections);
   ASSERT_TRUE(server) << server.detail;
@@ -1055,6 +1064,7 @@ TEST(dapp_e3ap_sctp_server, serves_both_encodings_and_both_kinds_of_peer_on_one_
 
 TEST(dapp_e3ap_sctp_server, closes_associations_that_never_complete_setup_or_speak_garbage)
 {
+  OCUDU_SKIP_WITHOUT_SCTP();
   fixture f;
   auto    config       = test_server_config();
   config.setup_timeout = std::chrono::milliseconds(100);
@@ -1093,6 +1103,7 @@ TEST(dapp_e3ap_sctp_server, closes_associations_that_never_complete_setup_or_spe
 
 TEST(dapp_e3ap_sctp_server, refuses_messages_a_dapp_must_not_send)
 {
+  OCUDU_SKIP_WITHOUT_SCTP();
   for (const auto& kind : every_peer()) {
     SCOPED_TRACE(kind.name);
     fixture f;
@@ -1125,6 +1136,7 @@ TEST(dapp_e3ap_sctp_server, refuses_messages_a_dapp_must_not_send)
 
 TEST(dapp_e3ap_sctp_server, stamps_outbound_pdus_with_the_realtime_clock)
 {
+  OCUDU_SKIP_WITHOUT_SCTP();
   fixture f;
   auto    server = e3ap_sctp_server::create(&f.service, f.store, test_server_config(), f.connections);
   ASSERT_TRUE(server) << server.detail;
@@ -1170,6 +1182,7 @@ TEST(dapp_e3ap_sctp_server, stamps_outbound_pdus_with_the_realtime_clock)
 
 TEST(dapp_e3ap_sctp_server, hands_out_fresh_identifiers_in_ascending_order_from_one_pool)
 {
+  OCUDU_SKIP_WITHOUT_SCTP();
   fixture f;
   auto    server = e3ap_sctp_server::create(&f.service, f.store, test_server_config(), f.connections);
   ASSERT_TRUE(server);
@@ -1273,6 +1286,7 @@ void exhaust_fresh_identifiers(e3ap_sctp_server& server, uint32_t already_used)
 // the two rules that only show afterwards are tested on two agents churned side by side.
 TEST(dapp_e3ap_sctp_server, used_up_pool_reuses_the_identifier_freed_longest_ago_once_its_quarantine_is_over)
 {
+  OCUDU_SKIP_WITHOUT_SCTP();
   fixture f;
   auto    config                        = test_server_config();
   config.restore_grace                  = std::chrono::seconds(0);
@@ -1327,6 +1341,7 @@ TEST(dapp_e3ap_sctp_server, used_up_pool_reuses_the_identifier_freed_longest_ago
 
 TEST(dapp_e3ap_sctp_server, returning_dapp_instance_takes_up_its_identifiers_within_the_grace)
 {
+  OCUDU_SKIP_WITHOUT_SCTP();
   for (const auto& kind : every_peer()) {
     SCOPED_TRACE(kind.name);
     fixture f;
@@ -1415,6 +1430,7 @@ TEST(dapp_e3ap_sctp_server, returning_dapp_instance_takes_up_its_identifiers_wit
 
 TEST(dapp_e3ap_sctp_server, refused_resubscription_does_not_forfeit_the_identifier_kept_for_it)
 {
+  OCUDU_SKIP_WITHOUT_SCTP();
   fixture f;
   auto    config               = test_server_config();
   config.maximum_payload_bytes = 65536;
@@ -1461,6 +1477,7 @@ TEST(dapp_e3ap_sctp_server, refused_resubscription_does_not_forfeit_the_identifi
 
 TEST(dapp_e3ap_sctp_server, parked_identifier_is_freed_when_the_grace_expires)
 {
+  OCUDU_SKIP_WITHOUT_SCTP();
   fixture f;
   auto    config       = test_server_config();
   config.restore_grace = std::chrono::seconds(1);
@@ -1488,6 +1505,7 @@ TEST(dapp_e3ap_sctp_server, parked_identifier_is_freed_when_the_grace_expires)
 
 TEST(dapp_e3ap_sctp_server, nothing_is_parked_when_the_grace_is_zero_or_the_dapp_states_no_instance)
 {
+  OCUDU_SKIP_WITHOUT_SCTP();
   fixture f;
   auto    config       = test_server_config();
   config.restore_grace = std::chrono::seconds(0);
@@ -1521,6 +1539,7 @@ TEST(dapp_e3ap_sctp_server, nothing_is_parked_when_the_grace_is_zero_or_the_dapp
 
 TEST(dapp_e3ap_sctp_server, same_instance_on_a_second_association_supersedes_the_live_one)
 {
+  OCUDU_SKIP_WITHOUT_SCTP();
   fixture f;
   auto    server = e3ap_sctp_server::create(&f.service, f.store, test_server_config(), f.connections);
   ASSERT_TRUE(server);
@@ -1563,6 +1582,7 @@ TEST(dapp_e3ap_sctp_server, same_instance_on_a_second_association_supersedes_the
 
 TEST(dapp_e3ap_sctp_server, periodicity_is_microseconds_and_the_response_states_what_the_ran_applies)
 {
+  OCUDU_SKIP_WITHOUT_SCTP();
   for (const auto& kind : every_peer()) {
     SCOPED_TRACE(kind.name);
     fixture f;
@@ -1608,6 +1628,7 @@ TEST(dapp_e3ap_sctp_server, periodicity_is_microseconds_and_the_response_states_
 
 TEST(dapp_e3ap_sctp_server, granted_interval_follows_stream_override_then_request_then_default_then_hard_floor)
 {
+  OCUDU_SKIP_WITHOUT_SCTP();
   fixture f;
   auto    config = test_server_config();
   config.streams = default_telemetry_streams();
@@ -1677,6 +1698,7 @@ TEST(dapp_e3ap_sctp_server, granted_interval_follows_stream_override_then_reques
 
 TEST(dapp_e3ap_sctp_server, hard_floor_and_millisecond_overrides_survive_store_lease_recovery)
 {
+  OCUDU_SKIP_WITHOUT_SCTP();
   for (const auto& kind : every_peer()) {
     for (const bool override_stream : {false, true}) {
       SCOPED_TRACE(testing::Message() << kind.name << " override " << override_stream);
@@ -1725,6 +1747,7 @@ TEST(dapp_e3ap_sctp_server, hard_floor_and_millisecond_overrides_survive_store_l
 
 TEST(dapp_e3ap_sctp_server, subscription_expiry_reclaims_shared_memory_and_admission_budget)
 {
+  OCUDU_SKIP_WITHOUT_SCTP();
   fixture f;
   auto    config                        = test_server_config();
   config.maximum_payload_bytes          = 65536;
@@ -1769,6 +1792,7 @@ TEST(dapp_e3ap_sctp_server, subscription_expiry_reclaims_shared_memory_and_admis
 
 TEST(dapp_e3ap_sctp_server, finite_subscription_expires_despite_continuous_store_lease_renewal)
 {
+  OCUDU_SKIP_WITHOUT_SCTP();
   for (const auto& kind : every_peer()) {
     SCOPED_TRACE(kind.name);
     fixture f;
@@ -1811,6 +1835,7 @@ TEST(dapp_e3ap_sctp_server, finite_subscription_expires_despite_continuous_store
 
 TEST(dapp_e3ap_sctp_server, quiet_subscription_survives_idle_until_expiry_or_peer_disconnect)
 {
+  OCUDU_SKIP_WITHOUT_SCTP();
   for (auto duration : {std::optional<uint32_t>{}, std::optional<uint32_t>{0}, std::optional<uint32_t>{1}}) {
     fixture f;
     auto    config                = test_server_config();
@@ -1851,6 +1876,7 @@ TEST(dapp_e3ap_sctp_server, quiet_subscription_survives_idle_until_expiry_or_pee
 
 TEST(dapp_e3ap_sctp_server, control_only_subscription_to_the_management_function_has_no_streams)
 {
+  OCUDU_SKIP_WITHOUT_SCTP();
   for (const auto& kind : every_peer()) {
     SCOPED_TRACE(kind.name);
     fixture f;
@@ -1898,6 +1924,7 @@ TEST(dapp_e3ap_sctp_server, control_only_subscription_to_the_management_function
 // first stream followed by an invalid one (rollback coverage).
 TEST(dapp_e3ap_sctp_server, refuses_invalid_subscriptions_with_a_cause_and_without_leaking_partial_admission)
 {
+  OCUDU_SKIP_WITHOUT_SCTP();
   for (const auto& kind : every_peer()) {
     SCOPED_TRACE(kind.name);
     fixture f;
@@ -1985,6 +2012,7 @@ TEST(dapp_e3ap_sctp_server, refuses_invalid_subscriptions_with_a_cause_and_witho
 
 TEST(dapp_e3ap_sctp_server, by_reference_delivery_needs_the_capability)
 {
+  OCUDU_SKIP_WITHOUT_SCTP();
   fixture f;
   auto    server = e3ap_sctp_server::create(&f.service, f.store, test_server_config());
   ASSERT_TRUE(server);
@@ -2027,6 +2055,7 @@ TEST(dapp_e3ap_sctp_server, by_reference_delivery_needs_the_capability)
 
 TEST(dapp_e3ap_sctp_server, modification_needs_the_capability)
 {
+  OCUDU_SKIP_WITHOUT_SCTP();
   for (const bool protobuf : {false, true}) {
     SCOPED_TRACE(protobuf);
     fixture f;
@@ -2062,6 +2091,7 @@ TEST(dapp_e3ap_sctp_server, modification_needs_the_capability)
 // wineslab/libe3#88 and #97: asking again for a subscription one holds returns it.
 TEST(dapp_e3ap_sctp_server, repeated_request_returns_the_subscription_it_names_even_at_capacity)
 {
+  OCUDU_SKIP_WITHOUT_SCTP();
   for (const auto& kind : every_peer()) {
     SCOPED_TRACE(kind.name);
     fixture f;
@@ -2136,6 +2166,7 @@ TEST(dapp_e3ap_sctp_server, repeated_request_returns_the_subscription_it_names_e
 
 TEST(dapp_e3ap_sctp_server, request_differing_in_any_field_but_the_duration_is_a_new_subscription)
 {
+  OCUDU_SKIP_WITHOUT_SCTP();
   fixture f;
   auto    config                        = test_server_config();
   config.maximum_payload_bytes          = 65536;
@@ -2218,6 +2249,7 @@ TEST(dapp_e3ap_sctp_server, request_differing_in_any_field_but_the_duration_is_a
 
 TEST(dapp_e3ap_sctp_server, subscription_identifier_of_a_deleted_subscription_never_replaces_a_live_one)
 {
+  OCUDU_SKIP_WITHOUT_SCTP();
   fixture f;
   auto    server = e3ap_sctp_server::create(&f.service, f.store, test_server_config(), f.connections);
   ASSERT_TRUE(server);
@@ -2243,6 +2275,7 @@ TEST(dapp_e3ap_sctp_server, subscription_identifier_of_a_deleted_subscription_ne
 
 TEST(dapp_e3ap_sctp_server, delete_is_always_answered_by_a_subscription_response)
 {
+  OCUDU_SKIP_WITHOUT_SCTP();
   for (const auto& kind : every_peer()) {
     SCOPED_TRACE(kind.name);
     fixture f;
@@ -2316,6 +2349,7 @@ TEST(dapp_e3ap_sctp_server, delete_is_always_answered_by_a_subscription_response
 
 TEST(dapp_e3ap_sctp_server, modification_replaces_the_fields_it_carries_and_keeps_the_others)
 {
+  OCUDU_SKIP_WITHOUT_SCTP();
   for (const bool protobuf : {false, true}) {
     SCOPED_TRACE(protobuf);
     fixture f;
@@ -2459,6 +2493,7 @@ TEST(dapp_e3ap_sctp_server, modification_replaces_the_fields_it_carries_and_keep
 // not start the duration again.
 TEST(dapp_e3ap_sctp_server, modification_without_a_duration_keeps_the_deadline_of_the_subscription)
 {
+  OCUDU_SKIP_WITHOUT_SCTP();
   fixture f;
   auto    server = e3ap_sctp_server::create(&f.service, f.store, test_server_config());
   ASSERT_TRUE(server);
@@ -2486,6 +2521,7 @@ TEST(dapp_e3ap_sctp_server, modification_without_a_duration_keeps_the_deadline_o
 
 TEST(dapp_e3ap_sctp_server, modification_is_refused_with_a_cause_and_leaves_the_subscription_as_it_was)
 {
+  OCUDU_SKIP_WITHOUT_SCTP();
   fixture f;
   auto    config                     = test_server_config();
   config.streams                     = streams_with_crc(0, std::nullopt);
@@ -2627,6 +2663,7 @@ TEST(dapp_e3ap_sctp_server, modification_is_refused_with_a_cause_and_leaves_the_
 
 TEST(dapp_e3ap_sctp_server, shared_region_memory_returns_to_zero_across_modifications)
 {
+  OCUDU_SKIP_WITHOUT_SCTP();
   fixture f;
   auto    config               = test_server_config();
   config.maximum_payload_bytes = 65536;
@@ -2721,6 +2758,7 @@ TEST(dapp_e3ap_sctp_server, shared_region_memory_returns_to_zero_across_modifica
 
 TEST(dapp_e3ap_sctp_server, modification_delivers_objects_published_before_it_under_the_old_parameters)
 {
+  OCUDU_SKIP_WITHOUT_SCTP();
   fixture f;
   auto    server = e3ap_sctp_server::create(&f.service, f.store, full_rate_config());
   ASSERT_TRUE(server);
@@ -2788,6 +2826,7 @@ TEST(dapp_e3ap_sctp_server, modification_delivers_objects_published_before_it_un
 
 TEST(dapp_e3ap_sctp_server, indication_sequence_and_dropped_objects_go_on_across_a_modification)
 {
+  OCUDU_SKIP_WITHOUT_SCTP();
   fixture f;
   auto    server = e3ap_sctp_server::create(&f.service, f.store, full_rate_config());
   ASSERT_TRUE(server);
@@ -2865,6 +2904,7 @@ TEST(dapp_e3ap_sctp_server, indication_sequence_and_dropped_objects_go_on_across
 
 TEST(dapp_e3ap_sctp_server, no_object_is_lost_or_doubled_while_a_subscription_is_modified_under_a_running_publisher)
 {
+  OCUDU_SKIP_WITHOUT_SCTP();
   fixture f;
   auto    config                = full_rate_config();
   config.transport.timer_period = std::chrono::milliseconds(1);
@@ -3028,6 +3068,7 @@ controls_row(const inventory_result& inventory, uint16_t ran_function, uint16_t 
 
 TEST(dapp_e3ap_sctp_server, the_inventory_counts_the_controls_of_each_dapp_and_function)
 {
+  OCUDU_SKIP_WITHOUT_SCTP();
   fixture f;
   auto    server = e3ap_sctp_server::create(&f.service, f.store, test_server_config(), f.connections);
   ASSERT_TRUE(server) << server.detail;
@@ -3060,6 +3101,7 @@ TEST(dapp_e3ap_sctp_server, the_inventory_counts_the_controls_of_each_dapp_and_f
 
 TEST(dapp_e3ap_sctp_server, control_gets_one_response_when_it_asks_for_it_or_fails)
 {
+  OCUDU_SKIP_WITHOUT_SCTP();
   for (const auto& kind : every_peer()) {
     SCOPED_TRACE(kind.name);
     fixture f;
@@ -3156,6 +3198,7 @@ TEST(dapp_e3ap_sctp_server, control_gets_one_response_when_it_asks_for_it_or_fai
 
 TEST(dapp_e3ap_sctp_server, control_refusals_state_their_cause)
 {
+  OCUDU_SKIP_WITHOUT_SCTP();
   for (const auto& kind : every_peer()) {
     SCOPED_TRACE(kind.name);
     fixture f;
@@ -3231,6 +3274,7 @@ TEST(dapp_e3ap_sctp_server, control_refusals_state_their_cause)
 
 TEST(dapp_e3ap_sctp_server, control_without_a_management_service_is_refused_as_an_unsupported_function)
 {
+  OCUDU_SKIP_WITHOUT_SCTP();
   fixture f;
   auto    server = e3ap_sctp_server::create(nullptr, f.store, test_server_config());
   ASSERT_TRUE(server) << server.detail;
@@ -3255,6 +3299,7 @@ TEST(dapp_e3ap_sctp_server, control_without_a_management_service_is_refused_as_a
 
 TEST(dapp_e3ap_sctp_server, fragmented_control_is_reassembled_and_answered_once)
 {
+  OCUDU_SKIP_WITHOUT_SCTP();
   for (const bool protobuf : {false, true}) {
     SCOPED_TRACE(protobuf);
     fixture f;
@@ -3340,6 +3385,7 @@ TEST(dapp_e3ap_sctp_server, fragmented_control_is_reassembled_and_answered_once)
 
 TEST(dapp_e3ap_sctp_server, fragmented_control_that_is_refused_is_answered_once_and_its_other_fragments_are_dropped)
 {
+  OCUDU_SKIP_WITHOUT_SCTP();
   for (const bool protobuf : {false, true}) {
     SCOPED_TRACE(protobuf);
     fixture f;
@@ -3500,6 +3546,7 @@ void inflate_inventory(e3_connection_registry& connections)
 
 TEST(dapp_e3ap_sctp_server, control_outcome_above_one_message_is_fragmented_for_peers_that_take_fragments)
 {
+  OCUDU_SKIP_WITHOUT_SCTP();
   fixture f;
   inflate_inventory(*f.connections);
   auto config                           = test_server_config();
@@ -3581,6 +3628,7 @@ TEST(dapp_e3ap_sctp_server, control_outcome_above_one_message_is_fragmented_for_
 
 TEST(dapp_e3ap_sctp_server, refuses_bounds_under_which_no_indication_could_ever_be_sent)
 {
+  OCUDU_SKIP_WITHOUT_SCTP();
   fixture f;
   // 4 MiB objects in 64-byte fragments are 65536 messages: the association's queue of 512 never
   // has the room the agent waits for before it takes an object from the store.
@@ -3602,6 +3650,7 @@ TEST(dapp_e3ap_sctp_server, refuses_bounds_under_which_no_indication_could_ever_
 
 TEST(dapp_e3ap_sctp_server, configured_fragment_size_applies_only_to_peers_that_take_fragments)
 {
+  OCUDU_SKIP_WITHOUT_SCTP();
   fixture f;
   auto    config        = full_rate_config();
   config.fragment_bytes = 64;
@@ -3673,6 +3722,7 @@ TEST(dapp_e3ap_sctp_server, configured_fragment_size_applies_only_to_peers_that_
 
 TEST(dapp_e3ap_sctp_server, hands_dapp_reports_to_the_handler_without_answering_them)
 {
+  OCUDU_SKIP_WITHOUT_SCTP();
   for (const auto& kind : every_peer()) {
     SCOPED_TRACE(kind.name);
     fixture f;
@@ -3766,6 +3816,7 @@ TEST(dapp_e3ap_sctp_server, hands_dapp_reports_to_the_handler_without_answering_
 // taking them from the first one, and is taken once the first one cleared its own.
 TEST(dapp_e3ap_sctp_server, a_second_report_or_control_end_handler_is_refused)
 {
+  OCUDU_SKIP_WITHOUT_SCTP();
   fixture f;
   auto    server = e3ap_sctp_server::create(&f.service, f.store, test_server_config(), f.connections);
   ASSERT_TRUE(server) << server.detail;
@@ -3787,6 +3838,7 @@ TEST(dapp_e3ap_sctp_server, a_second_report_or_control_end_handler_is_refused)
 
 TEST(dapp_e3ap_sctp_server, relays_xapp_control_actions_to_the_named_dapp)
 {
+  OCUDU_SKIP_WITHOUT_SCTP();
   for (const auto& kind : every_peer()) {
     SCOPED_TRACE(kind.name);
     fixture f;
@@ -3831,6 +3883,7 @@ TEST(dapp_e3ap_sctp_server, relays_xapp_control_actions_to_the_named_dapp)
 
 TEST(dapp_e3ap_sctp_server, xapp_control_that_asks_gets_the_dapps_control_response_to_the_handler)
 {
+  OCUDU_SKIP_WITHOUT_SCTP();
   for (const auto& kind : every_peer()) {
     SCOPED_TRACE(kind.name);
     fixture f;
@@ -4017,6 +4070,7 @@ e3ap_pdu xapp_answer(const e3ap_pdu& control, uint16_t dapp_id, std::vector<uint
 
 TEST(dapp_e3ap_sctp_server, xapp_control_answers_name_their_control_by_token_and_sequence_in_any_order)
 {
+  OCUDU_SKIP_WITHOUT_SCTP();
   for (const auto& kind : every_peer()) {
     SCOPED_TRACE(kind.name);
     fixture f;
@@ -4090,6 +4144,7 @@ TEST(dapp_e3ap_sctp_server, xapp_control_answers_name_their_control_by_token_and
 
 TEST(dapp_e3ap_sctp_server, submitted_xapp_control_is_refused_at_once_when_nobody_can_receive_it)
 {
+  OCUDU_SKIP_WITHOUT_SCTP();
   for (const auto& kind : every_peer()) {
     SCOPED_TRACE(kind.name);
     fixture f;
@@ -4138,6 +4193,7 @@ TEST(dapp_e3ap_sctp_server, submitted_xapp_control_is_refused_at_once_when_nobod
 
 TEST(dapp_e3ap_sctp_server, queued_xapp_control_that_finds_no_dapp_ends_as_not_delivered)
 {
+  OCUDU_SKIP_WITHOUT_SCTP();
   fixture f;
   auto    server = e3ap_sctp_server::create(&f.service, f.store, test_server_config(), f.connections);
   ASSERT_TRUE(server) << server.detail;
@@ -4167,6 +4223,7 @@ TEST(dapp_e3ap_sctp_server, queued_xapp_control_that_finds_no_dapp_ends_as_not_d
 
 TEST(dapp_e3ap_sctp_server, xapp_control_taken_for_a_dapp_that_is_gone_before_it_leaves_ends_as_not_delivered)
 {
+  OCUDU_SKIP_WITHOUT_SCTP();
   for (const auto& kind : every_peer()) {
     SCOPED_TRACE(kind.name);
     fixture f;
@@ -4215,6 +4272,7 @@ TEST(dapp_e3ap_sctp_server, xapp_control_taken_for_a_dapp_that_is_gone_before_it
 
 TEST(dapp_e3ap_sctp_server, dapp_that_disconnects_owing_answers_ends_its_xapp_controls)
 {
+  OCUDU_SKIP_WITHOUT_SCTP();
   for (const auto& kind : every_peer()) {
     SCOPED_TRACE(kind.name);
     fixture f;
@@ -4265,6 +4323,7 @@ TEST(dapp_e3ap_sctp_server, dapp_that_disconnects_owing_answers_ends_its_xapp_co
 
 TEST(dapp_e3ap_sctp_server, answers_a_dapp_owes_are_bounded_and_the_oldest_is_given_up)
 {
+  OCUDU_SKIP_WITHOUT_SCTP();
   for (const auto& kind : every_peer()) {
     SCOPED_TRACE(kind.name);
     fixture f;
@@ -4311,6 +4370,7 @@ TEST(dapp_e3ap_sctp_server, answers_a_dapp_owes_are_bounded_and_the_oldest_is_gi
 
 TEST(dapp_e3ap_sctp_server, enforces_setup_before_procedures_and_takes_a_release_without_answering)
 {
+  OCUDU_SKIP_WITHOUT_SCTP();
   for (const auto& kind : every_peer()) {
     SCOPED_TRACE(kind.name);
     fixture f;
@@ -4361,6 +4421,7 @@ TEST(dapp_e3ap_sctp_server, enforces_setup_before_procedures_and_takes_a_release
 
 TEST(dapp_e3ap_sctp_server, tells_an_idle_dapp_that_the_session_ends_before_closing_it)
 {
+  OCUDU_SKIP_WITHOUT_SCTP();
   for (const auto& kind : every_peer()) {
     SCOPED_TRACE(kind.name);
     fixture f;
@@ -4392,6 +4453,7 @@ TEST(dapp_e3ap_sctp_server, tells_an_idle_dapp_that_the_session_ends_before_clos
 
 TEST(dapp_e3ap_sctp_server, stop_releases_every_set_up_dapp_and_closes_the_others)
 {
+  OCUDU_SKIP_WITHOUT_SCTP();
   fixture f;
   auto    config                        = full_rate_config();
   config.transport.maximum_associations = 16;
@@ -4440,6 +4502,7 @@ TEST(dapp_e3ap_sctp_server, stop_releases_every_set_up_dapp_and_closes_the_other
 
 TEST(dapp_e3ap_sctp_server, stop_returns_at_once_when_nobody_is_connected)
 {
+  OCUDU_SKIP_WITHOUT_SCTP();
   fixture f;
   auto    server = e3ap_sctp_server::create(&f.service, f.store, test_server_config());
   ASSERT_TRUE(server);
@@ -4455,6 +4518,7 @@ TEST(dapp_e3ap_sctp_server, stop_returns_at_once_when_nobody_is_connected)
 
 TEST(dapp_e3ap_sctp_server, streams_fragmented_telemetry_indications_to_subscribers)
 {
+  OCUDU_SKIP_WITHOUT_SCTP();
   for (const bool protobuf : {false, true}) {
     SCOPED_TRACE(protobuf);
     fixture f;
@@ -4615,6 +4679,7 @@ TEST(dapp_e3ap_sctp_server, streams_fragmented_telemetry_indications_to_subscrib
 
 TEST(dapp_e3ap_sctp_server, drops_objects_above_one_message_for_peers_without_fragmentation)
 {
+  OCUDU_SKIP_WITHOUT_SCTP();
   // What decides is the fragmentation capability, not the grammar: a root-grammar peer and a
   // shared-grammar peer that did not ask for fragments are treated alike.
   for (const auto& kind : {root_aper(),
@@ -4698,6 +4763,7 @@ TEST(dapp_e3ap_sctp_server, drops_objects_above_one_message_for_peers_without_fr
 
 TEST(dapp_e3ap_sctp_server, delivers_large_tensors_by_reference_through_a_shared_region)
 {
+  OCUDU_SKIP_WITHOUT_SCTP();
   for (const bool protobuf : {false, true}) {
     SCOPED_TRACE(protobuf);
     fixture f;
@@ -4817,6 +4883,7 @@ TEST(dapp_e3ap_sctp_server, delivers_large_tensors_by_reference_through_a_shared
 
 TEST(dapp_e3ap_sctp_server, shared_region_budget_and_quota_reject_without_store_leaks)
 {
+  OCUDU_SKIP_WITHOUT_SCTP();
   // One region of one row of 64 KiB is 65664 octets.
   const auto refusal_of = [](uint64_t budget, uint64_t quota_bytes, uint32_t quota_regions) {
     fixture f;
@@ -4856,6 +4923,7 @@ TEST(dapp_e3ap_sctp_server, shared_region_budget_and_quota_reject_without_store_
 
 TEST(dapp_e3ap_sctp_server, subscriptions_by_reference_share_one_region_and_one_store_subscription_per_stream)
 {
+  OCUDU_SKIP_WITHOUT_SCTP();
   fixture f;
   auto    config                        = full_rate_config();
   config.maximum_payload_bytes          = 65536;
@@ -4941,6 +5009,7 @@ TEST(dapp_e3ap_sctp_server, subscriptions_by_reference_share_one_region_and_one_
 
 TEST(dapp_e3ap_sctp_server, by_reference_sessions_leave_no_descriptor_and_no_region_on_any_exit_path)
 {
+  OCUDU_SKIP_WITHOUT_SCTP();
   const auto open_descriptors = [] {
     std::size_t count = 0;
     DIR*        dir   = ::opendir("/proc/self/fd");
@@ -5026,6 +5095,7 @@ TEST(dapp_e3ap_sctp_server, by_reference_sessions_leave_no_descriptor_and_no_reg
 
 TEST(dapp_e3ap_sctp_server, reclaims_the_slot_of_a_peer_that_vanishes_with_output_pending)
 {
+  OCUDU_SKIP_WITHOUT_SCTP();
   // A subscriber that dies while indications are queued for it must not pin an
   // association slot: with a single slot, a second peer has to be accepted.
   fixture f;
@@ -5099,6 +5169,7 @@ TEST(dapp_e3ap_sctp_server, reclaims_the_slot_of_a_peer_that_vanishes_with_outpu
 
 TEST(dapp_e3ap_sctp_server, streams_multi_megabyte_indications_without_delayed_sack_stalls)
 {
+  OCUDU_SKIP_WITHOUT_SCTP();
   // With the kernel defaults (16 KiB send buffer, receive window fixed at
   // association setup, 200 ms delayed SACK) a ~1.7 MB object in 64 KiB
   // fragments takes seconds on loopback; with buffers preset on the listener
@@ -5293,6 +5364,7 @@ std::vector<double> measure_delivery(fixture&     f,
 
 TEST(dapp_e3ap_sctp_server, by_reference_delivery_is_faster_than_in_band_for_large_objects)
 {
+  OCUDU_SKIP_WITHOUT_SCTP();
   // 1.7 MB PUSCH-symbol objects (273 PRB x 12 x 13 symbols x 4 layers, cf32):
   // in band they travel as 27 APER fragments; by reference as one row copy plus
   // a descriptor. Prints the medians; asserts only the ordering.
@@ -5474,6 +5546,7 @@ std::vector<ran_functions::audit_record> audit_of(uint64_t association, uint64_t
 
 TEST(dapp_e3ap_sctp_server_roles, without_a_policy_every_peer_holds_every_function)
 {
+  OCUDU_SKIP_WITHOUT_SCTP();
   fixture f;
   auto    server = e3ap_sctp_server::create(&f.service, f.store, role_test_config(std::nullopt), f.connections);
   ASSERT_TRUE(server) << server.detail;
@@ -5487,6 +5560,7 @@ TEST(dapp_e3ap_sctp_server_roles, without_a_policy_every_peer_holds_every_functi
 
 TEST(dapp_e3ap_sctp_server_roles, the_default_policy_keeps_the_management_function_for_the_operator)
 {
+  OCUDU_SKIP_WITHOUT_SCTP();
   fixture f;
   auto    server = e3ap_sctp_server::create(
       &f.service, f.store, role_test_config(ran_functions::authority_policy::default_policy()), f.connections);
@@ -5518,6 +5592,7 @@ TEST(dapp_e3ap_sctp_server_roles, the_default_policy_keeps_the_management_functi
 
 TEST(dapp_e3ap_sctp_server_roles, a_fragment_that_names_another_function_or_control_is_not_part_of_the_control)
 {
+  OCUDU_SKIP_WITHOUT_SCTP();
   fixture f;
   auto    server = e3ap_sctp_server::create(&f.service, f.store, role_test_config(std::nullopt), f.connections);
   ASSERT_TRUE(server) << server.detail;
@@ -5564,6 +5639,7 @@ TEST(dapp_e3ap_sctp_server_roles, a_fragment_that_names_another_function_or_cont
 
 TEST(dapp_e3ap_sctp_server_roles, a_role_grants_telemetry_and_controls_per_function_and_the_audit_log_says_so)
 {
+  OCUDU_SKIP_WITHOUT_SCTP();
   const uint64_t start = utc_now_ns();
   fixture        f;
   auto server = e3ap_sctp_server::create(&f.service, f.store, role_test_config(limited_policy()), f.connections);
@@ -5619,6 +5695,7 @@ TEST(dapp_e3ap_sctp_server_roles, a_role_grants_telemetry_and_controls_per_funct
 
 TEST(dapp_e3ap_sctp_server_roles, a_peer_without_a_role_is_refused_at_setup)
 {
+  OCUDU_SKIP_WITHOUT_SCTP();
   fixture                         f;
   ran_functions::authority_config config;
   config.roles = {ran_functions::role_config{"other", false, true}};
@@ -5639,6 +5716,7 @@ TEST(dapp_e3ap_sctp_server_roles, a_peer_without_a_role_is_refused_at_setup)
 
 TEST(dapp_e3ap_sctp_server_roles, the_data_channel_takes_only_the_user_that_the_role_names)
 {
+  OCUDU_SKIP_WITHOUT_SCTP();
   fixture       f;
   setup_options manual;
   manual.collect_data_channel = false;
@@ -5695,6 +5773,7 @@ std::optional<ran_peer_counter_record> e3_peer_row(const e3_connection_registry&
 
 TEST(dapp_e3ap_sctp_server_roles, the_counters_of_a_dapp_move_with_its_refusals_and_controls)
 {
+  OCUDU_SKIP_WITHOUT_SCTP();
   ran_functions::function_counter_table::instance().clear_peers();
   fixture       f;
   setup_options manual;
@@ -5761,6 +5840,7 @@ TEST(dapp_e3ap_sctp_server_roles, the_counters_of_a_dapp_move_with_its_refusals_
 
 TEST(dapp_e3ap_sctp_server_roles, the_counters_of_a_dapp_without_a_role_count_the_refused_association)
 {
+  OCUDU_SKIP_WITHOUT_SCTP();
   ran_functions::function_counter_table::instance().clear_peers();
   fixture                         f;
   ran_functions::authority_config config;
@@ -5786,6 +5866,7 @@ TEST(dapp_e3ap_sctp_server_roles, the_counters_of_a_dapp_without_a_role_count_th
 
 TEST(dapp_e3ap_sctp_server_roles, isolated_dapps_hold_regions_of_their_own)
 {
+  OCUDU_SKIP_WITHOUT_SCTP();
   for (const bool isolate : {false, true}) {
     SCOPED_TRACE(isolate ? "isolated" : "shared");
     fixture f;

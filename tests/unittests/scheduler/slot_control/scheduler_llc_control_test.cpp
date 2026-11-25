@@ -41,6 +41,9 @@ protected:
   explicit scheduler_llc_control_test(llc_bench_authority authority = {true, true, true}) :
     scheduler_llc_e2_e3_test(authority)
   {
+    if (!dapp) {
+      return;
+    }
     setup = dapp->setup();
     EXPECT_TRUE(setup.has_value());
     dapp->set_timeout(std::chrono::milliseconds(20));
@@ -745,6 +748,9 @@ protected:
   // The tests leave a delegated bearer without grants for longer than the default watchdog time.
   scheduler_llc_grant_test() : scheduler_llc_control_test({true, true, true, 5000})
   {
+    if (!dapp) {
+      return;
+    }
     // Learn from the DU what a grant for a full DL slot looks like for the UEs of the bench.
     for (unsigned i = 0; i != 200 and not learned; ++i) {
       run_loaded_slot();

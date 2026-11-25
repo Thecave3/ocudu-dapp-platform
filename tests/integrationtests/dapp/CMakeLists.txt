@@ -45,6 +45,7 @@ if (DAPP_E3_SLOT_ASN1TOOLS_RESULT EQUAL 0 AND TARGET odu AND TARGET ocudu-dapp-p
       --odu $<TARGET_FILE:odu>
       --preflight-helper $<TARGET_FILE:ocudu-dapp-preflight>)
   set_tests_properties(dapp_dummy_ru_e2e.e3_slot_control PROPERTIES
+    SKIP_RETURN_CODE 77
     ENVIRONMENT "OCUDU_E3_SCHEMA_DIR=${PROJECT_SOURCE_DIR}/schemas/e3"
     LABELS "dapp;integration;e2e;ru_dummy;e3"
     RUN_SERIAL TRUE
@@ -56,6 +57,7 @@ if (DAPP_E3_SLOT_ASN1TOOLS_RESULT EQUAL 0 AND TARGET odu AND TARGET ocudu-dapp-p
       --odu $<TARGET_FILE:odu>
       --preflight-helper $<TARGET_FILE:ocudu-dapp-preflight>)
   set_tests_properties(dapp_dummy_ru_e2e.e3_llc_control PROPERTIES
+    SKIP_RETURN_CODE 77
     ENVIRONMENT "OCUDU_E3_SCHEMA_DIR=${PROJECT_SOURCE_DIR}/schemas/e3"
     LABELS "dapp;integration;e2e;ru_dummy;e3;e2ap"
     RUN_SERIAL TRUE
@@ -66,6 +68,7 @@ if (DAPP_E3_SLOT_ASN1TOOLS_RESULT EQUAL 0 AND TARGET odu AND TARGET ocudu-dapp-p
       --odu $<TARGET_FILE:odu>
       --preflight-helper $<TARGET_FILE:ocudu-dapp-preflight>)
   set_tests_properties(dapp_dummy_ru_e2e.e3_llc PROPERTIES
+    SKIP_RETURN_CODE 77
     ENVIRONMENT "OCUDU_E3_SCHEMA_DIR=${PROJECT_SOURCE_DIR}/schemas/e3"
     LABELS "dapp;integration;e2e;ru_dummy;e3;e2ap"
     RUN_SERIAL TRUE

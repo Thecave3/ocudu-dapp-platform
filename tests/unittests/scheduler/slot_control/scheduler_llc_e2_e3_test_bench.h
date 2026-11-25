@@ -12,6 +12,7 @@
 #include "tests/test_doubles/scheduler/cell_config_builder_profiles.h"
 #include "tests/test_doubles/scheduler/scheduler_config_helper.h"
 #include "tests/unittests/dapp/fixtures/e3_test_peer.h"
+#include "tests/unittests/dapp/fixtures/sctp_support.h"
 #include "tests/unittests/e2/common/e2_test_helpers.h"
 #include "tests/unittests/ran_functions/llc/llc_test_doubles.h"
 #include "tests/unittests/scheduler/test_utils/scheduler_test_simulator.h"
@@ -160,13 +161,13 @@ protected:
     core.control.delegation_watchdog_slots = authority.watchdog_slots;
     // The test runs its slots slower than the air, and in a sanitizer build much slower: the wait for the outcome of a
     // control, counted on the clock from its last slot, covers a test that runs late.
-    core.control.outcome_grace             = std::chrono::seconds(30);
-    service                                = create_llc_service(std::move(core));
+    core.control.outcome_grace = std::chrono::seconds(30);
+    service                    = create_llc_service(std::move(core));
     service->set_ue_id_resolver(&ue_ids);
 
     // E3 adapter.
     e3ap_sctp_server_config e3;
-    e3.transport.port         = 0;
+    e3.transport.port = 0;
     // Longer than a test, so that the dApp waits through the E2 part of a test without being released as idle.
     e3.transport.idle_timeout = std::chrono::seconds(120);
     e3.transport.timer_period = std::chrono::milliseconds(1);
@@ -174,8 +175,11 @@ protected:
     e3.cell_ids               = {0};
     e3.ran_events             = false;
     e3.ran_functions.push_back(create_e3sm_llc_function({.service = service, .control_enabled = authority.e3}));
-    agent = e3ap_sctp_server::create(nullptr, make_test_store(), e3);
-    EXPECT_TRUE(agent) << agent.detail;
+    // Without kernel SCTP there is no E3 agent and SetUp() skips the test.
+    if (ocudu::dapp::test::sctp_sockets_available()) {
+      agent = e3ap_sctp_server::create(nullptr, make_test_store(), e3);
+      EXPECT_TRUE(agent) << agent.detail;
+    }
 
     // E2 adapter.
     e2_cfg                          = config_helpers::make_default_e2ap_config();
@@ -220,9 +224,13 @@ protected:
     add_ue_with_drb();
     run_slot();
 
-    dapp = std::make_unique<e3_test_peer>(
-        agent.server->port(), e3ap_capabilities{e3ap_capability::fragmentation, e3ap_capability::radio_time});
+    if (agent) {
+      dapp = std::make_unique<e3_test_peer>(
+          agent.server->port(), e3ap_capabilities{e3ap_capability::fragmentation, e3ap_capability::radio_time});
+    }
   }
+
+  void SetUp() override { OCUDU_SKIP_WITHOUT_SCTP(); }
 
   ~scheduler_llc_e2_e3_test() override
   {

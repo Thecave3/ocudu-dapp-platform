@@ -4,6 +4,7 @@
 /// Tests of the SCTP carrier of E3: admission of the peers, bounds of the associations, and DTLS over SCTP with
 /// mutual authentication, identity of the peer and the bound of a message.
 
+#include "fixtures/sctp_support.h"
 #include "ocudu/dapp/e3/sctp_association_server.h"
 #include "ocudu/gateways/sctp_dtls_session.h"
 #include <arpa/inet.h>
@@ -171,6 +172,7 @@ TEST(e3_sctp_association_server, invalid_bounds_and_an_unparsable_address_are_re
 
 TEST(e3_sctp_association_server, a_peer_outside_the_admitted_addresses_is_refused_as_an_authentication_failure)
 {
+  OCUDU_SKIP_WITHOUT_SCTP();
   recording_carrier  carrier;
   sctp_server_config config;
   config.allowed_peers = {"127.0.0.2"};
@@ -207,6 +209,7 @@ TEST(e3_sctp_association_server, a_peer_outside_the_admitted_addresses_is_refuse
 
 TEST(e3_sctp_association_server, an_association_beyond_the_maximum_is_refused_for_want_of_room)
 {
+  OCUDU_SKIP_WITHOUT_SCTP();
   recording_carrier  carrier;
   sctp_server_config config;
   config.maximum_associations = 1;
@@ -237,6 +240,7 @@ TEST(e3_sctp_association_server, an_association_beyond_the_maximum_is_refused_fo
 
 TEST(e3_sctp_association_server, sends_beyond_the_bounds_of_the_association_are_dropped_and_counted)
 {
+  OCUDU_SKIP_WITHOUT_SCTP();
   recording_carrier carrier;
   carrier.open_sizes = {0, 65, 8, 8, 8};
   sctp_server_config config;
@@ -264,6 +268,7 @@ TEST(e3_sctp_association_server, sends_beyond_the_bounds_of_the_association_are_
 
 TEST(e3_sctp_association_server, a_message_of_another_payload_protocol_closes_the_association)
 {
+  OCUDU_SKIP_WITHOUT_SCTP();
   recording_carrier  carrier;
   sctp_server_config config;
   config.payload_protocol_id = 70;
@@ -292,6 +297,7 @@ TEST(e3_sctp_association_server, a_message_of_another_payload_protocol_closes_th
 
 TEST(e3_sctp_dtls, a_plain_association_has_the_address_as_identity)
 {
+  OCUDU_SKIP_WITHOUT_SCTP();
   recording_carrier  carrier;
   sctp_server_config config;
   auto               server = sctp_association_server::create(carrier, config);
@@ -317,6 +323,7 @@ TEST(e3_sctp_dtls, a_plain_association_has_the_address_as_identity)
 
 TEST(e3_sctp_dtls, dtls_needs_a_build_with_openssl_sctp_and_readable_credentials)
 {
+  OCUDU_SKIP_WITHOUT_SCTP();
   recording_carrier  carrier;
   sctp_server_config config;
   config.dtls = sctp_dtls_server_config{"/nonexistent.crt", "/nonexistent.key", "/nonexistent-ca.crt"};
