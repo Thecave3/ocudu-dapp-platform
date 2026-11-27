@@ -184,6 +184,11 @@ set(CUDA_ACCEL_LIBRARIES ocudu_phy_cuda CACHE STRING "CUDA acceleration library 
 target_compile_options(ocudu_phy_cuda PRIVATE
     $<$<COMPILE_LANGUAGE:CUDA>:
         --expt-relaxed-constexpr
+        --ftz=true
+        --prec-div=false
+        --prec-sqrt=false
+        --fmad=true
+        --extra-device-vectorization
         -Xcompiler=-Wall
         # Source-line mapping for device exceptions. Costs nothing at run time;
         # without it a GPU coredump names the kernel but not the line, and this

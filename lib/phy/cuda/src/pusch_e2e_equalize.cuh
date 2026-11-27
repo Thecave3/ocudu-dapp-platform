@@ -98,21 +98,16 @@ __device__ __forceinline__ void equalize_symbol(
             hH_y.x += h[p].x * y[p].x + h[p].y * y[p].y;
             hH_y.y += h[p].x * y[p].y - h[p].y * y[p].x;
         }
-        avg_noise /= NOF_PORTS;
+        avg_noise *= (1.0f / static_cast<float>(NOF_PORTS));
 
-        float denom = H_sq + avg_noise;
-        float inv_denom = (denom > 1e-10f) ? (1.0f / denom) : 0.0f;
+        const float inv_H_sq = (H_sq > 1e-10f) ? (1.0f / H_sq) : 0.0f;
+        const float scale_eq = inv_H_sq * inv_scaling;
+        eq_symbol.x = hH_y.x * scale_eq;
+        eq_symbol.y = hH_y.y * scale_eq;
 
-        /* CPU-matching gain normalization: correction = H_sq / (H_sq + σ²) */
-        float correction = (H_sq > 1e-10f) ? (H_sq * inv_denom) : 0.0f;
-        float gain_norm = (correction > 1e-10f) ? (1.0f / correction) : 1.0f;
-
-        eq_symbol.x = hH_y.x * inv_denom * inv_scaling * gain_norm;
-        eq_symbol.y = hH_y.y * inv_denom * inv_scaling * gain_norm;
-
-        /* CPU-matching noise: gain_norm - 1 = σ²/H_sq, scaled by 1/tx_scaling² */
-        eq_noise_var = (correction > 1e-10f)
-            ? fmaxf((gain_norm - 1.0f) / (tx_scaling * tx_scaling), 1e-10f)
+        /* CPU-matching noise: σ²/H_sq scaled by 1/tx_scaling² */
+        eq_noise_var = (H_sq > 1e-10f)
+            ? fmaxf(avg_noise * inv_H_sq * (inv_scaling * inv_scaling), 1e-10f)
             : EQ_NOISE_VAR_DEEP_FADE;
 
     } else {
@@ -444,15 +439,109 @@ __device__ __forceinline__ void mimo_invert_3x3(
     cuFloatComplex cof7 = cuCnegf_local(cuCsubf(cuCmulf(a, f), cuCmulf(c, d)));
     cuFloatComplex cof8 = cuCsubf(cuCmulf(a, e), cuCmulf(b, d));
 
-    G_inv[0] = cuCdivf_regularized(cof0, det, reg);
-    G_inv[1] = cuCdivf_regularized(cof3, det, reg);
-    G_inv[2] = cuCdivf_regularized(cof6, det, reg);
-    G_inv[3] = cuCdivf_regularized(cof1, det, reg);
-    G_inv[4] = cuCdivf_regularized(cof4, det, reg);
-    G_inv[5] = cuCdivf_regularized(cof7, det, reg);
-    G_inv[6] = cuCdivf_regularized(cof2, det, reg);
-    G_inv[7] = cuCdivf_regularized(cof5, det, reg);
-    G_inv[8] = cuCdivf_regularized(cof8, det, reg);
+    const float det_denom = det.x * det.x + det.y * det.y + reg;
+    const float inv_det_denom = 1.0f / det_denom;
+    const cuFloatComplex inv_det = make_cuFloatComplex(det.x * inv_det_denom, -det.y * inv_det_denom);
+
+    G_inv[0] = cuCmulf(cof0, inv_det);
+    G_inv[1] = cuCmulf(cof3, inv_det);
+    G_inv[2] = cuCmulf(cof6, inv_det);
+    G_inv[3] = cuCmulf(cof1, inv_det);
+    G_inv[4] = cuCmulf(cof4, inv_det);
+    G_inv[5] = cuCmulf(cof7, inv_det);
+    G_inv[6] = cuCmulf(cof2, inv_det);
+    G_inv[7] = cuCmulf(cof5, inv_det);
+    G_inv[8] = cuCmulf(cof8, inv_det);
+}
+
+/* Fast Hermitian positive-definite 4x4 matrix inverse via Cholesky L*L^H = G.
+ * G must be Hermitian (upper triangle or full Hermitian; diagonal real in .x). */
+__device__ __forceinline__ bool mimo_invert_4x4_hermitian(
+    const cuFloatComplex* G,
+    cuFloatComplex* G_inv)
+{
+    auto cmul = [](cuFloatComplex a, cuFloatComplex b) -> cuFloatComplex {
+        return make_cuFloatComplex(a.x * b.x - a.y * b.y, a.x * b.y + a.y * b.x);
+    };
+    auto cmul_conj_b = [](cuFloatComplex a, cuFloatComplex b) -> cuFloatComplex {
+        return make_cuFloatComplex(a.x * b.x + a.y * b.y, a.y * b.x - a.x * b.y);
+    };
+    auto cmul_conj_a = [](cuFloatComplex a, cuFloatComplex b) -> cuFloatComplex {
+        return make_cuFloatComplex(a.x * b.x + a.y * b.y, a.x * b.y - a.y * b.x);
+    };
+
+    /* Column 0 of L (lower triangular; G[i*4+j] = conj(G[j*4+i])) */
+    const float d0 = G[0].x;
+    if (!(d0 > 0.0f) || !isfinite(d0)) return false;
+    const float inv_l00 = rsqrtf(d0);
+    const cuFloatComplex l10 = make_cuFloatComplex(G[1].x * inv_l00, -G[1].y * inv_l00);
+    const cuFloatComplex l20 = make_cuFloatComplex(G[2].x * inv_l00, -G[2].y * inv_l00);
+    const cuFloatComplex l30 = make_cuFloatComplex(G[3].x * inv_l00, -G[3].y * inv_l00);
+
+    /* Column 1 of L */
+    const float d1 = G[5].x - (l10.x * l10.x + l10.y * l10.y);
+    if (!(d1 > 0.0f) || !isfinite(d1)) return false;
+    const float inv_l11 = rsqrtf(d1);
+    const cuFloatComplex g21 = cuCsubf(cuConjf(G[6]), cmul_conj_b(l20, l10));
+    const cuFloatComplex g31 = cuCsubf(cuConjf(G[7]), cmul_conj_b(l30, l10));
+    const cuFloatComplex l21 = make_cuFloatComplex(g21.x * inv_l11, g21.y * inv_l11);
+    const cuFloatComplex l31 = make_cuFloatComplex(g31.x * inv_l11, g31.y * inv_l11);
+
+    /* Column 2 of L */
+    const float d2 = G[10].x - (l20.x * l20.x + l20.y * l20.y) - (l21.x * l21.x + l21.y * l21.y);
+    if (!(d2 > 0.0f) || !isfinite(d2)) return false;
+    const float inv_l22 = rsqrtf(d2);
+    const cuFloatComplex g32 = cuCsubf(cuCsubf(cuConjf(G[11]), cmul_conj_b(l30, l20)), cmul_conj_b(l31, l21));
+    const cuFloatComplex l32 = make_cuFloatComplex(g32.x * inv_l22, g32.y * inv_l22);
+
+    /* Column 3 of L */
+    const float d3 = G[15].x - (l30.x * l30.x + l30.y * l30.y)
+                             - (l31.x * l31.x + l31.y * l31.y)
+                             - (l32.x * l32.x + l32.y * l32.y);
+    if (!(d3 > 0.0f) || !isfinite(d3)) return false;
+    const float inv_l33 = rsqrtf(d3);
+
+    /* Invert lower triangular L -> K = L^{-1} */
+    const float k00 = inv_l00;
+    const float k11 = inv_l11;
+    const float k22 = inv_l22;
+    const float k33 = inv_l33;
+
+    const cuFloatComplex k10 = make_cuFloatComplex(-l10.x * k00 * k11, -l10.y * k00 * k11);
+    const cuFloatComplex k21 = make_cuFloatComplex(-l21.x * k11 * k22, -l21.y * k11 * k22);
+    const cuFloatComplex t20 = cuCaddf(make_cuFloatComplex(l20.x * k00, l20.y * k00), cmul(l21, k10));
+    const cuFloatComplex k20 = make_cuFloatComplex(-t20.x * k22, -t20.y * k22);
+
+    const cuFloatComplex k32 = make_cuFloatComplex(-l32.x * k22 * k33, -l32.y * k22 * k33);
+    const cuFloatComplex t31 = cuCaddf(make_cuFloatComplex(l31.x * k11, l31.y * k11), cmul(l32, k21));
+    const cuFloatComplex k31 = make_cuFloatComplex(-t31.x * k33, -t31.y * k33);
+    const cuFloatComplex t30 = cuCaddf(cuCaddf(make_cuFloatComplex(l30.x * k00, l30.y * k00), cmul(l31, k10)),
+                                       cmul(l32, k20));
+    const cuFloatComplex k30 = make_cuFloatComplex(-t30.x * k33, -t30.y * k33);
+
+    /* G_inv = K^H * K (Hermitian) */
+    auto norm2 = [](cuFloatComplex z) -> float { return z.x * z.x + z.y * z.y; };
+    G_inv[0]  = make_cuFloatComplex(k00 * k00 + norm2(k10) + norm2(k20) + norm2(k30), 0.0f);
+    G_inv[5]  = make_cuFloatComplex(k11 * k11 + norm2(k21) + norm2(k31), 0.0f);
+    G_inv[10] = make_cuFloatComplex(k22 * k22 + norm2(k32), 0.0f);
+    G_inv[15] = make_cuFloatComplex(k33 * k33, 0.0f);
+
+    const cuFloatComplex g01 = cuCaddf(cuCaddf(make_cuFloatComplex(k10.x * k11, -k10.y * k11),
+                                               cmul_conj_a(k20, k21)),
+                                       cmul_conj_a(k30, k31));
+    const cuFloatComplex g02 = cuCaddf(make_cuFloatComplex(k20.x * k22, -k20.y * k22), cmul_conj_a(k30, k32));
+    const cuFloatComplex g03 = make_cuFloatComplex(k30.x * k33, -k30.y * k33);
+    const cuFloatComplex g12 = cuCaddf(make_cuFloatComplex(k21.x * k22, -k21.y * k22), cmul_conj_a(k31, k32));
+    const cuFloatComplex g13 = make_cuFloatComplex(k31.x * k33, -k31.y * k33);
+    const cuFloatComplex g23 = make_cuFloatComplex(k32.x * k33, -k32.y * k33);
+
+    G_inv[1] = g01;  G_inv[4]  = cuConjf(g01);
+    G_inv[2] = g02;  G_inv[8]  = cuConjf(g02);
+    G_inv[3] = g03;  G_inv[12] = cuConjf(g03);
+    G_inv[6] = g12;  G_inv[9]  = cuConjf(g12);
+    G_inv[7] = g13;  G_inv[13] = cuConjf(g13);
+    G_inv[11] = g23; G_inv[14] = cuConjf(g23);
+    return true;
 }
 
 template <int NOF_PORTS, int ALGORITHM>

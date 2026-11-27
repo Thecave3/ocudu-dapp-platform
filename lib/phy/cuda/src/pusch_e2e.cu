@@ -4047,6 +4047,14 @@ kernel_mimo_tiled_fp16(const mimo_equalizer_args args, const mimo_symbol_plan pl
     __shared__ float2 s_cfo_phasors[MIMO_CFO_DATA_PHASOR_COUNT];
     __shared__ __half2 s_est[MAX_DMRS_SYMBOLS * RE_PER_PRB];          /* [dmrs][port][layer][sc] */
     __shared__ unsigned int s_y[MAX_SYMBOLS * NOF_PORTS * 12];         /* [symbol ordinal][port][sc] */
+    /* Symbol-invariant pre-scaled equalizer W_0[sc][layer][port] and post-EQ noise variance s_eq_nv[sc][layer]. */
+    __shared__ float2 s_W[12][NOF_LAYERS][NOF_PORTS];
+    __shared__ float s_eq_nv[12][NOF_LAYERS];
+    __shared__ uint8_t s_valid_inv[12];
+    __shared__ float s_red_noise[MIMO_TILE_THREADS / 32];
+    __shared__ unsigned int s_red_ncnt[MIMO_TILE_THREADS / 32];
+    __shared__ float s_red_evm[MIMO_TILE_THREADS / 32];
+    __shared__ unsigned int s_red_ecnt[MIMO_TILE_THREADS / 32];
 
     const int tid = threadIdx.x;
     const int prb_idx = blockIdx.x;
@@ -4093,106 +4101,292 @@ kernel_mimo_tiled_fp16(const mimo_equalizer_args args, const mimo_symbol_plan pl
     }
     __syncthreads();
 
-    const int so = tid / 12;
-    const int sc_in_prb = tid - so * 12;
-    if (so >= plan.nof_syms) return;
-    const int mask = plan.re_mask[so];
-    if (((mask >> sc_in_prb) & 1) == 0) return;
-    const int ofdm_symbol = plan.ofdm_symbol[so];
-    const int re_idx = plan.re_base[so] + prb_idx * __popc(mask) + __popc(mask & ((1 << sc_in_prb) - 1));
+    const int ref_sym = (plan.nof_syms > 0) ? plan.ofdm_symbol[0] : 0;
 
-    float noise_var_est = 0.0f;
-    #pragma unroll
-    for (int p = 0; p < NOF_PORTS; p++) {
-        noise_var_est = fmaxf(noise_var_est, s_noise_vars[p]);
-    }
-    const float inv_n = 1.0f / (float)nof_dmrs_symbols;
-
-    /* One port at a time: DM-RS time averaging (with the CFO rotation), then its row of the Gram matrix and
-     * matched filter, so the channel matrix never sits in registers. */
-    mimo_gram_acc<NOF_LAYERS> acc;
-    mimo_gram_init<NOF_LAYERS>(acc);
-    #pragma unroll
-    for (int p = 0; p < NOF_PORTS; p++) {
-        float h_real_sum[NOF_LAYERS];
-        float h_imag_sum[NOF_LAYERS];
+    /* Phase 1: One thread per subcarrier (12 threads total) computes the symbol-invariant
+     * time-averaged channel H_ref, Gram matrix G = H_ref^H H_ref (+ noise_reg*I), inverse G_inv,
+     * pre-scaled equalizer W_0 = diag(scale) * G_inv * H_ref^H, and post-EQ noise variances.
+     * Eliminates 12x redundant channel averaging and matrix inversion across data OFDM symbols. */
+    if (tid < 12) {
+        const int sc = tid;
+        float noise_var_est = 0.0f;
         #pragma unroll
-        for (int layer = 0; layer < NOF_LAYERS; layer++) {
-            h_real_sum[layer] = 0.0f;
-            h_imag_sum[layer] = 0.0f;
+        for (int p = 0; p < NOF_PORTS; p++) {
+            noise_var_est = fmaxf(noise_var_est, s_noise_vars[p]);
         }
+        const float inv_n = 1.0f / (float)nof_dmrs_symbols;
+        const float tx_scaling_sq = tx_scaling * tx_scaling;
+        const float noise_reg = noise_var_est / tx_scaling_sq;
+        const float inv_scaling = 1.0f / tx_scaling;
+
+        cuFloatComplex H_ref[NOF_PORTS][NOF_LAYERS];
+        cuFloatComplex G[NOF_LAYERS * NOF_LAYERS];
         #pragma unroll
-        for (int d = 0; d < 4; d++) {
-            if (d < nof_dmrs_symbols) {
-                const int base = d * RE_PER_PRB + p * RE_PER_PORT + sc_in_prb;
-                #pragma unroll
-                for (int layer = 0; layer < NOF_LAYERS; layer++) {
-                    const __half2 h = s_est[base + layer * RE_PER_LAYER];
-                    float hr = __half2float(__low2half(h));
-                    float hi = __half2float(__high2half(h));
+        for (int i = 0; i < NOF_LAYERS * NOF_LAYERS; i++) {
+            G[i] = make_cuFloatComplex(0.0f, 0.0f);
+        }
+
+        #pragma unroll
+        for (int p = 0; p < NOF_PORTS; p++) {
+            float hr_sum[NOF_LAYERS];
+            float hi_sum[NOF_LAYERS];
+            #pragma unroll
+            for (int l = 0; l < NOF_LAYERS; l++) {
+                hr_sum[l] = 0.0f;
+                hi_sum[l] = 0.0f;
+            }
+            #pragma unroll
+            for (int d = 0; d < 4; d++) {
+                if (d < nof_dmrs_symbols) {
+                    float cos_d = 1.0f;
+                    float sin_d = 0.0f;
                     if (s_cfo_hz != 0.0f) {
-                        float cos_d = 1.0f;
-                        float sin_d = 0.0f;
-                        if (d_cfo_phasors != nullptr && (unsigned)ofdm_symbol < MAX_SYMBOLS) {
-                            const float2 ph = s_cfo_phasors[ofdm_symbol * MAX_DMRS_SYMBOLS + d];
+                        if (d_cfo_phasors != nullptr && (unsigned)ref_sym < MAX_SYMBOLS) {
+                            const float2 ph = s_cfo_phasors[ref_sym * MAX_DMRS_SYMBOLS + d];
                             cos_d = ph.x;
                             sin_d = ph.y;
                         } else if (use_cfo_fallback) {
                             const int dmrs_sym = s_dmrs_indices[d] + start_symbol;
-                            const float dt = s_sym_times[ofdm_symbol] - s_sym_times[dmrs_sym];
+                            const float dt = s_sym_times[ref_sym] - s_sym_times[dmrs_sym];
                             sincosf(6.2831853071795864f * s_cfo_hz * dt, &sin_d, &cos_d);
                         }
-                        const float r2 = hr * cos_d - hi * sin_d;
-                        const float i2 = hr * sin_d + hi * cos_d;
-                        hr = r2;
-                        hi = i2;
                     }
-                    h_real_sum[layer] += hr;
-                    h_imag_sum[layer] += hi;
+                    const int base = d * RE_PER_PRB + p * RE_PER_PORT + sc;
+                    #pragma unroll
+                    for (int l = 0; l < NOF_LAYERS; l++) {
+                        const __half2 hv = s_est[base + l * RE_PER_LAYER];
+                        float hr = __half2float(__low2half(hv));
+                        float hi = __half2float(__high2half(hv));
+                        if (s_cfo_hz != 0.0f) {
+                            const float r2 = hr * cos_d - hi * sin_d;
+                            const float i2 = hr * sin_d + hi * cos_d;
+                            hr = r2;
+                            hi = i2;
+                        }
+                        hr_sum[l] += hr;
+                        hi_sum[l] += hi;
+                    }
+                }
+            }
+            #pragma unroll
+            for (int l = 0; l < NOF_LAYERS; l++) {
+                H_ref[p][l] = make_cuFloatComplex(hr_sum[l] * inv_n, hi_sum[l] * inv_n);
+            }
+            #pragma unroll
+            for (int i = 0; i < NOF_LAYERS; i++) {
+                #pragma unroll
+                for (int j = i; j < NOF_LAYERS; j++) {
+                    G[i * NOF_LAYERS + j] =
+                        cuCaddf(G[i * NOF_LAYERS + j], cuCmulf(cuConjf(H_ref[p][i]), H_ref[p][j]));
                 }
             }
         }
-        cuFloatComplex h[NOF_LAYERS];
+
+        cuFloatComplex G_inv[NOF_LAYERS * NOF_LAYERS];
+        bool valid_inv = true;
+        if constexpr (NOF_LAYERS == 2) {
+            cuFloatComplex G00 = G[0];
+            cuFloatComplex G01 = G[1];
+            cuFloatComplex G11 = G[3];
+            if constexpr (ALGORITHM == EQUALIZER_MMSE || ALGORITHM == EQUALIZER_MMSE_IRC) {
+                G00.x += noise_reg;
+                G11.x += noise_reg;
+            }
+            mimo_invert_2x2_hermitian(G00, G01, G11, G_inv, 1e-6f);
+        } else {
+            #pragma unroll
+            for (int i = 0; i < NOF_LAYERS; i++) {
+                #pragma unroll
+                for (int j = i; j < NOF_LAYERS; j++) {
+                    cuFloatComplex sum = G[i * NOF_LAYERS + j];
+                    if constexpr (ALGORITHM == EQUALIZER_MMSE || ALGORITHM == EQUALIZER_MMSE_IRC) {
+                        if (i == j) sum.x += noise_reg;
+                    }
+                    G[i * NOF_LAYERS + j] = sum;
+                    if (i != j) G[j * NOF_LAYERS + i] = cuConjf(sum);
+                }
+            }
+            if constexpr (NOF_LAYERS == 3) {
+                mimo_invert_3x3(G, G_inv, 1e-6f);
+            } else {
+                valid_inv = mimo_invert_4x4_hermitian(G, G_inv);
+            }
+        }
+
+        s_valid_inv[sc] = valid_inv ? 1 : 0;
+        #pragma unroll
+        for (int l = 0; l < NOF_LAYERS; l++) {
+            float row_scale = inv_scaling;
+            float eq_nv = EQ_NOISE_VAR_DEEP_FADE;
+            if (valid_inv) {
+                if constexpr (ALGORITHM == EQUALIZER_MMSE || ALGORITHM == EQUALIZER_MMSE_IRC) {
+                    const float c = 1.0f - noise_reg * G_inv[l * NOF_LAYERS + l].x;
+                    const float corr = (c > 1e-10f) ? (1.0f / c) : 0.0f;
+                    row_scale = inv_scaling * corr;
+                    eq_nv = (corr > 1.0f) ? (corr - 1.0f) : EQ_NOISE_VAR_DEEP_FADE;
+                } else {
+                    const float nv = noise_reg * G_inv[l * NOF_LAYERS + l].x;
+                    eq_nv = (nv > 1e-10f) ? nv : EQ_NOISE_VAR_DEEP_FADE;
+                }
+            } else {
+                row_scale = 0.0f;
+            }
+            s_eq_nv[sc][l] = eq_nv;
+            #pragma unroll
+            for (int p = 0; p < NOF_PORTS; p++) {
+                cuFloatComplex w = make_cuFloatComplex(0.0f, 0.0f);
+                #pragma unroll
+                for (int k = 0; k < NOF_LAYERS; k++) {
+                    w = cuCaddf(w, cuCmulf(G_inv[l * NOF_LAYERS + k], cuConjf(H_ref[p][k])));
+                }
+                s_W[sc][l][p] = make_float2(w.x * row_scale, w.y * row_scale);
+            }
+        }
+    }
+    __syncthreads();
+
+    /* Phase 2: Apply W_0 * y(so) + per-symbol CFO de-rotation, demap, descramble, and block-reduce stats. */
+    const int so = tid / 12;
+    const int sc_in_prb = tid - so * 12;
+    const bool in_plan = (so < plan.nof_syms);
+    const int mask = in_plan ? plan.re_mask[so] : 0;
+    const bool active = in_plan && (((mask >> sc_in_prb) & 1) != 0);
+
+    float my_noise = 0.0f;
+    unsigned int my_ncnt = 0u;
+    float my_evm = 0.0f;
+    unsigned int my_ecnt = 0u;
+    const bool do_evm = (d_evm_error_sum != nullptr) && (d_evm_symbol_count != nullptr);
+
+    if (active) {
+        const int ofdm_symbol = plan.ofdm_symbol[so];
+        const int re_idx = plan.re_base[so] + prb_idx * __popc(mask) + __popc(mask & ((1 << sc_in_prb) - 1));
+
+        float rot_r = 1.0f;
+        float rot_i = 0.0f;
+        const bool has_cfo = (s_cfo_hz != 0.0f) && (ofdm_symbol != ref_sym);
+        if (has_cfo) {
+            if (d_cfo_phasors != nullptr && (unsigned)ofdm_symbol < MAX_SYMBOLS && (unsigned)ref_sym < MAX_SYMBOLS) {
+                const float2 ph_so = s_cfo_phasors[ofdm_symbol * MAX_DMRS_SYMBOLS];
+                const float2 ph_ref = s_cfo_phasors[ref_sym * MAX_DMRS_SYMBOLS];
+                /* conj(ph_so) * ph_ref = exp(-j * 2*pi*cfo * (t_so - t_ref)) */
+                rot_r = ph_so.x * ph_ref.x + ph_so.y * ph_ref.y;
+                rot_i = ph_so.x * ph_ref.y - ph_so.y * ph_ref.x;
+            } else if (use_cfo_fallback) {
+                const float dt = s_sym_times[ofdm_symbol] - s_sym_times[ref_sym];
+                sincosf(-6.2831853071795864f * s_cfo_hz * dt, &rot_i, &rot_r);
+            }
+        }
+
+        cuFloatComplex y_vec[NOF_PORTS];
+        #pragma unroll
+        for (int p = 0; p < NOF_PORTS; p++) {
+            y_vec[p] = cbf16_to_fp32(s_y[(so * NOF_PORTS + p) * 12 + sc_in_prb]);
+        }
+
+        cuFloatComplex eq_symbols[NOF_LAYERS];
+        float eq_noise_vars[NOF_LAYERS];
+        const bool valid_inv = (s_valid_inv[sc_in_prb] != 0);
+        float noise_sum = 0.0f;
+        float evm_sum = 0.0f;
+
         #pragma unroll
         for (int layer = 0; layer < NOF_LAYERS; layer++) {
-            h[layer] = make_cuFloatComplex(h_real_sum[layer] * inv_n, h_imag_sum[layer] * inv_n);
+            eq_noise_vars[layer] = s_eq_nv[sc_in_prb][layer];
+            float er = 0.0f, ei = 0.0f;
+            if (valid_inv) {
+                #pragma unroll
+                for (int p = 0; p < NOF_PORTS; p++) {
+                    const float2 w = s_W[sc_in_prb][layer][p];
+                    er += w.x * y_vec[p].x - w.y * y_vec[p].y;
+                    ei += w.x * y_vec[p].y + w.y * y_vec[p].x;
+                }
+                if (has_cfo) {
+                    const float r2 = er * rot_r - ei * rot_i;
+                    const float i2 = er * rot_i + ei * rot_r;
+                    er = r2;
+                    ei = i2;
+                }
+            }
+            eq_symbols[layer] = make_cuFloatComplex(er, ei);
+            noise_sum += eq_noise_vars[layer];
+            if (do_evm) {
+                evm_sum += evm_error_power(eq_symbols[layer], mod_order);
+            }
         }
-        const cuFloatComplex y = cbf16_to_fp32(s_y[(so * NOF_PORTS + p) * 12 + sc_in_prb]);
-        mimo_gram_accumulate<NOF_LAYERS>(acc, h, y);
-    }
 
-    cuFloatComplex eq_symbols[NOF_LAYERS];
-    float eq_noise_vars[NOF_LAYERS];
-    mimo_equalize_from_gram<NOF_LAYERS, ALGORITHM>(acc, noise_var_est, tx_scaling, eq_symbols, eq_noise_vars);
+        const float avg_nv = noise_sum * (1.0f / (float)NOF_LAYERS);
+        if (sinr_noise_var_is_valid(avg_nv)) {
+            my_noise = avg_nv;
+            my_ncnt = 1u;
+        }
+        if (do_evm) {
+            my_evm = evm_sum;
+            my_ecnt = (unsigned)NOF_LAYERS;
+        }
 
-    float noise_sum = 0.0f;
-    float evm_sum = 0.0f;
-    #pragma unroll
-    for (int layer = 0; layer < NOF_LAYERS; layer++) {
-        noise_sum += eq_noise_vars[layer];
-        evm_sum += evm_error_power(eq_symbols[layer], mod_order);
-    }
-    sinr_accumulate_warp(d_eq_noise_var_sum, d_eq_noise_var_count, noise_sum * (1.0f / (float)NOF_LAYERS));
-    if (d_evm_error_sum && d_evm_symbol_count) {
-        evm_accumulate_warp(d_evm_error_sum, d_evm_symbol_count, evm_sum, (unsigned)NOF_LAYERS);
-    }
+        if (d_eq_symbols_out) {
+            const int eq_base = re_idx * NOF_LAYERS;
+            #pragma unroll
+            for (int layer = 0; layer < NOF_LAYERS; layer++) {
+                d_eq_symbols_out[eq_base + layer] = make_float2(eq_symbols[layer].x, eq_symbols[layer].y);
+                d_eq_noise_var_out[eq_base + layer] = eq_noise_vars[layer];
+            }
+        }
 
-    if (d_eq_symbols_out) {
-        const int eq_base = re_idx * NOF_LAYERS;
+        float llr_vals[NOF_LAYERS][8];
         #pragma unroll
         for (int layer = 0; layer < NOF_LAYERS; layer++) {
-            d_eq_symbols_out[eq_base + layer] = make_float2(eq_symbols[layer].x, eq_symbols[layer].y);
-            d_eq_noise_var_out[eq_base + layer] = eq_noise_vars[layer];
+            soft_demod_symbol_runtime(eq_symbols[layer], eq_noise_vars[layer], mod_order, llr_vals[layer]);
         }
+        store_descrambled_llrs_packed<NOF_LAYERS>(llrs_half, scramble_seq, re_idx * (NOF_LAYERS * mod_order), llr_vals,
+                                                  mod_order);
     }
 
-    float llr_vals[NOF_LAYERS][8];
+    /* Full-warp mask-safe block reduction (1 global atomicAdd per PRB block). */
+    constexpr int NOF_WARPS = MIMO_TILE_THREADS / 32;
     #pragma unroll
-    for (int layer = 0; layer < NOF_LAYERS; layer++) {
-        soft_demod_symbol_runtime(eq_symbols[layer], eq_noise_vars[layer], mod_order, llr_vals[layer]);
+    for (int offset = 16; offset > 0; offset >>= 1) {
+        my_noise += __shfl_down_sync(0xFFFFFFFFu, my_noise, offset);
+        my_ncnt  += __shfl_down_sync(0xFFFFFFFFu, my_ncnt, offset);
+        if (do_evm) {
+            my_evm  += __shfl_down_sync(0xFFFFFFFFu, my_evm, offset);
+            my_ecnt += __shfl_down_sync(0xFFFFFFFFu, my_ecnt, offset);
+        }
     }
-    store_descrambled_llrs_packed<NOF_LAYERS>(llrs_half, scramble_seq, re_idx * (NOF_LAYERS * mod_order), llr_vals,
-                                              mod_order);
+    if ((tid & 31) == 0) {
+        const int w = tid >> 5;
+        s_red_noise[w] = my_noise;
+        s_red_ncnt[w]  = my_ncnt;
+        if (do_evm) {
+            s_red_evm[w]  = my_evm;
+            s_red_ecnt[w] = my_ecnt;
+        }
+    }
+    __syncthreads();
+    if (tid == 0) {
+        float tot_noise = 0.0f;
+        unsigned int tot_ncnt = 0u;
+        float tot_evm = 0.0f;
+        unsigned int tot_ecnt = 0u;
+        #pragma unroll
+        for (int w = 0; w < NOF_WARPS; w++) {
+            tot_noise += s_red_noise[w];
+            tot_ncnt  += s_red_ncnt[w];
+            if (do_evm) {
+                tot_evm  += s_red_evm[w];
+                tot_ecnt += s_red_ecnt[w];
+            }
+        }
+        if (tot_ncnt > 0u) {
+            atomicAdd(d_eq_noise_var_sum, tot_noise);
+            atomicAdd(d_eq_noise_var_count, tot_ncnt);
+        }
+        if (do_evm && tot_ecnt > 0u) {
+            atomicAdd(d_evm_error_sum, tot_evm);
+            atomicAdd(d_evm_symbol_count, tot_ecnt);
+        }
+    }
 }
 
 /* ============================================================================
