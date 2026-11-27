@@ -47,8 +47,6 @@
 
 #define LDPC_SPLIT_MAX_Z 384
 #define LDPC_SPLIT_MAX_THREADS LDPC_SPLIT_MAX_Z
-#define LDPC_SPLIT_RING_SLOTS 3
-#define LDPC_SPLIT_RING_DIST 2
 #define LDPC_CRC_BITW_MAX (BG1_KB * LDPC_SPLIT_MAX_Z)
 
 // Per-bit CRC weights W[p] = x^p mod P(x), p = distance of the bit from the end of the checked field.
@@ -63,6 +61,7 @@ __device__ __align__(16) uint32_t d_ldpc_crc_bitw_16[LDPC_CRC_BITW_MAX];
 #define LDPC_SPLIT_TRACE_POINTS 8
 __device__ unsigned long long d_ldpc_split_trace[LDPC_SPLIT_TRACE_BLOCKS][LDPC_SPLIT_TRACE_POINTS];
 
+#ifdef OCUDU_LDPC_SPLIT_TRACE
 __device__ __forceinline__ unsigned long long split_globaltimer()
 {
     unsigned long long t;
@@ -75,6 +74,9 @@ __device__ __forceinline__ unsigned long long split_globaltimer()
             d_ldpc_split_trace[blockIdx.x][(point)] = split_globaltimer(); \
         } \
     } while (0)
+#else
+#define LDPC_SPLIT_TRACE(point) do {} while (0)
+#endif
 
 // Core degree per row (edges on core columns): rows 0-3 have no degree-one column, every other row has one
 // as its last edge. Generated from the base-graph tables.
@@ -97,18 +99,17 @@ struct split_bg {
     }
 };
 
-// Shared-memory layout for a configuration: APP of the core columns, CRC weights, prefetch ring. Every region
-// is a multiple of 16 bytes so the 16-byte fills, table copies and cp.async transfers stay aligned for every
-// lifting size (Z = 11 makes the APP region 616 bytes).
+// Dynamic shared memory holds only the core-column APP half2 buffer (39 KiB for BG1 Z=384, 21 KiB for BG2 Z=384).
+// CRC weights are read directly via __ldg() (shared L1/L2 across all resident blocks) and thread-private C2V/side
+// fetches are prefetched in registers, enabling 2 blocks/SM on 100 KiB SMs (GB10/sm_86/sm_89/sm_120) and enabling
+// the split kernel on 64 KiB SMs (sm_75).
 __host__ __device__ __forceinline__ int split_core_cols(int bg) { return (bg == 1) ? 26 : 14; }
 __host__ __device__ __forceinline__ int split_kb(int bg) { return (bg == 1) ? BG1_KB : BG2_KB; }
 __host__ __device__ __forceinline__ int split_round16(int bytes) { return (bytes + 15) & ~15; }
 __host__ __device__ __forceinline__ int split_app_bytes(int bg, int Z) { return split_round16(split_core_cols(bg) * Z * 4); }
-__host__ __device__ __forceinline__ int split_crcw_bytes(int bg, int Z) { return split_round16(split_kb(bg) * Z * 4); }
-__host__ __device__ __forceinline__ int split_ring_slot_bytes(int Z) { return split_round16(Z * 20); }
 __host__ __device__ __forceinline__ int split_shmem_bytes(int bg, int Z)
 {
-    return split_app_bytes(bg, Z) + split_crcw_bytes(bg, Z) + LDPC_SPLIT_RING_SLOTS * split_ring_slot_bytes(Z);
+    return split_app_bytes(bg, Z);
 }
 __host__ __device__ __forceinline__ int split_threads(int Z) { return ((Z + 31) / 32) * 32; }
 __host__ __device__ __forceinline__ int split_summary_bytes(int bg, int Z) { return ((bg == 1) ? BG1_M : BG2_M) * Z * 16; }
@@ -549,87 +550,73 @@ __device__ __forceinline__ void split_dispatch_row(const split_ctx& c,
 #undef SPLIT_ROW
 }
 
-// Issues the asynchronous copies of one row into ring slot `slot`: this lane's old summary (16 B) and, for rows
-// with a degree-one column, its channel LLR pair (4 B). Always commits exactly one group so the wait
-// accounting stays uniform; rows >= M commit an empty group.
+// Prefetch thread-private old C2V summary (16 B) and degree-one side channel LLR (4 B) into registers via __ldg().
 template<int BG, bool FIRST>
-__device__ __forceinline__ void split_ring_issue(int row,
-                                                 int slot,
-                                                 const split_ctx& c,
-                                                 uint32_t s_ring_base,
-                                                 const c2v_split_summary* __restrict__ summ,
-                                                 const half2* __restrict__ side)
+__device__ __forceinline__ void split_prefetch_row(int row,
+                                                   const split_ctx& c,
+                                                   const c2v_split_summary* __restrict__ summ,
+                                                   const half2* __restrict__ side,
+                                                   c2v_split_summary& out_old,
+                                                   uint32_t& out_par)
 {
     using G = split_bg<BG>;
-    if (row < G::M && c.active) {
-        const uint32_t s_slot = s_ring_base + static_cast<uint32_t>(slot) * split_ring_slot_bytes(c.Z);
-        if constexpr (!FIRST) {
-            split_cp_async16(s_slot + static_cast<uint32_t>(c.lane) * 16u, summ + row * c.Z + c.lane);
-        }
-        if (row >= 4) {
-            const uint32_t ent = c.edges[G::row_ptr()[row + 1] - 1];
-            int pos = static_cast<int>(ent & 0xFFFFu) + c.lane;
-            pos -= (static_cast<uint32_t>(c.lane) >= (ent >> 16)) ? c.Z : 0;
-            split_cp_async4(s_slot + static_cast<uint32_t>(c.Z) * 16u + static_cast<uint32_t>(c.lane) * 4u,
-                            reinterpret_cast<const uint32_t*>(side) + pos);
-        }
+    out_old = {0u, 0u, 0u, 0u};
+    out_par = 0x7BFF7BFFu;
+    if (!c.active) return;
+    if constexpr (!FIRST) {
+        const uint4 v = __ldg(reinterpret_cast<const uint4*>(summ + row * c.Z + c.lane));
+        out_old.min1 = v.x;
+        out_old.min2 = v.y;
+        out_old.sgn_lo = v.z;
+        out_old.sgn_hi = v.w;
     }
-    split_cp_commit();
+    if (row >= 4) {
+        const uint32_t ent = c.edges[G::row_ptr()[row + 1] - 1];
+        int pos = static_cast<int>(ent & 0xFFFFu) + c.lane;
+        pos -= (static_cast<uint32_t>(c.lane) >= (ent >> 16)) ? c.Z : 0;
+        uint32_t par = __ldg(reinterpret_cast<const uint32_t*>(side) + pos);
+        const uint32_t m0 = ((c.rcv0 >> (row - 4)) & 1ull) ? 0x0000FFFFu : 0u;
+        const uint32_t m1 = ((c.rcv1 >> (row - 4)) & 1ull) ? 0xFFFF0000u : 0u;
+        out_par = par & (m0 | m1);
+    }
 }
 
 template<int BG, bool OFFSET_ZERO, bool FIRST>
 __device__ __forceinline__ void split_run_iteration(const split_ctx& ctx,
                                                     c2v_split_summary* __restrict__ summ,
                                                     const half2* __restrict__ side,
-                                                    uint32_t s_ring_base)
+                                                    const uint8_t* __restrict__ s_active_rows,
+                                                    int nof_active_rows)
 {
     using G = split_bg<BG>;
-    constexpr int M = G::M;
     const int lane = ctx.lane;
     const int Z = ctx.Z;
     const bool active = ctx.active;
-    // Prime the ring: rows 0 .. DIST-1.
-    #pragma unroll
-    for (int r = 0; r < LDPC_SPLIT_RING_DIST; r++) {
-        split_ring_issue<BG, FIRST>(r, r, ctx, s_ring_base, summ, side);
-    }
-    int slot = 0;
-    int deg = G::core_deg()[0];
-    int edge_off = G::row_ptr()[0];
-    for (int row = 0; row < M; row++) {
-        // Issue row + DIST into the slot that row - 1 released (its barrier has passed), then wait for this row.
-        int next_slot = slot + LDPC_SPLIT_RING_DIST;
-        next_slot -= (next_slot >= LDPC_SPLIT_RING_SLOTS) ? LDPC_SPLIT_RING_SLOTS : 0;
-        split_ring_issue<BG, FIRST>(row + LDPC_SPLIT_RING_DIST, next_slot, ctx, s_ring_base, summ, side);
-        const int next_deg = G::core_deg()[(row + 1 < M) ? (row + 1) : row];
-        const int next_off = G::row_ptr()[(row + 1 < M) ? (row + 1) : row];
-        split_cp_wait<LDPC_SPLIT_RING_DIST>();
 
+    int cur_row = static_cast<int>(s_active_rows[0]);
+    c2v_split_summary cur_old;
+    uint32_t cur_par;
+    split_prefetch_row<BG, FIRST>(cur_row, ctx, summ, side, cur_old, cur_par);
+
+    for (int k = 0; k < nof_active_rows; k++) {
+        c2v_split_summary next_old = {0u, 0u, 0u, 0u};
+        uint32_t next_par = 0x7BFF7BFFu;
+        int next_row = cur_row;
+        if (k + 1 < nof_active_rows) {
+            next_row = static_cast<int>(s_active_rows[k + 1]);
+            split_prefetch_row<BG, FIRST>(next_row, ctx, summ, side, next_old, next_par);
+        }
         if (active) {
-            const uint32_t s_slot = s_ring_base + static_cast<uint32_t>(slot) * split_ring_slot_bytes(Z);
-            c2v_split_summary old = {0u, 0u, 0u, 0u};
-            if constexpr (!FIRST) {
-                const uint4 v = split_lds128(s_slot + static_cast<uint32_t>(lane) * 16u);
-                old.min1 = v.x;
-                old.min2 = v.y;
-                old.sgn_lo = v.z;
-                old.sgn_hi = v.w;
-            }
-            uint32_t par = 0x7BFF7BFFu;
-            if (row >= 4) {
-                par = split_lds32(s_slot + Z * 16u + static_cast<uint32_t>(lane) * 4u);
-                const uint32_t m0 = ((ctx.rcv0 >> (row - 4)) & 1ull) ? 0x0000FFFFu : 0u;
-                const uint32_t m1 = ((ctx.rcv1 >> (row - 4)) & 1ull) ? 0xFFFF0000u : 0u;
-                par &= (m0 | m1);
-            }
-            split_dispatch_row<OFFSET_ZERO, FIRST>(ctx, row >= 4, deg, edge_off, old, par, summ + row * Z + lane);
+            const int deg = G::core_deg()[cur_row];
+            const int edge_off = G::row_ptr()[cur_row];
+            split_dispatch_row<OFFSET_ZERO, FIRST>(ctx, cur_row >= 4, deg, edge_off, cur_old, cur_par,
+                                                   summ + cur_row * Z + lane);
         }
         __syncthreads();
-        deg = next_deg;
-        edge_off = next_off;
-        slot = (slot + 1 >= LDPC_SPLIT_RING_SLOTS) ? 0 : (slot + 1);
+        cur_row = next_row;
+        cur_old = next_old;
+        cur_par = next_par;
     }
-    split_cp_wait<0>();
 }
 
 // HARQ soft-bit export: converts the channel LLRs kept in the pair regions to the host int8 LLR scale and layout
@@ -673,7 +660,7 @@ __global__ void ldpc_split_export_int8_kernel(const uint32_t* __restrict__ regio
 // ZT > 0 compiles the kernel for that lifting size (the dominant Z = 384 keeps compile-time addressing), ZT = 0
 // takes Z at run time.
 template<int BG, bool OFFSET_ZERO, int ZT>
-__global__ void __launch_bounds__(LDPC_SPLIT_MAX_THREADS, 1)
+__global__ void __launch_bounds__(LDPC_SPLIT_MAX_THREADS, 2)
 ldpc_decode_direct_split_kernel(
     const __half* __restrict__ d_rate_matched_llrs,
     __half* __restrict__ d_app,
@@ -717,12 +704,13 @@ ldpc_decode_direct_split_kernel(
 
     __shared__ uint32_t s_crc_partial[2][MAX_WARPS];
     __shared__ uint32_t s_crc_result[2];
+    __shared__ unsigned long long s_row_mask_warp[MAX_WARPS];
+    __shared__ uint8_t s_active_rows[M];
+    __shared__ int s_nof_active_rows;
+    __shared__ uint32_t s_tb_words[2][BG1_KB * LDPC_SPLIT_MAX_Z / 32];
     __shared__ int s_tb_last;
     extern __shared__ __align__(16) char s_dynamic[];
     half2* s_app = reinterpret_cast<half2*>(s_dynamic);
-    uint32_t* s_crcw = reinterpret_cast<uint32_t*>(s_dynamic + split_app_bytes(BG, Z));
-    const uint32_t s_ring_base = static_cast<uint32_t>(
-        __cvta_generic_to_shared(s_dynamic + split_app_bytes(BG, Z) + split_crcw_bytes(BG, Z)));
 
     const int cb0_idx = 2 * blockIdx.x;
     const int cb1_idx = cb0_idx + 1;
@@ -754,33 +742,16 @@ ldpc_decode_direct_split_kernel(
     const unsigned int off1 = cb1_valid ? __ldg(d_rm_offsets + cb1_idx) : 0u;
     unsigned long long rcv0 = 0ull, rcv1 = 0ull;
     uint32_t info0 = 0u, info1 = 0u;
+    const uint32_t* __restrict__ crc_bitw = (crc_type == LDPC_CRC_24B_INTERNAL) ? d_ldpc_crc_bitw_24b
+                                            : (crc_type == LDPC_CRC_24A_INTERNAL) ? d_ldpc_crc_bitw_24a
+                                                                                  : d_ldpc_crc_bitw_16;
     {
-        // Pre-fill: zeros everywhere (punctured and unreceived positions) and the CRC weights.
+        // Pre-fill: zeros everywhere (punctured and unreceived positions).
         uint4* s_app4 = reinterpret_cast<uint4*>(s_app);
         const int app_u4 = split_app_bytes(BG, Z) / 16;
         #pragma unroll 4
         for (int i = tid; i < app_u4; i += nof_threads) {
             s_app4[i] = make_uint4(0u, 0u, 0u, 0u);
-        }
-        if (crc_on) {
-            const uint32_t* __restrict__ W = (crc_type == LDPC_CRC_24B_INTERNAL) ? d_ldpc_crc_bitw_24b
-                                             : (crc_type == LDPC_CRC_24A_INTERNAL) ? d_ldpc_crc_bitw_24a
-                                                                                   : d_ldpc_crc_bitw_16;
-            const uint4* W4 = reinterpret_cast<const uint4*>(W);
-            uint4* s_crcw4 = reinterpret_cast<uint4*>(s_crcw);
-            const int nof_w4 = (total_bits + 3) / 4;
-            constexpr int W_PER_THREAD = (LDPC_CRC_BITW_MAX / 4 + LDPC_SPLIT_MAX_THREADS - 1) / LDPC_SPLIT_MAX_THREADS;
-            uint4 wv[W_PER_THREAD];
-            #pragma unroll
-            for (int j = 0; j < W_PER_THREAD; j++) {
-                const int i = tid + j * nof_threads;
-                wv[j] = (i < nof_w4) ? __ldg(W4 + i) : make_uint4(0u, 0u, 0u, 0u);
-            }
-            #pragma unroll
-            for (int j = 0; j < W_PER_THREAD; j++) {
-                const int i = tid + j * nof_threads;
-                if (i < nof_w4) s_crcw4[i] = wv[j];
-            }
         }
     }
     __syncthreads();
@@ -832,12 +803,39 @@ ldpc_decode_direct_split_kernel(
         }
     }
     {
-        // Information flags of the pair (block-wide OR, which also orders the shared-memory fills).
+        // Compact active rows: rows 0..3 always run; degree-1 row r >= 4 is an exact mathematical no-op whenever
+        // no lane in either CB received its degree-1 parity column (par == 0 across the entire block).
+        unsigned long long warp_rmask = active ? (rcv0 | rcv1) : 0ull;
+        #pragma unroll
+        for (int o = 16; o > 0; o >>= 1) {
+            warp_rmask |= __shfl_xor_sync(0xFFFFFFFFu, warp_rmask, o);
+        }
+        if ((tid & 31) == 0) {
+            s_row_mask_warp[tid >> 5] = warp_rmask;
+        }
+        // Information flags of the pair (block-wide OR, which also orders the shared-memory fills and s_row_mask_warp).
         const int has0 = __syncthreads_or(info0 != 0u);
         const int has1 = __syncthreads_or(info1 != 0u);
-        if (tid == 0 && results.cb_has_info != nullptr) {
-            results.cb_has_info[cb0_idx] = has0;
-            if (cb1_valid) results.cb_has_info[cb1_idx] = has1;
+        if (tid == 0) {
+            if (results.cb_has_info != nullptr) {
+                results.cb_has_info[cb0_idx] = has0;
+                if (cb1_valid) results.cb_has_info[cb1_idx] = has1;
+            }
+            unsigned long long full_rmask = 0ull;
+            for (int w = 0; w < nof_warps; w++) {
+                full_rmask |= s_row_mask_warp[w];
+            }
+            int cnt = 0;
+            s_active_rows[cnt++] = 0;
+            s_active_rows[cnt++] = 1;
+            s_active_rows[cnt++] = 2;
+            s_active_rows[cnt++] = 3;
+            for (int r = 4; r < M; r++) {
+                if ((full_rmask >> (r - 4)) & 1ull) {
+                    s_active_rows[cnt++] = static_cast<uint8_t>(r);
+                }
+            }
+            s_nof_active_rows = cnt;
         }
     }
     // Keep the core columns' channel LLRs next to the side columns in the pair's region, so a failed first
@@ -850,6 +848,8 @@ ldpc_decode_direct_split_kernel(
             region[i] = s_app_u[i];
         }
     }
+    __syncthreads();
+    const int nof_active_rows = s_nof_active_rows;
     LDPC_SPLIT_TRACE(2);
 
     split_ctx ctx;
@@ -867,10 +867,10 @@ ldpc_decode_direct_split_kernel(
     int final_iter = max_iterations;
     for (int iter = 0; iter < max_iterations; iter++) {
         if (iter == 0) {
-            split_run_iteration<BG, OFFSET_ZERO, true>(ctx, summ, side, s_ring_base);
+            split_run_iteration<BG, OFFSET_ZERO, true>(ctx, summ, side, s_active_rows, nof_active_rows);
             LDPC_SPLIT_TRACE(3);
         } else {
-            split_run_iteration<BG, OFFSET_ZERO, false>(ctx, summ, side, s_ring_base);
+            split_run_iteration<BG, OFFSET_ZERO, false>(ctx, summ, side, s_active_rows, nof_active_rows);
         }
 
         // ---- CRC early termination: block-wide XOR of per-bit weights over the hard decisions. ----
@@ -882,9 +882,13 @@ ldpc_decode_direct_split_kernel(
                     const int b = col * Z + lane;
                     if (b < total_bits) {
                         const half2 v = s_app[b];
-                        const uint32_t w = s_crcw[total_bits - 1 - b];
-                        acc0 ^= __hlt(__low2half(v), zero) ? w : 0u;
-                        acc1 ^= __hlt(__high2half(v), zero) ? w : 0u;
+                        const bool bit0 = __hlt(__low2half(v), zero);
+                        const bool bit1 = __hlt(__high2half(v), zero);
+                        if (bit0 || bit1) {
+                            const uint32_t w = __ldg(crc_bitw + (total_bits - 1 - b));
+                            if (bit0) acc0 ^= w;
+                            if (bit1) acc1 ^= w;
+                        }
                     }
                 }
             }
@@ -925,14 +929,7 @@ ldpc_decode_direct_split_kernel(
     // weight load.
     const bool tb_same_len = (L0 == L1);
     uint32_t tb_acc0 = 0u, tb_acc1 = 0u;
-    if (tb_crc_on && !(crc_on && crc_type == LDPC_CRC_24A_INTERNAL)) {
-        // The iterations are over, so the CRC24A weights take the place of the codeblock CRC weights.
-        #pragma unroll 8
-        for (int i = tid; i < Kb * Z; i += nof_threads) {
-            s_crcw[i] = __ldg(d_ldpc_crc_bitw_24a + i);
-        }
-    }
-    __syncthreads();
+    const bool use_shared_tb_words = ((Z & 31) == 0) && (d_tb_output != nullptr);
     {
         uint32_t* output0 = d_output + static_cast<size_t>(cb0_idx) * output_stride;
         uint32_t* output1 = d_output + static_cast<size_t>(cb1_idx) * output_stride;
@@ -945,15 +942,29 @@ ldpc_decode_direct_split_kernel(
                 const half2 v = s_app[flat_bit];
                 const bool bit0 = __hlt(__low2half(v), zero);
                 const bool bit1 = __hlt(__high2half(v), zero);
-                const uint32_t w0 = (flat_bit < L0) ? s_crcw[L0 - 1 - flat_bit] : 0u;
-                const uint32_t w1 = tb_same_len ? w0 : ((flat_bit < L1) ? s_crcw[L1 - 1 - flat_bit] : 0u);
-                tb_acc0 ^= bit0 ? w0 : 0u;
-                tb_acc1 ^= bit1 ? w1 : 0u;
+                if (tb_crc_on) {
+                    if (tb_same_len) {
+                        if ((bit0 || bit1) && (flat_bit < L0)) {
+                            const uint32_t w0 = __ldg(d_ldpc_crc_bitw_24a + (L0 - 1 - flat_bit));
+                            if (bit0) tb_acc0 ^= w0;
+                            if (bit1) tb_acc1 ^= w0;
+                        }
+                    } else {
+                        if (bit0 && (flat_bit < L0)) tb_acc0 ^= __ldg(d_ldpc_crc_bitw_24a + (L0 - 1 - flat_bit));
+                        if (bit1 && (flat_bit < L1)) tb_acc1 ^= __ldg(d_ldpc_crc_bitw_24a + (L1 - 1 - flat_bit));
+                    }
+                }
                 const unsigned int ballot0 = __ballot_sync(0xFFFFFFFFu, bit0 ? 1 : 0);
                 const unsigned int ballot1 = __ballot_sync(0xFFFFFFFFu, bit1 ? 1 : 0);
                 if (((tid & 31) == 0) && (word_idx < output_stride)) {
-                    output0[word_idx] = reverse_bits_within_bytes_u32(ballot0);
-                    if (cb1_valid) output1[word_idx] = reverse_bits_within_bytes_u32(ballot1);
+                    const uint32_t w0_out = reverse_bits_within_bytes_u32(ballot0);
+                    output0[word_idx] = w0_out;
+                    if (use_shared_tb_words) s_tb_words[0][word_idx] = w0_out;
+                    if (cb1_valid) {
+                        const uint32_t w1_out = reverse_bits_within_bytes_u32(ballot1);
+                        output1[word_idx] = w1_out;
+                        if (use_shared_tb_words) s_tb_words[1][word_idx] = w1_out;
+                    }
                 }
             }
         } else {
@@ -974,8 +985,10 @@ ldpc_decode_direct_split_kernel(
                         const uint32_t bit = 1u << msb_first_bit_pos(flat_bit);
                         if (bit0) atomicOr(&output0[word_idx], bit);
                         if (cb1_valid && bit1) atomicOr(&output1[word_idx], bit);
-                        if (bit0 && flat_bit < L0) tb_acc0 ^= s_crcw[L0 - 1 - flat_bit];
-                        if (bit1 && flat_bit < L1) tb_acc1 ^= s_crcw[L1 - 1 - flat_bit];
+                        if (tb_crc_on) {
+                            if (bit0 && flat_bit < L0) tb_acc0 ^= __ldg(d_ldpc_crc_bitw_24a + (L0 - 1 - flat_bit));
+                            if (bit1 && flat_bit < L1) tb_acc1 ^= __ldg(d_ldpc_crc_bitw_24a + (L1 - 1 - flat_bit));
+                        }
                     }
                 }
             }
@@ -1061,7 +1074,7 @@ ldpc_decode_direct_split_kernel(
 
         // Fused TB output: the packed words of each codeblock become a byte run of the TB.
         if (d_tb_output != nullptr) {
-            // The packed words were written above; make them visible block-wide.
+            // Ensure s_tb_words (or output0/output1 for non-multiple-of-32 Z) is visible block-wide.
             __syncthreads();
             LDPC_SPLIT_TRACE(7);
             for (int cb = 0; cb < 2; cb++) {
@@ -1070,7 +1083,9 @@ ldpc_decode_direct_split_kernel(
                 const int tb_offset_bits = cb_idx * tb_cb_info_bits;
                 const int bits_to_copy = min(tb_cb_info_bits, tb_bits - tb_offset_bits);
                 if (bits_to_copy > 0) {
-                    const uint8_t* src = reinterpret_cast<const uint8_t*>(cb ? output1 : output0);
+                    const uint8_t* src = use_shared_tb_words
+                                             ? reinterpret_cast<const uint8_t*>(s_tb_words[cb])
+                                             : reinterpret_cast<const uint8_t*>(cb ? output1 : output0);
                     const int start_byte = tb_offset_bits >> 3;
                     const int nof_bytes = bits_to_copy >> 3;
                     for (int b = tid; b < nof_bytes; b += nof_threads) {

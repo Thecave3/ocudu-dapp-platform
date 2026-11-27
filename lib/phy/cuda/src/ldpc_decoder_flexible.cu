@@ -26,6 +26,7 @@
 #include <cstring>
 #include <cfloat>
 #include <cmath>
+#include <mutex>
 #include <new>
 #include <vector>
 #include "ercheck.cuh"
@@ -6332,22 +6333,20 @@ nr_ldpc_status_t ldpc_decoder_decode_batch_half_from_rate_matched(
                                             (const void*)ldpc_decode_direct_split_kernel<2, false, 0>,
                                             (const void*)ldpc_decode_direct_split_kernel<2, true, 0>};
             static bool split_attr_ok[6] = {false, false, false, false, false, false};
-            static bool split_attr_tried[6] = {false, false, false, false, false, false};
-            if (!split_attr_tried[variant]) {
-                split_attr_tried[variant] = true;
+            static std::once_flag split_attr_once[6];
+            std::call_once(split_attr_once[variant], [&]() {
                 int max_shmem = split_shmem_bytes(bg, LDPC_SPLIT_MAX_Z);
                 if (max_shmem > dec->platform_cfg.max_shmem_per_block) max_shmem = dec->platform_cfg.max_shmem_per_block;
                 cudaError_t attr_err = cudaFuncSetAttribute(
                     split_kernels[variant], cudaFuncAttributeMaxDynamicSharedMemorySize, max_shmem);
                 if (attr_err == cudaSuccess) {
-                    // Prefer the largest shared-memory carveout so the driver does not reconfigure the L1/shared
-                    // split around every launch.
+                    // Prefer the largest shared-memory carveout so 2 blocks/SM fit cleanly on 100 KiB SMs.
                     (void)cudaFuncSetAttribute(split_kernels[variant], cudaFuncAttributePreferredSharedMemoryCarveout,
                                                cudaSharedmemCarveoutMaxShared);
                     split_attr_ok[variant] = true;
                 }
                 (void)cudaGetLastError();
-            }
+            });
             if (split_attr_ok[variant]) {
                 const int threads = split_threads(Z);
                 ldpc_split_results split_results = {nullptr, nullptr, nullptr, nullptr, nullptr, nullptr};
