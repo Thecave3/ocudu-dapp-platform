@@ -6418,18 +6418,24 @@ int ldpc_decoder_get_last_direct_split_export(ldpc_decoder_handle_t handle, cons
     return 1;
 }
 
-nr_ldpc_status_t ldpc_decoder_split_export_int8(ldpc_decoder_handle_t handle, const void* d_region, int nof_cbs,
-                                                int8_t* d_out, cudaStream_t stream)
+nr_ldpc_status_t ldpc_decoder_split_export_int8_range(ldpc_decoder_handle_t handle, const void* d_region, int nof_cbs,
+                                                      int export_per_cb, int8_t* d_out, cudaStream_t stream)
 {
     FlexibleLdpcDecoder* dec = reinterpret_cast<FlexibleLdpcDecoder*>(handle);
     if (dec == nullptr || d_region == nullptr || d_out == nullptr || nof_cbs <= 0) {
         return NR_LDPC_ERROR_INVALID_CONFIG;
     }
     const int per_cb = (dec->N - 2) * dec->Z;
-    constexpr int threads = 256;
-    dim3 grid((per_cb + threads * 4 - 1) / (threads * 4), nof_cbs);
-    // Same received-position arithmetic as the decode kernel's load phase.
+    if (export_per_cb <= 0 || export_per_cb > per_cb) {
+        export_per_cb = per_cb;
+    }
     const int Z = dec->Z;
+    constexpr int threads = 256;
+    const int nof_pairs = (nof_cbs + 1) / 2;
+    const int work_items = (((Z & 3) == 0) && ((export_per_cb & 3) == 0)) ? (export_per_cb >> 2) : export_per_cb;
+    const int blocks_x = (work_items + threads - 1) / threads;
+    dim3 grid(blocks_x > 0 ? blocks_x : 1, nof_pairs);
+    // Same received-position arithmetic as the decode kernel's load phase.
     const int filler_count = dec->config.num_filler_bits;
     const int Kd_cb = dec->config.num_info_bits - 2 * Z;
     const int Ncb_eff = dec->last_direct_N_cb - filler_count;
@@ -6447,8 +6453,18 @@ nr_ldpc_status_t ldpc_decoder_split_export_int8(ldpc_decoder_handle_t handle, co
     ldpc_split_export_int8_kernel<<<grid, threads, 0, stream>>>(static_cast<const uint32_t*>(d_region), nof_cbs,
                                                                 dec->N, split_core_cols(dec->base_graph), Z,
                                                                 1.0f / static_cast<float>(Z), dec->last_direct_rm_lengths,
-                                                                filler_count, Ncb_eff, k0_eff, d_out);
+                                                                filler_count, Ncb_eff, k0_eff, export_per_cb, d_out);
     return (cudaGetLastError() == cudaSuccess) ? NR_LDPC_SUCCESS : NR_LDPC_ERROR_CUDA_FAILED;
+}
+
+nr_ldpc_status_t ldpc_decoder_split_export_int8(ldpc_decoder_handle_t handle, const void* d_region, int nof_cbs,
+                                                int8_t* d_out, cudaStream_t stream)
+{
+    FlexibleLdpcDecoder* dec = reinterpret_cast<FlexibleLdpcDecoder*>(handle);
+    if (dec == nullptr) {
+        return NR_LDPC_ERROR_INVALID_CONFIG;
+    }
+    return ldpc_decoder_split_export_int8_range(handle, d_region, nof_cbs, (dec->N - 2) * dec->Z, d_out, stream);
 }
 
 int ldpc_decoder_split_read_trace(unsigned long long* out, int max_blocks)

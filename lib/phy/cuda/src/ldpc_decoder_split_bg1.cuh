@@ -619,9 +619,19 @@ __device__ __forceinline__ void split_run_iteration(const split_ctx& ctx,
     }
 }
 
+__device__ __forceinline__ uint8_t split_fp16_to_host_i8(uint16_t raw_h)
+{
+    const float v = __half2float(__ushort_as_half(raw_h));
+    const float mag = fabsf(v) * 4.0f + 0.5f;
+    int s = static_cast<int>(fminf(mag, 120.0f));
+    s = (v < 0.0f) ? -s : s;
+    return static_cast<uint8_t>(static_cast<int8_t>(s));
+}
+
 // HARQ soft-bit export: converts the channel LLRs kept in the pair regions to the host int8 LLR scale and layout
-// (per codeblock, N - 2Z values starting after the punctured systematic bits). The conversion matches the host
-// fp16_llr_to_host (value x 4, rounded half away from zero, clipped to +/-LLR_MAX = 120).
+// (per codeblock, first export_per_cb <= (N - 2) * Z values starting after the punctured systematic bits).
+// Processes codeblock pairs so each packed half2 word in `regions` is loaded once for both CB0 and CB1,
+// and uses 16-byte loads / 4-byte packed stores whenever Z and export_per_cb are multiples of 4.
 __global__ void ldpc_split_export_int8_kernel(const uint32_t* __restrict__ regions,
                                               int nof_cbs,
                                               int N,
@@ -632,28 +642,91 @@ __global__ void ldpc_split_export_int8_kernel(const uint32_t* __restrict__ regio
                                               int filler_count,
                                               int Ncb_eff,
                                               int k0_eff,
+                                              int export_per_cb,
                                               int8_t* __restrict__ out)
 {
-    const int per_cb = (N - 2) * Z;
     const int side = N - core;
-    const int cb = blockIdx.y;
-    if (cb >= nof_cbs) return;
-    const uint32_t* region = regions + static_cast<size_t>(cb >> 1) * N * Z;
-    const int shift = (cb & 1) ? 16 : 0;
-    const int E = d_rm_lengths[cb];
-    for (int i = blockIdx.x * blockDim.x + threadIdx.x; i < per_cb; i += blockDim.x * gridDim.x) {
+    const int pair = blockIdx.y;
+    const int cb0 = pair * 2;
+    if (cb0 >= nof_cbs) return;
+    const int cb1 = cb0 + 1;
+    const bool cb1_valid = (cb1 < nof_cbs);
+
+    const uint32_t* region = regions + static_cast<size_t>(pair) * N * Z;
+    const int E0 = d_rm_lengths[cb0];
+    const int E1 = cb1_valid ? d_rm_lengths[cb1] : 0;
+    int8_t* out0 = out + static_cast<size_t>(cb0) * export_per_cb;
+    int8_t* out1 = cb1_valid ? (out + static_cast<size_t>(cb1) * export_per_cb) : nullptr;
+
+    if (((Z & 3) == 0) && ((export_per_cb & 3) == 0)) {
+        const int n4 = export_per_cb >> 2;
+        uint32_t* out0_u32 = reinterpret_cast<uint32_t*>(out0);
+        uint32_t* out1_u32 = reinterpret_cast<uint32_t*>(out1);
+        for (int i4 = blockIdx.x * blockDim.x + threadIdx.x; i4 < n4; i4 += blockDim.x * gridDim.x) {
+            const int i = i4 << 2;
+            const int idx = i + 2 * Z;
+            int col, z;
+            split_divmod_z(idx, Z, inv_Z, col, z);
+            const bool is_side = (col >= core);
+            uint32_t pack0 = 0u;
+            uint32_t pack1 = 0u;
+            if (is_side) {
+                const bool r0_0 = split_received(idx + 0, Z, filler_count, Ncb_eff, k0_eff, E0);
+                const bool r0_1 = split_received(idx + 1, Z, filler_count, Ncb_eff, k0_eff, E0);
+                const bool r0_2 = split_received(idx + 2, Z, filler_count, Ncb_eff, k0_eff, E0);
+                const bool r0_3 = split_received(idx + 3, Z, filler_count, Ncb_eff, k0_eff, E0);
+                const bool r1_0 = cb1_valid && split_received(idx + 0, Z, filler_count, Ncb_eff, k0_eff, E1);
+                const bool r1_1 = cb1_valid && split_received(idx + 1, Z, filler_count, Ncb_eff, k0_eff, E1);
+                const bool r1_2 = cb1_valid && split_received(idx + 2, Z, filler_count, Ncb_eff, k0_eff, E1);
+                const bool r1_3 = cb1_valid && split_received(idx + 3, Z, filler_count, Ncb_eff, k0_eff, E1);
+                if (r0_0 || r0_1 || r0_2 || r0_3 || r1_0 || r1_1 || r1_2 || r1_3) {
+                    const uint4 v = *reinterpret_cast<const uint4*>(region + (col - core) * Z + z);
+                    pack0 = (r0_0 ? static_cast<uint32_t>(split_fp16_to_host_i8(static_cast<uint16_t>(v.x))) : 0u) |
+                            ((r0_1 ? static_cast<uint32_t>(split_fp16_to_host_i8(static_cast<uint16_t>(v.y))) : 0u) << 8) |
+                            ((r0_2 ? static_cast<uint32_t>(split_fp16_to_host_i8(static_cast<uint16_t>(v.z))) : 0u) << 16) |
+                            ((r0_3 ? static_cast<uint32_t>(split_fp16_to_host_i8(static_cast<uint16_t>(v.w))) : 0u) << 24);
+                    if (cb1_valid) {
+                        pack1 = (r1_0 ? static_cast<uint32_t>(split_fp16_to_host_i8(static_cast<uint16_t>(v.x >> 16))) : 0u) |
+                                ((r1_1 ? static_cast<uint32_t>(split_fp16_to_host_i8(static_cast<uint16_t>(v.y >> 16))) : 0u) << 8) |
+                                ((r1_2 ? static_cast<uint32_t>(split_fp16_to_host_i8(static_cast<uint16_t>(v.z >> 16))) : 0u) << 16) |
+                                ((r1_3 ? static_cast<uint32_t>(split_fp16_to_host_i8(static_cast<uint16_t>(v.w >> 16))) : 0u) << 24);
+                    }
+                }
+            } else {
+                const uint4 v = *reinterpret_cast<const uint4*>(region + (side + col) * Z + z);
+                pack0 = static_cast<uint32_t>(split_fp16_to_host_i8(static_cast<uint16_t>(v.x))) |
+                        (static_cast<uint32_t>(split_fp16_to_host_i8(static_cast<uint16_t>(v.y))) << 8) |
+                        (static_cast<uint32_t>(split_fp16_to_host_i8(static_cast<uint16_t>(v.z))) << 16) |
+                        (static_cast<uint32_t>(split_fp16_to_host_i8(static_cast<uint16_t>(v.w))) << 24);
+                if (cb1_valid) {
+                    pack1 = static_cast<uint32_t>(split_fp16_to_host_i8(static_cast<uint16_t>(v.x >> 16))) |
+                            (static_cast<uint32_t>(split_fp16_to_host_i8(static_cast<uint16_t>(v.y >> 16))) << 8) |
+                            (static_cast<uint32_t>(split_fp16_to_host_i8(static_cast<uint16_t>(v.z >> 16))) << 16) |
+                            (static_cast<uint32_t>(split_fp16_to_host_i8(static_cast<uint16_t>(v.w >> 16))) << 24);
+                }
+            }
+            out0_u32[i4] = pack0;
+            if (cb1_valid) {
+                out1_u32[i4] = pack1;
+            }
+        }
+        return;
+    }
+
+    for (int i = blockIdx.x * blockDim.x + threadIdx.x; i < export_per_cb; i += blockDim.x * gridDim.x) {
         const int idx = i + 2 * Z;
         int col, z;
         split_divmod_z(idx, Z, inv_Z, col, z);
         const int stored = (col < core) ? (side + col) : (col - core);
-        // Side columns are never zero-filled: unreceived positions read as zero here.
-        uint32_t raw = region[stored * Z + z] >> shift;
-        if (col >= core && !split_received(idx, Z, filler_count, Ncb_eff, k0_eff, E)) raw = 0u;
-        const float v = __half2float(__ushort_as_half(static_cast<unsigned short>(raw)));
-        const float mag = fabsf(v) * 4.0f + 0.5f;
-        int s = static_cast<int>(fminf(mag, 120.0f));
-        s = (v < 0.0f) ? -s : s;
-        out[static_cast<size_t>(cb) * per_cb + i] = static_cast<int8_t>(s);
+        const uint32_t raw_pair = region[stored * Z + z];
+        uint16_t r0 = static_cast<uint16_t>(raw_pair & 0xFFFFu);
+        if (col >= core && !split_received(idx, Z, filler_count, Ncb_eff, k0_eff, E0)) r0 = 0u;
+        out0[i] = static_cast<int8_t>(split_fp16_to_host_i8(r0));
+        if (cb1_valid) {
+            uint16_t r1 = static_cast<uint16_t>(raw_pair >> 16);
+            if (col >= core && !split_received(idx, Z, filler_count, Ncb_eff, k0_eff, E1)) r1 = 0u;
+            out1[i] = static_cast<int8_t>(split_fp16_to_host_i8(r1));
+        }
     }
 }
 

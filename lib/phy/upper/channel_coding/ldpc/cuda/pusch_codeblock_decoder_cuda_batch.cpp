@@ -344,11 +344,33 @@ pusch_codeblock_decoder_cuda_batch::pusch_codeblock_decoder_cuda_batch(
   }
 
   // Staging of the HARQ soft-bit export of the fused kernel: int8 per codeblock, converted on the device.
+  // On integrated/coherent unified memory GPUs (GB10, GH200), map pinned host memory directly into the GPU address
+  // space so the export kernel writes coalesced 32-bit words straight to host-visible memory without an extra D2H copy.
   {
     const size_t export_bytes = static_cast<size_t>(MAX_BATCH_SIZE) * 66U * 384U;
-    cuda_status               = cudaMalloc(&d_export_i8_, export_bytes);
-    if (cuda_status == cudaSuccess) {
-      cuda_status = cudaMallocHost(&h_export_i8_, export_bytes);
+    int          cur_dev = 0, integrated = 0, direct_managed = 0, can_map = 0;
+    (void)cudaGetDevice(&cur_dev);
+    (void)cudaDeviceGetAttribute(&integrated, cudaDevAttrIntegrated, cur_dev);
+    (void)cudaDeviceGetAttribute(&direct_managed, cudaDevAttrDirectManagedMemAccessFromHost, cur_dev);
+    (void)cudaDeviceGetAttribute(&can_map, cudaDevAttrCanMapHostMemory, cur_dev);
+    if ((integrated != 0 || direct_managed != 0) && can_map != 0) {
+      cuda_status = cudaHostAlloc(&h_export_i8_, export_bytes, cudaHostAllocMapped);
+      if (cuda_status == cudaSuccess) {
+        cuda_status = cudaHostGetDevicePointer(&d_export_i8_, h_export_i8_, 0);
+        if (cuda_status == cudaSuccess) {
+          export_direct_host_ = true;
+        } else {
+          cudaFreeHost(h_export_i8_);
+          h_export_i8_ = nullptr;
+          d_export_i8_ = nullptr;
+        }
+      }
+    }
+    if (!export_direct_host_) {
+      cuda_status = cudaMalloc(&d_export_i8_, export_bytes);
+      if (cuda_status == cudaSuccess) {
+        cuda_status = cudaMallocHost(&h_export_i8_, export_bytes);
+      }
     }
     ocudu_assert(cuda_status == cudaSuccess, "Failed to allocate soft-bit export staging: {}", cudaGetErrorString(cuda_status));
   }
@@ -574,7 +596,7 @@ pusch_codeblock_decoder_cuda_batch::~pusch_codeblock_decoder_cuda_batch()
   if (h_export_i8_) {
     cudaFreeHost(h_export_i8_);
   }
-  if (d_export_i8_) {
+  if (d_export_i8_ && !export_direct_host_) {
     cudaFree(d_export_i8_);
   }
 }
@@ -1090,17 +1112,24 @@ bool pusch_codeblock_decoder_cuda_batch::export_pair_layout_softbits(const resid
       h_export_i8_ == nullptr || state.nof_cbs > MAX_BATCH_SIZE || per_cb > 66U * 384U) {
     return false;
   }
-  if (ldpc_decoder_split_export_int8(
-          decoder_handle_, state.d_pair_region, static_cast<int>(state.nof_cbs), d_export_i8_, state.stream) !=
-      NR_LDPC_SUCCESS) {
+  const unsigned export_per_cb =
+      (state.export_per_cb > 0U && state.export_per_cb < per_cb) ? state.export_per_cb : per_cb;
+  if (ldpc_decoder_split_export_int8_range(decoder_handle_,
+                                           state.d_pair_region,
+                                           static_cast<int>(state.nof_cbs),
+                                           static_cast<int>(export_per_cb),
+                                           d_export_i8_,
+                                           state.stream) != NR_LDPC_SUCCESS) {
     static_cast<void>(cudaGetLastError());
     return false;
   }
-  const size_t total       = static_cast<size_t>(state.nof_cbs) * per_cb;
-  cudaError_t  cuda_status = cudaMemcpyAsync(h_export_i8_, d_export_i8_, total, cudaMemcpyDeviceToHost, state.stream);
-  if (cuda_status != cudaSuccess) {
-    static_cast<void>(cudaGetLastError());
-    return false;
+  if (!export_direct_host_) {
+    const size_t total       = static_cast<size_t>(state.nof_cbs) * export_per_cb;
+    cudaError_t  cuda_status = cudaMemcpyAsync(h_export_i8_, d_export_i8_, total, cudaMemcpyDeviceToHost, state.stream);
+    if (cuda_status != cudaSuccess) {
+      static_cast<void>(cudaGetLastError());
+      return false;
+    }
   }
   if (!check_gpu_wait(cuda_stream_wait_bounded(state.stream), state.stream, "pair-layout soft-bit export")) {
     return false;
@@ -1108,10 +1137,12 @@ bool pusch_codeblock_decoder_cuda_batch::export_pair_layout_softbits(const resid
   static_assert(sizeof(log_likelihood_ratio) == sizeof(int8_t), "LLR must be a byte");
   for (unsigned cb = 0; cb != state.nof_cbs; ++cb) {
     span<log_likelihood_ratio> rm_buffer = rm_buffers[cb];
-    const unsigned             count     = std::min<unsigned>(rm_buffer.size(), per_cb);
-    std::memcpy(reinterpret_cast<int8_t*>(rm_buffer.data()), h_export_i8_ + static_cast<size_t>(cb) * per_cb, count);
+    const unsigned             count     = std::min<unsigned>(rm_buffer.size(), export_per_cb);
+    std::memcpy(reinterpret_cast<int8_t*>(rm_buffer.data()),
+                h_export_i8_ + static_cast<size_t>(cb) * export_per_cb,
+                count);
     if (count < rm_buffer.size()) {
-      std::fill(rm_buffer.begin() + count, rm_buffer.end(), log_likelihood_ratio(0));
+      std::memset(reinterpret_cast<int8_t*>(rm_buffer.data()) + count, 0, rm_buffer.size() - count);
     }
   }
   return true;
@@ -2006,14 +2037,26 @@ pusch_codeblock_decoder_cuda_batch::tb_decode_result pusch_codeblock_decoder_cud
   const void* d_pair_region = nullptr;
   const bool  pair_export =
       direct_rm_ldpc_path && (ldpc_decoder_get_last_direct_split_export(decoder_handle_, &d_pair_region) != 0);
+  unsigned export_per_cb = (llr_stride_ > 2U * lifting_size) ? (llr_stride_ - 2U * lifting_size) : 0U;
+  if (pair_export && tb_common.rv == 0U && export_per_cb > 0U) {
+    unsigned max_E = 0U;
+    for (unsigned cb_idx = 0; cb_idx != nof_cbs; ++cb_idx) {
+      max_E = std::max(max_E, cb_specific[cb_idx].rm_length);
+    }
+    const unsigned sys_non_punct = (bg_K - 2U) * lifting_size;
+    const unsigned max_written   = std::max(sys_non_punct, max_E + cb_specific[0].nof_filler_bits);
+    const unsigned aligned       = (max_written + 3U) & ~3U;
+    export_per_cb                = std::min(export_per_cb, aligned);
+  }
   resident_export_.valid         = !direct_rm_ldpc_path || pair_export;
   resident_export_.pair_layout   = pair_export;
   resident_export_.d_pair_region = d_pair_region;
+  resident_export_.export_per_cb = export_per_cb;
   resident_export_.buffer        = buf_idx;
-  resident_export_.stream       = stream;
-  resident_export_.lifting_size = lifting_size;
-  resident_export_.stride       = llr_stride_;
-  resident_export_.nof_cbs      = nof_cbs;
+  resident_export_.stream        = stream;
+  resident_export_.lifting_size  = lifting_size;
+  resident_export_.stride        = llr_stride_;
+  resident_export_.nof_cbs       = nof_cbs;
 
   // Get actual average iterations from the decoder.
   auto  avg_iters_start = timing_enabled_ ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};

@@ -293,6 +293,8 @@ private:
     bool pair_layout = false;
     /// Device pointer of pair 0's region when \c pair_layout is set.
     const void* d_pair_region = nullptr;
+    /// Maximum soft bits per codeblock that may be non-zero in the pair-layout export (0 => full (N-2)*Z).
+    unsigned export_per_cb = 0;
   };
   resident_export_state resident_export_;
 
@@ -300,8 +302,11 @@ private:
   bool export_pair_layout_softbits(const resident_export_state& state, span<span<log_likelihood_ratio>> rm_buffers);
 
   /// Device and pinned host staging of the int8 soft bits exported from the fused kernel (66*Z bytes per codeblock).
-  int8_t* d_export_i8_ = nullptr;
-  int8_t* h_export_i8_ = nullptr;
+  /// On integrated/coherent unified memory GPUs (GB10, GH200), d_export_i8_ aliases mapped h_export_i8_ directly
+  /// to eliminate the D2H copy.
+  int8_t* d_export_i8_        = nullptr;
+  int8_t* h_export_i8_        = nullptr;
+  bool    export_direct_host_ = false;
 
   /// Host staging for exported fp16 dematched LLRs.
   cuda_pinned_host_buffer<uint16_t> h_export_half_;

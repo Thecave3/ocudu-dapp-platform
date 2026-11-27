@@ -2904,6 +2904,14 @@ nr_ldpc_status_t pusch_e2e_process_full_gpu_optimized_mimo_half(
                                max_pilot_prb <= precomputed_max_prb &&
                                handle->d_dmrs_pilot_bits;
 
+    const size_t mimo_accum_reset_bytes =
+        2 * sizeof(float) + 2 * sizeof(unsigned int) + 6 * sizeof(float) +
+        8 * sizeof(float) + sizeof(unsigned int);
+    static const bool enable_mimo_csi_metrics =
+        !pusch_e2e_env_flag_disabled("OCUDU_PUSCH_MIMO_CSI_METRICS");
+    const bool compute_mimo_csi =
+        enable_mimo_csi_metrics && handle->d_sinr_epre_result && handle->d_ta_cfo_accum && cfg.scs_khz > 0;
+
     uint32_t* d_pilot_bits_for_slot = nullptr;
     int words_per_dmrs_sym_stride = 0;
     if (can_use_precomputed) {
@@ -2913,9 +2921,14 @@ nr_ldpc_status_t pusch_e2e_process_full_gpu_optimized_mimo_half(
         int gather_threads = ((words_per_dmrs_sym_stride + 31) / 32) * 32;
         if (gather_threads < 32) gather_threads = 32;
         if (fused_prologue) {
-            launch_kernel_gather_dmrs_pilot_bits_reset(nof_dmrs_symbols, gather_threads, 0, stream,
+            launch_kernel_gather_dmrs_pilot_bits_reset(
+                nof_dmrs_symbols, gather_threads, 0, stream,
                 handle->d_dmrs_pilot_bits, slot_base, handle->d_dmrs_indices, words_per_dmrs_sym_stride,
-                handle->d_sinr_epre_result);
+                handle->d_sinr_epre_result,
+                reinterpret_cast<uint32_t*>(handle->d_eq_noise_var_sum),
+                static_cast<int>(mimo_accum_reset_bytes / sizeof(uint32_t)),
+                compute_mimo_csi ? reinterpret_cast<uint32_t*>(handle->d_sinr_rsrp_accum) : nullptr,
+                compute_mimo_csi ? MAX_PORTS : 0);
         } else {
             launch_kernel_gather_dmrs_pilot_bits(nof_dmrs_symbols, gather_threads, 0, stream,
                 handle->d_dmrs_pilot_bits, slot_base, handle->d_dmrs_indices, words_per_dmrs_sym_stride);
@@ -2939,18 +2952,10 @@ nr_ldpc_status_t pusch_e2e_process_full_gpu_optimized_mimo_half(
         if (est_status != NR_LDPC_SUCCESS) return est_status;
     }
 
-    /* Reset the contiguous MIMO accumulator tail once:
-     * eq SINR sum/count, EVM sum/count, TA/CFO accum, CV noise accum, CV done counter.
-     * d_noise_vars is fully overwritten by kernel_mimo_dmrs_residual_noise_variance. */
-    const size_t mimo_accum_reset_bytes =
-        2 * sizeof(float) + 2 * sizeof(unsigned int) + 6 * sizeof(float) +
-        8 * sizeof(float) + sizeof(unsigned int);
-    cudaMemsetAsync(handle->d_eq_noise_var_sum, 0, mimo_accum_reset_bytes, stream);
+    if (!fused_prologue) {
+        cudaMemsetAsync(handle->d_eq_noise_var_sum, 0, mimo_accum_reset_bytes, stream);
+    }
 
-    static const bool enable_mimo_csi_metrics =
-        !pusch_e2e_env_flag_disabled("OCUDU_PUSCH_MIMO_CSI_METRICS");
-    const bool compute_mimo_csi =
-        enable_mimo_csi_metrics && handle->d_sinr_epre_result && handle->d_ta_cfo_accum && cfg.scs_khz > 0;
     const float* mimo_cfo_ptr =
         (compute_mimo_csi && cfg.compensate_cfo && nof_dmrs_symbols >= 2) ? (handle->d_sinr_epre_result + 4) : nullptr;
     static const bool enable_mimo_cfo_phasors =
@@ -2986,18 +2991,19 @@ nr_ldpc_status_t pusch_e2e_process_full_gpu_optimized_mimo_half(
         int pilots_per_prb_csi = dmrs_get_re_per_prb(cfg.dmrs_type);
         int total_pilots_csi = cfg.nof_prb * pilots_per_prb_csi;
         int csi_threads = 256;
-        /* One thread per (pilot, port) pair. */
+        /* One thread per (port, pilot) pair. */
         int csi_blocks = (total_pilots_csi * cfg.nof_rx_ports + csi_threads - 1) / csi_threads;
         if (csi_blocks < 1) {
             csi_blocks = 1;
         }
-        {
-            unsigned forced = pusch_e2e_env_unsigned("OCUDU_PUSCH_MIMO_CSI_BLOCKS", 0);
-            if (forced > 0) {
-                csi_blocks = (int)forced;
-            }
+        static const unsigned forced_csi_blocks =
+            pusch_e2e_env_unsigned("OCUDU_PUSCH_MIMO_CSI_BLOCKS", 0);
+        if (forced_csi_blocks > 0) {
+            csi_blocks = (int)forced_csi_blocks;
         }
-        cudaMemsetAsync(handle->d_sinr_rsrp_accum, 0, MAX_PORTS * sizeof(float), stream);
+        if (!fused_prologue) {
+            cudaMemsetAsync(handle->d_sinr_rsrp_accum, 0, MAX_PORTS * sizeof(float), stream);
+        }
         launch_kernel_compute_mimo_csi_from_estimates(csi_blocks,
                                                       csi_threads,
                                                       0,

@@ -2958,7 +2958,7 @@ void pusch_demodulator_gpu_impl::process_gpu_e2e(pusch_codeword_buffer&         
     }
     us_post = us_since(t_post0);
     // Host wall breakdown for the resident async path (kernels still in flight).
-    ocudulog::fetch_basic_logger("PHY").info(
+    ocudulog::fetch_basic_logger("PHY").debug(
         "PUSCH demod phase rnti=0x{:x} prep={:.1f}us cfg={:.1f}us(kind={}) h2d={:.1f}us eq={:.1f}us "
         "post={:.1f}us total={:.1f}us transform_precoding={} direct_grid={} re_idx_cached={} compact={}",
         static_cast<unsigned>(config.rnti),

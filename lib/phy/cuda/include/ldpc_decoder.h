@@ -346,6 +346,15 @@ nr_ldpc_status_t ldpc_decoder_split_export_int8(ldpc_decoder_handle_t handle, co
                                                 int8_t* d_out, cudaStream_t stream);
 
 /**
+ * @brief Like ldpc_decoder_split_export_int8(), but exports only the first @p export_per_cb soft bits per codeblock.
+ *
+ * Callers may pass export_per_cb < (N-2)*Z when positions >= export_per_cb are known to be unreceived (zero),
+ * writing contiguous blocks of @p export_per_cb bytes per codeblock into @p d_out.
+ */
+nr_ldpc_status_t ldpc_decoder_split_export_int8_range(ldpc_decoder_handle_t handle, const void* d_region, int nof_cbs,
+                                                      int export_per_cb, int8_t* d_out, cudaStream_t stream);
+
+/**
  * @brief Get CRC results on host
  *
  * Copies CRC results from device to host and returns pointer to host buffer.

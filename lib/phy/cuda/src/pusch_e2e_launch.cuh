@@ -95,7 +95,7 @@ void launch_kernel_mimo_dmrs_residual_noise_variance(dim3         grid,
 void launch_kernel_mimo_fd_smoothing_fp16(dim3 grid, dim3 block, size_t shmem, cudaStream_t stream, __half2* __restrict__ d_estimates, int nof_prb, int nof_ports, int nof_layers, int nof_dmrs_symbols, int dmrs_type);
 void launch_kernel_mimo_fd_smoothing_fp16_wide(cudaStream_t stream, __half2* __restrict__ d_estimates, int nof_prb, int nof_ports, int nof_layers, int nof_dmrs_symbols, int dmrs_type);
 void launch_kernel_mimo_fd_mean_smoothing_fp16(cudaStream_t stream, __half2* __restrict__ d_estimates, int nof_prb, int nof_ports, int nof_layers, int nof_dmrs_symbols, int dmrs_type);
-void launch_kernel_gather_dmrs_pilot_bits_reset(dim3 grid, dim3 block, size_t shmem, cudaStream_t stream, uint32_t* __restrict__ d_dst, const uint32_t* __restrict__ d_src, const int* __restrict__ d_symbol_indices, int words_per_sym, float* __restrict__ d_sinr_epre_result);
+void launch_kernel_gather_dmrs_pilot_bits_reset(dim3 grid, dim3 block, size_t shmem, cudaStream_t stream, uint32_t* __restrict__ d_dst, const uint32_t* __restrict__ d_src, const int* __restrict__ d_symbol_indices, int words_per_sym, float* __restrict__ d_sinr_epre_result, uint32_t* __restrict__ d_zero1 = nullptr, int zero1_words = 0, uint32_t* __restrict__ d_zero2 = nullptr, int zero2_words = 0);
 void launch_kernel_mimo_dmrs_residual_noise_variance_wide(cudaStream_t stream,
                                                           const unsigned int* __restrict__ d_grid_cbf16,
                                                           const uint32_t* __restrict__ d_dmrs_pilot_bits,
