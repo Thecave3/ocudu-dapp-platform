@@ -1105,29 +1105,57 @@ __device__ __forceinline__ void pdsch_fused_symbol_i8(const uint32_t* __restrict
     }
 
     uint32_t scrambled_bits = 0;
-    int K = bits_this_cb / Q_M;
+    const int K = bits_this_cb / Q_M;
+    const int effective_len = N_cb - F;
+    const int conceptual_k0 = (k0 < Kd) ? k0 : (k0 - F);
+    const int K_mod = (K >= effective_len) ? (K % effective_len) : K;
+    const uint32_t* __restrict__ cb_encoded = d_encoded + static_cast<size_t>(cb_idx) * encoded_stride;
 
-    #pragma unroll
-    for (int b = 0; b < Q_M; b++) {
-        int bit_in_cb = local_base + b;
-        int j = bit_in_cb / Q_M;
-        int i = bit_in_cb % Q_M;
-        int rm_bit_in_cb = i * K + j;
+    if ((local_base % Q_M) == 0) {
+        const int j = local_base / Q_M;
+        int cpos = conceptual_k0 + j;
+        if (cpos >= effective_len) {
+            cpos %= effective_len;
+        }
+        #pragma unroll
+        for (int b = 0; b < Q_M; b++) {
+            const int cb_pos = (cpos >= Kd) ? (cpos + F) : cpos;
+            const int enc_pos = cb_pos + puncture_offset;
+            const int in_word = enc_pos >> 5;
+            const int bit_in_word = enc_pos & 31;
+            const int in_bit_pos = (bit_in_word & ~7) + (7 - (bit_in_word & 7));
 
-        int cb_pos = fused_rate_match_index(rm_bit_in_cb, Kd, F, k0, N_cb);
-        int enc_pos = cb_pos + puncture_offset;
+            const uint32_t encoded_word = __ldg(cb_encoded + in_word);
+            const uint32_t bit = (encoded_word >> in_bit_pos) & 1u;
+            const uint32_t scr_bit = pdsch_read_scramble_bit(d_scramble_seq, out_bit_base + b);
+            scrambled_bits |= ((bit ^ scr_bit) << b);
 
-        int in_word = enc_pos / 32;
-        int bit_in_word = enc_pos % 32;
-        int byte_in_word = bit_in_word / 8;
-        int bit_in_byte = 7 - (bit_in_word % 8);
-        int in_bit_pos = byte_in_word * 8 + bit_in_byte;
+            cpos += K_mod;
+            if (cpos >= effective_len) {
+                cpos -= effective_len;
+            }
+        }
+    } else {
+        #pragma unroll
+        for (int b = 0; b < Q_M; b++) {
+            int bit_in_cb = local_base + b;
+            int j = bit_in_cb / Q_M;
+            int i = bit_in_cb % Q_M;
+            int rm_bit_in_cb = i * K + j;
 
-        uint32_t encoded_word = d_encoded[cb_idx * encoded_stride + in_word];
-        uint32_t bit = (encoded_word >> in_bit_pos) & 1u;
-        uint32_t scr_bit = pdsch_read_scramble_bit(d_scramble_seq, out_bit_base + b);
+            int cb_pos = fused_rate_match_index(rm_bit_in_cb, Kd, F, k0, N_cb);
+            int enc_pos = cb_pos + puncture_offset;
 
-        scrambled_bits |= ((bit ^ scr_bit) << b);
+            int in_word = enc_pos >> 5;
+            int bit_in_word = enc_pos & 31;
+            int in_bit_pos = (bit_in_word & ~7) + (7 - (bit_in_word & 7));
+
+            uint32_t encoded_word = __ldg(cb_encoded + in_word);
+            uint32_t bit = (encoded_word >> in_bit_pos) & 1u;
+            uint32_t scr_bit = pdsch_read_scramble_bit(d_scramble_seq, out_bit_base + b);
+
+            scrambled_bits |= ((bit ^ scr_bit) << b);
+        }
     }
 
     pdsch_modulate_i8(scrambled_bits, Q_M, real_i8, imag_i8);
@@ -1174,18 +1202,16 @@ __global__ void __launch_bounds__(256, 4) fused_rm_interleave_scramble_precomput
                                encoded_stride, nof_short, E_short, E_long, real_i8, imag_i8);
     uint16_t real_bf16 = pdsch_float_to_bf16_bits(static_cast<float>(real_i8) * weight_real);
     uint16_t imag_bf16 = pdsch_float_to_bf16_bits(static_cast<float>(imag_i8) * weight_real);
+    uint32_t packed_bf16 = static_cast<uint32_t>(real_bf16) | (static_cast<uint32_t>(imag_bf16) << 16U);
     uint32_t re_offset = d_re_offsets[i_re];
+    uint32_t* __restrict__ d_grid_u32 = reinterpret_cast<uint32_t*>(d_grid_bf16);
 
     if (nof_layers == 1) {
         for (int i_port = 0; i_port != nof_ports; ++i_port) {
-            int out_index = 2 * (i_port * nof_grid_re_per_port + static_cast<int>(re_offset));
-            d_grid_bf16[out_index] = real_bf16;
-            d_grid_bf16[out_index + 1] = imag_bf16;
+            d_grid_u32[static_cast<size_t>(i_port) * nof_grid_re_per_port + re_offset] = packed_bf16;
         }
     } else {
-        int out_index = 2 * (i_layer * nof_grid_re_per_port + static_cast<int>(re_offset));
-        d_grid_bf16[out_index] = real_bf16;
-        d_grid_bf16[out_index + 1] = imag_bf16;
+        d_grid_u32[static_cast<size_t>(i_layer) * nof_grid_re_per_port + re_offset] = packed_bf16;
     }
 }
 

@@ -52,9 +52,11 @@ __device__ __forceinline__ void pdsch_precode_re_to_bf16_grid(const float* __res
                 sum_im = __fadd_rn(sum_im, p_im);
             }
         }
-        int out_index = 2 * (i_port * nof_grid_re_per_port + static_cast<int>(re_offset));
-        d_grid_bf16[out_index] = pdsch_precoding_float_to_bf16_bits(sum_re);
-        d_grid_bf16[out_index + 1] = pdsch_precoding_float_to_bf16_bits(sum_im);
+        uint16_t re_bf16 = pdsch_precoding_float_to_bf16_bits(sum_re);
+        uint16_t im_bf16 = pdsch_precoding_float_to_bf16_bits(sum_im);
+        uint32_t packed  = static_cast<uint32_t>(re_bf16) | (static_cast<uint32_t>(im_bf16) << 16U);
+        reinterpret_cast<uint32_t*>(d_grid_bf16)[static_cast<size_t>(i_port) * nof_grid_re_per_port + re_offset] =
+            packed;
     }
 }
 

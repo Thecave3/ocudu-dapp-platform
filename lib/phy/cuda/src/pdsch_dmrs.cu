@@ -126,14 +126,25 @@ __global__ void __launch_bounds__(THREADS) pdsch_dmrs_bf16_grid_kernel(const ocu
 
     // Layers of the group: DM-RS port p belongs to group (p / 2) mod 2 (type 1) or (p / 2) mod 3 (type 2); odd
     // ports alternate the sign in frequency and the upper half of the ports in time (TS 38.211 Tables 7.4.1.1.2-1
-    // and 7.4.1.1.2-2).
-    const int   nof_layers = p.weights.nof_layers;
-    const int   nof_ports  = p.weights.nof_ports;
-    const int   half       = (p.dmrs_type == 1) ? 4 : 6;
-    const float scale      = p.amplitude * 0.70710678118654752f;
+    // and 7.4.1.1.2-2). Check group membership before running the GF(2) Gold jump so inactive CDM groups exit early.
+    const int nof_layers = p.weights.nof_layers;
+    const int nof_ports  = p.weights.nof_ports;
+    unsigned  layer_mask = 0u;
+    for (int l = 0; l < nof_layers; ++l) {
+        const int port       = p.dmrs_ports[l];
+        const int port_group = (p.dmrs_type == 1) ? ((port >> 1) & 1) : ((port >> 1) % 3);
+        if (port_group == group) {
+            layer_mask |= (1u << l);
+        }
+    }
+    if (layer_mask == 0u) {
+        return;
+    }
+
+    const int   half  = (p.dmrs_type == 1) ? 4 : 6;
+    const float scale = p.amplitude * 0.70710678118654752f;
     float       re[PDSCH_PRECODING_MAX_PORTS];
     float       im[PDSCH_PRECODING_MAX_PORTS];
-    bool        any = false;
     #pragma unroll
     for (int q = 0; q < PDSCH_PRECODING_MAX_PORTS; ++q) {
         re[q] = 0.0f;
@@ -145,14 +156,12 @@ __global__ void __launch_bounds__(THREADS) pdsch_dmrs_bf16_grid_kernel(const ocu
     const float r_re = (c0 != 0u) ? -scale : scale;
     const float r_im = (c1 != 0u) ? -scale : scale;
     for (int l = 0; l < nof_layers; ++l) {
-        const int port       = p.dmrs_ports[l];
-        const int port_group = (p.dmrs_type == 1) ? ((port >> 1) & 1) : ((port >> 1) % 3);
-        if (port_group != group) {
+        if (((layer_mask >> l) & 1u) == 0u) {
             continue;
         }
-        any         = true;
-        float sign  = ((port & 1) && (k_prime != 0)) ? -1.0f : 1.0f;
-        sign        = ((port >= half) && (p.l_prime[i_symbol] != 0)) ? -sign : sign;
+        const int   port = p.dmrs_ports[l];
+        float       sign = ((port & 1) && (k_prime != 0)) ? -1.0f : 1.0f;
+        sign             = ((port >= half) && (p.l_prime[i_symbol] != 0)) ? -sign : sign;
         const float x_re = r_re * sign;
         const float x_im = r_im * sign;
         for (int q = 0; q < nof_ports; ++q) {
@@ -162,14 +171,12 @@ __global__ void __launch_bounds__(THREADS) pdsch_dmrs_bf16_grid_kernel(const ocu
             im[q] += w_re * x_im + w_im * x_re;
         }
     }
-    if (!any) {
-        return;
-    }
     const int re_index = p.symbols[i_symbol] * p.nof_subc + crb * SUBCARRIERS_PER_RB + k_rel;
+    uint32_t* d_grid_u32 = reinterpret_cast<uint32_t*>(p.d_grid_bf16);
     for (int q = 0; q < nof_ports; ++q) {
-        uint16_t* out = p.d_grid_bf16 + 2 * (static_cast<size_t>(p.grid_ports[q]) * p.nof_grid_re_per_port + re_index);
-        out[0]        = float_to_bf16_bits(re[q]);
-        out[1]        = float_to_bf16_bits(im[q]);
+        const uint32_t packed = static_cast<uint32_t>(float_to_bf16_bits(re[q])) |
+                                (static_cast<uint32_t>(float_to_bf16_bits(im[q])) << 16u);
+        d_grid_u32[static_cast<size_t>(p.grid_ports[q]) * p.nof_grid_re_per_port + re_index] = packed;
     }
 }
 

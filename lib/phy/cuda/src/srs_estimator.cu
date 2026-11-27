@@ -37,6 +37,7 @@ struct srs_estimator_ctx {
     srs_estimator_config_t config = {};
 
     cuFloatComplex* d_sequences = nullptr;
+    cuFloatComplex* h_sequences = nullptr;
     cuFloatComplex* d_lse = nullptr;
     cuFloatComplex* d_idft = nullptr;
     cuFloatComplex* d_twiddles = nullptr;
@@ -53,11 +54,19 @@ struct srs_estimator_ctx {
     srs_estimator_cf_t* d_received_port0 = nullptr;
     srs_estimator_cf_t* h_received_port0 = nullptr;
 
-    cudaGraph_t     graph = nullptr;
-    cudaGraphExec_t graph_exec = nullptr;
-    const void*     graph_grid_cbf16 = nullptr;
+    static constexpr size_t GRAPH_CACHE_SIZE = 16;
+    struct graph_cache_entry {
+        cudaGraph_t     graph      = nullptr;
+        cudaGraphExec_t graph_exec = nullptr;
+        const void*     grid_cbf16 = nullptr;
+    };
+    graph_cache_entry graph_cache[GRAPH_CACHE_SIZE] = {};
+    size_t            graph_cache_count             = 0;
+    size_t            graph_cache_next_evict        = 0;
+    const void*       last_graph_grid_cbf16         = nullptr;
 
     size_t sequences_capacity = 0;
+    size_t h_sequences_capacity = 0;
     size_t lse_capacity = 0;
     size_t idft_capacity = 0;
     size_t twiddles_capacity = 0;
@@ -188,20 +197,54 @@ bool reserve_device(void** ptr, size_t& capacity, size_t required)
     return true;
 }
 
+bool reserve_host_pinned(void** ptr, size_t& capacity, size_t required)
+{
+    if (required == 0) {
+        return false;
+    }
+    if (required <= capacity) {
+        return true;
+    }
+
+    if (*ptr != nullptr) {
+        cudaFreeHost(*ptr);
+        *ptr = nullptr;
+        capacity = 0;
+    }
+
+    if (cudaHostAlloc(ptr, required, cudaHostAllocDefault) != cudaSuccess) {
+        *ptr = nullptr;
+        return false;
+    }
+
+    capacity = required;
+    return true;
+}
+
+void destroy_graph_entry(srs_estimator_ctx::graph_cache_entry& entry)
+{
+    if (entry.graph_exec != nullptr) {
+        cudaGraphExecDestroy(entry.graph_exec);
+        entry.graph_exec = nullptr;
+    }
+    if (entry.graph != nullptr) {
+        cudaGraphDestroy(entry.graph);
+        entry.graph = nullptr;
+    }
+    entry.grid_cbf16 = nullptr;
+}
+
 void destroy_graph(srs_estimator_ctx* ctx)
 {
     if (ctx == nullptr) {
         return;
     }
-    if (ctx->graph_exec != nullptr) {
-        cudaGraphExecDestroy(ctx->graph_exec);
-        ctx->graph_exec = nullptr;
+    for (size_t i = 0; i != srs_estimator_ctx::GRAPH_CACHE_SIZE; ++i) {
+        destroy_graph_entry(ctx->graph_cache[i]);
     }
-    if (ctx->graph != nullptr) {
-        cudaGraphDestroy(ctx->graph);
-        ctx->graph = nullptr;
-    }
-    ctx->graph_grid_cbf16 = nullptr;
+    ctx->graph_cache_count      = 0;
+    ctx->graph_cache_next_evict = 0;
+    ctx->last_graph_grid_cbf16  = nullptr;
 }
 
 void destroy_vkfft_plan(srs_estimator_ctx* ctx)
@@ -298,6 +341,8 @@ bool ensure_capacity(srs_estimator_ctx* ctx)
 
     return reserve_device(reinterpret_cast<void**>(&ctx->d_sequences), ctx->sequences_capacity,
                           nof_seq * sizeof(cuFloatComplex)) &&
+           reserve_host_pinned(reinterpret_cast<void**>(&ctx->h_sequences), ctx->h_sequences_capacity,
+                               nof_seq * sizeof(cuFloatComplex)) &&
            reserve_device(reinterpret_cast<void**>(&ctx->d_lse), ctx->lse_capacity, nof_lse * sizeof(cuFloatComplex)) &&
            reserve_device(reinterpret_cast<void**>(&ctx->d_idft), ctx->idft_capacity,
                           nof_idft * sizeof(cuFloatComplex)) &&
@@ -1000,6 +1045,7 @@ void srs_estimator_destroy(srs_estimator_handle_t handle)
     destroy_graph(handle);
     destroy_vkfft_plan(handle);
     cudaFree(handle->d_sequences);
+    cudaFreeHost(handle->h_sequences);
     cudaFree(handle->d_lse);
     cudaFree(handle->d_idft);
     cudaFree(handle->d_twiddles);
@@ -1040,9 +1086,11 @@ nr_ldpc_status_t srs_estimator_configure(srs_estimator_handle_t        handle,
     }
 
     size_t nof_sequences = static_cast<size_t>(cfg->nof_tx_ports) * cfg->sequence_length;
+    size_t seq_bytes     = nof_sequences * sizeof(cuFloatComplex);
+    std::memcpy(handle->h_sequences, sequences, seq_bytes);
     cudaError_t err = cudaMemcpyAsync(handle->d_sequences,
-                                      sequences,
-                                      nof_sequences * sizeof(cuFloatComplex),
+                                      handle->h_sequences,
+                                      seq_bytes,
                                       cudaMemcpyHostToDevice,
                                       stream);
     if (err != cudaSuccess) {
@@ -1123,18 +1171,23 @@ nr_ldpc_status_t estimate_auto_ta(srs_estimator_handle_t          handle,
     bool graph_launched = false;
 
     if (uses_windowed_correlation(cfg)) {
-        if ((handle->graph_exec != nullptr) && (handle->graph_grid_cbf16 == d_grid_cbf16)) {
-            if (cudaGraphLaunch(handle->graph_exec, stream) == cudaSuccess) {
-                graph_launched = true;
-            } else {
-                destroy_graph(handle);
+        for (size_t i = 0; i != handle->graph_cache_count; ++i) {
+            auto& entry = handle->graph_cache[i];
+            if ((entry.graph_exec != nullptr) && (entry.grid_cbf16 == d_grid_cbf16)) {
+                if (cudaGraphLaunch(entry.graph_exec, stream) == cudaSuccess) {
+                    handle->last_graph_grid_cbf16 = d_grid_cbf16;
+                    graph_launched = true;
+                } else {
+                    destroy_graph_entry(entry);
+                }
+                break;
             }
         }
 
         if (!graph_launched) {
             std::lock_guard<std::mutex> lock(graph_capture_mutex());
-            destroy_graph(handle);
-            cudaGraph_t captured_graph = nullptr;
+            cudaGraph_t     captured_graph = nullptr;
+            cudaGraphExec_t captured_exec  = nullptr;
             if (cudaStreamBeginCapture(stream, cudaStreamCaptureModeThreadLocal) == cudaSuccess) {
                 nr_ldpc_status_t launch_status = launch_fast_auto_ta_operations(handle, d_grid_cbf16, stream);
                 cudaError_t      copy_status   = cudaMemcpyAsync(handle->h_result,
@@ -1145,13 +1198,24 @@ nr_ldpc_status_t estimate_auto_ta(srs_estimator_handle_t          handle,
                 cudaError_t      capture_status = cudaStreamEndCapture(stream, &captured_graph);
                 if (launch_status == NR_LDPC_SUCCESS && copy_status == cudaSuccess && capture_status == cudaSuccess &&
                     captured_graph != nullptr &&
-                    cudaGraphInstantiate(&handle->graph_exec, captured_graph, nullptr, nullptr, 0) == cudaSuccess) {
-                    handle->graph           = captured_graph;
-                    handle->graph_grid_cbf16 = d_grid_cbf16;
-                    if (cudaGraphLaunch(handle->graph_exec, stream) == cudaSuccess) {
+                    cudaGraphInstantiate(&captured_exec, captured_graph, nullptr, nullptr, 0) == cudaSuccess) {
+                    size_t slot = 0;
+                    if (handle->graph_cache_count < srs_estimator_ctx::GRAPH_CACHE_SIZE) {
+                        slot = handle->graph_cache_count++;
+                    } else {
+                        slot = handle->graph_cache_next_evict;
+                        handle->graph_cache_next_evict =
+                            (handle->graph_cache_next_evict + 1) % srs_estimator_ctx::GRAPH_CACHE_SIZE;
+                        destroy_graph_entry(handle->graph_cache[slot]);
+                    }
+                    handle->graph_cache[slot].graph      = captured_graph;
+                    handle->graph_cache[slot].graph_exec = captured_exec;
+                    handle->graph_cache[slot].grid_cbf16 = d_grid_cbf16;
+                    if (cudaGraphLaunch(captured_exec, stream) == cudaSuccess) {
+                        handle->last_graph_grid_cbf16 = d_grid_cbf16;
                         graph_launched = true;
                     } else {
-                        destroy_graph(handle);
+                        destroy_graph_entry(handle->graph_cache[slot]);
                     }
                 } else if (captured_graph != nullptr) {
                     cudaGraphDestroy(captured_graph);
@@ -1258,7 +1322,7 @@ nr_ldpc_status_t srs_estimator_read_trace(srs_estimator_handle_t handle,
     *trace                               = srs_estimator_trace_t{};
     trace->config                        = cfg;
     trace->twiddles_valid                = handle->twiddles_valid ? 1 : 0;
-    trace->graph_grid_cbf16              = handle->graph_exec != nullptr ? handle->graph_grid_cbf16 : nullptr;
+    trace->graph_grid_cbf16              = handle->last_graph_grid_cbf16;
 
     const int nof_samples = std::min(SRS_ESTIMATOR_TRACE_NOF_SAMPLES, cfg.sequence_length);
     unsigned int grid_words[SRS_ESTIMATOR_TRACE_NOF_SAMPLES] = {};

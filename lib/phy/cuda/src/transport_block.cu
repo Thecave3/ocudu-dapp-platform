@@ -2938,21 +2938,22 @@ __global__ void __launch_bounds__(FUSED_TB_THREADS) fused_tb_encode_z384_kernel(
     }
     __syncthreads();
 
-    // The correction of the last codeword: the sum of the basis codewords of the TB CRC bits that are set. Every
-    // basis word is loaded and masked so the loads overlap instead of waiting on one another.
-    uint32_t* last_out = p.d_encoded + static_cast<size_t>(last_cb) * p.encoded_stride;
-    for (int w = threadIdx.x; w < p.graph.N * ldpc_words::WORDS; w += FUSED_TB_THREADS) {
-        uint32_t basis[FUSED_TB_CORRECTION_CODEWORDS];
-        #pragma unroll
-        for (int j = 0; j < FUSED_TB_CORRECTION_CODEWORDS; ++j) {
-            basis[j] = p.d_correction[j * p.encoded_stride + w];
+    // The correction of the last codeword: XOR only the basis codewords whose TB CRC bit is set
+    // (s_tb_crc is uniform across the entire block, so pruning skips ~50% of global basis loads with zero divergence).
+    const uint32_t crc_bits = s_tb_crc & 0xFFFFFFu;
+    if (crc_bits != 0u) {
+        uint32_t* last_out = p.d_encoded + static_cast<size_t>(last_cb) * p.encoded_stride;
+        for (int w = threadIdx.x; w < p.graph.N * ldpc_words::WORDS; w += FUSED_TB_THREADS) {
+            uint32_t correction = 0u;
+            uint32_t mask       = crc_bits;
+            while (mask != 0u) {
+                const int bit_pos = __ffs(static_cast<int>(mask)) - 1;
+                mask &= (mask - 1u);
+                const int j = 23 - bit_pos;
+                correction ^= __ldg(p.d_correction + j * p.encoded_stride + w);
+            }
+            last_out[w] ^= correction;
         }
-        uint32_t correction = 0;
-        #pragma unroll
-        for (int j = 0; j < FUSED_TB_CORRECTION_CODEWORDS; ++j) {
-            correction ^= (0u - ((s_tb_crc >> (23 - j)) & 1u)) & basis[j];
-        }
-        last_out[w] ^= correction;
     }
 }
 

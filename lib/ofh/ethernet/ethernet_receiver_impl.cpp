@@ -148,6 +148,9 @@ void receiver_impl::receive_loop()
   // Note: token is captured by copy so that a failed defer (which destroys the passed task and its token copy) does not
   // leave it in a moved-from state for the retries.
   while (!executor.defer([this, token]() { receive_loop(); })) {
+    if (OCUDU_UNLIKELY(token.is_stop_requested())) {
+      return;
+    }
     std::this_thread::sleep_for(std::chrono::microseconds(10));
   }
 }
@@ -204,13 +207,6 @@ bool receiver_impl::receive_frame()
                      nof_consecutive_buffer_exhaustions);
     }
     return false;
-  }
-  if (nof_consecutive_buffer_exhaustions != 0) {
-    logger.warning("Ethernet packet reception on the port bound to fd = '{}' recovered after '{}' failed buffer "
-                   "reservation attempts",
-                   socket_fd,
-                   nof_consecutive_buffer_exhaustions);
-    nof_consecutive_buffer_exhaustions = 0;
   }
   if (nof_consecutive_buffer_exhaustions != 0) {
     logger.warning("Ethernet packet reception on the port bound to fd = '{}' recovered after '{}' failed buffer "
