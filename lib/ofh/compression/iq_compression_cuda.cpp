@@ -1707,14 +1707,16 @@ iq_decompression_result iq_compression_cuda::flush_grid_batch_locked()
     return result;
   }
 
-  if (ocudu_ofh_decompress_regions_to_device_grid_async(handle,
-                                                        to_cuda_compression_type(type),
-                                                        grid.get_device_grid_bf16(),
-                                                        regions.data(),
-                                                        regions.size(),
-                                                        batch.data_width,
-                                                        scaling_table.get_decompression_iq_scaling(batch.data_width)) ==
-      0) {
+  void* mirror_grid = grid.get_device_grid_mirror_bf16();
+  if (ocudu_ofh_decompress_regions_to_device_grid_mirrored_async(
+          handle,
+          to_cuda_compression_type(type),
+          grid.get_device_grid_bf16(),
+          mirror_grid,
+          regions.data(),
+          regions.size(),
+          batch.data_width,
+          scaling_table.get_decompression_iq_scaling(batch.data_width)) == 0) {
     (void)ocudu_ofh_compression_synchronize(handle);
     (void)grid.cancel_device_grid_mapping();
     note_acceleration_failure("batched device-grid decompression", handle, false, "resubmitting message by message");
@@ -1724,13 +1726,9 @@ iq_decompression_result iq_compression_cuda::flush_grid_batch_locked()
     return result;
   }
 
-  // Keep the host mirror of the grid (if any) up to date on the same stream; see decompress_to_resource_grid().
-  for (const auto& region : batch.regions) {
-    (void)grid.mirror_device_grid_region(stream,
-                                         region.port,
-                                         batch.symbol,
-                                         region.start_prb * NOF_SUBCARRIERS_PER_RB,
-                                         region.nof_prbs * NOF_SUBCARRIERS_PER_RB);
+  // The fused decompression kernel already mirrored every written RE inline into mirror_grid (if active).
+  if (mirror_grid != nullptr) {
+    grid.mark_device_grid_mapping_mirrored();
   }
 
   if (!grid.on_device_grid_mapping_enqueued(stream)) {

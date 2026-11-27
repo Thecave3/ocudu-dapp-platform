@@ -656,6 +656,10 @@ private:
       return parent.mirror_device_region(stream, port, symbol, first_subc, nof_subc_);
     }
 
+    void* get_device_grid_mirror_bf16() const override { return parent.mirror_dev; }
+
+    void mark_device_grid_mapping_mirrored() override { parent.mark_device_mapping_mirrored(); }
+
     bool supports_owned_device_grid_snapshot() const override { return parent.owned_snapshot_words != 0; }
 
     bool publish_owned_device_grid_snapshot(void* stream) override
@@ -844,8 +848,9 @@ private:
     //   the allocation. Prefetch-to-device is a no-op and must not count —
     //   that lie is what Xid 31'd PUSCH at 0x140000 after a host consumer.
     //   Host copy is the fallback for that slot only.
-    if (host_reads_device_memory_directly || pages_device_resident ||
-        phy_acceleration_env_flag_enabled("OCUDU_CUDA_VISIBLE_GRID_FORCE_DEVICE_READ", false)) {
+    static const bool force_device_read =
+        phy_acceleration_env_flag_enabled("OCUDU_CUDA_VISIBLE_GRID_FORCE_DEVICE_READ", false);
+    if (host_reads_device_memory_directly || pages_device_resident || force_device_read) {
       ++device_read_holds;
       return true;
     }
@@ -1338,6 +1343,14 @@ private:
     }
     std::lock_guard<std::mutex> lock(grid_ready_mutex);
     mirror_coherent = false;
+  }
+
+  void mark_device_mapping_mirrored()
+  {
+    std::lock_guard<std::mutex> lock(grid_ready_mutex);
+    if ((mirror_dev != nullptr) && device_mapping_active) {
+      mapping_mirrored = true;
+    }
   }
 
   /// Mirrors a region of the current device mapping into the host mirror on the producer stream.

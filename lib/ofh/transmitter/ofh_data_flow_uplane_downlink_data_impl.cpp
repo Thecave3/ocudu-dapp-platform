@@ -546,13 +546,41 @@ bool data_flow_uplane_downlink_data_impl::enqueue_section_type_1_messages_slot_r
     unsigned              first_message;
     uplane_message_params params;
   };
-  std::vector<ether::scoped_frame_buffer>     scoped_buffers;
-  std::vector<span<uint8_t>>                  data_buffers;
-  std::vector<span<uint8_t>>                  ofh_buffers;
-  std::vector<span<uint8_t>>                  payloads;
-  std::vector<unsigned>                       up_bytes_written;
-  std::vector<fragment_info>                  fragments;
-  std::vector<device_grid_compression_region> regions;
+  struct slot_regions_scratch {
+    std::vector<ether::scoped_frame_buffer>     scoped_buffers;
+    std::vector<span<uint8_t>>                  data_buffers;
+    std::vector<span<uint8_t>>                  ofh_buffers;
+    std::vector<span<uint8_t>>                  payloads;
+    std::vector<unsigned>                       up_bytes_written;
+    std::vector<fragment_info>                  fragments;
+    std::vector<device_grid_compression_region> regions;
+
+    void clear()
+    {
+      scoped_buffers.clear();
+      data_buffers.clear();
+      ofh_buffers.clear();
+      payloads.clear();
+      up_bytes_written.clear();
+      fragments.clear();
+      regions.clear();
+    }
+  };
+  thread_local slot_regions_scratch scratch;
+  struct scratch_guard {
+    slot_regions_scratch& s;
+    ~scratch_guard() { s.clear(); }
+  };
+  scratch.clear();
+  scratch_guard guard{scratch};
+
+  auto& scoped_buffers   = scratch.scoped_buffers;
+  auto& data_buffers     = scratch.data_buffers;
+  auto& ofh_buffers      = scratch.ofh_buffers;
+  auto& payloads         = scratch.payloads;
+  auto& up_bytes_written = scratch.up_bytes_written;
+  auto& fragments        = scratch.fragments;
+  auto& regions          = scratch.regions;
 
   // Reserve the buffers and build the headers of every fragment of the slot.
   ofh_uplane_fragment_size_calculator prb_fragment_calculator(0, ru_nof_prbs, compr_params);

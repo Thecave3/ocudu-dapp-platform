@@ -145,6 +145,17 @@ int ocudu_ofh_decompress_regions_to_device_grid_async(ocudu_ofh_compression_hand
                                                       unsigned                        data_width,
                                                       float                           iq_scaling);
 
+/// Like ocudu_ofh_decompress_regions_to_device_grid_async(), and when output_mirror_cbf16 is non-null writes
+/// each decompressed RE to the same offset in output_mirror_cbf16 inline (eliminating separate mirror copy launches).
+int ocudu_ofh_decompress_regions_to_device_grid_mirrored_async(ocudu_ofh_compression_handle_t* handle,
+                                                               int                             compression_type,
+                                                               void*                           output_grid_cbf16,
+                                                               void*                           output_mirror_cbf16,
+                                                               const ocudu_ofh_grid_region_t*  regions,
+                                                               unsigned                        nof_regions,
+                                                               unsigned                        data_width,
+                                                               float                           iq_scaling);
+
 int ocudu_ofh_decompress_to_device_prach_buffer_async(ocudu_ofh_compression_handle_t* handle,
                                                       int                             compression_type,
                                                       void*                           output_prach_cbf16,

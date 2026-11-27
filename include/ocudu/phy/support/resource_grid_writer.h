@@ -111,6 +111,13 @@ public:
   /// with each RE represented by two BF16 uint16 words `(real, imag)`.
   virtual void* get_device_grid_bf16() { return nullptr; }
 
+  /// Gets an opaque device pointer to the grid's optional host-readable mirror buffer (same layout as
+  /// get_device_grid_bf16()), or nullptr if no mirror is active. Allows a producer kernel to mirror REs inline.
+  virtual void* get_device_grid_mirror_bf16() const { return nullptr; }
+
+  /// Records that the current device-grid mapping mirrored all its written REs inline (without separate copy launches).
+  virtual void mark_device_grid_mapping_mirrored() {}
+
   /// Prepares the device grid for mapping on an opaque execution stream.
   virtual bool prepare_device_grid_mapping(void*) { return true; }
 
