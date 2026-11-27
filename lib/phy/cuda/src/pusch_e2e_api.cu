@@ -26,8 +26,10 @@
 #include <cmath>
 #include <vector>
 #include <algorithm>
+#include <memory>
 #include <new>
 #include <mutex>
+#include <unordered_map>
 #include <cstring>
 #include <cstdlib>
 #ifdef OCUDU_PHY_CUDA_ENABLE_VKFFT
@@ -648,6 +650,19 @@ nr_ldpc_status_t pusch_e2e_create(pusch_e2e_handle_t* handle)
     return NR_LDPC_SUCCESS;
 }
 
+#ifdef OCUDU_PHY_CUDA_ENABLE_VKFFT
+struct vkfft_deprecoder_binary_cache {
+    std::mutex mtx;
+    std::unordered_map<uint64_t, std::shared_ptr<const std::vector<char>>> images;
+};
+
+static vkfft_deprecoder_binary_cache& get_vkfft_deprecoder_binary_cache()
+{
+    static vkfft_deprecoder_binary_cache cache;
+    return cache;
+}
+#endif
+
 nr_ldpc_status_t pusch_e2e_preplan_transform_deprecoder(pusch_e2e_handle_t handle,
                                                          cudaStream_t stream)
 {
@@ -673,6 +688,8 @@ nr_ldpc_status_t pusch_e2e_preplan_transform_deprecoder(pusch_e2e_handle_t handl
     if (cu_res != CUDA_SUCCESS) {
         return NR_LDPC_ERROR_CUDA_FAILED;
     }
+
+    auto& bin_cache = get_vkfft_deprecoder_binary_cache();
 
     handle->vkfft_stream = stream;
     for (int n = 12; n <= PUSCH_DEPRECODE_MAX_DFT_SIZE; n += 12) {
@@ -707,13 +724,46 @@ nr_ldpc_status_t pusch_e2e_preplan_transform_deprecoder(pusch_e2e_handle_t handl
         configuration.useLUT = 1;
         configuration.aimThreads = 128;
 
+        const uint64_t cache_key =
+            (static_cast<uint64_t>(static_cast<uint32_t>(cuda_device)) << 32) | static_cast<uint32_t>(n);
+        std::shared_ptr<const std::vector<char>> cached_img;
+        {
+            std::lock_guard<std::mutex> lock(bin_cache.mtx);
+            auto it = bin_cache.images.find(cache_key);
+            if (it != bin_cache.images.end()) {
+                cached_img = it->second;
+            }
+        }
+
+        if (cached_img && !cached_img->empty()) {
+            configuration.loadApplicationFromString = 1;
+            configuration.loadApplicationString = const_cast<char*>(cached_img->data());
+        } else {
+            configuration.saveApplicationToString = 1;
+        }
+
         VkFFTResult result = initializeVkFFT(&plan->app, configuration);
+        if (result != VKFFT_SUCCESS && configuration.loadApplicationFromString != 0) {
+            std::memset(&plan->app, 0, sizeof(plan->app));
+            configuration.loadApplicationFromString = 0;
+            configuration.loadApplicationString = nullptr;
+            configuration.saveApplicationToString = 1;
+            result = initializeVkFFT(&plan->app, configuration);
+        }
         if (result != VKFFT_SUCCESS) {
             delete plan;
             if (handle->transform_deprecoder_backend == PUSCH_DEPRECODER_VKFFT) {
                 return NR_LDPC_ERROR_CUDA_FAILED;
             }
             continue;
+        }
+        if (configuration.saveApplicationToString != 0 &&
+            plan->app.saveApplicationString != nullptr &&
+            plan->app.applicationStringSize > 0) {
+            const char* raw = static_cast<const char*>(plan->app.saveApplicationString);
+            auto img = std::make_shared<std::vector<char>>(raw, raw + plan->app.applicationStringSize);
+            std::lock_guard<std::mutex> lock(bin_cache.mtx);
+            bin_cache.images[cache_key] = std::move(img);
         }
         plan->initialized = true;
         handle->vkfft_plans[n] = plan;
