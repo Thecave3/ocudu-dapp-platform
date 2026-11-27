@@ -67,7 +67,9 @@ public:
       channel_equalizer_algorithm_type                 equalizer_algorithm = channel_equalizer_algorithm_type::mmse,
       int                                              nvcuda_device_id    = 0,
       port_channel_estimator_td_interpolation_strategy td_interpolation_strategy =
-          port_channel_estimator_td_interpolation_strategy::average);
+          port_channel_estimator_td_interpolation_strategy::average,
+      port_channel_estimator_fd_smoothing_strategy fd_smoothing_strategy =
+          port_channel_estimator_fd_smoothing_strategy::filter);
 
   /// Destructor - releases CUDA resources.
   ~pusch_demodulator_gpu_impl() override;
@@ -422,7 +424,8 @@ private:
   bool enable_path_tracing_ = false;
 
   /// Time interpolation mode: 0 = average (default), 1 = linear. Set via OCUDU_TIME_INTERP=linear.
-  int time_interp_mode_ = 0;
+  int time_interp_mode_  = 0;
+  int fd_smoothing_mode_ = 0;
 
   /// Noise estimation mode: 0 = cross-validation, 1 = pilot-residual (default). Set via OCUDU_NOISE_MODE=cv.
   int noise_mode_ = 1;
@@ -549,6 +552,7 @@ private:
     int      n_rs_id                     = 0;
     int      compensate_cfo              = 0;
     int      time_interp_mode            = 0;
+    int      fd_smoothing_mode           = 0;
     int      noise_mode                  = 0;
     bool     valid                       = false;
 
@@ -571,6 +575,7 @@ private:
                             int new_n_rs_id,
                             int new_compensate_cfo,
                             int new_time_interp_mode,
+                            int new_fd_smoothing_mode,
                             int new_noise_mode) const
     {
       return valid && nof_prb == new_nof_prb && nof_symbols == new_nof_symbols && nof_rx_ports == new_nof_rx_ports &&
@@ -580,7 +585,8 @@ private:
              nof_cdm_groups_without_data == new_nof_cdm_groups_without_data && scrambling_id == new_scrambling_id &&
              n_scid == new_n_scid && scs_khz == new_scs_khz && use_low_papr_dmrs == new_use_low_papr_dmrs &&
              n_rs_id == new_n_rs_id && compensate_cfo == new_compensate_cfo &&
-             time_interp_mode == new_time_interp_mode && noise_mode == new_noise_mode;
+             time_interp_mode == new_time_interp_mode && fd_smoothing_mode == new_fd_smoothing_mode &&
+             noise_mode == new_noise_mode;
     }
 
     bool data_params_match(uint16_t new_rnti, uint16_t new_n_id, int new_mod_order) const
@@ -607,6 +613,7 @@ private:
                  int      new_n_rs_id,
                  int      new_compensate_cfo,
                  int      new_time_interp_mode,
+                 int      new_fd_smoothing_mode,
                  int      new_noise_mode) const
     {
       return matches_structural(new_nof_prb,
@@ -625,6 +632,7 @@ private:
                                 new_n_rs_id,
                                 new_compensate_cfo,
                                 new_time_interp_mode,
+                                new_fd_smoothing_mode,
                                 new_noise_mode) &&
              data_params_match(new_rnti, new_n_id, new_mod_order);
     }
@@ -648,6 +656,7 @@ private:
                 int      new_n_rs_id,
                 int      new_compensate_cfo,
                 int      new_time_interp_mode,
+                int      new_fd_smoothing_mode,
                 int      new_noise_mode)
     {
       rnti                        = new_rnti;
@@ -669,6 +678,7 @@ private:
       n_rs_id                     = new_n_rs_id;
       compensate_cfo              = new_compensate_cfo;
       time_interp_mode            = new_time_interp_mode;
+      fd_smoothing_mode           = new_fd_smoothing_mode;
       noise_mode                  = new_noise_mode;
       valid                       = true;
     }

@@ -2361,9 +2361,16 @@ nr_ldpc_status_t pusch_e2e_process_full_gpu_optimized(
      * re-interpolates to all 12 subcarriers. Must run before noise
      * estimation so cross-validation sees smoothed estimates.
      * ================================================================ */
-    if (cfg.nof_prb > 1) {
+    if (cfg.fd_smoothing_mode == 0 && cfg.nof_prb > 1) {
         dim3 smooth_grid(cfg.nof_prb, nof_dmrs_symbols);
         launch_kernel_fd_smoothing_fp16(smooth_grid, cfg.nof_rx_ports, 0, stream, 
+            handle->d_estimates_fp16,
+            cfg.nof_prb,
+            cfg.nof_rx_ports,
+            nof_dmrs_symbols,
+            (int)cfg.dmrs_type);
+    } else if (cfg.fd_smoothing_mode == 2) {
+        launch_kernel_fd_mean_smoothing_fp16(stream,
             handle->d_estimates_fp16,
             cfg.nof_prb,
             cfg.nof_rx_ports,
@@ -2682,7 +2689,8 @@ static nr_ldpc_status_t pusch_e2e_mimo_estimate_fused(pusch_e2e_ctx* handle,
                                                       int symbol_stride,
                                                       int words_per_dmrs_sym_stride)
 {
-    return launch_kernel_mimo_lse_smooth_fp16(stream,
+    const int apply_rc_filter = (cfg.fd_smoothing_mode == 0 && cfg.nof_prb > 1) ? 1 : 0;
+    nr_ldpc_status_t st = launch_kernel_mimo_lse_smooth_fp16(stream,
         d_grid_cbf16,
         d_pilot_bits_for_slot,
         handle->d_dmrs_indices,
@@ -2697,7 +2705,21 @@ static nr_ldpc_status_t pusch_e2e_mimo_estimate_fused(pusch_e2e_ctx* handle,
         cfg.dmrs_scaling,
         words_per_dmrs_sym_stride,
         (int)cfg.dmrs_type,
-        (cfg.nof_prb > 1) ? 1 : 0);
+        apply_rc_filter);
+    if (st != NR_LDPC_SUCCESS) {
+        return st;
+    }
+    if (cfg.fd_smoothing_mode == 2) {
+        launch_kernel_mimo_fd_mean_smoothing_fp16(stream,
+            handle->d_estimates_fp16,
+            cfg.nof_prb,
+            cfg.nof_rx_ports,
+            cfg.nof_tx_layers,
+            nof_dmrs_symbols,
+            (int)cfg.dmrs_type);
+        return (cudaGetLastError() == cudaSuccess) ? NR_LDPC_SUCCESS : NR_LDPC_ERROR_CUDA_FAILED;
+    }
+    return NR_LDPC_SUCCESS;
 }
 
 /* The separate LSE and smoothing kernels (OCUDU_MIMO_LSE_FUSED=0, A/B reference). */
@@ -2761,7 +2783,7 @@ static nr_ldpc_status_t pusch_e2e_mimo_estimate_separate(pusch_e2e_ctx* handle,
             (int)cfg.dmrs_type);
     }
 
-    if (cfg.nof_prb > 1) {
+    if (cfg.fd_smoothing_mode == 0 && cfg.nof_prb > 1) {
         /* Wide-block smoothing variant (same arithmetic, efficient thread mapping).
          * Enabled by default; set OCUDU_MIMO_FD_SMOOTH_OPT=0 to fall back for A/B. */
         static const bool fd_smooth_opt = []() {
@@ -2786,6 +2808,14 @@ static nr_ldpc_status_t pusch_e2e_mimo_estimate_separate(pusch_e2e_ctx* handle,
                 nof_dmrs_symbols,
                 (int)cfg.dmrs_type);
         }
+    } else if (cfg.fd_smoothing_mode == 2) {
+        launch_kernel_mimo_fd_mean_smoothing_fp16(stream,
+            handle->d_estimates_fp16,
+            cfg.nof_prb,
+            cfg.nof_rx_ports,
+            cfg.nof_tx_layers,
+            nof_dmrs_symbols,
+            (int)cfg.dmrs_type);
     }
     return (cudaGetLastError() == cudaSuccess) ? NR_LDPC_SUCCESS : NR_LDPC_ERROR_CUDA_FAILED;
 }

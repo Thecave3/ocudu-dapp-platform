@@ -5275,6 +5275,138 @@ __global__ void kernel_mimo_fd_smoothing_fp16_wide(
     d_estimates[base + sc] = interpolate_dmrs_pilots_half2(s_pilots, nof_pilots, dmrs_type, cdm_offset, sc);
 }
 
+/* Frequency-domain mean smoothing (SISO): average all pilot estimates per (dmrs_sym, port)
+ * and fill every subcarrier in the allocation with the mean, matching CPU mean strategy. */
+__global__ void kernel_fd_mean_smoothing_fp16(
+    __half2* __restrict__ d_estimates, /* [dmrs_sym, prb, port, 12] in-place */
+    int nof_prb,
+    int nof_ports,
+    int nof_dmrs_symbols,
+    int dmrs_type)
+{
+    const int port = blockIdx.x;
+    const int dmrs_sym_idx = blockIdx.y;
+    if (port >= nof_ports || dmrs_sym_idx >= nof_dmrs_symbols) return;
+
+    const int nof_pilots = pusch_dmrs_pilots_per_cdm(dmrs_type);
+    const int total_pilots = nof_prb * nof_pilots;
+    const int re_per_dmrs_sym = nof_prb * nof_ports * 12;
+    const int sym_base = dmrs_sym_idx * re_per_dmrs_sym + port * 12;
+
+    float sum_re = 0.0f;
+    float sum_im = 0.0f;
+    for (int idx = threadIdx.x; idx < total_pilots; idx += blockDim.x) {
+        const int prb = idx / nof_pilots;
+        const int p = idx - prb * nof_pilots;
+        const int sc = pusch_dmrs_sc_offset(dmrs_type, 0, p);
+        const __half2 h = d_estimates[sym_base + prb * (nof_ports * 12) + sc];
+        sum_re += __half2float(__low2half(h));
+        sum_im += __half2float(__high2half(h));
+    }
+    for (int off = 16; off > 0; off >>= 1) {
+        sum_re += __shfl_down_sync(0xFFFFFFFFu, sum_re, off);
+        sum_im += __shfl_down_sync(0xFFFFFFFFu, sum_im, off);
+    }
+    __shared__ float s_re[8];
+    __shared__ float s_im[8];
+    __shared__ __half2 s_mean;
+    const int warp = threadIdx.x >> 5;
+    const int lane = threadIdx.x & 31;
+    if (lane == 0) {
+        s_re[warp] = sum_re;
+        s_im[warp] = sum_im;
+    }
+    __syncthreads();
+    if (threadIdx.x == 0) {
+        float tr = 0.0f, ti = 0.0f;
+        const int nwarps = blockDim.x >> 5;
+        for (int w = 0; w < nwarps; ++w) {
+            tr += s_re[w];
+            ti += s_im[w];
+        }
+        const float inv = (total_pilots > 0) ? (1.0f / static_cast<float>(total_pilots)) : 0.0f;
+        s_mean = __halves2half2(__float2half(tr * inv), __float2half(ti * inv));
+    }
+    __syncthreads();
+
+    const __half2 mean_h = s_mean;
+    const int total_re = nof_prb * 12;
+    for (int idx = threadIdx.x; idx < total_re; idx += blockDim.x) {
+        const int prb = idx / 12;
+        const int sc = idx - prb * 12;
+        d_estimates[sym_base + prb * (nof_ports * 12) + sc] = mean_h;
+    }
+}
+
+/* Frequency-domain mean smoothing (MIMO): average all pilot estimates per (dmrs_sym, port, layer)
+ * and fill every subcarrier in the allocation with the mean. */
+__global__ void kernel_mimo_fd_mean_smoothing_fp16(
+    __half2* __restrict__ d_estimates, /* [dmrs_sym, prb, port, layer, 12] in-place */
+    int nof_prb,
+    int nof_ports,
+    int nof_layers,
+    int nof_dmrs_symbols,
+    int dmrs_type)
+{
+    const int pl = blockIdx.x;
+    const int dmrs_sym_idx = blockIdx.y;
+    const int port = pl / nof_layers;
+    const int layer = pl - port * nof_layers;
+    if (port >= nof_ports || layer >= nof_layers || dmrs_sym_idx >= nof_dmrs_symbols) return;
+
+    const int nof_pilots = pusch_dmrs_pilots_per_cdm(dmrs_type);
+    const int total_pilots = nof_prb * nof_pilots;
+    const int re_per_port = nof_layers * 12;
+    const int re_per_prb = nof_ports * re_per_port;
+    const int re_per_dmrs_sym = nof_prb * re_per_prb;
+    const int row_base = dmrs_sym_idx * re_per_dmrs_sym + port * re_per_port + layer * 12;
+    const int cdm_offset = layer / 2;
+
+    float sum_re = 0.0f;
+    float sum_im = 0.0f;
+    for (int idx = threadIdx.x; idx < total_pilots; idx += blockDim.x) {
+        const int prb = idx / nof_pilots;
+        const int p = idx - prb * nof_pilots;
+        const int sc = pusch_dmrs_sc_offset(dmrs_type, cdm_offset, p);
+        const __half2 h = d_estimates[row_base + prb * re_per_prb + sc];
+        sum_re += __half2float(__low2half(h));
+        sum_im += __half2float(__high2half(h));
+    }
+    for (int off = 16; off > 0; off >>= 1) {
+        sum_re += __shfl_down_sync(0xFFFFFFFFu, sum_re, off);
+        sum_im += __shfl_down_sync(0xFFFFFFFFu, sum_im, off);
+    }
+    __shared__ float s_re[8];
+    __shared__ float s_im[8];
+    __shared__ __half2 s_mean;
+    const int warp = threadIdx.x >> 5;
+    const int lane = threadIdx.x & 31;
+    if (lane == 0) {
+        s_re[warp] = sum_re;
+        s_im[warp] = sum_im;
+    }
+    __syncthreads();
+    if (threadIdx.x == 0) {
+        float tr = 0.0f, ti = 0.0f;
+        const int nwarps = blockDim.x >> 5;
+        for (int w = 0; w < nwarps; ++w) {
+            tr += s_re[w];
+            ti += s_im[w];
+        }
+        const float inv = (total_pilots > 0) ? (1.0f / static_cast<float>(total_pilots)) : 0.0f;
+        s_mean = __halves2half2(__float2half(tr * inv), __float2half(ti * inv));
+    }
+    __syncthreads();
+
+    const __half2 mean_h = s_mean;
+    const int total_re = nof_prb * 12;
+    for (int idx = threadIdx.x; idx < total_re; idx += blockDim.x) {
+        const int prb = idx / 12;
+        const int sc = idx - prb * 12;
+        d_estimates[row_base + prb * re_per_prb + sc] = mean_h;
+    }
+}
+
 /**
  * Frequency-domain smoothing kernel (FP32 cuFloatComplex, in-place).
  *
@@ -6235,6 +6367,11 @@ void launch_kernel_fd_smoothing_fp16(dim3 grid, dim3 block, size_t shmem, cudaSt
     kernel_fd_smoothing_fp16<<<grid, block, shmem, stream>>>(d_estimates, nof_prb, nof_ports, nof_dmrs_symbols, dmrs_type);
 }
 
+void launch_kernel_fd_mean_smoothing_fp16(cudaStream_t stream, __half2* __restrict__ d_estimates, int nof_prb, int nof_ports, int nof_dmrs_symbols, int dmrs_type) {
+    dim3 grid(nof_ports, nof_dmrs_symbols);
+    kernel_fd_mean_smoothing_fp16<<<grid, 256, 0, stream>>>(d_estimates, nof_prb, nof_ports, nof_dmrs_symbols, dmrs_type);
+}
+
 void launch_kernel_fd_smoothing_fp32(dim3 grid, dim3 block, size_t shmem, cudaStream_t stream, cuFloatComplex* __restrict__ d_estimates, int nof_prb, int nof_ports, int nof_dmrs_symbols) {
     kernel_fd_smoothing_fp32<<<grid, block, shmem, stream>>>(d_estimates, nof_prb, nof_ports, nof_dmrs_symbols);
 }
@@ -6395,6 +6532,11 @@ void launch_kernel_mimo_fd_smoothing_fp16_wide(cudaStream_t stream, __half2* __r
     dim3 block(12, nof_ports, nof_layers);
     size_t shmem = static_cast<size_t>(nof_layers) * nof_ports * 6 * sizeof(__half2);
     kernel_mimo_fd_smoothing_fp16_wide<<<grid, block, shmem, stream>>>(d_estimates, nof_prb, nof_ports, nof_layers, nof_dmrs_symbols, dmrs_type);
+}
+
+void launch_kernel_mimo_fd_mean_smoothing_fp16(cudaStream_t stream, __half2* __restrict__ d_estimates, int nof_prb, int nof_ports, int nof_layers, int nof_dmrs_symbols, int dmrs_type) {
+    dim3 grid(nof_ports * nof_layers, nof_dmrs_symbols);
+    kernel_mimo_fd_mean_smoothing_fp16<<<grid, 256, 0, stream>>>(d_estimates, nof_prb, nof_ports, nof_layers, nof_dmrs_symbols, dmrs_type);
 }
 
 nr_ldpc_status_t launch_kernel_mimo_lse_smooth_fp16(cudaStream_t stream, const unsigned int* __restrict__ d_grid_cbf16, const uint32_t* __restrict__ d_dmrs_seq, const int* __restrict__ dmrs_symbol_indices, __half2* __restrict__ d_estimates_fp16, int nof_prb, int nof_ports, int nof_layers, int nof_dmrs_symbols, int grid_stride, int symbol_stride, int start_prb, float dmrs_scaling, int words_per_dmrs_sym_stride, int dmrs_type, int smooth) {

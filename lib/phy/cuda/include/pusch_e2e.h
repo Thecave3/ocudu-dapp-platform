@@ -95,6 +95,12 @@ typedef struct {
    * under AWGN, closing the 0.2dB BLER gap at 256QAM waterfall. */
   int time_interp_mode; /* 0 = average (default), 1 = linear */
 
+  /* Frequency-domain smoothing mode for channel estimates:
+   *   0 = filter (default): raised-cosine FIR filter across pilot subcarriers
+   *   1 = none: skip FD smoothing (raw LSE + frequency interpolation only)
+   *   2 = mean: average pilot estimates across frequency per DMRS symbol/port/layer */
+  int fd_smoothing_mode; /* 0 = filter (default), 1 = none, 2 = mean */
+
   /* Compute CPU-style hard-decision EVM on device. Disabled by default so the
    * latency path only pays this cost when EVM metrics or EVM-based SINR are requested. */
   int enable_evm_metric; /* 1 = accumulate EVM, 0 = skip */

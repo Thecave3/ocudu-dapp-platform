@@ -539,7 +539,8 @@ pusch_demodulator_gpu_impl::pusch_demodulator_gpu_impl(
     bool                                             compensate_cfo,
     channel_equalizer_algorithm_type                 equalizer_algorithm,
     int                                              nvcuda_device_id,
-    port_channel_estimator_td_interpolation_strategy td_interpolation_strategy) :
+    port_channel_estimator_td_interpolation_strategy td_interpolation_strategy,
+    port_channel_estimator_fd_smoothing_strategy     fd_smoothing_strategy) :
   equalizer(std::move(equalizer_)),
   precoder(std::move(precoder_)),
   demapper_fallback(std::move(demapper_fallback_)),
@@ -579,6 +580,19 @@ pusch_demodulator_gpu_impl::pusch_demodulator_gpu_impl(
   // numerics.
   time_interp_mode_ =
       (td_interpolation_strategy == port_channel_estimator_td_interpolation_strategy::interpolate) ? 1 : 0;
+
+  switch (fd_smoothing_strategy) {
+    case port_channel_estimator_fd_smoothing_strategy::none:
+      fd_smoothing_mode_ = 1;
+      break;
+    case port_channel_estimator_fd_smoothing_strategy::mean:
+      fd_smoothing_mode_ = 2;
+      break;
+    case port_channel_estimator_fd_smoothing_strategy::filter:
+    default:
+      fd_smoothing_mode_ = 0;
+      break;
+  }
 
   // OCUDU_TIME_INTERP remains an explicit override for profiling experiments.
   const char* ti_env = std::getenv("OCUDU_TIME_INTERP");
@@ -2345,6 +2359,7 @@ void pusch_demodulator_gpu_impl::process_gpu_e2e(pusch_codeword_buffer&         
                                            n_rs_id,
                                            compensate_cfo,
                                            time_interp_mode_,
+                                           fd_smoothing_mode_,
                                            noise_mode_);
   const bool data_params_matched =
       e2e_config_cache_.data_params_match(static_cast<uint16_t>(config.rnti), config.n_id, mod_order);
@@ -2392,6 +2407,9 @@ void pusch_demodulator_gpu_impl::process_gpu_e2e(pusch_codeword_buffer&         
     // Time interpolation: 0 = average (default, matches CPU), 1 = linear.
     e2e_cfg.time_interp_mode = time_interp_mode_;
 
+    // Frequency-domain smoothing: 0 = filter (default), 1 = none, 2 = mean.
+    e2e_cfg.fd_smoothing_mode = fd_smoothing_mode_;
+
     // Noise estimation: 1 = pilot-residual (matches CPU estimate_noise() method).
     // Cross-validation (mode 0) uses empirical 2.5x calibration that breaks under fading.
     e2e_cfg.noise_mode = noise_mode_;
@@ -2431,6 +2449,7 @@ void pusch_demodulator_gpu_impl::process_gpu_e2e(pusch_codeword_buffer&         
                              n_rs_id,
                              compensate_cfo,
                              time_interp_mode_,
+                             fd_smoothing_mode_,
                              noise_mode_);
     configured_this_call = true;
     cfg_kind             = 1;
@@ -2468,6 +2487,7 @@ void pusch_demodulator_gpu_impl::process_gpu_e2e(pusch_codeword_buffer&         
                              n_rs_id,
                              compensate_cfo,
                              time_interp_mode_,
+                             fd_smoothing_mode_,
                              noise_mode_);
     cfg_kind = 2;
     cudaGetLastError();
