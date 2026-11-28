@@ -11,6 +11,7 @@
 #include <cstddef>
 #include <cstring>
 #include <deque>
+#include <limits>
 #include <map>
 #include <mutex>
 #include <sys/epoll.h>
@@ -360,6 +361,11 @@ struct e3_data_channel::implementation {
         connections_refused.fetch_add(1, std::memory_order_relaxed);
         say_bye(socket.value(), OCUDU_E3_DATA_CHANNEL_BYE_OVERLOADED);
         continue;
+      }
+      if (config.send_buffer_bytes != 0) {
+        const int sndbuf =
+            static_cast<int>(std::min<uint32_t>(config.send_buffer_bytes, static_cast<uint32_t>(std::numeric_limits<int>::max())));
+        static_cast<void>(::setsockopt(socket.value(), SOL_SOCKET, SO_SNDBUF, &sndbuf, sizeof(sndbuf)));
       }
       epoll_event event{};
       event.events  = EPOLLIN | EPOLLRDHUP;

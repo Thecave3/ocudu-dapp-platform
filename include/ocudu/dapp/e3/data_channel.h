@@ -35,6 +35,10 @@ struct e3_data_channel_config {
   std::chrono::milliseconds hello_timeout{2000};
   /// Time for which a message may wait for a peer that does not read.
   std::chrono::milliseconds send_timeout{2000};
+  /// Kernel send buffer size (SO_SNDBUF) applied to each accepted AF_UNIX peer socket (0 keeps the OS default).
+  /// Bounding SO_SNDBUF prevents large host-wide net.core.wmem_default settings (e.g. 32 MiB on 100GbE servers) from
+  /// buffering thousands of unread region grants and defeating send_timeout backpressure.
+  uint32_t send_buffer_bytes{65536};
   /// Connections served at once.
   uint32_t maximum_connections{64};
   /// Connections that have not presented a token yet. A connection beyond the bound is told that the channel is
