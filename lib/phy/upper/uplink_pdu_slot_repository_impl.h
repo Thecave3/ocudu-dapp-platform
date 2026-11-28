@@ -61,8 +61,8 @@ public:
     unsigned end_symbol_index = pdu.common.start_symbol_index + pdu.common.nof_symbols - 1;
     ocudu_assert(end_symbol_index < MAX_NSYMB_PER_SLOT, "Invalid end symbol index {}.", end_symbol_index);
 
-    pusch_pdu attributed_pdu   = pdu;
-    attributed_pdu.pdu.cell_id = cell_id;
+    pusch_pdu attributed_pdu      = pdu;
+    attributed_pdu.common.cell_id = cell_id;
     pusch_repository[end_symbol_index].push_back(std::move(attributed_pdu));
     fsm_notifier.increment_pending_pdu_count();
   }

@@ -72,7 +72,7 @@ public:
       observed_symbols |= uint16_t{1} << symbol;
     }
     for (const auto& pdu : pusch_pdus) {
-      add_pusch(pdu.pdu);
+      add_pusch(pdu.common);
     }
     for (const auto& pdu : pucch_pdus) {
       std::visit([this](const auto& config) { add_pucch(config); }, pdu.config);
@@ -151,7 +151,7 @@ private:
     }
   }
 
-  void add_pusch(const pusch_processor::pdu_t& config)
+  void add_pusch(const pusch_processor::common_parameters& config)
   {
     const auto prbs = config.freq_alloc.get_crb_indices(config.bwp_start_rb, config.bwp_size_rb);
     for (unsigned symbol = config.start_symbol_index; symbol != config.start_symbol_index + config.nof_symbols;

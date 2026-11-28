@@ -609,7 +609,7 @@ void ue_scheduler_impl::cell_context::fill_slot_snapshot(slot_point sl_tx, slot_
     if (not ue_cc->is_in_fallback_mode()) {
       // The MCS tables follow the dedicated configuration, which a UE in fallback mode does not use.
       const pdsch_mcs_table dl_table =
-          init_bwp.dl.pdsch().ded() != nullptr ? init_bwp.dl.pdsch().ded()->mcs_table : pdsch_mcs_table::qam64;
+          init_bwp.dl.ue_cfg() != nullptr ? init_bwp.dl.ue_cfg()->pdsch.mcs_table : pdsch_mcs_table::qam64;
       if (const auto mcs = link.calculate_dl_mcs(dl_table); mcs.has_value()) {
         out.dl_mcs = static_cast<uint8_t>(mcs->value());
         out.flags |= slot_snapshot_ue::flag_dl_mcs_valid;

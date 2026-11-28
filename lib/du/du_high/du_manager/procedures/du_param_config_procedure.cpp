@@ -192,7 +192,7 @@ void du_param_config_procedure::commit_applied_rrm_policies(const du_cell_reconf
   if (changed_cell.slice_reconf_req->slot_control.has_value()) {
     return;
   }
-  du_cells.commit_rrm_policies(changed_cell.cell_index, changed_cell.slice_reconf_req->rrm_policies);
+  du_cells.commit_rrm_policies(changed_cell.cell_index, changed_cell.slice_reconf_req->policies_to_modify);
 }
 
 async_task<mac_cell_reconfig_response>

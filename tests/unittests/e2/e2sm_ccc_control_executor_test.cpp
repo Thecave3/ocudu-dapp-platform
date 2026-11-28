@@ -141,8 +141,8 @@ class e2sm_ccc_control_service_style_2_test : public ::testing::Test
 protected:
   e2sm_ccc_control_service_style_2_test()
   {
-    service.add_e2sm_rc_control_action_executor(
-        std::make_unique<e2sm_ccc_control_o_rrm_policy_ratio_executor>(du_configurator, worker));
+    service.add_e2sm_rc_control_action_executor(std::make_unique<e2sm_ccc_control_o_rrm_policy_ratio_executor>(
+        du_configurator, worker, slice_policy, timer_factory{timers, worker}));
   }
 
   /// Runs the request through the service and checks that it fails without reaching the DU.
@@ -156,9 +156,11 @@ protected:
     ASSERT_TRUE(du_configurator.applied.empty());
   }
 
-  recording_du_configurator        du_configurator;
-  manual_task_worker               worker{16};
-  e2sm_ccc_control_service_style_2 service;
+  recording_du_configurator                   du_configurator;
+  manual_task_worker                          worker{16};
+  timer_manager                               timers;
+  std::shared_ptr<dummy_slice_policy_service> slice_policy = std::make_shared<dummy_slice_policy_service>();
+  e2sm_ccc_control_service_style_2            service;
 };
 
 } // namespace

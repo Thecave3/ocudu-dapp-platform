@@ -370,8 +370,8 @@ o_du_unit flexible_o_du_factory::create_flexible_o_du(const o_du_unit_dependenci
       slot_control = create_slot_control_plane();
     }
     kpm_function_core_config kpm_config;
-    kpm_config.timers       = timer_factory{dependencies.timer_ctrl->get_timer_manager(),
-                                      dependencies.workers->get_du_high_executor_mapper().du_e2_executor()};
+    kpm_config.timers       = timer_factory{dependencies.timer_ctrl.get_timer_manager(),
+                                      dependencies.workers.get_du_high_executor_mapper().du_e2_executor()};
     kpm_config.slot_control = slot_control;
     kpm_config.rlc_metrics  = du_hi.metrics.layers_cfg.enable_rlc;
     if (pdcp_seams_wanted) {

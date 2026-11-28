@@ -192,12 +192,12 @@ TEST(dapp_hook_provider, spectrum_plan_accumulates_pusch_pucch_and_srs_that_end_
   const slot_point         slot{1, 9};
 
   uplink_pdu_slot_repository::pusch_pdu pusch{};
-  pusch.pdu.bwp_start_rb       = 0;
-  pusch.pdu.bwp_size_rb        = 4;
-  pusch.pdu.freq_alloc         = rb_allocation::make_type1(1, 1);
-  pusch.pdu.start_symbol_index = 0;
-  pusch.pdu.nof_symbols        = 2;
-  pusch.pdu.dmrs_symbol_mask.set(0);
+  pusch.common.bwp_start_rb       = 0;
+  pusch.common.bwp_size_rb        = 4;
+  pusch.common.freq_alloc         = rb_allocation::make_type1(1, 1);
+  pusch.common.start_symbol_index = 0;
+  pusch.common.nof_symbols        = 2;
+  pusch.common.dmrs_symbol_mask.set(0);
   const std::array<uplink_pdu_slot_repository::pusch_pdu, 1> pusch_at_symbol_one{{pusch}};
 
   uplink_pdu_slot_repository::pucch_pdu  pucch{};

@@ -456,7 +456,8 @@ void pusch_processor_impl::process(pusch_processor_result_notifier& notifier,
   // re-running channel estimation offline. Reads the allocated REs of every
   // receive port and symbol into a reusable buffer; rate limited per RNTI by
   // the sink and skipped entirely when nobody subscribes.
-  if ((diag_sink != nullptr) && diag_sink->should_collect(phy_diagnostic_stream::pusch_grid, to_underlying(pdu.rnti))) {
+  if ((diag_sink != nullptr) &&
+      diag_sink->should_collect(phy_diagnostic_stream::pusch_grid, to_underlying(ue.context.rnti))) {
     bounded_bitset<MAX_NOF_SUBCARRIERS> re_mask(rb_mask.size() * NOF_SUBCARRIERS_PER_RB);
     rb_mask.for_each(0, rb_mask.size(), [&re_mask](unsigned prb) {
       re_mask.fill(prb * NOF_SUBCARRIERS_PER_RB, (prb + 1) * NOF_SUBCARRIERS_PER_RB);
@@ -473,14 +474,15 @@ void pusch_processor_impl::process(pusch_processor_result_notifier& notifier,
       }
     }
     pusch_grid_diagnostic event;
-    event.rnti              = to_underlying(pdu.rnti);
+    event.rnti              = to_underlying(ue.context.rnti);
     event.slot              = pdu.slot;
     event.nof_prb           = static_cast<uint16_t>(nof_prb);
     event.nof_rx_ports      = static_cast<uint8_t>(pdu.rx_ports.size());
     event.start_symbol      = static_cast<uint8_t>(pdu.start_symbol_index);
     event.nof_symbols       = static_cast<uint8_t>(pdu.nof_symbols);
     event.grant             = make_pusch_grant_diagnostic(pdu,
-                                              data.size(),
+                                              ue,
+                                              ue_params.data.size(),
                                               rb_mask,
                                               enable_transform_precoding,
                                               n_rs_id,
@@ -552,7 +554,7 @@ void pusch_processor_impl::process(pusch_processor_result_notifier& notifier,
   // Configure the channel estimator.
   dmrs_pusch_estimator::configuration ch_est_config;
   ch_est_config.cell_id = pdu.cell_id;
-  ch_est_config.rnti    = pdu.rnti;
+  ch_est_config.rnti    = ue.context.rnti;
   ch_est_config.slot = get_transmission_slot(pdu);
   if (enable_transform_precoding) {
     ch_est_config.sequence_config = dmrs_pusch_estimator::low_papr_sequence_configuration{.n_rs_id = n_rs_id};

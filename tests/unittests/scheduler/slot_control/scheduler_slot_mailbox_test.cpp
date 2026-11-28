@@ -169,7 +169,7 @@ TEST_F(scheduler_slot_mailbox_test, slice_reconfiguration_request_without_target
 {
   du_cell_slice_reconfig_request req;
   req.cell_index = to_du_cell_index(0);
-  req.rrm_policies.push_back(
+  req.policies_to_modify.push_back(
       du_cell_slice_reconfig_request::rrm_policy_config{.rrc_member = get_rrm_policy(1, 1), .rbs = {4, 9}});
   sched->handle_slice_reconfiguration_request(req);
   run_loaded_slot();
@@ -183,7 +183,7 @@ TEST_F(scheduler_slot_mailbox_test, slice_reconfiguration_request_with_target_ap
   const slot_clock_reading       start = now();
   du_cell_slice_reconfig_request req;
   req.cell_index = to_du_cell_index(0);
-  req.rrm_policies.push_back(
+  req.policies_to_modify.push_back(
       du_cell_slice_reconfig_request::rrm_policy_config{.rrc_member = get_rrm_policy(1, 1), .rbs = {4, 9}});
   req.slot_control.emplace();
   req.slot_control->target         = slot_target::after(5);
@@ -249,7 +249,7 @@ TEST_F(scheduler_slot_mailbox_test, slice_reconfiguration_request_with_a_passed_
   const slot_point_extended      past  = to_slot_point_extended(start.slot) - 3;
   du_cell_slice_reconfig_request req;
   req.cell_index = to_du_cell_index(0);
-  req.rrm_policies.push_back(
+  req.policies_to_modify.push_back(
       du_cell_slice_reconfig_request::rrm_policy_config{.rrc_member = get_rrm_policy(1, 1), .rbs = {4, 9}});
   req.slot_control.emplace();
   req.slot_control->target         = slot_target::at(past.hyper_sfn(), past.sfn(), past.slot_index());

@@ -261,7 +261,7 @@ public:
     slice_toggle = not slice_toggle;
     du_cell_slice_reconfig_request request;
     request.cell_index = to_du_cell_index(0);
-    request.rrm_policies.push_back(du_cell_slice_reconfig_request::rrm_policy_config{
+    request.policies_to_modify.push_back(du_cell_slice_reconfig_request::rrm_policy_config{
         .rrc_member = slice_member(), .rbs = slice_limits(slice_toggle)});
     sch->handle_slice_reconfiguration_request(request);
   }

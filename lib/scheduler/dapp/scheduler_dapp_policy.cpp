@@ -501,8 +501,8 @@ private:
         feature.host_olla_offset_db = la.dl_cqi_offset();
         feature.flags |= OCUDU_DAPP_SCHEDULER_CANDIDATE_OLLA_OFFSET_VALID_V1;
         pdsch_mcs_table dl_table = pdsch_mcs_table::qam64;
-        if (ue_cc.cfg().init_bwp().dl.pdsch().ded() != nullptr) {
-          dl_table = ue_cc.cfg().init_bwp().dl.pdsch().ded()->mcs_table;
+        if (ue_cc.cfg().init_bwp().dl.ue_cfg() != nullptr) {
+          dl_table = ue_cc.cfg().init_bwp().dl.ue_cfg()->pdsch.mcs_table;
         }
         feature.mcs_table_id   = mcs_table_id_dl(dl_table);
         feature.expert_mcs_min = static_cast<uint8_t>(expert.dl_mcs.start().value());

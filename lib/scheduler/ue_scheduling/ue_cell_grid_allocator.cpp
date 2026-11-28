@@ -819,7 +819,7 @@ std::optional<vrb_alloc> ue_cell_grid_allocator::allocate_dl_grant(const ue_exte
       field &= (uint32_t{1} << nof_bits) - 1U;
     }
     if (type0) {
-      const nominal_rbg_size P        = get_nominal_rbg_size(bwp_crbs.length(), ss_info.bwp->dl.pdsch().ded()->rbg_sz);
+      const nominal_rbg_size P        = get_nominal_rbg_size(bwp_crbs.length(), ss_info.cell_pdsch->rbg_sz);
       const unsigned         nof_rbgs = get_nof_rbgs(bwp_crbs, P);
       if (nof_bits < nof_rbgs or (nof_bits < 32 and (field >> nof_rbgs) != 0) or field == 0 or interleaved) {
         return refuse(slot_dl_grant_status::invalid_allocation);
@@ -865,11 +865,11 @@ std::optional<vrb_alloc> ue_cell_grid_allocator::allocate_dl_grant(const ue_exte
   // The DM-RS ports. DCI format 1_1 states them; the scheduler serves the single-user port sets of the configuration.
   std::optional<pdsch_config_params> pdsch_cfg;
   if (dci_format == dci_dl_format::f1_1) {
-    const auto dmrs_type = ss_info.bwp->dl.pdsch().ded()->pdsch_mapping_type_a_dmrs.value();
+    const auto dmrs_max_len = ss_info.cell_pdsch->dmrs_max_len;
     for (unsigned nof_layers = 1, e = ss_info.get_nof_pdsch_layer_configs(grant.time_resource); nof_layers <= e;
          ++nof_layers) {
       const pdsch_config_params& candidate = ss_info.get_pdsch_config(grant.time_resource, nof_layers);
-      if (find_pdsch_antenna_ports_row_index(candidate.dmrs, dmrs_type) == grant.antenna_ports) {
+      if (find_pdsch_antenna_ports_row_index(candidate.dmrs, dmrs_max_len) == grant.antenna_ports) {
         pdsch_cfg = candidate;
         break;
       }
