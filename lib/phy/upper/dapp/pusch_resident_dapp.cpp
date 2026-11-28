@@ -1151,10 +1151,14 @@ private:
     if (deferred) {
       if (!config.resource_owner || !buffers.codeword.valid ||
           buffers.consumer_streams[0] != reinterpret_cast<void*>(static_cast<uintptr_t>(buffers.execution_stream))) {
+        grant_demodulator->report_fallback(
+            lane, pusch_dapp_demodulator_mode::receiver, dapp::class_a_fallback_reason::unsupported_metadata);
         return {OCUDU_DAPP_UNSUPPORTED_V1, true};
       }
       tensors = config.resource_owner->acquire();
       if (!tensors) {
+        grant_demodulator->report_fallback(
+            lane, pusch_dapp_demodulator_mode::receiver, dapp::class_a_fallback_reason::resource);
         return {OCUDU_DAPP_RESOURCE_V1, true};
       }
     }

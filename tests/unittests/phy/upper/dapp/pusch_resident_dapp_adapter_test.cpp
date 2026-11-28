@@ -55,6 +55,7 @@ public:
   uint32_t                    lane_count() const noexcept override { return 1; }
   uint32_t                    worker_id(uint32_t, pusch_dapp_demodulator_mode) const noexcept override { return 41; }
   uint32_t                    backend_id(pusch_dapp_demodulator_mode) const noexcept override { return backend; }
+  bool                        receiver_completion_required() const noexcept override { return completion_required; }
 
   dapp::native_invocation_result
   invoke(uint32_t, const ocudu_dapp_equalizer_input_v1& input, ocudu_dapp_equalizer_output_v1& output) noexcept override
@@ -116,6 +117,7 @@ public:
 
   pusch_dapp_demodulator_mode  mode{pusch_dapp_demodulator_mode::receiver};
   uint32_t                     backend{OCUDU_DAPP_BACKEND_CUDA_V1};
+  bool                         completion_required{false};
   bool                         publish_receiver_metrics{true};
   unsigned                     calls{};
   ocudu_dapp_invocation_v1     invocation{};
@@ -906,6 +908,136 @@ TEST(pusch_resident_dapp_adapter, receiver_still_rejects_msg3_rapid)
                                              .device_ordinal       = 0,
                                              .execution_stream     = reinterpret_cast<uintptr_t>(stream)},
                                             config);
+  EXPECT_EQ(result.status, OCUDU_DAPP_UNSUPPORTED_V1);
+  EXPECT_TRUE(result.invoke_fallback);
+  EXPECT_EQ(target->calls, 0U);
+  EXPECT_EQ(target->fallback_reasons,
+            (std::vector<std::pair<pusch_dapp_demodulator_mode, dapp::class_a_fallback_reason>>{
+                {pusch_dapp_demodulator_mode::receiver, dapp::class_a_fallback_reason::unsupported_metadata}}));
+
+  cudaFree(device_llrs);
+  cudaFree(device_indices);
+  cudaFree(device_grid);
+  cudaStreamDestroy(stream);
+}
+
+TEST(pusch_resident_dapp_adapter, qam1024_and_pi2_bpsk_fall_back_cleanly_without_invoking_dapp)
+{
+  cudaStream_t stream{};
+  ASSERT_EQ(cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking), cudaSuccess);
+  uint32_t* device_grid{};
+  uint32_t* device_indices{};
+  float2*   device_equalized{};
+  float*    device_noise{};
+  uint16_t* device_llrs{};
+  ASSERT_EQ(cudaMalloc(&device_grid, MAX_NSYMB_PER_SLOT * NOF_SUBCARRIERS_PER_RB * sizeof(uint32_t)), cudaSuccess);
+  ASSERT_EQ(cudaMalloc(&device_indices, 18 * sizeof(uint32_t)), cudaSuccess);
+  ASSERT_EQ(cudaMalloc(&device_equalized, 18 * sizeof(float2)), cudaSuccess);
+  ASSERT_EQ(cudaMalloc(&device_noise, 18 * sizeof(float)), cudaSuccess);
+  ASSERT_EQ(cudaMalloc(&device_llrs, 18 * 10 * sizeof(uint16_t)), cudaSuccess);
+
+  for (modulation_scheme unsupported_mod : {modulation_scheme::QAM1024, modulation_scheme::PI_2_BPSK}) {
+    auto target  = std::make_shared<target_spy>();
+    target->mode = pusch_dapp_demodulator_mode::receiver;
+    auto dapp    = create_pusch_resident_dapp(target,
+                                           {},
+                                           0,
+                                           create_pseudo_random_generator_sw_factory()->create(),
+                                           1,
+                                           1,
+                                           1,
+                                           std::chrono::microseconds(150),
+                                           1.0e-6F);
+    ASSERT_TRUE(dapp);
+
+    auto config       = make_config();
+    config.modulation = unsupported_mod;
+
+    const auto rx_result = dapp->invoke_receiver({.grid_cbf16           = device_grid,
+                                                  .data_re_indices      = device_indices,
+                                                  .llrs_f16             = device_llrs,
+                                                  .nof_grid_ports       = 1,
+                                                  .nof_grid_symbols     = MAX_NSYMB_PER_SLOT,
+                                                  .nof_grid_subcarriers = NOF_SUBCARRIERS_PER_RB,
+                                                  .nof_data_re          = 18,
+                                                  .device_ordinal       = 0,
+                                                  .execution_stream     = reinterpret_cast<uintptr_t>(stream)},
+                                                 config);
+    EXPECT_EQ(rx_result.status, OCUDU_DAPP_UNSUPPORTED_V1);
+    EXPECT_TRUE(rx_result.invoke_fallback);
+    EXPECT_EQ(target->calls, 0U);
+
+    target->mode         = pusch_dapp_demodulator_mode::equalizer;
+    const auto eq_result = dapp->invoke_equalizer({.grid_cbf16           = device_grid,
+                                                   .data_re_indices      = device_indices,
+                                                   .equalized_cf32       = device_equalized,
+                                                   .post_eq_noise_f32    = device_noise,
+                                                   .nof_grid_ports       = 1,
+                                                   .nof_grid_symbols     = MAX_NSYMB_PER_SLOT,
+                                                   .nof_grid_subcarriers = NOF_SUBCARRIERS_PER_RB,
+                                                   .nof_data_re          = 18,
+                                                   .device_ordinal       = 0,
+                                                   .execution_stream     = reinterpret_cast<uintptr_t>(stream)},
+                                                  config);
+    EXPECT_EQ(eq_result.status, OCUDU_DAPP_UNSUPPORTED_V1);
+    EXPECT_TRUE(eq_result.invoke_fallback);
+    EXPECT_EQ(target->calls, 0U);
+
+    EXPECT_EQ(target->fallback_reasons,
+              (std::vector<std::pair<pusch_dapp_demodulator_mode, dapp::class_a_fallback_reason>>{
+                  {pusch_dapp_demodulator_mode::receiver, dapp::class_a_fallback_reason::unsupported_modulation},
+                  {pusch_dapp_demodulator_mode::equalizer, dapp::class_a_fallback_reason::unsupported_modulation}}));
+  }
+
+  cudaFree(device_llrs);
+  cudaFree(device_noise);
+  cudaFree(device_equalized);
+  cudaFree(device_indices);
+  cudaFree(device_grid);
+  cudaStreamDestroy(stream);
+}
+
+TEST(pusch_resident_dapp_adapter, deferred_receiver_reports_fallback_when_codeword_or_owner_unavailable)
+{
+  auto target                 = std::make_shared<target_spy>();
+  target->mode                = pusch_dapp_demodulator_mode::receiver;
+  target->completion_required = true;
+  auto dapp                   = create_pusch_resident_dapp(target,
+                                         {},
+                                         0,
+                                         create_pseudo_random_generator_sw_factory()->create(),
+                                         1,
+                                         1,
+                                         1,
+                                         std::chrono::microseconds(150),
+                                         1.0e-6F);
+  ASSERT_TRUE(dapp);
+
+  cudaStream_t stream{};
+  ASSERT_EQ(cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking), cudaSuccess);
+  uint32_t* device_grid{};
+  uint32_t* device_indices{};
+  uint16_t* device_llrs{};
+  ASSERT_EQ(cudaMalloc(&device_grid, MAX_NSYMB_PER_SLOT * NOF_SUBCARRIERS_PER_RB * sizeof(uint32_t)), cudaSuccess);
+  ASSERT_EQ(cudaMalloc(&device_indices, 18 * sizeof(uint32_t)), cudaSuccess);
+  ASSERT_EQ(cudaMalloc(&device_llrs, 18 * 4 * sizeof(uint16_t)), cudaSuccess);
+
+  // Missing resource_owner / invalid resident codeword (e.g. UCI-compacted grant) must report a visible fallback
+  // rather than silently leaving both invoke.count and fallback counters at zero.
+  pusch_resident_dapp_buffers buffers{};
+  buffers.grid_cbf16           = device_grid;
+  buffers.data_re_indices      = device_indices;
+  buffers.llrs_f16             = device_llrs;
+  buffers.nof_grid_ports       = 1;
+  buffers.nof_grid_symbols     = MAX_NSYMB_PER_SLOT;
+  buffers.nof_grid_subcarriers = NOF_SUBCARRIERS_PER_RB;
+  buffers.nof_data_re          = 18;
+  buffers.device_ordinal       = 0;
+  buffers.execution_stream     = reinterpret_cast<uintptr_t>(stream);
+  buffers.codeword.valid       = false;
+  buffers.consumer_streams[0]  = static_cast<void*>(stream);
+
+  const auto result = dapp->invoke_receiver(buffers, make_config());
   EXPECT_EQ(result.status, OCUDU_DAPP_UNSUPPORTED_V1);
   EXPECT_TRUE(result.invoke_fallback);
   EXPECT_EQ(target->calls, 0U);

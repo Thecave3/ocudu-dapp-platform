@@ -4,12 +4,15 @@
 #include "../../support/resource_grid_test_doubles.h"
 #include "ocudu/dapp/runtime/abi_validation.h"
 #include "ocudu/phy/support/resource_grid.h"
+#include "ocudu/phy/support/resource_grid_writer.h"
 #include "ocudu/phy/support/support_factories.h"
 #include "ocudu/phy/upper/dapp/resource_grid_tensor_adapter.h"
 #ifdef ENABLE_CUDA
+#include "phy_acceleration_resource_grid_factory.h"
 #include <cuda_runtime.h>
 #endif
 #include <gtest/gtest.h>
+#include <vector>
 
 using namespace ocudu;
 using namespace ocudu::dapp;
@@ -239,3 +242,99 @@ TEST(dapp_resource_grid_tensor_adapter, requires_complete_accelerator_identity_o
   resource_grid_reader_spy host_only_reader(1, 14, 1);
   EXPECT_EQ(make_accelerator_resource_grid_tensor(host_only_reader, lease).status, OCUDU_DAPP_UNSUPPORTED_V1);
 }
+
+#ifdef ENABLE_CUDA
+TEST(dapp_resource_grid_tensor_adapter, real_cuda_visible_grid_stages_owned_snapshot_under_pinned_and_managed_modes)
+{
+  int device_count = 0;
+  if (cudaGetDeviceCount(&device_count) != cudaSuccess || device_count <= 0) {
+    GTEST_SKIP() << "No CUDA device available";
+  }
+
+  constexpr unsigned nof_ports   = 2;
+  constexpr unsigned nof_symbols = 14;
+  constexpr unsigned nof_subc    = 24;
+
+  std::vector<cbf16_t> pattern(nof_subc);
+  for (unsigned sc = 0; sc != nof_subc; ++sc) {
+    pattern[sc] = to_cbf16(cf_t(static_cast<float>(sc + 1), -0.5F * static_cast<float>(sc)));
+  }
+
+  auto fallback = create_resource_grid_factory();
+  ASSERT_NE(fallback, nullptr);
+
+  // 1. Managed placement (GB10/GH200): real UL grid stages an owned cudaMalloc snapshot with ready event.
+  {
+    auto managed_factory = create_phy_acceleration_resource_grid_factory(
+        fallback, phy_acceleration_resource_grid_direction::uplink, true, 0, phy_acceleration_resource_grid_memory_mode::managed);
+    ASSERT_NE(managed_factory, nullptr);
+    auto grid = managed_factory->create(nof_ports, nof_symbols, nof_subc);
+    ASSERT_NE(grid, nullptr);
+    grid->set_all_zero();
+    grid->get_writer().put(1, 3, 0, 1, pattern);
+
+    test_execution_stream stream;
+    ASSERT_TRUE(stream.valid);
+    auto lease           = valid_accelerator_lease(stream.handle());
+    lease.device_ordinal = 0;
+
+    const auto& reader = grid->get_reader();
+    auto        result = make_accelerator_resource_grid_tensor(reader, lease);
+    ASSERT_TRUE(result) << "managed status=" << result.status;
+    EXPECT_EQ(validate_tensor_view(result.tensor), validation_error::none);
+    EXPECT_EQ(result.tensor.domain, OCUDU_DAPP_MEM_ACCELERATOR_DEVICE_V1);
+    EXPECT_EQ(result.tensor.backend_id, OCUDU_DAPP_BACKEND_CUDA_V1);
+    EXPECT_NE(result.tensor.native_handle, 0U);
+    EXPECT_NE(result.tensor.ready_token, 0U);
+    EXPECT_EQ(result.tensor.dimensions[0], nof_ports);
+    EXPECT_EQ(result.tensor.dimensions[1], nof_symbols);
+    EXPECT_EQ(result.tensor.dimensions[2], nof_subc);
+
+    std::vector<cbf16_t> readback(nof_ports * nof_symbols * nof_subc);
+    ASSERT_EQ(cudaMemcpyAsync(readback.data(),
+                              reinterpret_cast<const void*>(result.tensor.native_handle),
+                              readback.size() * sizeof(cbf16_t),
+                              cudaMemcpyDeviceToHost,
+                              static_cast<cudaStream_t>(stream.handle())),
+              cudaSuccess);
+    EXPECT_TRUE(finish_accelerator_resource_grid_read(reader, stream.handle()));
+    ASSERT_EQ(cudaStreamSynchronize(static_cast<cudaStream_t>(stream.handle())), cudaSuccess);
+
+    const std::size_t row_offset = (1U * nof_symbols + 3U) * nof_subc;
+    for (unsigned sc = 0; sc != nof_subc; ++sc) {
+      EXPECT_EQ(readback[row_offset + sc], pattern[sc]) << "sc=" << sc;
+    }
+  }
+
+  // 2. Pinned placement (discrete PCIe): host tensor view borrows the pinned buffer zero-copy, while
+  //    accelerator-device lease cleanly reports unsupported (never exposes a live host pointer as device memory).
+  {
+    auto pinned_factory = create_phy_acceleration_resource_grid_factory(
+        fallback, phy_acceleration_resource_grid_direction::uplink, true, 0, phy_acceleration_resource_grid_memory_mode::pinned);
+    ASSERT_NE(pinned_factory, nullptr);
+    auto grid = pinned_factory->create(nof_ports, nof_symbols, nof_subc);
+    ASSERT_NE(grid, nullptr);
+    grid->set_all_zero();
+    grid->get_writer().put(1, 3, 0, 1, pattern);
+
+    const auto& reader      = grid->get_reader();
+    auto        host_result = make_host_resource_grid_tensor(reader, valid_host_lease());
+    ASSERT_TRUE(host_result) << "pinned host status=" << host_result.status;
+    EXPECT_EQ(validate_tensor_view(host_result.tensor), validation_error::none);
+    EXPECT_EQ(host_result.tensor.domain, OCUDU_DAPP_MEM_HOST_V1);
+    EXPECT_EQ(host_result.tensor.native_handle, reinterpret_cast<uintptr_t>(reader.get_contiguous_view().data()));
+
+    const auto*       host_data  = reinterpret_cast<const cbf16_t*>(host_result.tensor.native_handle);
+    const std::size_t row_offset = (1U * nof_symbols + 3U) * nof_subc;
+    for (unsigned sc = 0; sc != nof_subc; ++sc) {
+      EXPECT_EQ(host_data[row_offset + sc], pattern[sc]) << "pinned sc=" << sc;
+    }
+
+    test_execution_stream stream;
+    ASSERT_TRUE(stream.valid);
+    auto lease           = valid_accelerator_lease(stream.handle());
+    lease.device_ordinal = 0;
+    EXPECT_EQ(make_accelerator_resource_grid_tensor(reader, lease).status, OCUDU_DAPP_UNSUPPORTED_V1);
+  }
+}
+#endif

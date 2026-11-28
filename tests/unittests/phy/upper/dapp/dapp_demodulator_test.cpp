@@ -907,3 +907,36 @@ TEST(dapp_demodulator, native_routed_target_views_each_slot_of_each_hook)
   ocudu_dapp_receiver_output_v1 output{};
   EXPECT_EQ(stock.invoke(0, input, output).status, OCUDU_DAPP_BYPASS_V1);
 }
+
+TEST(dapp_demodulator, qam1024_and_pi2_bpsk_fall_back_cleanly_on_cpu_path)
+{
+  auto target      = std::make_shared<target_spy>(1);
+  auto fallback    = std::make_shared<fallback_state>();
+  auto demodulator = make_factory(target, fallback, 1)->create();
+  ASSERT_NE(demodulator, nullptr);
+
+  unsigned expected_fallbacks = 0;
+  for (modulation_scheme unsupported_mod : {modulation_scheme::QAM1024, modulation_scheme::PI_2_BPSK}) {
+    for (pusch_dapp_demodulator_mode mode :
+         {pusch_dapp_demodulator_mode::receiver, pusch_dapp_demodulator_mode::equalizer}) {
+      target->mode      = mode;
+      auto config       = make_config();
+      config.modulation = unsupported_mod;
+      codeword_spy codeword;
+      notifier_spy notifier;
+      run(*demodulator, config, codeword, notifier);
+      ++expected_fallbacks;
+      EXPECT_EQ(fallback->calls, expected_fallbacks);
+      EXPECT_EQ(notifier.end_calls, 1U);
+    }
+  }
+
+  EXPECT_EQ(target->receiver_calls, 0U);
+  EXPECT_EQ(target->equalizer_calls, 0U);
+  EXPECT_EQ(target->fallback_reasons,
+            (std::vector<std::tuple<uint32_t, pusch_dapp_demodulator_mode, dapp::class_a_fallback_reason>>{
+                {0, pusch_dapp_demodulator_mode::receiver, dapp::class_a_fallback_reason::unsupported_modulation},
+                {0, pusch_dapp_demodulator_mode::equalizer, dapp::class_a_fallback_reason::unsupported_modulation},
+                {0, pusch_dapp_demodulator_mode::receiver, dapp::class_a_fallback_reason::unsupported_modulation},
+                {0, pusch_dapp_demodulator_mode::equalizer, dapp::class_a_fallback_reason::unsupported_modulation}}));
+}

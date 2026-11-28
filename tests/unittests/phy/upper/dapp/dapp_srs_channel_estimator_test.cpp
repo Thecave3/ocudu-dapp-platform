@@ -5,8 +5,14 @@
 #include "ocudu/phy/upper/dapp/srs_dapp_channel_estimator.h"
 #include "ocudu/phy/upper/dapp/upper_phy_dapp_data_router.h"
 #include "ocudu/phy/upper/dapp/upper_phy_dapp_hook_provider.h"
+#include "ocudu/phy/generic_functions/generic_functions_factories.h"
+#include "ocudu/phy/support/time_alignment_estimator/time_alignment_estimator_factories.h"
 #include "ocudu/phy/upper/signal_processors/srs/srs_estimator_factory.h"
 #include "ocudu/phy/upper/signal_processors/srs/srs_estimator_result.h"
+#include <cmath>
+#ifdef ENABLE_CUDA
+#include <cuda_runtime.h>
+#endif
 #include <gtest/gtest.h>
 #include <limits>
 
@@ -342,5 +348,125 @@ TEST(srs_dapp_channel_estimator, the_factory_rejects_an_unusable_configuration)
   EXPECT_EQ(create_srs_dapp_channel_estimator_factory(fallback, target, low_papr, {1, 0}), nullptr);
   EXPECT_EQ(create_native_srs_dapp_channel_estimator_target(nullptr), nullptr);
 }
+
+TEST(srs_dapp_channel_estimator, coexists_with_real_cpu_srs_fallback_across_activation_toggles)
+{
+  auto low_papr = create_low_papr_sequence_generator_sw_factory();
+  auto dft      = create_dft_processor_factory();
+  auto ta       = create_time_alignment_estimator_dft_factory(dft);
+  ASSERT_NE(low_papr, nullptr);
+  ASSERT_NE(ta, nullptr);
+
+  auto cpu_fallback = create_srs_estimator_generic_factory(low_papr, ta, nullptr, 52, "disabled", 0);
+  ASSERT_NE(cpu_fallback, nullptr);
+
+  auto target  = std::make_shared<scripted_target>();
+  auto factory = create_srs_dapp_channel_estimator_factory(
+      cpu_fallback, target, low_papr, {.nof_lanes = 2, .max_nof_prb = 52});
+  ASSERT_NE(factory, nullptr);
+  auto estimator = factory->create();
+  ASSERT_NE(estimator, nullptr);
+
+  const occasion_profile profile{
+      .nof_rx_ports = 2, .nof_tx_ports = 2, .nof_symbols = srs_nof_symbols::n2, .start_symbol = 12};
+  const auto config = make_configuration(profile);
+  auto       grid   = make_grid(profile);
+  ASSERT_TRUE(write_occasion(*grid, profile, config));
+
+  // 1. Active dApp returns scripted estimate.
+  target->is_active = true;
+  auto res_active   = estimator->estimate(grid->get_reader(), config);
+  ASSERT_EQ(target->invocations, 1U);
+  ASSERT_TRUE(res_active.noise_variance.has_value());
+  EXPECT_FLOAT_EQ(*res_active.noise_variance, 0.01F);
+
+  // 2. Inactive dApp falls through to the real CPU SRS estimator deterministically.
+  target->is_active = false;
+  auto res_cpu_1    = estimator->estimate(grid->get_reader(), config);
+  auto res_cpu_2    = estimator->estimate(grid->get_reader(), config);
+  EXPECT_EQ(target->invocations, 1U);
+  EXPECT_EQ(res_cpu_1.channel_matrix.get_nof_rx_ports(), 2U);
+  EXPECT_EQ(res_cpu_1.channel_matrix.get_nof_tx_ports(), 2U);
+  ASSERT_TRUE(res_cpu_1.noise_variance.has_value());
+  ASSERT_TRUE(res_cpu_2.noise_variance.has_value());
+  EXPECT_TRUE(std::isfinite(*res_cpu_1.noise_variance));
+  EXPECT_FLOAT_EQ(*res_cpu_1.noise_variance, *res_cpu_2.noise_variance);
+
+  // 3. Re-activating resumes dApp interception; declining falls back cleanly to the CPU SRS estimator.
+  target->is_active = true;
+  auto res_active_2 = estimator->estimate(grid->get_reader(), config);
+  EXPECT_EQ(target->invocations, 2U);
+  ASSERT_TRUE(res_active_2.noise_variance.has_value());
+  EXPECT_FLOAT_EQ(*res_active_2.noise_variance, 0.01F);
+
+  target->status   = OCUDU_DAPP_UNSUPPORTED_V1;
+  auto res_cpu_fb  = estimator->estimate(grid->get_reader(), config);
+  EXPECT_EQ(target->invocations, 3U);
+  ASSERT_TRUE(res_cpu_fb.noise_variance.has_value());
+  EXPECT_FLOAT_EQ(*res_cpu_fb.noise_variance, *res_cpu_1.noise_variance);
+}
+
+#ifdef ENABLE_CUDA
+TEST(srs_dapp_channel_estimator, coexists_with_graph_cached_cuda_srs_fallback_across_activation_toggles)
+{
+  int device_count = 0;
+  if (cudaGetDeviceCount(&device_count) != cudaSuccess || device_count <= 0 ||
+      !is_srs_estimator_acceleration_available()) {
+    GTEST_SKIP() << "CUDA SRS acceleration unavailable";
+  }
+
+  auto low_papr = create_low_papr_sequence_generator_sw_factory();
+  auto dft      = create_dft_processor_factory();
+  auto ta       = create_time_alignment_estimator_dft_factory(dft);
+  ASSERT_NE(low_papr, nullptr);
+  ASSERT_NE(ta, nullptr);
+
+  auto cuda_fallback = create_srs_estimator_generic_factory(low_papr, ta, nullptr, 52, "enabled", 0);
+  ASSERT_NE(cuda_fallback, nullptr);
+
+  auto target = std::make_shared<scripted_target>();
+  auto factory = create_srs_dapp_channel_estimator_factory(cuda_fallback, target, low_papr, {.nof_lanes = 2, .max_nof_prb = 52});
+  ASSERT_NE(factory, nullptr);
+  auto estimator = factory->create();
+  ASSERT_NE(estimator, nullptr);
+
+  const occasion_profile profile{.nof_rx_ports = 2, .nof_tx_ports = 2, .nof_symbols = srs_nof_symbols::n2, .start_symbol = 12};
+  const auto             config = make_configuration(profile);
+  auto                   grid   = make_grid(profile);
+  ASSERT_TRUE(write_occasion(*grid, profile, config));
+
+  // 1. Active dApp returns scripted estimate.
+  target->is_active = true;
+  auto res_active   = estimator->estimate(grid->get_reader(), config);
+  ASSERT_EQ(target->invocations, 1U);
+  ASSERT_TRUE(res_active.noise_variance.has_value());
+  EXPECT_FLOAT_EQ(*res_active.noise_variance, 0.01F);
+
+  // 2. Inactive dApp falls through to the real 16-entry graph-cached CUDA SRS estimator (miss + graph cache hit).
+  target->is_active = false;
+  auto res_cuda_1   = estimator->estimate(grid->get_reader(), config);
+  auto res_cuda_2   = estimator->estimate(grid->get_reader(), config);
+  EXPECT_EQ(target->invocations, 1U);
+  EXPECT_EQ(res_cuda_1.channel_matrix.get_nof_rx_ports(), 2U);
+  EXPECT_EQ(res_cuda_1.channel_matrix.get_nof_tx_ports(), 2U);
+  ASSERT_TRUE(res_cuda_1.noise_variance.has_value());
+  ASSERT_TRUE(res_cuda_2.noise_variance.has_value());
+  EXPECT_TRUE(std::isfinite(*res_cuda_1.noise_variance));
+  EXPECT_FLOAT_EQ(*res_cuda_1.noise_variance, *res_cuda_2.noise_variance);
+
+  // 3. Re-activating the dApp resumes interception cleanly, and declining falls back to the cached CUDA graph.
+  target->is_active = true;
+  auto res_active_2 = estimator->estimate(grid->get_reader(), config);
+  EXPECT_EQ(target->invocations, 2U);
+  ASSERT_TRUE(res_active_2.noise_variance.has_value());
+  EXPECT_FLOAT_EQ(*res_active_2.noise_variance, 0.01F);
+
+  target->status      = OCUDU_DAPP_UNSUPPORTED_V1;
+  auto res_cuda_fall  = estimator->estimate(grid->get_reader(), config);
+  EXPECT_EQ(target->invocations, 3U);
+  ASSERT_TRUE(res_cuda_fall.noise_variance.has_value());
+  EXPECT_FLOAT_EQ(*res_cuda_fall.noise_variance, *res_cuda_1.noise_variance);
+}
+#endif
 
 } // namespace

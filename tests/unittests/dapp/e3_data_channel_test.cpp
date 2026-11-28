@@ -733,3 +733,48 @@ TEST(dapp_e3_data_channel, descriptor_exhaustion_delays_a_connection_and_does_no
   EXPECT_TRUE(server.wait_connected(91));
   ::close(socket);
 }
+
+TEST(dapp_e3_data_channel, send_buffer_bound_enforces_backpressure_even_with_custom_size)
+{
+  e3_data_channel_config defaults;
+  EXPECT_EQ(defaults.send_buffer_bytes, 65536U);
+
+  // Explicit small send buffer must reliably force backpressure and send_timeout even on hosts with large
+  // net.core.wmem_default (e.g. 32 MiB on 100GbE/GH200 servers).
+  e3_data_channel_config bounded;
+  bounded.hello_timeout     = std::chrono::milliseconds(100);
+  bounded.send_timeout      = std::chrono::milliseconds(100);
+  bounded.send_buffer_bytes = 16384;
+  served_channel server(bounded);
+  const auto     token = server.token(95, 5);
+  const int      slow  = raw_connect(server.path());
+  ASSERT_GE(slow, 0);
+  const auto hello = hello_packet(token, 5);
+  ASSERT_EQ(::send(slow, hello.data(), hello.size(), MSG_NOSIGNAL), static_cast<ssize_t>(hello.size()));
+  ASSERT_TRUE(server.wait_connected(95));
+  std::vector<std::shared_ptr<e3_shared_region>> regions;
+  const auto                                     started = std::chrono::steady_clock::now();
+  for (unsigned index = 0; index != 2000 && server.connected(95); ++index) {
+    regions.push_back(make_region("bounded-" + std::to_string(index), 64, 1));
+    static_cast<void>(server.grant(95, regions.back()));
+  }
+  EXPECT_TRUE(server.wait_connected(95, false));
+  EXPECT_LT(std::chrono::steady_clock::now() - started, std::chrono::seconds(5));
+  EXPECT_GE(server.metrics().timeouts, 1U);
+  ::close(slow);
+
+  // send_buffer_bytes = 0 preserves the OS default without impairing normal region handoff.
+  e3_data_channel_config os_default;
+  os_default.send_buffer_bytes = 0;
+  served_channel         unbounded(os_default);
+  const auto             ok_token = unbounded.token(96, 6);
+  e3_data_channel_client client;
+  ASSERT_EQ(client.connect(unbounded.path(), ok_token, 6), "");
+  ASSERT_TRUE(unbounded.wait_connected(96));
+  auto region = make_region("os-default", 64, 1);
+  ASSERT_TRUE(unbounded.grant(96, region));
+  ASSERT_TRUE(client.poll(2000));
+  const auto* mapping = client.region("os-default");
+  ASSERT_NE(mapping, nullptr) << client.error();
+  EXPECT_EQ(mapping->layout().nof_rows, 1U);
+}

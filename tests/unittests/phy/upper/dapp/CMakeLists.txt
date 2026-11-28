@@ -14,7 +14,8 @@ target_link_libraries(dapp_resource_grid_tensor_adapter_test
 if(ENABLE_CUDA)
   # The adapter enqueues cudaStreamWaitEvent on the owned-snapshot event, so
   # the fixtures must supply real CUDA objects in accelerated builds.
-  target_link_libraries(dapp_resource_grid_tensor_adapter_test CUDA::cudart)
+  target_link_libraries(dapp_resource_grid_tensor_adapter_test ocudu_upper_phy CUDA::cudart)
+  target_include_directories(dapp_resource_grid_tensor_adapter_test PRIVATE ${PROJECT_SOURCE_DIR}/lib/phy/upper)
   target_compile_definitions(dapp_resource_grid_tensor_adapter_test PRIVATE ENABLE_CUDA)
 endif()
 gtest_discover_tests(dapp_resource_grid_tensor_adapter_test)
@@ -32,9 +33,9 @@ if(ENABLE_E3)
   target_sources(dapp_hook_provider_test PRIVATE dapp_portable_e3_target_test.cpp)
 endif()
 if(CUDA_ACCEL_FOUND)
-  # The PRACH and PUCCH adapter tests exchange device tensors with the CUDA path.
+  # The PRACH, PUCCH, and SRS adapter tests exchange device tensors or fall back to CUDA estimators.
   target_link_libraries(dapp_hook_provider_test CUDA::cudart)
-  set_source_files_properties(dapp_prach_detector_test.cpp dapp_pucch_detector_test.cpp
+  set_source_files_properties(dapp_prach_detector_test.cpp dapp_pucch_detector_test.cpp dapp_srs_channel_estimator_test.cpp
           PROPERTIES COMPILE_DEFINITIONS ENABLE_CUDA)
 endif()
 target_link_libraries(dapp_hook_provider_test
