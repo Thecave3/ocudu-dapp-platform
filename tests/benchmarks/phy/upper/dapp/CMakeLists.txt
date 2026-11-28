@@ -1,5 +1,8 @@
 # SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
+# SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 # SPDX-License-Identifier: BSD-3-Clause-Clear
+# SPDX-License-Identifier: BSD-3-Clause-Open-MPI
+# Portions of this file may implement 3GPP specifications, which may be subject to additional licensing requirements.
 
 # Per-occasion latency of the Class-A PRACH dApp detector path; takes the packages to measure on the command line.
 add_executable(prach_dapp_detector_benchmark prach_dapp_detector_benchmark.cpp)

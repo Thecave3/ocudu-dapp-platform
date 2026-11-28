@@ -1,5 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
+# SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 # SPDX-License-Identifier: BSD-3-Clause-Clear
+# SPDX-License-Identifier: BSD-3-Clause-Open-MPI
 """dApp side of the E3 data channel (``docs/dapp/e3_data_channel.md``).
 
 The data channel is an ``AF_UNIX`` ``SOCK_SEQPACKET`` connection to the RAN, on

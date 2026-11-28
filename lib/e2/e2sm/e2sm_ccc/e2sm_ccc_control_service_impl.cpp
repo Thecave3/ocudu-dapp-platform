@@ -129,8 +129,9 @@ split_request(const e2sm_ric_control_request&                                   
             .ctrl_msg_format.ctrl_msg_format2()
             .list_of_cells_ctrl.clear();
       }
-      auto& part_cells =
-          std::get<ric_ctrl_msg_s>(part->request.request_ctrl_msg).ctrl_msg_format.ctrl_msg_format2().list_of_cells_ctrl;
+      auto& part_cells = std::get<ric_ctrl_msg_s>(part->request.request_ctrl_msg)
+                             .ctrl_msg_format.ctrl_msg_format2()
+                             .list_of_cells_ctrl;
       if (part->cells.empty() or part->cells.back() != i) {
         part->cells.push_back(i);
         cell_ctrl_s cell;
@@ -191,9 +192,9 @@ e2sm_ccc_control_service_style_2::execute_control_request(const e2sm_ric_control
                           coro_context<async_task<e2sm_ric_control_response>>& ctx) mutable {
     CORO_BEGIN(ctx);
     {
-      const auto& cells = std::get<ric_ctrl_msg_s>(req.request_ctrl_msg).ctrl_msg_format.ctrl_msg_format2();
-      merged.service_model            = e2sm_service_model_t::CCC;
-      merged.success                  = true;
+      const auto& cells    = std::get<ric_ctrl_msg_s>(req.request_ctrl_msg).ctrl_msg_format.ctrl_msg_format2();
+      merged.service_model = e2sm_service_model_t::CCC;
+      merged.success       = true;
       merged.ric_ctrl_outcome_present = true;
       auto& outcome = merged.ric_ctrl_outcome.emplace<ctrl_outcome_format_c>().set_ctrl_outcome_format2();
       outcome.list_of_cells_for_ctrl_outcome.resize(cells.list_of_cells_ctrl.size());
@@ -204,8 +205,9 @@ e2sm_ccc_control_service_style_2::execute_control_request(const e2sm_ric_control
     for (; next != parts.size(); ++next) {
       CORO_AWAIT_VALUE(response, parts[next].executor->execute_ric_control_action(parts[next].request));
       {
-        auto& outcome =
-            std::get<ctrl_outcome_format_c>(merged.ric_ctrl_outcome).ctrl_outcome_format2().list_of_cells_for_ctrl_outcome;
+        auto& outcome = std::get<ctrl_outcome_format_c>(merged.ric_ctrl_outcome)
+                            .ctrl_outcome_format2()
+                            .list_of_cells_for_ctrl_outcome;
         const auto* part_outcome = std::get_if<ctrl_outcome_format_c>(&response.ric_ctrl_outcome);
         const bool  has_outcome  = response.ric_ctrl_outcome_present and part_outcome != nullptr and
                                  part_outcome->type() == ctrl_outcome_format_c::types::ctrl_outcome_format2;
@@ -245,9 +247,10 @@ e2sm_ccc_control_service_style_2::execute_control_request(const e2sm_ric_control
     }
     {
       // The structures that no executor writes.
-      const auto& cells = std::get<ric_ctrl_msg_s>(req.request_ctrl_msg).ctrl_msg_format.ctrl_msg_format2();
-      auto&       outcome =
-          std::get<ctrl_outcome_format_c>(merged.ric_ctrl_outcome).ctrl_outcome_format2().list_of_cells_for_ctrl_outcome;
+      const auto& cells   = std::get<ric_ctrl_msg_s>(req.request_ctrl_msg).ctrl_msg_format.ctrl_msg_format2();
+      auto&       outcome = std::get<ctrl_outcome_format_c>(merged.ric_ctrl_outcome)
+                          .ctrl_outcome_format2()
+                          .list_of_cells_for_ctrl_outcome;
       bool refused = false;
       for (unsigned i = 0, e = cells.list_of_cells_ctrl.size(); i != e; ++i) {
         for (const auto& structure : cells.list_of_cells_ctrl[i].list_of_cfg_structures) {
@@ -265,9 +268,9 @@ e2sm_ccc_control_service_style_2::execute_control_request(const e2sm_ric_control
         }
       }
       if (refused and merged.success) {
-        merged.success                       = false;
-        merged.cause.set_ric_request().value = parts.empty() ? cause_ric_request_e::action_not_supported
-                                                             : cause_ric_request_e::ctrl_failed_to_execute;
+        merged.success = false;
+        merged.cause.set_ric_request().value =
+            parts.empty() ? cause_ric_request_e::action_not_supported : cause_ric_request_e::ctrl_failed_to_execute;
       }
     }
     CORO_RETURN(merged);

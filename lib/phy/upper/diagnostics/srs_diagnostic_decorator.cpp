@@ -1,5 +1,8 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
+// SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 // SPDX-License-Identifier: BSD-3-Clause-Clear
+// SPDX-License-Identifier: BSD-3-Clause-Open-MPI
+// Portions of this file may implement 3GPP specifications, which may be subject to additional licensing requirements.
 
 #include "srs_diagnostic_decorator.h"
 #include "ocudu/ocuduvec/add.h"
@@ -79,20 +82,20 @@ private:
     }
 
     srs_channel_diagnostic event;
-    event.rnti                       = rnti;
-    event.slot                       = config.slot;
-    event.nof_subcarriers            = static_cast<uint16_t>(info.sequence_length);
-    event.comb_size                  = static_cast<uint8_t>(info.comb_size);
-    event.nof_rx_ports               = static_cast<uint8_t>(nof_rx);
-    event.nof_tx_ports               = static_cast<uint8_t>(nof_tx);
-    event.rsrp_dB                    = result.rsrp_dB.value_or(std::numeric_limits<float>::quiet_NaN());
-    event.epre_dB                    = result.epre_dB.value_or(std::numeric_limits<float>::quiet_NaN());
-    event.noise_variance             = result.noise_variance.value_or(std::numeric_limits<float>::quiet_NaN());
+    event.rnti            = rnti;
+    event.slot            = config.slot;
+    event.nof_subcarriers = static_cast<uint16_t>(info.sequence_length);
+    event.comb_size       = static_cast<uint8_t>(info.comb_size);
+    event.nof_rx_ports    = static_cast<uint8_t>(nof_rx);
+    event.nof_tx_ports    = static_cast<uint8_t>(nof_tx);
+    event.rsrp_dB         = result.rsrp_dB.value_or(std::numeric_limits<float>::quiet_NaN());
+    event.epre_dB         = result.epre_dB.value_or(std::numeric_limits<float>::quiet_NaN());
+    event.noise_variance  = result.noise_variance.value_or(std::numeric_limits<float>::quiet_NaN());
     // Without a received sounding power the estimator measured no delay: the delay is stated as not measured (NaN),
     // as the powers are, and not as zero.
-    const bool sounded      = result.rsrp_dB.has_value() && std::isfinite(*result.rsrp_dB);
-    event.time_alignment_ns = sounded ? static_cast<float>(result.time_alignment.time_alignment * 1e9)
-                                      : std::numeric_limits<float>::quiet_NaN();
+    const bool sounded               = result.rsrp_dB.has_value() && std::isfinite(*result.rsrp_dB);
+    event.time_alignment_ns          = sounded ? static_cast<float>(result.time_alignment.time_alignment * 1e9)
+                                               : std::numeric_limits<float>::quiet_NaN();
     event.start_symbol               = config.resource.start_symbol.value();
     event.nof_symbols                = static_cast<uint8_t>(nof_symbols);
     event.mapping_initial_subcarrier = static_cast<uint16_t>(info.mapping_initial_subcarrier);
@@ -154,8 +157,8 @@ private:
         }
         ocuduvec::prod(lse, ramp, lse);
 
-        event.rx_port_index  = static_cast<uint8_t>(rx);
-        event.tx_port_index  = static_cast<uint8_t>(tx);
+        event.rx_port_index = static_cast<uint8_t>(rx);
+        event.tx_port_index = static_cast<uint8_t>(tx);
         // The comb subcarriers and the cyclic shift are the transmit port's own (odd ports differ with
         // interleaved pilots).
         event.mapping_initial_subcarrier = static_cast<uint16_t>(port_info.mapping_initial_subcarrier);

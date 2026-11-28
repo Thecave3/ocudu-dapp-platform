@@ -1,5 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
+// SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 // SPDX-License-Identifier: BSD-3-Clause-Clear
+// SPDX-License-Identifier: BSD-3-Clause-Open-MPI
 
 #include "ocudu/dapp/e3/e3ap_asn1_codec.h"
 #include <gtest/gtest.h>
@@ -122,12 +124,12 @@ std::map<std::string, e3ap_message> libe3_golden_messages()
   out["IndicationMessage"]           = indication;
 
   e3ap_dapp_control_action control;
-  control.dapp_identifier         = 7;
-  control.ran_function_identifier = 1;
-  control.control_identifier      = 1;
-  control.action_data             = {0xaa, 0xbb};
-  out["DAppControlAction"]        = control;
-  control.request_ack             = true;
+  control.dapp_identifier            = 7;
+  control.ran_function_identifier    = 1;
+  control.control_identifier         = 1;
+  control.action_data                = {0xaa, 0xbb};
+  out["DAppControlAction"]           = control;
+  control.request_ack                = true;
   out["DAppControlActionRequestAck"] = control;
 
   e3ap_dapp_report report;
@@ -138,38 +140,38 @@ std::map<std::string, e3ap_message> libe3_golden_messages()
   out["DAppReport"]              = report;
 
   e3ap_xapp_control_action xapp;
-  xapp.dapp_identifier         = 7;
-  xapp.ran_function_identifier = 1;
-  xapp.xapp_control_data       = {0xee, 0xff};
-  xapp.sequence_identifier     = 9;
-  out["XAppControlAction"]     = xapp;
-  xapp.request_ack             = true;
+  xapp.dapp_identifier               = 7;
+  xapp.ran_function_identifier       = 1;
+  xapp.xapp_control_data             = {0xee, 0xff};
+  xapp.sequence_identifier           = 9;
+  out["XAppControlAction"]           = xapp;
+  xapp.request_ack                   = true;
   out["XAppControlActionRequestAck"] = xapp;
 
   out["ReleaseMessage"] = e3ap_release_message{7};
 
   e3ap_message_ack ack;
-  ack.request_id          = vector_message_id;
-  ack.response_code       = e3ap_response_code::negative;
-  out["MessageAck"]       = ack;
-  ack.cause               = e3ap_cause::not_found;
-  ack.detail              = "no subscription to this RAN function";
+  ack.request_id           = vector_message_id;
+  ack.response_code        = e3ap_response_code::negative;
+  out["MessageAck"]        = ack;
+  ack.cause                = e3ap_cause::not_found;
+  ack.detail               = "no subscription to this RAN function";
   out["MessageAckRefused"] = ack;
 
   e3ap_control_response response;
-  response.request_id              = vector_message_id;
-  response.dapp_identifier         = 7;
-  response.ran_function_identifier = 1;
-  response.control_identifier      = 1;
-  response.response_code           = e3ap_response_code::positive;
-  out["ControlResponse"]           = response;
-  auto with_outcome                = response;
-  with_outcome.control_outcome     = {0xca, 0xfe};
+  response.request_id               = vector_message_id;
+  response.dapp_identifier          = 7;
+  response.ran_function_identifier  = 1;
+  response.control_identifier       = 1;
+  response.response_code            = e3ap_response_code::positive;
+  out["ControlResponse"]            = response;
+  auto with_outcome                 = response;
+  with_outcome.control_outcome      = {0xca, 0xfe};
   out["ControlResponseWithOutcome"] = with_outcome;
-  response.response_code           = e3ap_response_code::negative;
-  response.cause                   = e3ap_cause::not_found;
-  response.detail                  = "no subscription to this RAN function";
-  out["ControlResponseRefused"]    = response;
+  response.response_code            = e3ap_response_code::negative;
+  response.cause                    = e3ap_cause::not_found;
+  response.detail                   = "no subscription to this RAN function";
+  out["ControlResponseRefused"]     = response;
 
   e3ap_setup_response setup_refused;
   setup_refused.request_id     = vector_message_id;
@@ -200,13 +202,13 @@ e3ap_tensor_descriptor sample_descriptor()
   location.row_index   = 3;
   location.byte_offset = 4096;
   e3ap_tensor_descriptor descriptor;
-  descriptor.location      = location;
-  descriptor.byte_length   = 1 << 20;
-  descriptor.generation    = 42;
-  descriptor.element_type  = e3ap_element_type::complex_fp32;
-  descriptor.dimensions    = {14, 3276, 4};
-  descriptor.byte_strides  = {8ULL * 3276 * 4, 8 * 4, 8};
-  descriptor.layout_id     = 2;
+  descriptor.location        = location;
+  descriptor.byte_length     = 1 << 20;
+  descriptor.generation      = 42;
+  descriptor.element_type    = e3ap_element_type::complex_fp32;
+  descriptor.dimensions      = {14, 3276, 4};
+  descriptor.byte_strides    = {8ULL * 3276 * 4, 8 * 4, 8};
+  descriptor.layout_id       = 2;
   descriptor.lease_expiry_ns = 123456789ULL;
   return descriptor;
 }
@@ -257,8 +259,13 @@ TEST(dapp_e3ap_asn1_codec, a_message_without_additions_carries_no_extension_grou
   // The property that keeps OCUDU and libe3 byte-identical for peers that negotiated nothing:
   // leaving every addition unset is the same octets as a grammar that does not have them.
   const auto messages = libe3_golden_messages();
-  for (const char* name : {"SetupRequest", "SetupResponse", "SubscriptionRequest", "SubscriptionResponse",
-                           "IndicationMessage", "DAppControlAction", "ControlResponse"}) {
+  for (const char* name : {"SetupRequest",
+                           "SetupResponse",
+                           "SubscriptionRequest",
+                           "SubscriptionResponse",
+                           "IndicationMessage",
+                           "DAppControlAction",
+                           "ControlResponse"}) {
     SCOPED_TRACE(name);
     for (const auto& vector : libe3_vectors) {
       if (std::string(vector.name) == name) {
@@ -278,7 +285,7 @@ TEST(dapp_e3ap_asn1_codec, setup_additions_round_trip)
   request.capabilities =
       e3ap_capabilities{e3ap_capability::fragmentation, e3ap_capability::by_reference, e3ap_capability::radio_time};
   request.dapp_instance.emplace();
-  request.dapp_instance->bytes.fill(0xA5);
+  request.dapp_instance->bytes.fill(0xa5);
   const auto request_back = round_trip(request);
   EXPECT_EQ(request_back.dapp_version, request.dapp_version);
   ASSERT_TRUE(request_back.capabilities);
@@ -304,12 +311,12 @@ TEST(dapp_e3ap_asn1_codec, setup_additions_round_trip)
   response.ran_functions_present   = true;
   response.capabilities            = e3ap_capabilities{e3ap_capability::fragmentation};
   response.ran_instance.emplace();
-  response.ran_instance->bytes.fill(0x5A);
+  response.ran_instance->bytes.fill(0x5a);
   response.maximum_payload_bytes  = e3ap_maximum_payload_bytes;
   response.maximum_fragment_bytes = e3ap_maximum_fragment_bytes;
   e3ap_data_channel channel;
   channel.path = "@ocudu-e3-data-1234";
-  channel.token.bytes.fill(0x3C);
+  channel.token.bytes.fill(0x3c);
   response.data_channel    = channel;
   const auto response_back = round_trip(response);
   ASSERT_EQ(response_back.ran_functions.size(), 1U);
@@ -357,7 +364,7 @@ TEST(dapp_e3ap_asn1_codec, subscription_additions_round_trip)
   request.control_identifiers        = {4};
   request.subscription_time_s        = 86400;
   request.periodicity                = std::chrono::seconds(60);
-  request.subscription_data          = std::vector<uint8_t>(e3ap_maximum_function_data / 8, 0x7E);
+  request.subscription_data          = std::vector<uint8_t>(e3ap_maximum_function_data / 8, 0x7e);
   request.delivery_mode              = e3ap_delivery_mode::by_reference;
   request.minimum_by_reference_bytes = 0;
   request.time_alignment             = e3ap_time_alignment{20, 3, 1};
@@ -380,13 +387,13 @@ TEST(dapp_e3ap_asn1_codec, subscription_additions_round_trip)
   response.ran_function_identifier = 10;
   response.periodicity             = std::chrono::milliseconds(20);
   e3ap_shared_region region;
-  region.region_name          = "/ocudu-e3-1-1-9";
-  region.region_bytes         = 64 + 4 * 4096;
-  region.row_bytes            = 4096;
-  region.nof_rows             = 4;
-  region.memory_domain        = e3ap_memory_domain::shared_fd;
-  response.shared_region      = region;
-  const auto response_back    = round_trip(response);
+  region.region_name       = "/ocudu-e3-1-1-9";
+  region.region_bytes      = 64 + 4 * 4096;
+  region.row_bytes         = 4096;
+  region.nof_rows          = 4;
+  region.memory_domain     = e3ap_memory_domain::shared_fd;
+  response.shared_region   = region;
+  const auto response_back = round_trip(response);
   EXPECT_EQ(response_back.ran_function_identifier, std::optional<uint16_t>(10));
   EXPECT_EQ(response_back.periodicity, std::optional<std::chrono::microseconds>(std::chrono::milliseconds(20)));
   ASSERT_TRUE(response_back.shared_region);
@@ -417,7 +424,7 @@ TEST(dapp_e3ap_asn1_codec, indication_and_control_additions_round_trip)
   indication.protocol_data           = std::vector<uint8_t>(e3ap_maximum_fragment_bytes, 0x11);
   indication.subscription_id         = 9;
   indication.telemetry_identifier    = 8;
-  indication.sequence                = 0xFFFFFFFFFFFFFFFFULL;
+  indication.sequence                = 0xffffffffffffffffULL;
   indication.fragment_index          = 2;
   indication.fragment_count          = 40;
   indication.payload_bytes           = 40 * e3ap_maximum_fragment_bytes - 5;
@@ -440,9 +447,9 @@ TEST(dapp_e3ap_asn1_codec, indication_and_control_additions_round_trip)
   control.action_data             = {1};
   control.request_ack             = true;
   control.validity_slots          = 200;
-  for (const e3ap_time_target& target :
-       {e3ap_time_target{e3ap_next_slot{}}, e3ap_time_target{sample_radio_time()},
-        e3ap_time_target{e3ap_relative_slots{20480}}}) {
+  for (const e3ap_time_target& target : {e3ap_time_target{e3ap_next_slot{}},
+                                         e3ap_time_target{sample_radio_time()},
+                                         e3ap_time_target{e3ap_relative_slots{20480}}}) {
     control.target_time = target;
     const auto back     = round_trip(control);
     ASSERT_TRUE(back.target_time);
@@ -568,7 +575,7 @@ TEST(dapp_e3ap_asn1_codec, refuses_values_outside_the_grammar)
   e3ap_pdu zero = pdu_of(e3ap_release_message{1}, 0);
   EXPECT_FALSE(e3ap_asn1_codec::encode(zero)) << "message id 0";
   EXPECT_FALSE(e3ap_asn1_codec::decode(std::vector<uint8_t>{}));
-  EXPECT_FALSE(e3ap_asn1_codec::decode(std::vector<uint8_t>{0xFF, 0xFF, 0xFF}));
+  EXPECT_FALSE(e3ap_asn1_codec::decode(std::vector<uint8_t>{0xff, 0xff, 0xff}));
 }
 
 TEST(dapp_e3ap_asn1_codec, every_cause_round_trips)

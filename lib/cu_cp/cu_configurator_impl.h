@@ -59,9 +59,9 @@ public:
 private:
   async_task<ocucp::cu_cp_intra_cu_handover_response> return_handover_response(bool ack);
 
-  ocucp::mobility_manager_cu_cp_notifier& mobility_notif;
-  ocucp::du_processor_repository&         du_db;
-  ocucp::ngap_repository&                 ngap_db;
+  ocucp::mobility_manager_cu_cp_notifier&       mobility_notif;
+  ocucp::du_processor_repository&               du_db;
+  ocucp::ngap_repository&                       ngap_db;
   ocucp::ue_manager&                            ue_mng;
   ocucp::mobility_manager&                      mobility_mng;
   ocucp::cu_cp_ue_context_manipulation_handler& ue_ctxt_handler;

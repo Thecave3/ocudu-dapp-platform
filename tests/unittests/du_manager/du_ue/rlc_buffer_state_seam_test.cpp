@@ -1,5 +1,6 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 // SPDX-License-Identifier: BSD-3-Clause-Open-MPI
+// Portions of this file may implement 3GPP specifications, which may be subject to additional licensing requirements.
 
 #include "lib/du/du_high/du_manager/du_ue/du_ue_adapters.h"
 #include "tests/unittests/instrumentation/seam_test_helpers.h"
@@ -52,9 +53,9 @@ TEST(rlc_buffer_state_seam, buffer_states_reach_the_seam_with_their_head_of_line
   EXPECT_EQ(collector.records[0].lcid, 5U);
   EXPECT_EQ(collector.records[0].pending_bytes, 4321U);
   EXPECT_EQ(collector.records[0].flags, seams::rlc_dl_buffer_state_record::flag_hol_toa_valid);
-  EXPECT_EQ(collector.records[0].hol_toa_monotonic_ns,
-            static_cast<uint64_t>(
-                std::chrono::duration_cast<std::chrono::nanoseconds>(arrival.time_since_epoch()).count()));
+  EXPECT_EQ(
+      collector.records[0].hol_toa_monotonic_ns,
+      static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(arrival.time_since_epoch()).count()));
   // The MAC is handed the same update as without the seam.
   ASSERT_EQ(mac.updates.size(), 2U);
   EXPECT_EQ(mac.updates[1].bs, 4321U);

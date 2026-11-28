@@ -1,5 +1,6 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 // SPDX-License-Identifier: BSD-3-Clause-Open-MPI
+// Portions of this file may implement 3GPP specifications, which may be subject to additional licensing requirements.
 
 #include "ocudu/asn1/asn1_per.h"
 #include "ocudu/asn1/e2sm_llc/e2sm_llc.h"
@@ -1768,7 +1769,7 @@ TEST(e2sm_llc_asn1, unknown_extension_additions_of_a_dl_scheduling_outcome_are_s
 TEST(e2sm_llc_asn1, values_outside_the_root_are_refused)
 {
   // E2SM-LLC-ActionDefinition-Format1 with a lower layers information type outside {srs, csi}.
-  std::vector<uint8_t> bytes = golden("action_definition_csi");
+  std::vector<uint8_t>         bytes = golden("action_definition_csi");
   e2sm_llc_action_definition_s action;
   ASSERT_EQ(unpack_from(action, bytes), OCUDUASN_SUCCESS);
   // The last octet holds the extension bit of the CHOICE, its index, the extension bit of format 1, the extension bit

@@ -6,9 +6,9 @@
 
 #include "ocudu/du/du_high/du_manager/du_cell_admin_state.h"
 #include "ocudu/ran/arfcn.h"
-#include "ocudu/ran/gnb_du_id.h"
 #include "ocudu/ran/bwp/bwp_configuration.h"
 #include "ocudu/ran/carrier_configuration.h"
+#include "ocudu/ran/gnb_du_id.h"
 #include "ocudu/ran/nr_cgi.h"
 #include "ocudu/ran/pci.h"
 #include "ocudu/ran/rrm.h"

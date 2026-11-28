@@ -1,5 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
+// SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 // SPDX-License-Identifier: BSD-3-Clause-Clear
+// SPDX-License-Identifier: BSD-3-Clause-Open-MPI
 
 #include "ocudu/dapp/ipc/shared_spsc_ring.h"
 #include "ocudu/dapp/process/v1/shared_ring.h"
@@ -114,7 +116,7 @@ ring_open_result shared_spsc_ring::map_fd(int source_fd, int source_completion_f
     }
     return {nullptr, error_text("dup ring capabilities")};
   }
-  struct stat status {};
+  struct stat status{};
   if (::fstat(owned_fd, &status) != 0 || status.st_size < static_cast<off_t>(sizeof(ring_header)) ||
       static_cast<uint64_t>(status.st_size) > OCUDU_DAPP_SHARED_RING_MAX_BYTES_V1) {
     ::close(owned_fd);

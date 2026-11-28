@@ -1,5 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
+// SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 // SPDX-License-Identifier: BSD-3-Clause-Clear
+// SPDX-License-Identifier: BSD-3-Clause-Open-MPI
 
 #include "ocudu/dapp/e3/e3ap_protobuf_codec.h"
 #include "utf8.h"
@@ -287,7 +289,7 @@ void check_oid(const std::vector<uint32_t>& arcs)
   if (arcs.size() < 2 || arcs.size() > maximum_oid_arcs) {
     fail("object identifier needs 2..32 arcs");
   }
-  if (arcs[0] > 2 || (arcs[0] < 2 && arcs[1] >= 40) || (arcs[0] == 2 && arcs[1] > 0xFFFFFFFFU - 80)) {
+  if (arcs[0] > 2 || (arcs[0] < 2 && arcs[1] >= 40) || (arcs[0] == 2 && arcs[1] > 0xffffffffU - 80)) {
     fail("object identifier is not encodable");
   }
 }
@@ -400,7 +402,8 @@ void put_subscription_parameters(Sink& sink, uint32_t first, const Message& sour
   check_optional(source.minimum_by_reference_bytes, 0, e3ap_maximum_payload_bytes, "minimumByReferenceBytes");
   put_bytes(sink, first, source.subscription_data);
   if (source.delivery_mode) {
-    put_varint(sink, first + 1, enumerated(*source.delivery_mode, e3ap_delivery_mode::by_reference, "E3 delivery mode"));
+    put_varint(
+        sink, first + 1, enumerated(*source.delivery_mode, e3ap_delivery_mode::by_reference, "E3 delivery mode"));
   }
   put_optional(sink, first + 2, source.minimum_by_reference_bytes);
   put_alignment(sink, first + 3, source.time_alignment);
@@ -984,8 +987,11 @@ bool read_repeated(uint8_t         type,
   return false;
 }
 
-bool read_identifiers(uint8_t type, reader& input, std::vector<uint16_t>& destination, std::size_t maximum_count,
-                      const char* what)
+bool read_identifiers(uint8_t                type,
+                      reader&                input,
+                      std::vector<uint16_t>& destination,
+                      std::size_t            maximum_count,
+                      const char*            what)
 {
   return read_repeated(type, input, destination, 1, maximum_identifier, maximum_count, what);
 }
@@ -1132,7 +1138,7 @@ std::vector<uint32_t> read_oid(reader& input)
     uint64_t          arc   = 0;
     while (index != text.size() && text[index] >= '0' && text[index] <= '9') {
       arc = arc * 10 + static_cast<uint64_t>(text[index] - '0');
-      if (arc > 0xFFFFFFFFULL) {
+      if (arc > 0xffffffffULL) {
         fail("object identifier arc exceeds 32 bits");
       }
       ++index;
@@ -1160,9 +1166,9 @@ std::vector<uint32_t> read_oid(reader& input)
 // Messages (decode)
 // ---------------------------------------------------------------------------
 
-#define E3_EXPECT(wire) \
-  if (type != (wire)) { \
-    return false;       \
+#define E3_EXPECT(wire)                                                                                                \
+  if (type != (wire)) {                                                                                                \
+    return false;                                                                                                      \
   }
 
 e3ap_radio_time read_radio_time(byte_span bytes)
@@ -1472,7 +1478,7 @@ e3ap_tensor_descriptor read_descriptor(byte_span bytes)
         result.element_type = read_enum(input, e3ap_element_type::complex_fp32, "E3 element type");
         return true;
       case 6:
-        return read_repeated(type, input, result.dimensions, 0, 0xFFFFFFFFULL, maximum_tensor_rank, "tensor dimension");
+        return read_repeated(type, input, result.dimensions, 0, 0xffffffffULL, maximum_tensor_rank, "tensor dimension");
       case 7:
         return read_repeated(type, input, result.byte_strides, 0, ~uint64_t{0}, maximum_tensor_rank, "tensor stride");
       case 8:
@@ -1546,7 +1552,8 @@ e3ap_ran_function_definition read_ran_function(byte_span bytes)
         function = read_uint32(input);
         return true;
       case 2:
-        return read_identifiers(type, input, result.telemetry_identifiers, maximum_list_entries, "telemetry identifier");
+        return read_identifiers(
+            type, input, result.telemetry_identifiers, maximum_list_entries, "telemetry identifier");
       case 3:
         return read_identifiers(type, input, result.control_identifiers, maximum_list_entries, "control identifier");
       case 4:
@@ -1658,11 +1665,7 @@ e3ap_setup_response read_setup_response(byte_span bytes)
 /// The fields a subscription request and a subscription modification share, at consecutive numbers
 /// from \p first (see put_subscription_parameters).
 template <typename Message>
-bool read_subscription_parameter(uint32_t    index,
-                                 uint8_t     type,
-                                 reader&     input,
-                                 Message&    result,
-                                 submessage& alignment)
+bool read_subscription_parameter(uint32_t index, uint8_t type, reader& input, Message& result, submessage& alignment)
 {
   switch (index) {
     case 0:
@@ -1702,7 +1705,8 @@ e3ap_subscription_request read_subscription_request(byte_span bytes)
         function = read_uint32(input);
         return true;
       case 3:
-        return read_identifiers(type, input, result.telemetry_identifiers, maximum_list_entries, "telemetry identifier");
+        return read_identifiers(
+            type, input, result.telemetry_identifiers, maximum_list_entries, "telemetry identifier");
       case 4:
         return read_identifiers(type, input, result.control_identifiers, maximum_list_entries, "control identifier");
       case 5:
@@ -1876,8 +1880,8 @@ e3ap_service_update read_service_update(byte_span bytes)
         append_ran_function(result.ran_functions, input.length_delimited());
         return true;
       case 3:
-        return read_identifiers(type, input, result.removed_ran_functions, maximum_ran_functions,
-                                "removed RAN function identifier");
+        return read_identifiers(
+            type, input, result.removed_ran_functions, maximum_ran_functions, "removed RAN function identifier");
       default:
         return false;
     }

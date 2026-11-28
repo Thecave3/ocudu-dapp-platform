@@ -18,7 +18,7 @@ public:
   protocol_transaction_event_source<asn1::e2ap::e2setup_resp_s, asn1::e2ap::e2setup_fail_s>       e2_setup_outcome;
   protocol_transaction_event_source<asn1::e2ap::e2_removal_resp_s, asn1::e2ap::e2_removal_fail_s> e2_removal_outcome;
   protocol_transaction_event_source<asn1::e2ap::ric_service_upd_ack_s, asn1::e2ap::ric_service_upd_fail_s>
-      ric_service_update_outcome;
+                                                              ric_service_update_outcome;
   protocol_transaction_event_source<asn1::e2ap::reset_resp_s> reset_outcome;
   protocol_transaction_event_source<asn1::e2ap::e2node_cfg_upd_ack_s, asn1::e2ap::e2node_cfg_upd_fail_s>
       e2node_cfg_upd_outcome;

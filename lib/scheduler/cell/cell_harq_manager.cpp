@@ -241,15 +241,15 @@ static void emit_sched_harq_seam(const Harq& h,
                                  bool        tb_discarded) noexcept
 {
   seams::sched_harq_record record{};
-  record.du_ue_index        = static_cast<uint16_t>(h.ue_idx);
-  record.rnti               = static_cast<uint16_t>(h.rnti);
-  record.direction          = is_dl ? seams::sched_harq_record::direction_dl : seams::sched_harq_record::direction_ul;
-  record.event              = event;
-  record.harq_process_id    = static_cast<uint8_t>(h.h_id);
-  record.ndi                = h.ndi ? 1 : 0;
-  record.rv                 = rv;
-  record.mcs                = static_cast<uint8_t>(h.prev_tx_params.mcs.value());
-  record.mcs_table          = static_cast<uint8_t>(h.prev_tx_params.mcs_table);
+  record.du_ue_index     = static_cast<uint16_t>(h.ue_idx);
+  record.rnti            = static_cast<uint16_t>(h.rnti);
+  record.direction       = is_dl ? seams::sched_harq_record::direction_dl : seams::sched_harq_record::direction_ul;
+  record.event           = event;
+  record.harq_process_id = static_cast<uint8_t>(h.h_id);
+  record.ndi             = h.ndi ? 1 : 0;
+  record.rv              = rv;
+  record.mcs             = static_cast<uint8_t>(h.prev_tx_params.mcs.value());
+  record.mcs_table       = static_cast<uint8_t>(h.prev_tx_params.mcs_table);
   if constexpr (std::is_same_v<Harq, dl_harq_process_impl>) {
     record.nof_layers = h.prev_tx_params.nof_layers;
   } else {
@@ -994,9 +994,9 @@ void dl_harq_process_handle::save_grant_params(const dl_harq_alloc_context& ctx,
   prev_params.external_until = ctx.external_until;
   prev_params.mcs_table      = pdsch.mcs_table;
   prev_params.mcs            = cw.mcs_index;
-  prev_params.rbs         = pdsch.rbs;
-  prev_params.nof_symbols = pdsch.symbols.length();
-  prev_params.dmrs_ports  = pdsch.dmrs.dmrs_ports;
+  prev_params.rbs            = pdsch.rbs;
+  prev_params.nof_symbols    = pdsch.symbols.length();
+  prev_params.dmrs_ports     = pdsch.dmrs.dmrs_ports;
   OCUDU_SEAM(sched_harq, emit_harq_tx_seam(*impl, true, cw.rv_index));
 }
 

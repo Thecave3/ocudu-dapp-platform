@@ -1,8 +1,10 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
+// SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 // SPDX-License-Identifier: BSD-3-Clause-Clear
+// SPDX-License-Identifier: BSD-3-Clause-Open-MPI
 
+#include "ocudu_dapp_sdk/reference_scheduler_pipeline.h"
 #include "tests/test_doubles/scheduler/cell_config_builder_profiles.h"
-#include "ocudu/scheduler/rrm/pucch_resource_manager.h"
 #include "tests/test_doubles/scheduler/scheduler_config_helper.h"
 #include "tests/test_doubles/utils/test_rng_seed.h"
 #include "tests/unittests/scheduler/test_utils/scheduler_test_simulator.h"
@@ -12,7 +14,7 @@
 #include "ocudu/dapp/runtime/native_instance.h"
 #include "ocudu/scheduler/dapp/scheduler_dapp_context.h"
 #include "ocudu/scheduler/dapp/scheduler_dapp_policy.h"
-#include "ocudu_dapp_sdk/reference_scheduler_pipeline.h"
+#include "ocudu/scheduler/rrm/pucch_resource_manager.h"
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -157,7 +159,7 @@ public:
     // feature-to-commit timing it measures.
     reference::scheduler_reference_create_args_v1 create_args{};
     create_args.enable_prb_avoidance = 1;
-    auto created = native_instance::create(std::move(loaded.library), host_api, &create_args);
+    auto created                     = native_instance::create(std::move(loaded.library), host_api, &create_args);
     require(static_cast<bool>(created), created.operation.detail);
     instance = std::move(created.instance);
     require(static_cast<bool>(instance->prepare(nullptr, nullptr)), "module prepare");

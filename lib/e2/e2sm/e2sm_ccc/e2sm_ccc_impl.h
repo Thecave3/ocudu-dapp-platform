@@ -40,8 +40,8 @@ public:
                           const ocudu::byte_buffer& event_trigger_definition) override;
 
   /// Sets the source of the REPORT service. Without one the module serves no REPORT.
-  void                                 set_report_source(e2sm_ccc_report_source source);
-  e2sm_control_service*                get_e2sm_control_service(const e2sm_ric_control_request& request) override;
+  void                  set_report_source(e2sm_ccc_report_source source);
+  e2sm_control_service* get_e2sm_control_service(const e2sm_ric_control_request& request) override;
 
   bool add_e2sm_control_service(std::unique_ptr<e2sm_control_service> control_service) override;
 
@@ -65,11 +65,11 @@ private:
   /// Returns the cells of the slice policy core of the REPORT upon change, if any.
   std::vector<ran_functions::slice_policy_cell> core_cells() const;
 
-  ocudulog::basic_logger&                                   logger;
-  e2sm_handler&                                             e2sm_packer;
+  ocudulog::basic_logger& logger;
+  e2sm_handler&           e2sm_packer;
   /// Provider that the service model owns, if any.
-  std::unique_ptr<e2sm_ccc_cfg_provider>                    owned_cfg_provider;
-  e2sm_ccc_cfg_provider*                                    cfg_provider;
+  std::unique_ptr<e2sm_ccc_cfg_provider> owned_cfg_provider;
+  e2sm_ccc_cfg_provider*                 cfg_provider;
   /// Identifier of the receiver of the changes of the definition at the provider, zero without one.
   uint64_t                                                  definition_listener_id = 0;
   std::map<uint32_t, std::unique_ptr<e2sm_control_service>> control_services;

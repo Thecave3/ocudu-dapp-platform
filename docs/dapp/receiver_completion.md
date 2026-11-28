@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc. -->
+<!-- SPDX-License-Identifier: BSD-3-Clause-Clear -->
+
 # Deferred native receiver completion
 
 The optional C extension in `use_cases/v1/receiver_completion.h` separates

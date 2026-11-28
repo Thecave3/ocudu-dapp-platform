@@ -69,7 +69,7 @@ static operational_state_e to_operational_state(cell_state_t state)
 }
 
 /// Returns the administrativeState of a DU cell: the state that a request gave it, else the one of its operating state.
-static administrative_state_e to_administrative_state(cell_state_t                              state,
+static administrative_state_e to_administrative_state(cell_state_t                            state,
                                                       std::optional<odu::du_cell_admin_state> admin_state)
 {
   administrative_state_e out;
@@ -450,9 +450,9 @@ void e2sm_ccc_du_cfg_provider_impl::handle_param_report(const odu::du_param_repo
 }
 
 /// Appends the change of one instance of a structure, if any.
-static void add_change(std::vector<e2sm_ccc_cfg_change>&                 changes,
-                       const std::optional<cell_global_id_c>&            cell,
-                       std::string_view                                  name,
+static void add_change(std::vector<e2sm_ccc_cfg_change>&                  changes,
+                       const std::optional<cell_global_id_c>&             cell,
+                       std::string_view                                   name,
                        const std::optional<e2sm_ccc_ran_cfg_structure_c>& before,
                        const std::optional<e2sm_ccc_ran_cfg_structure_c>& after)
 {
@@ -478,7 +478,8 @@ static void add_change(std::vector<e2sm_ccc_cfg_change>&                 changes
   }
   if (change.type != e2sm_ccc_cfg_change::type_t::modification) {
     // Every attribute of an instance that appears or disappears changes.
-    const std::optional<nlohmann::ordered_json> json = e2sm_ccc_values_to_json(name, after.has_value() ? *after : *before);
+    const std::optional<nlohmann::ordered_json> json =
+        e2sm_ccc_values_to_json(name, after.has_value() ? *after : *before);
     if (json.has_value()) {
       for (auto it = json->begin(); it != json->end(); ++it) {
         change.changed_attributes.push_back(it.key());
@@ -504,9 +505,9 @@ static e2sm_ccc_ran_cfg_structure_c wrap(const o_bwp_s& value)
   return out;
 }
 
-void e2sm_ccc_du_cfg_provider_impl::find_changes(const std::vector<cell_cfg_structures>& next_cells,
+void e2sm_ccc_du_cfg_provider_impl::find_changes(const std::vector<cell_cfg_structures>&   next_cells,
                                                  const std::optional<o_gnb_du_function_s>& next_node,
-                                                 std::vector<e2sm_ccc_cfg_change>&        changes) const
+                                                 std::vector<e2sm_ccc_cfg_change>&         changes) const
 {
   std::optional<e2sm_ccc_ran_cfg_structure_c> node_before;
   std::optional<e2sm_ccc_ran_cfg_structure_c> node_after;
@@ -541,8 +542,8 @@ void e2sm_ccc_du_cfg_provider_impl::find_changes(const std::vector<cell_cfg_stru
     }
     add_change(changes, next.cell_global_id, E2SM_CCC_NR_CELL_DU_NAME, wrap(prev->nr_cell_du), wrap(next.nr_cell_du));
     for (const o_bwp_s& bwp : next.bwps) {
-      const auto old_bwp = std::find_if(
-          prev->bwps.begin(), prev->bwps.end(), [&](const o_bwp_s& held) { return same_bwp(held, bwp); });
+      const auto old_bwp =
+          std::find_if(prev->bwps.begin(), prev->bwps.end(), [&](const o_bwp_s& held) { return same_bwp(held, bwp); });
       add_change(changes,
                  next.cell_global_id,
                  E2SM_CCC_BWP_NAME,
@@ -566,7 +567,7 @@ void e2sm_ccc_du_cfg_provider_impl::find_changes(const std::vector<cell_cfg_stru
   }
 }
 
-bool e2sm_ccc_du_cfg_provider_impl::get_node_cfg_structures(const std::string&                         cfg_structure_name,
+bool e2sm_ccc_du_cfg_provider_impl::get_node_cfg_structures(const std::string& cfg_structure_name,
                                                             std::vector<e2sm_ccc_ran_cfg_structure_c>& values)
 {
   values.clear();
@@ -623,10 +624,9 @@ void e2sm_ccc_du_cfg_provider_impl::handle_slice_policy_change(const ran_functio
 {
   const cell_global_id_c      cell_global_id = make_cell_global_id(change.nr_cgi);
   std::lock_guard<std::mutex> lock(policy_mutex);
-  auto                        cell =
-      std::find_if(policy_cells.begin(), policy_cells.end(), [&cell_global_id](const policy_cell_state& state) {
-        return is_same_nr_cell(state.cell_global_id, cell_global_id);
-      });
+  auto cell = std::find_if(policy_cells.begin(), policy_cells.end(), [&cell_global_id](const policy_cell_state& state) {
+    return is_same_nr_cell(state.cell_global_id, cell_global_id);
+  });
   if (cell == policy_cells.end()) {
     return;
   }
@@ -655,10 +655,9 @@ bool e2sm_ccc_du_cfg_provider_impl::get_core_rrm_policy_ratios(const cell_global
   slice_policy->poll();
 
   std::lock_guard<std::mutex> lock(policy_mutex);
-  const auto                  it = std::find_if(
-      policy_cells.begin(), policy_cells.end(), [&cell](const policy_cell_state& state) {
-        return is_same_nr_cell(state.cell_global_id, cell);
-      });
+  const auto it = std::find_if(policy_cells.begin(), policy_cells.end(), [&cell](const policy_cell_state& state) {
+    return is_same_nr_cell(state.cell_global_id, cell);
+  });
   if (it == policy_cells.end()) {
     return false;
   }

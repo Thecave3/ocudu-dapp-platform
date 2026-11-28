@@ -1,9 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
+# SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 # SPDX-License-Identifier: BSD-3-Clause-Clear
-#
-# ExternalProject patch step for upstream libe3: applies every patch in
-# PATCHES to SOURCE_DIR, skipping patches that are already present (a local
-# checkout that carries the change, or a repeated configure).
+# SPDX-License-Identifier: BSD-3-Clause-Open-MPI
 
 find_package(Git REQUIRED)
 # SOURCE_DIR is a plain copy of the submodule inside the OCUDU build tree, which

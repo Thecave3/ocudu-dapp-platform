@@ -1,5 +1,6 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 // SPDX-License-Identifier: BSD-3-Clause-Open-MPI
+// Portions of this file may implement 3GPP specifications, which may be subject to additional licensing requirements.
 
 #include "e2sm_dapp_asn1_packer.h"
 #include "ocudu/e2/e2ap_config.h"
@@ -110,8 +111,8 @@ e2sm_dapp_asn1_packer::handle_packed_event_trigger_definition(const byte_buffer&
 e2sm_ric_control_request
 e2sm_dapp_asn1_packer::handle_packed_ric_control_request(const asn1::e2ap::ric_ctrl_request_s& req)
 {
-  e2sm_ric_control_request request     = {};
-  request.service_model                = e2sm_service_model_t::DAPP;
+  e2sm_ric_control_request request = {};
+  request.service_model            = e2sm_service_model_t::DAPP;
   // E2SM-DAPP serves no call process: the RIC Control procedure refuses a control that carries a RIC Call Process ID
   // before it gets here.
   request.ric_call_process_id_present  = false;

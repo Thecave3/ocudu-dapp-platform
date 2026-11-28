@@ -1,5 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
+// SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 // SPDX-License-Identifier: BSD-3-Clause-Clear
+// SPDX-License-Identifier: BSD-3-Clause-Open-MPI
 
 #include "ocudu/dapp/e3/local_connector.h"
 #include "local_transport_internal.h"
@@ -34,7 +36,7 @@ struct local_management_server::implementation {
       }
       return false;
     }
-    struct stat existing {};
+    struct stat existing{};
     if (::lstat(config.socket_path.c_str(), &existing) == 0) {
       detail = "local management socket path already exists";
       return false;
@@ -183,7 +185,7 @@ private:
     if (!bound) {
       return;
     }
-    struct stat current {};
+    struct stat current{};
     if (::lstat(config.socket_path.c_str(), &current) == 0 && current.st_dev == owned_path.st_dev &&
         current.st_ino == owned_path.st_ino) {
       static_cast<void>(::unlink(config.socket_path.c_str()));
@@ -196,7 +198,7 @@ private:
   ocudu::unique_fd      listener;
   ocudu::unique_fd      stop_event;
   uid_t                 allowed_uid{};
-  struct stat           owned_path {};
+  struct stat           owned_path{};
   bool                  bound{};
   std::atomic<bool>     stopping{false};
   std::thread           worker;

@@ -244,13 +244,13 @@ static void emit_ue_identity_seam(const du_ue& u, const du_manager_params& cfg, 
 {
   using record_type = seams::ue_identity_record;
   record_type record{};
-  record.source            = record_type::source_du;
-  record.event             = event;
-  record.du_ue_index       = static_cast<uint32_t>(u.ue_index);
-  record.pcell_index       = static_cast<uint16_t>(u.pcell_index);
-  record.plmn_bcd          = u.nr_cgi.plmn_id.to_bcd();
-  record.nci               = u.nr_cgi.nci.value();
-  record.valid             = record_type::valid_du_ue_index | record_type::valid_pcell_index | record_type::valid_plmn |
+  record.source      = record_type::source_du;
+  record.event       = event;
+  record.du_ue_index = static_cast<uint32_t>(u.ue_index);
+  record.pcell_index = static_cast<uint16_t>(u.pcell_index);
+  record.plmn_bcd    = u.nr_cgi.plmn_id.to_bcd();
+  record.nci         = u.nr_cgi.nci.value();
+  record.valid       = record_type::valid_du_ue_index | record_type::valid_pcell_index | record_type::valid_plmn |
                  record_type::valid_nci;
   // The F1AP assigns the gNB-DU UE F1AP ID when it creates its UE context, after the DU created the UE.
   if (u.f1ap_ue_id_assigned) {

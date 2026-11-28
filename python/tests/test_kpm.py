@@ -1,5 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
+# SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 # SPDX-License-Identifier: BSD-3-Clause-Clear
+# SPDX-License-Identifier: BSD-3-Clause-Open-MPI
 """E3SM-KPM (RAN function 14) in the Python client.
 
 The containers are tested always: their encoding is pinned to the octets that the RAN writes

@@ -1,5 +1,6 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 // SPDX-License-Identifier: BSD-3-Clause-Open-MPI
+// Portions of this file may implement 3GPP specifications, which may be subject to additional licensing requirements.
 
 /// \file
 /// \brief The E2SM-CCC JSON that a RIC sends, with a member missing or of another type, is refused and never read.
@@ -108,10 +109,10 @@ nlohmann::ordered_json sound_control_message()
   member.plmn_id.mcc.from_string("001");
   member.plmn_id.mnc_present = true;
   member.plmn_id.mnc.from_string("01");
-  member.snssai_present     = true;
-  member.snssai.sst_present = true;
-  member.snssai.sst         = 1;
-  structure.old_values_of_attributes         = structure.new_values_of_attributes;
+  member.snssai_present              = true;
+  member.snssai.sst_present          = true;
+  member.snssai.sst                  = 1;
+  structure.old_values_of_attributes = structure.new_values_of_attributes;
   return to_json_of(msg);
 }
 
@@ -119,7 +120,7 @@ nlohmann::ordered_json sound_change_trigger()
 {
   ric_event_trigger_definition_s trigger;
   auto& entry = append_item(trigger.event_trigger_definition_format.set_event_trigger_definition_format2()
-                    .list_of_cell_level_cfg_structures_for_event_trigger);
+                                .list_of_cell_level_cfg_structures_for_event_trigger);
   entry.cell_global_id_present = true;
   set_cell(entry.cell_global_id);
   auto& structure = append_item(entry.list_of_ran_cfg_structures_for_event_trigger);
@@ -139,8 +140,8 @@ nlohmann::ordered_json sound_action_definition()
 {
   ric_action_definition_s definition;
   definition.ric_style_type = 2;
-  auto& entry = append_item(definition.action_definition_format.set_action_definition_format2()
-                    .list_of_cell_cfgs_to_be_reported_for_adf);
+  auto& entry               = append_item(
+      definition.action_definition_format.set_action_definition_format2().list_of_cell_cfgs_to_be_reported_for_adf);
   entry.cell_global_id_present = true;
   set_cell(entry.cell_global_id);
   auto& structure             = append_item(entry.list_of_cell_level_ran_cfg_structures_for_adf);
@@ -183,7 +184,7 @@ bool same_type(const nlohmann::ordered_json& lhs, const nlohmann::ordered_json& 
   return lhs.type() == rhs.type();
 }
 
-void collect_variants(const nlohmann::ordered_json&             root,
+void collect_variants(const nlohmann::ordered_json&               root,
                       const nlohmann::ordered_json::json_pointer& at,
                       std::vector<variant>&                       out)
 {
@@ -307,7 +308,7 @@ protected:
   /// one period of its report. Returns whether the action was admitted.
   bool run_subscription(const byte_buffer& trigger, const byte_buffer& action_definition)
   {
-    const e2sm_event_trigger_definition decoded = packer.handle_packed_event_trigger_definition(trigger);
+    const e2sm_event_trigger_definition       decoded = packer.handle_packed_event_trigger_definition(trigger);
     asn1::e2ap::ric_action_to_be_setup_item_s action;
     action.ric_action_id   = 1;
     action.ric_action_type = asn1::e2ap::ric_action_type_e::report;
@@ -404,16 +405,17 @@ TEST_F(e2sm_ccc_decoder_robustness_test, a_control_message_with_a_member_missing
     const bool executed = run_control(hdr, bytes_of(v.json));
     // The old values are what the RIC believes in force; the DU reads the new ones only.
     const bool of_new_values = v.what.find("/oldValuesOfAttributes") == std::string::npos;
-    if (v.removed and of_new_values and is_required(v.what,
-                                  {"controlMessageFormat",
-                                   "listOfCellsControlled",
-                                   "cellGlobalId",
-                                   "listOfConfigurationStructures",
-                                   "ranConfigurationStructureName",
-                                   "newValuesOfAttributes",
-                                   "ranConfigurationStructure",
-                                   "resourceType",
-                                   "rRMPolicyMemberList"})) {
+    if (v.removed and of_new_values and
+        is_required(v.what,
+                    {"controlMessageFormat",
+                     "listOfCellsControlled",
+                     "cellGlobalId",
+                     "listOfConfigurationStructures",
+                     "ranConfigurationStructureName",
+                     "newValuesOfAttributes",
+                     "ranConfigurationStructure",
+                     "resourceType",
+                     "rRMPolicyMemberList"})) {
       EXPECT_FALSE(executed) << v.what;
     }
     expect_no_invalid_access(v.what);

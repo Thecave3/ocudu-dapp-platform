@@ -49,7 +49,7 @@ public:
       if (state.control->minimum_lead_slots() < config.minimum_lead_slots) {
         state.control->set_minimum_lead_slots(config.minimum_lead_slots);
       }
-      has_clients = has_clients and state.client != no_slot_mailbox_client;
+      has_clients    = has_clients and state.client != no_slot_mailbox_client;
       state.reported = item.configured;
       infos.push_back(item);
       cell_states.push_back(std::move(state));
@@ -111,9 +111,9 @@ public:
     refused.cell = targets.front()->info.cell_index;
 
     pending_request pending;
-    pending.origin       = request.origin;
-    pending.completion   = std::move(on_outcome);
-    pending.validity     = request.validity_slots;
+    pending.origin     = request.origin;
+    pending.completion = std::move(on_outcome);
+    pending.validity   = request.validity_slots;
     for (const rrm_policy_ratio_group& group : request.groups) {
       const slice_policy_ratios ratios{static_cast<uint8_t>(group.dedicated_ratio.value_or(0)),
                                        static_cast<uint8_t>(*group.minimum_ratio),
@@ -472,9 +472,9 @@ private:
     /// Limits submitted to each cell.
     std::map<du_cell_index_t, std::vector<slice_policy_limits>> limits;
     /// Ratios of the request, by member.
-    std::vector<member_ratios>                                  ratios;
-    slice_policy_outcome                                        outcome;
-    std::chrono::steady_clock::time_point                       deadline;
+    std::vector<member_ratios>            ratios;
+    slice_policy_outcome                  outcome;
+    std::chrono::steady_clock::time_point deadline;
   };
 
   /// Records the origin of a request applied to a cell and lists the members whose limits another origin had set.

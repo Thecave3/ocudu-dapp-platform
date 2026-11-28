@@ -1,5 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
+# SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 # SPDX-License-Identifier: BSD-3-Clause-Clear
+# SPDX-License-Identifier: BSD-3-Clause-Open-MPI
 """E3SM-RC (RAN function 15 on OCUDU by default): selected O-RAN E2SM-RC controls over E3.
 
 One control: the slice-level PRB quota (E2SM-RC CONTROL style 2, action 6; the E2SM-CCC attribute

@@ -1,5 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
+// SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 // SPDX-License-Identifier: BSD-3-Clause-Clear
+// SPDX-License-Identifier: BSD-3-Clause-Open-MPI
 #ifndef OCUDU_DAPP_USE_CASES_V1_RECEIVER_COMPLETION_H
 #define OCUDU_DAPP_USE_CASES_V1_RECEIVER_COMPLETION_H
 
@@ -53,16 +55,18 @@ typedef struct {
   /// enqueued. BYPASS/UNSUPPORTED/INVALID_INPUT/RESOURCE assert NOTHING queued.
   /// Any possible partial submission must return DEVICE_ERROR. Exceptions,
   /// malformed outputs and uncertain errors require quarantine, not overwrite.
-  ocudu_dapp_status_v1 (*invoke)(void*, const ocudu_dapp_receiver_input_v1*,
-                                ocudu_dapp_receiver_output_v1*, ocudu_dapp_receiver_receipt_v1*);
-  ocudu_dapp_status_v1 (*inspect)(void*, const ocudu_dapp_invocation_v1*,
-                                 const ocudu_dapp_receiver_receipt_v1*,
-                                 ocudu_dapp_receiver_completion_result_v1*);
+  ocudu_dapp_status_v1 (*invoke)(void*,
+                                 const ocudu_dapp_receiver_input_v1*,
+                                 ocudu_dapp_receiver_output_v1*,
+                                 ocudu_dapp_receiver_receipt_v1*);
+  ocudu_dapp_status_v1 (*inspect)(void*,
+                                  const ocudu_dapp_invocation_v1*,
+                                  const ocudu_dapp_receiver_receipt_v1*,
+                                  ocudu_dapp_receiver_completion_result_v1*);
   /// Host calls ONLY after every downstream consumer has finished/fenced.
   /// OK acknowledges the receipt even if its output was invalid. Other statuses
   /// retain it. Acknowledgment is NOT a global host pool/stream/module release.
-  ocudu_dapp_status_v1 (*release)(void*, const ocudu_dapp_invocation_v1*,
-                                 const ocudu_dapp_receiver_receipt_v1*);
+  ocudu_dapp_status_v1 (*release)(void*, const ocudu_dapp_invocation_v1*, const ocudu_dapp_receiver_receipt_v1*);
   /// Control-path only, after withdrawing every consumer. Fences/retire-retries
   /// all grants, including partial submissions without receipts. OK makes all
   /// former receipts unusable and permanently closes this worker to new work.
@@ -71,10 +75,10 @@ typedef struct {
   uint64_t reserved[8];
 } ocudu_dapp_receiver_completion_api_v1;
 
-typedef ocudu_dapp_status_v1 (*ocudu_dapp_query_receiver_completion_v1_fn)(
-    const ocudu_dapp_host_info_v1*, ocudu_dapp_receiver_completion_api_v1*);
-OCUDU_DAPP_EXPORT_V1 ocudu_dapp_status_v1 ocudu_dapp_query_receiver_completion_v1(
-    const ocudu_dapp_host_info_v1*, ocudu_dapp_receiver_completion_api_v1*);
+typedef ocudu_dapp_status_v1 (*ocudu_dapp_query_receiver_completion_v1_fn)(const ocudu_dapp_host_info_v1*,
+                                                                           ocudu_dapp_receiver_completion_api_v1*);
+OCUDU_DAPP_EXPORT_V1 ocudu_dapp_status_v1
+ocudu_dapp_query_receiver_completion_v1(const ocudu_dapp_host_info_v1*, ocudu_dapp_receiver_completion_api_v1*);
 
 #ifdef __cplusplus
 }

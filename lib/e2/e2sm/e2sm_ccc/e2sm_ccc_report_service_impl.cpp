@@ -209,12 +209,12 @@ bool e2sm_ccc_report_service_style1::collect_measurements()
   ind_msg_bytes.clear();
   event_time = get_ntp_timestamp();
 
-  ric_ind_msg_s                                  msg;
-  list_of_cfgs_reported_l&                       reported = msg.ind_msg_format.set_ind_msg_format1().list_of_cfg_structures_reported;
+  ric_ind_msg_s            msg;
+  list_of_cfgs_reported_l& reported = msg.ind_msg_format.set_ind_msg_format1().list_of_cfg_structures_reported;
   std::vector<const ran_cfg_structure_for_adf_s*> requested;
   const std::vector<std::string> names = cfg_provider.get_supported_cfg_structure_names(e2sm_ccc_cfg_level::node);
   for (const ran_cfg_structure_for_adf_s& entry : action_def.list_of_node_level_ran_cfg_structures_for_adf) {
-    const std::string*                        name = find_e2sm_ccc_name(names, entry.ran_cfg_structure_name.to_string());
+    const std::string* name = find_e2sm_ccc_name(names, entry.ran_cfg_structure_name.to_string());
     std::vector<e2sm_ccc_ran_cfg_structure_c> values;
     if (name == nullptr or not cfg_provider.get_node_cfg_structures(*name, values)) {
       continue;

@@ -272,10 +272,10 @@ du_manager_impl::handle_cell_admin_state_request(const du_cell_admin_state_reque
       resp = du_cell_admin_state_response{du_cell_admin_state_response::result_t::failed};
     } else {
       // The procedure runs in the DU manager task scheduler, in order with the other procedures of the cells.
-      CORO_AWAIT_VALUE(resp,
-                       when_coroutine_completed_on_task_sched(
-                           main_ctrl_loop,
-                           launch_async<du_cell_admin_state_procedure>(req, cell_mng, ue_mng, params, metrics)));
+      CORO_AWAIT_VALUE(
+          resp,
+          when_coroutine_completed_on_task_sched(
+              main_ctrl_loop, launch_async<du_cell_admin_state_procedure>(req, cell_mng, ue_mng, params, metrics)));
       // A cell that shuts down is watched whether the gNB-CU acknowledged its service state or not.
       if (resp.has_value() and
           (resp->result == du_cell_admin_state_response::result_t::applied or

@@ -1,5 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
+// SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 // SPDX-License-Identifier: BSD-3-Clause-Clear
+// SPDX-License-Identifier: BSD-3-Clause-Open-MPI
 
 #pragma once
 
@@ -67,7 +69,7 @@ constexpr std::optional<telemetry_kind> telemetry_kind_of(uint32_t interface_id)
 #pragma pack(push, 1)
 struct telemetry_metadata_header {
   // "OTE3"
-  static constexpr uint32_t expected_magic   = 0x3345544FU;
+  static constexpr uint32_t expected_magic   = 0x3345544fU;
   static constexpr uint16_t expected_version = 1;
 
   uint32_t magic{expected_magic};

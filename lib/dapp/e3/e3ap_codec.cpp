@@ -1,5 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
+// SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 // SPDX-License-Identifier: BSD-3-Clause-Clear
+// SPDX-License-Identifier: BSD-3-Clause-Open-MPI
 
 #include "ocudu/dapp/e3/e3ap_codec.h"
 
@@ -657,10 +659,10 @@ void set_stream(Telemetry_StreamDescriptor_t& destination, const telemetry_strea
 telemetry_stream_record read_stream(const Telemetry_StreamDescriptor_t& source)
 {
   telemetry_stream_record result;
-  result.telemetry_id     = read_id16(source.telemetryId, "telemetry id");
-  result.name             = read_string(source.name, 128);
-  result.description      = read_string(source.description, 128);
-  result.interface_id     = static_cast<uint32_t>(read_ranged(source.interfaceId, 1, 4294967295ULL, "interface id"));
+  result.telemetry_id = read_id16(source.telemetryId, "telemetry id");
+  result.name         = read_string(source.name, 128);
+  result.description  = read_string(source.description, 128);
+  result.interface_id = static_cast<uint32_t>(read_ranged(source.interfaceId, 1, 4294967295ULL, "interface id"));
   if (source.hardFloorIntervalUs != nullptr) {
     result.hard_floor_interval_us = read_u64(*source.hardFloorIntervalUs);
   }

@@ -5,10 +5,10 @@
 
 #pragma once
 
-#include "ocudu/scheduler/config/logical_channel_config.h"
 #include "ocudu/adt/interval.h"
 #include "ocudu/ran/resource_allocation/rb_interval.h"
 #include "ocudu/ran/sch/sch_mcs.h"
+#include "ocudu/scheduler/config/logical_channel_config.h"
 #include "ocudu/scheduler/result/pdsch_info.h"
 #include "ocudu/scheduler/result/pusch_info.h"
 #include "ocudu/scheduler/result/sched_result_grid.h"

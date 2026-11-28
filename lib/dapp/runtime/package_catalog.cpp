@@ -1,5 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
+// SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 // SPDX-License-Identifier: BSD-3-Clause-Clear
+// SPDX-License-Identifier: BSD-3-Clause-Open-MPI
 
 #include "ocudu/dapp/runtime/package_catalog.h"
 #include "ocudu/dapp/abi/v1/module.h"
@@ -8,10 +10,10 @@
 namespace ocudu::dapp {
 namespace {
 
+using management::binding_requirement;
 using management::identifier;
 using management::interface_record;
 using management::package_record;
-using management::binding_requirement;
 
 bool valid_process_interfaces(const std::vector<interface_record>& interfaces) noexcept
 {

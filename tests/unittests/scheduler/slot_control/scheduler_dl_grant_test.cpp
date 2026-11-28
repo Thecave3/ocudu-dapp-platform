@@ -1,5 +1,6 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 // SPDX-License-Identifier: BSD-3-Clause-Open-MPI
+// Portions of this file may implement 3GPP specifications, which may be subject to additional licensing requirements.
 
 /// \file
 /// \brief DL grants of an external scheduler through the slot mailbox (O-RAN E2SM-LLC, clause 8.3.26): the scheduler

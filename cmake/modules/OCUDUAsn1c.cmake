@@ -1,24 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
+# SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 # SPDX-License-Identifier: BSD-3-Clause-Clear
-#
-# Provides ASN1C_EXECUTABLE, the asn1c compiler the E3 APER codecs are generated
-# with. The reference generator is the third_party/asn1c submodule
-# (github.com/mouse07410/asn1c, pinned), built once at configure time into the
-# build tree so that every checkout generates the same code; the codecs are
-# generated at configure time too, which is why this cannot be a build step.
-#
-#   ASN1C_EXECUTABLE=<path>   use that compiler instead (CI images, experiments)
-#   OCUDU_ASN1C_FROM_SUBMODULE=OFF
-#                             skip the submodule build and search PATH and
-#                             /opt/asn1c/bin as before
-#
-# Rebuilds are keyed on the submodule commit and on the patches below: bumping
-# the submodule or changing a patch rebuilds the compiler and regenerates the
-# codecs on the next configure.
-#
-# cmake/modules/asn1c-patches/*.patch are applied to the build copy (never to
-# the submodule): fixes to the runtime that every generated codec carries,
-# kept here until upstream has them. Each file says what it fixes and why.
+# SPDX-License-Identifier: BSD-3-Clause-Open-MPI
 
 option(OCUDU_ASN1C_FROM_SUBMODULE "Build asn1c from third_party/asn1c at configure time" ON)
 

@@ -649,8 +649,8 @@ void e2sm_kpm_du_meas_provider_impl::push_prb_usage_bin(bool                    
   }
 }
 
-void e2sm_kpm_du_meas_provider_impl::push_tb_count(uint64_t kpm_slot_source_stats::*counter,
-                                                   std::vector<meas_record_item_c>& items) const
+void e2sm_kpm_du_meas_provider_impl::push_tb_count(uint64_t kpm_slot_source_stats::* counter,
+                                                   std::vector<meas_record_item_c>&  items) const
 {
   meas_record_item_c item;
   item.set_no_value();
@@ -673,15 +673,15 @@ e2sm_kpm_du_meas_provider_impl::sched_counters e2sm_kpm_du_meas_provider_impl::s
   const sched_counters& now    = collected_sched;
   const sched_counters& before = stream.sched_baseline;
   sched_counters        window;
-  for (uint64_t sched_counters::*counter : {&sched_counters::dl_nok,
-                                            &sched_counters::ul_nok,
-                                            &sched_counters::ul_initial_nok,
-                                            &sched_counters::dl_initial_nok,
-                                            &sched_counters::dl_last_nok,
-                                            &sched_counters::ul_last_nok,
-                                            &sched_counters::dedicated_preambles,
-                                            &sched_counters::group_a_preambles,
-                                            &sched_counters::elapsed_us}) {
+  for (uint64_t sched_counters::* counter : {&sched_counters::dl_nok,
+                                             &sched_counters::ul_nok,
+                                             &sched_counters::ul_initial_nok,
+                                             &sched_counters::dl_initial_nok,
+                                             &sched_counters::dl_last_nok,
+                                             &sched_counters::ul_last_nok,
+                                             &sched_counters::dedicated_preambles,
+                                             &sched_counters::group_a_preambles,
+                                             &sched_counters::elapsed_us}) {
     window.*counter = now.*counter - before.*counter;
   }
   for (size_t bin = 0; bin != window.phr_bins.size(); ++bin) {
@@ -728,9 +728,9 @@ void e2sm_kpm_du_meas_provider_impl::push_preamble_rate(uint64_t sched_counters:
 }
 
 template <size_t N>
-void e2sm_kpm_du_meas_provider_impl::push_sched_bins(std::array<uint64_t, N> sched_counters::*bins,
-                                                     const label_info_list_l&                 label_info_list,
-                                                     std::vector<meas_record_item_c>&         items) const
+void e2sm_kpm_du_meas_provider_impl::push_sched_bins(std::array<uint64_t, N> sched_counters::* bins,
+                                                     const label_info_list_l&                  label_info_list,
+                                                     std::vector<meas_record_item_c>&          items) const
 {
   const sched_counters window = sched_window();
   for (const label_info_item_s& label : label_info_list) {
@@ -765,9 +765,7 @@ void e2sm_kpm_du_meas_provider_impl::push_peak_prbs(bool is_dl, std::vector<meas
   items.push_back(item);
 }
 
-void e2sm_kpm_du_meas_provider_impl::push_layers(bool                             is_dl,
-                                                 bool                             per_rb,
-                                                 std::vector<meas_record_item_c>& items) const
+void e2sm_kpm_du_meas_provider_impl::push_layers(bool is_dl, bool per_rb, std::vector<meas_record_item_c>& items) const
 {
   meas_record_item_c item;
   item.set_no_value();
@@ -780,7 +778,7 @@ void e2sm_kpm_du_meas_provider_impl::push_layers(bool                           
       sum   = is_dl ? now.dl_layer_rbs - before.dl_layer_rbs : now.ul_layer_rbs - before.ul_layer_rbs;
       count = is_dl ? now.dl_grant_rbs - before.dl_grant_rbs : now.ul_grant_rbs - before.ul_grant_rbs;
     } else {
-      sum   = is_dl ? now.dl_max_layers_sum - before.dl_max_layers_sum : now.ul_max_layers_sum - before.ul_max_layers_sum;
+      sum = is_dl ? now.dl_max_layers_sum - before.dl_max_layers_sum : now.ul_max_layers_sum - before.ul_max_layers_sum;
       count = is_dl ? now.nof_dl_layer_slots - before.nof_dl_layer_slots
                     : now.nof_ul_layer_slots - before.nof_ul_layer_slots;
     }
@@ -1033,9 +1031,9 @@ bool e2sm_kpm_du_meas_provider_impl::check_e2sm_kpm_metrics_definitions(span<con
 void e2sm_kpm_du_meas_provider_impl::report_metrics(const scheduler_cell_metrics& cell_metrics)
 {
   last_ue_metrics.clear();
-  nof_cell_prbs          = cell_metrics.nof_prbs;
-  nof_dl_slots           = cell_metrics.nof_dl_slots;
-  nof_ul_slots           = cell_metrics.nof_ul_slots;
+  nof_cell_prbs = cell_metrics.nof_prbs;
+  nof_dl_slots  = cell_metrics.nof_dl_slots;
+  nof_ul_slots  = cell_metrics.nof_ul_slots;
   for (auto& ue_metric : cell_metrics.ue_metrics) {
     last_ue_metrics.push_back(ue_metric);
     // The counts of a report are those of its period: the totals add them.
@@ -2070,7 +2068,7 @@ bool e2sm_kpm_du_meas_provider_impl::get_drb_dl_rlc_sdu_latency(const asn1::e2sm
     if (tot_num_of_pulled_sdus != 0 and tot_sum_sdu_latency_us != 0) {
       float av_ue_sdu_latency_ms =
           (static_cast<double>(tot_sum_sdu_latency_us) / tot_num_of_pulled_sdus) / 100; // Unit is 0.1 ms.
-      av_ue_sdu_latency_ms       = std::round(av_ue_sdu_latency_ms * 10.0f) / 10.0f;
+      av_ue_sdu_latency_ms = std::round(av_ue_sdu_latency_ms * 10.0f) / 10.0f;
       meas_record_item.set_real();
       meas_record_item.real().value = av_ue_sdu_latency_ms;
       items.push_back(meas_record_item);

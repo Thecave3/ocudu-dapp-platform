@@ -1,5 +1,6 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 // SPDX-License-Identifier: BSD-3-Clause-Open-MPI
+// Portions of this file may implement 3GPP specifications, which may be subject to additional licensing requirements.
 
 /// \file
 /// \brief PDCP source of the E2SM-KPM measurements of a DU in a gNB that hosts the CU-UP: the summaries of the PDCP
@@ -84,9 +85,9 @@ public:
   kpm_du_drb_classes read_du_drbs() const;
 
 private:
-  void             on_identity(const seams::bearer_identity_record& r);
-  void             on_pdcp_dl(const seams::pdcp_dl_record& r);
-  void             on_pdcp_ul(const seams::pdcp_ul_record& r);
+  void on_identity(const seams::bearer_identity_record& r);
+  void on_pdcp_dl(const seams::pdcp_dl_record& r);
+  void on_pdcp_ul(const seams::pdcp_ul_record& r);
   /// Counters that a PDCP summary of a DRB of the CU-UP adds to, besides those of the node.
   struct drb_targets {
     kpm_l2_counters* ue       = nullptr;

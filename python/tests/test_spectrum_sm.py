@@ -1,5 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
+# SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 # SPDX-License-Identifier: BSD-3-Clause-Clear
+# SPDX-License-Identifier: BSD-3-Clause-Open-MPI
 """The Spectrum service model of the OpenAirInterface dApp framework (Northeastern University, E3
 RAN function 1) served by the OCUDU agent as a compatibility function over E3SM-ISAC.
 

@@ -1,5 +1,8 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
+// SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 // SPDX-License-Identifier: BSD-3-Clause-Clear
+// SPDX-License-Identifier: BSD-3-Clause-Open-MPI
+// Portions of this file may implement 3GPP specifications, which may be subject to additional licensing requirements.
 #pragma once
 #include "ocudu/dapp/runtime/native_control_context.h"
 
@@ -9,5 +12,6 @@ namespace ocudu {
 /// Explicit external reset remains forbidden while host/module users are alive.
 /// If provided, the exact PHY stream must belong to the current context. Zero
 /// is available to already-context-bound cold consumers, not GPU demodulator installation.
-std::shared_ptr<dapp::native_control_context> capture_native_cuda_control_context(uint64_t execution_stream = 0) noexcept;
+std::shared_ptr<dapp::native_control_context>
+capture_native_cuda_control_context(uint64_t execution_stream = 0) noexcept;
 } // namespace ocudu

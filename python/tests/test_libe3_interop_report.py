@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
+
 # SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
+# SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 # SPDX-License-Identifier: BSD-3-Clause-Clear
+# SPDX-License-Identifier: BSD-3-Clause-Open-MPI
 """Report integrity: known differences are informational, failed/missing checks are not."""
 import json
 from pathlib import Path

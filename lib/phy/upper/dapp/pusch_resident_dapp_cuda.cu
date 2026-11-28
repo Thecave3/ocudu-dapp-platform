@@ -1,5 +1,8 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
+// SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 // SPDX-License-Identifier: BSD-3-Clause-Clear
+// SPDX-License-Identifier: BSD-3-Clause-Open-MPI
+// Portions of this file may implement 3GPP specifications, which may be subject to additional licensing requirements.
 
 #include "pusch_resident_dapp_cuda.h"
 #include <cuda_bf16.h>
@@ -147,15 +150,15 @@ __global__ void report_noise_one_or_two_layers(const float2*   channel,
   }
 
   if (nof_layers == 1) {
-    const float denominator = fmaxf(diagonal[0], 1.0e-12F);
+    const float denominator  = fmaxf(diagonal[0], 1.0e-12F);
     output_noise[data_index] = fmaxf(minimum_soft_demap_noise, noise_diagonal[0] / (denominator * denominator));
     return;
   }
 
-  const float determinant     = fmaxf(diagonal[0] * diagonal[1] - squared_norm(cross), 1.0e-12F);
-  const float weighted_cross  = noise_cross.x * cross.x + noise_cross.y * cross.y;
-  const float cross_power     = squared_norm(cross);
-  const float determinant_sq  = determinant * determinant;
+  const float determinant       = fmaxf(diagonal[0] * diagonal[1] - squared_norm(cross), 1.0e-12F);
+  const float weighted_cross    = noise_cross.x * cross.x + noise_cross.y * cross.y;
+  const float cross_power       = squared_norm(cross);
+  const float determinant_sq    = determinant * determinant;
   output_noise[2U * data_index] = fmaxf(minimum_soft_demap_noise,
                                         (diagonal[1] * diagonal[1] * noise_diagonal[0] +
                                          cross_power * noise_diagonal[1] - 2.0F * diagonal[1] * weighted_cross) /

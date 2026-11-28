@@ -1,5 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
+// SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 // SPDX-License-Identifier: BSD-3-Clause-Clear
+// SPDX-License-Identifier: BSD-3-Clause-Open-MPI
 
 #include "rc_function.h"
 #include "radio_clock.h"
@@ -298,9 +300,9 @@ private:
   std::shared_ptr<slice_policy_service> service;
   bool                                  control_enabled;
   /// E3 adapter of the core of the REPORT services, or null.
-  std::shared_ptr<e3_ran_function>      reports;
-  e3ap_ran_function_definition          function;
-  std::shared_ptr<shared_state>         state;
+  std::shared_ptr<e3_ran_function> reports;
+  e3ap_ran_function_definition     function;
+  std::shared_ptr<shared_state>    state;
 };
 
 } // namespace

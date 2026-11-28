@@ -368,8 +368,7 @@ TEST_F(e2sm_ccc_cfg_provider_test, ran_function_definition_announces_the_cells_o
         const ric_services_s& services = attribute.supported_services;
         // Event Trigger Style 2, Periodic, in Format 3, and for the attributes of the provider that change at run time
         // Event Trigger Style 1, upon change, in Format 2.
-        const bool upon_change =
-            is_e2sm_ccc_attribute_reported_upon_change(name, attribute.attribute_name.to_string());
+        const bool upon_change = is_e2sm_ccc_attribute_reported_upon_change(name, attribute.attribute_name.to_string());
         ASSERT_TRUE(services.event_trigger_present);
         ASSERT_EQ(services.event_trigger.list_of_supported_event_trigger_styles.size(), upon_change ? 2 : 1);
         ASSERT_EQ(services.event_trigger.list_of_supported_event_trigger_styles[0].event_trigger_style_type, 2);
@@ -410,7 +409,8 @@ TEST_F(e2sm_ccc_cfg_provider_test, ran_function_definition_without_provider_anno
   ASSERT_EQ(cell.list_of_supported_cell_level_ran_cfg_structures.size(), 1);
   ASSERT_EQ(cell.list_of_supported_cell_level_ran_cfg_structures[0].ran_cfg_structure_name.to_string(),
             "O-RRMPolicyRatio");
-  for (const attribute_s& attribute : cell.list_of_supported_cell_level_ran_cfg_structures[0].list_of_supported_attributes) {
+  for (const attribute_s& attribute :
+       cell.list_of_supported_cell_level_ran_cfg_structures[0].list_of_supported_attributes) {
     ASSERT_TRUE(attribute.supported_services.ctrl_service_present);
     ASSERT_FALSE(attribute.supported_services.report_service_present);
     ASSERT_FALSE(attribute.supported_services.event_trigger_present);
@@ -519,7 +519,8 @@ TEST_F(e2sm_ccc_report_test, event_trigger_without_a_valid_period_is_not_support
   cells.resize(1);
   cells[0].list_of_ran_cfg_structures_for_event_trigger.resize(1);
   // A structure that the DU does not hold, which it does not report upon change.
-  cells[0].list_of_ran_cfg_structures_for_event_trigger[0].ran_cfg_structure_name.from_string("O-CESManagementFunction");
+  cells[0].list_of_ran_cfg_structures_for_event_trigger[0].ran_cfg_structure_name.from_string(
+      "O-CESManagementFunction");
   nlohmann::ordered_json on_change_json;
   ASSERT_TRUE(asn1::openapi::to_json(on_change_json, on_change));
 

@@ -1,5 +1,8 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
+// SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 // SPDX-License-Identifier: BSD-3-Clause-Clear
+// SPDX-License-Identifier: BSD-3-Clause-Open-MPI
+// Portions of this file may implement 3GPP specifications, which may be subject to additional licensing requirements.
 
 #include "../../support/pusch_test_grid.h"
 #include "../../support/resource_grid_test_doubles.h"
@@ -940,7 +943,7 @@ TEST(pusch_resident_dapp_adapter, qam1024_and_pi2_bpsk_fall_back_cleanly_without
     auto target  = std::make_shared<target_spy>();
     target->mode = pusch_dapp_demodulator_mode::receiver;
     auto dapp    = create_pusch_resident_dapp(target,
-                                           {},
+                                              {},
                                            0,
                                            create_pseudo_random_generator_sw_factory()->create(),
                                            1,
@@ -1003,7 +1006,7 @@ TEST(pusch_resident_dapp_adapter, deferred_receiver_reports_fallback_when_codewo
   target->mode                = pusch_dapp_demodulator_mode::receiver;
   target->completion_required = true;
   auto dapp                   = create_pusch_resident_dapp(target,
-                                         {},
+                                                           {},
                                          0,
                                          create_pseudo_random_generator_sw_factory()->create(),
                                          1,

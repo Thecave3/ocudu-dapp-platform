@@ -1,5 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
+// SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 // SPDX-License-Identifier: BSD-3-Clause-Clear
+// SPDX-License-Identifier: BSD-3-Clause-Open-MPI
 
 /// \file
 /// \brief Reference dApp side of the E3 data channel and reader of the shared regions it delivers.
@@ -90,7 +92,7 @@ public:
   {
     reset();
     counts = {};
-    struct stat info {};
+    struct stat info{};
     if (announced.layout_version != OCUDU_E3_SHARED_REGION_VERSION_V1 ||
         announced.header_bytes != OCUDU_E3_SHARED_REGION_HEADER_BYTES_V1 ||
         announced.row_header_bytes != OCUDU_E3_SHARED_ROW_HEADER_BYTES_V1 || announced.nof_rows == 0 ||
@@ -138,11 +140,8 @@ public:
   /// \brief Copies the tensor that a descriptor names and says what became of the attempt.
   ///
   /// The attempt is counted in \c counters(). It takes no lock and never waits for the writer.
-  e3_region_read_result read_checked(uint32_t row_index,
-                                     uint64_t byte_offset,
-                                     uint64_t byte_length,
-                                     uint64_t generation,
-                                     uint8_t* out) const
+  e3_region_read_result
+  read_checked(uint32_t row_index, uint64_t byte_offset, uint64_t byte_length, uint64_t generation, uint8_t* out) const
   {
     if (base == nullptr || row_index >= geometry.nof_rows || generation == 0 || generation % 2 != 0) {
       ++counts.invalid;
@@ -328,8 +327,8 @@ public:
         ocudu_e3_data_channel_revoke revoke{};
         std::memcpy(&revoke, message.body.data(), sizeof(revoke));
         if (message.header.body_bytes == sizeof(revoke) + revoke.name_bytes) {
-          const std::string name(
-              reinterpret_cast<const char*>(message.body.data()) + sizeof(revoke), revoke.name_bytes);
+          const std::string name(reinterpret_cast<const char*>(message.body.data()) + sizeof(revoke),
+                                 revoke.name_bytes);
           retire_counters(name);
           regions.erase(name);
         }
@@ -393,8 +392,8 @@ private:
     total.overwritten += part.overwritten;
     total.torn += part.torn;
     total.invalid += part.invalid;
-    total.oldest_copied_ns = part.oldest_copied_ns > total.oldest_copied_ns ? part.oldest_copied_ns
-                                                                             : total.oldest_copied_ns;
+    total.oldest_copied_ns =
+        part.oldest_copied_ns > total.oldest_copied_ns ? part.oldest_copied_ns : total.oldest_copied_ns;
   }
 
   /// Keeps the counts of a mapping that is about to go.
@@ -478,7 +477,7 @@ private:
   std::map<std::string, e3_region_mapping>               regions;
   /// Counts of the mappings that were unmapped.
   e3_region_read_counters retired;
-  std::string                                            last_error;
+  std::string             last_error;
 };
 
 } // namespace ocudu::dapp::e3

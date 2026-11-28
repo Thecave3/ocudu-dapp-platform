@@ -33,7 +33,7 @@ e2_entity::e2_entity(const e2ap_config& cfg_, e2_agent_dependencies dependencies
   node_component_config_provider(std::move(dependencies.node_component_config_provider))
 {
   bulk_link          = std::make_unique<e2_bulk_link>(dependencies.bulk_plane, cfg.ric_index);
-  e2sm_mngr         = std::make_unique<e2sm_manager>(logger);
+  e2sm_mngr          = std::make_unique<e2sm_manager>(logger);
   auto subscriptions = std::make_unique<e2_subscription_manager_impl>(*e2sm_mngr, cfg.ric_index);
   subscriptions->set_bulk_link(bulk_link.get());
   subscription_mngr = std::move(subscriptions);

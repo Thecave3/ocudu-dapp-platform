@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
+
 # SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
+# SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 # SPDX-License-Identifier: BSD-3-Clause-Clear
+# SPDX-License-Identifier: BSD-3-Clause-Open-MPI
 """Fail-closed CTest gate: required tests must exist, execute, and not skip.
 
 The comparative timing benchmark has its own qualification step; this gate

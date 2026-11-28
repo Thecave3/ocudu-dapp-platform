@@ -28,10 +28,10 @@ public:
                          std::unique_ptr<e2sm_bulk_delivery> bulk_         = nullptr);
 
   // See interface for documentation.
-  void send_report(const byte_buffer& ind_hdr, const byte_buffer& ind_msg) override;
-  void send_report_made_at(const byte_buffer&                    ind_hdr,
-                           const byte_buffer&                    ind_msg,
-                           std::chrono::steady_clock::time_point produced) override;
+  void                send_report(const byte_buffer& ind_hdr, const byte_buffer& ind_msg) override;
+  void                send_report_made_at(const byte_buffer&                    ind_hdr,
+                                          const byte_buffer&                    ind_msg,
+                                          std::chrono::steady_clock::time_point produced) override;
   void                send_bulk_report_made_at(const byte_buffer&                    ind_hdr,
                                                const byte_buffer&                    ind_msg,
                                                std::chrono::steady_clock::time_point produced) override;

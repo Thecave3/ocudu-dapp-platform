@@ -1,5 +1,8 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
+// SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 // SPDX-License-Identifier: BSD-3-Clause-Clear
+// SPDX-License-Identifier: BSD-3-Clause-Open-MPI
+// Portions of this file may implement 3GPP specifications, which may be subject to additional licensing requirements.
 
 #include "../../support/resource_grid_test_doubles.h"
 #include "ocudu/dapp/runtime/native_hook_point.h"
@@ -515,8 +518,8 @@ TEST(dapp_demodulator, receiver_symbol_capture_is_optional_and_never_reuses_stal
 
 TEST(dapp_demodulator, receiver_rejects_claimed_nonfinite_symbol_output)
 {
-  auto target = std::make_shared<target_spy>(1);
-  auto fallback = std::make_shared<fallback_state>();
+  auto target      = std::make_shared<target_spy>(1);
+  auto fallback    = std::make_shared<fallback_state>();
   auto demodulator = make_factory(target, fallback, 1)->create();
   demodulator->enable_symbol_capture();
   target->invalid_receiver_symbols = true;
@@ -530,8 +533,8 @@ TEST(dapp_demodulator, receiver_rejects_claimed_nonfinite_symbol_output)
 
 TEST(dapp_demodulator, receiver_symbol_delivery_and_scheduler_metrics_are_independent)
 {
-  auto target = std::make_shared<target_spy>(1);
-  auto fallback = std::make_shared<fallback_state>();
+  auto target      = std::make_shared<target_spy>(1);
+  auto fallback    = std::make_shared<fallback_state>();
   auto demodulator = make_factory(target, fallback, 1)->create();
   demodulator->enable_symbol_capture();
   std::vector<int> expected_llrs;
@@ -539,8 +542,10 @@ TEST(dapp_demodulator, receiver_symbol_delivery_and_scheduler_metrics_are_indepe
   // Reuse the same lane and buffers through all validity combinations. In
   // particular, direct-bit receivers may decline both auxiliary outputs, and
   // a receiver may expose symbols without asserting physical noise authority.
-  for (const auto& flags : {std::make_pair(true, true), std::make_pair(true, false),
-                           std::make_pair(false, true), std::make_pair(false, false)}) {
+  for (const auto& flags : {std::make_pair(true, true),
+                            std::make_pair(true, false),
+                            std::make_pair(false, true),
+                            std::make_pair(false, false)}) {
     target->publish_receiver_symbols = flags.first;
     target->publish_receiver_metrics = flags.second;
     // Unpublished storage is not authoritative, even if it contains NaNs.

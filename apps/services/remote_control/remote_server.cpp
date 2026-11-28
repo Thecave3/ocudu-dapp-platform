@@ -24,8 +24,8 @@
 #include "ocudu/adt/scope_exit.h"
 #include "ocudu/support/executors/unique_thread.h"
 #include <csignal>
-#include <cstdlib>
 #include <cstdint>
+#include <cstdlib>
 #include <dlfcn.h>
 #include <limits>
 #include <utility>
@@ -45,18 +45,18 @@ class remote_server_impl : public remote_server,
   struct dummy_type {};
   using socket_type = uWS::WebSocket<false, true, dummy_type>;
 
-  const std::string         bind_addr;
-  const unsigned            port;
-  const bool                enable_metrics_subscription;
-  unique_thread             thread;
-  std::atomic<uWS::App*>    server;
-  std::atomic<uWS::Loop*>   server_loop;
-  remote_command_dispatcher dispatcher;
-  std::set<socket_type*>    metrics_subscribers;
-  socket_type*              current_cmd_client = nullptr;
-  bool                      rejecting_commands = false;
-  stop_event_source         stop_control;
-  void*                     diagnostic_plugin_library         = nullptr;
+  const std::string                               bind_addr;
+  const unsigned                                  port;
+  const bool                                      enable_metrics_subscription;
+  unique_thread                                   thread;
+  std::atomic<uWS::App*>                          server;
+  std::atomic<uWS::Loop*>                         server_loop;
+  remote_command_dispatcher                       dispatcher;
+  std::set<socket_type*>                          metrics_subscribers;
+  socket_type*                                    current_cmd_client = nullptr;
+  bool                                            rejecting_commands = false;
+  stop_event_source                               stop_control;
+  void*                                           diagnostic_plugin_library         = nullptr;
   ocudu_diagnostic_plugin_publish_metrics_json_fn diagnostic_plugin_publish_metrics = nullptr;
 
   /// Metrics subscription command.
@@ -118,8 +118,7 @@ public:
       if (const char* path = std::getenv("OCUDU_DIAGNOSTIC_PLUGIN_LIB"); path != nullptr && path[0] != '\0') {
         diagnostic_plugin_library = dlopen(path, RTLD_NOW | RTLD_LOCAL);
         if (diagnostic_plugin_library == nullptr) {
-          ocudulog::fetch_basic_logger("ALL").warning(
-              "Diagnostic plugin dlopen({}) failed: {}", path, dlerror());
+          ocudulog::fetch_basic_logger("ALL").warning("Diagnostic plugin dlopen({}) failed: {}", path, dlerror());
         } else {
           diagnostic_plugin_publish_metrics = reinterpret_cast<ocudu_diagnostic_plugin_publish_metrics_json_fn>(
               dlsym(diagnostic_plugin_library, "ocudu_diagnostic_plugin_publish_metrics_json"));

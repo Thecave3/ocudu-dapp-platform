@@ -1,5 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
+// SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 // SPDX-License-Identifier: BSD-3-Clause-Clear
+// SPDX-License-Identifier: BSD-3-Clause-Open-MPI
 
 #include "ocudu/dapp/runtime/package_manifest.h"
 #include "bounded_json.h"
@@ -564,7 +566,7 @@ ocudu::dapp::read_package_manifest(const std::string&                catalog_roo
     if (!path_is_below(candidate, root)) {
       return {{}, "manifest path escapes the catalog"};
     }
-    struct stat link_status {};
+    struct stat link_status{};
     if (::lstat(candidate.c_str(), &link_status) != 0 || S_ISLNK(link_status.st_mode)) {
       return {{}, "manifest must be an existing non-symbolic file"};
     }
@@ -575,7 +577,7 @@ ocudu::dapp::read_package_manifest(const std::string&                catalog_roo
     if (descriptor.value < 0) {
       return {{}, std::string("unable to open manifest: ") + std::strerror(errno)};
     }
-    struct stat status {};
+    struct stat status{};
     if (::fstat(descriptor.value, &status) != 0 || !S_ISREG(status.st_mode) || status.st_size <= 0 ||
         static_cast<uint64_t>(status.st_size) > maximum_manifest_bytes ||
         (status.st_uid != ::geteuid() && status.st_uid != 0) || (status.st_mode & (S_IWGRP | S_IWOTH)) != 0) {

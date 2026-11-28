@@ -1,5 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
+// SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 // SPDX-License-Identifier: BSD-3-Clause-Clear
+// SPDX-License-Identifier: BSD-3-Clause-Open-MPI
 
 #include "ocudu/dapp/runtime/native_worker.h"
 #include "native_worker_internal.h"
@@ -27,7 +29,7 @@ using namespace ocudu::dapp::native_worker_detail;
 
 namespace {
 
-std::atomic<uint64_t> next_receiver_generation{1};
+std::atomic<uint64_t>    next_receiver_generation{1};
 std::atomic<std::size_t> quarantined_receiver_workers{};
 
 uint64_t allocate_receiver_generation() noexcept
@@ -43,23 +45,29 @@ uint64_t allocate_receiver_generation() noexcept
 class receiver_gate_guard
 {
   std::atomic_flag* flag;
-  bool acquired;
+  bool              acquired;
+
 public:
   explicit receiver_gate_guard(std::atomic_flag* flag_) noexcept :
-    flag(flag_), acquired(!flag || !flag->test_and_set(std::memory_order_acquire)) {}
-  ~receiver_gate_guard() { if (flag && acquired) flag->clear(std::memory_order_release); }
+    flag(flag_), acquired(!flag || !flag->test_and_set(std::memory_order_acquire))
+  {
+  }
+  ~receiver_gate_guard()
+  {
+    if (flag && acquired)
+      flag->clear(std::memory_order_release);
+  }
   explicit operator bool() const noexcept { return acquired; }
 };
 
 bool valid_receiver_receipt(const ocudu_dapp_receiver_receipt_v1& receipt) noexcept
 {
   return receipt.struct_size == sizeof(receipt) && receipt.abi_major == OCUDU_DAPP_ABI_MAJOR_V1 &&
-         receipt.abi_minor == 0 && std::any_of(std::begin(receipt.opaque), std::end(receipt.opaque),
-                                              [](uint64_t value) { return value != 0; });
+         receipt.abi_minor == 0 &&
+         std::any_of(std::begin(receipt.opaque), std::end(receipt.opaque), [](uint64_t value) { return value != 0; });
 }
 
-bool same_receiver_receipt(const ocudu_dapp_receiver_receipt_v1& a,
-                           const ocudu_dapp_receiver_receipt_v1& b) noexcept
+bool same_receiver_receipt(const ocudu_dapp_receiver_receipt_v1& a, const ocudu_dapp_receiver_receipt_v1& b) noexcept
 {
   return a.struct_size == b.struct_size && a.abi_major == b.abi_major && a.abi_minor == b.abi_minor &&
          std::equal(std::begin(a.opaque), std::end(a.opaque), std::begin(b.opaque));
@@ -107,10 +115,11 @@ bool disjoint_receiver_symbols(const ocudu_dapp_tensor_view_v1& symbols,
     end = begin + view.byte_length;
     return true;
   };
-  uintptr_t begin{}, end{}, other_begin{}, other_end{};
-  const uintptr_t alignment = symbols.domain == OCUDU_DAPP_MEM_ACCELERATOR_DEVICE_V1 ? 2 * sizeof(float) : alignof(float);
-  return interval(symbols, begin, end) && begin % alignment == 0 &&
-         interval(other, other_begin, other_end) && (end <= other_begin || other_end <= begin);
+  uintptr_t       begin{}, end{}, other_begin{}, other_end{};
+  const uintptr_t alignment =
+      symbols.domain == OCUDU_DAPP_MEM_ACCELERATOR_DEVICE_V1 ? 2 * sizeof(float) : alignof(float);
+  return interval(symbols, begin, end) && begin % alignment == 0 && interval(other, other_begin, other_end) &&
+         (end <= other_begin || other_end <= begin);
 }
 
 bool same_metadata_storage(const ocudu_dapp_typed_metadata_v1& expected,
@@ -208,38 +217,38 @@ class_b_policy_snapshot native_worker_incident_source::class_b_snapshot() const 
 
 struct native_worker::implementation {
   struct receiver_record {
-    native_receiver_ticket key;
-    ocudu_dapp_invocation_v1 invocation{};
+    native_receiver_ticket         key;
+    ocudu_dapp_invocation_v1       invocation{};
     ocudu_dapp_receiver_receipt_v1 receipt{};
-    bool eligible{}, checked{};
+    bool                           eligible{}, checked{};
   };
-  std::shared_ptr<native_module_library>         library;
-  std::shared_ptr<quiescence_tracker>            activity;
-  std::shared_ptr<native_worker_incident_source> incident_source;
-  ocudu_dapp_worker_api_v1                       worker_api{};
-  const void*                                    interface_vtable{};
-  void*                                          module_instance{};
-  void*                                          worker_context{};
-  activity_token                                 lifetime;
-  uint32_t                                       bound_interface_id{};
-  uint32_t                                       bound_worker_id{};
-  uint64_t                                       interface_capabilities{};
-  std::optional<ocudu_dapp_pusch_profile_v1>     pusch_profile;
-  std::optional<ocudu_dapp_srs_profile_v1>        srs_profile;
-  std::optional<ocudu_dapp_prach_profile_v1>      prach_profile;
+  std::shared_ptr<native_module_library>                library;
+  std::shared_ptr<quiescence_tracker>                   activity;
+  std::shared_ptr<native_worker_incident_source>        incident_source;
+  ocudu_dapp_worker_api_v1                              worker_api{};
+  const void*                                           interface_vtable{};
+  void*                                                 module_instance{};
+  void*                                                 worker_context{};
+  activity_token                                        lifetime;
+  uint32_t                                              bound_interface_id{};
+  uint32_t                                              bound_worker_id{};
+  uint64_t                                              interface_capabilities{};
+  std::optional<ocudu_dapp_pusch_profile_v1>            pusch_profile;
+  std::optional<ocudu_dapp_srs_profile_v1>              srs_profile;
+  std::optional<ocudu_dapp_prach_profile_v1>            prach_profile;
   std::optional<ocudu_dapp_channel_emulator_profile_v1> channel_emulator_profile;
   std::optional<ocudu_dapp_pucch_profile_v1>            pucch_profile;
-  uint32_t                                       selected_backend{};
-  void*                                          host_context{};
-  std::shared_ptr<native_control_context>         control_context;
+  uint32_t                                              selected_backend{};
+  void*                                                 host_context{};
+  std::shared_ptr<native_control_context>               control_context;
   uint64_t (*monotonic_ns)(void*){};
   std::unique_ptr<prepared_output_transaction> prepared_outputs;
   const ocudu_dapp_receiver_completion_api_v1* completion_api{};
-  std::array<receiver_record, 4> receiver_records{};
-  std::atomic_flag receiver_gate = ATOMIC_FLAG_INIT;
-  std::atomic<unsigned> receiver_pending{};
-  uint64_t receiver_generation{}, receiver_sequence{};
-  bool receiver_poisoned{}, receiver_retired{};
+  std::array<receiver_record, 4>               receiver_records{};
+  std::atomic_flag                             receiver_gate = ATOMIC_FLAG_INIT;
+  std::atomic<unsigned>                        receiver_pending{};
+  uint64_t                                     receiver_generation{}, receiver_sequence{};
+  bool                                         receiver_poisoned{}, receiver_retired{};
 
   receiver_record* find_receiver(const native_receiver_ticket& key) noexcept
   {
@@ -254,14 +263,19 @@ struct native_worker::implementation {
   template <typename Callback>
   ocudu_dapp_status_v1 completion_call(const ocudu_dapp_invocation_v1& invocation, Callback&& callback) noexcept
   {
-    auto context = make_context(invocation);
+    auto context  = make_context(invocation);
     context.phase = incident_phase::completion;
-    auto status = OCUDU_DAPP_INTERNAL_ERROR_V1;
-    auto result = guarded_call([&] {
-      status = callback();
-      // A not-ready poll is expected, not a new circuit-breaker incident.
-      return status == OCUDU_DAPP_RESOURCE_V1 ? OCUDU_DAPP_OK_V1 : status;
-    }, incident_source->breaker, incident_source->incidents, context, true);
+    auto status   = OCUDU_DAPP_INTERNAL_ERROR_V1;
+    auto result   = guarded_call(
+        [&] {
+          status = callback();
+          // A not-ready poll is expected, not a new circuit-breaker incident.
+          return status == OCUDU_DAPP_RESOURCE_V1 ? OCUDU_DAPP_OK_V1 : status;
+        },
+        incident_source->breaker,
+        incident_source->incidents,
+        context,
+        true);
     return result.status == OCUDU_DAPP_OK_V1 ? status : result.status;
   }
 
@@ -357,7 +371,7 @@ native_worker::~native_worker()
   }
   incident_context context = state->incident_source->context();
   context.phase            = incident_phase::completion;
-  const auto destroyed = guarded_call(
+  const auto destroyed     = guarded_call(
       [&]() {
         const auto destroy = [&] {
           state->worker_api.destroy_worker_context(state->module_instance, state->worker_context);
@@ -411,7 +425,10 @@ std::size_t ocudu::dapp::quarantined_native_receiver_worker_count() noexcept
   return quarantined_receiver_workers.load(std::memory_order_relaxed);
 }
 
-bool native_worker::receiver_completion_required() const noexcept { return state->completion_api != nullptr; }
+bool native_worker::receiver_completion_required() const noexcept
+{
+  return state->completion_api != nullptr;
+}
 unsigned native_worker::pending_receiver_completions() const noexcept
 {
   return state->receiver_pending.load(std::memory_order_acquire);
@@ -493,7 +510,7 @@ native_worker_create_result native_worker::create(native_instance& owner, uint32
     implementation_->interface_capabilities = descriptor->capability_bits;
     if (interface_id == OCUDU_DAPP_INTERFACE_RECEIVER_V1 &&
         (descriptor->capability_bits & OCUDU_DAPP_RECEIVER_CAP_COMPLETION_V1) != 0) {
-      implementation_->completion_api = owner.library->receiver_completion();
+      implementation_->completion_api      = owner.library->receiver_completion();
       implementation_->receiver_generation = allocate_receiver_generation();
       if (!implementation_->completion_api || !implementation_->receiver_generation)
         return {OCUDU_DAPP_UNSUPPORTED_V1, "required receiver completion service unavailable", {}};
@@ -514,7 +531,7 @@ native_worker_create_result native_worker::create(native_instance& owner, uint32
     }
     implementation_->selected_backend = owner.backend_id();
     implementation_->host_context     = owner.host_api.host_context;
-    implementation_->control_context = owner.control_context;
+    implementation_->control_context  = owner.control_context;
     implementation_->monotonic_ns     = owner.host_api.monotonic_ns;
     if (owner.host_api.publish_prepared != nullptr &&
         (interface_id == OCUDU_DAPP_INTERFACE_SPECTRUM_V1 || interface_id == OCUDU_DAPP_INTERFACE_SRS_ISAC_V1)) {
@@ -532,7 +549,8 @@ native_worker_create_result native_worker::create(native_instance& owner, uint32
       [&]() {
         const auto create = [&] {
           const auto status = worker_api->create_worker_context(owner.module_instance, worker_id, &worker_context);
-          if (status == OCUDU_DAPP_OK_V1 && worker_context) worker->state->worker_context = worker_context;
+          if (status == OCUDU_DAPP_OK_V1 && worker_context)
+            worker->state->worker_context = worker_context;
           return status == OCUDU_DAPP_OK_V1 && worker_context == nullptr ? OCUDU_DAPP_INVALID_OUTPUT_V1 : status;
         };
         return owner.control_context ? owner.control_context->call(create) : create();
@@ -752,8 +770,8 @@ native_invocation_result native_worker::invoke(const ocudu_dapp_receiver_input_v
 }
 
 native_invocation_result native_worker::invoke_receiver_deferred(const ocudu_dapp_receiver_input_v1& input,
-                                                                 ocudu_dapp_receiver_output_v1& output,
-                                                                 native_receiver_ticket& ticket) noexcept
+                                                                 ocudu_dapp_receiver_output_v1&      output,
+                                                                 native_receiver_ticket&             ticket) noexcept
 {
   if (ticket.sequence || ticket.worker_generation)
     return {OCUDU_DAPP_INVALID_INPUT_V1, true};
@@ -761,8 +779,8 @@ native_invocation_result native_worker::invoke_receiver_deferred(const ocudu_dap
 }
 
 native_invocation_result native_worker::invoke_receiver_impl(const ocudu_dapp_receiver_input_v1& input,
-                                                             ocudu_dapp_receiver_output_v1& output,
-                                                             native_receiver_ticket* ticket) noexcept
+                                                             ocudu_dapp_receiver_output_v1&      output,
+                                                             native_receiver_ticket*             ticket) noexcept
 {
   if ((ticket != nullptr) != (state->completion_api != nullptr))
     return {OCUDU_DAPP_UNSUPPORTED_V1, true};
@@ -798,8 +816,7 @@ native_invocation_result native_worker::invoke_receiver_impl(const ocudu_dapp_re
         (!valid_output_tensor(*requested_symbols) || requested_symbols->element_type != OCUDU_DAPP_ELEMENT_CF32_V1 ||
          requested_symbols->rank != 2 ||
          requested_symbols->layout_id != OCUDU_DAPP_LAYOUT_PUSCH_EQUALIZED_DATA_RE_LAYER_V1 ||
-         requested_symbols->layout_version != 1 ||
-         requested_symbols->domain != output.llrs.domain ||
+         requested_symbols->layout_version != 1 || requested_symbols->domain != output.llrs.domain ||
          requested_symbols->backend_id != output.llrs.backend_id ||
          requested_symbols->device_ordinal != output.llrs.device_ordinal ||
          !disjoint_receiver_symbols(*requested_symbols, output.llrs) ||
@@ -814,9 +831,9 @@ native_invocation_result native_worker::invoke_receiver_impl(const ocudu_dapp_re
   const auto metrics_storage = output.metrics;
   const auto noise_storage =
       requested_metrics != nullptr ? requested_metrics->post_equalization_noise : ocudu_dapp_tensor_view_v1{};
-  const auto symbol_storage = requested_symbols != nullptr ? *requested_symbols : ocudu_dapp_tensor_view_v1{};
-  const auto metric_size = requested_metrics != nullptr ? requested_metrics->struct_size : 0U;
-  const auto* api = static_cast<const ocudu_dapp_receiver_interface_v1*>(state->interface_vtable);
+  const auto  symbol_storage = requested_symbols != nullptr ? *requested_symbols : ocudu_dapp_tensor_view_v1{};
+  const auto  metric_size    = requested_metrics != nullptr ? requested_metrics->struct_size : 0U;
+  const auto* api            = static_cast<const ocudu_dapp_receiver_interface_v1*>(state->interface_vtable);
   implementation::receiver_record* pending = nullptr;
   if (ticket) {
     if (state->receiver_sequence == UINT64_MAX)
@@ -830,19 +847,20 @@ native_invocation_result native_worker::invoke_receiver_impl(const ocudu_dapp_re
     }
     if (!pending)
       return {OCUDU_DAPP_RESOURCE_V1, true};
-    pending->key = {state->receiver_generation, ++state->receiver_sequence};
-    pending->invocation = input.invocation;
+    pending->key                 = {state->receiver_generation, ++state->receiver_sequence};
+    pending->invocation          = input.invocation;
     pending->receipt.struct_size = sizeof(pending->receipt);
-    pending->receipt.abi_major = OCUDU_DAPP_ABI_MAJOR_V1;
+    pending->receipt.abi_major   = OCUDU_DAPP_ABI_MAJOR_V1;
   }
-  bool entered = false;
+  bool entered       = false;
   auto module_status = OCUDU_DAPP_INTERNAL_ERROR_V1;
-  auto result = state->call(
+  auto result        = state->call(
       input.invocation,
       [&]() {
-        entered = true;
-        module_status = pending ? state->completion_api->invoke(state->worker_context, &input, &output, &pending->receipt)
-                                : api->invoke(state->worker_context, &input, &output);
+        entered       = true;
+        module_status = pending
+                                   ? state->completion_api->invoke(state->worker_context, &input, &output, &pending->receipt)
+                                   : api->invoke(state->worker_context, &input, &output);
         return module_status;
       },
       [&]() {
@@ -857,26 +875,27 @@ native_invocation_result native_worker::invoke_receiver_impl(const ocudu_dapp_re
         const auto* returned_symbols = receiver_symbols(returned_metrics);
         const bool  valid_metrics =
             !metrics_requested
-                 ? empty_typed_metadata(output.metrics)
-                 : returned_metrics != nullptr && same_metadata_storage(metrics_storage, output.metrics) &&
+                        ? empty_typed_metadata(output.metrics)
+                        : returned_metrics != nullptr && same_metadata_storage(metrics_storage, output.metrics) &&
                       returned_metrics->struct_size == metric_size &&
                       valid_output_tensor(returned_metrics->post_equalization_noise) &&
                       same_tensor_storage(noise_storage, returned_metrics->post_equalization_noise);
         const bool valid_symbols = requested_symbols == nullptr
-                                       ? returned_symbols == nullptr &&
+                                              ? returned_symbols == nullptr &&
                                              (output.reserved0 & OCUDU_DAPP_RECEIVER_EQUALIZED_SYMBOLS_VALID_V1) == 0
-                                       : returned_symbols != nullptr && valid_output_tensor(*returned_symbols) &&
+                                              : returned_symbols != nullptr && valid_output_tensor(*returned_symbols) &&
                                              same_tensor_storage(symbol_storage, *returned_symbols);
         return valid_output_tensor(output.llrs) && same_tensor_storage(llr_storage, output.llrs) &&
-               empty_typed_metadata(output.uci) && valid_metrics && valid_symbols && output.confidence_q16 <= (1U << 16U) &&
+               empty_typed_metadata(output.uci) && valid_metrics && valid_symbols &&
+               output.confidence_q16 <= (1U << 16U) &&
                (output.reserved0 & ~OCUDU_DAPP_RECEIVER_KNOWN_OUTPUT_FLAGS_V1) == 0 &&
                (metrics_requested || output.reserved0 == 0);
       });
   if (!pending)
     return result;
-  const bool declined_without_enqueue = module_status == OCUDU_DAPP_BYPASS_V1 ||
-      module_status == OCUDU_DAPP_UNSUPPORTED_V1 || module_status == OCUDU_DAPP_INVALID_INPUT_V1 ||
-      module_status == OCUDU_DAPP_RESOURCE_V1;
+  const bool declined_without_enqueue =
+      module_status == OCUDU_DAPP_BYPASS_V1 || module_status == OCUDU_DAPP_UNSUPPORTED_V1 ||
+      module_status == OCUDU_DAPP_INVALID_INPUT_V1 || module_status == OCUDU_DAPP_RESOURCE_V1;
   if (!entered || (declined_without_enqueue && result.status == module_status)) {
     *pending = {};
     return result;
@@ -891,29 +910,28 @@ native_invocation_result native_worker::invoke_receiver_impl(const ocudu_dapp_re
   return result;
 }
 
-ocudu_dapp_status_v1 native_worker::inspect_receiver(const native_receiver_ticket& ticket,
-                                                    ocudu_dapp_receiver_completion_result_v1& result) noexcept
+ocudu_dapp_status_v1 native_worker::inspect_receiver(const native_receiver_ticket&             ticket,
+                                                     ocudu_dapp_receiver_completion_result_v1& result) noexcept
 {
-  result = {};
+  result             = {};
   result.struct_size = sizeof(result);
-  result.abi_major = OCUDU_DAPP_ABI_MAJOR_V1;
+  result.abi_major   = OCUDU_DAPP_ABI_MAJOR_V1;
   receiver_gate_guard lock(&state->receiver_gate);
   if (!lock)
     return OCUDU_DAPP_RESOURCE_V1;
   auto* record = state->find_receiver(ticket);
   if (!state->completion_api || !record || !record->eligible || record->checked || state->receiver_poisoned)
     return OCUDU_DAPP_INVALID_INPUT_V1;
-  auto invocation = record->invocation;
-  auto receipt = record->receipt;
+  auto                                     invocation = record->invocation;
+  auto                                     receipt    = record->receipt;
   ocudu_dapp_receiver_completion_result_v1 candidate{};
   candidate.struct_size = sizeof(candidate);
-  candidate.abi_major = OCUDU_DAPP_ABI_MAJOR_V1;
-  const auto status = state->completion_call(record->invocation, [&] {
+  candidate.abi_major   = OCUDU_DAPP_ABI_MAJOR_V1;
+  const auto status     = state->completion_call(record->invocation, [&] {
     auto value = state->completion_api->inspect(state->worker_context, &invocation, &receipt, &candidate);
     if (!same_receiver_receipt(receipt, record->receipt) || candidate.struct_size != sizeof(candidate) ||
-        candidate.abi_major != OCUDU_DAPP_ABI_MAJOR_V1 || candidate.abi_minor != 0 ||
-        candidate.ready > 1 || candidate.valid > candidate.ready ||
-        (value != OCUDU_DAPP_OK_V1 && candidate.valid != 0) ||
+        candidate.abi_major != OCUDU_DAPP_ABI_MAJOR_V1 || candidate.abi_minor != 0 || candidate.ready > 1 ||
+        candidate.valid > candidate.ready || (value != OCUDU_DAPP_OK_V1 && candidate.valid != 0) ||
         std::any_of(std::begin(candidate.reserved), std::end(candidate.reserved), [](uint64_t v) { return v != 0; }))
       return OCUDU_DAPP_INVALID_OUTPUT_V1;
     return value;
@@ -922,7 +940,7 @@ ocudu_dapp_status_v1 native_worker::inspect_receiver(const native_receiver_ticke
     return status;
   record->checked = true;
   if (status != OCUDU_DAPP_OK_V1 || !candidate.ready || !candidate.valid) {
-    record->eligible = false;
+    record->eligible         = false;
     state->receiver_poisoned = true;
     return status == OCUDU_DAPP_OK_V1 ? OCUDU_DAPP_INVALID_OUTPUT_V1 : status;
   }
@@ -938,9 +956,9 @@ ocudu_dapp_status_v1 native_worker::release_receiver(const native_receiver_ticke
   auto* record = state->find_receiver(ticket);
   if (!state->completion_api || !record || !valid_receiver_receipt(record->receipt))
     return OCUDU_DAPP_INVALID_INPUT_V1;
-  auto invocation = record->invocation;
-  auto receipt = record->receipt;
-  const auto status = state->completion_call(record->invocation, [&] {
+  auto       invocation = record->invocation;
+  auto       receipt    = record->receipt;
+  const auto status     = state->completion_call(record->invocation, [&] {
     auto value = state->completion_api->release(state->worker_context, &invocation, &receipt);
     return same_receiver_receipt(receipt, record->receipt) ? value : OCUDU_DAPP_INVALID_OUTPUT_V1;
   });

@@ -233,14 +233,14 @@ private:
   std::mutex                                    mutex;
   std::array<std::vector<seam_tap*>, nof_seams> taps;
   /// Number of entries in \c taps, for the thread to read without the mutex of the taps.
-  std::atomic<unsigned>                         nof_subscriptions{0};
+  std::atomic<unsigned> nof_subscriptions{0};
   /// Rounds run by the thread.
   std::atomic<uint64_t> rounds{0};
   /// Shortest \c seam_tap::tolerated_delay of the subscribed taps, in microseconds, for the thread to read without the
   /// mutex of the taps.
-  std::atomic<int64_t>                          wait_cap_us{0};
-  std::chrono::milliseconds                     stats_period{1000};
-  std::chrono::steady_clock::time_point         last_stats{};
+  std::atomic<int64_t>                  wait_cap_us{0};
+  std::chrono::milliseconds             stats_period{1000};
+  std::chrono::steady_clock::time_point last_stats{};
 
   /// Protects the thread handle and its stop request.
   std::mutex              thread_mutex;

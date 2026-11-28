@@ -45,11 +45,11 @@ public:
   ~cell_group_event_handler_impl() override;
 
   // cell_group_ue_config_handler methods. Handled synchronously, as the cell already deferred them.
-  bool handle_ue_creation(ue_config_update_event ev) override;
-  bool handle_ue_reconfiguration(ue_config_update_event ev) override;
-  bool handle_ue_deletion(ue_config_delete_event ev) override;
-  bool handle_ue_config_applied(du_ue_index_t ue_idx) override;
-  bool handle_ue_deactivation_request(du_ue_index_t ue_idx) override;
+  bool     handle_ue_creation(ue_config_update_event ev) override;
+  bool     handle_ue_reconfiguration(ue_config_update_event ev) override;
+  bool     handle_ue_deletion(ue_config_delete_event ev) override;
+  bool     handle_ue_config_applied(du_ue_index_t ue_idx) override;
+  bool     handle_ue_deactivation_request(du_ue_index_t ue_idx) override;
   unsigned apply_slice_allocation(const slice_allocation_actuation& allocation) override;
   bool
   apply_lc_delegation(const lc_delegation_actuation& delegation, slot_point sl_tx, uint32_t validity_slots) override;

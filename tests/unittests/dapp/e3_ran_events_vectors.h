@@ -1,5 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
+// SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 // SPDX-License-Identifier: BSD-3-Clause-Clear
+// SPDX-License-Identifier: BSD-3-Clause-Open-MPI
 
 #pragma once
 
@@ -35,8 +37,8 @@ inline seams::ue_identity_record ue_identity()
   r.source = rec::source_du;
   r.event  = rec::event_update;
   r.valid  = rec::valid_du_ue_index | rec::valid_cu_cp_ue_index | rec::valid_crnti | rec::valid_pci | rec::valid_plmn |
-             rec::valid_nci | rec::valid_tac | rec::valid_gnb_du_id | rec::valid_gnb_du_ue_f1ap_id |
-             rec::valid_pcell_index | rec::valid_cu_cp_du_index;
+            rec::valid_nci | rec::valid_tac | rec::valid_gnb_du_id | rec::valid_gnb_du_ue_f1ap_id |
+            rec::valid_pcell_index | rec::valid_cu_cp_du_index;
   r.du_ue_index       = 5;
   r.cu_cp_ue_index    = 0x100000002ULL;
   r.crnti             = 0x4601;
@@ -355,9 +357,9 @@ inline std::shared_ptr<const slot_snapshot> snapshot()
     ue.dl_nof_layers    = 2;
     ue.ul_nof_layers    = 1;
     ue.flags            = i == 0 ? (slot_snapshot_ue::flag_pending_sr | slot_snapshot_ue::flag_ph_valid |
-                                    slot_snapshot_ue::flag_dl_mcs_valid | slot_snapshot_ue::flag_ul_mcs_valid)
+                         slot_snapshot_ue::flag_dl_mcs_valid | slot_snapshot_ue::flag_ul_mcs_valid)
                                  : (slot_snapshot_ue::flag_fallback | slot_snapshot_ue::flag_dl_retx_pending |
-                                    slot_snapshot_ue::flag_ul_retx_pending);
+                         slot_snapshot_ue::flag_ul_retx_pending);
     ue.dl_mcs           = i == 0 ? 27 : 0;
     ue.ul_mcs           = i == 0 ? 20 : 0;
     ue.pusch_snr_db     = 21.5F;
@@ -892,7 +894,10 @@ inline std::vector<ran_events_record> golden_records()
   ran_events_record_header plain;
   plain.monotonic_ns = 5;
   plain.sequence     = 6;
-  return {{header(), slice()}, {header(), crc()}, {plain, ue_identity()}, {header(), ran_events_snapshot{snapshot(), true}}};
+  return {{header(), slice()},
+          {header(), crc()},
+          {plain, ue_identity()},
+          {header(), ran_events_snapshot{snapshot(), true}}};
 }
 
 constexpr const char* golden_indication_hex =

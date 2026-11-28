@@ -5,8 +5,6 @@
 
 #pragma once
 
-#include <vector>
-
 #include "pusch_processor_notifier_adaptor.h"
 #include "pusch_uci_decoder_wrapper.h"
 #include "ocudu/phy/upper/channel_processors/pusch/pusch_decoder.h"
@@ -21,6 +19,7 @@
 #include "ocudu/support/memory_pool/bounded_object_pool.h"
 #include <chrono>
 #include <memory>
+#include <vector>
 
 namespace ocudu {
 

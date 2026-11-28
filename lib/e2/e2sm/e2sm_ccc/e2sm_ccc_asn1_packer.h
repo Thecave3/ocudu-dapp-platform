@@ -73,8 +73,8 @@ private:
   /// Cells of the DU, or none when they are not known.
   std::optional<std::vector<ran_functions::slice_policy_cell>> report_cells;
   /// Whether REPORT style 2 is served for the cells.
-  bool reported = false;
-  e2sm_ccc_cfg_provider*                    cfg_provider;
+  bool                   reported = false;
+  e2sm_ccc_cfg_provider* cfg_provider;
   /// Attributes of cell-level structures that CONTROL writes, besides those of O-RRMPolicyRatio, by structure.
   std::map<std::string, std::vector<std::string>> controllable_attributes;
   /// Last packed definition, and its revision.

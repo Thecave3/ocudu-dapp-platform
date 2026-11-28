@@ -1,5 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
+# SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 # SPDX-License-Identifier: BSD-3-Clause-Clear
+# SPDX-License-Identifier: BSD-3-Clause-Open-MPI
 """libe3's own E3AP grammar in Python, for interoperability tests.
 
 The vendored module (``schemas/e3/interop/libe3/e3ap-1.0.0.asn1``, libe3 0.6.0) is the root of the

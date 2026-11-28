@@ -1,5 +1,6 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 // SPDX-License-Identifier: BSD-3-Clause-Open-MPI
+// Portions of this file may implement 3GPP specifications, which may be subject to additional licensing requirements.
 
 /// \file
 /// \brief Tests of the slice policy core on the scheduler test bench: the same quota through E2SM-RC, E2SM-CCC and
@@ -1238,8 +1239,8 @@ TEST_F(slice_policy_test, e2sm_ccc_periodic_report_states_the_limits_in_force_an
   module.set_report_source(e2sm_ccc_report_source{service, &worker, timer_factory{timers, worker}});
 
   asn1::e2ap::ric_action_to_be_setup_item_s action;
-  action.ric_action_id   = 1;
-  action.ric_action_type = asn1::e2ap::ric_action_type_e::report;
+  action.ric_action_id         = 1;
+  action.ric_action_type       = asn1::e2ap::ric_action_type_e::report;
   const byte_buffer definition = ccc_periodic_action();
   ASSERT_TRUE(action.ric_action_definition.resize(definition.length()));
   std::copy(definition.begin(), definition.end(), action.ric_action_definition.begin());
@@ -1303,4 +1304,3 @@ TEST_F(slice_policy_test, e2sm_ccc_periodic_report_states_the_limits_in_force_an
   }
   periodic.reset();
 }
-

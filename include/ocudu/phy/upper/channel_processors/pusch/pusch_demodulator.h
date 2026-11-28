@@ -146,7 +146,8 @@ public:
 
   /// \brief Gets resident softbit buffer information from the last demodulation.
   virtual resident_softbit_buffer get_resident_softbits() const { return {}; }
-  /// After synchronous resident decoder return and CPU diagnostics; retain the originating dependency through this call.
+  /// After synchronous resident decoder return and CPU diagnostics; retain the originating dependency through this
+  /// call.
   virtual void finish_resident_consumers() {}
 
   /// \brief Returns true if the last resident-mode demodulation recovered through the host codeword buffer.

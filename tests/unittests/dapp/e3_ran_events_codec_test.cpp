@@ -1,5 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
+// SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 // SPDX-License-Identifier: BSD-3-Clause-Clear
+// SPDX-License-Identifier: BSD-3-Clause-Open-MPI
 
 #include "e3_ran_events_vectors.h"
 #include "ocudu/dapp/e3/ran_events.h"
@@ -130,7 +132,8 @@ TEST(dapp_e3_ran_events_codec, every_seam_record_survives_the_wire)
   EXPECT_TRUE(same_bytes(round_trip(ran_events_vectors::bearer_identity_cu_up_setup(), header),
                          ran_events_vectors::bearer_identity_cu_up_setup()));
 
-  for (const auto& clock : {ran_events_vectors::slot_clock_synchronised(), ran_events_vectors::slot_clock_free_running()}) {
+  for (const auto& clock :
+       {ran_events_vectors::slot_clock_synchronised(), ran_events_vectors::slot_clock_free_running()}) {
     EXPECT_TRUE(same_bytes(round_trip(clock, header), clock)) << clock.slot_count;
   }
   for (const auto& outcome :

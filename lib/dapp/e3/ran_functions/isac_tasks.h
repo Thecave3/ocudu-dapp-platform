@@ -1,5 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
+// SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 // SPDX-License-Identifier: BSD-3-Clause-Clear
+// SPDX-License-Identifier: BSD-3-Clause-Open-MPI
 
 #pragma once
 
@@ -108,7 +110,7 @@ private:
   };
 
   struct pending_task {
-    uint16_t                              cell{0};
+    uint16_t cell{0};
     /// Slots between the slot at which the scheduler takes the task up and its first slot on the air.
     unsigned                              air_lead{0};
     isac_task_outcome                     body;

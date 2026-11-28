@@ -1,5 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
+// SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 // SPDX-License-Identifier: BSD-3-Clause-Clear
+// SPDX-License-Identifier: BSD-3-Clause-Open-MPI
 
 #pragma once
 
@@ -451,14 +453,14 @@ private:
   struct implementation;
   explicit e3ap_sctp_server(std::unique_ptr<implementation> state_);
 
-  void on_opened(sctp_association& association) override;
+  void                      on_opened(sctp_association& association) override;
   void                      on_refused(const ran_functions::peer_identity& peer,
                                        const std::string&                  reason,
                                        ran_functions::audit_refusal        kind) override;
-  void on_message(sctp_association& association, ocudu::span<const uint8_t> message) override;
-  void on_closed(sctp_association& association) override;
-  bool retain_idle_association(sctp_association& association) noexcept override;
-  void on_timer(std::vector<sctp_association*>& associations) override;
+  void                      on_message(sctp_association& association, ocudu::span<const uint8_t> message) override;
+  void                      on_closed(sctp_association& association) override;
+  bool                      retain_idle_association(sctp_association& association) noexcept override;
+  void                      on_timer(std::vector<sctp_association*>& associations) override;
   std::chrono::microseconds wanted_timer_interval() noexcept override;
   int                       event_descriptor() noexcept override;
   void                      on_event() override;

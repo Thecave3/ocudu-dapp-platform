@@ -1,20 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
+# SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 # SPDX-License-Identifier: BSD-3-Clause-Clear
-#
-# End-to-end OCUDU <-> libe3 interoperability. Builds the upstream libe3
-# library (Northeastern University, Apache-2.0) at a pinned commit, plus the
-# patches in ./patches, as an external project, then builds two small
-# binaries that link libe3 only (never an OCUDU codec: both carry an asn1c
-# runtime and an E3-PDU family, and must not share a process):
-#
-#   libe3_interop_dapp     a libe3 dApp over E3LinkLayer::SCTP_ASSOCIATION
-#                          that drives a full session against e3ap_test_server
-#   libe3_interop_vectors  libe3's own encoder/decoder as a command-line tool
-#
-# and registers the Python driver (python/tests/test_libe3_e2e.py) with CTest.
-#
-# Off by default: it needs the third_party/libe3 submodule (or network access
-# for the fallback fetch), the SCTP headers, and a few minutes of build time.
+# SPDX-License-Identifier: BSD-3-Clause-Open-MPI
 
 if (NOT OCUDU_DAPP_LIBE3_INTEROP)
   return()

@@ -1,5 +1,6 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 // SPDX-License-Identifier: BSD-3-Clause-Open-MPI
+// Portions of this file may implement 3GPP specifications, which may be subject to additional licensing requirements.
 
 #pragma once
 
@@ -38,15 +39,14 @@ public:
   bool          action_supported(const asn1::e2ap::ric_action_to_be_setup_item_s& ric_action,
                                  const byte_buffer&                               event_trigger_definition) override;
   std::unique_ptr<e2sm_report_service> get_e2sm_report_service(const byte_buffer& action_definition) override;
-  std::unique_ptr<e2sm_report_service>
-                        get_e2sm_report_service(const byte_buffer& action_definition,
-                                                const byte_buffer& event_trigger_definition) override;
+  std::unique_ptr<e2sm_report_service> get_e2sm_report_service(const byte_buffer& action_definition,
+                                                               const byte_buffer& event_trigger_definition) override;
   bool                  add_e2sm_control_service(std::unique_ptr<e2sm_control_service> control_service) override;
   e2sm_control_service* get_e2sm_control_service(const e2sm_ric_control_request& req) override;
   /// Without the authority over the scheduler the function serves no control.
-  bool                  serves_controls() const override { return control_service != nullptr; }
-  bool                  has_concurrent_controls() const override { return control_service != nullptr; }
-  void                  on_ric_disconnected() override;
+  bool serves_controls() const override { return control_service != nullptr; }
+  bool has_concurrent_controls() const override { return control_service != nullptr; }
+  void on_ric_disconnected() override;
 
 private:
   ocudulog::basic_logger&           logger;

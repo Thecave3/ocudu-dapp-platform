@@ -4,8 +4,8 @@
 
 #pragma once
 
-#include "ocudu/asn1/e2sm_ccc/e2sm_ccc.h"
 #include "nlohmann/json.hpp"
+#include "ocudu/asn1/e2sm_ccc/e2sm_ccc.h"
 #include <optional>
 #include <string>
 #include <string_view>
@@ -25,8 +25,8 @@ bool is_same_nr_cell(const asn1::e2sm_ccc::cell_global_id_c& lhs, const asn1::e2
 /// \brief Returns the JSON object of the values of a RAN Configuration Structure, or nothing if they do not encode.
 ///
 /// The codec writes whole messages only, so the values are written within an indication message.
-std::optional<nlohmann::ordered_json> e2sm_ccc_values_to_json(std::string_view                                    name,
-                                                              const asn1::e2sm_ccc::e2sm_ccc_ran_cfg_structure_c& values);
+std::optional<nlohmann::ordered_json>
+e2sm_ccc_values_to_json(std::string_view name, const asn1::e2sm_ccc::e2sm_ccc_ran_cfg_structure_c& values);
 
 /// Returns the names of the attributes whose values differ between two JSON objects of a structure.
 std::vector<std::string> e2sm_ccc_changed_attributes(const nlohmann::ordered_json& before,

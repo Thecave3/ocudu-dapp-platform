@@ -1,5 +1,6 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 // SPDX-License-Identifier: BSD-3-Clause-Open-MPI
+// Portions of this file may implement 3GPP specifications, which may be subject to additional licensing requirements.
 
 #include "e2sm_llc_impl.h"
 #include "ocudu/support/async/manual_event.h"
@@ -154,8 +155,8 @@ private:
   std::shared_ptr<shared_state>           shared;
   std::unique_ptr<e2sm_indication_sender> sender;
   /// Delivery by reference of the sender, or nullptr.
-  e2sm_bulk_delivery*                     bulk = nullptr;
-  std::unique_ptr<llc::subscription>      subscription;
+  e2sm_bulk_delivery*                bulk = nullptr;
+  std::unique_ptr<llc::subscription> subscription;
   /// Reports that did not reach the E2 executor.
   std::atomic<uint64_t> nof_dropped{0};
 };
@@ -351,9 +352,8 @@ std::unique_ptr<e2sm_report_service> e2sm_llc_impl::get_e2sm_report_service(cons
   return nullptr;
 }
 
-std::unique_ptr<e2sm_report_service>
-e2sm_llc_impl::get_e2sm_report_service(const byte_buffer& action_definition,
-                                       const byte_buffer& event_trigger_definition)
+std::unique_ptr<e2sm_report_service> e2sm_llc_impl::get_e2sm_report_service(const byte_buffer& action_definition,
+                                                                            const byte_buffer& event_trigger_definition)
 {
   return std::make_unique<e2sm_llc_report_service>(
       logger, service, e2_exec, to_octets(event_trigger_definition), to_octets(action_definition));

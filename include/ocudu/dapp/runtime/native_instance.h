@@ -1,5 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
+// SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 // SPDX-License-Identifier: BSD-3-Clause-Clear
+// SPDX-License-Identifier: BSD-3-Clause-Open-MPI
 
 #pragma once
 
@@ -7,8 +9,8 @@
 #include "instance_runtime.h"
 #include "lifecycle.h"
 #include "module_loader.h"
-#include "native_worker.h"
 #include "native_control_context.h"
+#include "native_worker.h"
 #include "quiescence_tracker.h"
 #include <chrono>
 #include <functional>
@@ -60,10 +62,10 @@ public:
   management_call_result   describe_metrics(ocudu_dapp_metric_descriptor_v1* descriptors, uint32_t capacity) override;
   management_call_result   read_metrics(ocudu_dapp_metric_sample_v1* samples, uint32_t capacity) override;
   management_call_result   manage_model(const ocudu_dapp_model_request_v1& request) override;
-  module_counter_snapshot     module_counters() const override;
-  native_worker_create_result create_worker(uint32_t interface_id, uint32_t worker_id,
-                                           std::shared_ptr<native_control_context> context = {});
-  uint32_t                    backend_id() const noexcept { return selected_backend_id; }
+  module_counter_snapshot  module_counters() const override;
+  native_worker_create_result
+  create_worker(uint32_t interface_id, uint32_t worker_id, std::shared_ptr<native_control_context> context = {});
+  uint32_t backend_id() const noexcept { return selected_backend_id; }
 
   activity_token try_enter(activity_kind kind = activity_kind::invocation) noexcept
   {
@@ -91,11 +93,11 @@ private:
   instance_operation_result result(ocudu_dapp_status_v1 status, const char* detail = nullptr) const;
   instance_operation_result quarantine(incident_cause cause, ocudu_dapp_status_v1 status, const char* detail);
 
-  mutable std::mutex                                          management_mutex;
-  std::shared_ptr<native_module_library>                      library;
-  ocudu_dapp_module_v1                                        module{};
+  mutable std::mutex                     management_mutex;
+  std::shared_ptr<native_module_library> library;
+  ocudu_dapp_module_v1                   module{};
   /// Host API of the module: the API of the host, through a shim that attributes metric_add to this instance.
-  ocudu_dapp_host_api_v1                                      host_api{};
+  ocudu_dapp_host_api_v1 host_api{};
   /// Owns the shim and the counters; retained with the library if the module cannot be unloaded.
   std::shared_ptr<native_host_shim>                           host_shim;
   std::shared_ptr<native_control_context>                     control_context;

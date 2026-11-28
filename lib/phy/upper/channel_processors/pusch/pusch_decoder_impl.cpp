@@ -102,7 +102,7 @@ pusch_decoder_buffer& pusch_decoder_impl::new_data(span<uint8_t>                
   resident_decode_enabled      = false;
   collect_acceleration_timing_ = false;
   gpu_tb_crc_result_.reset();
-  resident_input_valid_ = true;
+  resident_input_valid_           = true;
   last_acceleration_timing_stats_ = {};
   demod_grid_staging_us_          = 0;
   demod_sync_us_                  = 0;

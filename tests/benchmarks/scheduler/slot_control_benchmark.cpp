@@ -1,5 +1,6 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 // SPDX-License-Identifier: BSD-3-Clause-Open-MPI
+// Portions of this file may implement 3GPP specifications, which may be subject to additional licensing requirements.
 
 /// \file
 /// \brief Micro-benchmark of the slot control work that the scheduler thread does at the start of every slot.
@@ -178,8 +179,8 @@ struct counting_visitor final : seams::seam_record_visitor {
 };
 
 /// \brief Runs \c nof_slots slot starts with seam \c slot.clock armed and returns the best time per slot in
-/// nanoseconds over a few runs. The record of every slot is built, with the TAI of a synchronised host clock, and copied;
-/// the ring is drained every 512 slots, which the time includes.
+/// nanoseconds over a few runs. The record of every slot is built, with the TAI of a synchronised host clock, and
+/// copied; the ring is drained every 512 slots, which the time includes.
 double measure_clock_armed(uint64_t nof_slots)
 {
   seams::seam_registry& registry = seams::seam_registry::instance();

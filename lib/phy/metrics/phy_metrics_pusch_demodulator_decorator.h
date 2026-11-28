@@ -99,10 +99,10 @@ public:
   }
 
   // Forward the constellation capture: the base no-ops would leave the PUSCH symbol diagnostics empty.
-  void enable_symbol_capture() override { base->enable_symbol_capture(); }
-  void disable_symbol_capture() override { base->disable_symbol_capture(); }
+  void                            enable_symbol_capture() override { base->enable_symbol_capture(); }
+  void                            disable_symbol_capture() override { base->disable_symbol_capture(); }
   span<const std::complex<float>> get_captured_symbols() const override { return base->get_captured_symbols(); }
-  void wait_captured_symbols() override { base->wait_captured_symbols(); }
+  void                            wait_captured_symbols() override { base->wait_captured_symbols(); }
 
 private:
   // See pusch_codeword_buffer interface for documentation.

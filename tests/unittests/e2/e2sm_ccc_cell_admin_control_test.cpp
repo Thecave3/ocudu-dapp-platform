@@ -70,15 +70,15 @@ public:
   }
   void handle_ntn_param_update(odu::du_ntn_param_update_request req) override {}
 
-  async_task<odu::du_cell_admin_state_response> handle_cell_admin_state_request(const odu::du_cell_admin_state_request& req,
-                                                                               task_executor& exec) override
+  async_task<odu::du_cell_admin_state_response>
+  handle_cell_admin_state_request(const odu::du_cell_admin_state_request& req, task_executor& exec) override
   {
     requests.push_back(req);
     odu::du_cell_admin_state_response resp;
     resp.result = next_result;
     if (next_result == odu::du_cell_admin_state_response::result_t::applied) {
-      resp.state  = req.state;
-      resp.active = req.state != odu::du_cell_admin_state::locked;
+      resp.state                  = req.state;
+      resp.active                 = req.state != odu::du_cell_admin_state::locked;
       odu::du_param_report report = make_du_param_report(resp.active ? odu::du_cell_param_report::state_t::active
                                                                      : odu::du_cell_param_report::state_t::inactive);
       report.cells[0].admin_state = req.state;
@@ -87,9 +87,9 @@ public:
     return launch_no_op_task(resp);
   }
 
-  e2sm_ccc_du_cfg_provider&                        provider;
-  std::vector<odu::du_cell_admin_state_request>    requests;
-  odu::du_cell_admin_state_response::result_t      next_result = odu::du_cell_admin_state_response::result_t::applied;
+  e2sm_ccc_du_cfg_provider&                     provider;
+  std::vector<odu::du_cell_admin_state_request> requests;
+  odu::du_cell_admin_state_response::result_t   next_result = odu::du_cell_admin_state_response::result_t::applied;
 };
 
 /// Returns a control request of style 2 for the cell of the tests, with the given structures as JSON values.
@@ -101,11 +101,12 @@ e2sm_ric_control_request make_request(const std::vector<std::pair<std::string, n
                     {"oldValuesOfAttributes", {{"ranConfigurationStructure", values}}},
                     {"newValuesOfAttributes", {{"ranConfigurationStructure", values}}}});
   }
-  nlohmann::ordered_json msg_json = {
-      {"controlMessageFormat",
-       {{"listOfCellsControlled",
-         {{{"cellGlobalId", {{"plmnIdentity", {{"mcc", "001"}, {"mnc", "01"}}}, {"nRCellIdentity", fmt::format("{:09x}", test_nr_cgi().nci.value())}}},
-           {"listOfConfigurationStructures", list}}}}}}};
+  nlohmann::ordered_json      msg_json = {{"controlMessageFormat",
+                                           {{"listOfCellsControlled",
+                                             {{{"cellGlobalId",
+                                                {{"plmnIdentity", {{"mcc", "001"}, {"mnc", "01"}}},
+                                                 {"nRCellIdentity", fmt::format("{:09x}", test_nr_cgi().nci.value())}}},
+                                               {"listOfConfigurationStructures", list}}}}}}};
   ric_ctrl_msg_s              msg;
   asn1::openapi::read_context ctx;
   ctx.reject_unknown_keys = true;
@@ -133,11 +134,8 @@ class e2sm_ccc_cell_admin_control_test : public ::testing::Test
 protected:
   e2sm_ccc_cell_admin_control_test()
   {
-    service.add_e2sm_rc_control_action_executor(
-        std::make_unique<e2sm_ccc_control_o_rrm_policy_ratio_executor>(du_configurator,
-                                                                       worker,
-                                                                       slice_policy,
-                                                                       timer_factory{timers, worker}));
+    service.add_e2sm_rc_control_action_executor(std::make_unique<e2sm_ccc_control_o_rrm_policy_ratio_executor>(
+        du_configurator, worker, slice_policy, timer_factory{timers, worker}));
     service.add_e2sm_rc_control_action_executor(
         std::make_unique<e2sm_ccc_control_o_nr_cell_du_executor>(du_configurator, worker, &provider));
     notify(make_du_param_report(odu::du_cell_param_report::state_t::active));
@@ -299,8 +297,8 @@ TEST_F(e2sm_ccc_cell_admin_control_test, the_definition_announces_control_of_adm
     packer.add_controllable_attribute("O-NRCellDU", attribute);
   }
   const asn1::unbounded_octstring<true> packed = packer.pack_ran_function_description();
-  const nlohmann::ordered_json json = nlohmann::ordered_json::parse(std::string(packed.begin(), packed.end()));
-  unsigned                     controlled = 0;
+  const nlohmann::ordered_json          json = nlohmann::ordered_json::parse(std::string(packed.begin(), packed.end()));
+  unsigned                              controlled = 0;
   for (const auto& structure :
        json["listOfCellsForRANFunctionDefinition"][0]["listOfSupportedCellLevelRANConfigurationStructures"]) {
     const std::string name = structure["ranConfigurationStructureName"];

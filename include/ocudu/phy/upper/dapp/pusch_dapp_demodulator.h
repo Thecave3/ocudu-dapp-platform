@@ -1,5 +1,8 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
+// SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 // SPDX-License-Identifier: BSD-3-Clause-Clear
+// SPDX-License-Identifier: BSD-3-Clause-Open-MPI
+// Portions of this file may implement 3GPP specifications, which may be subject to additional licensing requirements.
 
 #pragma once
 
@@ -57,12 +60,11 @@ public:
   /// Completion-aware dispatch is a separate contract: never silently call ordinary invoke().
   /// Before dispatch rejection leaves ticket/owner untouched. A possibly submitted operation must retain its
   /// original worker and ticket, and must forbid fallback. Caller retains tensor/metadata storage independently.
-  virtual dapp::native_invocation_result
-  invoke_receiver_deferred(uint32_t,
-                           const ocudu_dapp_receiver_input_v1&,
-                           ocudu_dapp_receiver_output_v1&,
-                           dapp::native_receiver_ticket&,
-                           std::shared_ptr<dapp::native_worker>&) noexcept
+  virtual dapp::native_invocation_result invoke_receiver_deferred(uint32_t,
+                                                                  const ocudu_dapp_receiver_input_v1&,
+                                                                  ocudu_dapp_receiver_output_v1&,
+                                                                  dapp::native_receiver_ticket&,
+                                                                  std::shared_ptr<dapp::native_worker>&) noexcept
   {
     return {OCUDU_DAPP_UNSUPPORTED_V1, true};
   }
@@ -90,10 +92,10 @@ public:
 
 struct pusch_dapp_demodulator_config {
   /// Total number of dependency objects, including the regular and UCI-only PUSCH pools.
-  unsigned                 nof_lanes;
-  unsigned                 max_nof_prb;
-  unsigned                 max_nof_rx_ports;
-  unsigned                 max_nof_layers;
+  unsigned nof_lanes;
+  unsigned max_nof_prb;
+  unsigned max_nof_rx_ports;
+  unsigned max_nof_layers;
   // Soft wall for one Class-A equalizer/receiver invoke (enqueue through GPU
   // completion). Not a 3GPP slot deadline. 500 µs (one 30 kHz slot) and then
   // 1000 µs both still classified good PBC results as late under 4-UE OTA

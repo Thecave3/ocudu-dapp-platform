@@ -1,5 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
+// SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 // SPDX-License-Identifier: BSD-3-Clause-Clear
+// SPDX-License-Identifier: BSD-3-Clause-Open-MPI
 
 #include "ocudu/dapp/e3/portable_data_store.h"
 #include "ocudu/dapp/e3/telemetry_types.h"
@@ -596,7 +598,8 @@ struct portable_data_store::implementation {
     return result;
   }
 
-  portable_publish_result publish(const portable_publication_source& source, const portable_publication_claim& claim) noexcept
+  portable_publish_result publish(const portable_publication_source& source,
+                                  const portable_publication_claim&  claim) noexcept
   {
     if (!interface_index(source.interface_id) || source.publication_sequence == 0 || source.route_epoch == 0 ||
         source.metadata.empty() || source.metadata.data() == nullptr || source.tensor.data() == nullptr ||

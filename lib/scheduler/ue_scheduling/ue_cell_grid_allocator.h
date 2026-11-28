@@ -312,8 +312,7 @@ public:
       // The picked VRBs are repeated on every occasion of a repetition bundle, so they must be free in all of its
       // slots.
       const vrb_bitmap free_check_vrbs =
-          grant.reps.has_value() ? parent->bundle_used_vrbs(used_vrbs, *grant.user, grant.cfg, *grant.reps)
-                                 : used_vrbs;
+          grant.reps.has_value() ? parent->bundle_used_vrbs(used_vrbs, *grant.user, grant.cfg, *grant.reps) : used_vrbs;
       if (OCUDU_UNLIKELY(grant.dapp_overrides != nullptr)) {
         if (const auto vrbs = dapp_override_vrbs(*grant.dapp_overrides, free_check_vrbs, max_nof_rbs)) {
           return *vrbs;

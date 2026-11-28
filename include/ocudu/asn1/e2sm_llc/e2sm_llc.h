@@ -1,5 +1,6 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 // SPDX-License-Identifier: BSD-3-Clause-Open-MPI
+// Portions of this file may implement 3GPP specifications, which may be subject to additional licensing requirements.
 
 /// \file
 /// \brief Information elements of E2SM-LLC for the REPORT services and the CONTROL services, and their APER codec.
@@ -204,7 +205,7 @@ struct csi_s {
 // DlRlcUeBearers-Item ::= SEQUENCE
 struct dl_rlc_ue_bearers_item_s {
   /// Values: {1, ..., 32}.
-  uint8_t lc_id                  = 1;
+  uint8_t lc_id                   = 1;
   int64_t dl_rlc_buffer_occupancy = 0;
   /// In units of 0.5 ms. Values: {0, ..., 1032}.
   uint16_t dl_rlc_hol_time_to_live = 0;
@@ -366,7 +367,7 @@ struct e2sm_llc_ind_hdr_s {
 
 // E2SM-LLC-IndicationMessage-Format1 ::= SEQUENCE
 struct e2sm_llc_ind_msg_format1_s {
-  slot_time_stamp_s           slot_time_stamp;
+  slot_time_stamp_s          slot_time_stamp;
   std::variant<srs_s, csi_s> lower_layers_info_type;
 
   OCUDUASN_CODE pack(bit_ref& bref) const;

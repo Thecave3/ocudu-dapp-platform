@@ -509,8 +509,7 @@ unsigned intra_slice_scheduler::schedule_dl_newtx_candidates(dl_ran_slice_candid
         free_prbs[prb] = 0;
       }
     }
-    const uint16_t remaining =
-        static_cast<uint16_t>(std::min<unsigned>(slice.remaining_rbs(), free_prbs.size()));
+    const uint16_t remaining = static_cast<uint16_t>(std::min<unsigned>(slice.remaining_rbs(), free_prbs.size()));
     dl_policy.set_newtx_free_prb_snapshot(pdsch_slot, free_prbs, remaining);
   }
 
@@ -688,8 +687,7 @@ unsigned intra_slice_scheduler::schedule_ul_newtx_candidates(ul_ran_slice_candid
         free_prbs[prb] = 0;
       }
     }
-    const uint16_t remaining =
-        static_cast<uint16_t>(std::min<unsigned>(slice.remaining_rbs(), free_prbs.size()));
+    const uint16_t remaining = static_cast<uint16_t>(std::min<unsigned>(slice.remaining_rbs(), free_prbs.size()));
     ul_policy.set_newtx_free_prb_snapshot(pusch_slot, free_prbs, remaining);
   }
 
@@ -712,8 +710,8 @@ unsigned intra_slice_scheduler::schedule_ul_newtx_candidates(ul_ran_slice_candid
   }
 
   // Recompute max number of UE grants that can be scheduled in this slot and the number of RBs per grant.
-  auto [rbs_to_alloc, expected_rbs_per_grant] =
-      get_max_grants_and_rb_grant_size(newtx_candidates, pdcch_cce_budget, slice, newtx_used_ul_vrbs, max_ue_grants_to_alloc);
+  auto [rbs_to_alloc, expected_rbs_per_grant] = get_max_grants_and_rb_grant_size(
+      newtx_candidates, pdcch_cce_budget, slice, newtx_used_ul_vrbs, max_ue_grants_to_alloc);
   if (expected_rbs_per_grant == 0) {
     return 0;
   }

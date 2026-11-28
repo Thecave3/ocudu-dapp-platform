@@ -271,10 +271,10 @@ struct fapi_ul_tti_record {
   uint16_t harq_ack_bits;
   uint16_t csi_part1_bits;
   /// PRACH: number of occasions, frequency index and range of preambles.
-  uint8_t  prach_nof_occasions;
-  uint8_t  prach_fd_index;
-  uint8_t  prach_preamble_start;
-  uint8_t  prach_nof_preambles;
+  uint8_t prach_nof_occasions;
+  uint8_t prach_fd_index;
+  uint8_t prach_preamble_start;
+  uint8_t prach_nof_preambles;
   /// SRS: repetition factor (1, 2 or 4) and time-domain behaviour of the resource (0 aperiodic, 1 semi-persistent,
   /// 2 periodic), as the FAPI SRS PDU states them. Zero for the other PDU types.
   uint8_t srs_nof_repetitions;

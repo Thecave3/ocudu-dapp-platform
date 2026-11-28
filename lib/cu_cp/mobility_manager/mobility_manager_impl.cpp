@@ -477,7 +477,7 @@ void mobility_manager::handle_inter_cu_handover(cu_cp_ue_index_t source_ue_index
     return;
   }
 
-  cu_cp_ue_context& ue_ctxt = ue_context->get_ue_context();
+  cu_cp_ue_context&                        ue_ctxt      = ue_context->get_ue_context();
   const std::optional<nr_cell_global_id_t> serving_cell = ue_context->get_serving_cell_id();
   ue_ctxt.handover_intra_frequency =
       serving_cell.has_value() ? is_intra_frequency(serving_cell->nci, target_nci) : std::nullopt;

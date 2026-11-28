@@ -30,13 +30,13 @@ make_cu_up_ric_agent(const e2ap_config&                                 node_cfg
                      ocudulog::basic_logger&                            logger)
 {
   // The service models that the node offers to this RIC, as it offers them.
-  const e2ap_config       e2ap_cfg_ = apply_e2_ric_offer(node_cfg);
-  e2_agent_dependencies   dependencies{.logger                         = logger,
-                                       .e2_client                      = e2_client_,
-                                       .timers                         = timers_,
-                                       .task_exec                      = e2_exec_,
-                                       .node_component_config_provider = std::move(node_component_config_provider_),
-                                       .e2sm_modules                   = {}};
+  const e2ap_config     e2ap_cfg_ = apply_e2_ric_offer(node_cfg);
+  e2_agent_dependencies dependencies{.logger                         = logger,
+                                     .e2_client                      = e2_client_,
+                                     .timers                         = timers_,
+                                     .task_exec                      = e2_exec_,
+                                     .node_component_config_provider = std::move(node_component_config_provider_),
+                                     .e2sm_modules                   = {}};
 
   // E2SM-KPM
   if (e2ap_cfg_.e2sm_kpm_enabled) {

@@ -76,8 +76,8 @@ private:
 class e2sm_ccc_control_o_nr_cell_du_executor : public e2sm_ccc_control_action_du_executor_base
 {
 public:
-  e2sm_ccc_control_o_nr_cell_du_executor(odu::du_configurator& du_configurator_,
-                                         task_executor&        continuation_exec_,
+  e2sm_ccc_control_o_nr_cell_du_executor(odu::du_configurator&  du_configurator_,
+                                         task_executor&         continuation_exec_,
                                          e2sm_ccc_cfg_provider* cfg_provider_);
 
   /// e2sm_control_request_executor functions.

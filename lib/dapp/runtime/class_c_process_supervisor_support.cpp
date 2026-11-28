@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
+// SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 // SPDX-License-Identifier: BSD-3-Clause-Clear
-//
-// Free helpers for class_c_process_supervisor (split TU: no behavior change).
+// SPDX-License-Identifier: BSD-3-Clause-Open-MPI
 
 #include "class_c_process_supervisor_support.h"
 #include "ocudu/dapp/process/v1/cuda_export.h"

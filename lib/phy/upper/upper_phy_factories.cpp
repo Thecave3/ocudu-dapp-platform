@@ -4,6 +4,9 @@
 // Portions of this file may implement 3GPP specifications, which may be subject to additional licensing requirements.
 
 #include "ocudu/phy/upper/upper_phy_factories.h"
+#include "diagnostics/diagnostic_plugin_sink.h"
+#include "diagnostics/srs_diagnostic_decorator.h"
+#include "diagnostics/zmq_diag_publisher.h"
 #include "downlink_processor_multi_executor_impl.h"
 #include "downlink_processor_pool_impl.h"
 #include "metrics/upper_phy_metrics_collector_impl.h"
@@ -18,6 +21,7 @@
 #include "upper_phy_rx_results_notifier_printer_decorator.h"
 #include "upper_phy_rx_symbol_handler_printer_decorator.h"
 #include "ocudu/adt/format.h"
+#include "ocudu/ocudulog/ocudulog.h"
 #include "ocudu/phy/metrics/phy_metrics_factories.h"
 #include "ocudu/phy/support/support_factories.h"
 #include "ocudu/phy/upper/channel_estimation.h"
@@ -28,6 +32,7 @@
 #include "ocudu/phy/upper/channel_processors/pusch/factories.h"
 #include "ocudu/phy/upper/channel_processors/ssb/factories.h"
 #include "ocudu/phy/upper/dapp/upper_phy_dapp_hook_provider.h"
+#include "ocudu/phy/upper/diagnostics/phy_diagnostics.h"
 #include "ocudu/phy/upper/signal_processors/nzp_csi_rs/factories.h"
 #include "ocudu/phy/upper/signal_processors/prs/factories.h"
 #include "ocudu/phy/upper/signal_processors/srs/doa_estimator_configuration.h"
@@ -35,11 +40,6 @@
 #include "ocudu/phy/upper/signal_processors/srs/srs_estimator_factory.h"
 #include "ocudu/support/error_handling.h"
 #include "ocudu/support/executors/inline_task_executor.h"
-#include "ocudu/ocudulog/ocudulog.h"
-#include "diagnostics/diagnostic_plugin_sink.h"
-#include "diagnostics/srs_diagnostic_decorator.h"
-#include "diagnostics/zmq_diag_publisher.h"
-#include "ocudu/phy/upper/diagnostics/phy_diagnostics.h"
 #include <algorithm>
 #include <cstdlib>
 #include <limits>
@@ -754,15 +754,14 @@ create_ul_processor_factory(const upper_phy_factory_configuration& config,
   } else if (!config.zmq_diag_endpoint.empty()) {
     diag_sink = create_diagnostic_plugin_sink(config.zmq_diag_endpoint);
     if (diag_sink) {
-      ocudulog::fetch_basic_logger("PHY").info(
-          "Using diagnostic plugin for endpoint {}", config.zmq_diag_endpoint);
+      ocudulog::fetch_basic_logger("PHY").info("Using diagnostic plugin for endpoint {}", config.zmq_diag_endpoint);
     } else {
 #ifdef ENABLE_ZEROMQ
       auto candidate = std::make_shared<zmq_diag_publisher>(config.zmq_diag_endpoint);
       if (candidate->is_enabled()) {
         diag_sink = std::move(candidate);
-        ocudulog::fetch_basic_logger("PHY").info(
-            "Diagnostic plugin unavailable; in-tree ZMQ publisher bound to {}", config.zmq_diag_endpoint);
+        ocudulog::fetch_basic_logger("PHY").info("Diagnostic plugin unavailable; in-tree ZMQ publisher bound to {}",
+                                                 config.zmq_diag_endpoint);
       } else {
         ocudulog::fetch_basic_logger("PHY").warning("Failed to bind ZMQ diagnostic publisher to {}",
                                                     config.zmq_diag_endpoint);

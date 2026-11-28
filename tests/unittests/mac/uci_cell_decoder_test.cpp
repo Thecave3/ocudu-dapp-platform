@@ -174,7 +174,7 @@ TEST_F(uci_cell_decoder_aperiodic_csi_test, raw_csi_seam_carries_the_bits_and_th
   EXPECT_EQ(collector.records[1].part2_nof_bits, 0U);
 
   // A report that the PHY did not decode is not copied.
-  mac_uci_indication_message invalid = make_uci_ind(std::nullopt);
+  mac_uci_indication_message invalid                                              = make_uci_ind(std::nullopt);
   std::get<mac_uci_pdu::pusch_type>(invalid.ucis[0].pdu).csi_part1_info->is_valid = false;
   decoder.decode_uci(invalid);
   EXPECT_EQ(collector.drain(), 0U);

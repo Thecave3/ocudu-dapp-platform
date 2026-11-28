@@ -1,5 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
+# SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 # SPDX-License-Identifier: BSD-3-Clause-Clear
+# SPDX-License-Identifier: BSD-3-Clause-Open-MPI
 """E3SM-KPM (RAN function 14): the REPORT services of O-RAN E2SM-KPM for dApps.
 
 The service model defines no information element of its own. A dApp sends the RAN the octets of an

@@ -1,20 +1,9 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
+// SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 // SPDX-License-Identifier: BSD-3-Clause-Clear
-//
-// Offline PUSCH replay: takes one recorded burst (equalized data symbols plus
-// the grant parameters published on the E3 pusch.symbols stream) and runs the
-// receiver chain the gNB would run after equalization: soft demapping,
-// descrambling, UL-SCH de-multiplexing, rate de-matching, LDPC decoding and
-// transport-block CRC: using the same ocudu components. Prints the CRC
-// verdict next to the one the gNB reported, so recordings can be validated and
-// alternative front-ends (channel estimation, equalization) can be scored by
-// re-encoding their output into the same JSON + cf32 pair.
-//
-//   ocudu-pusch-replay burst.json [--iterations N] [--verbose]
-//
-// The JSON is written by ocudu-dapp-sdk/examples/e3_telemetry_python/export_pusch_burst.py.
+// SPDX-License-Identifier: BSD-3-Clause-Open-MPI
+// Portions of this file may implement 3GPP specifications, which may be subject to additional licensing requirements.
 
-#include "CLI/CLI11.hpp"
 #include "ocudu/adt/bit_buffer.h"
 #include "ocudu/phy/upper/channel_coding/channel_coding_factories.h"
 #include "ocudu/phy/upper/channel_coding/ldpc/ldpc.h"
@@ -34,6 +23,7 @@
 #include "ocudu/ran/resource_block.h"
 #include "ocudu/ran/sch/sch_segmentation.h"
 #include "ocudu/support/units.h"
+#include "CLI/CLI11.hpp"
 #include <cmath>
 #include <complex>
 #include <cstdio>
@@ -102,7 +92,7 @@ burst load(const std::string& path)
   const auto& slot = root.at("radio_slot");
   b.slot           = slot_point(
       slot.at("numerology").get<unsigned>(), slot.at("sfn").get<unsigned>(), slot.at("slot").get<unsigned>());
-  b.modulation_bits   = root.at("modulation_bits").get<unsigned>();
+  b.modulation_bits = root.at("modulation_bits").get<unsigned>();
   // The exporter writes JSON null for values the gNB did not report; nlohmann's value() only defaults on absence.
   const auto number_or = [](const nlohmann::json& object, const char* key, float fallback) {
     return object.contains(key) && object.at(key).is_number() ? object.at(key).get<float>() : fallback;
@@ -114,7 +104,7 @@ burst load(const std::string& path)
   b.crc_ok_reported   = b.crc_known && root.at("crc_ok").get<bool>();
   b.symbols_truncated = root.contains("symbols_truncated") && root.at("symbols_truncated").is_boolean() &&
                         root.at("symbols_truncated").get<bool>();
-  b.grant             = root.at("grant");
+  b.grant = root.at("grant");
 
   std::string samples_path = root.at("samples_file").get<std::string>();
   if (samples_path.find('/') == std::string::npos) {
@@ -316,7 +306,7 @@ int run(const std::string& path, unsigned iterations, bool verbose)
       g.contains("mcs_index") && !g.at("mcs_index").is_null()
           ? (std::to_string(g.at("mcs_index").get<unsigned>()) + "/table" +
              std::to_string(g.contains("mcs_table") && g.at("mcs_table").is_number() ? g.at("mcs_table").get<unsigned>()
-                                                                                    : 0U))
+                                                                                     : 0U))
                 .c_str()
           : "unknown",
       g.at("ldpc_base_graph").get<unsigned>(),
@@ -350,8 +340,8 @@ int run(const std::string& path, unsigned iterations, bool verbose)
 
 int main(int argc, char** argv)
 {
-  CLI::App application{"Replays a PUSCH burst captured over E3 through the gNB's own receiver "
-                       "chain and compares the transport-block CRC with the recorded verdict."};
+  CLI::App    application{"Replays a PUSCH burst captured over E3 through the gNB's own receiver "
+                          "chain and compares the transport-block CRC with the recorded verdict."};
   std::string path;
   unsigned    iterations = 10;
   bool        verbose    = false;

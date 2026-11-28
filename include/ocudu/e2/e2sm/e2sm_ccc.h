@@ -16,7 +16,6 @@ namespace ocudu {
 /// Level of a RAN Configuration Structure, as per O-RAN.WG3.TS.E2SM-CCC-R005-v08.00, Section 8.2.
 enum class e2sm_ccc_cfg_level { node, cell };
 
-
 /// Change of an instance of a RAN Configuration Structure, as per O-RAN.WG3.TS.E2SM-CCC-R005-v08.00, Section 9.2.1.4.
 struct e2sm_ccc_cfg_change {
   enum class type_t { modification, addition, deletion };

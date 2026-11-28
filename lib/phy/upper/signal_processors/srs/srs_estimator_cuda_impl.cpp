@@ -481,12 +481,12 @@ srs_estimator_result srs_estimator_cuda_impl::estimate(const resource_grid_reade
     if (direction_estimator) {
       received_port0.resize(nof_rx_ports * nof_symbols * sequence_length);
       estimate_status = srs_estimator_estimate_auto_ta_with_received_port0(handle,
-                                                                          d_grid_cbf16,
-                                                                          static_cast<float>(max_ta),
-                                                                          &gpu_time_alignment,
-                                                                          &metrics,
-                                                                          received_port0.data(),
-                                                                          stream);
+                                                                           d_grid_cbf16,
+                                                                           static_cast<float>(max_ta),
+                                                                           &gpu_time_alignment,
+                                                                           &metrics,
+                                                                           received_port0.data(),
+                                                                           stream);
     } else {
       estimate_status = srs_estimator_estimate_auto_ta(
           handle, d_grid_cbf16, static_cast<float>(max_ta), &gpu_time_alignment, &metrics, stream);

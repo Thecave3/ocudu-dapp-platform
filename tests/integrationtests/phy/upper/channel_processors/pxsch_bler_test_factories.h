@@ -7,9 +7,9 @@
 
 #include "ocudu/phy/upper/channel_processors/pdsch/factories.h"
 #include "ocudu/phy/upper/channel_processors/pusch/factories.h"
+#include "ocudu/phy/upper/dapp/upper_phy_dapp_hook_provider.h"
 #include "ocudu/phy/upper/equalization/channel_equalizer_algorithm_type.h"
 #include "ocudu/phy/upper/signal_processors/channel_estimator/port_channel_estimator_parameters.h"
-#include "ocudu/phy/upper/dapp/upper_phy_dapp_hook_provider.h"
 #include "ocudu/ran/pusch/pusch_constants.h"
 
 namespace ocudu {
@@ -45,21 +45,20 @@ std::shared_ptr<pdsch_processor_factory> create_sw_pdsch_processor_factory(task_
 /// \param[in] td_interpolation_strategy Channel estimator time-domain interpolation strategy.
 /// \param[in] fd_smoothing_strategy     Channel estimator frequency-domain smoothing strategy.
 /// \return A PUSCH processor factory if it is successful.
-std::shared_ptr<pusch_processor_factory>
-create_sw_pusch_processor_factory(task_executor&                                   executor,
-                                  unsigned                                         max_nof_threads,
-                                  unsigned                                         nof_ldpc_iterations,
-                                  bool                                             dec_enable_early_stop,
-                                  const std::string&                               pxsch_type,
-                                  port_channel_estimator_td_interpolation_strategy td_interpolation_strategy,
-                                  port_channel_estimator_fd_smoothing_strategy     fd_smoothing_strategy,
-                                  channel_equalizer_algorithm_type                 equalizer_algorithm_type,
-                                  channel_state_information::sinr_type             csi_sinr_calc_method =
-                                      channel_state_information::sinr_type::post_equalization,
-                                  const pxsch_test_dapp_config&   dapps              = {},
-                                  unsigned                        decoder_max_prb    = MAX_NOF_PRBS,
-                                  unsigned                        decoder_max_layers = pusch_constants::MAX_NOF_LAYERS,
-                                  unsigned                        receiver_max_ports = pusch_constants::MAX_NOF_RX_PORTS,
-                                  test_support::pusch_cold_trace* cold_trace         = nullptr);
+std::shared_ptr<pusch_processor_factory> create_sw_pusch_processor_factory(
+    task_executor&                                   executor,
+    unsigned                                         max_nof_threads,
+    unsigned                                         nof_ldpc_iterations,
+    bool                                             dec_enable_early_stop,
+    const std::string&                               pxsch_type,
+    port_channel_estimator_td_interpolation_strategy td_interpolation_strategy,
+    port_channel_estimator_fd_smoothing_strategy     fd_smoothing_strategy,
+    channel_equalizer_algorithm_type                 equalizer_algorithm_type,
+    channel_state_information::sinr_type csi_sinr_calc_method = channel_state_information::sinr_type::post_equalization,
+    const pxsch_test_dapp_config&        dapps                = {},
+    unsigned                             decoder_max_prb      = MAX_NOF_PRBS,
+    unsigned                             decoder_max_layers   = pusch_constants::MAX_NOF_LAYERS,
+    unsigned                             receiver_max_ports   = pusch_constants::MAX_NOF_RX_PORTS,
+    test_support::pusch_cold_trace*      cold_trace           = nullptr);
 
 } // namespace ocudu

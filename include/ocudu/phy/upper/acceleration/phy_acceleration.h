@@ -47,8 +47,8 @@ struct resident_softbit_buffer {
   /// Conventional producers leave all three fields empty. A producer requiring asynchronous acceptance sets
   /// acceptance_required; a missing callback/context then rejects, never silently accepts. This internal C++
   /// contract neither changes the dApp v1 ABI nor supplies the still-required native module/receipt adapter.
-  bool  acceptance_required = false;
-  void* completion_context  = nullptr;
+  bool  acceptance_required                                                 = false;
+  void* completion_context                                                  = nullptr;
   bool (*accept_completion)(void*, const resident_softbit_buffer&) noexcept = nullptr;
   /// Adapter-owned generation of this completion_context publication. It prevents a copied descriptor from
   /// accepting a later grant when the same fixed context and tensor addresses are reused. Zero is conventional.
@@ -59,7 +59,8 @@ struct resident_softbit_buffer {
     if (!acceptance_required) {
       return completion_context == nullptr && accept_completion == nullptr && completion_generation == 0;
     }
-    return completion_context != nullptr && accept_completion != nullptr && accept_completion(completion_context, *this);
+    return completion_context != nullptr && accept_completion != nullptr &&
+           accept_completion(completion_context, *this);
   }
 };
 

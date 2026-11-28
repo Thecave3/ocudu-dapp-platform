@@ -603,8 +603,8 @@ void uplink_processor_impl::report_refusal(slot_point slot, const char* reason)
   if (refusal_reported) {
     return;
   }
-  refusal_reported      = true;
-  const uint32_t state  = state_machine.get_state_word();
+  refusal_reported     = true;
+  const uint32_t state = state_machine.get_state_word();
   logger.warning(slot.sfn(),
                  slot.slot_index(),
                  "Uplink processor refused slot {}: {} (previous slot {}, state 0x{:08x}, {} pending PDUs, {} of 14 "

@@ -1,5 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
+// SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 // SPDX-License-Identifier: BSD-3-Clause-Clear
+// SPDX-License-Identifier: BSD-3-Clause-Open-MPI
 
 #include "management_function.h"
 #include "ocudu/dapp/e3/aper_codec.h"
@@ -64,9 +66,9 @@ public:
                        response.code == management::result_code::dry_run_ok ||
                        response.code == management::result_code::accepted;
     if (!outcome.positive) {
-      outcome.cause  = e3ap_cause::invalid_request;
-      outcome.detail = response.error_text.empty() ? std::string(management::to_string(response.code))
-                                                   : response.error_text;
+      outcome.cause = e3ap_cause::invalid_request;
+      outcome.detail =
+          response.error_text.empty() ? std::string(management::to_string(response.code)) : response.error_text;
     }
     auto encoded = aper_codec::encode(response);
     if (!encoded) {

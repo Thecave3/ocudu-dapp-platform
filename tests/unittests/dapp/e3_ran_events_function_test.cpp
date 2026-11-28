@@ -1,5 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
+// SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 // SPDX-License-Identifier: BSD-3-Clause-Clear
+// SPDX-License-Identifier: BSD-3-Clause-Open-MPI
 
 #include "fixtures/e3_test_peer.h"
 #include "fixtures/sanitized_build.h"
@@ -39,14 +41,14 @@ struct events_bench {
     cell(*plane, to_du_cell_index(0), slot_point{1, 100, 0})
   {
     e3ap_sctp_server_config config;
-    config.transport.port         = 0;
-    config.transport.idle_timeout = std::chrono::seconds(5);
-    config.transport.timer_period = std::chrono::milliseconds(1);
-    config.slot_control           = plane;
-    config.seams                  = worker;
-    config.cell_ids               = {0};
+    config.transport.port          = 0;
+    config.transport.idle_timeout  = std::chrono::seconds(5);
+    config.transport.timer_period  = std::chrono::milliseconds(1);
+    config.slot_control            = plane;
+    config.seams                   = worker;
+    config.cell_ids                = {0};
     config.ran_events_message_copy = message_copy;
-    created                       = e3ap_sctp_server::create(nullptr, make_test_store(), config);
+    created                        = e3ap_sctp_server::create(nullptr, make_test_store(), config);
     worker->start(std::chrono::milliseconds(1));
   }
   ~events_bench()
@@ -254,7 +256,8 @@ TEST(dapp_e3_ran_events, a_seam_is_armed_only_while_a_subscription_names_it)
   e3_test_peer second(b.created.server->port(), all_capabilities());
   ASSERT_TRUE(first.setup());
   ASSERT_TRUE(second.setup());
-  auto one = first.request_as<e3ap_subscription_response>(b.request(first.dapp_id, {ran_events_stream::slice_allocation}));
+  auto one =
+      first.request_as<e3ap_subscription_response>(b.request(first.dapp_id, {ran_events_stream::slice_allocation}));
   ASSERT_TRUE(one);
   ASSERT_EQ(one->response_code, e3ap_response_code::positive) << one->detail;
   EXPECT_TRUE(seams::armed(seams::seam_id::slice_allocation));
@@ -268,13 +271,13 @@ TEST(dapp_e3_ran_events, a_seam_is_armed_only_while_a_subscription_names_it)
   EXPECT_TRUE(seams::armed(seams::seam_id::fapi_crc));
 
   // The first subscription leaves: the seam that the second still names stays armed.
-  ASSERT_TRUE(first.request_as<e3ap_subscription_response>(e3ap_subscription_delete{first.dapp_id, *one->subscription_id}));
+  ASSERT_TRUE(
+      first.request_as<e3ap_subscription_response>(e3ap_subscription_delete{first.dapp_id, *one->subscription_id}));
   EXPECT_TRUE(seams::armed(seams::seam_id::slice_allocation));
   // The second dApp vanishes without a word: the agent disarms what it held.
   ASSERT_NE(second.post(e3ap_release_message{second.dapp_id}), 0U);
-  EXPECT_TRUE(wait_until([]() {
-    return !seams::armed(seams::seam_id::slice_allocation) && !seams::armed(seams::seam_id::fapi_crc);
-  }));
+  EXPECT_TRUE(wait_until(
+      []() { return !seams::armed(seams::seam_id::slice_allocation) && !seams::armed(seams::seam_id::fapi_crc); }));
   EXPECT_EQ(registry.nof_subscribers(seams::seam_id::slice_allocation), 0U);
 }
 
@@ -285,7 +288,8 @@ TEST(dapp_e3_ran_events, slice_allocation_records_arrive_typed_with_their_slot_a
   ASSERT_TRUE(b.created) << b.created.detail;
   e3_test_peer peer(b.created.server->port(), all_capabilities());
   ASSERT_TRUE(peer.setup());
-  auto response = peer.request_as<e3ap_subscription_response>(b.request(peer.dapp_id, {ran_events_stream::slice_allocation}));
+  auto response =
+      peer.request_as<e3ap_subscription_response>(b.request(peer.dapp_id, {ran_events_stream::slice_allocation}));
   ASSERT_TRUE(response);
   ASSERT_EQ(response->response_code, e3ap_response_code::positive) << response->detail;
   EXPECT_EQ(response->periodicity, std::optional<std::chrono::microseconds>(std::chrono::microseconds(0)));
@@ -334,16 +338,16 @@ TEST(dapp_e3_ran_events, the_slot_clock_and_the_applied_controls_arrive_with_the
   ASSERT_TRUE(response);
   ASSERT_EQ(response->response_code, e3ap_response_code::positive) << response->detail;
 
-  slot_cell_control&             control = *b.plane->cell(to_du_cell_index(0));
-  const slot_mailbox_client_id   client  = control.open_mailbox_client();
+  slot_cell_control&               control = *b.plane->cell(to_du_cell_index(0));
+  const slot_mailbox_client_id     client  = control.open_mailbox_client();
   std::vector<slot_point_extended> slots;
   slots.push_back(b.cell.run_slot());
   slot_actuation actuation;
-  actuation.request_id                         = 0xabc;
-  actuation.target                             = slot_target::after(2);
-  actuation.kind                               = slot_actuation_kind::slice_allocation;
-  actuation.slice_allocation.nof_slices        = 1;
-  actuation.slice_allocation.slices[0]         = {plmn_identity::test_value().to_bcd(), 1, 1, 0, 0, 12, 30};
+  actuation.request_id                  = 0xabc;
+  actuation.target                      = slot_target::after(2);
+  actuation.kind                        = slot_actuation_kind::slice_allocation;
+  actuation.slice_allocation.nof_slices = 1;
+  actuation.slice_allocation.slices[0]  = {plmn_identity::test_value().to_bcd(), 1, 1, 0, 0, 12, 30};
   ASSERT_EQ(control.submit(client, actuation).status, slot_submit_status::queued);
   for (unsigned i = 0; i != 3; ++i) {
     slots.push_back(b.cell.run_slot());
@@ -390,8 +394,8 @@ TEST(dapp_e3_ran_events, the_rnti_filter_and_the_sampling_select_the_records_of_
   ASSERT_TRUE(sampled.setup());
 
   ran_events_subscription_data only_one_ue;
-  only_one_ue.rnti_filter = {0x4602};
-  auto request            = b.request(filtered.dapp_id, {ran_events_stream::fapi_crc, ran_events_stream::fapi_rach});
+  only_one_ue.rnti_filter   = {0x4602};
+  auto request              = b.request(filtered.dapp_id, {ran_events_stream::fapi_crc, ran_events_stream::fapi_rach});
   request.subscription_data = events_bench::data(only_one_ue);
   auto first                = filtered.request_as<e3ap_subscription_response>(request);
   ASSERT_TRUE(first);
@@ -573,7 +577,8 @@ TEST(dapp_e3_ran_events, the_slot_snapshot_arrives_every_n_slots_at_its_phase)
   peer.set_timeout(std::chrono::seconds(5));
 
   // No reader is left once the subscription is gone: the scheduler stops writing snapshots.
-  ASSERT_TRUE(peer.request_as<e3ap_subscription_response>(e3ap_subscription_delete{peer.dapp_id, *response->subscription_id}));
+  ASSERT_TRUE(
+      peer.request_as<e3ap_subscription_response>(e3ap_subscription_delete{peer.dapp_id, *response->subscription_id}));
   EXPECT_FALSE(slot_control_plane_impl::from(*b.plane).cell_impl(to_du_cell_index(0))->snapshot_armed());
 }
 
@@ -1184,7 +1189,8 @@ TEST(dapp_e3_ran_events, a_snapshot_subscription_starts_at_its_own_slot_and_not_
   ASSERT_EQ(first->response_code, e3ap_response_code::positive) << first->detail;
   b.cell.run_slot();
   ASSERT_TRUE(peer.next_indication());
-  ASSERT_TRUE(peer.request_as<e3ap_subscription_response>(e3ap_subscription_delete{peer.dapp_id, *first->subscription_id}));
+  ASSERT_TRUE(
+      peer.request_as<e3ap_subscription_response>(e3ap_subscription_delete{peer.dapp_id, *first->subscription_id}));
 
   // The cell runs on without a reader. The plane keeps the last snapshot that was written for the first subscription.
   for (unsigned i = 0; i != 50; ++i) {
@@ -1231,7 +1237,7 @@ TEST(dapp_e3_ran_events, requests_that_the_function_cannot_honour_are_refused_wi
   auto request           = b.request(peer.dapp_id, {ran_events_stream::slice_allocation});
   request.time_alignment = e3ap_time_alignment{10, 0, std::nullopt};
   refused(request, e3ap_cause::invalid_request, "slot aligned");
-  request = b.request(peer.dapp_id, {ran_events_stream::slot_snapshot, ran_events_stream::fapi_crc});
+  request                = b.request(peer.dapp_id, {ran_events_stream::slot_snapshot, ran_events_stream::fapi_crc});
   request.time_alignment = e3ap_time_alignment{10, 0, std::nullopt};
   refused(request, e3ap_cause::invalid_request, "slot aligned");
   // The snapshot is slot aligned only.
@@ -1261,7 +1267,7 @@ TEST(dapp_e3_ran_events, requests_that_the_function_cannot_honour_are_refused_wi
   request.subscription_data = {0xff, 0xff, 0xff};
   refused(request, e3ap_cause::invalid_request, "RanEvents-SubscriptionData");
   // An unknown stream is refused by the agent itself.
-  request = b.request(peer.dapp_id, {});
+  request                       = b.request(peer.dapp_id, {});
   request.telemetry_identifiers = {999};
   refused(request, e3ap_cause::unsupported_identifier, "telemetry");
   // The function has no control.

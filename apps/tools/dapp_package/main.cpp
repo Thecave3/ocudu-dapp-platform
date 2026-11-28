@@ -1,5 +1,8 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
+// SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 // SPDX-License-Identifier: BSD-3-Clause-Clear
+// SPDX-License-Identifier: BSD-3-Clause-Open-MPI
+// Portions of this file may implement 3GPP specifications, which may be subject to additional licensing requirements.
 
 #include "ocudu/dapp/management/types.h"
 #include "ocudu/dapp/runtime/artifact_verifier.h"
@@ -95,7 +98,7 @@ std::filesystem::path absolute_normal_path(const std::string& value, const char*
 std::vector<uint8_t>
 read_controlled_file(const std::filesystem::path& path, std::size_t maximum_bytes, bool private_key = false)
 {
-  struct stat link_status {};
+  struct stat link_status{};
   if (::lstat(path.c_str(), &link_status) != 0 || S_ISLNK(link_status.st_mode)) {
     throw std::runtime_error("input must be an existing non-symbolic file: " + path.string());
   }
@@ -103,7 +106,7 @@ read_controlled_file(const std::filesystem::path& path, std::size_t maximum_byte
   if (descriptor.value < 0) {
     throw std::runtime_error("unable to open input: " + path.string() + ": " + std::strerror(errno));
   }
-  struct stat  status {};
+  struct stat  status{};
   const mode_t prohibited = private_key ? (S_IRWXG | S_IRWXO) : (S_IWGRP | S_IWOTH);
   if (::fstat(descriptor.value, &status) != 0 || !S_ISREG(status.st_mode) || status.st_size <= 0 ||
       static_cast<uint64_t>(status.st_size) > maximum_bytes || (status.st_uid != 0 && status.st_uid != ::geteuid()) ||
@@ -158,7 +161,7 @@ void write_new_file(const std::filesystem::path& path, const std::string& text, 
 
 void require_absent(const std::filesystem::path& path)
 {
-  struct stat status {};
+  struct stat status{};
   errno = 0;
   if (::lstat(path.c_str(), &status) == 0) {
     throw std::runtime_error("refusing to replace output: " + path.string());

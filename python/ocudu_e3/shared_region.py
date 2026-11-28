@@ -1,5 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
+# SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 # SPDX-License-Identifier: BSD-3-Clause-Clear
+# SPDX-License-Identifier: BSD-3-Clause-Open-MPI
 """Reader for by-reference E3AP delivery (E3-SharedRegion / E3-TensorDescriptor).
 
 Mirrors ``include/ocudu/dapp/e3/shared_region_layout.h``: a 64-byte region

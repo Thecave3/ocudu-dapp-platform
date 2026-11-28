@@ -1,5 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
+# SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 # SPDX-License-Identifier: BSD-3-Clause-Clear
+# SPDX-License-Identifier: BSD-3-Clause-Open-MPI
 """E3SM-OCUDU-RAN-EVENTS (RAN function 17) and E3SM-RC (RAN function 15) in the Python client.
 
 Offline: the octets that the agent's asn1c codec writes (pinned by

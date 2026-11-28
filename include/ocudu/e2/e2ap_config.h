@@ -73,16 +73,16 @@ struct e2ap_config {
   unsigned                      max_setup_retries           = 5;
   std::chrono::milliseconds     ric_reconnection_retry_time = std::chrono::milliseconds{1000};
   /// Whether the E2 node sends an E2 REMOVAL REQUEST before it closes the E2 TNL association on shutdown.
-  bool                          e2_removal_on_stop          = false;
-  bool                          e2sm_kpm_enabled            = false;
+  bool e2_removal_on_stop = false;
+  bool e2sm_kpm_enabled   = false;
   /// \brief Whether the E2SM-KPM RAN Function Definition states the bins of the distribution measurements
   /// (\c binRangeDef).
   ///
   /// Without them a RIC still subscribes to a distribution by the bin labels of its action definition. Some Near-RT
   /// RICs do not decode the definition with them (FlexRIC).
-  bool                          e2sm_kpm_advertise_bin_ranges = true;
-  bool                          e2sm_rc_enabled             = false;
-  bool                          e2sm_ccc_enabled            = false;
+  bool e2sm_kpm_advertise_bin_ranges = true;
+  bool e2sm_rc_enabled               = false;
+  bool e2sm_ccc_enabled              = false;
   /// \brief Whether the E2SM-CCC RAN Function Definition of a DU lists O-NRCellDU and O-BWP for every cell besides
   /// O-RRMPolicyRatio, and the function reports them.
   ///

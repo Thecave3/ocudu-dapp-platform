@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
+# SPDX-License-Identifier: BSD-3-Clause-Open-MPI
+
 [submodule "third_party/asn1c"]
 	path = third_party/asn1c
 	url = https://github.com/mouse07410/asn1c.git

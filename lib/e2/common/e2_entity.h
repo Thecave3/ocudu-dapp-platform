@@ -56,7 +56,7 @@ private:
   /// Builds the RIC Service Update of the differences between the RAN functions of the node and those that the RIC
   /// has accepted.
   e2_ric_service_update_message make_service_update(const std::vector<e2_ran_function_id_revision>& accepted);
-  void             reconnect_to_ric();
+  void                          reconnect_to_ric();
 
   ocudulog::basic_logger& logger;
   const e2ap_config       cfg;

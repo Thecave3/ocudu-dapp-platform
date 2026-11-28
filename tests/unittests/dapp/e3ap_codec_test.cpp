@@ -1,5 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
+// SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 // SPDX-License-Identifier: BSD-3-Clause-Clear
+// SPDX-License-Identifier: BSD-3-Clause-Open-MPI
 
 #include "ocudu/dapp/e3/e3ap_asn1_codec.h"
 #include "ocudu/dapp/e3/e3ap_codec.h"
@@ -112,7 +114,8 @@ TEST(dapp_e3ap_codec, setup_request_matches_the_python_golden_vector)
   pdu.message        = setup;
   auto encoded       = e3ap_asn1_codec::encode(pdu);
   ASSERT_TRUE(encoded) << encoded.detail;
-  const std::vector<uint8_t> golden = {0x00, 0x00, 0x00, 0x80, 0x31, 0x2e, 0x30, 0x2e, 0x30, 0x00, 0x78, 0x00, 0x30, 0x00, 0x76};
+  const std::vector<uint8_t> golden = {
+      0x00, 0x00, 0x00, 0x80, 0x31, 0x2e, 0x30, 0x2e, 0x30, 0x00, 0x78, 0x00, 0x30, 0x00, 0x76};
   EXPECT_EQ(*encoded.value, golden);
 }
 
@@ -140,12 +143,11 @@ TEST(dapp_e3ap_codec, shared_grammar_additions_match_the_python_golden_vectors)
   e3ap_pdu pdu;
   pdu.id = 1;
   e3ap_setup_request setup;
-  setup.dapp_name     = "x";
-  setup.dapp_version  = "0";
-  setup.vendor        = "v";
-  setup.capabilities  = e3ap_capabilities{e3ap_capability::fragmentation,
-                                          e3ap_capability::by_reference,
-                                          e3ap_capability::subscription_modification};
+  setup.dapp_name    = "x";
+  setup.dapp_version = "0";
+  setup.vendor       = "v";
+  setup.capabilities = e3ap_capabilities{
+      e3ap_capability::fragmentation, e3ap_capability::by_reference, e3ap_capability::subscription_modification};
   setup.dapp_instance = instance;
   pdu.message         = setup;
   auto encoded        = e3ap_asn1_codec::encode(pdu);
@@ -182,7 +184,9 @@ TEST(dapp_e3ap_codec, shared_grammar_additions_match_the_python_golden_vectors)
   pdu.message                     = response;
   encoded                         = e3ap_asn1_codec::encode(pdu);
   ASSERT_TRUE(encoded) << encoded.detail;
-  EXPECT_EQ(hex(*encoded.value), "00000f8000007220312e302e300006030009000100000000010105c013444f435544552d54454c454d455452592d534d0620312e302e300d0c2b06010401839f1c0101020a0c7802148410000102030405060708090a0b0c0d0e0f04803fffff027fff");
+  EXPECT_EQ(hex(*encoded.value),
+            "00000f8000007220312e302e300006030009000100000000010105c013444f435544552d54454c454d455452592d534d0620312e30"
+            "2e300d0c2b06010401839f1c0101020a0c7802148410000102030405060708090a0b0c0d0e0f04803fffff027fff");
   auto decoded = e3ap_asn1_codec::decode(*encoded.value);
   ASSERT_TRUE(decoded) << decoded.detail;
   EXPECT_EQ(body<e3ap_setup_response>(decoded).ran_functions.at(0).ran_function_oid, function.ran_function_oid);
@@ -195,10 +199,10 @@ TEST(dapp_e3ap_codec, shared_grammar_additions_match_the_python_golden_vectors)
   control.request_ack             = true;
   control.validity_slots          = 5;
   e3ap_radio_time absolute;
-  absolute.frame           = 1023;
-  absolute.slot            = 19;
-  absolute.slots_per_frame = 20;
-  absolute.cell            = 3;
+  absolute.frame                                           = 1023;
+  absolute.slot                                            = 19;
+  absolute.slots_per_frame                                 = 20;
+  absolute.cell                                            = 3;
   const std::pair<e3ap_time_target, const char*> targets[] = {
       {e3ap_next_slot{}, "0000340006000a00000000aa0b1801800100020005"},
       {absolute, "0000340006000a00000000aa0b180180092203ff001300130003020005"},
@@ -565,7 +569,8 @@ TEST(dapp_e3ap_codec, envelope_timestamp_round_trips_and_matches_the_python_gold
   pdu.message        = setup;
   auto encoded       = e3ap_asn1_codec::encode(pdu);
   ASSERT_TRUE(encoded) << encoded.detail;
-  const std::vector<uint8_t> golden = {0x40, 0x00, 0x08, 0x18, 0x61, 0x68, 0x4a, 0xc5, 0x68, 0x00, 0x00, 0x00, 0x80, 0x31, 0x2e, 0x30, 0x2e, 0x30, 0x00, 0x78, 0x00, 0x30, 0x00, 0x76};
+  const std::vector<uint8_t> golden = {0x40, 0x00, 0x08, 0x18, 0x61, 0x68, 0x4a, 0xc5, 0x68, 0x00, 0x00, 0x00,
+                                       0x80, 0x31, 0x2e, 0x30, 0x2e, 0x30, 0x00, 0x78, 0x00, 0x30, 0x00, 0x76};
   EXPECT_EQ(*encoded.value, golden);
   auto decoded = e3ap_asn1_codec::decode(*encoded.value);
   ASSERT_TRUE(decoded) << decoded.detail;
@@ -576,7 +581,8 @@ TEST(dapp_e3ap_codec, envelope_timestamp_round_trips_and_matches_the_python_gold
   pdu.timestamp_ns.reset();
   auto plain = e3ap_asn1_codec::encode(pdu);
   ASSERT_TRUE(plain) << plain.detail;
-  const std::vector<uint8_t> plain_golden = {0x00, 0x00, 0x00, 0x80, 0x31, 0x2e, 0x30, 0x2e, 0x30, 0x00, 0x78, 0x00, 0x30, 0x00, 0x76};
+  const std::vector<uint8_t> plain_golden = {
+      0x00, 0x00, 0x00, 0x80, 0x31, 0x2e, 0x30, 0x2e, 0x30, 0x00, 0x78, 0x00, 0x30, 0x00, 0x76};
   EXPECT_EQ(*plain.value, plain_golden);
   auto plain_decoded = e3ap_asn1_codec::decode(*plain.value);
   ASSERT_TRUE(plain_decoded) << plain_decoded.detail;
@@ -641,12 +647,12 @@ TEST(dapp_e3ap_codec, by_reference_descriptors_and_regions_round_trip)
   e3ap_tensor_descriptor descriptor;
   descriptor.memory_domain   = e3ap_memory_domain::shared_fd;
   descriptor.location        = e3ap_posix_shared_location{"e3r-1", 2, 64 + 2 * (64 + 4 * 1024 * 1024) + 64};
-  descriptor.byte_length   = 734208;
-  descriptor.generation    = 10;
-  descriptor.element_type  = e3ap_element_type::complex_fp32;
-  descriptor.dimensions    = {4, 14, 3276};
-  descriptor.byte_strides  = {14 * 3276 * 8, 3276 * 8, 8};
-  descriptor.layout_id     = 2;
+  descriptor.byte_length     = 734208;
+  descriptor.generation      = 10;
+  descriptor.element_type    = e3ap_element_type::complex_fp32;
+  descriptor.dimensions      = {4, 14, 3276};
+  descriptor.byte_strides    = {14 * 3276 * 8, 3276 * 8, 8};
+  descriptor.layout_id       = 2;
   descriptor.lease_expiry_ns = 123456789ULL;
   indication.by_reference    = descriptor;
   pdu.message                = indication;
@@ -682,7 +688,7 @@ TEST(dapp_e3ap_codec, by_reference_descriptors_and_regions_round_trip)
     ipc.memory_handle[index] = static_cast<uint8_t>(index);
   }
   std::array<uint8_t, 64> event{};
-  event.fill(0xEE);
+  event.fill(0xee);
   ipc.ready_event_handle   = event;
   ipc.byte_offset          = 4096;
   descriptor.memory_domain = e3ap_memory_domain::accelerator_ipc_export;

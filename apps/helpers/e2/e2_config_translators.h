@@ -41,10 +41,10 @@ inline e2_sctp_gateway_config generate_e2_client_gateway_config(const e2_config&
     e2ap_sctp.dtls_cfg  = dtls_cfg;
   }
 
-  const std::string logger_id = (ppid == E2_DU_PPID)   ? "E2-DU"
-                                : (ppid == E2_UP_PPID) ? "E2-CU-UP"
-                                : (ppid == E2_CP_PPID) ? "E2-CU-CP"
-                                                       : "E2";
+  const std::string         logger_id = (ppid == E2_DU_PPID)   ? "E2-DU"
+                                        : (ppid == E2_UP_PPID) ? "E2-CU-UP"
+                                        : (ppid == E2_CP_PPID) ? "E2-CU-CP"
+                                                               : "E2";
   e2_tx_backpressure_config backpressure;
   backpressure.non_blocking_send                  = e2_cfg.tx_non_blocking;
   backpressure.max_pending_indications_per_action = e2_cfg.tx_max_pending_indications;

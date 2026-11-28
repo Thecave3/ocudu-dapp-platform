@@ -1,5 +1,8 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
+// SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 // SPDX-License-Identifier: BSD-3-Clause-Clear
+// SPDX-License-Identifier: BSD-3-Clause-Open-MPI
+// Portions of this file may implement 3GPP specifications, which may be subject to additional licensing requirements.
 
 /// \file
 /// \brief End-to-end parity of a PRACH detector dApp served through the gNB adapter with the module itself.
@@ -422,7 +425,7 @@ void expect_parity(const char*  module,
   std::shared_ptr<dapp::native_hook_point> hook(std::move(point.point));
   ASSERT_EQ(hook->activate(instance), OCUDU_DAPP_OK_V1);
 
-  auto target  = std::make_shared<recording_target>(create_native_prach_dapp_detector_target(hook));
+  auto target = std::make_shared<recording_target>(create_native_prach_dapp_detector_target(hook));
   auto factory =
       create_prach_dapp_detector_factory(host_detector_factory(),
                                          target,

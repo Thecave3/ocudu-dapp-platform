@@ -36,7 +36,7 @@ inline void fill_ran_function_item(ocudulog::basic_logger&        logger,
   ran_func_item.load_info_obj(ASN1_E2AP_ID_RAN_FUNCTION_ITEM);
   auto& ran_function_item = ran_func_item->ran_function_item();
 
-  ran_func_item.value().ran_function_item().ran_function_id       = ran_func_id;
+  ran_func_item.value().ran_function_item().ran_function_id = ran_func_id;
   ran_func_item.value().ran_function_item().ran_function_revision =
       e2_iface->get_e2sm_packer().get_ran_function_revision();
   ran_func_item.value().ran_function_item().ran_function_o_id.from_string(ran_oid);

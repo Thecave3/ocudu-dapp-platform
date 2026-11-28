@@ -26,8 +26,8 @@ namespace ocudu {
 /// the E3 function E3SM-RC and the operator command. The ratios are those of the request that set the limits, so a RIC
 /// that writes them back sets the same limits.
 ///
-/// The provider tells its listeners, in the E2 execution context, which instance of O-GNBDUFunction, O-NRCellDU or O-BWP
-/// a notification of the DU changed, whatever made the change: the gNB-CU, the operator or a control of the RIC.
+/// The provider tells its listeners, in the E2 execution context, which instance of O-GNBDUFunction, O-NRCellDU or
+/// O-BWP a notification of the DU changed, whatever made the change: the gNB-CU, the operator or a control of the RIC.
 ///
 /// Without the cell-level structures (\c e2ap_config::e2sm_ccc_cell_structures false), the provider holds
 /// O-RRMPolicyRatio alone, for the cells of the slice policy core, and ignores the parameters that the DU notifies: it
@@ -82,9 +82,9 @@ private:
   void handle_param_report(const odu::du_param_report& report);
 
   /// Appends the changes between the structures held and those of a new notification.
-  void find_changes(const std::vector<cell_cfg_structures>&                     next_cells,
+  void find_changes(const std::vector<cell_cfg_structures>&                   next_cells,
                     const std::optional<asn1::e2sm_ccc::o_gnb_du_function_s>& next_node,
-                    std::vector<e2sm_ccc_cfg_change>&                          changes) const;
+                    std::vector<e2sm_ccc_cfg_change>&                         changes) const;
 
   /// \brief Link between the provider and the notifications that wait for the E2 execution context.
   ///
@@ -117,9 +117,9 @@ private:
                                   std::vector<asn1::e2sm_ccc::e2sm_ccc_ran_cfg_structure_c>& values);
 
   /// Number of bits of the gNB ID in the NR Cell Identity.
-  const unsigned          gnb_id_bit_length;
+  const unsigned gnb_id_bit_length;
   /// gNB ID of the node.
-  const uint64_t          gnb_id;
+  const uint64_t gnb_id;
   /// Whether the provider holds O-NRCellDU and O-BWP besides O-RRMPolicyRatio.
   const bool              cell_structures;
   task_executor&          e2_exec;

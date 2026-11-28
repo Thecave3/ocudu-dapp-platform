@@ -1,5 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
+// SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 // SPDX-License-Identifier: BSD-3-Clause-Clear
+// SPDX-License-Identifier: BSD-3-Clause-Open-MPI
 
 #pragma once
 
@@ -36,7 +38,7 @@ public:
   static constexpr unsigned nof_slices   = 2;
   static constexpr uint16_t cell_nof_rbs = 51;
   /// Synthetic UEs of the Lower Layers Control reports.
-  static constexpr unsigned nof_llc_ues                = 2;
+  static constexpr unsigned nof_llc_ues            = 2;
   static constexpr uint16_t first_rnti             = 0x4601;
   static constexpr uint32_t synthetic_buffer_bytes = 60000;
   static constexpr uint16_t synthetic_pdb_ms       = 300;
@@ -69,7 +71,7 @@ public:
   /// Runs the slot boundary of the next slot and returns that slot.
   slot_point_extended run_slot()
   {
-    const slot_point_extended slot = next;
+    const slot_point_extended slot  = next;
     const auto                start = std::chrono::steady_clock::now();
     control.on_slot_start(slot, start, *this);
     seams::seam_point where;
@@ -81,9 +83,9 @@ public:
       OCUDU_SEAM(slice_allocation, emit_slice(i, where));
     }
     if (control.snapshot_armed()) {
-      slot_snapshot& snapshot = control.begin_snapshot();
-      snapshot.clock.slot       = to_slot_time(slot);
-      snapshot.clock.slot_count = control.current_slot_count();
+      slot_snapshot& snapshot     = control.begin_snapshot();
+      snapshot.clock.slot         = to_slot_time(slot);
+      snapshot.clock.slot_count   = control.current_slot_count();
       snapshot.clock.monotonic_ns = static_cast<uint64_t>(
           std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch())
               .count());
@@ -140,8 +142,8 @@ private:
       snapshot.clock.slot                  = to_slot_time(slot);
       snapshot.clock.slot_count            = count;
       // The start of the slot, as the scheduler stamps its snapshot.
-      snapshot.clock.monotonic_ns = static_cast<uint64_t>(
-          std::chrono::duration_cast<std::chrono::nanoseconds>(start.time_since_epoch()).count());
+      snapshot.clock.monotonic_ns =
+          static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(start.time_since_epoch()).count());
       snapshot.cell_index = static_cast<uint16_t>(cell_index);
       snapshot.nof_ues    = nof_llc_ues;
       snapshot.nof_lcs    = nof_llc_ues;
@@ -158,10 +160,10 @@ private:
         slot_lower_layers_lc& lc = snapshot.lcs[i];
         lc                       = {};
         lc.lcid                  = 4;
-        lc.flags      = slot_lower_layers_lc::flag_pdb_valid | slot_lower_layers_lc::flag_hol_age_valid;
-        lc.pdb_ms     = synthetic_pdb_ms;
-        lc.pending_bytes = synthetic_buffer_bytes - static_cast<uint32_t>((count + 20 * i) % 40) * 1500U;
-        lc.hol_age_slots = static_cast<uint32_t>((count + 20 * i) % 40);
+        lc.flags                 = slot_lower_layers_lc::flag_pdb_valid | slot_lower_layers_lc::flag_hol_age_valid;
+        lc.pdb_ms                = synthetic_pdb_ms;
+        lc.pending_bytes         = synthetic_buffer_bytes - static_cast<uint32_t>((count + 20 * i) % 40) * 1500U;
+        lc.hol_age_slots         = static_cast<uint32_t>((count + 20 * i) % 40);
       }
       control.commit_lower_layers_snapshot();
     }

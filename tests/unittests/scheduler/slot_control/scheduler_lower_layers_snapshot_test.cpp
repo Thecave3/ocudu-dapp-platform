@@ -1,13 +1,14 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 // SPDX-License-Identifier: BSD-3-Clause-Open-MPI
+// Portions of this file may implement 3GPP specifications, which may be subject to additional licensing requirements.
 
 #include "tests/test_doubles/scheduler/cell_config_builder_profiles.h"
 #include "tests/test_doubles/scheduler/scheduler_config_helper.h"
 #include "tests/unittests/scheduler/test_utils/scheduler_test_simulator.h"
-#include "ocudu/scheduler/slot_control/slot_control.h"
-#include <gtest/gtest.h>
 #include "ocudu/ran/qos/five_qi_qos_mapping.h"
+#include "ocudu/scheduler/slot_control/slot_control.h"
 #include <array>
+#include <gtest/gtest.h>
 #include <map>
 
 using namespace ocudu;
@@ -74,7 +75,7 @@ protected:
     for (auto& lc : *ue_cfg.cfg.lc_config_list) {
       if (not is_srb(lc.lcid)) {
         lc.qos.emplace();
-        lc.qos->qos = *get_5qi_to_qos_characteristics_mapping(uint_to_five_qi(lc.lcid == LCID_MIN_DRB ? 9 : 1));
+        lc.qos->qos     = *get_5qi_to_qos_characteristics_mapping(uint_to_five_qi(lc.lcid == LCID_MIN_DRB ? 9 : 1));
         pdb_ms[lc.lcid] = lc.qos->qos.packet_delay_budget_ms;
       }
     }
@@ -106,14 +107,14 @@ protected:
   /// Count of a slot within the hyper frame cycle.
   static uint64_t slot_index(const slot_time& slot) { return to_slot_point_extended(slot).count(); }
 
-  std::shared_ptr<slot_control_plane>                               plane;
-  slot_cell_control*                                                control  = nullptr;
-  unsigned                                                          ue_count = 0;
+  std::shared_ptr<slot_control_plane> plane;
+  slot_cell_control*                  control  = nullptr;
+  unsigned                            ue_count = 0;
   /// Value that the test gives to the HARQ-ACK bits, and the numbers of bits that it sent with each value.
   mac_harq_ack_report_status                       scripted = mac_harq_ack_report_status::ack;
   std::map<du_ue_index_t, std::array<uint32_t, 3>> sent;
-  std::map<lcid_t, unsigned>                                        pdb_ms;
-  std::unique_ptr<slot_lower_layers_snapshot> snapshot = std::make_unique<slot_lower_layers_snapshot>();
+  std::map<lcid_t, unsigned>                       pdb_ms;
+  std::unique_ptr<slot_lower_layers_snapshot>      snapshot = std::make_unique<slot_lower_layers_snapshot>();
 };
 
 TEST_F(scheduler_lower_layers_snapshot_test, no_snapshot_is_written_without_a_period)
@@ -224,7 +225,6 @@ TEST_F(scheduler_lower_layers_snapshot_test, snapshot_lists_the_logical_channels
   ASSERT_TRUE(control->read_lower_layers_snapshot(control->nof_lower_layers_snapshots(), *snapshot));
   drb = find_lc(*find_ue(1), uint_to_lcid(5));
   EXPECT_EQ(drb->hol_age_slots, 7U);
-
 }
 
 TEST_F(scheduler_lower_layers_snapshot_test, harq_counters_are_the_reports_that_the_scheduler_was_handed)
@@ -269,10 +269,9 @@ TEST_F(scheduler_lower_layers_snapshot_test, harq_counters_are_the_reports_that_
     for (unsigned ue_index = 0; ue_index != 2; ++ue_index) {
       const auto after = counters(ue_index);
       for (unsigned value = 0; value != 3; ++value) {
-        const uint32_t nof_sent = sent_in_phase.at(to_du_ue_index(ue_index))[value] -
-                                  (sent_before.count(to_du_ue_index(ue_index)) != 0
-                                       ? sent_before.at(to_du_ue_index(ue_index))[value]
-                                       : 0);
+        const uint32_t nof_sent =
+            sent_in_phase.at(to_du_ue_index(ue_index))[value] -
+            (sent_before.count(to_du_ue_index(ue_index)) != 0 ? sent_before.at(to_du_ue_index(ue_index))[value] : 0);
         EXPECT_EQ(after[value] - before[ue_index][value], nof_sent)
             << "ue=" << ue_index << " value=" << value << " phase=" << static_cast<unsigned>(phase);
         if (value == static_cast<unsigned>(phase)) {

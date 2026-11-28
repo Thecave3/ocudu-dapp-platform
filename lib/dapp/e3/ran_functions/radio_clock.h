@@ -1,5 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
+// SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 // SPDX-License-Identifier: BSD-3-Clause-Clear
+// SPDX-License-Identifier: BSD-3-Clause-Open-MPI
 
 #pragma once
 
@@ -99,7 +101,7 @@ public:
     if (read(cell_index, now) && now.slot.numerology == numerology) {
       const int64_t period   = 1024LL * time.slots_per_frame;
       int64_t       distance = (static_cast<int64_t>(sfn) * time.slots_per_frame + slot) -
-                               (static_cast<int64_t>(now.slot.sfn) * time.slots_per_frame + now.slot.slot);
+                         (static_cast<int64_t>(now.slot.sfn) * time.slots_per_frame + now.slot.slot);
       if (distance > period / 2) {
         distance -= period;
       } else if (distance < -period / 2) {
@@ -109,7 +111,7 @@ public:
       const int64_t wrap  = 1024LL * period;
       const int64_t index = ((static_cast<int64_t>(slot_index(now.slot)) + distance) % wrap + wrap) % wrap;
       time.hyper_frame    = static_cast<uint16_t>(index / period);
-      time.utc_ns      = utc_at(now, distance);
+      time.utc_ns         = utc_at(now, distance);
     }
     return time;
   }

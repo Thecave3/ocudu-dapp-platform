@@ -59,7 +59,7 @@ private:
   void handle_late_config(e2_node_component_config cfg);
 
   // Only accessed on e2_exec thread.
-  std::vector<e2_node_component_config>               collected;
+  std::vector<e2_node_component_config> collected;
   /// Configurations in force, one per component.
   std::vector<e2_node_component_config>               current;
   update_handler                                      handler;

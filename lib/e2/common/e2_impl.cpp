@@ -266,7 +266,7 @@ void e2_impl::handle_ric_control_request(const asn1::e2ap::ric_ctrl_request_s ms
 {
   logger.info("Received RIC Control Request");
   e2_ric_control_request request;
-  request.request = msg;
+  request.request            = msg;
   e2sm_interface* e2sm_iface = e2sm_mngr.get_e2sm_interface(msg->ran_function_id);
   if (e2sm_iface != nullptr and e2sm_iface->has_ordered_controls()) {
     // The control waits for the scheduler and a later control of the function overrides it: it runs beside the queue

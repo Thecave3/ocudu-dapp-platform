@@ -171,13 +171,8 @@ void sctp_network_server_impl::sctp_associaton_context::receive_plain()
   sockaddr_storage msg_src_addr;
   socklen_t        msg_src_addrlen = sizeof(msg_src_addr);
 
-  int rx_bytes = ::sctp_recvmsg(fd,
-                                rx_space.data(),
-                                rx_space.size(),
-                                (struct sockaddr*)&msg_src_addr,
-                                &msg_src_addrlen,
-                                &sri,
-                                &msg_flags);
+  int rx_bytes = ::sctp_recvmsg(
+      fd, rx_space.data(), rx_space.size(), (struct sockaddr*)&msg_src_addr, &msg_src_addrlen, &sri, &msg_flags);
 
   if (rx_bytes == -1) {
     if (errno != EAGAIN) {
@@ -360,13 +355,14 @@ bool sctp_network_server_impl::reassemble(sctp_message_reassembler&     reassemb
     case sctp_message_reassembler::result::incomplete:
       return false;
     case sctp_message_reassembler::result::dropped:
-      logger.error("{} assoc={}: Dropped an SCTP message of {} bytes or more. Cause: it exceeds the maximum length of {} "
-                   "bytes (dropped so far: {})",
-                   node_cfg.if_name,
-                   sri.sinfo_assoc_id,
-                   reassembler.get_last_dropped_len(),
-                   reassembler.get_max_len(),
-                   reassembler.get_nof_dropped());
+      logger.error(
+          "{} assoc={}: Dropped an SCTP message of {} bytes or more. Cause: it exceeds the maximum length of {} "
+          "bytes (dropped so far: {})",
+          node_cfg.if_name,
+          sri.sinfo_assoc_id,
+          reassembler.get_last_dropped_len(),
+          reassembler.get_max_len(),
+          reassembler.get_nof_dropped());
       return false;
     case sctp_message_reassembler::result::complete:
       break;

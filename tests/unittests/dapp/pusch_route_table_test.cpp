@@ -1,5 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
+// SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 // SPDX-License-Identifier: BSD-3-Clause-Clear
+// SPDX-License-Identifier: BSD-3-Clause-Open-MPI
 
 #include "ocudu/dapp/runtime/pusch_route_table.h"
 #include "ocudu/dapp/use_cases/v1/channel_estimator.h"
@@ -61,7 +63,7 @@ TEST(dapp_pusch_route_table, an_empty_table_is_the_host_without_routing)
 {
   pusch_route_table table(2);
   EXPECT_EQ(table.resolve(0, 0x4601), pusch_route::primary());
-  EXPECT_EQ(table.resolve(7, 0xFFEF), pusch_route::primary());
+  EXPECT_EQ(table.resolve(7, 0xffef), pusch_route::primary());
   const auto state = table.state();
   EXPECT_EQ(state.generation, 0U);
   EXPECT_EQ(state.slots_per_hook, 2U);
@@ -95,8 +97,8 @@ TEST(dapp_pusch_route_table, requests_are_validated_before_anything_changes)
   EXPECT_EQ(table.replace({}, {entry(0x4602, to_instance(9))}).code, result_code::not_found);
   EXPECT_EQ(table.replace(to_instance(9), {}).code, result_code::not_found);
   EXPECT_EQ(table.replace({}, {entry(0, conventional())}).code, result_code::invalid_request);
-  EXPECT_EQ(table.replace({}, {entry(0xFFF0, conventional())}).code, result_code::invalid_request);
-  EXPECT_EQ(table.replace({}, {entry(0x4601, conventional(), 0xFFFF)}).code, result_code::invalid_request);
+  EXPECT_EQ(table.replace({}, {entry(0xfff0, conventional())}).code, result_code::invalid_request);
+  EXPECT_EQ(table.replace({}, {entry(0x4601, conventional(), 0xffff)}).code, result_code::invalid_request);
   EXPECT_EQ(table.replace({}, {entry(0x4601, conventional()), entry(0x4601, to_instance(1))}).code,
             result_code::invalid_request);
   EXPECT_EQ(table.replace({}, {{std::nullopt, 0x4601, {pusch_route_target::kind::instance, {}}}}).code,

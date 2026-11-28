@@ -1,5 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
+# SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 # SPDX-License-Identifier: BSD-3-Clause-Clear
+# SPDX-License-Identifier: BSD-3-Clause-Open-MPI
 """E3SM-LLC (RAN function 13 on OCUDU by default): the REPORT services of O-RAN E2SM-LLC over E3.
 
 E2SM-LLC is the O-RAN WG3 service model "Lower Layers Control" (O-RAN.WG3.TS.E2SM-LLC-R005-v01.00.05).

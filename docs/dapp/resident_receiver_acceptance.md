@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc. -->
+<!-- SPDX-License-Identifier: BSD-3-Clause-Clear -->
+
 # Resident receiver result acceptance
 
 This is an internal C++ host boundary for asynchronous receiver results. It

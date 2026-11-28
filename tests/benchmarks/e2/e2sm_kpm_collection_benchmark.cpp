@@ -1,5 +1,6 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 // SPDX-License-Identifier: BSD-3-Clause-Open-MPI
+// Portions of this file may implement 3GPP specifications, which may be subject to additional licensing requirements.
 
 /// \file
 /// \brief Cost of one E2SM-KPM report of a DU, collection and encoding, with and without measurement labels, and cost
@@ -320,8 +321,7 @@ int main(int argc, char** argv)
   auto                 cu_cp_collector = cu_cp_kpm.get_e2sm_report_service(cu_cp_octets);
   report_fatal_error_if_not(cu_cp_collector != nullptr, "CU-CP collector");
   size_t     cu_cp_message_octets = 0;
-  const auto cu_cp_description =
-      fmt::format("CU-CP style 1, {} measurements, 8 S-NSSAI labels", cu_cp_names.size());
+  const auto cu_cp_description    = fmt::format("CU-CP style 1, {} measurements, 8 S-NSSAI labels", cu_cp_names.size());
   bm.new_measure(
       cu_cp_description,
       1,

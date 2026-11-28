@@ -1,10 +1,12 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
+// SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 // SPDX-License-Identifier: BSD-3-Clause-Clear
+// SPDX-License-Identifier: BSD-3-Clause-Open-MPI
 
 #pragma once
 
-#include "native_hook_slot.h"
 #include "native_control_context.h"
+#include "native_hook_slot.h"
 #include <atomic>
 #include <chrono>
 #include <cstdint>
@@ -68,11 +70,8 @@ public:
   /// Zero means unrestricted (tests / unset topology). Non-zero → stage() rejects
   /// packages whose selected backend is outside the mask.
   uint32_t allowed_backend_mask() const noexcept { return allowed_backends.load(std::memory_order_acquire); }
-  void     set_allowed_backend_mask(uint32_t mask) noexcept
-  {
-    allowed_backends.store(mask, std::memory_order_release);
-  }
-  bool set_completion_barrier(uint32_t lane, std::shared_ptr<native_completion_barrier> barrier) noexcept;
+  void     set_allowed_backend_mask(uint32_t mask) noexcept { allowed_backends.store(mask, std::memory_order_release); }
+  bool     set_completion_barrier(uint32_t lane, std::shared_ptr<native_completion_barrier> barrier) noexcept;
   /// Cold topology setup only, before staging. Retained through instance quiescence even if staging fails.
   bool set_control_context(uint32_t lane, std::shared_ptr<native_control_context> context) noexcept;
 
@@ -95,9 +94,11 @@ public:
   invoke(uint32_t lane, const ocudu_dapp_equalizer_input_v1& input, ocudu_dapp_equalizer_output_v1& output) noexcept;
   native_invocation_result
   invoke(uint32_t lane, const ocudu_dapp_receiver_input_v1& input, ocudu_dapp_receiver_output_v1& output) noexcept;
-  native_invocation_result invoke_receiver_deferred(uint32_t lane, const ocudu_dapp_receiver_input_v1& input,
-      ocudu_dapp_receiver_output_v1& output, native_receiver_ticket& ticket,
-      std::shared_ptr<native_worker>& owner) noexcept;
+  native_invocation_result invoke_receiver_deferred(uint32_t                            lane,
+                                                    const ocudu_dapp_receiver_input_v1& input,
+                                                    ocudu_dapp_receiver_output_v1&      output,
+                                                    native_receiver_ticket&             ticket,
+                                                    std::shared_ptr<native_worker>&     owner) noexcept;
   native_invocation_result
   invoke(uint32_t lane, const ocudu_dapp_scheduler_input_v1& input, ocudu_dapp_scheduler_output_v1& output) noexcept;
   void report_failure(uint32_t lane, const ocudu_dapp_invocation_v1& invocation, ocudu_dapp_status_v1 status) noexcept;
@@ -139,9 +140,9 @@ private:
   std::atomic<uint32_t>                          selected_max_nof_prb{};
   std::atomic<bool>                              selected_receiver_completion{};
   /// 0 = unrestricted; else (1u << OCUDU_DAPP_BACKEND_*) bits allowed for bind.
-  std::atomic<uint32_t>                          allowed_backends{0};
-  std::mutex                                     control_mutex;
-  bool                                           draining{};
+  std::atomic<uint32_t> allowed_backends{0};
+  std::mutex            control_mutex;
+  bool                  draining{};
 };
 
 } // namespace ocudu::dapp

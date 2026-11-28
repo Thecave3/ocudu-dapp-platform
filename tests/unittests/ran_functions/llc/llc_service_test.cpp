@@ -82,10 +82,10 @@ protected:
     config.seams            = with_seams ? drain : nullptr;
     config.co_located_cu_up = co_located_cu_up;
     cell_config cell;
-    cell.cell_index = to_du_cell_index(0);
-    cell.scs        = subcarrier_spacing::kHz30;
-    cell.plmn       = {0x00, 0xf1, 0x10};
-    cell.nci        = 0x00066c001ULL;
+    cell.cell_index             = to_du_cell_index(0);
+    cell.scs                    = subcarrier_spacing::kHz30;
+    cell.plmn                   = {0x00, 0xf1, 0x10};
+    cell.nci                    = 0x00066c001ULL;
     cell.processing_delay_slots = processing_delay_slots;
     cell.gps_epoch_offset       = gps_epoch_offset;
     config.cells.push_back(cell);
@@ -259,12 +259,12 @@ TEST_F(llc_service_test, requests_that_cannot_be_served_are_refused)
 
   // A UE that is not identified as a UE of a gNB-DU.
   event_trigger_ue_info_item_s item;
-  asn1::e2sm::ue_id_c           gnb_ue;
+  asn1::e2sm::ue_id_c          gnb_ue;
   gnb_ue.set(asn1::e2sm::ue_id_c::types::gnb_cu_up_ue_id);
   item.ue_type = gnb_ue;
   e2sm_llc_event_trigger_s periodic;
-  auto& format         = periodic.ric_event_trigger_formats.emplace<e2sm_llc_event_trigger_format2_s>();
-  format.report_period = 10;
+  auto&                    format = periodic.ric_event_trigger_formats.emplace<e2sm_llc_event_trigger_format2_s>();
+  format.report_period            = 10;
   format.associated_ue_info.emplace().ue_info_list.push_back(item);
   EXPECT_EQ(check(pack_llc(periodic), rlc_action), refusal::event_trigger_not_supported);
 
@@ -293,7 +293,7 @@ TEST_F(llc_service_test, requests_that_cannot_be_served_are_refused)
   EXPECT_EQ(check(periodic_trigger(10), copy_action()), refusal::action_not_supported);
   EXPECT_EQ(check(csi_trigger(), rlc_action), refusal::action_not_supported);
   e2sm_llc_action_definition_s wrong_style;
-  wrong_style.ric_style_type = 1;
+  wrong_style.ric_style_type                                                                                    = 1;
   wrong_style.ric_action_definition_formats.emplace<e2sm_llc_action_definition_format2_s>().meas_to_report_list = {
       lower_layers_meas_type_e::slot_time_stamp};
   EXPECT_EQ(check(periodic_trigger(10), pack_llc(wrong_style)), refusal::action_not_supported);
@@ -561,11 +561,11 @@ TEST_F(llc_service_test, measurements_follow_the_action_definition)
 {
   collecting_sink sink;
   auto            admitted = subscribe(periodic_trigger(1),
-                                       measurements_action({lower_layers_meas_type_e::slot_time_stamp,
+                            measurements_action({lower_layers_meas_type_e::slot_time_stamp,
                                                             lower_layers_meas_type_e::dl_harq_statistics,
                                                             lower_layers_meas_type_e::dl_rlc_buffer_status,
                                                             lower_layers_meas_type_e::slot_time_stamp}),
-                                       sink);
+                            sink);
   ASSERT_NE(admitted.admitted, nullptr) << admitted.detail;
 
   auto snapshot = make_snapshot(1);
@@ -601,15 +601,15 @@ TEST_F(llc_service_test, measurements_follow_the_action_definition)
 // The associated UE information of the trigger selects the UEs of the reports.
 TEST_F(llc_service_test, associated_ue_information_selects_the_ues)
 {
-  const auto action = measurements_action({lower_layers_meas_type_e::dl_rlc_buffer_status});
+  const auto      action = measurements_action({lower_layers_meas_type_e::dl_rlc_buffer_status});
   collecting_sink two_ues;
   collecting_sink whole_cell;
   auto            first = subscribe(periodic_trigger(1, {102, 100, 555}), action, two_ues);
   ASSERT_NE(first.admitted, nullptr) << first.detail;
 
   e2sm_llc_event_trigger_s trigger;
-  auto& format         = trigger.ric_event_trigger_formats.emplace<e2sm_llc_event_trigger_format2_s>();
-  format.report_period = 1;
+  auto&                    format = trigger.ric_event_trigger_formats.emplace<e2sm_llc_event_trigger_format2_s>();
+  format.report_period            = 1;
   group_of_ues_s group;
   group.cell_global_id.emplace().set(asn1::e2sm::cgi_c::types::nr_cgi);
   group.cell_global_id->nr_cgi().plmn_id.from_number(0x00f110);
@@ -631,11 +631,11 @@ TEST_F(llc_service_test, associated_ue_information_selects_the_ues)
     e2sm_llc_ind_msg_s message;
     EXPECT_TRUE(unpack_llc(message, got.message));
     std::vector<uint64_t> ids;
-    for (const auto& ue : std::get<dl_rlc_buffer_status_s>(std::get<e2sm_llc_ind_msg_format2_s>(
-                                                               message.ric_ind_msg_formats)
-                                                               .lower_layers_meas_list[0]
-                                                               .lower_layers_meas_type)
-                              .dl_rlc_ue_ids_list) {
+    for (const auto& ue :
+         std::get<dl_rlc_buffer_status_s>(std::get<e2sm_llc_ind_msg_format2_s>(message.ric_ind_msg_formats)
+                                              .lower_layers_meas_list[0]
+                                              .lower_layers_meas_type)
+             .dl_rlc_ue_ids_list) {
       ids.push_back(ue.ue_id.gnb_du_ue_id().gnb_cu_ue_f1ap_id);
     }
     return ids;
@@ -660,8 +660,8 @@ TEST_F(llc_service_test, associated_ue_information_selects_the_ues)
 // the scheduler writes its snapshot at the greatest common divisor of the grids.
 TEST_F(llc_service_test, identical_subscriptions_share_one_collection)
 {
-  const auto action = measurements_action(
-      {lower_layers_meas_type_e::dl_rlc_buffer_status, lower_layers_meas_type_e::slot_time_stamp});
+  const auto action =
+      measurements_action({lower_layers_meas_type_e::dl_rlc_buffer_status, lower_layers_meas_type_e::slot_time_stamp});
   collecting_sink e2;
   collecting_sink e3;
   collecting_sink other;
@@ -741,10 +741,10 @@ TEST_F(llc_service_test, a_large_report_is_split_into_several_indications)
     ue_ids.ids[to_du_ue_index(i)] = 1000 + i;
   }
   collecting_sink sink;
-  auto            admitted = subscribe(periodic_trigger(1),
-                                       measurements_action({lower_layers_meas_type_e::dl_rlc_buffer_status,
-                                                            lower_layers_meas_type_e::slot_time_stamp}),
-                                       sink);
+  auto            admitted = subscribe(
+      periodic_trigger(1),
+      measurements_action({lower_layers_meas_type_e::dl_rlc_buffer_status, lower_layers_meas_type_e::slot_time_stamp}),
+      sink);
   ASSERT_NE(admitted.admitted, nullptr) << admitted.detail;
 
   auto snapshot = make_snapshot(300);
@@ -871,8 +871,8 @@ TEST_F(llc_service_test, csi_reports_are_copied_as_received)
     EXPECT_EQ(format1->slot_time_stamp.slot_info.scs, slot_info_s::scs_e::scs_30);
     EXPECT_EQ(format1->slot_time_stamp.slot_info.slot_index, 8);
     // Four slots of 0.5 ms before the slot that the scheduler is deciding.
-    const int64_t error = static_cast<int64_t>(clock.realtime_ns) - 2'000'000 -
-                          static_cast<int64_t>(utc_ns_of(format1->slot_time_stamp));
+    const int64_t error =
+        static_cast<int64_t>(clock.realtime_ns) - 2'000'000 - static_cast<int64_t>(utc_ns_of(format1->slot_time_stamp));
     EXPECT_LT(std::abs(error), 200'000);
     EXPECT_EQ(got.slot.sfn, 100);
     EXPECT_EQ(got.slot.slot, 8);
@@ -1126,16 +1126,16 @@ TEST_F(llc_service_test, a_subscription_whose_sources_cannot_be_reserved_is_refu
 {
   cell().fail_allocation = true;
   collecting_sink sink;
-  auto admitted = subscribe(periodic_trigger(10), measurements_action({lower_layers_meas_type_e::dl_rlc_buffer_status}),
-                            sink);
+  auto            admitted =
+      subscribe(periodic_trigger(10), measurements_action({lower_layers_meas_type_e::dl_rlc_buffer_status}), sink);
   EXPECT_EQ(admitted.admitted, nullptr);
   EXPECT_EQ(admitted.cause, refusal::resources_unavailable);
   EXPECT_EQ(service->stats().nof_streams, 0U);
   EXPECT_EQ(seams::seam_registry::instance().nof_subscribers(seams::seam_id::rlc_dl_buffer_state), 0U);
 
   cell().fail_allocation = false;
-  admitted = subscribe(periodic_trigger(10), measurements_action({lower_layers_meas_type_e::dl_rlc_buffer_status}),
-                       sink);
+  admitted =
+      subscribe(periodic_trigger(10), measurements_action({lower_layers_meas_type_e::dl_rlc_buffer_status}), sink);
   EXPECT_NE(admitted.admitted, nullptr) << admitted.detail;
 }
 
@@ -1161,7 +1161,8 @@ TEST_F(llc_service_test, a_host_clock_that_keeps_tai_is_corrected_to_utc)
   utc_offset = std::chrono::seconds(37);
   make_service();
   collecting_sink sink;
-  auto admitted = subscribe(periodic_trigger(1), measurements_action({lower_layers_meas_type_e::slot_time_stamp}), sink);
+  auto            admitted =
+      subscribe(periodic_trigger(1), measurements_action({lower_layers_meas_type_e::slot_time_stamp}), sink);
   ASSERT_NE(admitted.admitted, nullptr) << admitted.detail;
   auto                     snapshot = make_snapshot(0);
   const slot_clock_reading clock    = run_slot(8, *snapshot);
@@ -1170,8 +1171,8 @@ TEST_F(llc_service_test, a_host_clock_that_keeps_tai_is_corrected_to_utc)
   e2sm_llc_ind_msg_s message;
   ASSERT_TRUE(unpack_llc(message, reports[0].message));
   const auto&   stamp = format2(message).lower_layers_meas_list[0].slot_time_stamp;
-  const int64_t error = static_cast<int64_t>(clock.realtime_ns) - 37'000'000'000LL -
-                        static_cast<int64_t>(utc_ns_of(stamp));
+  const int64_t error =
+      static_cast<int64_t>(clock.realtime_ns) - 37'000'000'000LL - static_cast<int64_t>(utc_ns_of(stamp));
   EXPECT_LT(std::abs(error), 200'000);
 }
 

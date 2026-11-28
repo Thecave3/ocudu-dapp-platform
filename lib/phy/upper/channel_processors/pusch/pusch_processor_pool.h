@@ -78,14 +78,14 @@ private:
 
   static void release_activity(void* context) noexcept
   {
-    auto& owner = *static_cast<pusch_processor_wrapper*>(context);
+    auto&      owner    = *static_cast<pusch_processor_wrapper*>(context);
     const auto previous = owner.activities.fetch_sub(1, std::memory_order_acq_rel);
     ocudu_assert(previous != 0, "Unbalanced PUSCH activity release.");
     if (previous == 1) {
       // Empty both members before publishing the pool entry. Return the inner pool entry BEFORE releasing
       // the original slot: slot completion can permit destruction/reuse of the surrounding uplink processor.
       auto upstream = std::move(owner.upstream_activity);
-      auto lease = std::move(owner.unique_pool_ptr);
+      auto lease    = std::move(owner.unique_pool_ptr);
       // Destruction order is lease then upstream. Do not access owner after lease destruction.
     }
   }
@@ -124,9 +124,9 @@ private:
   }
 
   /// Processor identifier within the pool.
-  pool::ptr unique_pool_ptr;
+  pool::ptr                 unique_pool_ptr;
   pusch_processing_activity upstream_activity;
-  std::atomic<unsigned> activities{};
+  std::atomic<unsigned>     activities{};
   static_assert(std::atomic<unsigned>::is_always_lock_free, "PUSCH activity must not introduce a hidden lock.");
   /// Current PUSCH processor notifier.
   pusch_processor_result_notifier* notifier = nullptr;

@@ -1,5 +1,6 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 // SPDX-License-Identifier: BSD-3-Clause-Open-MPI
+// Portions of this file may implement 3GPP specifications, which may be subject to additional licensing requirements.
 
 /// \file
 /// \brief Tests of the slot-granularity E2SM-KPM measurements of the DU on the scheduler test bench: the PRB usage
@@ -972,7 +973,7 @@ TEST_F(scheduler_kpm_slot_test, the_peak_rbs_and_the_layers_of_a_report_are_thos
   message_sink sink;
   const size_t first      = slots.size();
   auto         subscribed = subscribe(period,
-                              {{"RRU.MaxPrbUsedDl"},
+                                      {{"RRU.MaxPrbUsedDl"},
                                        {"RRU.MaxPrbUsedUl"},
                                        {"CARR.AverageLayersDl"},
                                        {"CARR.AverageLayersUl"},

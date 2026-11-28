@@ -1,5 +1,8 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
+// SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 // SPDX-License-Identifier: BSD-3-Clause-Clear
+// SPDX-License-Identifier: BSD-3-Clause-Open-MPI
+// Portions of this file may implement 3GPP specifications, which may be subject to additional licensing requirements.
 
 #include "ocudu/phy/upper/dapp/prach_dapp_detector.h"
 #include "ocudu/dapp/runtime/abi_validation.h"
@@ -256,16 +259,14 @@ public:
     if (mapped_results) {
       return true;
     }
-    return with_energy ? cudaMemcpyAsync(host_results,
-                                         device_results,
-                                         partial_bytes + nof_detection_bytes,
-                                         cudaMemcpyDeviceToHost,
-                                         stream) == cudaSuccess
-                       : cudaMemcpyAsync(host_detections,
-                                         detections,
-                                         nof_detection_bytes,
-                                         cudaMemcpyDeviceToHost,
-                                         stream) == cudaSuccess;
+    return with_energy
+               ? cudaMemcpyAsync(host_results,
+                                 device_results,
+                                 partial_bytes + nof_detection_bytes,
+                                 cudaMemcpyDeviceToHost,
+                                 stream) == cudaSuccess
+               : cudaMemcpyAsync(host_detections, detections, nof_detection_bytes, cudaMemcpyDeviceToHost, stream) ==
+                     cudaSuccess;
   }
 
   bool         ready          = false;
@@ -330,9 +331,10 @@ private:
     gather.nof_rx_ports    = 1;
     gather.nof_symbols     = 1;
     gather.sequence_length = max_length;
-    const bool ok = cudaMemsetAsync(roots, 0, sizeof(cf_t) * max_length, stream) == cudaSuccess &&
-                    dapp::launch_prach_rx_symbol_gather(roots, rx_symbols, static_cast<float*>(energy), gather, stream) &&
-                    cudaStreamSynchronize(stream) == cudaSuccess;
+    const bool ok =
+        cudaMemsetAsync(roots, 0, sizeof(cf_t) * max_length, stream) == cudaSuccess &&
+        dapp::launch_prach_rx_symbol_gather(roots, rx_symbols, static_cast<float*>(energy), gather, stream) &&
+        cudaStreamSynchronize(stream) == cudaSuccess;
     static_cast<void>(cudaGetLastError());
     return ok;
   }
@@ -975,12 +977,16 @@ private:
       direct->input.rx_symbols                       = *in_place;
       direct->input.rx_symbols.allocation_generation = generation;
       direct->input.rx_symbols.lease_token           = generation;
-      const tensor_memory memory{OCUDU_DAPP_MEM_ACCELERATOR_DEVICE_V1, OCUDU_DAPP_BACKEND_CUDA_V1,
-                                 static_cast<uint32_t>(device.device)};
-      direct->output.window_energy =
-          make_tensor(static_cast<float*>(device.energy), memory, OCUDU_DAPP_ELEMENT_F32_V1, OCUDU_DAPP_ACCESS_WRITE_V1,
-                      OCUDU_DAPP_LAYOUT_PRACH_WINDOW_ENERGY_F32_V1,
-                      ((static_cast<uint64_t>(target->worker_id(lane)) + 1U) << 8U) | 5U, generation, {1});
+      const tensor_memory memory{
+          OCUDU_DAPP_MEM_ACCELERATOR_DEVICE_V1, OCUDU_DAPP_BACKEND_CUDA_V1, static_cast<uint32_t>(device.device)};
+      direct->output.window_energy = make_tensor(static_cast<float*>(device.energy),
+                                                 memory,
+                                                 OCUDU_DAPP_ELEMENT_F32_V1,
+                                                 OCUDU_DAPP_ACCESS_WRITE_V1,
+                                                 OCUDU_DAPP_LAYOUT_PRACH_WINDOW_ENERGY_F32_V1,
+                                                 ((static_cast<uint64_t>(target->worker_id(lane)) + 1U) << 8U) | 5U,
+                                                 generation,
+                                                 {1});
     }
     OCUDU_DAPP_PRACH_PROBE(views_ready);
     const auto started = std::chrono::steady_clock::now();

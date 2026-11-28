@@ -1,5 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
+// SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 // SPDX-License-Identifier: BSD-3-Clause-Clear
+// SPDX-License-Identifier: BSD-3-Clause-Open-MPI
 
 #pragma once
 
@@ -30,9 +32,9 @@ public:
   native_module_library(const native_module_library&)            = delete;
   native_module_library& operator=(const native_module_library&) = delete;
 
-  const ocudu_dapp_module_v1& descriptor() const noexcept { return module; }
-  const artifact_digest&      content_digest() const noexcept { return digest; }
-  const std::string&          source_path() const noexcept { return path; }
+  const ocudu_dapp_module_v1&                  descriptor() const noexcept { return module; }
+  const artifact_digest&                       content_digest() const noexcept { return digest; }
+  const std::string&                           source_path() const noexcept { return path; }
   const ocudu_dapp_receiver_completion_api_v1* receiver_completion() const noexcept
   {
     return completion ? &*completion : nullptr;
@@ -46,10 +48,10 @@ private:
                         artifact_digest      digest_,
                         std::string          path_) noexcept;
 
-  void*                handle{};
-  ocudu_dapp_module_v1 module{};
-  artifact_digest      digest{};
-  std::string          path;
+  void*                                                handle{};
+  ocudu_dapp_module_v1                                 module{};
+  artifact_digest                                      digest{};
+  std::string                                          path;
   std::optional<ocudu_dapp_receiver_completion_api_v1> completion;
 };
 

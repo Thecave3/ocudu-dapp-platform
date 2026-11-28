@@ -38,10 +38,10 @@ class cell_metrics_handler final : public sched_metrics_ue_configurator
   struct ue_metric_context {
     /// \brief In this struct we store all the metadata that is reset at every report.
     struct non_persistent_data {
-      unsigned   count_uci_harq_acks            = 0;
-      unsigned   count_uci_harqs                = 0;
-      unsigned   count_crc_acks                 = 0;
-      unsigned   count_crc_pdus                 = 0;
+      unsigned   count_uci_harq_acks = 0;
+      unsigned   count_uci_harqs     = 0;
+      unsigned   count_crc_acks      = 0;
+      unsigned   count_crc_pdus      = 0;
       unsigned   ul_first_tx_ok = 0, ul_first_tx_nok = 0, ul_retx_ok = 0, ul_retx_nok = 0;
       unsigned   ul_olla_eligible_ok = 0, ul_olla_eligible_nok = 0, ul_olla_skipped = 0;
       uint64_t   ul_prb_symbols = 0, ul_retx_prb_symbols = 0;
@@ -133,10 +133,10 @@ class cell_metrics_handler final : public sched_metrics_ue_configurator
     slot_point oldest_unserved_sr_slot;
     /// First slot at which a positive DL BO was received for SRB0/SRB1, indexed by LCID. Gets reset when DL BO goes
     /// back to zero.
-    std::array<slot_point, 2>              oldest_positive_dl_bo_slot;
-    std::array<unsigned, MAX_NOF_RB_LCIDS> last_dl_bs{0};
-    std::optional<float>                   last_dl_olla;
-    std::optional<float>                   last_ul_olla;
+    std::array<slot_point, 2>                  oldest_positive_dl_bo_slot;
+    std::array<unsigned, MAX_NOF_RB_LCIDS>     last_dl_bs{0};
+    std::optional<float>                       last_dl_olla;
+    std::optional<float>                       last_ul_olla;
     std::optional<ul_crc_link_adaptation_info> last_ul_crc;
     /// Data burst of a direction that is running: its first slot, the last slot of a transmission that left data in
     /// the buffer, and the bits of those transmissions.
@@ -156,8 +156,8 @@ class cell_metrics_handler final : public sched_metrics_ue_configurator
     data_burst dl_burst;
     data_burst ul_burst;
     /// UL buffer of the last BSR minus the bytes of the new PUSCH transmissions scheduled since.
-    unsigned                               ul_pending_bytes = 0;
-    non_persistent_data                    data;
+    unsigned            ul_pending_bytes = 0;
+    non_persistent_data data;
 
     scheduler_ue_metrics compute_report(std::chrono::microseconds metric_report_period, unsigned nof_slots_per_sf);
     void                 reset();

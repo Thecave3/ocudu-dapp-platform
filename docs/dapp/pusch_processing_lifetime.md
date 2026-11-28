@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc. -->
+<!-- SPDX-License-Identifier: BSD-3-Clause-Clear -->
+
 # PUSCH processing lifetime and receiver completion
 
 A terminal SCH result is a delivery event, not permission to reuse every

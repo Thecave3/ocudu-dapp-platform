@@ -1,5 +1,8 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
+// SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 // SPDX-License-Identifier: BSD-3-Clause-Clear
+// SPDX-License-Identifier: BSD-3-Clause-Open-MPI
+// Portions of this file may implement 3GPP specifications, which may be subject to additional licensing requirements.
 
 #pragma once
 
@@ -23,10 +26,10 @@ class prach_dapp_detector_target
 public:
   virtual ~prach_dapp_detector_target() = default;
 
-  virtual bool                           active() const noexcept                                         = 0;
-  virtual uint32_t                       lane_count() const noexcept                                     = 0;
-  virtual uint32_t                       worker_id(uint32_t lane) const noexcept                         = 0;
-  virtual uint32_t                       backend_id() const noexcept                                     = 0;
+  virtual bool     active() const noexcept                 = 0;
+  virtual uint32_t lane_count() const noexcept             = 0;
+  virtual uint32_t worker_id(uint32_t lane) const noexcept = 0;
+  virtual uint32_t backend_id() const noexcept             = 0;
   /// OCUDU_DAPP_PRACH_PROFILE_* flags of the bound module.
   virtual uint32_t                       profile_flags() const noexcept { return 0; }
   virtual dapp::native_invocation_result invoke(uint32_t                                  lane,

@@ -1,5 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
+# SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 # SPDX-License-Identifier: BSD-3-Clause-Clear
+# SPDX-License-Identifier: BSD-3-Clause-Open-MPI
 """Evidence map for wineslab/libe3#84 and its sub-issues, against libe3 0.6.0.
 
 Two libe3 variants run against the OCUDU agent: `upstream` (libe3 0.6.0 as it is) and `shared`

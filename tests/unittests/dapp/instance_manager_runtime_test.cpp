@@ -1,5 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
+// SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 // SPDX-License-Identifier: BSD-3-Clause-Clear
+// SPDX-License-Identifier: BSD-3-Clause-Open-MPI
 
 // The instance manager against a scripted instance runtime: the process placement of load(), the lifecycle refusals
 // of control(), the rule that decides which incidents advance an instance generation, and the bounds of the management

@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
+// SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 // SPDX-License-Identifier: BSD-3-Clause-Clear
-//
-// Free helpers for class_c_process_supervisor. Internal to lib/dapp.
+// SPDX-License-Identifier: BSD-3-Clause-Open-MPI
 
 #pragma once
 

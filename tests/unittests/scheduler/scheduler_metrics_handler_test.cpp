@@ -270,8 +270,8 @@ TEST_F(scheduler_metrics_handler_tester, classified_crc_and_exact_resource_metri
   metrics.handle_crc_indication(next_sl_tx.without_hyper_sfn() - 1, crc, units::bytes{100}, retry);
   sched_result_grid results{sched_result_grid_config{1}};
   results.reset_slot(0, 14, 14);
-  const auto     res        = results.get_reader(0);
-  ul_sched_info* grant_ptr  = results.get_builder(0).ul().puschs().emplace_back();
+  const auto     res       = results.get_reader(0);
+  ul_sched_info* grant_ptr = results.get_builder(0).ul().puschs().emplace_back();
   ASSERT_NE(grant_ptr, nullptr);
   ul_sched_info& grant    = *grant_ptr;
   grant.pusch_cfg.rnti    = crc.rnti;
@@ -479,8 +479,8 @@ TEST_F(scheduler_metrics_handler_tester, mcs_and_sinr_spread_over_the_period)
   const auto    res        = results.get_reader(0);
   dl_msg_alloc* dl_msg_ptr = results.get_builder(0).dl().ue_grants().emplace_back();
   ASSERT_NE(dl_msg_ptr, nullptr);
-  dl_msg_alloc& dl_msg  = *dl_msg_ptr;
-  dl_msg.pdsch_cfg.rnti = to_rnti(0x4601);
+  dl_msg_alloc& dl_msg      = *dl_msg_ptr;
+  dl_msg.pdsch_cfg.rnti     = to_rnti(0x4601);
   auto&          cw         = dl_msg.pdsch_cfg.codewords.emplace_back();
   ul_sched_info* ul_msg_ptr = results.get_builder(0).ul().puschs().emplace_back();
   ASSERT_NE(ul_msg_ptr, nullptr);

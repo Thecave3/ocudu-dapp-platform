@@ -1,5 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc
+// SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 // SPDX-License-Identifier: BSD-3-Clause-Open-MPI
+// Portions of this file may implement 3GPP specifications, which may be subject to additional licensing requirements.
 #pragma once
 
 #ifdef __CUDACC__
@@ -13,8 +15,7 @@ namespace ocudu::cuda::pilot_mask {
 /// an out-of-grant DC affects neither their values nor their sample counts.
 OCUDU_PILOT_MASK_HD constexpr int erased_type1_pilot(int absolute_dc, int first_sc, int width)
 {
-  return absolute_dc >= first_sc && absolute_dc - first_sc < width &&
-                 (absolute_dc - first_sc) % 2 == 0
+  return absolute_dc >= first_sc && absolute_dc - first_sc < width && (absolute_dc - first_sc) % 2 == 0
              ? absolute_dc - first_sc
              : -1;
 }

@@ -1,5 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
+// SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 // SPDX-License-Identifier: BSD-3-Clause-Clear
+// SPDX-License-Identifier: BSD-3-Clause-Open-MPI
 #ifndef OCUDU_DAPP_USE_CASES_V1_CHANNEL_EMULATOR_H
 #define OCUDU_DAPP_USE_CASES_V1_CHANNEL_EMULATOR_H
 #include "common.h"

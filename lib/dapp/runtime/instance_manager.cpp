@@ -1,5 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
+// SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 // SPDX-License-Identifier: BSD-3-Clause-Clear
+// SPDX-License-Identifier: BSD-3-Clause-Open-MPI
 
 #include "ocudu/dapp/runtime/instance_manager.h"
 #include "ocudu/dapp/abi/v1/memory.h"
@@ -749,9 +751,9 @@ std::vector<interface_record> instance_manager::describe_interfaces(const ocudu_
   std::vector<interface_record> result;
   result.reserve(module.nof_interfaces);
   for (uint32_t i = 0; i != module.nof_interfaces; ++i) {
-    const auto&                                    source = module.interfaces[i];
-    std::optional<interface_record::pusch_profile> pusch;
-    std::optional<interface_record::srs_profile>   srs;
+    const auto&                                               source = module.interfaces[i];
+    std::optional<interface_record::pusch_profile>            pusch;
+    std::optional<interface_record::srs_profile>              srs;
     std::optional<interface_record::prach_profile>            prach;
     std::optional<interface_record::channel_emulator_profile> channel_emulator;
     std::optional<interface_record::pucch_profile>            pucch;

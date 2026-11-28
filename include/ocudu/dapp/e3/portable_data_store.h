@@ -1,5 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
+// SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 // SPDX-License-Identifier: BSD-3-Clause-Clear
+// SPDX-License-Identifier: BSD-3-Clause-Open-MPI
 
 #pragma once
 
@@ -39,7 +41,8 @@ struct portable_publication_source {
   ocudu::span<const uint8_t> tensor;
 };
 
-/// The subscriptions that take one publication, decided before the producer reads its data (portable_data_store::claim).
+/// The subscriptions that take one publication, decided before the producer reads its data
+/// (portable_data_store::claim).
 struct portable_publication_claim {
   /// One bit per subscription slot of the store.
   uint64_t subscriptions{};

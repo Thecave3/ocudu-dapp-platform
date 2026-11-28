@@ -1,16 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
+// SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 // SPDX-License-Identifier: BSD-3-Clause-Clear
-//
-// A dApp built on upstream libe3 (dApp role) that runs the session of a dApp of the Spectrum service
-// model of the OpenAirInterface dApp framework (E3 RAN function 1) against a running OCUDU E3AP
-// agent: setup, a subscription to the five telemetry and the two control identifiers of the service
-// model, sensing and cell configuration indications, a PRB block control that asks for its answer
-// and an optional second one, subscription delete and release. It links libe3 only. The octets of
-// the service model pass through it untouched: the test driver writes the controls and reads the
-// indications with the grammar of the specification (python/tests/test_spectrum_sm.py).
-//
-//   libe3_spectrum_dapp --port <e3ap port> [--indications <n>] [--control-hex <Spectrum-DAppControlData>]
-//                       [--clear-hex <Spectrum-DAppControlData>] [--timeout-ms <ms>]
+// SPDX-License-Identifier: BSD-3-Clause-Open-MPI
 
 #include <chrono>
 #include <condition_variable>

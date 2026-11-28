@@ -298,9 +298,8 @@ const float* pusch_e2e_get_noise_vars(pusch_e2e_handle_t handle);
  * This reuses baseline estimator arithmetic, including its limitations; it
  * does not certify absolute physical calibration or neural receiver gain.
  */
-nr_ldpc_status_t pusch_e2e_process_pilot_metrics(pusch_e2e_handle_t handle,
-                                              const void* d_grid_cbf16,
-                                              cudaStream_t stream);
+nr_ldpc_status_t
+pusch_e2e_process_pilot_metrics(pusch_e2e_handle_t handle, const void* d_grid_cbf16, cudaStream_t stream);
 
 /**
  * Pilot measurements with one explicitly known erased DC subcarrier.
@@ -316,17 +315,16 @@ nr_ldpc_status_t pusch_e2e_process_pilot_metrics(pusch_e2e_handle_t handle,
  * No neural post-EQ SINR, decoded gain or physical-noise calibration is implied.
  */
 nr_ldpc_status_t pusch_e2e_process_pilot_metrics_with_dc(pusch_e2e_handle_t handle,
-                                                      const void* d_grid_cbf16,
-                                                      int dc_subcarrier,
-                                                      cudaStream_t stream);
+                                                         const void*        d_grid_cbf16,
+                                                         int                dc_subcarrier,
+                                                         cudaStream_t       stream);
 
 /** Validate pilot-stage admission without CUDA calls, allocation or mutation.
  * A successful check is valid only while the caller retains this same handle,
  * configuration and grid. It is not a completion or measurement-validity token.
  */
-nr_ldpc_status_t pusch_e2e_validate_pilot_metrics(pusch_e2e_handle_t handle,
-                                                const void* d_grid_cbf16,
-                                                int dc_subcarrier);
+nr_ldpc_status_t
+pusch_e2e_validate_pilot_metrics(pusch_e2e_handle_t handle, const void* d_grid_cbf16, int dc_subcarrier);
 
 /** Refresh pilot measurements after conventional data processing on the SAME
  * stream, preserving its post-EQ/EVM accumulators. All other pilot-stage state
@@ -336,9 +334,9 @@ nr_ldpc_status_t pusch_e2e_validate_pilot_metrics(pusch_e2e_handle_t handle,
  * reporting. Any submission/completion failure invalidates ALL reported CSI.
  */
 nr_ldpc_status_t pusch_e2e_refresh_pilot_metrics_with_dc(pusch_e2e_handle_t handle,
-                                                      const void* d_grid_cbf16,
-                                                      int dc_subcarrier,
-                                                      cudaStream_t stream);
+                                                         const void*        d_grid_cbf16,
+                                                         int                dc_subcarrier,
+                                                         cudaStream_t       stream);
 
 // Superseded by the async SINR path (pusch_e2e_sinr_async_launch + pusch_e2e_sinr_get_result).
 float pusch_e2e_get_sinr_db(pusch_e2e_handle_t handle, cudaStream_t stream);

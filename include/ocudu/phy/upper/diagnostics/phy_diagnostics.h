@@ -1,4 +1,5 @@
 // SPDX-FileCopyrightText: Copyright (C) 2021-2026 Software Radio Systems Limited
+// SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 // SPDX-License-Identifier: BSD-3-Clause-Open-MPI
 // Portions of this file may implement 3GPP specifications, which may be subject to additional licensing requirements.
 
@@ -132,32 +133,32 @@ struct pusch_grid_diagnostic {
 /// SRS frequency-domain channel estimate diagnostic event for one Rx/Tx port pair. The first subcarrier and the
 /// cyclic shift (n_cs) are the transmit port's.
 struct srs_channel_diagnostic {
-  uint16_t                        rnti                       = 0;
-  slot_point                      slot                       = {};
-  uint16_t                        nof_subcarriers            = 0;
-  uint8_t                         comb_size                  = 0;
-  uint8_t                         nof_rx_ports               = 0;
-  uint8_t                         nof_tx_ports               = 0;
-  uint8_t                         rx_port_index              = 0;
-  uint8_t                         tx_port_index              = 0;
-  float                           rsrp_dB                    = 0.0F;
-  float                           epre_dB                    = 0.0F;
-  float                           noise_variance             = 0.0F;
-  float                           time_alignment_ns          = 0.0F;
-  uint8_t                         start_symbol               = 0;
-  uint8_t                         nof_symbols                = 0;
-  uint16_t                        mapping_initial_subcarrier = 0;
-  uint8_t                         comb_offset                = 0;
-  uint8_t                         cyclic_shift               = 0;
-  uint16_t                        sequence_id                = 0;
-  uint16_t                        sequence_group             = 0;
-  uint16_t                        sequence_number            = 0;
-  uint16_t                        n_cs                       = 0;
-  uint16_t                        n_cs_max                   = 0;
-  uint8_t                         bandwidth_index            = 0;
-  uint8_t                         freq_position              = 0;
-  uint16_t                        freq_shift                 = 0;
-  uint8_t                         freq_hopping               = 0;
+  uint16_t   rnti                       = 0;
+  slot_point slot                       = {};
+  uint16_t   nof_subcarriers            = 0;
+  uint8_t    comb_size                  = 0;
+  uint8_t    nof_rx_ports               = 0;
+  uint8_t    nof_tx_ports               = 0;
+  uint8_t    rx_port_index              = 0;
+  uint8_t    tx_port_index              = 0;
+  float      rsrp_dB                    = 0.0F;
+  float      epre_dB                    = 0.0F;
+  float      noise_variance             = 0.0F;
+  float      time_alignment_ns          = 0.0F;
+  uint8_t    start_symbol               = 0;
+  uint8_t    nof_symbols                = 0;
+  uint16_t   mapping_initial_subcarrier = 0;
+  uint8_t    comb_offset                = 0;
+  uint8_t    cyclic_shift               = 0;
+  uint16_t   sequence_id                = 0;
+  uint16_t   sequence_group             = 0;
+  uint16_t   sequence_number            = 0;
+  uint16_t   n_cs                       = 0;
+  uint16_t   n_cs_max                   = 0;
+  uint8_t    bandwidth_index            = 0;
+  uint8_t    freq_position              = 0;
+  uint16_t   freq_shift                 = 0;
+  uint8_t    freq_hopping               = 0;
   /// Least-squares estimate per comb subcarrier, averaged over the SRS symbols, time-alignment ramp removed.
   span<const std::complex<float>> h_coefficients = {};
   /// Received pilots of the transmit port's comb subcarriers at the receive port, [symbol, pilot]: the

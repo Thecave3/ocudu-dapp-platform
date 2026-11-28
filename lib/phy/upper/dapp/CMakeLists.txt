@@ -1,5 +1,8 @@
 # SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
+# SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 # SPDX-License-Identifier: BSD-3-Clause-Clear
+# SPDX-License-Identifier: BSD-3-Clause-Open-MPI
+# Portions of this file may implement 3GPP specifications, which may be subject to additional licensing requirements.
 
 # Cold-path capture of the native CUDA control context the dApp receivers run in. Kept independent of the adapters'
 # channel-processor dependency so static linkage has no reverse dependency on the adapter archive.

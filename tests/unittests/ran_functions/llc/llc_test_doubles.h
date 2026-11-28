@@ -75,8 +75,8 @@ public:
   {
     return false;
   }
-  bool     set_actor(slot_actor&, const slot_actor_config&) noexcept override { return false; }
-  void     clear_actor() noexcept override {}
+  bool             set_actor(slot_actor&, const slot_actor_config&) noexcept override { return false; }
+  void             clear_actor() noexcept override {}
   slot_actor_stats actor_stats() const noexcept override { return {}; }
 
   /// Returns the period that the core set last.
@@ -137,7 +137,7 @@ public:
   /// Publishes the lower layers snapshot of the slot that the clock is at.
   void publish(const slot_lower_layers_snapshot& content)
   {
-    auto copy = std::make_unique<slot_lower_layers_snapshot>(content);
+    auto                        copy = std::make_unique<slot_lower_layers_snapshot>(content);
     std::lock_guard<std::mutex> lock(mutex);
     copy->clock = clock;
     snapshots.push_back(std::move(copy));
@@ -148,8 +148,8 @@ public:
   std::vector<uint32_t> periods;
 
 private:
-  mutable std::mutex                                       mutex;
-  bool                                                     has_clock = false;
+  mutable std::mutex mutex;
+  bool               has_clock = false;
   struct pace_point {
     uint64_t index;
     uint64_t monotonic_ns;
@@ -284,7 +284,7 @@ inline asn1::e2sm::ue_id_c du_ue_id(uint64_t id)
 inline std::vector<uint8_t> periodic_trigger(uint32_t period_ms, const std::vector<uint64_t>& ues = {})
 {
   asn1::e2sm_llc::e2sm_llc_event_trigger_s trigger;
-  auto& format = trigger.ric_event_trigger_formats.emplace<asn1::e2sm_llc::e2sm_llc_event_trigger_format2_s>();
+  auto& format         = trigger.ric_event_trigger_formats.emplace<asn1::e2sm_llc::e2sm_llc_event_trigger_format2_s>();
   format.report_period = period_ms;
   if (not ues.empty()) {
     auto& list = format.associated_ue_info.emplace().ue_info_list;

@@ -7,8 +7,8 @@
 #include "../e2sm_slice_policy.h"
 #include "e2sm_ccc_cfg_defs.h"
 #include "e2sm_ccc_utils.h"
-#include <chrono>
 #include "ocudu/support/format/fmt_to_c_str.h"
+#include <chrono>
 
 using namespace asn1::e2ap;
 using namespace asn1::e2sm;
@@ -402,10 +402,9 @@ e2sm_ccc_control_o_rrm_policy_ratio_executor::execute_ric_control_action(const e
   });
 }
 
-e2sm_ccc_control_o_nr_cell_du_executor::e2sm_ccc_control_o_nr_cell_du_executor(
-    odu::du_configurator&  du_configurator_,
-    task_executor&         continuation_exec_,
-    e2sm_ccc_cfg_provider* cfg_provider_) :
+e2sm_ccc_control_o_nr_cell_du_executor::e2sm_ccc_control_o_nr_cell_du_executor(odu::du_configurator& du_configurator_,
+                                                                               task_executor&        continuation_exec_,
+                                                                               e2sm_ccc_cfg_provider* cfg_provider_) :
   e2sm_ccc_control_action_du_executor_base(du_configurator_, continuation_exec_, 1), cfg_provider(cfg_provider_)
 {
   ran_cfg_structure_name = std::string(E2SM_CCC_NR_CELL_DU_NAME);
@@ -447,10 +446,10 @@ namespace {
 
 /// Outcome of one O-NRCellDU of a request.
 struct nr_cell_du_result {
-  bool                              accepted = false;
-  cause_e                           cause;
-  std::optional<o_nr_cell_du_s>     current;
-  uint64_t                          utc_ns = 0;
+  bool                          accepted = false;
+  cause_e                       cause;
+  std::optional<o_nr_cell_du_s> current;
+  uint64_t                      utc_ns = 0;
 };
 
 /// Returns the O-NRCellDU that the provider holds for a cell, if any.
@@ -491,7 +490,8 @@ std::optional<cause_opts::options> check_other_attributes(const o_nr_cell_du_s& 
       continue;
     }
     // The DU writes no other attribute of a running cell: one that the RIC changes is not supported.
-    if (not current_json.has_value() or not current_json->contains(it.key()) or current_json->at(it.key()) != it.value()) {
+    if (not current_json.has_value() or not current_json->contains(it.key()) or
+        current_json->at(it.key()) != it.value()) {
       return cause_opts::not_supported;
     }
   }
@@ -586,9 +586,8 @@ e2sm_ccc_control_o_nr_cell_du_executor::execute_ric_control_action(const e2sm_ri
                        admin_resp = odu::du_cell_admin_state_response{}](
                           coro_context<async_task<e2sm_ric_control_response>>& ctx) mutable {
     CORO_BEGIN(ctx);
-    for (; cell_idx != std::get<ric_ctrl_msg_s>(req.request_ctrl_msg)
-                           .ctrl_msg_format.ctrl_msg_format2()
-                           .list_of_cells_ctrl.size();
+    for (; cell_idx !=
+           std::get<ric_ctrl_msg_s>(req.request_ctrl_msg).ctrl_msg_format.ctrl_msg_format2().list_of_cells_ctrl.size();
          ++cell_idx) {
       results.emplace_back();
       for (struct_idx = 0; struct_idx != std::get<ric_ctrl_msg_s>(req.request_ctrl_msg)
@@ -602,8 +601,8 @@ e2sm_ccc_control_o_nr_cell_du_executor::execute_ric_control_action(const e2sm_ri
                                         .list_of_cells_ctrl[cell_idx];
           const o_nr_cell_du_s& requested =
               cell.list_of_cfg_structures[struct_idx].new_values_of_attributes.ran_cfg_structure.o_nr_cell_du();
-          nr_cell_du_result& result = results.back().emplace_back();
-          result.current            = current_nr_cell_du(cfg_provider, cell.cell_global_id);
+          nr_cell_du_result& result                       = results.back().emplace_back();
+          result.current                                  = current_nr_cell_du(cfg_provider, cell.cell_global_id);
           const std::optional<nr_cell_global_id_t> nr_cgi = read_nr_cgi(cell.cell_global_id);
           if (not nr_cgi.has_value()) {
             result.cause.value = cause_opts::not_available;
@@ -638,21 +637,23 @@ e2sm_ccc_control_o_nr_cell_du_executor::execute_ric_control_action(const e2sm_ri
                           .new_values_of_attributes.ran_cfg_structure.o_nr_cell_du()
                           .administrative_state.to_string());
         }
-        CORO_AWAIT_VALUE(admin_resp, du_param_configurator.handle_cell_admin_state_request(admin_req, continuation_exec));
+        CORO_AWAIT_VALUE(admin_resp,
+                         du_param_configurator.handle_cell_admin_state_request(admin_req, continuation_exec));
         {
           nr_cell_du_result& result = results.back().back();
           if (admin_resp.result == odu::du_cell_admin_state_response::result_t::applied) {
-            result.accepted = true;
-            result.utc_ns   = utc_now_ns();
+            result.accepted         = true;
+            result.utc_ns           = utc_now_ns();
             const cell_ctrl_s& cell = std::get<ric_ctrl_msg_s>(req.request_ctrl_msg)
                                           .ctrl_msg_format.ctrl_msg_format2()
                                           .list_of_cells_ctrl[cell_idx];
             // The current values are those that the provider holds, with the state that the DU manager answered: the
             // provider may not have handled the notification of the new state yet.
             std::optional<o_nr_cell_du_s> after = current_nr_cell_du(cfg_provider, cell.cell_global_id);
-            result.current = after.has_value() ? *after
-                                               : cell.list_of_cfg_structures[struct_idx]
-                                                     .new_values_of_attributes.ran_cfg_structure.o_nr_cell_du();
+            result.current =
+                after.has_value()
+                    ? *after
+                    : cell.list_of_cfg_structures[struct_idx].new_values_of_attributes.ran_cfg_structure.o_nr_cell_du();
             set_admin_state(*result.current, admin_resp);
             logger.info("E2SM-CCC: O-NRCellDU administrativeState applied in {} us", admin_resp.duration.count());
           } else {
@@ -689,7 +690,7 @@ e2sm_ccc_control_o_nr_cell_du_executor::execute_ric_control_action(const e2sm_ri
             accepted.ran_cfg_structure_name   = requested.ran_cfg_structure_name;
             accepted.old_values_of_attributes = requested.old_values_of_attributes;
             accepted.current_values_of_attributes.ran_cfg_structure.set_o_nr_cell_du() = *result.current;
-            accepted.applied_timestamp_present                                        = true;
+            accepted.applied_timestamp_present                                         = true;
             const auto stamp = e2sm_ntp_timestamp(result.utc_ns);
             std::copy(stamp.begin(), stamp.end(), accepted.applied_timestamp.begin());
             cell_outcome.ran_cfg_structures_accepted_list.push_back(accepted);

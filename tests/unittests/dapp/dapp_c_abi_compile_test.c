@@ -1,5 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
+// SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 // SPDX-License-Identifier: BSD-3-Clause-Clear
+// SPDX-License-Identifier: BSD-3-Clause-Open-MPI
 
 #include "ocudu/dapp/abi/v1/module.h"
 #include "ocudu/dapp/use_cases/v1/channel_estimator.h"
@@ -14,11 +16,11 @@
 #include "ocudu/dapp/use_cases/v1/srs_isac.h"
 
 struct legacy_receiver_metrics_v1 {
-  uint32_t struct_size;
-  uint16_t abi_major;
-  uint16_t abi_minor;
+  uint32_t                  struct_size;
+  uint16_t                  abi_major;
+  uint16_t                  abi_minor;
   ocudu_dapp_tensor_view_v1 post_equalization_noise;
-  uint64_t reserved[4];
+  uint64_t                  reserved[4];
 };
 _Static_assert(offsetof(ocudu_dapp_receiver_metrics_v1, equalized_symbols) == sizeof(struct legacy_receiver_metrics_v1),
                "receiver symbol output must preserve the old metrics prefix");

@@ -1,9 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
+// SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 // SPDX-License-Identifier: BSD-3-Clause-Clear
-//
-// Random E3AP PDUs of every message of the shared grammar, within its bounds. Shared by the APER
-// tests, the Protobuf tests and the test that the two encodings carry the same protocol, so it
-// depends on no codec.
+// SPDX-License-Identifier: BSD-3-Clause-Open-MPI
 
 #pragma once
 
@@ -45,7 +43,7 @@ public:
     e3ap_pdu pdu;
     pdu.id = message_id();
     if (coin()) {
-      pdu.timestamp_ns = static_cast<int64_t>(range(1, 0x7FFFFFFFFFFFFFFFULL));
+      pdu.timestamp_ns = static_cast<int64_t>(range(1, 0x7fffffffffffffffULL));
     }
     switch (kind % nof_kinds()) {
       case 0:
@@ -129,12 +127,12 @@ private:
         return std::uniform_int_distribution<uint64_t>(low, high)(random);
     }
   }
-  bool               coin() { return random() % 2 == 0; }
-  uint16_t           u16() { return static_cast<uint16_t>(range(0, 65535)); }
-  uint64_t           u64() { return range(0, ~uint64_t{0}); }
-  uint16_t           id() { return static_cast<uint16_t>(range(1, 65535)); }
-  uint32_t           message_id() { return static_cast<uint32_t>(range(1, 0xFFFFFFFFULL)); }
-  e3ap_response_code code() { return coin() ? e3ap_response_code::positive : e3ap_response_code::negative; }
+  bool                      coin() { return random() % 2 == 0; }
+  uint16_t                  u16() { return static_cast<uint16_t>(range(0, 65535)); }
+  uint64_t                  u64() { return range(0, ~uint64_t{0}); }
+  uint16_t                  id() { return static_cast<uint16_t>(range(1, 65535)); }
+  uint32_t                  message_id() { return static_cast<uint32_t>(range(1, 0xffffffffULL)); }
+  e3ap_response_code        code() { return coin() ? e3ap_response_code::positive : e3ap_response_code::negative; }
   std::optional<e3ap_cause> cause()
   {
     if (coin()) {
@@ -209,9 +207,9 @@ private:
   {
     std::vector<uint32_t> arcs;
     arcs.push_back(static_cast<uint32_t>(range(0, 2)));
-    arcs.push_back(static_cast<uint32_t>(arcs[0] < 2 ? range(0, 39) : range(0, 0xFFFFFFFFULL - 80)));
+    arcs.push_back(static_cast<uint32_t>(arcs[0] < 2 ? range(0, 39) : range(0, 0xffffffffULL - 80)));
     for (std::size_t index = 0, count = range(0, 30); index != count; ++index) {
-      arcs.push_back(static_cast<uint32_t>(range(0, 0xFFFFFFFFULL)));
+      arcs.push_back(static_cast<uint32_t>(range(0, 0xffffffffULL)));
     }
     return arcs;
   }
@@ -398,7 +396,8 @@ private:
   e3ap_shared_region shared_region()
   {
     e3ap_shared_region region;
-    region.memory_domain  = static_cast<e3ap_memory_domain>(range(0, static_cast<uint64_t>(e3ap_memory_domain::shared_fd)));
+    region.memory_domain =
+        static_cast<e3ap_memory_domain>(range(0, static_cast<uint64_t>(e3ap_memory_domain::shared_fd)));
     region.region_name    = text(1, 64);
     region.region_bytes   = u64();
     region.header_bytes   = u16();
@@ -463,7 +462,7 @@ private:
           static_cast<e3ap_element_type>(range(0, static_cast<uint64_t>(e3ap_element_type::complex_fp32)));
     }
     for (std::size_t index = 0, rank = range(0, 8); index != rank; ++index) {
-      descriptor.dimensions.push_back(static_cast<uint32_t>(range(0, 0xFFFFFFFFULL)));
+      descriptor.dimensions.push_back(static_cast<uint32_t>(range(0, 0xffffffffULL)));
     }
     for (std::size_t index = 0, rank = range(0, 8); index != rank; ++index) {
       descriptor.byte_strides.push_back(u64());

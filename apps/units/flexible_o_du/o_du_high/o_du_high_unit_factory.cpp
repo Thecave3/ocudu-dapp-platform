@@ -325,11 +325,11 @@ o_du_high_unit ocudu::make_o_du_high_unit(const o_du_high_unit_config&       o_d
   std::shared_ptr<ran_functions::slice_policy_service> slice_policy = odu_hi_deps.slice_policy;
 
   // Create the O-DU high.
-  std::unique_ptr<odu::o_du_high> o_du_hi = odu::make_o_du_high(
-      odu::o_du_high_config{.du_hi              = std::move(du_hi_cfg),
-                            .e2ap_cfg           = create_e2ap_config(o_du_high_unit_cfg),
-                            .is_rt_mode_enabled = o_du_high_unit_cfg.fapi_cfg.is_rt_mode_enabled},
-      std::move(odu_hi_deps));
+  std::unique_ptr<odu::o_du_high> o_du_hi =
+      odu::make_o_du_high(odu::o_du_high_config{.du_hi              = std::move(du_hi_cfg),
+                                                .e2ap_cfg           = create_e2ap_config(o_du_high_unit_cfg),
+                                                .is_rt_mode_enabled = o_du_high_unit_cfg.fapi_cfg.is_rt_mode_enabled},
+                          std::move(odu_hi_deps));
   report_error_if_not(o_du_hi, "Invalid O-DU high");
 
   // Build the application unit commands.

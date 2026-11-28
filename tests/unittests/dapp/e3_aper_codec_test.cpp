@@ -1,5 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
+// SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 // SPDX-License-Identifier: BSD-3-Clause-Clear
+// SPDX-License-Identifier: BSD-3-Clause-Open-MPI
 
 #include "ocudu/dapp/e3/aper_codec.h"
 #include "ocudu/dapp/e3/embedded_agent.h"
@@ -45,12 +47,12 @@ TEST(dapp_e3_aper_codec, pusch_routing_request_round_trips_every_target_and_scop
   request.header.dry_run                     = true;
   request.action                             = pusch_routing_action::replace;
   identifier instance;
-  instance.bytes.front() = 0xA1;
+  instance.bytes.front() = 0xa1;
   instance.bytes.back()  = 0x05;
   request.default_target = pusch_route_target{pusch_route_target::kind::conventional, {}};
   request.entries        = {{std::nullopt, 0x4601, {pusch_route_target::kind::instance, instance}},
                             {uint16_t{3}, 0x4602, {pusch_route_target::kind::conventional, {}}},
-                            {uint16_t{0}, 0xFFEF, {}}};
+                            {uint16_t{0}, 0xffef, {}}};
   auto encoded           = aper_codec::encode(management_request{request});
   ASSERT_TRUE(encoded) << encoded.detail;
   auto decoded = aper_codec::decode_request(*encoded.value);
@@ -86,7 +88,7 @@ TEST(dapp_e3_aper_codec, a_full_pusch_route_table_fits_one_open_type_fragment)
   // Extension additions are open types; asn1tools (the Python client) cannot decode fragmented
   // open-type lengths, so the largest table must encode below 16 KiB in both directions.
   identifier instance;
-  instance.bytes.fill(0x5A);
+  instance.bytes.fill(0x5a);
   pusch_routing request;
   request.header.transaction_id.bytes.back() = 4;
   request.action                             = pusch_routing_action::replace;
@@ -139,8 +141,8 @@ TEST(dapp_e3_aper_codec, pusch_routing_rejects_values_outside_the_schema)
   request.action                             = pusch_routing_action::update;
   request.entries                            = {{std::nullopt, 0, {}}};
   EXPECT_FALSE(aper_codec::encode(management_request{request})) << "RNTI 0 is not a C-RNTI";
-  request.entries = {{std::nullopt, 0xFFF0, {}}};
-  EXPECT_FALSE(aper_codec::encode(management_request{request})) << "0xFFF0 is reserved";
+  request.entries = {{std::nullopt, 0xfff0, {}}};
+  EXPECT_FALSE(aper_codec::encode(management_request{request})) << "0xfff0 is reserved";
   request.entries.clear();
   for (uint16_t rnti = 1; rnti <= pusch_route_max_entries + 1; ++rnti) {
     request.entries.push_back({std::nullopt, rnti, {}});
@@ -604,8 +606,8 @@ TEST(dapp_e3_aper_codec, roundtrips_inventory_and_management_payloads)
   ric.identity                    = "address:addr=192.0.2.1";
   ric.associations_up             = 1;
   inventory_payload.peer_counters = {peer, ric};
-  response.payload = inventory_payload;
-  auto decoded     = aper_codec::decode_response(encode_response(response));
+  response.payload                = inventory_payload;
+  auto decoded                    = aper_codec::decode_response(encode_response(response));
   ASSERT_TRUE(decoded) << decoded.detail;
   const auto& decoded_payload   = std::get<inventory_result>(decoded.value->payload);
   const auto& decoded_inventory = decoded_payload.inventory;
@@ -918,7 +920,7 @@ TEST(dapp_e3_aper_codec, bounded_mutation_corpus_never_escapes_the_noexcept_deco
 
 TEST(dapp_e3_aper_codec, roundtrips_cell_info_and_dispatches_handover_and_gain_controls)
 {
-  auto               manager   = make_manager();
+  auto               manager = make_manager();
   embedded_agent     agent(*manager, 4, 16);
   auto               authority = std::make_shared<test_ran_control_handler>();
   management_service service(agent, {}, {}, authority);

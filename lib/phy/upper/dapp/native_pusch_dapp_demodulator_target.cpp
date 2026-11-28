@@ -1,7 +1,10 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
+// SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 // SPDX-License-Identifier: BSD-3-Clause-Clear
-#include "ocudu/phy/upper/dapp/pusch_dapp_demodulator.h"
+// SPDX-License-Identifier: BSD-3-Clause-Open-MPI
+// Portions of this file may implement 3GPP specifications, which may be subject to additional licensing requirements.
 #include "ocudu/dapp/runtime/native_hook_point.h"
+#include "ocudu/phy/upper/dapp/pusch_dapp_demodulator.h"
 #include <algorithm>
 
 using namespace ocudu;
@@ -59,7 +62,8 @@ public:
     return receiver && receiver->receiver_completion_required();
   }
 
-  bool set_receiver_control_context(uint32_t lane, std::shared_ptr<dapp::native_control_context> context) noexcept override
+  bool set_receiver_control_context(uint32_t                                      lane,
+                                    std::shared_ptr<dapp::native_control_context> context) noexcept override
   {
     return !receiver || receiver->set_control_context(lane, std::move(context));
   }
@@ -88,12 +92,11 @@ public:
                     : dapp::native_invocation_result{OCUDU_DAPP_BYPASS_V1, true};
   }
 
-  dapp::native_invocation_result
-  invoke_receiver_deferred(uint32_t lane,
-                           const ocudu_dapp_receiver_input_v1& input,
-                           ocudu_dapp_receiver_output_v1& output,
-                           dapp::native_receiver_ticket& ticket,
-                           std::shared_ptr<dapp::native_worker>& owner) noexcept override
+  dapp::native_invocation_result invoke_receiver_deferred(uint32_t                              lane,
+                                                          const ocudu_dapp_receiver_input_v1&   input,
+                                                          ocudu_dapp_receiver_output_v1&        output,
+                                                          dapp::native_receiver_ticket&         ticket,
+                                                          std::shared_ptr<dapp::native_worker>& owner) noexcept override
   {
     return receiver ? receiver->invoke_receiver_deferred(lane, input, output, ticket, owner)
                     : dapp::native_invocation_result{OCUDU_DAPP_BYPASS_V1, true};

@@ -1,5 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
+// SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 // SPDX-License-Identifier: BSD-3-Clause-Clear
+// SPDX-License-Identifier: BSD-3-Clause-Open-MPI
 
 #include "ran_events_function.h"
 #include "radio_clock.h"
@@ -294,17 +296,17 @@ private:
   /// Hands one snapshot of a cell to the subscriptions that want it. Called by the sampler without the mutex.
   void sample(unsigned cell, const slot_cell_control& control, uint64_t number) noexcept;
 
-  e3ap_ran_function_definition                    function;
-  std::array<tap, seams::nof_seams>               taps;
-  std::vector<ran_events_subscription*>           subscriptions;
+  e3ap_ran_function_definition          function;
+  std::array<tap, seams::nof_seams>     taps;
+  std::vector<ran_events_subscription*> subscriptions;
   /// Number of subscriptions to the slot snapshot stream. Touched by the worker of the agent only.
-  unsigned                snapshot_users{0};
+  unsigned snapshot_users{0};
   /// Region of the slot snapshots delivered by reference. It lives while a subscription uses it. Touched by the
   /// worker of the agent only.
   region_holders<e3_shared_region> snapshot_regions;
-  std::thread             sampler;
-  std::condition_variable sampler_wake;
-  bool                    sampler_stop{false};
+  std::thread                      sampler;
+  std::condition_variable          sampler_wake;
+  bool                             sampler_stop{false};
 };
 
 // ---------------------------------------------------------------------------
@@ -561,11 +563,10 @@ bool ran_events_subscription::drain_records(e3_indication_sink& sink, stream_sta
           record.header.cell = item.header.cell;
         }
         if ((item.header.flags & seams::seam_record_header::flag_has_slot) != 0) {
-          record.header.radio_time = owner.clock.at(
-              item.header.cell == seams::seam_point::none ? 0U : item.header.cell,
-              item.header.sfn,
-              item.header.slot,
-              item.header.numerology);
+          record.header.radio_time = owner.clock.at(item.header.cell == seams::seam_point::none ? 0U : item.header.cell,
+                                                    item.header.sfn,
+                                                    item.header.slot,
+                                                    item.header.numerology);
         }
         record.header.monotonic_ns = item.header.monotonic_ns;
         record.header.sequence     = item.header.sequence;
@@ -626,7 +627,7 @@ bool ran_events_subscription::drain_snapshots(e3_indication_sink& sink, stream_s
         snapshot = std::move(filtered);
       }
       ran_events_record record;
-      record.header.cell         = snapshot->cell_index;
+      record.header.cell = snapshot->cell_index;
       record.header.radio_time =
           owner.clock.at(snapshot->cell_index, snapshot->clock.slot, snapshot->clock.monotonic_ns);
       record.header.monotonic_ns = snapshot->clock.monotonic_ns;
@@ -645,8 +646,8 @@ bool ran_events_subscription::drain_snapshots(e3_indication_sink& sink, stream_s
 bool ran_events_subscription::drain(e3_indication_sink& sink) noexcept
 {
   for (auto& stream : streams) {
-    const bool more = stream.stream == ran_events_stream::slot_snapshot ? drain_snapshots(sink, stream)
-                                                                        : drain_records(sink, stream);
+    const bool more =
+        stream.stream == ran_events_stream::slot_snapshot ? drain_snapshots(sink, stream) : drain_records(sink, stream);
     if (!more) {
       return false;
     }
@@ -712,10 +713,9 @@ void ran_events_subscription::inherit_records(stream_state& stream, const stream
     }
     count = 1;
   }
-  const auto first = data.drop_policy == telemetry_drop_policy::coalesce_latest
-                         ? old.queue.end() - 1
-                         : old.queue.begin();
-  size_t     taken = 0;
+  const auto first =
+      data.drop_policy == telemetry_drop_policy::coalesce_latest ? old.queue.end() - 1 : old.queue.begin();
+  size_t taken = 0;
   try {
     stream.queue.insert(stream.queue.begin(), first, first + static_cast<std::ptrdiff_t>(count));
     taken = count;
@@ -858,8 +858,7 @@ e3_subscription_admission ran_events_function::admit(const e3_subscription_conte
       created->first_snapshot_count = now.slot_count;
     }
   } else if (has_snapshot) {
-    return refuse(e3ap_cause::invalid_request,
-                  "slot.snapshot is delivered on the slot grid and needs timeAlignment");
+    return refuse(e3ap_cause::invalid_request, "slot.snapshot is delivered on the slot grid and needs timeAlignment");
   }
   if (has_snapshot && context.regions != nullptr) {
     // The subscriptions by reference to the slot snapshot write their records into one region. The records of the
@@ -1074,8 +1073,8 @@ void ran_events_function::sampler_loop() noexcept
     // Sleep through the slots that nobody wants, and wake one slot ahead of the next wanted one.
     std::chrono::microseconds sleep = poll_period;
     if (idle_slots != INT64_MAX && idle_slots > 2) {
-      sleep = std::min<std::chrono::microseconds>(
-          longest_sleep, std::chrono::microseconds((idle_slots - 1) * (1000LL >> numerology)));
+      sleep = std::min<std::chrono::microseconds>(longest_sleep,
+                                                  std::chrono::microseconds((idle_slots - 1) * (1000LL >> numerology)));
     }
     lock.lock();
     sampler_wake.wait_for(lock, sleep, [this]() { return sampler_stop; });

@@ -1,5 +1,8 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
+// SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 // SPDX-License-Identifier: BSD-3-Clause-Clear
+// SPDX-License-Identifier: BSD-3-Clause-Open-MPI
+// Portions of this file may implement 3GPP specifications, which may be subject to additional licensing requirements.
 
 /// \file
 /// \brief Parity of a PUCCH detector dApp that reproduces OCUDU's receiver, served through the gNB adapter, with
@@ -285,7 +288,7 @@ void expect_parity(const std::string& module, uint32_t backend, bool map_results
   auto               factory       = create_pucch_dapp_processor_factory(make_ocudu_pucch_processor_factory(max_ports),
                                                      target,
                                                      make_uci_decoder_factory(),
-                                                     {.nof_lanes = 1, .map_results = map_results});
+                                                                         {.nof_lanes = 1, .map_results = map_results});
   ASSERT_NE(factory, nullptr);
   auto adapter = factory->create();
   auto ocudu   = ocudu_factory->create();

@@ -1,12 +1,15 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
+// SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 // SPDX-License-Identifier: BSD-3-Clause-Clear
+// SPDX-License-Identifier: BSD-3-Clause-Open-MPI
+// Portions of this file may implement 3GPP specifications, which may be subject to additional licensing requirements.
 
 #pragma once
 
 #include "upper_phy_dapp_data_router.h"
 #include "ocudu/dapp/e3/portable_data_store.h"
-#include "ocudu/dapp/sensing_slots.h"
 #include "ocudu/dapp/ipc/class_c_publication_encoder.h"
+#include "ocudu/dapp/sensing_slots.h"
 #include <memory>
 #include <string>
 

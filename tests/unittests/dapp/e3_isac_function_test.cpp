@@ -1,5 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
+// SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 // SPDX-License-Identifier: BSD-3-Clause-Clear
+// SPDX-License-Identifier: BSD-3-Clause-Open-MPI
 
 #include "fixtures/e3_test_peer.h"
 #include "fixtures/isac_test_source.h"
@@ -877,8 +879,8 @@ TEST(dapp_e3_isac_function, the_plan_of_a_grid_states_reserved_quiet_on_exactly_
   by_block.telemetry_id         = isac_product_power_spectrum;
   by_block.frequency_resolution = isac_frequency_resolution::resource_block;
   data.configs.push_back(by_block);
-  auto subscribed = peer.request_as<e3ap_subscription_response>(
-      bench.request(peer.dapp_id, {isac_product_power_spectrum}, data));
+  auto subscribed =
+      peer.request_as<e3ap_subscription_response>(bench.request(peer.dapp_id, {isac_product_power_spectrum}, data));
   ASSERT_TRUE(subscribed);
   ASSERT_EQ(subscribed->response_code, e3ap_response_code::positive) << subscribed->detail;
 
@@ -985,12 +987,12 @@ TEST(dapp_e3_isac_function, a_task_is_taken_up_as_far_ahead_of_the_air_as_the_sc
 
   // Thirteen slots ahead: the scheduler takes the window up eleven slots before the target, and from that slot on it
   // keeps the RBs free in the target slot, which it may allocate from then.
-  static constexpr unsigned lead = 13;
-  const slot_point_extended target = to_slot_point_extended(now.slot) + lead;
-  auto                      action = bench.quiet_window(peer.dapp_id, 10, 4);
-  action.target_time               = e3ap_time_target{e3ap_relative_slots{lead}};
-  action.validity_slots            = 5;
-  const uint32_t id                = bench.post(peer, action);
+  static constexpr unsigned lead          = 13;
+  const slot_point_extended target        = to_slot_point_extended(now.slot) + lead;
+  auto                      action        = bench.quiet_window(peer.dapp_id, 10, 4);
+  action.target_time                      = e3ap_time_target{e3ap_relative_slots{lead}};
+  action.validity_slots                   = 5;
+  const uint32_t                       id = bench.post(peer, action);
   std::optional<e3ap_control_response> response;
   for (unsigned i = 1; i != lead + 8; ++i) {
     bench.cell.run_slot();

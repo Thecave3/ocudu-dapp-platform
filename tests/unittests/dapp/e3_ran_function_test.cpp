@@ -1,5 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
+// SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 // SPDX-License-Identifier: BSD-3-Clause-Clear
+// SPDX-License-Identifier: BSD-3-Clause-Open-MPI
 
 #include "fixtures/e3_test_peer.h"
 #include "fixtures/sctp_support.h"
@@ -64,12 +66,12 @@ public:
           --owner.pending_indications;
           const std::vector<uint8_t> payload(owner.payload_bytes, 0xa5);
           e3_indication              indication;
-          e3ap_radio_time time;
-          time.frame            = 7;
-          time.slot             = 3;
-          time.slots_per_frame  = 20;
-          time.hyper_frame      = 2;
-          time.cell             = 1;
+          e3ap_radio_time            time;
+          time.frame              = 7;
+          time.slot               = 3;
+          time.slots_per_frame    = 20;
+          time.hyper_frame        = 2;
+          time.cell               = 1;
           indication.telemetry_id = 1;
           indication.payload      = payload;
           indication.radio_time   = time;
@@ -495,12 +497,12 @@ TEST(dapp_e3_ran_function, the_agent_numbers_the_indications_of_a_stream_through
 TEST(dapp_e3_ran_function, phy_data_indications_carry_the_slot_of_the_record_and_its_utc_once_the_clock_runs)
 {
   OCUDU_SKIP_WITHOUT_SCTP();
-  auto plane               = create_slot_control_plane();
-  auto store               = make_test_store();
-  auto config              = server_config();
-  config.slot_control      = plane;
-  config.cell_ids          = {0};
-  config.streams           = default_telemetry_streams();
+  auto plane          = create_slot_control_plane();
+  auto store          = make_test_store();
+  auto config         = server_config();
+  config.slot_control = plane;
+  config.cell_ids     = {0};
+  config.streams      = default_telemetry_streams();
   for (auto& stream : config.streams) {
     stream.minimum_interval_us.reset();
     stream.hard_floor_interval_us.reset();
@@ -646,7 +648,7 @@ TEST(dapp_e3_ran_function, a_control_completed_later_is_answered_once_with_its_a
   EXPECT_EQ(b.created.server->metrics().control_responses_sent, 2U);
 
   // A missed target: negative, cause targetTimeMissed, with the slot seen.
-  action.request_ack = false;
+  action.request_ack  = false;
   const uint32_t late = peer.post(action);
   ASSERT_NE(late, 0U);
   e3ap_radio_time seen = target;

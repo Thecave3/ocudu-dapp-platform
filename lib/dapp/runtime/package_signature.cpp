@@ -1,5 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
+// SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 // SPDX-License-Identifier: BSD-3-Clause-Clear
+// SPDX-License-Identifier: BSD-3-Clause-Open-MPI
 
 #include "ocudu/dapp/runtime/package_signature.h"
 #include "bounded_json.h"
@@ -80,7 +82,7 @@ read_result read_secure_file(const std::filesystem::path&                path,
   if (path.empty() || path.native().size() > maximum_path || path.lexically_normal() != path) {
     return {read_status::error, {}, "path is empty, too long, or not normalized"};
   }
-  struct stat link_status {};
+  struct stat link_status{};
   if (::lstat(path.c_str(), &link_status) != 0) {
     if (missing_allowed && errno == ENOENT) {
       return {read_status::missing, {}, {}};
@@ -94,7 +96,7 @@ read_result read_secure_file(const std::filesystem::path&                path,
   if (descriptor.value < 0) {
     return {read_status::error, {}, std::string("unable to open file: ") + std::strerror(errno)};
   }
-  struct stat status {};
+  struct stat status{};
   if (::fstat(descriptor.value, &status) != 0 || !S_ISREG(status.st_mode) || status.st_size <= 0 ||
       static_cast<uint64_t>(status.st_size) > maximum_bytes || (status.st_uid != ::geteuid() && status.st_uid != 0) ||
       (status.st_mode & (S_IWGRP | S_IWOTH)) != 0) {

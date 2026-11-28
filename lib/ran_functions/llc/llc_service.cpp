@@ -327,10 +327,8 @@ private:
     llc_service_impl* owner = nullptr;
   };
 
-  refusal parse(parsed_request&             parsed,
-                std::string&                detail,
-                const subscription_request& request,
-                bool                        trigger_only) const;
+  refusal
+  parse(parsed_request& parsed, std::string& detail, const subscription_request& request, bool trigger_only) const;
   refusal parse_ue_info(ue_filter& filter, std::string& detail, const event_trigger_ue_info_s& info) const;
 
   cell_state* find_cell(du_cell_index_t cell_index) noexcept
@@ -429,28 +427,28 @@ private:
   /// Serializes the subscriptions and their removal, which arm and disarm the seams.
   std::mutex admin_mutex;
   /// Protects everything below. The sinks are called with it, thus a removed subscription is not called again.
-  mutable std::mutex                       mutex;
-  std::condition_variable                  wake;
-  bool                                     stopping = false;
+  mutable std::mutex      mutex;
+  std::condition_variable wake;
+  bool                    stopping = false;
   /// Number of changes of the set of streams, for the worker to notice them.
-  uint64_t generation = 0;
-  std::vector<std::unique_ptr<stream>>     streams;
-  ue_id_resolver*                          resolver = nullptr;
+  uint64_t                                  generation = 0;
+  std::vector<std::unique_ptr<stream>>      streams;
+  ue_id_resolver*                           resolver = nullptr;
   std::unordered_map<uint16_t, ue_identity> ue_ids;
   std::unordered_map<uint32_t, hol_entry>   hol;
   std::unordered_map<uint64_t, pdcp_entry>  pdcp;
   seams::bearer_identity_map                bearers;
-  std::deque<queued_csi>                   csi_queue;
+  std::deque<queued_csi>                    csi_queue;
   std::deque<queued_srs>                    srs_queue;
   /// DU UE index of each C-RNTI of a cell, from seam ue.identity, keyed by cell and C-RNTI.
-  std::unordered_map<uint32_t, uint16_t>   rnti_ues;
-  service_stats                            counters;
+  std::unordered_map<uint32_t, uint16_t> rnti_ues;
+  service_stats                          counters;
   /// Nanoseconds to add to the monotonic clock to obtain UTC.
-  int64_t utc_offset_ns = 0;
+  int64_t                                     utc_offset_ns = 0;
   std::unique_ptr<slot_lower_layers_snapshot> snapshot;
 
   /// Users of the seams. Touched with the administration mutex.
-  unsigned csi_users = 0;
+  unsigned csi_users  = 0;
   unsigned srs_users  = 0;
   unsigned rlc_users  = 0;
   unsigned pdcp_users = 0;
@@ -458,8 +456,8 @@ private:
   srs_tap  srs_seam_tap;
   /// Tap of seam ue.identity, armed for the life of the core so that the UEs of the DU are known to the SRS copies.
   identity_tap ue_identity_seam_tap;
-  rlc_tap  rlc_seam_tap;
-  pdcp_tap pdcp_seam_tap;
+  rlc_tap      rlc_seam_tap;
+  pdcp_tap     pdcp_seam_tap;
   /// Tap of seam bearer.identity, armed for the life of the core so that the DRBs set up before a subscription are
   /// known to it.
   pdcp_tap identity_seam_tap;
@@ -538,8 +536,7 @@ refusal llc_service_impl::parse(parsed_request&             parsed,
                                 const subscription_request& request,
                                 bool                        trigger_only) const
 {
-  if (request.cell.has_value() and
-      std::none_of(cells.begin(), cells.end(), [&request](const cell_state& cell) {
+  if (request.cell.has_value() and std::none_of(cells.begin(), cells.end(), [&request](const cell_state& cell) {
         return cell.cfg.cell_index == *request.cell;
       })) {
     detail = "the request names a cell that the DU does not serve";
@@ -703,10 +700,10 @@ admission llc_service_impl::subscribe(const subscription_request& request, repor
   // The subscription is declared before the lock that its destructor takes when the request fails.
   auto created           = std::make_unique<subscription_impl>(*this, sink);
   created->report_style_ = parsed.style;
-  const bool wants_rlc =
-      std::find(parsed.measurements.begin(), parsed.measurements.end(), lower_layers_meas_type_e::dl_rlc_buffer_status) !=
-      parsed.measurements.end();
-  const bool wants_pdcp = std::find(parsed.measurements.begin(),
+  const bool wants_rlc   = std::find(parsed.measurements.begin(),
+                                   parsed.measurements.end(),
+                                   lower_layers_meas_type_e::dl_rlc_buffer_status) != parsed.measurements.end();
+  const bool wants_pdcp  = std::find(parsed.measurements.begin(),
                                     parsed.measurements.end(),
                                     lower_layers_meas_type_e::dl_pdcp_buffer_status) != parsed.measurements.end();
   {
@@ -776,15 +773,13 @@ admission llc_service_impl::subscribe(const subscription_request& request, repor
           continue;
         }
         // A millisecond holds two to the power of the numerology slots.
-        const uint32_t every = parsed.style != report_style::measurements
-                                   ? 0
-                                   : parsed.alignment.has_value()
-                                         ? parsed.alignment->every_n_slots
-                                         : parsed.period_ms << to_numerology_value(cell.cfg.scs);
+        const uint32_t    every = parsed.style != report_style::measurements ? 0
+                                  : parsed.alignment.has_value()             ? parsed.alignment->every_n_slots
+                                                                 : parsed.period_ms << to_numerology_value(cell.cfg.scs);
         const uint32_t    phase = parsed.alignment.has_value() ? parsed.alignment->phase : 0;
         const std::string key   = std::to_string(static_cast<unsigned>(cell.cfg.cell_index)) + "/" +
-                                  std::to_string(every) + "+" + std::to_string(phase) + "/" + parsed.key;
-        stream*           found = nullptr;
+                                std::to_string(every) + "+" + std::to_string(phase) + "/" + parsed.key;
+        stream* found = nullptr;
         for (auto& candidate : streams) {
           if (candidate->key == key) {
             found = candidate.get();
@@ -1164,9 +1159,9 @@ asn1::e2sm::ue_id_c llc_service_impl::make_ue_id(const cell_state& cell, uint64_
   ue_id.set(asn1::e2sm::ue_id_c::types::gnb_du_ue_id);
   ue_id.gnb_du_ue_id().gnb_cu_ue_f1ap_id = id;
   if (config.ue_id_with_cell_rnti) {
-    auto* cell_rnti           = new asn1::e2sm::cell_rnti_s();
-    cell_rnti->c_rnti         = rnti;
-    cell_rnti->cell_global_id = cell.cgi;
+    auto* cell_rnti                = new asn1::e2sm::cell_rnti_s();
+    cell_rnti->c_rnti              = rnti;
+    cell_rnti->cell_global_id      = cell.cgi;
     ue_id.gnb_du_ue_id().cell_rnti = asn1::copy_ptr<asn1::e2sm::cell_rnti_s>(cell_rnti);
   }
   return ue_id;
@@ -1270,9 +1265,7 @@ void llc_service_impl::deliver(stream& target, const report& indication) noexcep
   }
 }
 
-void llc_service_impl::collect(stream&                           target,
-                               const cell_state&                 cell,
-                               const slot_lower_layers_snapshot& snap) noexcept
+void llc_service_impl::collect(stream& target, const cell_state& cell, const slot_lower_layers_snapshot& snap) noexcept
 {
   ++counters.nof_collections;
   try {
@@ -1286,9 +1279,9 @@ void llc_service_impl::collect(stream&                           target,
     const bool wants_pdcp = wants(lower_layers_meas_type_e::dl_pdcp_buffer_status);
     const bool wants_harq = wants(lower_layers_meas_type_e::dl_harq_statistics);
 
-    std::vector<dl_rlc_ue_ids_item_s>                    rlc;
-    std::vector<dl_harq_ue_id_item_s>                    harq;
-    std::unordered_map<uint16_t, stream::harq_base>      seen;
+    std::vector<dl_rlc_ue_ids_item_s>               rlc;
+    std::vector<dl_harq_ue_id_item_s>               harq;
+    std::unordered_map<uint16_t, stream::harq_base> seen;
     for (unsigned i = 0; i != snap.nof_ues; ++i) {
       const slot_lower_layers_ue& ue = snap.ues[i];
       if (wants_harq) {
@@ -1339,8 +1332,8 @@ void llc_service_impl::collect(stream&                           target,
             ++counters.nof_unknown_hol;
             age = 0;
           }
-          const uint64_t budget = static_cast<uint64_t>(lc.pdb_ms) * 2U;
-          const uint64_t ttl    = budget > *age ? budget - *age : 0;
+          const uint64_t           budget = static_cast<uint64_t>(lc.pdb_ms) * 2U;
+          const uint64_t           ttl    = budget > *age ? budget - *age : 0;
           dl_rlc_ue_bearers_item_s bearer;
           bearer.lc_id                   = lc.lcid;
           bearer.dl_rlc_buffer_occupancy = lc.pending_bytes;
@@ -1733,8 +1726,8 @@ void llc_service_impl::process_csi() noexcept
             continue;
           }
           e2sm_llc_ind_msg_s message;
-          auto&              format1 = message.ric_ind_msg_formats.emplace<e2sm_llc_ind_msg_format1_s>();
-          format1.slot_time_stamp    = stamp;
+          auto&              format1     = message.ric_ind_msg_formats.emplace<e2sm_llc_ind_msg_format1_s>();
+          format1.slot_time_stamp        = stamp;
           format1.lower_layers_info_type = std::move(copies);
           e2sm_llc_ind_hdr_s header;
           header.ric_event_trigger_condition_id = condition.id;
@@ -1775,8 +1768,8 @@ llc_service_impl::llc_service_impl(service_config config_) : config(std::move(co
     cell.cgi.nr_cgi().nr_cell_id.from_number(cfg.nci);
     cells.push_back(std::move(cell));
   }
-  snapshot              = std::make_unique<slot_lower_layers_snapshot>();
-  csi_seam_tap.owner      = this;
+  snapshot                   = std::make_unique<slot_lower_layers_snapshot>();
+  csi_seam_tap.owner         = this;
   srs_seam_tap.owner         = this;
   ue_identity_seam_tap.owner = this;
   // [Implementation-defined] UEs come and go at signalling rate.
@@ -1896,7 +1889,7 @@ std::array<uint8_t, 8> ocudu::llc::to_ntp_timestamp(uint64_t utc_ns) noexcept
 {
   // Seconds between 1900-01-01, the prime epoch of NTP, and 1970-01-01.
   constexpr uint64_t ntp_unix_offset_s = 2208988800ULL;
-  const uint64_t     seconds          = utc_ns / 1'000'000'000ULL + ntp_unix_offset_s;
+  const uint64_t     seconds           = utc_ns / 1'000'000'000ULL + ntp_unix_offset_s;
   // The fraction counts units of 2^-32 s.
   const uint64_t         fraction = ((utc_ns % 1'000'000'000ULL) << 32U) / 1'000'000'000ULL;
   std::array<uint8_t, 8> out{};

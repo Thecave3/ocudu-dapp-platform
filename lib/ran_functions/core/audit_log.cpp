@@ -195,10 +195,10 @@ private:
                     queue;
   std::atomic<bool> started{false};
   /// Set at the exit of the process. Guarded by \c write_mutex.
-  bool                     exiting = false;
-  std::mutex               start_mutex;
-  mutable std::mutex       write_mutex;
-  std::thread              writer;
+  bool               exiting = false;
+  std::mutex         start_mutex;
+  mutable std::mutex write_mutex;
+  std::thread        writer;
   /// Guarded by \c write_mutex.
   ocudulog::basic_logger*  logger = nullptr;
   std::deque<audit_record> last;

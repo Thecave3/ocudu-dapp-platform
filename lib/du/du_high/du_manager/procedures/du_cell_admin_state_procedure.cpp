@@ -37,9 +37,8 @@ void du_cell_admin_state_procedure::operator()(coro_context<async_task<du_cell_a
 
   cell_index = cell_mng.get_cell_index(request.nr_cgi);
   if (cell_index == INVALID_DU_CELL_INDEX) {
-    proc_logger.log_proc_failure("no cell with NR-CGI plmn={} nci={:#x}",
-                                 request.nr_cgi.plmn_id.to_string(),
-                                 request.nr_cgi.nci.value());
+    proc_logger.log_proc_failure(
+        "no cell with NR-CGI plmn={} nci={:#x}", request.nr_cgi.plmn_id.to_string(), request.nr_cgi.nci.value());
     CORO_EARLY_RETURN(make_response(result_t::no_such_cell));
   }
 
@@ -83,8 +82,12 @@ void du_cell_admin_state_procedure::operator()(coro_context<async_task<du_cell_a
     if (cell_mng.get_cell_state(cell_index) != du_cell_context::state_t::inactive) {
       // The cell stop procedure drains a running cell only, so a cell that is shutting down runs again for the drain.
       cell_mng.resume_accepting_ues(cell_index);
-      CORO_AWAIT(launch_async<du_cell_stop_procedure>(
-          ue_mng, cell_mng, du_params, cell_index, du_cell_stop_procedure::ue_removal_mode::trigger_f1_ue_release_request));
+      CORO_AWAIT(
+          launch_async<du_cell_stop_procedure>(ue_mng,
+                                               cell_mng,
+                                               du_params,
+                                               cell_index,
+                                               du_cell_stop_procedure::ue_removal_mode::trigger_f1_ue_release_request));
       metrics.handle_cell_stop(cell_index);
       CORO_AWAIT_VALUE(f1_resp, notify_cu(false, false));
     }
@@ -122,7 +125,7 @@ du_cell_admin_state_response du_cell_admin_state_procedure::make_response(result
   }
   const du_cell_context::state_t state = cell_mng.get_cell_state(cell_index);
   resp.active                          = state != du_cell_context::state_t::inactive;
-  resp.state = cell_mng.get_admin_state(cell_index).value_or(resp.active ? du_cell_admin_state::unlocked
-                                                                         : du_cell_admin_state::locked);
+  resp.state                           = cell_mng.get_admin_state(cell_index)
+                   .value_or(resp.active ? du_cell_admin_state::unlocked : du_cell_admin_state::locked);
   return resp;
 }

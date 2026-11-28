@@ -105,7 +105,7 @@ public:
   double get_decoding_bler() const
   {
     const auto processed = count.load(std::memory_order_relaxed);
-    const auto total = processed - std::min(processed, software_discards.load(std::memory_order_relaxed));
+    const auto total     = processed - std::min(processed, software_discards.load(std::memory_order_relaxed));
     return total ? static_cast<double>(total - std::min(total, sum_crc_ok.load(std::memory_order_relaxed))) / total : 0;
   }
 

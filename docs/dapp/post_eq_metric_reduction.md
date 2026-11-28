@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc. -->
+<!-- SPDX-License-Identifier: BSD-3-Clause-Clear -->
+
 # CUDA dApp post-equalization metric reduction
 
 The inline and deferred PUSCH dApp reporting paths now enqueue

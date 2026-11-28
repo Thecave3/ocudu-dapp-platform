@@ -1,5 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
+// SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 // SPDX-License-Identifier: BSD-3-Clause-Clear
+// SPDX-License-Identifier: BSD-3-Clause-Open-MPI
 
 #pragma once
 
@@ -40,34 +42,34 @@ inline constexpr uint16_t ran_events_snapshot_region_rows = 64;
 
 /// Telemetry identifiers of RAN function 17. The values are stable.
 enum class ran_events_stream : uint16_t {
-  ue_identity      = 1,
-  fapi_dl_tti      = 2,
-  fapi_ul_tti      = 3,
-  fapi_ul_dci      = 4,
-  fapi_tx_data     = 5,
-  fapi_crc         = 6,
-  fapi_uci         = 7,
-  fapi_srs         = 8,
-  fapi_rach        = 9,
-  fapi_rx_data     = 10,
-  slice_allocation = 11,
-  seam_stats       = 12,
-  slot_snapshot    = 13,
-  sched_input      = 14,
-  sched_harq       = 15,
-  ue_lifecycle     = 16,
-  rrc_procedure    = 17,
-  ngap_procedure   = 18,
-  e1ap_bearer      = 19,
-  msg_copy         = 20,
-  pdcp_dl          = 21,
-  pdcp_ul          = 22,
-  rlc_dl           = 23,
-  rlc_ul           = 24,
-  pdcp_event       = 25,
-  rlc_event        = 26,
-  bearer_identity  = 27,
-  slot_clock       = 28,
+  ue_identity          = 1,
+  fapi_dl_tti          = 2,
+  fapi_ul_tti          = 3,
+  fapi_ul_dci          = 4,
+  fapi_tx_data         = 5,
+  fapi_crc             = 6,
+  fapi_uci             = 7,
+  fapi_srs             = 8,
+  fapi_rach            = 9,
+  fapi_rx_data         = 10,
+  slice_allocation     = 11,
+  seam_stats           = 12,
+  slot_snapshot        = 13,
+  sched_input          = 14,
+  sched_harq           = 15,
+  ue_lifecycle         = 16,
+  rrc_procedure        = 17,
+  ngap_procedure       = 18,
+  e1ap_bearer          = 19,
+  msg_copy             = 20,
+  pdcp_dl              = 21,
+  pdcp_ul              = 22,
+  rlc_dl               = 23,
+  rlc_ul               = 24,
+  pdcp_event           = 25,
+  rlc_event            = 26,
+  bearer_identity      = 27,
+  slot_clock           = 28,
   slot_control_applied = 29
 };
 

@@ -1,5 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc
+// SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 // SPDX-License-Identifier: BSD-3-Clause-Open-MPI
+// Portions of this file may implement 3GPP specifications, which may be subject to additional licensing requirements.
 
 #include "pusch_demodulation_metrics.h"
 #include "pusch_equalized_metrics.h"
@@ -163,27 +165,29 @@ TEST(pusch_metric_provenance, post_eq_accumulator_rejects_invalid_measurements)
 TEST(pusch_metric_provenance, inline_common_pilots_never_invent_post_eq_or_evm)
 {
   const auto raw = make_pusch_e2e_demodulation_stats(27, 12, -23, -25, 1e-6F, 81, .01F);
-  for (bool completion : {false, true}) for (bool pilots : {false, true}) for (bool post_eq : {false, true})
-  for (bool evm : {false, true}) {
-    const auto stats = select_pusch_inline_demodulation_stats(raw, completion, pilots, post_eq, evm);
-    EXPECT_EQ(stats.channel_estimator_sinr_dB.has_value(), completion && pilots);
-    EXPECT_EQ(stats.sinr_dB.has_value(), completion && post_eq);
-    EXPECT_EQ(stats.epre_dB.has_value(), completion && pilots);
-    EXPECT_EQ(stats.rsrp_dB.has_value(), completion && pilots);
-    EXPECT_EQ(stats.time_alignment_s.has_value(), completion && pilots);
-    EXPECT_EQ(stats.cfo_Hz.has_value(), completion && pilots);
-    EXPECT_EQ(stats.evm.has_value(), completion && evm);
-    for (bool provisional : {false, true}) {
-      const auto pilot_report = report(sinr_type::channel_estimator, stats, provisional);
-      const auto data_report = report(sinr_type::post_equalization, stats, provisional);
-      EXPECT_EQ(pilot_report.csi.get_sinr_dB().has_value(), completion && pilots);
-      EXPECT_EQ(data_report.csi.get_sinr_dB().has_value(), completion && post_eq);
-      if (completion && pilots) {
-        EXPECT_FLOAT_EQ(*pilot_report.csi.get_sinr_dB(), 12);
-      }
-      if (completion && post_eq) {
-        EXPECT_FLOAT_EQ(*data_report.csi.get_sinr_dB(), 27);
-      }
-    }
-  }
+  for (bool completion : {false, true})
+    for (bool pilots : {false, true})
+      for (bool post_eq : {false, true})
+        for (bool evm : {false, true}) {
+          const auto stats = select_pusch_inline_demodulation_stats(raw, completion, pilots, post_eq, evm);
+          EXPECT_EQ(stats.channel_estimator_sinr_dB.has_value(), completion && pilots);
+          EXPECT_EQ(stats.sinr_dB.has_value(), completion && post_eq);
+          EXPECT_EQ(stats.epre_dB.has_value(), completion && pilots);
+          EXPECT_EQ(stats.rsrp_dB.has_value(), completion && pilots);
+          EXPECT_EQ(stats.time_alignment_s.has_value(), completion && pilots);
+          EXPECT_EQ(stats.cfo_Hz.has_value(), completion && pilots);
+          EXPECT_EQ(stats.evm.has_value(), completion && evm);
+          for (bool provisional : {false, true}) {
+            const auto pilot_report = report(sinr_type::channel_estimator, stats, provisional);
+            const auto data_report  = report(sinr_type::post_equalization, stats, provisional);
+            EXPECT_EQ(pilot_report.csi.get_sinr_dB().has_value(), completion && pilots);
+            EXPECT_EQ(data_report.csi.get_sinr_dB().has_value(), completion && post_eq);
+            if (completion && pilots) {
+              EXPECT_FLOAT_EQ(*pilot_report.csi.get_sinr_dB(), 12);
+            }
+            if (completion && post_eq) {
+              EXPECT_FLOAT_EQ(*data_report.csi.get_sinr_dB(), 27);
+            }
+          }
+        }
 }

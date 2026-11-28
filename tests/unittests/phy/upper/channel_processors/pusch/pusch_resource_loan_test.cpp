@@ -1,5 +1,8 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
+// SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 // SPDX-License-Identifier: BSD-3-Clause-Clear
+// SPDX-License-Identifier: BSD-3-Clause-Open-MPI
+// Portions of this file may implement 3GPP specifications, which may be subject to additional licensing requirements.
 #include "../../signal_processors/pusch/dmrs_pusch_estimator_test_doubles.h"
 #include "../../upper_phy_rx_results_notifier_test_doubles.h"
 #include "../uci/uci_decoder_test_doubles.h"
@@ -161,8 +164,8 @@ TEST(pusch_resource_loan, rejects_missing_slot_or_dependency_ownership_without_c
   pooled_pusch_resource_provider<pool_type> provider(f.pool, entry, unowned);
   EXPECT_FALSE(provider.acquire());
   EXPECT_TRUE(entry.unique());
-  fixture other;
-  auto& owned_notifier = other.start();
+  fixture                                   other;
+  auto&                                     owned_notifier = other.start();
   pooled_pusch_resource_provider<pool_type> mismatched(other.pool, entry, owned_notifier);
   EXPECT_FALSE(mismatched.acquire());
   EXPECT_TRUE(entry.unique());

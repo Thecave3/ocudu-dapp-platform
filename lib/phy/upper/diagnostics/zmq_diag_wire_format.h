@@ -1,5 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (C) 2021-2026 Software Radio Systems Limited
+// SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 // SPDX-License-Identifier: BSD-3-Clause-Open-MPI
+// Portions of this file may implement 3GPP specifications, which may be subject to additional licensing requirements.
 
 /// \file
 /// \brief Stable ZMQ diagnostic wire schema and serializers.
@@ -64,7 +66,7 @@ std::size_t serialize_zmq_diag_srs_channel(flatbuffers::FlatBufferBuilder& build
 ///
 /// The builder is cleared before use. Returns the number of bytes available in
 /// builder.GetBufferPointer(), or zero if the event cannot be serialized.
-std::size_t serialize_zmq_diag_pusch_dmrs_channel(flatbuffers::FlatBufferBuilder&       builder,
+std::size_t serialize_zmq_diag_pusch_dmrs_channel(flatbuffers::FlatBufferBuilder&      builder,
                                                   const pusch_dmrs_channel_diagnostic& event);
 
 } // namespace ocudu

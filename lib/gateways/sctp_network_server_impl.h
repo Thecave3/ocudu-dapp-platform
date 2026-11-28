@@ -110,10 +110,8 @@ private:
   /// \brief Takes a part of a message that \c sctp_recvmsg() returned.
   /// \return True if the part completes a message that the reassembler holds, false if the message is not complete
   /// or was dropped for its length.
-  bool reassemble(sctp_message_reassembler&     reassembler,
-                  int                           rx_bytes,
-                  const struct sctp_sndrcvinfo& sri,
-                  int                           msg_flags);
+  bool
+  reassemble(sctp_message_reassembler& reassembler, int rx_bytes, const struct sctp_sndrcvinfo& sri, int msg_flags);
 
   void handle_data(int assoc_id, span<const uint8_t> payload);
   void handle_notification(span<const uint8_t> payload,

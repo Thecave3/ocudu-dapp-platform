@@ -1,5 +1,8 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
+// SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 // SPDX-License-Identifier: BSD-3-Clause-Clear
+// SPDX-License-Identifier: BSD-3-Clause-Open-MPI
+// Portions of this file may implement 3GPP specifications, which may be subject to additional licensing requirements.
 
 #include "ocudu/phy/upper/dapp/pusch_dapp_demodulator.h"
 #include "../signal_processors/dmrs_helper.h"
@@ -175,7 +178,7 @@ public:
                   const dmrs_pusch_estimator_results& est_results,
                   const configuration&                config) override
   {
-    last_delegated = true;
+    last_delegated         = true;
     captured_symbols_valid = false;
     // One route per grant: every helper of this grant uses the routed view (the stock-receiver and
     // channel-estimator views are inactive, so those grants take the conventional demodulator).
@@ -223,9 +226,9 @@ public:
   void                    disable_resident_mode() override { fallback->disable_resident_mode(); }
   bool                    is_resident_mode_enabled() const override { return fallback->is_resident_mode_enabled(); }
   resident_softbit_buffer get_resident_softbits() const override { return fallback->get_resident_softbits(); }
-  bool                used_host_codeword_fallback() const override { return fallback->used_host_codeword_fallback(); }
-  bool                used_device_grid() const override { return last_delegated && fallback->used_device_grid(); }
-  bool                used_owned_device_grid() const override { return last_delegated && fallback->used_owned_device_grid(); }
+  bool used_host_codeword_fallback() const override { return fallback->used_host_codeword_fallback(); }
+  bool used_device_grid() const override { return last_delegated && fallback->used_device_grid(); }
+  bool used_owned_device_grid() const override { return last_delegated && fallback->used_owned_device_grid(); }
   resident_uci_buffer get_resident_uci() const override { return fallback->get_resident_uci(); }
   void                finalize_resident_uci() override { fallback->finalize_resident_uci(); }
   float               get_last_grid_staging_us() const override { return fallback->get_last_grid_staging_us(); }
@@ -255,7 +258,7 @@ public:
   }
   void disable_symbol_capture() override
   {
-    capture_symbols = false;
+    capture_symbols        = false;
     captured_symbols_valid = false;
     fallback->disable_symbol_capture();
   }
@@ -354,29 +357,29 @@ private:
     const uint32_t worker_id       = grant_target->worker_id(lane, mode);
     const uint64_t allocation_base = (static_cast<uint64_t>(worker_id) + 1U) << 8U;
 
-    pusch_metadata                                = {};
-    pusch_metadata.struct_size                    = sizeof(pusch_metadata);
-    pusch_metadata.abi_major                      = OCUDU_DAPP_ABI_MAJOR_V1;
-    pusch_metadata.abi_minor                      = OCUDU_DAPP_ABI_MINOR_V1;
-    pusch_metadata.nof_rx_ports                   = nof_rx_ports;
-    pusch_metadata.nof_layers                     = 1;
-    pusch_metadata.modulation                     = to_dapp_modulation(config.modulation);
-    pusch_metadata.start_symbol                   = first_symbol;
-    pusch_metadata.nof_symbols                    = nof_symbols;
-    pusch_metadata.start_subcarrier               = first_subcarrier;
-    pusch_metadata.nof_subcarriers                = nof_subcarriers;
-    pusch_metadata.noise_variance_floor           = limits.noise_variance_floor;
-    pusch_metadata.flags                          = OCUDU_DAPP_PUSCH_DATA_RE_SELECTION_COMPLETE_V1;
+    pusch_metadata                      = {};
+    pusch_metadata.struct_size          = sizeof(pusch_metadata);
+    pusch_metadata.abi_major            = OCUDU_DAPP_ABI_MAJOR_V1;
+    pusch_metadata.abi_minor            = OCUDU_DAPP_ABI_MINOR_V1;
+    pusch_metadata.nof_rx_ports         = nof_rx_ports;
+    pusch_metadata.nof_layers           = 1;
+    pusch_metadata.modulation           = to_dapp_modulation(config.modulation);
+    pusch_metadata.start_symbol         = first_symbol;
+    pusch_metadata.nof_symbols          = nof_symbols;
+    pusch_metadata.start_subcarrier     = first_subcarrier;
+    pusch_metadata.nof_subcarriers      = nof_subcarriers;
+    pusch_metadata.noise_variance_floor = limits.noise_variance_floor;
+    pusch_metadata.flags                = OCUDU_DAPP_PUSCH_DATA_RE_SELECTION_COMPLETE_V1;
     pusch_metadata.reserved[OCUDU_DAPP_PUSCH_RESERVED_SUBCARRIER_SPACING_HZ_V1] =
         static_cast<uint64_t>(scs_to_khz(config.slot.scs())) * 1000U;
     pusch_metadata.reserved[OCUDU_DAPP_PUSCH_RESERVED_GRID_NOF_SUBCARRIERS_V1] = grid.get_nof_subc();
     pusch_metadata.reserved[OCUDU_DAPP_PUSCH_RESERVED_RNTI_V1]                 = to_underlying(config.rnti);
-    pusch_metadata.data_re_mask                   = make_host_tensor(data_mask.data(),
+    pusch_metadata.data_re_mask                                                = make_host_tensor(data_mask.data(),
                                                    OCUDU_DAPP_ELEMENT_U8_V1,
                                                    OCUDU_DAPP_ACCESS_READ_V1,
                                                    allocation_base + 2,
                                                    generation,
-                                                                     {nof_symbols, nof_subcarriers});
+                                                                                                  {nof_symbols, nof_subcarriers});
     pusch_metadata.data_re_mask.layout_id         = OCUDU_DAPP_LAYOUT_PUSCH_DATA_RE_MASK_U8_V1;
     pusch_metadata.data_re_mask.layout_version    = 1;
     pusch_metadata.data_re_indices                = make_host_tensor(data_re_indices.data(),
@@ -584,17 +587,20 @@ private:
     metrics.post_equalization_noise.layout_id      = OCUDU_DAPP_LAYOUT_PUSCH_POST_EQ_NOISE_DATA_RE_LAYER_V1;
     metrics.post_equalization_noise.layout_version = 1;
     if (capture_symbols) {
-      metrics.equalized_symbols = make_host_tensor(data_symbols.data(), OCUDU_DAPP_ELEMENT_CF32_V1,
-                                                   OCUDU_DAPP_ACCESS_WRITE_V1, output_allocation_base + 2,
-                                                   output_generation, {data_re_count, 1});
-      metrics.equalized_symbols.layout_id = OCUDU_DAPP_LAYOUT_PUSCH_EQUALIZED_DATA_RE_LAYER_V1;
+      metrics.equalized_symbols                = make_host_tensor(data_symbols.data(),
+                                                   OCUDU_DAPP_ELEMENT_CF32_V1,
+                                                   OCUDU_DAPP_ACCESS_WRITE_V1,
+                                                   output_allocation_base + 2,
+                                                   output_generation,
+                                                                  {data_re_count, 1});
+      metrics.equalized_symbols.layout_id      = OCUDU_DAPP_LAYOUT_PUSCH_EQUALIZED_DATA_RE_LAYER_V1;
       metrics.equalized_symbols.layout_version = 1;
     }
-    output.metrics                                 = make_metadata(OCUDU_DAPP_METADATA_RECEIVER_METRICS_V1, metrics);
-    const auto expected_llrs                       = output.llrs;
-    const auto expected_noise                      = metrics.post_equalization_noise;
-    const auto expected_symbols                    = metrics.equalized_symbols;
-    const auto result                              = grant_target->invoke(lane, input, output);
+    output.metrics              = make_metadata(OCUDU_DAPP_METADATA_RECEIVER_METRICS_V1, metrics);
+    const auto expected_llrs    = output.llrs;
+    const auto expected_noise   = metrics.post_equalization_noise;
+    const auto expected_symbols = metrics.equalized_symbols;
+    const auto result           = grant_target->invoke(lane, input, output);
     if (result.status != OCUDU_DAPP_OK_V1 || result.invoke_fallback) {
       return false;
     }
@@ -602,7 +608,8 @@ private:
     const bool symbols_valid = (output.reserved0 & OCUDU_DAPP_RECEIVER_EQUALIZED_SYMBOLS_VALID_V1) != 0;
     if (!dapp::same_tensor_storage(expected_llrs, output.llrs) ||
         (metrics_valid && !dapp::same_tensor_storage(expected_noise, metrics.post_equalization_noise)) ||
-        (symbols_valid && (!capture_symbols || !dapp::same_tensor_storage(expected_symbols, metrics.equalized_symbols))) ||
+        (symbols_valid &&
+         (!capture_symbols || !dapp::same_tensor_storage(expected_symbols, metrics.equalized_symbols))) ||
         !commit_receiver(metrics_valid, symbols_valid)) {
       grant_target->report_invalid_output(lane, mode, invocation);
       return false;
@@ -819,48 +826,48 @@ private:
   }
 
   std::unique_ptr<pusch_demodulator>             fallback;
-  bool                                         last_delegated = false;
-  bool                                         capture_symbols = false;
-  bool                                         captured_symbols_valid = false;
+  bool                                           last_delegated         = false;
+  bool                                           capture_symbols        = false;
+  bool                                           captured_symbols_valid = false;
   std::shared_ptr<pusch_dapp_demodulator_target> target;
   /// The routed view of `target` serving the current grant (set at the start of demodulate()).
-  pusch_dapp_demodulator_target*                 grant_target = nullptr;
-  uint32_t                                       lane;
-  std::unique_ptr<pseudo_random_generator>       pilot_prg;
-  std::unique_ptr<pseudo_random_generator>       descrambler;
-  std::unique_ptr<demodulation_mapper>           demapper;
-  pusch_dapp_demodulator_config                  limits;
-  std::vector<cf_t>                              grid_storage;
-  std::vector<cf_t>                              channel_storage;
-  std::vector<cf_t>                              equalized_storage;
-  std::vector<float>                             noise_storage;
-  std::vector<uint8_t>                           data_mask;
-  std::vector<uint32_t>                          data_re_indices;
-  std::vector<cf_t>                              references;
-  std::vector<uint16_t>                          coordinates;
-  std::vector<cf_t>                              pilot_sequence;
-  std::vector<cf_t>                              data_symbols;
-  std::vector<float>                             data_noise;
-  std::vector<int8_t>                            receiver_llrs;
-  std::vector<log_likelihood_ratio>              committed_llrs;
-  std::array<size_t, MAX_NSYMB_PER_SLOT>         symbol_data_re_counts{};
-  ocudu_dapp_invocation_v1                       invocation{};
-  ocudu_dapp_pusch_metadata_v1                   pusch_metadata{};
-  ocudu_dapp_dmrs_metadata_v1                    dmrs_metadata{};
-  ocudu_dapp_tensor_view_v1                      rx_grid_view{};
-  ocudu_dapp_typed_metadata_v1                   pusch_view{};
-  ocudu_dapp_typed_metadata_v1                   dmrs_view{};
-  uint64_t                                       invocation_sequence{};
-  uint64_t                                       output_allocation_base{};
-  uint64_t                                       output_generation{};
-  size_t                                         data_re_count{};
-  unsigned                                       first_symbol{};
-  unsigned                                       nof_symbols{};
-  unsigned                                       first_subcarrier{};
-  unsigned                                       nof_subcarriers{};
-  unsigned                                       nof_rx_ports{};
-  unsigned                                       modulation_order{};
-  bool                                           receiver_noise_valid{};
+  pusch_dapp_demodulator_target*           grant_target = nullptr;
+  uint32_t                                 lane;
+  std::unique_ptr<pseudo_random_generator> pilot_prg;
+  std::unique_ptr<pseudo_random_generator> descrambler;
+  std::unique_ptr<demodulation_mapper>     demapper;
+  pusch_dapp_demodulator_config            limits;
+  std::vector<cf_t>                        grid_storage;
+  std::vector<cf_t>                        channel_storage;
+  std::vector<cf_t>                        equalized_storage;
+  std::vector<float>                       noise_storage;
+  std::vector<uint8_t>                     data_mask;
+  std::vector<uint32_t>                    data_re_indices;
+  std::vector<cf_t>                        references;
+  std::vector<uint16_t>                    coordinates;
+  std::vector<cf_t>                        pilot_sequence;
+  std::vector<cf_t>                        data_symbols;
+  std::vector<float>                       data_noise;
+  std::vector<int8_t>                      receiver_llrs;
+  std::vector<log_likelihood_ratio>        committed_llrs;
+  std::array<size_t, MAX_NSYMB_PER_SLOT>   symbol_data_re_counts{};
+  ocudu_dapp_invocation_v1                 invocation{};
+  ocudu_dapp_pusch_metadata_v1             pusch_metadata{};
+  ocudu_dapp_dmrs_metadata_v1              dmrs_metadata{};
+  ocudu_dapp_tensor_view_v1                rx_grid_view{};
+  ocudu_dapp_typed_metadata_v1             pusch_view{};
+  ocudu_dapp_typed_metadata_v1             dmrs_view{};
+  uint64_t                                 invocation_sequence{};
+  uint64_t                                 output_allocation_base{};
+  uint64_t                                 output_generation{};
+  size_t                                   data_re_count{};
+  unsigned                                 first_symbol{};
+  unsigned                                 nof_symbols{};
+  unsigned                                 first_subcarrier{};
+  unsigned                                 nof_subcarriers{};
+  unsigned                                 nof_rx_ports{};
+  unsigned                                 modulation_order{};
+  bool                                     receiver_noise_valid{};
 };
 
 class demodulator_factory final : public pusch_demodulator_factory
@@ -919,7 +926,6 @@ private:
   pusch_dapp_demodulator_config                        config;
   std::atomic<uint32_t>                                next_lane{};
 };
-
 
 bool valid_config(const pusch_dapp_demodulator_config& config) noexcept
 {

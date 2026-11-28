@@ -1,5 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
+// SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 // SPDX-License-Identifier: BSD-3-Clause-Clear
+// SPDX-License-Identifier: BSD-3-Clause-Open-MPI
 
 #include "telemetry_function.h"
 #include "radio_clock.h"
@@ -59,9 +61,9 @@ struct stream_feed;
 
 /// One telemetry stream inside one subscription.
 struct stream_binding {
-  uint16_t                               telemetry_id{};
-  uint32_t                               interface_id{};
-  management::identifier                 store_id;
+  uint16_t               telemetry_id{};
+  uint32_t               interface_id{};
+  management::identifier store_id;
   /// Preserve admitted filters, rate and queue policy across store-lease recovery.
   portable_subscription_request          store_request;
   std::vector<uint16_t>                  rnti_filter;
@@ -109,9 +111,9 @@ struct stream_feed {
   std::vector<uint32_t> thresholds;
   /// Size from which an object of the feed takes a row: the smallest threshold of its readers.
   uint32_t        minimum_row_bytes{};
-  object_assembly                           assembly;
-  uint64_t                                  store_dropped{};
-  uint64_t                                  dropped_before{};
+  object_assembly assembly;
+  uint64_t        store_dropped{};
+  uint64_t        dropped_before{};
 };
 
 /// One object of the bulk ring.
@@ -982,8 +984,8 @@ public:
       const auto* record    = stream_record(telemetry_id);
       const auto  interface = telemetry_interface_for(telemetry_id);
       if (record == nullptr || !interface) {
-        return e3_subscription_admission::refuse(
-            e3ap_cause::unsupported_identifier, "unknown telemetry identifier " + std::to_string(telemetry_id));
+        return e3_subscription_admission::refuse(e3ap_cause::unsupported_identifier,
+                                                 "unknown telemetry identifier " + std::to_string(telemetry_id));
       }
       if (std::any_of(created->streams.begin(), created->streams.end(), [&](const auto& item) {
             return item.telemetry_id == telemetry_id;
@@ -1092,7 +1094,7 @@ private:
 } // namespace
 
 std::unique_ptr<e3_ran_function> ocudu::dapp::e3::create_telemetry_function(std::shared_ptr<portable_data_store> store,
-                                                                            telemetry_function_config config)
+                                                                            telemetry_function_config            config)
 {
   return std::make_unique<telemetry_function>(std::move(store), std::move(config));
 }

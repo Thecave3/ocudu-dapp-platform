@@ -58,8 +58,8 @@ public:
                   const dmrs_pusch_estimator_results& est_results,
                   const configuration&                config) override;
 
-  void enable_symbol_capture() override { capture_symbols_enabled = true; }
-  void disable_symbol_capture() override { capture_symbols_enabled = false; }
+  void                            enable_symbol_capture() override { capture_symbols_enabled = true; }
+  void                            disable_symbol_capture() override { capture_symbols_enabled = false; }
   span<const std::complex<float>> get_captured_symbols() const override
   {
     static_assert(sizeof(cf_t) == sizeof(std::complex<float>), "cf_t must be compatible with std::complex<float>.");

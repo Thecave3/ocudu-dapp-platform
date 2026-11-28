@@ -1,5 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
+// SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 // SPDX-License-Identifier: BSD-3-Clause-Clear
+// SPDX-License-Identifier: BSD-3-Clause-Open-MPI
 
 #pragma once
 
@@ -24,7 +26,7 @@ constexpr const char* e3ap_version_string         = "1.0.0";
 constexpr uint32_t    e3ap_maximum_payload_bytes  = 16U * 1024U * 1024U;
 constexpr uint32_t    e3ap_maximum_fragment_bytes = 32U * 1024U;
 constexpr uint32_t    e3ap_maximum_function_data  = 256U * 1024U;
-constexpr uint32_t    e3ap_payload_protocol_id    = 0x00E3A001U;
+constexpr uint32_t    e3ap_payload_protocol_id    = 0x00e3a001U;
 constexpr uint16_t    e3ap_procedure_stream       = 0;
 constexpr uint16_t    e3ap_indication_stream      = 1;
 constexpr uint16_t    e3ap_default_port           = 36423;
@@ -40,7 +42,7 @@ constexpr uint16_t e3ap_ran_function_management = 11;
 constexpr uint16_t e3ap_ran_function_spectrum = 1;
 /// Default identifier of the RAN function E3SM-ISAC.
 constexpr uint16_t e3ap_ran_function_isac = 12;
-constexpr uint16_t e3ap_ran_function_rc = 15;
+constexpr uint16_t e3ap_ran_function_rc   = 15;
 /// Service model E3SM-OCUDU-RAN-EVENTS (schemas/e3/e3sm-ocudu-ran-events-v1.asn1).
 constexpr uint16_t e3ap_ran_function_ran_events = 17;
 /// Control identifier of the management RAN function.
@@ -213,9 +215,9 @@ struct e3ap_tensor_descriptor {
 /// A point on the air-interface timeline of one cell (E3-RadioTime). Named without reference to a
 /// radio access technology: a frame counter, a slot in the frame and the number of slots a frame has.
 struct e3ap_radio_time {
-  uint16_t frame{};
-  uint16_t slot{};
-  uint16_t slots_per_frame{10};
+  uint16_t                frame{};
+  uint16_t                slot{};
+  uint16_t                slots_per_frame{10};
   std::optional<uint16_t> hyper_frame;
   /// Start of the slot in nanoseconds since the Unix epoch, when the RAN is disciplined to UTC.
   std::optional<uint64_t> utc_ns;
@@ -446,7 +448,7 @@ struct e3ap_release_message {
 
 /// From the RAN when its RAN functions change after setup. Not answered.
 struct e3ap_service_update {
-  uint16_t                                  dapp_identifier{};
+  uint16_t dapp_identifier{};
   /// Functions that were added or whose definition changed.
   std::vector<e3ap_ran_function_definition> ran_functions;
   /// Functions that are gone; their subscriptions end with them.
@@ -730,7 +732,7 @@ constexpr uint16_t telemetry_id_srs_channel        = 3;
 constexpr uint16_t telemetry_id_pusch_dmrs_channel = 4;
 constexpr uint16_t telemetry_id_gnb_metrics_json   = 5;
 // Identifiers 6 and 7 are retired: the sensing data is served by E3SM-ISAC.
-constexpr uint16_t telemetry_id_pusch_grid         = 8;
+constexpr uint16_t telemetry_id_pusch_grid = 8;
 
 std::optional<uint32_t> telemetry_interface_for(uint16_t telemetry_id) noexcept;
 std::optional<uint16_t> telemetry_id_for(uint32_t interface_id) noexcept;

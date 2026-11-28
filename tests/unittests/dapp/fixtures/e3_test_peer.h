@@ -1,5 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
+// SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 // SPDX-License-Identifier: BSD-3-Clause-Clear
+// SPDX-License-Identifier: BSD-3-Clause-Open-MPI
 
 #pragma once
 
@@ -85,7 +87,8 @@ public:
 
   void set_timeout(std::chrono::milliseconds timeout)
   {
-    timeval value{static_cast<time_t>(timeout.count() / 1000), static_cast<suseconds_t>((timeout.count() % 1000) * 1000)};
+    timeval value{static_cast<time_t>(timeout.count() / 1000),
+                  static_cast<suseconds_t>((timeout.count() % 1000) * 1000)};
     ::setsockopt(descriptor, SOL_SOCKET, SO_RCVTIMEO, &value, sizeof(value));
   }
 
@@ -240,11 +243,11 @@ private:
     }
   }
 
-  int                                                         descriptor = -1;
-  bool                                                        connected  = false;
-  std::optional<e3ap_capabilities>                            capabilities;
-  uint32_t                                                    next_pdu_id = 1;
-  std::deque<e3_test_indication>                              indications;
+  int                              descriptor = -1;
+  bool                             connected  = false;
+  std::optional<e3ap_capabilities> capabilities;
+  uint32_t                         next_pdu_id = 1;
+  std::deque<e3_test_indication>   indications;
   /// Subscription, telemetry and sequence of an indication.
   using assembly_key = std::tuple<uint16_t, uint16_t, uint64_t>;
   std::map<assembly_key, e3_test_indication> assembly;

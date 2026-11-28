@@ -125,13 +125,13 @@ public:
       return {};
     }
     const resident_softbit_buffer current{.data              = last_resident_llrs_,
-            .nof_softbits      = last_num_llrs_,
-            .execution_context = static_cast<void*>(stream_),
-            .completion_token  = static_cast<void*>(kernel_complete_[last_buf_]),
-            .valid             = gpu_llrs_valid_,
-            .n_id              = last_n_id_,
-            .rnti              = last_rnti_,
-            .buffer_index      = static_cast<int>(last_buf_)};
+                                          .nof_softbits      = last_num_llrs_,
+                                          .execution_context = static_cast<void*>(stream_),
+                                          .completion_token  = static_cast<void*>(kernel_complete_[last_buf_]),
+                                          .valid             = gpu_llrs_valid_,
+                                          .n_id              = last_n_id_,
+                                          .rnti              = last_rnti_,
+                                          .buffer_index      = static_cast<int>(last_buf_)};
     return inline_receiver_ ? inline_receiver_->get_softbits(current) : current;
   }
 
@@ -479,19 +479,19 @@ private:
   bool gpu_harq_ack_decoded_  = false;
   /// Modulation of the last resident demodulation, for the host conversion of its UCI LLRs.
   modulation_scheme resident_uci_modulation_ = modulation_scheme::QPSK;
-  bool gpu_csi_part1_decoded_ = false;
-  bool gpu_uci_demux_pending_ = false;
+  bool              gpu_csi_part1_decoded_   = false;
+  bool              gpu_uci_demux_pending_   = false;
   /// True when the last slot's SINR readback copies were routed to d2h_stream_
   /// (OCUDU_PUSCH_SINR_SIDE_STREAM); report_deferred_sinr must sync d2h_complete_.
-  bool last_sinr_on_side_stream_        = false;
+  bool last_sinr_on_side_stream_ = false;
   /// Current-grant admission only. Submission success still requires a successful completion fence.
-  bool last_metrics_submission_ok_     = false;
-  bool last_metrics_fence_recorded_    = false;
+  bool last_metrics_submission_ok_  = false;
+  bool last_metrics_fence_recorded_ = false;
   /// Current-grant common pilot-stage submission; completion/readback is also required.
-  bool last_common_pilot_csi_          = false;
+  bool last_common_pilot_csi_           = false;
   bool gpu_uci_device_decode_requested_ = false;
   /// True when the current demodulation wrote data through the host codeword buffer.
-  bool host_codeword_written_ = false;
+  bool host_codeword_written_  = false;
   bool inline_input_discarded_ = false;
 
   /// Saved config from last demodulation (for decoder).

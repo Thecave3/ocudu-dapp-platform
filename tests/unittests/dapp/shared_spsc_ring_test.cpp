@@ -1,5 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
+// SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 // SPDX-License-Identifier: BSD-3-Clause-Clear
+// SPDX-License-Identifier: BSD-3-Clause-Open-MPI
 
 #include "ocudu/dapp/ipc/shared_spsc_ring.h"
 #include <array>
@@ -137,7 +139,7 @@ TEST(dapp_shared_spsc_ring, exported_data_capability_is_read_only)
   const int fd = created.ring->export_fd();
   ASSERT_GE(fd, 0);
   EXPECT_EQ(::fcntl(fd, F_GETFL) & O_ACCMODE, O_RDONLY);
-  struct stat status {};
+  struct stat status{};
   ASSERT_EQ(::fstat(fd, &status), 0);
   void* writable = ::mmap(nullptr, status.st_size, PROT_WRITE, MAP_SHARED, fd, 0);
   EXPECT_EQ(writable, MAP_FAILED);

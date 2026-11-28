@@ -130,7 +130,7 @@ int main(int argc, char** argv)
     }
   }
 
-  seam_registry&    registry = seam_registry::instance();
+  seam_registry& registry = seam_registry::instance();
 
   // A ring is allocated when its seam is armed for the first time and is kept, so every ring exists from here on.
   const auto heap_in_use = []() {

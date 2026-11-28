@@ -64,10 +64,10 @@ protected:
   }
 
   /// Requests an administrative state, and returns the response and the number of ticks of 1 ms it took.
-  std::pair<du_cell_admin_state_response, unsigned> request(du_cell_admin_state state,
+  std::pair<du_cell_admin_state_response, unsigned> request(du_cell_admin_state                state,
                                                             std::optional<nr_cell_global_id_t> nr_cgi = std::nullopt)
   {
-    du_cell_admin_state_request req{nr_cgi.value_or(cell_cfgs[0].nr_cgi), state};
+    du_cell_admin_state_request              req{nr_cgi.value_or(cell_cfgs[0].nr_cgi), state};
     async_task<du_cell_admin_state_response> task =
         du_mng->get_operation_configurator().handle_cell_admin_state_request(req, dependencies.worker);
     lazy_task_launcher<du_cell_admin_state_response> launcher(task);
@@ -153,7 +153,7 @@ TEST_F(du_cell_admin_state_test, a_lock_stops_the_cell_and_tells_the_cu_it_is_ou
 TEST_F(du_cell_admin_state_test, an_unlock_starts_a_locked_cell_unbarred_and_tells_the_cu_it_is_in_service)
 {
   request(du_cell_admin_state::locked);
-  const unsigned starts = dependencies.mac.mac_cell.start_count;
+  const unsigned starts    = dependencies.mac.mac_cell.start_count;
   const auto [resp, ticks] = request(du_cell_admin_state::unlocked);
   ASSERT_EQ(resp.result, du_cell_admin_state_response::result_t::applied);
   EXPECT_TRUE(resp.active);
@@ -328,11 +328,11 @@ TEST_F(du_cell_admin_state_test, bench_lock_and_unlock_of_a_cell)
   std::vector<unsigned> lock_ticks, unlock_ticks;
   std::vector<double>   lock_us, unlock_us;
   for (unsigned i = 0; i != nof_cycles; ++i) {
-    auto t0                  = std::chrono::steady_clock::now();
-    auto [lock, l_ticks]     = request(du_cell_admin_state::locked);
-    auto t1                  = std::chrono::steady_clock::now();
-    auto [unlock, u_ticks]   = request(du_cell_admin_state::unlocked);
-    auto t2                  = std::chrono::steady_clock::now();
+    auto t0                = std::chrono::steady_clock::now();
+    auto [lock, l_ticks]   = request(du_cell_admin_state::locked);
+    auto t1                = std::chrono::steady_clock::now();
+    auto [unlock, u_ticks] = request(du_cell_admin_state::unlocked);
+    auto t2                = std::chrono::steady_clock::now();
     ASSERT_EQ(lock.result, du_cell_admin_state_response::result_t::applied);
     ASSERT_EQ(unlock.result, du_cell_admin_state_response::result_t::applied);
     lock_ticks.push_back(l_ticks);

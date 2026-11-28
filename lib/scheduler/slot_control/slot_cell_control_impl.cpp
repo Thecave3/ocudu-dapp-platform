@@ -1,5 +1,6 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 // SPDX-License-Identifier: BSD-3-Clause-Open-MPI
+// Portions of this file may implement 3GPP specifications, which may be subject to additional licensing requirements.
 
 #include "slot_cell_control_impl.h"
 #include "host_time_sync.h"
@@ -135,12 +136,12 @@ bool slot_cell_control_impl::read_clock(slot_clock_reading& reading) const noexc
 
 void slot_cell_control_impl::fill_time_reference(slot_clock_reading& reading) const noexcept
 {
-  reading.realtime_ns                 = to_realtime_ns(reading.monotonic_ns);
-  const host_time_sync_state sync     = host_time_sync::load();
-  reading.timing_source               = static_cast<slot_timing_source>(timing_source.load(std::memory_order_relaxed));
-  reading.max_error_us                = sync.max_error_us;
-  reading.sync_flags                  = (sync.synchronised ? slot_clock_sync::synchronised : 0U) |
-                         (sync.tai_known ? slot_clock_sync::tai_known : 0U);
+  reading.realtime_ns             = to_realtime_ns(reading.monotonic_ns);
+  const host_time_sync_state sync = host_time_sync::load();
+  reading.timing_source           = static_cast<slot_timing_source>(timing_source.load(std::memory_order_relaxed));
+  reading.max_error_us            = sync.max_error_us;
+  reading.sync_flags =
+      (sync.synchronised ? slot_clock_sync::synchronised : 0U) | (sync.tai_known ? slot_clock_sync::tai_known : 0U);
   reading.tai_ns = 0;
   if (sync.synchronised and sync.tai_known) {
     reading.tai_ns = reading.realtime_ns + static_cast<uint64_t>(sync.tai_offset_s) * 1'000'000'000ULL;

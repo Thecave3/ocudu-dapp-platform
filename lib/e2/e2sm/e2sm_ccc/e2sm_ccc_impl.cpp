@@ -95,7 +95,8 @@ bool e2sm_ccc_impl::can_report_node(const ric_action_definition_s& definition) c
     const std::vector<std::string> attribute_names = cfg_provider->get_supported_attribute_names(*name);
     for (const attribute_name_s& attribute : requested.list_of_attributes) {
       if (find_e2sm_ccc_name(attribute_names, attribute.attribute_name.to_string()) == nullptr) {
-        logger.debug("{} is not an attribute of {} that the E2 node fills", attribute.attribute_name.to_string(), *name);
+        logger.debug(
+            "{} is not an attribute of {} that the E2 node fills", attribute.attribute_name.to_string(), *name);
         return false;
       }
     }
@@ -267,12 +268,12 @@ bool e2sm_ccc_impl::action_supported(const ric_action_to_be_setup_item_s& ric_ac
 }
 
 std::optional<e2sm_ccc_report_request> e2sm_ccc_impl::read_change_request(const byte_buffer& action_definition,
-                                                                           const byte_buffer& event_trigger_definition,
-                                                                           std::string&       detail) const
+                                                                          const byte_buffer& event_trigger_definition,
+                                                                          std::string&       detail) const
 {
   const std::vector<ran_functions::slice_policy_cell> cells = core_cells();
   e2sm_ccc_cfg_provider* provider = report_source.has_value() ? report_source->cfg_provider : nullptr;
-  auto triggers = e2sm_ccc_read_event_trigger(event_trigger_definition, cells, detail, provider);
+  auto                   triggers = e2sm_ccc_read_event_trigger(event_trigger_definition, cells, detail, provider);
   if (not triggers.has_value()) {
     return std::nullopt;
   }

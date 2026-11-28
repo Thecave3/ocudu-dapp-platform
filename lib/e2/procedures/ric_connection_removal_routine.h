@@ -31,8 +31,8 @@ private:
   e2_subscription_manager& subscription_mngr;
   std::atomic<bool>&       ric_connected;
   /// Whether an E2 REMOVAL REQUEST precedes the teardown of the TNL association.
-  const bool               send_removal_request;
-  ocudulog::basic_logger&  logger;
+  const bool              send_removal_request;
+  ocudulog::basic_logger& logger;
 };
 
 } // namespace ocudu

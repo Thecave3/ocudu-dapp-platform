@@ -1,12 +1,15 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
+// SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 // SPDX-License-Identifier: BSD-3-Clause-Clear
+// SPDX-License-Identifier: BSD-3-Clause-Open-MPI
+// Portions of this file may implement 3GPP specifications, which may be subject to additional licensing requirements.
 
 #include "srs_dapp_test_occasions.h"
+#include "ocudu/phy/generic_functions/generic_functions_factories.h"
+#include "ocudu/phy/support/time_alignment_estimator/time_alignment_estimator_factories.h"
 #include "ocudu/phy/upper/dapp/srs_dapp_channel_estimator.h"
 #include "ocudu/phy/upper/dapp/upper_phy_dapp_data_router.h"
 #include "ocudu/phy/upper/dapp/upper_phy_dapp_hook_provider.h"
-#include "ocudu/phy/generic_functions/generic_functions_factories.h"
-#include "ocudu/phy/support/time_alignment_estimator/time_alignment_estimator_factories.h"
 #include "ocudu/phy/upper/signal_processors/srs/srs_estimator_factory.h"
 #include "ocudu/phy/upper/signal_processors/srs/srs_estimator_result.h"
 #include <cmath>
@@ -360,9 +363,9 @@ TEST(srs_dapp_channel_estimator, coexists_with_real_cpu_srs_fallback_across_acti
   auto cpu_fallback = create_srs_estimator_generic_factory(low_papr, ta, nullptr, 52, "disabled", 0);
   ASSERT_NE(cpu_fallback, nullptr);
 
-  auto target  = std::make_shared<scripted_target>();
-  auto factory = create_srs_dapp_channel_estimator_factory(
-      cpu_fallback, target, low_papr, {.nof_lanes = 2, .max_nof_prb = 52});
+  auto target = std::make_shared<scripted_target>();
+  auto factory =
+      create_srs_dapp_channel_estimator_factory(cpu_fallback, target, low_papr, {.nof_lanes = 2, .max_nof_prb = 52});
   ASSERT_NE(factory, nullptr);
   auto estimator = factory->create();
   ASSERT_NE(estimator, nullptr);
@@ -399,8 +402,8 @@ TEST(srs_dapp_channel_estimator, coexists_with_real_cpu_srs_fallback_across_acti
   ASSERT_TRUE(res_active_2.noise_variance.has_value());
   EXPECT_FLOAT_EQ(*res_active_2.noise_variance, 0.01F);
 
-  target->status   = OCUDU_DAPP_UNSUPPORTED_V1;
-  auto res_cpu_fb  = estimator->estimate(grid->get_reader(), config);
+  target->status  = OCUDU_DAPP_UNSUPPORTED_V1;
+  auto res_cpu_fb = estimator->estimate(grid->get_reader(), config);
   EXPECT_EQ(target->invocations, 3U);
   ASSERT_TRUE(res_cpu_fb.noise_variance.has_value());
   EXPECT_FLOAT_EQ(*res_cpu_fb.noise_variance, *res_cpu_1.noise_variance);
@@ -425,14 +428,16 @@ TEST(srs_dapp_channel_estimator, coexists_with_graph_cached_cuda_srs_fallback_ac
   ASSERT_NE(cuda_fallback, nullptr);
 
   auto target = std::make_shared<scripted_target>();
-  auto factory = create_srs_dapp_channel_estimator_factory(cuda_fallback, target, low_papr, {.nof_lanes = 2, .max_nof_prb = 52});
+  auto factory =
+      create_srs_dapp_channel_estimator_factory(cuda_fallback, target, low_papr, {.nof_lanes = 2, .max_nof_prb = 52});
   ASSERT_NE(factory, nullptr);
   auto estimator = factory->create();
   ASSERT_NE(estimator, nullptr);
 
-  const occasion_profile profile{.nof_rx_ports = 2, .nof_tx_ports = 2, .nof_symbols = srs_nof_symbols::n2, .start_symbol = 12};
-  const auto             config = make_configuration(profile);
-  auto                   grid   = make_grid(profile);
+  const occasion_profile profile{
+      .nof_rx_ports = 2, .nof_tx_ports = 2, .nof_symbols = srs_nof_symbols::n2, .start_symbol = 12};
+  const auto config = make_configuration(profile);
+  auto       grid   = make_grid(profile);
   ASSERT_TRUE(write_occasion(*grid, profile, config));
 
   // 1. Active dApp returns scripted estimate.
@@ -461,8 +466,8 @@ TEST(srs_dapp_channel_estimator, coexists_with_graph_cached_cuda_srs_fallback_ac
   ASSERT_TRUE(res_active_2.noise_variance.has_value());
   EXPECT_FLOAT_EQ(*res_active_2.noise_variance, 0.01F);
 
-  target->status      = OCUDU_DAPP_UNSUPPORTED_V1;
-  auto res_cuda_fall  = estimator->estimate(grid->get_reader(), config);
+  target->status     = OCUDU_DAPP_UNSUPPORTED_V1;
+  auto res_cuda_fall = estimator->estimate(grid->get_reader(), config);
   EXPECT_EQ(target->invocations, 3U);
   ASSERT_TRUE(res_cuda_fall.noise_variance.has_value());
   EXPECT_FLOAT_EQ(*res_cuda_fall.noise_variance, *res_cuda_1.noise_variance);

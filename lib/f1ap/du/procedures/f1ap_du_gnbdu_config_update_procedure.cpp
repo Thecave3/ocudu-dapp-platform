@@ -85,8 +85,7 @@ void f1ap_du_gnbdu_config_update_procedure::send_gnbdu_cu_update_request()
         status.in_service ? service_state_opts::in_service : service_state_opts::out_of_service;
     if (status.switching_off_ongoing) {
       asn1cell.service_status.switching_off_ongoing_present = true;
-      asn1cell.service_status.switching_off_ongoing.value =
-          service_status_s::switching_off_ongoing_opts::true_value;
+      asn1cell.service_status.switching_off_ongoing.value   = service_status_s::switching_off_ongoing_opts::true_value;
     }
   }
 

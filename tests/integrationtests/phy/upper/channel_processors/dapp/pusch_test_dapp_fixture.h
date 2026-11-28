@@ -1,9 +1,12 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
+// SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 // SPDX-License-Identifier: BSD-3-Clause-Clear
+// SPDX-License-Identifier: BSD-3-Clause-Open-MPI
+// Portions of this file may implement 3GPP specifications, which may be subject to additional licensing requirements.
 #pragma once
 
-#include "apps/services/dapp/dapp_service.h"
 #include "../pxsch_bler_test_factories.h"
+#include "apps/services/dapp/dapp_service.h"
 #include "ocudu/dapp/abi/v1/metric_catalog.h"
 #include "ocudu/dapp/runtime/instance_manager.h"
 #include "ocudu/dapp/use_cases/v1/receiver_completion.h"
@@ -18,11 +21,11 @@ class pusch_test_dapp_fixture
 {
 public:
   pusch_test_dapp_fixture(const std::string& manifest,
-                         unsigned lanes,
-                         unsigned prbs,
-                         unsigned ports,
-                         unsigned layers,
-                         bool receiver_completion = false)
+                          unsigned           lanes,
+                          unsigned           prbs,
+                          unsigned           ports,
+                          unsigned           layers,
+                          bool               receiver_completion = false)
   {
     const auto                        path = std::filesystem::canonical(manifest);
     app_services::dapp_service_config config;
@@ -40,7 +43,7 @@ public:
     // Isolated production-adapter test only. The normal service/gNB default
     // remains zero; this opt-in is not promotion of live completion support.
     config.host_capabilities = receiver_completion ? OCUDU_DAPP_HOST_CAP_RECEIVER_COMPLETION_V1 : 0;
-    auto created        = app_services::dapp_service::create(std::move(config));
+    auto created             = app_services::dapp_service::create(std::move(config));
     require(static_cast<bool>(created), created.detail);
     service = std::move(created.service);
     require(!service->has_local_e3() && !service->has_e3ap_sctp(), "unexpected management socket");

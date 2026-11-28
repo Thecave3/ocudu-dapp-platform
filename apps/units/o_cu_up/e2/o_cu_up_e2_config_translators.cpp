@@ -16,14 +16,14 @@ e2ap_config ocudu::generate_e2_config(const e2_config&              config,
                                       const std::string&            plmn,
                                       std::optional<gnb_cu_up_id_t> gnb_cu_up_id)
 {
-  e2ap_config out_cfg      = ocudu::config_helpers::make_default_e2ap_config();
-  out_cfg.gnb_id           = gnb_id;
-  out_cfg.plmn             = plmn;
-  out_cfg.gnb_cu_up_id     = gnb_cu_up_id;
+  e2ap_config out_cfg        = ocudu::config_helpers::make_default_e2ap_config();
+  out_cfg.gnb_id             = gnb_id;
+  out_cfg.plmn               = plmn;
+  out_cfg.gnb_cu_up_id       = gnb_cu_up_id;
   out_cfg.e2sm_kpm_enabled   = config.e2sm_kpm_enabled;
   out_cfg.e2_removal_on_stop = config.e2_removal_on_stop;
-  out_cfg.e2sm_rc_enabled  = config.e2sm_rc_enabled;
-  out_cfg.e2sm_ccc_enabled = false;
+  out_cfg.e2sm_rc_enabled    = config.e2sm_rc_enabled;
+  out_cfg.e2sm_ccc_enabled   = false;
   fill_e2_ric_authority(out_cfg, config);
   fill_e2_ric_offers(out_cfg, config);
 

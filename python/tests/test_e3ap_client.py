@@ -1,5 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
+# SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 # SPDX-License-Identifier: BSD-3-Clause-Clear
+# SPDX-License-Identifier: BSD-3-Clause-Open-MPI
 """Cross-language test: the Python E3AP client against the C++ loopback agent.
 
 Run directly (``python3 test_e3ap_client.py --server <e3ap_test_server>``) or

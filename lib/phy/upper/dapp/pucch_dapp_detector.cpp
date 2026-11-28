@@ -1,5 +1,8 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
+// SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 // SPDX-License-Identifier: BSD-3-Clause-Clear
+// SPDX-License-Identifier: BSD-3-Clause-Open-MPI
+// Portions of this file may implement 3GPP specifications, which may be subject to additional licensing requirements.
 
 #include "ocudu/phy/upper/dapp/pucch_dapp_detector.h"
 #include "ocudu/dapp/runtime/abi_validation.h"
@@ -34,14 +37,14 @@ namespace {
 
 static_assert(sizeof(cf_t) == 2 * sizeof(float), "CF32 dApp tensors require two adjacent floats");
 
-constexpr unsigned max_nof_rx       = OCUDU_DAPP_PUCCH_MAX_RX_PORTS_V1;
-constexpr unsigned max_nof_symbols  = OCUDU_DAPP_PUCCH_MAX_SYMBOLS_V1;
-constexpr unsigned max_subcarriers  = OCUDU_DAPP_PUCCH_MAX_PRBS_V1 * NOF_SUBCARRIERS_PER_RB;
-constexpr unsigned max_nof_entries  = OCUDU_DAPP_PUCCH_MAX_ENTRIES_V1;
-constexpr unsigned nof_fields       = OCUDU_DAPP_PUCCH_DECISION_FIELD_COUNT_V1;
-constexpr unsigned max_nof_bits     = OCUDU_DAPP_PUCCH_MAX_CODEWORD_BITS_V1;
-constexpr size_t   rx_capacity      = static_cast<size_t>(max_nof_rx) * max_nof_symbols * max_subcarriers;
-constexpr size_t   ref_capacity     = static_cast<size_t>(max_nof_symbols) * max_subcarriers;
+constexpr unsigned max_nof_rx        = OCUDU_DAPP_PUCCH_MAX_RX_PORTS_V1;
+constexpr unsigned max_nof_symbols   = OCUDU_DAPP_PUCCH_MAX_SYMBOLS_V1;
+constexpr unsigned max_subcarriers   = OCUDU_DAPP_PUCCH_MAX_PRBS_V1 * NOF_SUBCARRIERS_PER_RB;
+constexpr unsigned max_nof_entries   = OCUDU_DAPP_PUCCH_MAX_ENTRIES_V1;
+constexpr unsigned nof_fields        = OCUDU_DAPP_PUCCH_DECISION_FIELD_COUNT_V1;
+constexpr unsigned max_nof_bits      = OCUDU_DAPP_PUCCH_MAX_CODEWORD_BITS_V1;
+constexpr size_t   rx_capacity       = static_cast<size_t>(max_nof_rx) * max_nof_symbols * max_subcarriers;
+constexpr size_t   ref_capacity      = static_cast<size_t>(max_nof_symbols) * max_subcarriers;
 constexpr size_t   decision_capacity = static_cast<size_t>(max_nof_entries) * nof_fields;
 
 /// LLR magnitude mapped to the largest quantized LLR, as in OCUDU's QPSK and pi/2-BPSK soft demappers.
@@ -845,14 +848,14 @@ private:
                                    OCUDU_DAPP_ACCESS_READ_V1,
                                    OCUDU_DAPP_LAYOUT_PUCCH_RX_PORT_SYMBOL_SUBCARRIER_CF32_V1,
                                    allocation_base + 1,
-                                   {pucch.nof_rx_ports, pucch.nof_symbols, subcarriers});
+                                                         {pucch.nof_rx_ports, pucch.nof_symbols, subcarriers});
     input.reference                        = make_tensor(static_cast<cf_t*>(reference_data),
                                   memory,
                                   OCUDU_DAPP_ELEMENT_CF32_V1,
                                   OCUDU_DAPP_ACCESS_READ_V1,
                                   OCUDU_DAPP_LAYOUT_PUCCH_REFERENCE_SYMBOL_SUBCARRIER_CF32_V1,
                                   allocation_base + 2,
-                                  {pucch.nof_symbols, subcarriers});
+                                                         {pucch.nof_symbols, subcarriers});
     input.pucch.struct_size                = sizeof(input.pucch);
     input.pucch.abi_major                  = OCUDU_DAPP_ABI_MAJOR_V1;
     input.pucch.abi_minor                  = OCUDU_DAPP_ABI_MINOR_V1;
@@ -865,14 +868,14 @@ private:
                                                      OCUDU_DAPP_ACCESS_WRITE_V1,
                                                      OCUDU_DAPP_LAYOUT_PUCCH_DECISIONS_F32_V1,
                                                      allocation_base + 3,
-                                                     {pucch.nof_entries, nof_fields})
+                                                                    {pucch.nof_entries, nof_fields})
                                                       : make_tensor(static_cast<float*>(decision_data),
                                                      memory,
                                                      OCUDU_DAPP_ELEMENT_F32_V1,
                                                      OCUDU_DAPP_ACCESS_WRITE_V1,
                                                      OCUDU_DAPP_LAYOUT_PUCCH_CHANNEL_STATE_F32_V1,
                                                      allocation_base + 3,
-                                                     {nof_fields});
+                                                                    {nof_fields});
     if (!sequence) {
       result.output.soft_bits = make_tensor(static_cast<float*>(soft_bit_data),
                                             memory,
@@ -1094,7 +1097,7 @@ private:
   std::unique_ptr<low_papr_sequence_generator>   low_papr_generator;
   std::vector<cf_t>                              rx_symbols;
   std::vector<cf_t>                              reference;
-  std::array<float, decision_capacity>            decisions{};
+  std::array<float, decision_capacity>           decisions{};
   std::array<float, max_nof_bits>                soft_bits{};
   std::array<log_likelihood_ratio, max_nof_bits> llrs{};
   uint64_t                                       invocation_sequence{};

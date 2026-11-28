@@ -1,13 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
+// SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 // SPDX-License-Identifier: BSD-3-Clause-Clear
-//
-// The hand-written E3AP Protobuf codec against libprotobuf built from the two schemas:
-//  - schemas/e3/interop/libe3/e3ap-1.0.0.proto (libe3 0.6.0's, vendored verbatim), and
-//  - schemas/e3/protobuf/e3ap-shared-1.0.0.proto (the shared grammar, its wire superset).
-// Checks that the superset schema really is one (every libe3 field unchanged, every addition
-// numbered from 100 in the order pinned here), that every field means what its name says (messages
-// built through the generated classes decode to the expected values), that random PDUs of every
-// message encode exactly as libprotobuf serialises them, and that libe3's own schema reads them.
+// SPDX-License-Identifier: BSD-3-Clause-Open-MPI
 
 #include "e3ap-1.0.0.pb.h"
 #include "e3ap-shared-1.0.0.pb.h"
@@ -243,9 +237,12 @@ TEST(dapp_e3ap_protobuf_conformance, shared_schema_is_a_wire_superset_of_the_lib
   EXPECT_EQ(additions, agreed);
   EXPECT_EQ(shared::CAUSE_TARGET_TIME_MISSED, 15);
   EXPECT_EQ(shared::MEMORY_DOMAIN_SHARED_FD, 6);
-  for (const auto capability : {e3ap_capability::fragmentation, e3ap_capability::by_reference,
-                                e3ap_capability::radio_time, e3ap_capability::data_channel,
-                                e3ap_capability::subscription_modification, e3ap_capability::service_update}) {
+  for (const auto capability : {e3ap_capability::fragmentation,
+                                e3ap_capability::by_reference,
+                                e3ap_capability::radio_time,
+                                e3ap_capability::data_channel,
+                                e3ap_capability::subscription_modification,
+                                e3ap_capability::service_update}) {
     EXPECT_NE(shared::Capability_descriptor()->FindValueByNumber(static_cast<int>(capability)), nullptr);
   }
   EXPECT_EQ(shared::CAPABILITY_FRAGMENTATION, static_cast<int>(e3ap_capability::fragmentation));
@@ -283,8 +280,7 @@ TEST(dapp_e3ap_protobuf_conformance, every_field_means_what_its_name_says)
     EXPECT_EQ(read.dapp_version, "version");
     EXPECT_EQ(read.vendor, "vendor");
     ASSERT_TRUE(read.capabilities);
-    EXPECT_EQ(*read.capabilities,
-              (e3ap_capabilities{e3ap_capability::by_reference, e3ap_capability::service_update}));
+    EXPECT_EQ(*read.capabilities, (e3ap_capabilities{e3ap_capability::by_reference, e3ap_capability::service_update}));
     ASSERT_TRUE(read.dapp_instance);
     EXPECT_EQ(std::string(read.dapp_instance->bytes.begin(), read.dapp_instance->bytes.end()), sixteen('a'));
   }
@@ -410,12 +406,13 @@ TEST(dapp_e3ap_protobuf_conformance, every_field_means_what_its_name_says)
     indication.set_protocol_data("\x01\x02\x03");
     indication.set_subscription_id(12);
     indication.set_telemetry_identifier(8);
-    indication.set_sequence(0xFFFFFFFFFFFFFFFFULL);
+    indication.set_sequence(0xffffffffffffffffULL);
     indication.set_fragment_index(2);
     indication.set_fragment_count(5);
     indication.set_payload_bytes(70000);
     auto& tensor = *indication.mutable_by_reference();
-    tensor.set_memory_domain(on_device ? shared::MEMORY_DOMAIN_ACCELERATOR_IPC_EXPORT : shared::MEMORY_DOMAIN_POSIX_SHARED);
+    tensor.set_memory_domain(on_device ? shared::MEMORY_DOMAIN_ACCELERATOR_IPC_EXPORT
+                                       : shared::MEMORY_DOMAIN_POSIX_SHARED);
     if (on_device) {
       auto& ipc = *tensor.mutable_location()->mutable_accelerator_ipc();
       ipc.set_device_ordinal(1);
@@ -447,7 +444,7 @@ TEST(dapp_e3ap_protobuf_conformance, every_field_means_what_its_name_says)
     EXPECT_EQ(read.protocol_data, (std::vector<uint8_t>{1, 2, 3}));
     EXPECT_EQ(read.subscription_id, std::optional<uint16_t>(12));
     EXPECT_EQ(read.telemetry_identifier, std::optional<uint16_t>(8));
-    EXPECT_EQ(read.sequence, std::optional<uint64_t>(0xFFFFFFFFFFFFFFFFULL));
+    EXPECT_EQ(read.sequence, std::optional<uint64_t>(0xffffffffffffffffULL));
     EXPECT_EQ(read.fragment_index, 2);
     EXPECT_EQ(read.fragment_count, 5U);
     EXPECT_EQ(read.payload_bytes, std::optional<uint32_t>(70000));
@@ -639,8 +636,8 @@ TEST(dapp_e3ap_protobuf_conformance, every_field_means_what_its_name_says)
 TEST(dapp_e3ap_protobuf_conformance, random_pdus_encode_exactly_as_libprotobuf_serialises_them)
 {
   for (const auto content : {pdu_content::libe3_only, pdu_content::shared_grammar}) {
-    pdu_generator                      generator(content == pdu_content::shared_grammar ? 11 : 22, content);
-    std::map<int, std::size_t>         members;
+    pdu_generator              generator(content == pdu_content::shared_grammar ? 11 : 22, content);
+    std::map<int, std::size_t> members;
     for (std::size_t iteration = 0; iteration != 7000; ++iteration) {
       const auto pdu     = generator.next(iteration);
       auto       encoded = e3ap_protobuf_codec::encode(pdu);

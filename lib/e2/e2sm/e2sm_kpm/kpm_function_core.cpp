@@ -1,5 +1,6 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 // SPDX-License-Identifier: BSD-3-Clause-Open-MPI
+// Portions of this file may implement 3GPP specifications, which may be subject to additional licensing requirements.
 
 #include "ocudu/e2/e2sm/kpm_function_core.h"
 #include "e2sm_kpm_asn1_packer.h"
@@ -129,11 +130,11 @@ struct core_state {
   std::vector<std::shared_ptr<stream>> streams;
   uint64_t                             next_stream_id = 1;
   /// Set when the core is destroyed: the provider is not used after that.
-  bool                                 detached              = false;
-  uint32_t                             nof_subscriptions     = 0;
-  uint64_t                             nof_collections       = 0;
-  uint64_t                             nof_empty_collections = 0;
-  uint64_t                             nof_indications       = 0;
+  bool     detached              = false;
+  uint32_t nof_subscriptions     = 0;
+  uint64_t nof_collections       = 0;
+  uint64_t nof_empty_collections = 0;
+  uint64_t nof_indications       = 0;
 };
 
 /// Subscription of one sink to a stream.
@@ -206,7 +207,7 @@ void append_meas_names(parsed_request& parsed, const meas_info_list_l& list)
 /// Fills the names and the label fields of the measurements that an action definition asks for.
 void parse_meas_names(parsed_request& parsed, const e2sm_kpm_action_definition_s& action)
 {
-  using formats = e2sm_kpm_action_definition_s::action_definition_formats_c_::types_opts;
+  using formats      = e2sm_kpm_action_definition_s::action_definition_formats_c_::types_opts;
   const auto& choice = action.action_definition_formats;
   switch (choice.type().value) {
     case formats::action_definition_format1:
@@ -415,7 +416,7 @@ private:
                     "the action definition asks for a measurement, a label, a cell, a UE or a test condition that "
                     "the node does not serve");
     }
-    parsed.style      = static_cast<uint16_t>(decoded.ric_style_type);
+    parsed.style = static_cast<uint16_t>(decoded.ric_style_type);
     parse_meas_names(parsed, decoded);
     return refusal::none;
   }

@@ -1,5 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
+// SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 // SPDX-License-Identifier: BSD-3-Clause-Clear
+// SPDX-License-Identifier: BSD-3-Clause-Open-MPI
 
 #include "ocudu/dapp/e3/ran_events.h"
 #include "ocudu/instrumentation/seams/seam_registry.h"
@@ -267,7 +269,7 @@ struct from_asn {
     sst = a->sST.buf[0];
     sd  = a->sD == nullptr ? seams::slice_allocation_record::no_sd
                            : (static_cast<uint32_t>(a->sD->buf[0]) << 16U) |
-                                 (static_cast<uint32_t>(a->sD->buf[1]) << 8U) | a->sD->buf[2];
+                                (static_cast<uint32_t>(a->sD->buf[1]) << 8U) | a->sD->buf[2];
   }
   static constexpr bool encoding = false;
 };
@@ -425,15 +427,15 @@ void map(Op& op, RanEvents_FapiCrc_t& a, seams::fapi_crc_record& r)
 
 /// Maps one UCI payload of a record of seam \c fapi.uci.
 template <typename Op>
-void map_uci_payload(Op&                     op,
+void map_uci_payload(Op&                      op,
                      RanEvents_UciPayload_t*& a,
-                     uint8_t&                flags,
-                     unsigned                present_bit,
-                     unsigned                truncated_bit,
-                     uint8_t&                status,
-                     uint16_t&               nof_bits,
-                     uint8_t*                bytes,
-                     std::size_t             capacity)
+                     uint8_t&                 flags,
+                     unsigned                 present_bit,
+                     unsigned                 truncated_bit,
+                     uint8_t&                 status,
+                     uint16_t&                nof_bits,
+                     uint8_t*                 bytes,
+                     std::size_t              capacity)
 {
   if constexpr (Op::encoding) {
     if ((flags & present_bit) == 0) {
@@ -1117,8 +1119,8 @@ ran_events_snapshot read_snapshot(RanEvents_SlotSnapshot_t& a)
   op.num(a.ulRbsUsed, snapshot->ul_rbs_used);
   snapshot->flags = (a.grantsTruncated != 0 ? slot_snapshot::flag_grants_truncated : 0U) |
                     (a.uesTruncated != 0 ? slot_snapshot::flag_ues_truncated : 0U);
-  snapshot->nof_slices =
-      read_list<decltype(a.slices), RanEvents_SnapshotSlice_t>(a.slices, snapshot->slices, MAX_SLOT_SNAPSHOT_SLICES, "slice");
+  snapshot->nof_slices = read_list<decltype(a.slices), RanEvents_SnapshotSlice_t>(
+      a.slices, snapshot->slices, MAX_SLOT_SNAPSHOT_SLICES, "slice");
   snapshot->nof_dl_grants = read_list<decltype(a.dlGrants), RanEvents_SnapshotGrant_t>(
       a.dlGrants, snapshot->dl_grants, MAX_SLOT_SNAPSHOT_GRANTS, "downlink grant");
   snapshot->nof_ul_grants = read_list<decltype(a.ulGrants), RanEvents_SnapshotGrant_t>(
@@ -1438,7 +1440,8 @@ ran_events_body read_body(RanEvents_Body_t& a)
 }
 
 template <typename AsnType, typename Fill>
-codec_result<std::vector<uint8_t>> encode_with(asn_TYPE_descriptor_t& descriptor, std::size_t bound, Fill&& fill) noexcept
+codec_result<std::vector<uint8_t>>
+encode_with(asn_TYPE_descriptor_t& descriptor, std::size_t bound, Fill&& fill) noexcept
 {
   try {
     asn_owner<AsnType> value(descriptor, make_asn<AsnType>());
@@ -1663,9 +1666,9 @@ codec_result<ran_events_function_data> ran_events_codec::decode_function(span<co
         for (int i = 0; i != value.streams.list.count; ++i) {
           const auto&                  item = *value.streams.list.array[i];
           ran_events_stream_descriptor stream;
-          stream.telemetry_id   = static_cast<uint16_t>(read_ranged(item.telemetryId, 1, 65535, "telemetry identifier"));
-          stream.name           = read_string(item.name, 64);
-          stream.trigger        = static_cast<uint8_t>(read_ranged(item.trigger, 0, 255, "trigger"));
+          stream.telemetry_id = static_cast<uint16_t>(read_ranged(item.telemetryId, 1, 65535, "telemetry identifier"));
+          stream.name         = read_string(item.name, 64);
+          stream.trigger      = static_cast<uint8_t>(read_ranged(item.trigger, 0, 255, "trigger"));
           stream.record_version = static_cast<uint16_t>(read_ranged(item.recordVersion, 0, 65535, "record version"));
           stream.has_rnti       = item.hasRnti != 0;
           stream.slot_aligned   = item.slotAligned != 0;

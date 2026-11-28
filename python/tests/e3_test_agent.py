@@ -1,5 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
+# SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 # SPDX-License-Identifier: BSD-3-Clause-Clear
+# SPDX-License-Identifier: BSD-3-Clause-Open-MPI
 """Runs ``e3ap_test_server`` (the C++ loopback E3 agent) under a Python test.
 
 The agent prints its port and "ready", then one line per dApp report and per xApp control it was

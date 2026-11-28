@@ -74,9 +74,8 @@ odu::du_param_report make_du_param_report()
   cell.init_ul_bwp.crbs           = {0, 51};
   cell.nof_rrm_policy_prbs        = 51;
   // 33% of 51 PRBs is 16 RBs, which 32% gives too.
-  cell.rrm_policies.push_back(
-      {rrm_policy_member{.plmn_id = test_plmn(), .s_nssai = s_nssai_t{slice_service_type{1}}},
-       rrm_policy_ratio_rb_limits{0, 0, 16}});
+  cell.rrm_policies.push_back({rrm_policy_member{.plmn_id = test_plmn(), .s_nssai = s_nssai_t{slice_service_type{1}}},
+                               rrm_policy_ratio_rb_limits{0, 0, 16}});
   return report;
 }
 
@@ -126,9 +125,9 @@ byte_buffer cell_action(const std::string&              structure,
 /// Event trigger of a node-level configuration change of O-GNBDUFunction.
 byte_buffer node_change_trigger()
 {
-  return to_bytes(
-      {{"eventTriggerDefinitionFormat",
-        {{"listOfNodeLevelConfigurationStructuresForEventTrigger", {{{"ranConfigurationStructureName", "O-GNBDUFunction"}}}}}}});
+  return to_bytes({{"eventTriggerDefinitionFormat",
+                    {{"listOfNodeLevelConfigurationStructuresForEventTrigger",
+                      {{{"ranConfigurationStructureName", "O-GNBDUFunction"}}}}}}});
 }
 
 /// Action definition of REPORT style 1 of O-GNBDUFunction.
@@ -142,8 +141,8 @@ byte_buffer node_action(const std::vector<std::string>& attributes = {})
     }
     entry["listOfAttributes"] = list;
   }
-  return to_bytes(
-      {{"ricStyleType", 1}, {"actionDefinitionFormat", {{"listOfNodeLevelRANConfigurationStructuresForADF", {entry}}}}});
+  return to_bytes({{"ricStyleType", 1},
+                   {"actionDefinitionFormat", {{"listOfNodeLevelRANConfigurationStructuresForADF", {entry}}}}});
 }
 
 asn1::e2ap::ric_action_to_be_setup_item_s make_action(const byte_buffer& definition)
@@ -162,7 +161,10 @@ public:
   explicit recording_sender(std::vector<std::pair<nlohmann::ordered_json, nlohmann::ordered_json>>& sent_) : sent(sent_)
   {
   }
-  void send_report(const byte_buffer& hdr, const byte_buffer& msg) override { sent.emplace_back(parse(hdr), parse(msg)); }
+  void send_report(const byte_buffer& hdr, const byte_buffer& msg) override
+  {
+    sent.emplace_back(parse(hdr), parse(msg));
+  }
 
 private:
   std::vector<std::pair<nlohmann::ordered_json, nlohmann::ordered_json>>& sent;
@@ -219,9 +221,9 @@ TEST_F(e2sm_ccc_change_report_test, a_lock_of_a_cell_is_reported_upon_change_wit
                            cell_action("O-NRCellDU", "change", {"administrativeState", "operationalState"}));
 
   // The DU manager locks the cell: it is inactive and its administrative state is the one that the RIC asked for.
-  odu::du_param_report report  = make_du_param_report();
-  report.cells[0].state        = odu::du_cell_param_report::state_t::inactive;
-  report.cells[0].admin_state  = odu::du_cell_admin_state::locked;
+  odu::du_param_report report = make_du_param_report();
+  report.cells[0].state       = odu::du_cell_param_report::state_t::inactive;
+  report.cells[0].admin_state = odu::du_cell_admin_state::locked;
   notify(report);
 
   ASSERT_EQ(sent.size(), 1);
@@ -248,14 +250,14 @@ TEST_F(e2sm_ccc_change_report_test, a_lock_of_a_cell_is_reported_upon_change_wit
 TEST_F(e2sm_ccc_change_report_test, the_report_type_all_states_every_attribute_of_a_changed_instance)
 {
   notify(make_du_param_report());
-  auto service = subscribe(cell_change_trigger("O-NRCellDU"), cell_action("O-NRCellDU", "all"));
-  odu::du_param_report report = make_du_param_report();
-  report.cells[0].state       = odu::du_cell_param_report::state_t::deactivating;
+  auto                 service = subscribe(cell_change_trigger("O-NRCellDU"), cell_action("O-NRCellDU", "all"));
+  odu::du_param_report report  = make_du_param_report();
+  report.cells[0].state        = odu::du_cell_param_report::state_t::deactivating;
   notify(report);
   ASSERT_EQ(sent.size(), 1);
-  const auto& values = sent[0].second["indicationMessageFormat"]["listOfCellsReported"][0]
-                                     ["listOfConfigurationStructuresReported"][0]["valuesOfAttributes"]
-                                     ["ranConfigurationStructure"];
+  const auto& values =
+      sent[0].second["indicationMessageFormat"]["listOfCellsReported"][0]["listOfConfigurationStructuresReported"][0]
+                    ["valuesOfAttributes"]["ranConfigurationStructure"];
   EXPECT_EQ(values["administrativeState"], "SHUTTINGDOWN") << values.dump();
   EXPECT_TRUE(values.contains("nRPCI") or values.contains("nrPci")) << values.dump();
   EXPECT_TRUE(values.contains("bwpList")) << values.dump();
@@ -281,8 +283,8 @@ TEST_F(e2sm_ccc_change_report_test, a_new_cell_is_an_addition_and_a_removed_one_
 
   notify(make_du_param_report());
   ASSERT_EQ(sent.size(), 2);
-  EXPECT_EQ(sent[1].second["indicationMessageFormat"]["listOfCellsReported"][0]["listOfConfigurationStructuresReported"][0]
-                         ["changeType"],
+  EXPECT_EQ(sent[1].second["indicationMessageFormat"]["listOfCellsReported"][0]["listOfConfigurationStructuresReported"]
+                          [0]["changeType"],
             "deletion");
 }
 
@@ -313,11 +315,11 @@ TEST_F(e2sm_ccc_change_report_test, a_trigger_and_an_action_of_another_level_are
   // A structure that the DU does not hold, an attribute that it does not fill.
   EXPECT_FALSE(e2sm_ccc.action_supported(make_action(cell_action("O-NRCellDU", "all")),
                                          cell_change_trigger("O-CESManagementFunction")));
-  EXPECT_FALSE(
-      e2sm_ccc.action_supported(make_action(cell_action("O-NRCellDU", "all")), cell_change_trigger("O-NRCellDU", {"arfcnSUL"})));
+  EXPECT_FALSE(e2sm_ccc.action_supported(make_action(cell_action("O-NRCellDU", "all")),
+                                         cell_change_trigger("O-NRCellDU", {"arfcnSUL"})));
   // An attribute that does not change while the DU runs.
-  EXPECT_FALSE(
-      e2sm_ccc.action_supported(make_action(cell_action("O-NRCellDU", "all")), cell_change_trigger("O-NRCellDU", {"nRPCI"})));
+  EXPECT_FALSE(e2sm_ccc.action_supported(make_action(cell_action("O-NRCellDU", "all")),
+                                         cell_change_trigger("O-NRCellDU", {"nRPCI"})));
   // O-RRMPolicyRatio upon change needs the slice policy core, which this DU has not.
   EXPECT_FALSE(e2sm_ccc.action_supported(make_action(cell_action("O-RRMPolicyRatio", "all")),
                                          cell_change_trigger("O-RRMPolicyRatio")));
@@ -347,8 +349,8 @@ TEST_F(e2sm_ccc_change_report_test, the_definition_announces_report_style_1_and_
 {
   notify(make_du_param_report());
   const asn1::unbounded_octstring<true> packed = packer.pack_ran_function_description();
-  const nlohmann::ordered_json          json   = nlohmann::ordered_json::parse(std::string(packed.begin(), packed.end()));
-  const auto& node = json["listOfSupportedNodeLevelConfigurationStructures"];
+  const nlohmann::ordered_json          json = nlohmann::ordered_json::parse(std::string(packed.begin(), packed.end()));
+  const auto&                           node = json["listOfSupportedNodeLevelConfigurationStructures"];
   ASSERT_EQ(node.size(), 1);
   EXPECT_EQ(node[0]["ranConfigurationStructureName"], "O-GNBDUFunction");
   for (const auto& attribute : node[0]["listOfSupportedAttributes"]) {
@@ -447,8 +449,8 @@ TEST_F(e2sm_ccc_change_report_test, a_configured_limit_reads_as_a_ratio_that_wri
   // given by 32% and 33%: the smallest is stated, which gives back 16 RBs.
   notify(make_du_param_report());
   std::vector<e2sm_ccc_ran_cfg_structure_c> values;
-  ASSERT_TRUE(provider->get_cell_cfg_structures(
-      make_cell_global_id(test_nr_cgi().nci.value()), "O-RRMPolicyRatio", values));
+  ASSERT_TRUE(
+      provider->get_cell_cfg_structures(make_cell_global_id(test_nr_cgi().nci.value()), "O-RRMPolicyRatio", values));
   const int64_t ratio = values.at(0).o_rrm_policy_ratio().rrm_policy_max_ratio;
   EXPECT_EQ(ratio, 32);
   EXPECT_EQ(static_cast<unsigned>((1.0 * ratio / 100) * 51), 16U);

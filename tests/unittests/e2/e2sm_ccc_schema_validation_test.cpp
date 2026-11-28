@@ -85,7 +85,8 @@ private:
     if (schema.contains("enum")) {
       bool found = false;
       for (const auto& item : schema["enum"]) {
-        found = found or (item.is_string() and value.is_string() and item.get<std::string>() == value.get<std::string>()) or
+        found = found or
+                (item.is_string() and value.is_string() and item.get<std::string>() == value.get<std::string>()) or
                 (item.is_number() and value.is_number() and item.get<double>() == value.get<double>());
       }
       if (not found) {
@@ -144,7 +145,8 @@ private:
         errors.push_back(path + ": longer than " + schema["maxLength"].dump());
       }
       // A pattern of JSON Schema is not anchored.
-      if (schema.contains("pattern") and not std::regex_search(text, std::regex(schema["pattern"].get<std::string>()))) {
+      if (schema.contains("pattern") and
+          not std::regex_search(text, std::regex(schema["pattern"].get<std::string>()))) {
         errors.push_back(path + ": " + text + " does not match " + schema["pattern"].dump());
       }
     } else if (type == "integer" or type == "number") {
@@ -175,8 +177,8 @@ const openapi_validator& validator()
 #define EXPECT_VALID(value, component)                                                                                 \
   do {                                                                                                                 \
     const std::vector<std::string> errors_ = validator().validate(value, component);                                   \
-    EXPECT_TRUE(errors_.empty()) << component << ": " << (errors_.empty() ? std::string{} : errors_.front())           \
-                                 << " (" << errors_.size() << " errors)\n"                                             \
+    EXPECT_TRUE(errors_.empty()) << component << ": " << (errors_.empty() ? std::string{} : errors_.front()) << " ("   \
+                                 << errors_.size() << " errors)\n"                                                     \
                                  << (value).dump().substr(0, 2000);                                                    \
   } while (false)
 
@@ -190,7 +192,8 @@ nr_cell_global_id_t test_nr_cgi(unsigned cell = 1)
   return {test_plmn(), nr_cell_identity::create(gnb_id_t{411, 22}, cell).value()};
 }
 
-odu::du_param_report make_du_param_report(odu::du_cell_param_report::state_t state = odu::du_cell_param_report::state_t::active)
+odu::du_param_report
+make_du_param_report(odu::du_cell_param_report::state_t state = odu::du_cell_param_report::state_t::active)
 {
   odu::du_param_report report;
   report.gnb_du_id                = gnb_du_id_t{17};
@@ -258,8 +261,8 @@ private:
 class applying_du_configurator : public dummy_du_configurator
 {
 public:
-  async_task<odu::du_cell_admin_state_response> handle_cell_admin_state_request(const odu::du_cell_admin_state_request& req,
-                                                                               task_executor& exec) override
+  async_task<odu::du_cell_admin_state_response>
+  handle_cell_admin_state_request(const odu::du_cell_admin_state_request& req, task_executor& exec) override
   {
     odu::du_cell_admin_state_response resp;
     resp.result = odu::du_cell_admin_state_response::result_t::applied;
@@ -293,17 +296,20 @@ TEST(e2sm_ccc_schema_validator_test, the_schema_is_loaded_and_tells_a_wrong_mess
   ASSERT_TRUE(validator().loaded()) << E2SM_CCC_SCHEMA_PATH;
   // A wrong key, a wrong enumerated value and a wrong type are each an error.
   EXPECT_FALSE(validator()
-                   .validate(nlohmann::ordered_json{{"indicationHeaderFormat", {{"indicationReason", "periodic"}, {"eventTimes", "00"}}}},
-                             "RIC-Indication-Header")
-                   .empty());
-  EXPECT_FALSE(validator()
                    .validate(nlohmann::ordered_json{{"indicationHeaderFormat",
-                                                     {{"indicationReason", "sometimes"}, {"eventTime", "0000000000000000"}}}},
+                                                     {{"indicationReason", "periodic"}, {"eventTimes", "00"}}}},
                              "RIC-Indication-Header")
                    .empty());
   EXPECT_FALSE(
-      validator().validate(nlohmann::ordered_json{{"indicationHeaderFormat", {{"indicationReason", 1}}}}, "RIC-Indication-Header")
+      validator()
+          .validate(nlohmann::ordered_json{{"indicationHeaderFormat",
+                                            {{"indicationReason", "sometimes"}, {"eventTime", "0000000000000000"}}}},
+                    "RIC-Indication-Header")
           .empty());
+  EXPECT_FALSE(validator()
+                   .validate(nlohmann::ordered_json{{"indicationHeaderFormat", {{"indicationReason", 1}}}},
+                             "RIC-Indication-Header")
+                   .empty());
 }
 
 TEST_F(e2sm_ccc_schema_validation_test, every_ran_function_definition_matches_the_schema)
@@ -314,9 +320,9 @@ TEST_F(e2sm_ccc_schema_validation_test, every_ran_function_definition_matches_th
   EXPECT_VALID(parse(packer.pack_ran_function_description()), "RANFunctionDefinition");
 
   // O-RRMPolicyRatio alone (e2.e2sm_ccc_cell_structures: false), with the cells of a slice policy core.
-  e2ap_config off      = e2ap_cfg;
-  off.e2sm_ccc_cell_structures = false;
-  auto slice_policy             = std::make_shared<dummy_slice_policy_service>();
+  e2ap_config off                               = e2ap_cfg;
+  off.e2sm_ccc_cell_structures                  = false;
+  auto                             slice_policy = std::make_shared<dummy_slice_policy_service>();
   ran_functions::slice_policy_cell cell;
   cell.nr_cgi   = test_nr_cgi();
   cell.nof_prbs = 106;
@@ -343,27 +349,27 @@ TEST_F(e2sm_ccc_schema_validation_test, every_report_matches_the_schema)
                 {"actionDefinitionFormat",
                  {{"listOfNodeLevelRANConfigurationStructuresForADF",
                    {{{"ranConfigurationStructureName", "O-GNBDUFunction"}, {"reportType", "all"}}}}}}});
-  const byte_buffer cell_action = to_bytes(
-      {{"ricStyleType", 2},
-       {"actionDefinitionFormat",
-        {{"listOfCellConfigurationsToBeReportedForADF",
-          {{{"listOfCellLevelRANConfigurationStructuresForADF",
-             {{{"ranConfigurationStructureName", "O-NRCellDU"}, {"reportType", "all"}},
-              {{"ranConfigurationStructureName", "O-BWP"}, {"reportType", "all"}},
-              {{"ranConfigurationStructureName", "O-RRMPolicyRatio"}, {"reportType", "all"}}}}}}}}}});
-  const byte_buffer cell_change_action = to_bytes(
-      {{"ricStyleType", 2},
-       {"actionDefinitionFormat",
-        {{"listOfCellConfigurationsToBeReportedForADF",
-          {{{"listOfCellLevelRANConfigurationStructuresForADF",
-             {{{"ranConfigurationStructureName", "O-NRCellDU"}, {"reportType", "change"}}}}}}}}}});
-  const byte_buffer node_trigger = to_bytes(
-      {{"eventTriggerDefinitionFormat",
-        {{"listOfNodeLevelConfigurationStructuresForEventTrigger", {{{"ranConfigurationStructureName", "O-GNBDUFunction"}}}}}}});
-  const byte_buffer cell_trigger = to_bytes(
-      {{"eventTriggerDefinitionFormat",
-        {{"listOfCellLevelConfigurationStructuresForEventTrigger",
-          {{{"listOfRANConfigurationStructuresForEventTrigger", {{{"ranConfigurationStructureName", "O-NRCellDU"}}}}}}}}}});
+  const byte_buffer cell_action =
+      to_bytes({{"ricStyleType", 2},
+                {"actionDefinitionFormat",
+                 {{"listOfCellConfigurationsToBeReportedForADF",
+                   {{{"listOfCellLevelRANConfigurationStructuresForADF",
+                      {{{"ranConfigurationStructureName", "O-NRCellDU"}, {"reportType", "all"}},
+                       {{"ranConfigurationStructureName", "O-BWP"}, {"reportType", "all"}},
+                       {{"ranConfigurationStructureName", "O-RRMPolicyRatio"}, {"reportType", "all"}}}}}}}}}});
+  const byte_buffer cell_change_action =
+      to_bytes({{"ricStyleType", 2},
+                {"actionDefinitionFormat",
+                 {{"listOfCellConfigurationsToBeReportedForADF",
+                   {{{"listOfCellLevelRANConfigurationStructuresForADF",
+                      {{{"ranConfigurationStructureName", "O-NRCellDU"}, {"reportType", "change"}}}}}}}}}});
+  const byte_buffer node_trigger = to_bytes({{"eventTriggerDefinitionFormat",
+                                              {{"listOfNodeLevelConfigurationStructuresForEventTrigger",
+                                                {{{"ranConfigurationStructureName", "O-GNBDUFunction"}}}}}}});
+  const byte_buffer cell_trigger = to_bytes({{"eventTriggerDefinitionFormat",
+                                              {{"listOfCellLevelConfigurationStructuresForEventTrigger",
+                                                {{{"listOfRANConfigurationStructuresForEventTrigger",
+                                                   {{{"ranConfigurationStructureName", "O-NRCellDU"}}}}}}}}}});
 
   // Periodic, REPORT styles 1 and 2: indication message formats 1 and 2.
   for (const byte_buffer* action : {&node_action, &cell_action}) {
@@ -377,10 +383,10 @@ TEST_F(e2sm_ccc_schema_validation_test, every_report_matches_the_schema)
   }
 
   // Upon change, REPORT styles 1 and 2: additions, a modification and a deletion.
-  std::vector<std::pair<byte_buffer, byte_buffer>> sent;
+  std::vector<std::pair<byte_buffer, byte_buffer>>  sent;
   std::vector<std::unique_ptr<e2sm_report_service>> services;
-  for (const auto& [trigger, action] : {std::make_pair(&node_trigger, &node_action),
-                                        std::make_pair(&cell_trigger, &cell_change_action)}) {
+  for (const auto& [trigger, action] :
+       {std::make_pair(&node_trigger, &node_action), std::make_pair(&cell_trigger, &cell_change_action)}) {
     ASSERT_TRUE(e2sm_ccc.action_supported(make_action(*action), *trigger));
     services.push_back(e2sm_ccc.get_e2sm_report_service(*action, *trigger));
     ASSERT_NE(services.back(), nullptr);
@@ -433,11 +439,12 @@ TEST_F(e2sm_ccc_schema_validation_test, every_control_outcome_matches_the_schema
       std::make_unique<e2sm_ccc_control_o_nr_cell_du_executor>(du_configurator, worker, provider.get()));
   e2sm_ccc_asn1_packer packer(provider.get());
 
-  const nlohmann::ordered_json cell = {{"plmnIdentity", {{"mcc", "001"}, {"mnc", "01"}}},
-                                       {"nRCellIdentity", fmt::format("{:09X}", test_nr_cgi().nci.value())}};
+  const nlohmann::ordered_json cell  = {{"plmnIdentity", {{"mcc", "001"}, {"mnc", "01"}}},
+                                        {"nRCellIdentity", fmt::format("{:09X}", test_nr_cgi().nci.value())}};
   const nlohmann::ordered_json ratio = {
       {"resourceType", "PRB_DL"},
-      {"rRMPolicyMemberList", {{{"plmnId", {{"mcc", "001"}, {"mnc", "01"}}}, {"snssai", {{"sst", 1}, {"sd", "000001"}}}}}},
+      {"rRMPolicyMemberList",
+       {{{"plmnId", {{"mcc", "001"}, {"mnc", "01"}}}, {"snssai", {{"sst", 1}, {"sd", "000001"}}}}}},
       {"rRMPolicyMaxRatio", 40},
       {"rRMPolicyMinRatio", 10},
       {"rRMPolicyDedicatedRatio", 5}};
@@ -447,14 +454,13 @@ TEST_F(e2sm_ccc_schema_validation_test, every_control_outcome_matches_the_schema
                                   {"newValuesOfAttributes", {{"ranConfigurationStructure", values}}}};
   };
   // Accepted structures of both executors, and a refused one.
-  const nlohmann::ordered_json msg_json = {
-      {"controlMessageFormat",
-       {{"listOfCellsControlled",
-         {{{"cellGlobalId", cell},
-           {"listOfConfigurationStructures",
-            {write("O-RRMPolicyRatio", ratio),
-             write("O-NRCellDU", {{"administrativeState", "LOCKED"}}),
-             write("O-BWP", {{"startRB", 2}})}}}}}}}};
+  const nlohmann::ordered_json msg_json = {{"controlMessageFormat",
+                                            {{"listOfCellsControlled",
+                                              {{{"cellGlobalId", cell},
+                                                {"listOfConfigurationStructures",
+                                                 {write("O-RRMPolicyRatio", ratio),
+                                                  write("O-NRCellDU", {{"administrativeState", "LOCKED"}}),
+                                                  write("O-BWP", {{"startRB", 2}})}}}}}}}};
   // The request is a message of the schema too, as the RIC sends it.
   EXPECT_VALID(msg_json, "RIC-Control-Message");
 

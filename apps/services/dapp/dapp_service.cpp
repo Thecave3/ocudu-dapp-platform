@@ -1,5 +1,8 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
+// SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 // SPDX-License-Identifier: BSD-3-Clause-Clear
+// SPDX-License-Identifier: BSD-3-Clause-Open-MPI
+// Portions of this file may implement 3GPP specifications, which may be subject to additional licensing requirements.
 
 #include "dapp_service.h"
 #include "dapp_process_package_factory.h"
@@ -1082,9 +1085,9 @@ struct dapp_service::implementation {
   std::shared_ptr<dapp::e3::telemetry_publisher> telemetry;
   std::shared_ptr<dapp_metrics_json_sink>        telemetry_json;
   /// Drains the seams for RAN function 17. Declared before the endpoint, whose subscriptions hold its taps.
-  std::shared_ptr<seams::seam_drain_worker>      seam_worker;
-  std::unique_ptr<dapp::e3::e3ap_sctp_server>    e3ap_server;
-  std::shared_ptr<dapp_e2sm_bridge>              e2sm_bridge;
+  std::shared_ptr<seams::seam_drain_worker>   seam_worker;
+  std::unique_ptr<dapp::e3::e3ap_sctp_server> e3ap_server;
+  std::shared_ptr<dapp_e2sm_bridge>           e2sm_bridge;
 #endif
   std::atomic<bool> stopped{};
 };

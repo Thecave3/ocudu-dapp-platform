@@ -1,5 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (C) 2021-2026 Software Radio Systems Limited
+// SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 // SPDX-License-Identifier: BSD-3-Clause-Open-MPI
+// Portions of this file may implement 3GPP specifications, which may be subject to additional licensing requirements.
 
 #include "zmq_diag_wire_format.h"
 #include "zmq_diag_generated.h"
@@ -9,9 +11,9 @@ using namespace ocudu;
 
 namespace {
 
-static constexpr const char* ZMQ_DIAG_TOPIC_PUSCH_SYM = "PUSCH.SYM";
-static constexpr const char* ZMQ_DIAG_TOPIC_PUSCH_CRC = "PUSCH.CRC";
-static constexpr const char* ZMQ_DIAG_TOPIC_SRS_CHAN  = "SRS.CHAN";
+static constexpr const char* ZMQ_DIAG_TOPIC_PUSCH_SYM       = "PUSCH.SYM";
+static constexpr const char* ZMQ_DIAG_TOPIC_PUSCH_CRC       = "PUSCH.CRC";
+static constexpr const char* ZMQ_DIAG_TOPIC_SRS_CHAN        = "SRS.CHAN";
 static constexpr const char* ZMQ_DIAG_TOPIC_PUSCH_DMRS_CHAN = "PUSCH.DMRS";
 
 // 20 Hz
@@ -174,7 +176,7 @@ std::size_t ocudu::serialize_zmq_diag_srs_channel(flatbuffers::FlatBufferBuilder
   return builder.GetSize();
 }
 
-std::size_t ocudu::serialize_zmq_diag_pusch_dmrs_channel(flatbuffers::FlatBufferBuilder&       builder,
+std::size_t ocudu::serialize_zmq_diag_pusch_dmrs_channel(flatbuffers::FlatBufferBuilder&      builder,
                                                          const pusch_dmrs_channel_diagnostic& event)
 {
   if (event.h_estimates.empty()) {

@@ -1,40 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
+// SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 // SPDX-License-Identifier: BSD-3-Clause-Clear
-//
-// Loopback E3 agent for cross-language tests: hosts the management service, the
-// portable data store, the telemetry publisher and the E3AP SCTP endpoint.
-// Synthetic PUSCH symbol, CRC, SRS and gNB JSON telemetry is published every
-// few milliseconds until stdin is closed. The bound port is printed as
-// "e3ap_port N". The endpoint listens on 127.0.0.1 unless --bind-address names
-// another address (0.0.0.0 to serve other containers or hosts).
-//
-// SYNTHETIC RAN (--synthetic-ran 1; off by default). There is no scheduler behind
-// this agent. A synthetic cell (tests/unittests/dapp/fixtures/synthetic_slot_cell.h)
-// stands in for it so that clients can exercise RAN functions 15 (E3SM-RC) and
-// 17 (E3SM-OCUDU-RAN-EVENTS), and 12 (E3SM-ISAC) with its sensing tasks over
-// the scene of isac_synthetic_scene (fixtures/isac_test_source.h): cell 0, 30 kHz, 51 RBs, two slices
-// {001/01, SST 1, SD 1} and {001/01, SST 1, SD 2}, one slot every 500 us of
-// wall-clock time from frame 0 slot 0. It publishes the slot clock, applies the
-// slot mailbox, writes the slot snapshot and emits slice.allocation records,
-// and the telemetry producer below also emits fapi.crc records. It schedules
-// nothing: the snapshot has no grant and no UE.
-//
-// E3SM-KPM (--kpm 1, with --synthetic-ran 1; off by default). The agent also
-// serves RAN function 14 (E3SM-KPM) from the KPM core of a DU. Its measurements
-// are SYNTHETIC: the core is fed scheduler metrics of a cell of 51 RBs without
-// UEs every 100 ms.
-//
-// E3SM-LLC (--llc 1, with --synthetic-ran 1; off by default). The agent also
-// serves RAN function 13 (E3SM-LLC) from a Lower Layers Control core over the
-// plane and the seams of the synthetic RAN. Its reports are
-// SYNTHETIC: two UEs (gNB-CU UE F1AP ID 1000 and 1001, C-RNTI 0x4601 and 0x4602)
-// whose buffers, head-of-line ages, HARQ counters and CSI bits are patterns that
-// synthetic_slot_cell.h describes, not measurements of a radio.
-//
-// RAN FUNCTION NUMBERS (--ran-function-ids T,M,R,E[,I]; default 10,11,15,17,12). The
-// agent serves its service models (telemetry, management, E3SM-RC, RAN events, E3SM-ISAC)
-// under these numbers. A client that finds a function by its advertised name
-// works whatever they are.
+// SPDX-License-Identifier: BSD-3-Clause-Open-MPI
 
 #include "isac_test_source.h"
 #include "synthetic_slot_cell.h"
@@ -186,7 +153,7 @@ int main(int argc, char** argv)
     std::fprintf(stderr, "store: %s\n", store.second.c_str());
     return 1;
   }
-  auto               connections = std::make_shared<e3_connection_registry>();
+  auto connections = std::make_shared<e3_connection_registry>();
   // Per-UE PUSCH routing with no bound instances: queries, validation and stock/primary routes only.
   auto               pusch_routes = std::make_shared<pusch_route_table>(2);
   management_service service(agent, store.first, connections, {}, pusch_routes);
@@ -210,15 +177,15 @@ int main(int argc, char** argv)
   e3ap_config.cell_ids               = {0};
   e3ap_config.ran_function_ids       = opts.ran_function_ids;
   // Empty: an abstract address of the network namespace. A path serves a dApp in another container.
-  e3ap_config.data_channel.path      = opts.data_channel_path;
-  const bool zmq                     = !opts.zmq_ipc_dir.empty() || opts.zmq_tcp_port != 0;
+  e3ap_config.data_channel.path = opts.data_channel_path;
+  const bool zmq                = !opts.zmq_ipc_dir.empty() || opts.zmq_tcp_port != 0;
   if (!opts.zmq_ipc_dir.empty()) {
     zmq_carrier_config zmq_config;
     zmq_config.setup_endpoint      = "ipc://" + opts.zmq_ipc_dir + "/setup";
     zmq_config.publisher_endpoint  = "ipc://" + opts.zmq_ipc_dir + "/e3_socket";
     zmq_config.subscriber_endpoint = "ipc://" + opts.zmq_ipc_dir + "/dapp_socket";
     zmq_config.timer_period        = std::chrono::milliseconds(2);
-    zmq_config.encoding = opts.zmq_encoding == "protobuf" ? e3ap_encoding::protobuf : e3ap_encoding::aper;
+    zmq_config.encoding            = opts.zmq_encoding == "protobuf" ? e3ap_encoding::protobuf : e3ap_encoding::aper;
     e3ap_config.zmq                = zmq_config;
   } else if (opts.zmq_tcp_port != 0) {
     const std::string  bind = "tcp://" + opts.bind_address + ":";
@@ -227,7 +194,7 @@ int main(int argc, char** argv)
     zmq_config.publisher_endpoint  = bind + std::to_string(opts.zmq_tcp_port + 1);
     zmq_config.subscriber_endpoint = bind + std::to_string(opts.zmq_tcp_port + 9);
     zmq_config.timer_period        = std::chrono::milliseconds(2);
-    zmq_config.encoding = opts.zmq_encoding == "protobuf" ? e3ap_encoding::protobuf : e3ap_encoding::aper;
+    zmq_config.encoding            = opts.zmq_encoding == "protobuf" ? e3ap_encoding::protobuf : e3ap_encoding::aper;
     e3ap_config.zmq                = zmq_config;
   }
   // Synthetic RAN: a slot control plane without a scheduler and the seam drain worker of the process.
@@ -293,7 +260,7 @@ int main(int argc, char** argv)
                                                 .ran_function_name = e3sm_kpm_ran_function_name,
                                                 .core              = kpm_core}));
   }
-  auto e3ap                          = e3ap_sctp_server::create(&service, store.first, e3ap_config, connections);
+  auto e3ap = e3ap_sctp_server::create(&service, store.first, e3ap_config, connections);
   if (!e3ap) {
     std::fprintf(stderr, "e3ap: %s\n", e3ap.detail.c_str());
     return 1;

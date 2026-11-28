@@ -4,22 +4,22 @@
 // Portions of this file may implement 3GPP specifications, which may be subject to additional licensing requirements.
 
 #include "scheduler_test_doubles.h"
+#include "tests/benchmarks/instrumentation/bench_observation.h"
 #include "tests/test_doubles/scheduler/cell_config_builder_profiles.h"
 #include "tests/test_doubles/scheduler/sched_result_copy.h"
-#include "tests/benchmarks/instrumentation/bench_observation.h"
 #include "tests/test_doubles/scheduler/scheduler_config_helper.h"
 #include "ocudu/adt/circular_vector.h"
 #include "ocudu/ocudulog/ocudulog.h"
+#include "ocudu/ran/resource_allocation/resource_allocation_frequency.h"
 #include "ocudu/scheduler/config/ran_cell_config_helper.h"
 #include "ocudu/scheduler/config/sched_cell_config_helpers.h"
 #include "ocudu/scheduler/config/scheduler_expert_config_factory.h"
 #include "ocudu/scheduler/rrm/pucch_resource_manager.h"
 #include "ocudu/scheduler/scheduler_factory.h"
 #include "ocudu/scheduler/scheduler_feedback_handler.h"
+#include "ocudu/scheduler/slot_control/slot_control.h"
 #include "ocudu/support/benchmark_utils.h"
 #include <chrono>
-#include "ocudu/ran/resource_allocation/resource_allocation_frequency.h"
-#include "ocudu/scheduler/slot_control/slot_control.h"
 #include <getopt.h>
 
 using namespace ocudu;
@@ -540,7 +540,7 @@ private:
 
   const bool     with_slice;
   const unsigned nof_granted_ues;
-  bool           delegated = false;
+  bool           delegated    = false;
   bool           slice_toggle = false;
   /// DCI fields of the grants of the external scheduler of the benchmark, as the DU sets them for the first UE.
   uint8_t grant_time_resource      = 0;
@@ -562,13 +562,13 @@ private:
   slot_cell_control*                  control = nullptr;
   slot_mailbox_client_id              client  = no_slot_mailbox_client;
   sched_cfg_dummy_notifier            cfg_notif;
-  sched_dummy_metric_notifier  metric_notif;
-  scheduler_expert_config      expert_cfg;
-  cell_config_builder_params   builder_params;
-  std::vector<ran_cell_config> cell_cfgs;
-  ocudulog::basic_logger&      logger;
-  cell_rrm_config              cell_rrm;
-  pucch_resource_manager       pucch_res_mng;
+  sched_dummy_metric_notifier         metric_notif;
+  scheduler_expert_config             expert_cfg;
+  cell_config_builder_params          builder_params;
+  std::vector<ran_cell_config>        cell_cfgs;
+  ocudulog::basic_logger&             logger;
+  cell_rrm_config                     cell_rrm;
+  pucch_resource_manager              pucch_res_mng;
 
   std::unique_ptr<mac_scheduler> sch;
 
@@ -596,13 +596,13 @@ void benchmark_sched(benchmarker& bm, const bench_params& params)
   builder_params.dl_carrier.nof_ant = 4;
 
   // Instantiate the simulator on the heap because of huge object size
-  std::unique_ptr<multi_ue_sched_simulator> sim = std::make_unique<multi_ue_sched_simulator>(
-      sched_cfg,
-      builder_params,
-      params.ntn_harq_modes,
-      params.ntn_koffset_ms,
-      params.slice_reconf_period != 0,
-      params.nof_granted_ues);
+  std::unique_ptr<multi_ue_sched_simulator> sim =
+      std::make_unique<multi_ue_sched_simulator>(sched_cfg,
+                                                 builder_params,
+                                                 params.ntn_harq_modes,
+                                                 params.ntn_koffset_ms,
+                                                 params.slice_reconf_period != 0,
+                                                 params.nof_granted_ues);
 
   // Add UEs.
   for (unsigned ue_count = 0; ue_count != params.nof_ues; ++ue_count) {

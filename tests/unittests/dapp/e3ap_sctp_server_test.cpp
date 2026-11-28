@@ -1,5 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
+// SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 // SPDX-License-Identifier: BSD-3-Clause-Clear
+// SPDX-License-Identifier: BSD-3-Clause-Open-MPI
 
 #include "fixtures/sanitized_build.h"
 #include "fixtures/sctp_support.h"
@@ -443,8 +445,8 @@ public:
   e3ap_setup_response last_setup;
   /// Data channel of the session, connected at setup when the agent granted it.
   e3_data_channel_client channel;
-  uint16_t            dapp_id{};
-  uint32_t            last_request_id{};
+  uint16_t               dapp_id{};
+  uint32_t               last_request_id{};
   /// PDU identifier of the message \ref receive_as returned last.
   uint32_t last_pdu_id{};
 
@@ -573,7 +575,7 @@ job_query failing_request(uint8_t tag)
   job_query query;
   query.header.transaction_id.bytes[15] = tag;
   query.action                          = job_query_action::get;
-  query.job_id                          = instance_of(0xEE);
+  query.job_id                          = instance_of(0xee);
   return query;
 }
 
@@ -1348,7 +1350,7 @@ TEST(dapp_e3ap_sctp_server, returning_dapp_instance_takes_up_its_identifiers_wit
     auto    server = e3ap_sctp_server::create(&f.service, f.store, full_rate_config(), f.connections);
     ASSERT_TRUE(server);
     setup_options options;
-    options.instance = instance_of(0xA1);
+    options.instance = instance_of(0xa1);
 
     // Another dApp takes identifier 1, so that the instance's identifier is not the first fresh one.
     test_client bystander(server.server->port(), kind);
@@ -1388,7 +1390,7 @@ TEST(dapp_e3ap_sctp_server, returning_dapp_instance_takes_up_its_identifiers_wit
     // A dApp without the instance, or with another one, gets a fresh identifier.
     test_client   stranger(server.server->port(), kind);
     setup_options other_instance;
-    other_instance.instance = instance_of(0xA2);
+    other_instance.instance = instance_of(0xa2);
     ASSERT_EQ(stranger.setup(other_instance), std::optional<uint16_t>(3));
     EXPECT_EQ(server.server->metrics().sessions_restored, 0U);
 
@@ -1438,7 +1440,7 @@ TEST(dapp_e3ap_sctp_server, refused_resubscription_does_not_forfeit_the_identifi
   auto server                  = e3ap_sctp_server::create(&f.service, f.store, config);
   ASSERT_TRUE(server);
   setup_options options;
-  options.instance = instance_of(0xA7);
+  options.instance = instance_of(0xa7);
   e3ap_subscription_request held;
   {
     test_client first(server.server->port());
@@ -1484,7 +1486,7 @@ TEST(dapp_e3ap_sctp_server, parked_identifier_is_freed_when_the_grace_expires)
   auto server          = e3ap_sctp_server::create(&f.service, f.store, config);
   ASSERT_TRUE(server);
   setup_options options;
-  options.instance = instance_of(0xB1);
+  options.instance = instance_of(0xb1);
   {
     test_client first(server.server->port());
     ASSERT_EQ(first.setup(options), std::optional<uint16_t>(1));
@@ -1512,7 +1514,7 @@ TEST(dapp_e3ap_sctp_server, nothing_is_parked_when_the_grace_is_zero_or_the_dapp
   auto server          = e3ap_sctp_server::create(&f.service, f.store, config);
   ASSERT_TRUE(server);
   setup_options options;
-  options.instance = instance_of(0xC1);
+  options.instance = instance_of(0xc1);
   {
     test_client first(server.server->port());
     ASSERT_EQ(first.setup(options), std::optional<uint16_t>(1));
@@ -1544,7 +1546,7 @@ TEST(dapp_e3ap_sctp_server, same_instance_on_a_second_association_supersedes_the
   auto    server = e3ap_sctp_server::create(&f.service, f.store, test_server_config(), f.connections);
   ASSERT_TRUE(server);
   setup_options options;
-  options.instance = instance_of(0xD1);
+  options.instance = instance_of(0xd1);
   test_client old_link(server.server->port());
   ASSERT_EQ(old_link.setup(options), std::optional<uint16_t>(1));
   auto held = old_link.subscribe(old_link.crc_request());
@@ -2523,11 +2525,11 @@ TEST(dapp_e3ap_sctp_server, modification_is_refused_with_a_cause_and_leaves_the_
 {
   OCUDU_SKIP_WITHOUT_SCTP();
   fixture f;
-  auto    config                     = test_server_config();
-  config.streams                     = streams_with_crc(0, std::nullopt);
-  config.maximum_payload_bytes       = 65536;
-  config.shared_region_rows          = 1;
-  auto server                        = e3ap_sctp_server::create(&f.service, f.store, config);
+  auto    config               = test_server_config();
+  config.streams               = streams_with_crc(0, std::nullopt);
+  config.maximum_payload_bytes = 65536;
+  config.shared_region_rows    = 1;
+  auto server                  = e3ap_sctp_server::create(&f.service, f.store, config);
   ASSERT_TRUE(server);
   test_client peer(server.server->port());
   ASSERT_TRUE(peer.ok());
@@ -3741,7 +3743,7 @@ TEST(dapp_e3ap_sctp_server, hands_dapp_reports_to_the_handler_without_answering_
     report.dapp_identifier = 1;
     // a Spectrum-style service model
     report.ran_function_identifier = 1;
-    report.report_data             = {0xAA, 0xBB, 0xCC};
+    report.report_data             = {0xaa, 0xbb, 0xcc};
     // mandatory (libe3's root field)
     report.sequence_identifier = 31;
 
@@ -3774,7 +3776,7 @@ TEST(dapp_e3ap_sctp_server, hands_dapp_reports_to_the_handler_without_answering_
       EXPECT_EQ(seen[0].dapp_identifier, *dapp_id);
       EXPECT_EQ(seen[0].dapp_name, "test-dapp");
       EXPECT_EQ(seen[0].ran_function_identifier, 1U);
-      EXPECT_EQ(seen[0].report_data, (std::vector<uint8_t>{0xAA, 0xBB, 0xCC}));
+      EXPECT_EQ(seen[0].report_data, (std::vector<uint8_t>{0xaa, 0xbb, 0xcc}));
       EXPECT_EQ(seen[0].sequence_identifier, std::optional<uint32_t>(31));
       EXPECT_NE(seen[0].association_id, 0U);
       ASSERT_TRUE(seen[0].timestamp_ns);
@@ -3902,14 +3904,14 @@ TEST(dapp_e3ap_sctp_server, xapp_control_that_asks_gets_the_dapps_control_respon
     ASSERT_EQ(records.size(), 1U);
     const uint64_t association_id = records[0].association_id;
 
-    ASSERT_TRUE(server.server->send_xapp_control_action(*dapp_id, 10, {0x0A, 0x0B}, association_id, 555, true));
+    ASSERT_TRUE(server.server->send_xapp_control_action(*dapp_id, 10, {0x0a, 0x0b}, association_id, 555, true));
     auto pdu = client.receive();
     ASSERT_TRUE(pdu);
     const auto* action = std::get_if<e3ap_xapp_control_action>(&pdu->message);
     ASSERT_NE(action, nullptr);
     EXPECT_TRUE(action->request_ack);
     EXPECT_EQ(action->sequence_identifier, std::optional<uint32_t>(555));
-    EXPECT_EQ(action->xapp_control_data, (std::vector<uint8_t>{0x0A, 0x0B}));
+    EXPECT_EQ(action->xapp_control_data, (std::vector<uint8_t>{0x0a, 0x0b}));
 
     // The dApp answers under the PDU identifier of the control.
     e3ap_control_response answer;
@@ -3918,7 +3920,7 @@ TEST(dapp_e3ap_sctp_server, xapp_control_that_asks_gets_the_dapps_control_respon
     answer.ran_function_identifier = 10;
     answer.control_identifier      = 3;
     answer.response_code           = e3ap_response_code::positive;
-    answer.control_outcome         = {0xC0, 0xFF, 0xEE};
+    answer.control_outcome         = {0xc0, 0xff, 0xee};
     e3ap_pdu reply;
     reply.id      = pdu->id;
     reply.message = answer;
@@ -3936,12 +3938,12 @@ TEST(dapp_e3ap_sctp_server, xapp_control_that_asks_gets_the_dapps_control_respon
       EXPECT_EQ(seen[0].response.response_code, e3ap_response_code::positive);
       EXPECT_EQ(seen[0].response.ran_function_identifier, 10U);
       EXPECT_EQ(seen[0].response.control_identifier, 3U);
-      EXPECT_EQ(seen[0].response.control_outcome, (std::vector<uint8_t>{0xC0, 0xFF, 0xEE}));
+      EXPECT_EQ(seen[0].response.control_outcome, (std::vector<uint8_t>{0xc0, 0xff, 0xee}));
     }
     EXPECT_EQ(server.server->metrics().xapp_control_responses_received, 1U);
 
     // A refusal by the dApp travels the same way, with its cause.
-    ASSERT_TRUE(server.server->send_xapp_control_action(*dapp_id, 10, {0x0C}, association_id, 556, true));
+    ASSERT_TRUE(server.server->send_xapp_control_action(*dapp_id, 10, {0x0c}, association_id, 556, true));
     pdu = client.receive();
     ASSERT_TRUE(pdu);
     ASSERT_TRUE(std::holds_alternative<e3ap_xapp_control_action>(pdu->message));
@@ -3965,7 +3967,7 @@ TEST(dapp_e3ap_sctp_server, xapp_control_that_asks_gets_the_dapps_control_respon
     }
 
     // A response under the PDU identifier of a control in flight that names another RAN function is not its answer.
-    ASSERT_TRUE(server.server->send_xapp_control_action(*dapp_id, 10, {0x0D}, association_id, 557, true));
+    ASSERT_TRUE(server.server->send_xapp_control_action(*dapp_id, 10, {0x0d}, association_id, 557, true));
     pdu = client.receive();
     ASSERT_TRUE(pdu);
     ASSERT_TRUE(std::holds_alternative<e3ap_xapp_control_action>(pdu->message));
@@ -4377,7 +4379,7 @@ TEST(dapp_e3ap_sctp_server, enforces_setup_before_procedures_and_takes_a_release
     auto    server = e3ap_sctp_server::create(&f.service, f.store, test_server_config(), f.connections);
     ASSERT_TRUE(server) << server.detail;
     setup_options options;
-    options.instance = instance_of(0xE1);
+    options.instance = instance_of(0xe1);
     {
       test_client client(server.server->port(), kind);
       ASSERT_TRUE(client.ok());
@@ -4430,7 +4432,7 @@ TEST(dapp_e3ap_sctp_server, tells_an_idle_dapp_that_the_session_ends_before_clos
     auto server                   = e3ap_sctp_server::create(&f.service, f.store, config);
     ASSERT_TRUE(server);
     setup_options options;
-    options.instance = instance_of(0xF1);
+    options.instance = instance_of(0xf1);
     test_client peer(server.server->port(), kind);
     ASSERT_EQ(peer.setup(options), std::optional<uint16_t>(1));
     const auto started = std::chrono::steady_clock::now();

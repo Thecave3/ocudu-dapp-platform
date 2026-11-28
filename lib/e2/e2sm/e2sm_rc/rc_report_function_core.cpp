@@ -1,5 +1,6 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 // SPDX-License-Identifier: BSD-3-Clause-Open-MPI
+// Portions of this file may implement 3GPP specifications, which may be subject to additional licensing requirements.
 
 #include "ocudu/e2/e2sm/rc_report_function_core.h"
 #include "e2sm_rc_asn1_packer.h"
@@ -277,9 +278,9 @@ public:
                                              seams::seam_id::e1ap_bearer};
     // [Implementation-defined] UE identities and procedures change at signalling rate: a report built from them may
     // wait this long, so that the drain worker need not wake up every poll period while nothing happens.
-    identity_tap.tolerated_delay          = std::chrono::milliseconds(50);
-    identity_tapped                       = config.seams->add_tap(identity_tap, identity_seams);
-    worker                                = std::thread([this]() { run(); });
+    identity_tap.tolerated_delay = std::chrono::milliseconds(50);
+    identity_tapped              = config.seams->add_tap(identity_tap, identity_seams);
+    worker                       = std::thread([this]() { run(); });
   }
 
   void shutdown()

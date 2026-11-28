@@ -1,5 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
+// SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 // SPDX-License-Identifier: BSD-3-Clause-Clear
+// SPDX-License-Identifier: BSD-3-Clause-Open-MPI
 
 #pragma once
 
@@ -66,11 +68,11 @@ public:
   management_response handle(const management_request& request) noexcept;
 
 private:
-  embedded_agent&                            agent;
-  std::shared_ptr<portable_data_store>       portable_data;
-  std::shared_ptr<e3_connection_registry>    connections;
-  std::shared_ptr<ran_control_handler>       ran_actions;
-  std::shared_ptr<pusch_route_table>         pusch_routes;
+  embedded_agent&                         agent;
+  std::shared_ptr<portable_data_store>    portable_data;
+  std::shared_ptr<e3_connection_registry> connections;
+  std::shared_ptr<ran_control_handler>    ran_actions;
+  std::shared_ptr<pusch_route_table>      pusch_routes;
 };
 
 } // namespace ocudu::dapp::e3

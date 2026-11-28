@@ -1,5 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
+// SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 // SPDX-License-Identifier: BSD-3-Clause-Clear
+// SPDX-License-Identifier: BSD-3-Clause-Open-MPI
 
 #ifndef OCUDU_DAPP_USE_CASES_V1_PUSCH_METADATA_H
 #define OCUDU_DAPP_USE_CASES_V1_PUSCH_METADATA_H
@@ -117,7 +119,7 @@ typedef struct {
   /// reserved[OCUDU_DAPP_PUSCH_RESERVED_GRID_NOF_SUBCARRIERS_V1]: full carrier
   /// resource-grid width, independent of the scheduled allocation width.
   /// Remaining entries must be zero when unused.
-  uint64_t                  reserved[4];
+  uint64_t reserved[4];
 } ocudu_dapp_pusch_metadata_v1;
 
 /// Explicit pilot values and locations for a standalone channel-estimation implementation.

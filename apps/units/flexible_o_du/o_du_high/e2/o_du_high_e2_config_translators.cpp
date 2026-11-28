@@ -16,17 +16,17 @@ e2ap_config ocudu::generate_e2_config(const o_du_high_e2_config& config,
                                       const std::string&         plmn,
                                       std::optional<gnb_du_id_t> gnb_du_id)
 {
-  e2ap_config out_cfg      = config_helpers::make_default_e2ap_config();
-  out_cfg.gnb_id           = gnb_id;
-  out_cfg.plmn             = plmn;
-  out_cfg.gnb_du_id        = gnb_du_id;
+  e2ap_config out_cfg              = config_helpers::make_default_e2ap_config();
+  out_cfg.gnb_id                   = gnb_id;
+  out_cfg.plmn                     = plmn;
+  out_cfg.gnb_du_id                = gnb_du_id;
   out_cfg.e2sm_kpm_enabled         = config.base_cfg.e2sm_kpm_enabled;
   out_cfg.e2_removal_on_stop       = config.base_cfg.e2_removal_on_stop;
-  out_cfg.e2sm_rc_enabled  = config.base_cfg.e2sm_rc_enabled;
-  out_cfg.e2sm_ccc_enabled = config.base_cfg.e2sm_ccc_enabled;
+  out_cfg.e2sm_rc_enabled          = config.base_cfg.e2sm_rc_enabled;
+  out_cfg.e2sm_ccc_enabled         = config.base_cfg.e2sm_ccc_enabled;
   out_cfg.e2sm_ccc_cell_structures = config.base_cfg.e2sm_ccc_cell_structures;
-  out_cfg.e2sm_dapp_enabled = config.base_cfg.e2sm_dapp_enabled;
-  out_cfg.e2sm_llc_enabled  = config.base_cfg.e2sm_llc_enabled;
+  out_cfg.e2sm_dapp_enabled        = config.base_cfg.e2sm_dapp_enabled;
+  out_cfg.e2sm_llc_enabled         = config.base_cfg.e2sm_llc_enabled;
   out_cfg.e2sm_llc_control_enabled = config.base_cfg.e2sm_llc_enabled and config.base_cfg.e2sm_llc_control_enabled;
   fill_e2_ric_authority(out_cfg, config.base_cfg);
   fill_e2_ric_offers(out_cfg, config.base_cfg);

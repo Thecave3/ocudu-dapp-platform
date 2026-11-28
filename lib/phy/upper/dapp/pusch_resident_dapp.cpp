@@ -1,13 +1,16 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
+// SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 // SPDX-License-Identifier: BSD-3-Clause-Clear
+// SPDX-License-Identifier: BSD-3-Clause-Open-MPI
+// Portions of this file may implement 3GPP specifications, which may be subject to additional licensing requirements.
 
 #include "ocudu/phy/upper/dapp/pusch_resident_dapp.h"
 #include "../signal_processors/dmrs_helper.h"
 #include "ocudu/ocudulog/ocudulog.h"
+#include "ocudu/phy/upper/acceleration/resident_receiver_handoff.h"
+#include "ocudu/phy/upper/dapp/native_receiver_resident_adapter.h"
 #include "ocudu/phy/upper/dapp/pusch_dapp_channel_estimator.h"
 #include "ocudu/phy/upper/dapp/pusch_dapp_demodulator.h"
-#include "ocudu/phy/upper/dapp/native_receiver_resident_adapter.h"
-#include "ocudu/phy/upper/acceleration/resident_receiver_handoff.h"
 #include "ocudu/phy/upper/sequence_generators/pseudo_random_generator.h"
 #include "ocudu/ran/pusch/pusch_constants.h"
 #include "ocudu/support/math/math_utils.h"
@@ -434,7 +437,7 @@ public:
   dapp::native_invocation_result invoke_receiver(const pusch_resident_dapp_buffers&      buffers,
                                                  const pusch_demodulator::configuration& config) noexcept override
   {
-    receiver_noise_valid = false;
+    receiver_noise_valid   = false;
     receiver_symbols_valid = false;
     try {
       return invoke_receiver_impl(buffers, config);
@@ -684,11 +687,11 @@ private:
     /// Views that served this grant: completion is observed after later grants may have routed elsewhere.
     pusch_dapp_demodulator_target*       demodulator{};
     pusch_dapp_channel_estimator_target* estimator{};
-    uint64_t                 deadline_ns{};
-    bool                     armed{};
-    bool                     pending{};
-    bool                     module_end_recorded{};
-    bool                     diagnostic_valid{};
+    uint64_t                             deadline_ns{};
+    bool                                 armed{};
+    bool                                 pending{};
+    bool                                 module_end_recorded{};
+    bool                                 diagnostic_valid{};
   };
 
   struct prepared_invocation {
@@ -1163,8 +1166,8 @@ private:
       }
     }
     // Stable dependency-owned metadata, retained together with tensors during deferred dispatch.
-    receiver_prepared = {};
-    auto& prepared = receiver_prepared;
+    receiver_prepared   = {};
+    auto&      prepared = receiver_prepared;
     const auto status   = prepare(buffers,
                                 config,
                                 grant_demodulator->worker_id(lane, pusch_dapp_demodulator_mode::receiver),
@@ -1178,8 +1181,8 @@ private:
                                              : dapp::class_a_fallback_reason::unsupported_dmrs);
       return {status, true};
     }
-    receiver_input = {};
-    auto& input = receiver_input;
+    receiver_input   = {};
+    auto& input      = receiver_input;
     input.invocation = prepared.invocation;
     input.rx_grid    = prepared.grid;
     input.pusch      = prepared.pusch_view;
@@ -1314,8 +1317,8 @@ private:
     return nof_pilots == pilots_per_symbol * nof_dmrs_symbols;
   }
 
-  std::shared_ptr<pusch_dapp_demodulator_target>                  target;
-  std::shared_ptr<pusch_dapp_channel_estimator_target>            channel_estimator;
+  std::shared_ptr<pusch_dapp_demodulator_target>       target;
+  std::shared_ptr<pusch_dapp_channel_estimator_target> channel_estimator;
   /// Routed views serving the current grant (select_route(); primary from begin_grant()).
   pusch_dapp_demodulator_target*                                  grant_demodulator{};
   pusch_dapp_channel_estimator_target*                            grant_estimator{};
@@ -1345,16 +1348,16 @@ private:
   std::atomic<void*>                                              latest_completion{};
   std::atomic<bool>                                               diagnostic_timing_enabled{};
   std::array<timing_record, pusch_resident_dapp_completion_slots> timings{};
-  prepared_invocation receiver_prepared{};
-  ocudu_dapp_receiver_input_v1 receiver_input{};
-  ocudu_dapp_receiver_output_v1 receiver_output{};
-  ocudu_dapp_receiver_metrics_v1 receiver_metrics{};
-  native_receiver_resident_adapter receiver_adapter;
-  resident_softbit_buffer receiver_codeword{};
-  std::array<void*, 3> receiver_streams{};
-  std::atomic<bool> receiver_pending{}, receiver_consumers_done{};
-  std::atomic_flag receiver_reclaim_gate = ATOMIC_FLAG_INIT;
-  bool receiver_completion_selected{};
+  prepared_invocation                                             receiver_prepared{};
+  ocudu_dapp_receiver_input_v1                                    receiver_input{};
+  ocudu_dapp_receiver_output_v1                                   receiver_output{};
+  ocudu_dapp_receiver_metrics_v1                                  receiver_metrics{};
+  native_receiver_resident_adapter                                receiver_adapter;
+  resident_softbit_buffer                                         receiver_codeword{};
+  std::array<void*, 3>                                            receiver_streams{};
+  std::atomic<bool>                                               receiver_pending{}, receiver_consumers_done{};
+  std::atomic_flag                                                receiver_reclaim_gate = ATOMIC_FLAG_INIT;
+  bool                                                            receiver_completion_selected{};
 };
 
 } // namespace

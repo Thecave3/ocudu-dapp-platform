@@ -1,5 +1,6 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 // SPDX-License-Identifier: BSD-3-Clause-Open-MPI
+// Portions of this file may implement 3GPP specifications, which may be subject to additional licensing requirements.
 
 #include "lib/scheduler/slot_control/slot_cell_control_impl.h"
 #include "ocudu/instrumentation/seams/seam_records.h"
@@ -788,12 +789,13 @@ TEST_F(slot_mailbox_test, each_of_several_quiet_windows_that_wait_for_their_firs
   const uint64_t     start      = now_count() + 1 + air_offset;
   for (unsigned i = 0; i != 5; ++i) {
     // Window i: RBs 10 * i and the next one, in the transmission slot start + i only.
-    ASSERT_EQ(control
-                  .submit(client,
-                          make_quiet_window(
-                              i, static_cast<uint16_t>(10 * i), 2, slot_target::after(1 + i), air_offset + 1, air_offset))
-                  .status,
-              slot_submit_status::queued);
+    ASSERT_EQ(
+        control
+            .submit(client,
+                    make_quiet_window(
+                        i, static_cast<uint16_t>(10 * i), 2, slot_target::after(1 + i), air_offset + 1, air_offset))
+            .status,
+        slot_submit_status::queued);
   }
   // Every transmission slot is looked up at each of the slots from which the scheduler may allocate it.
   for (unsigned step = 0; step != 20; ++step) {
@@ -833,7 +835,7 @@ TEST_F(slot_mailbox_test, a_past_slot_reads_the_window_that_held_in_it_after_tha
   for (unsigned i = 0; i != 10; ++i) {
     run_slot();
   }
-  const uint64_t timed = now_count() + 4;
+  const uint64_t     timed = now_count() + 4;
   slot_sensing_state state;
   const auto         first_prb = [&state](uint64_t count) -> int {
     const slot_quiet_window* window = state.quiet_at(count);

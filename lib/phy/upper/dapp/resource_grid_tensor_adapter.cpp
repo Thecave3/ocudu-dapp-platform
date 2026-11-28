@@ -1,5 +1,8 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
+// SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 // SPDX-License-Identifier: BSD-3-Clause-Clear
+// SPDX-License-Identifier: BSD-3-Clause-Open-MPI
+// Portions of this file may implement 3GPP specifications, which may be subject to additional licensing requirements.
 
 #include "ocudu/phy/upper/dapp/resource_grid_tensor_adapter.h"
 #include "ocudu/adt/complex.h"
@@ -106,9 +109,8 @@ ocudu::dapp::make_accelerator_resource_grid_tensor(const resource_grid_reader&  
     return {OCUDU_DAPP_BYPASS_V1, {}};
   }
 #ifdef ENABLE_CUDA
-  if (cudaStreamWaitEvent(static_cast<cudaStream_t>(lease.execution_stream),
-                          static_cast<cudaEvent_t>(owned_ready),
-                          0) != cudaSuccess) {
+  if (cudaStreamWaitEvent(
+          static_cast<cudaStream_t>(lease.execution_stream), static_cast<cudaEvent_t>(owned_ready), 0) != cudaSuccess) {
     static_cast<void>(cudaGetLastError());
     return {OCUDU_DAPP_BYPASS_V1, {}};
   }

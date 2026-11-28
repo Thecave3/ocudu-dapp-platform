@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
+// SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 // SPDX-License-Identifier: BSD-3-Clause-Clear
-//
-// Host-side input validation for native_worker (split TU: no behavior change).
+// SPDX-License-Identifier: BSD-3-Clause-Open-MPI
 
 #include "native_worker_validation.h"
 #include "ocudu/dapp/abi/v1/metric_catalog.h"
@@ -344,8 +344,11 @@ classify_prach_detector_input(const ocudu_dapp_prach_profile_v1&         profile
     return class_a_fallback_reason::invalid_input;
   }
   // The window energy output comes with the CBF16 rx tensor only.
-  if (cbf16_rx ? !use_case_tensor(output.window_energy, OCUDU_DAPP_ELEMENT_F32_V1,
-                                  OCUDU_DAPP_LAYOUT_PRACH_WINDOW_ENERGY_F32_V1, {1}, true) ||
+  if (cbf16_rx ? !use_case_tensor(output.window_energy,
+                                  OCUDU_DAPP_ELEMENT_F32_V1,
+                                  OCUDU_DAPP_LAYOUT_PRACH_WINDOW_ENERGY_F32_V1,
+                                  {1},
+                                  true) ||
                      !same_memory(input.rx_symbols, output.window_energy)
                : output.window_energy.struct_size != 0) {
     return class_a_fallback_reason::invalid_input;
@@ -574,12 +577,12 @@ classify_pucch_detector_input(const ocudu_dapp_pucch_profile_v1&         profile
   const bool     decisions   = sequence ? use_case_tensor(output.decisions,
                                                     OCUDU_DAPP_ELEMENT_F32_V1,
                                                     OCUDU_DAPP_LAYOUT_PUCCH_DECISIONS_F32_V1,
-                                                    {pucch->nof_entries, OCUDU_DAPP_PUCCH_DECISION_FIELD_COUNT_V1},
+                                                          {pucch->nof_entries, OCUDU_DAPP_PUCCH_DECISION_FIELD_COUNT_V1},
                                                     true)
                                         : use_case_tensor(output.decisions,
                                                     OCUDU_DAPP_ELEMENT_F32_V1,
                                                     OCUDU_DAPP_LAYOUT_PUCCH_CHANNEL_STATE_F32_V1,
-                                                    {OCUDU_DAPP_PUCCH_DECISION_FIELD_COUNT_V1},
+                                                          {OCUDU_DAPP_PUCCH_DECISION_FIELD_COUNT_V1},
                                                     true);
   // Soft bits come with the coded formats only.
   const bool soft_bits = sequence ? output.soft_bits.struct_size == 0
@@ -793,8 +796,7 @@ bool srs_source_metadata(const ocudu_dapp_srs_isac_input_v1& input, uint32_t& re
       metadata.comb_offset >= metadata.comb_size || metadata.subcarrier_spacing_hz == 0 ||
       !finite_or_not_measured(metadata.noise_variance) || metadata.noise_variance < 0.0F ||
       !finite_or_not_measured(metadata.rsrp_db) || !finite_or_not_measured(metadata.epre_db) ||
-      input.channel_estimates.rank != 3 ||
-      input.channel_estimates.dimensions[0] != metadata.rx_ports ||
+      input.channel_estimates.rank != 3 || input.channel_estimates.dimensions[0] != metadata.rx_ports ||
       input.channel_estimates.dimensions[1] != metadata.tx_ports ||
       input.channel_estimates.dimensions[2] != metadata.frequency_points || input.source_sequence == 0 ||
       input.source_sequence != input.invocation.input_generation || metadata.reserved0 != 0 ||
@@ -827,12 +829,10 @@ bool valid_scheduler_free_vrb(const ocudu_dapp_scheduler_input_v1& input) noexce
   constexpr uint32_t context_minimum = offsetof(ocudu_dapp_context_header_v1, reserved);
   const auto&        context         = input.free_vrb_context;
   const auto&        mask            = input.free_vrb_mask;
-  return context.struct_size >= context_minimum &&
-         context.schema_id == OCUDU_DAPP_SCHEDULER_CONTEXT_FREE_VRB_MASK_V1 && context.schema_version == 1 &&
-         context.cell_id == input.invocation.cell_id && valid_input_tensor(mask) &&
+  return context.struct_size >= context_minimum && context.schema_id == OCUDU_DAPP_SCHEDULER_CONTEXT_FREE_VRB_MASK_V1 &&
+         context.schema_version == 1 && context.cell_id == input.invocation.cell_id && valid_input_tensor(mask) &&
          mask.domain == OCUDU_DAPP_MEM_HOST_V1 && mask.backend_id == OCUDU_DAPP_BACKEND_HOST_V1 &&
-         mask.element_type == OCUDU_DAPP_ELEMENT_U8_V1 && mask.rank == 1 &&
-         mask.dimensions[0] == input.cell_nof_prbs &&
+         mask.element_type == OCUDU_DAPP_ELEMENT_U8_V1 && mask.rank == 1 && mask.dimensions[0] == input.cell_nof_prbs &&
          mask.layout_id == OCUDU_DAPP_SCHEDULER_LAYOUT_PRB_FREE_U8_V1 &&
          (mask.access & OCUDU_DAPP_ACCESS_HOST_VISIBLE_V1) != 0 && mask.native_handle != 0;
 }
@@ -902,6 +902,5 @@ bool valid_interface_callback(const ocudu_dapp_interface_descriptor_v1& descript
       return false;
   }
 }
-
 
 } // namespace ocudu::dapp::native_worker_detail

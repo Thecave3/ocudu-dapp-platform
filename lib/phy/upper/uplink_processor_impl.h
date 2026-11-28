@@ -80,7 +80,7 @@ private:
 
   static void release_activity(void* context) noexcept
   {
-    auto& owner = *static_cast<pusch_processor_result_notifier_adaptor*>(context);
+    auto&          owner    = *static_cast<pusch_processor_result_notifier_adaptor*>(context);
     const unsigned previous = owner.activities.fetch_sub(1, std::memory_order_acq_rel);
     ocudu_assert(previous != 0, "Unbalanced slot activity release.");
     if (previous == 1) {

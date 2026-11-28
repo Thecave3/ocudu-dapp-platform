@@ -1,5 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
+// SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 // SPDX-License-Identifier: BSD-3-Clause-Clear
+// SPDX-License-Identifier: BSD-3-Clause-Open-MPI
 
 #include "ocudu/dapp/e3/portable_data_store.h"
 #include "ocudu/dapp/e3/telemetry_types.h"
@@ -92,7 +94,7 @@ TEST(portable_data_store_test, concurrent_removal_and_replacement_do_not_reclaim
     while (!stop.load(std::memory_order_relaxed)) {
       producer_store->publish(publication(sequence++, metadata, tensor));
     }
-  });
+                 });
   for (unsigned iteration = 0; iteration != 200; ++iteration) {
     EXPECT_TRUE(store->unsubscribe(make_id(1)));
     EXPECT_TRUE(store->subscribe(request(1)));

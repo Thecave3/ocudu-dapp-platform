@@ -1,11 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
+// SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 // SPDX-License-Identifier: BSD-3-Clause-Clear
-//
-// The hand-written E3AP Protobuf codec: byte-for-byte agreement with vectors from libe3 0.6.0's own
-// ProtobufE3Encoder, round trips of every message with and without the additions of the shared
-// grammar, its bounds, the decoder's proto3 leniency (field order, packing, merging, unknown
-// fields), and that Protobuf and APER (e3ap_asn1_codec) carry the same protocol. The libprotobuf
-// cross-check of the schema lives in e3ap_protobuf_conformance_test.cpp.
+// SPDX-License-Identifier: BSD-3-Clause-Open-MPI
 
 #include "e3ap_pdu_generator.h"
 #include "ocudu/dapp/e3/e3ap_asn1_codec.h"
@@ -41,10 +37,20 @@ std::string to_hex(const std::vector<uint8_t>& bytes)
 
 const char* kind_name(const e3ap_message& message)
 {
-  static const char* names[] = {"SetupRequest",         "SetupResponse",     "SubscriptionRequest",      "SubscriptionDelete",
-                                "SubscriptionResponse", "IndicationMessage", "DAppControlAction",        "DAppReport",
-                                "XAppControlAction",    "ReleaseMessage",    "MessageAck",               "ControlResponse",
-                                "SubscriptionModification", "ServiceUpdate"};
+  static const char* names[] = {"SetupRequest",
+                                "SetupResponse",
+                                "SubscriptionRequest",
+                                "SubscriptionDelete",
+                                "SubscriptionResponse",
+                                "IndicationMessage",
+                                "DAppControlAction",
+                                "DAppReport",
+                                "XAppControlAction",
+                                "ReleaseMessage",
+                                "MessageAck",
+                                "ControlResponse",
+                                "SubscriptionModification",
+                                "ServiceUpdate"};
   return message.index() < 14 ? names[message.index()] : "?";
 }
 
@@ -232,7 +238,7 @@ e3ap_ran_function_definition full_ran_function()
   function.ran_function_identifier = e3ap_ran_function_telemetry;
   function.telemetry_identifiers   = {1, 2, 300};
   function.control_identifiers     = {65535};
-  function.ran_function_data       = std::vector<uint8_t>(200, 0x5A);
+  function.ran_function_data       = std::vector<uint8_t>(200, 0x5a);
   function.ran_function_name       = "OCUDU-TELEMETRY";
   function.ran_function_version    = "1.2";
   function.ran_function_oid        = {1, 3, 6, 1, 4, 1, 53148, 1, 1, 2, 2};
@@ -267,7 +273,7 @@ e3ap_tensor_descriptor shared_tensor()
   descriptor.byte_length     = 1U << 20;
   descriptor.generation      = 0x0102030405060708ULL;
   descriptor.element_type    = e3ap_element_type::complex_fp32;
-  descriptor.dimensions      = {14, 3276, 4, 0xFFFFFFFFU};
+  descriptor.dimensions      = {14, 3276, 4, 0xffffffffU};
   descriptor.byte_strides    = {8, 112, ~uint64_t{0}};
   descriptor.layout_id       = 65535;
   descriptor.lease_expiry_ns = 1;
@@ -332,7 +338,7 @@ TEST(dapp_e3ap_protobuf_codec, decodes_and_reproduces_vectors_from_the_libe3_pro
     EXPECT_EQ(name.substr(0, name.find('.')), kind_name(decoded.value->message));
     EXPECT_EQ(to_hex(encode(*decoded.value)), hex) << "not byte-identical to libe3's ProtobufE3Encoder";
     seen.at(decoded.value->message.index()) = true;
-    const auto view = e3ap_protobuf_codec::peek(bytes);
+    const auto view                         = e3ap_protobuf_codec::peek(bytes);
     ASSERT_TRUE(view);
     EXPECT_EQ(view->pdu_id, 42U);
     EXPECT_EQ(e3ap_protobuf_codec::looks_like_setup_request(bytes), name == "SetupRequest");
@@ -385,7 +391,7 @@ TEST(dapp_e3ap_protobuf_codec, decodes_and_reproduces_vectors_from_the_libe3_pro
     } else if (name == "ControlResponse") {
       const auto& response = std::get<e3ap_control_response>(message);
       EXPECT_EQ(response.response_code, e3ap_response_code::positive);
-      EXPECT_EQ(response.control_outcome, (std::vector<uint8_t>{0xCA, 0xFE}));
+      EXPECT_EQ(response.control_outcome, (std::vector<uint8_t>{0xca, 0xfe}));
       EXPECT_FALSE(response.cause);
     } else if (name == "ControlResponse.refused") {
       const auto& response = std::get<e3ap_control_response>(message);
@@ -423,7 +429,7 @@ TEST(dapp_e3ap_protobuf_codec, round_trips_every_message_without_additions)
   e3ap_ran_function_definition function;
   function.ran_function_identifier = 10;
   function.telemetry_identifiers   = {1, 128, 65535};
-  function.ran_function_data       = {0xDE, 0xAD};
+  function.ran_function_data       = {0xde, 0xad};
   response.ran_functions           = {function, function};
   response.ran_functions_present   = true;
   auto response_back               = round_trip(response);
@@ -505,7 +511,7 @@ TEST(dapp_e3ap_protobuf_codec, round_trips_every_message_without_additions)
   EXPECT_FALSE(refused_back.control_identifiers);
 
   auto indication          = plain_indication();
-  indication.protocol_data = std::vector<uint8_t>(32768, 0xA5);
+  indication.protocol_data = std::vector<uint8_t>(32768, 0xa5);
   auto indication_back     = round_trip(indication);
   EXPECT_EQ(indication_back.protocol_data.size(), 32768U);
   EXPECT_EQ(indication_back.fragment_index, 0);
@@ -515,8 +521,8 @@ TEST(dapp_e3ap_protobuf_codec, round_trips_every_message_without_additions)
   EXPECT_FALSE(indication_back.by_reference);
   EXPECT_FALSE(indication_back.radio_time);
 
-  auto control         = plain_control();
-  auto control_back    = round_trip(control);
+  auto control      = plain_control();
+  auto control_back = round_trip(control);
   EXPECT_EQ(control_back.control_identifier, 1);
   EXPECT_EQ(control_back.action_data, (std::vector<uint8_t>{9, 8}));
   EXPECT_FALSE(control_back.sequence_identifier);
@@ -564,12 +570,12 @@ TEST(dapp_e3ap_protobuf_codec, round_trips_every_message_without_additions)
   EXPECT_EQ(ack_back.detail, "why");
 
   auto answer            = plain_control_response();
-  answer.control_outcome = {0xCA, 0xFE};
+  answer.control_outcome = {0xca, 0xfe};
   auto answer_back       = round_trip(answer);
   EXPECT_EQ(answer_back.request_id, 5U);
   EXPECT_EQ(answer_back.control_identifier, 1);
   EXPECT_EQ(answer_back.response_code, e3ap_response_code::positive);
-  EXPECT_EQ(answer_back.control_outcome, (std::vector<uint8_t>{0xCA, 0xFE}));
+  EXPECT_EQ(answer_back.control_outcome, (std::vector<uint8_t>{0xca, 0xfe}));
   EXPECT_EQ(answer_back.fragment_count, 1U);
   EXPECT_FALSE(answer_back.payload_bytes);
   EXPECT_FALSE(answer_back.applied_time);
@@ -609,7 +615,8 @@ TEST(dapp_e3ap_protobuf_codec, round_trips_every_addition_of_the_shared_grammar)
   ASSERT_EQ(response_back.ran_functions.size(), 1U);
   EXPECT_EQ(response_back.ran_functions[0].ran_function_name, "OCUDU-TELEMETRY");
   EXPECT_EQ(response_back.ran_functions[0].ran_function_version, "1.2");
-  EXPECT_EQ(response_back.ran_functions[0].ran_function_oid, (std::vector<uint32_t>{1, 3, 6, 1, 4, 1, 53148, 1, 1, 2, 2}));
+  EXPECT_EQ(response_back.ran_functions[0].ran_function_oid,
+            (std::vector<uint32_t>{1, 3, 6, 1, 4, 1, 53148, 1, 1, 2, 2}));
   EXPECT_EQ(response_back.ran_functions[0].ran_function_data.size(), 200U);
   EXPECT_EQ(response_back.cause, std::optional(e3ap_cause::duplicate));
   EXPECT_EQ(response_back.detail, "détail ✓");
@@ -704,7 +711,7 @@ TEST(dapp_e3ap_protobuf_codec, round_trips_every_addition_of_the_shared_grammar)
   EXPECT_EQ(tensor.byte_length, 1U << 20);
   EXPECT_EQ(tensor.generation, 0x0102030405060708ULL);
   EXPECT_EQ(tensor.element_type, std::optional(e3ap_element_type::complex_fp32));
-  EXPECT_EQ(tensor.dimensions, (std::vector<uint32_t>{14, 3276, 4, 0xFFFFFFFFU}));
+  EXPECT_EQ(tensor.dimensions, (std::vector<uint32_t>{14, 3276, 4, 0xffffffffU}));
   EXPECT_EQ(tensor.byte_strides, (std::vector<uint64_t>{8, 112, ~uint64_t{0}}));
   EXPECT_EQ(tensor.layout_id, std::optional<uint16_t>(65535));
   EXPECT_EQ(tensor.lease_expiry_ns, std::optional<uint64_t>(1));
@@ -717,7 +724,7 @@ TEST(dapp_e3ap_protobuf_codec, round_trips_every_addition_of_the_shared_grammar)
   e3ap_accelerator_ipc_location ipc;
   ipc.device_ordinal = 1;
   ipc.allocation_id  = 99;
-  ipc.memory_handle.fill(0xAB);
+  ipc.memory_handle.fill(0xab);
   ipc.ready_event_handle.emplace();
   ipc.ready_event_handle->fill(0);
   ipc.byte_offset = 4096;
@@ -832,7 +839,8 @@ TEST(dapp_e3ap_protobuf_codec, round_trips_every_addition_of_the_shared_grammar)
   EXPECT_EQ(update_back.removed_ran_functions, (std::vector<uint16_t>{11, 65535}));
 }
 
-TEST(dapp_e3ap_protobuf_codec, a_message_without_additions_has_no_field_from_100_and_the_new_messages_are_members_100_and_101)
+TEST(dapp_e3ap_protobuf_codec,
+     a_message_without_additions_has_no_field_from_100_and_the_new_messages_are_members_100_and_101)
 {
   pdu_generator generator(5, pdu_content::libe3_only);
   for (std::size_t iteration = 0; iteration != 1200; ++iteration) {
@@ -852,7 +860,9 @@ TEST(dapp_e3ap_protobuf_codec, a_message_without_additions_has_no_field_from_100
   EXPECT_EQ(message_body(encode(pdu_of(update))).first, 101U);
 
   // Each addition has the number the schema gives it.
-  const auto numbers = [](const e3ap_message& message) { return field_numbers(message_body(encode(pdu_of(message))).second); };
+  const auto numbers = [](const e3ap_message& message) {
+    return field_numbers(message_body(encode(pdu_of(message))).second);
+  };
   e3ap_setup_request setup;
   setup.dapp_name     = "d";
   setup.dapp_version  = "1";
@@ -1004,12 +1014,14 @@ TEST(dapp_e3ap_protobuf_codec, encoder_refuses_values_outside_the_grammar)
   bad_response = response;
   bad_response.ran_functions.assign(65, full_ran_function());
   refused(bad_response, "65 RAN functions");
-  for (const auto& oid : std::vector<std::vector<uint32_t>>{{1}, {3, 1}, {1, 40}, {0, 40}, {2, 0xFFFFFFFFU - 79}, std::vector<uint32_t>(33, 1)}) {
+  for (const auto& oid : std::vector<std::vector<uint32_t>>{
+           {1}, {3, 1}, {1, 40}, {0, 40}, {2, 0xffffffffU - 79}, std::vector<uint32_t>(33, 1)}) {
     bad_response                                   = response;
     bad_response.ran_functions[0].ran_function_oid = oid;
     refused(bad_response, "object identifier that X.660 or the 32-arc bound excludes");
   }
-  for (const auto& oid : std::vector<std::vector<uint32_t>>{{0, 0}, {1, 39}, {2, 0xFFFFFFFFU - 80}, {2, 999, 0xFFFFFFFFU}, std::vector<uint32_t>(32, 1)}) {
+  for (const auto& oid : std::vector<std::vector<uint32_t>>{
+           {0, 0}, {1, 39}, {2, 0xffffffffU - 80}, {2, 999, 0xffffffffU}, std::vector<uint32_t>(32, 1)}) {
     bad_response                                   = response;
     bad_response.ran_functions[0].ran_function_oid = oid;
     accepted(bad_response, "object identifier at a bound");
@@ -1071,8 +1083,8 @@ TEST(dapp_e3ap_protobuf_codec, encoder_refuses_values_outside_the_grammar)
   indication                 = plain_indication();
   indication.subscription_id = 0;
   refused(indication, "subscription identifier 0");
-  indication            = plain_indication();
-  indication.radio_time = full_radio_time();
+  indication                  = plain_indication();
+  indication.radio_time       = full_radio_time();
   indication.radio_time->slot = 20;
   refused(indication, "slot not below the slots of a frame");
   indication.radio_time        = full_radio_time();
@@ -1085,7 +1097,7 @@ TEST(dapp_e3ap_protobuf_codec, encoder_refuses_values_outside_the_grammar)
   indication.by_reference = shared_tensor();
   indication.by_reference->dimensions.assign(9, 1);
   refused(indication, "nine dimensions");
-  indication.by_reference                                                   = shared_tensor();
+  indication.by_reference = shared_tensor();
   std::get<e3ap_posix_shared_location>(indication.by_reference->location).region_name.clear();
   refused(indication, "empty region name");
 
@@ -1163,10 +1175,10 @@ TEST(dapp_e3ap_protobuf_codec, decoder_accepts_any_valid_proto3_serialisation)
   put_varint(body, 77, 1);
   // unknown fixed64
   tag(body, 78, 1);
-  body.insert(body.end(), 8, 0xFF);
+  body.insert(body.end(), 8, 0xff);
   // unknown fixed32
   tag(body, 79, 5);
-  body.insert(body.end(), 4, 0xEE);
+  body.insert(body.end(), 4, 0xee);
   // unknown length-delimited
   put_text(body, 80, "unknown");
   // a field number after the last one this codec knows
@@ -1490,8 +1502,21 @@ TEST(dapp_e3ap_protobuf_codec, decoder_rejects_malformed_and_out_of_bound_input)
   for (const char* oid : {"1.3.6.1.4.1.53148.1.1.2.2", "0.0", "2.4294967215", "1.39.4294967295"}) {
     EXPECT_TRUE(e3ap_protobuf_codec::decode(response_with_oid(oid))) << oid;
   }
-  for (const char* oid : {"", "1", "1.", ".1", "1..2", "01.2", "1.02", "3.1", "1.40", "2.4294967216", "1.2.4294967296",
-                          "1.2.x", "1 .2", "-1.2", "1.2\n"}) {
+  for (const char* oid : {"",
+                          "1",
+                          "1.",
+                          ".1",
+                          "1..2",
+                          "01.2",
+                          "1.02",
+                          "3.1",
+                          "1.40",
+                          "2.4294967216",
+                          "1.2.4294967296",
+                          "1.2.x",
+                          "1 .2",
+                          "-1.2",
+                          "1.2\n"}) {
     rejected(response_with_oid(oid), oid);
   }
   auto named = function;

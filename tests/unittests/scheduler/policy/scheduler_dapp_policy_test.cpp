@@ -1,5 +1,8 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
+// SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 // SPDX-License-Identifier: BSD-3-Clause-Clear
+// SPDX-License-Identifier: BSD-3-Clause-Open-MPI
+// Portions of this file may implement 3GPP specifications, which may be subject to additional licensing requirements.
 
 #include "lib/scheduler/policy/scheduler_policy.h"
 #include "lib/scheduler/slot_control/slot_cell_control_impl.h"
@@ -240,24 +243,24 @@ public:
   void publish(uint32_t cell_id, slot_point slot, const sched_slot_ul_result_reader& result) noexcept override
   {
     ++calls;
-    last_cell   = cell_id;
-    last_slot   = slot;
+    last_cell           = cell_id;
+    last_slot           = slot;
     last_nof_ul_symbols = result.nof_ul_symbols();
   }
 
-  uint32_t               calls{};
-  uint32_t               last_cell{};
-  slot_point             last_slot;
-  unsigned last_nof_ul_symbols = 0;
+  uint32_t   calls{};
+  uint32_t   last_cell{};
+  slot_point last_slot;
+  unsigned   last_nof_ul_symbols = 0;
 };
 
 struct scheduler_fixture {
   std::shared_ptr<test_target>                       target = std::make_shared<test_target>();
   std::shared_ptr<scheduler_dapp_interference_cache> interference =
       create_scheduler_dapp_interference_cache(std::chrono::seconds(1));
-  scheduler_dapp_policy_mode        policy_mode;
-  std::chrono::nanoseconds          deadline;
-  scheduler_dapp_guardrails         guardrails;
+  scheduler_dapp_policy_mode policy_mode;
+  std::chrono::nanoseconds   deadline;
+  scheduler_dapp_guardrails  guardrails;
   /// Parameters of the cell. The default is the FDD cell of the scheduler test bench. Declared before the simulator,
   /// which is built from them.
   cell_config_builder_params        cell_params;
@@ -266,7 +269,7 @@ struct scheduler_fixture {
   sched_ue_creation_request_message ue_request;
   sched_ue_creation_request_message ue2_request{};
 
-  explicit scheduler_fixture(scheduler_dapp_policy_mode                mode         = scheduler_dapp_policy_mode::authoritative,
+  explicit scheduler_fixture(scheduler_dapp_policy_mode                mode = scheduler_dapp_policy_mode::authoritative,
                              std::chrono::nanoseconds                  deadline_    = std::chrono::seconds(1),
                              scheduler_dapp_guardrails                 guardrails_  = scheduler_dapp_guardrails{8},
                              bool                                      auto_crc     = false,
@@ -566,8 +569,8 @@ TEST(scheduler_dapp_policy, forwards_the_committed_ul_result_to_the_optional_pla
   auto sink   = std::make_shared<plan_sink_spy>();
   auto hooks  = create_scheduler_dapp_hook_provider(target, {}, {}, std::chrono::microseconds(100), {}, sink);
   ASSERT_NE(hooks, nullptr);
-  const slot_point      slot{0, 41, 1};
-  ul_sched_result result{};
+  const slot_point slot{0, 41, 1};
+  ul_sched_result  result{};
   result.nof_ul_symbols = 12;
   hooks->publish_ul_plan(3, slot, result);
   EXPECT_EQ(sink->calls, 1U);
@@ -632,13 +635,8 @@ TEST(scheduler_dapp_policy, sensing_slots_avoid_every_prb_for_new_pusch_without_
   guardrails.quiet_slots = {20, 9, 1};
   auto target            = std::make_shared<test_target>();
   target->enabled.store(false, std::memory_order_relaxed);
-  auto policy = create_scheduler_dapp_policy(std::make_unique<no_op_policy>(),
-                                             target,
-                                             0,
-                                             {0, 1, 52, 32},
-                                             {},
-                                             guardrails,
-                                             std::chrono::microseconds(100));
+  auto policy = create_scheduler_dapp_policy(
+      std::make_unique<no_op_policy>(), target, 0, {0, 1, 52, 32}, {}, guardrails, std::chrono::microseconds(100));
   ASSERT_NE(policy, nullptr);
 
   const slot_point sensing{1, 41, 9};
@@ -724,7 +722,7 @@ TEST(scheduler_dapp_policy, quiet_window_actuation_keeps_its_prbs_free_of_new_pu
 
 /// Duplex configurations of the quiet window test: the k2 values of their uplink grants differ.
 struct quiet_window_duplex {
-  const char*                                                               name;
+  const char*                                                                name;
   std::optional<cell_config_builder_profiles::tdd_pattern_profile_fr1_30khz> tdd_pattern;
 };
 
@@ -750,7 +748,8 @@ TEST_P(scheduler_dapp_quiet_window, no_new_pusch_is_on_the_air_on_a_quiet_rb_in_
   // The scheduler states how far ahead of the air it decides an uplink grant: the largest k2 of the cell.
   const unsigned grant_lead = cell->ul_grant_lead_slots();
   unsigned       largest_k2 = 0;
-  for (const auto& td_res : test.simulator.cell_cfg().params.ul_cfg_common.init_ul_bwp.pusch_cfg_common->pusch_td_alloc_list) {
+  for (const auto& td_res :
+       test.simulator.cell_cfg().params.ul_cfg_common.init_ul_bwp.pusch_cfg_common->pusch_td_alloc_list) {
     largest_k2 = std::max<unsigned>(largest_k2, td_res.k2);
   }
   ASSERT_GT(largest_k2, 0U);
@@ -776,8 +775,7 @@ TEST_P(scheduler_dapp_quiet_window, no_new_pusch_is_on_the_air_on_a_quiet_rb_in_
     std::vector<grant> listed;
     for (const auto& pusch : test.simulator.last_sched_result()->ul.puschs) {
       if (pusch.pusch_cfg.new_data && pusch.pusch_cfg.rbs.is_type1() && pusch.pusch_cfg.rnti == test.ue_request.crnti) {
-        listed.push_back(
-            {pusch.pusch_cfg.rbs.type1().start(), pusch.pusch_cfg.rbs.type1().length(), pusch.context.k2});
+        listed.push_back({pusch.pusch_cfg.rbs.type1().start(), pusch.pusch_cfg.rbs.type1().length(), pusch.context.k2});
       }
     }
     // The snapshot of a slot lists the PUSCHs that are on the air in that slot, each with the k2 of its grant: the
@@ -785,7 +783,8 @@ TEST_P(scheduler_dapp_quiet_window, no_new_pusch_is_on_the_air_on_a_quiet_rb_in_
     std::vector<grant> in_snapshot;
     for (unsigned i = 0; i != snapshot->nof_ul_grants; ++i) {
       const slot_snapshot_grant& item = snapshot->ul_grants[i];
-      if ((item.flags & slot_snapshot_grant::flag_new_data) != 0 && item.rnti == static_cast<uint16_t>(test.ue_request.crnti)) {
+      if ((item.flags & slot_snapshot_grant::flag_new_data) != 0 &&
+          item.rnti == static_cast<uint16_t>(test.ue_request.crnti)) {
         in_snapshot.push_back({item.rb_start, item.nof_rbs, item.k});
       }
     }
@@ -858,14 +857,14 @@ TEST_P(scheduler_dapp_quiet_window, no_new_pusch_is_on_the_air_on_a_quiet_rb_in_
   for (const auto& [count, grants] : on_air) {
     const int quiet = quiet_from(count);
     for (const grant& item : grants) {
-      largest_seen_k2 = std::max(largest_seen_k2, item.k2);
+      largest_seen_k2         = std::max(largest_seen_k2, item.k2);
       const bool on_timed_rbs = item.first_rb < 30 && item.first_rb + item.nof_rbs > 20;
       if (quiet >= 0) {
         EXPECT_FALSE(item.first_rb < static_cast<unsigned>(quiet) + 10 &&
                      item.first_rb + item.nof_rbs > static_cast<unsigned>(quiet))
-            << "new PUSCH on quiet RBs " << quiet << ".." << quiet + 9 << " in the slot " << static_cast<int64_t>(count - first)
-            << " from the first slot of the timed window: RBs " << item.first_rb << "+" << item.nof_rbs << ", k2 "
-            << item.k2;
+            << "new PUSCH on quiet RBs " << quiet << ".." << quiet + 9 << " in the slot "
+            << static_cast<int64_t>(count - first) << " from the first slot of the timed window: RBs " << item.first_rb
+            << "+" << item.nof_rbs << ", k2 " << item.k2;
       } else {
         before_standing_on_its_rbs += item.first_rb < 10 ? 1 : 0;
       }
@@ -905,11 +904,11 @@ TEST_P(scheduler_dapp_quiet_window, no_new_pusch_is_on_the_air_on_a_quiet_rb_in_
 INSTANTIATE_TEST_SUITE_P(
     duplex,
     scheduler_dapp_quiet_window,
-    ::testing::Values(quiet_window_duplex{"fdd", std::nullopt},
-                      quiet_window_duplex{"tdd_dddsu", cell_config_builder_profiles::tdd_pattern_profile_fr1_30khz::DDDSU},
-                      quiet_window_duplex{"tdd_dddddddsuu",
-                                          cell_config_builder_profiles::tdd_pattern_profile_fr1_30khz::DDDDDDDSUU},
-                      quiet_window_duplex{"tdd_dsuu", cell_config_builder_profiles::tdd_pattern_profile_fr1_30khz::DSUU}),
+    ::testing::Values(
+        quiet_window_duplex{"fdd", std::nullopt},
+        quiet_window_duplex{"tdd_dddsu", cell_config_builder_profiles::tdd_pattern_profile_fr1_30khz::DDDSU},
+        quiet_window_duplex{"tdd_dddddddsuu", cell_config_builder_profiles::tdd_pattern_profile_fr1_30khz::DDDDDDDSUU},
+        quiet_window_duplex{"tdd_dsuu", cell_config_builder_profiles::tdd_pattern_profile_fr1_30khz::DSUU}),
     [](const ::testing::TestParamInfo<quiet_window_duplex>& duplex) { return std::string(duplex.param.name); });
 
 TEST(scheduler_dapp_policy, a_quiet_window_costs_the_uplink_the_share_of_the_resource_blocks_that_it_mutes)

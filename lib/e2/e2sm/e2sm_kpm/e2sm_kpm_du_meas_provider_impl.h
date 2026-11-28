@@ -259,12 +259,12 @@ private:
   sched_counters sched_window() const;
 
   /// Appends a count of the scheduler metrics over the window of the stream that is collected.
-  void push_sched_count(uint64_t sched_counters::*counter, std::vector<asn1::e2sm::meas_record_item_c>& items) const;
+  void push_sched_count(uint64_t sched_counters::* counter, std::vector<asn1::e2sm::meas_record_item_c>& items) const;
 
   /// \brief Appends a number of PRACH preambles per second over the window of the stream that is collected.
   ///
   /// \c counter nullptr is the preambles of group B, which the cells do not configure.
-  void push_preamble_rate(uint64_t sched_counters::*counter, std::vector<asn1::e2sm::meas_record_item_c>& items) const;
+  void push_preamble_rate(uint64_t sched_counters::* counter, std::vector<asn1::e2sm::meas_record_item_c>& items) const;
 
   /// \brief Appends the average UE throughput of TS 28.552, Sections 5.1.1.3.1 and 5.1.1.3.3, over the window of the
   /// stream that is collected: one record per label, for each UE in turn, or for the node.
@@ -291,9 +291,9 @@ private:
   double bytes_to_kbits(double value);
   /// The last scheduler metrics of a UE of the DU, or nullptr if the DU has no UE of that identity.
   const scheduler_ue_metrics* find_ue_metrics(const asn1::e2sm::ue_id_c& ue);
-  bool   handle_no_meas_data_available(const std::vector<asn1::e2sm::ue_id_c>&        ues,
-                                       std::vector<asn1::e2sm::meas_record_item_c>&   items,
-                                       asn1::e2sm::meas_record_item_c::types::options value_type);
+  bool                        handle_no_meas_data_available(const std::vector<asn1::e2sm::ue_id_c>&        ues,
+                                                            std::vector<asn1::e2sm::meas_record_item_c>&   items,
+                                                            asn1::e2sm::meas_record_item_c::types::options value_type);
 
   // Measurement getter functions.
   metric_meas_getter_func_t get_prb_avail_dl;
@@ -342,9 +342,9 @@ private:
 
   ocudulog::basic_logger&                            logger;
   odu::f1ap_ue_id_translator&                        f1ap_ue_id_provider;
-  unsigned                                           nof_cell_prbs          = 0;
-  unsigned                                           nof_dl_slots           = 0;
-  unsigned                                           nof_ul_slots           = 0;
+  unsigned                                           nof_cell_prbs = 0;
+  unsigned                                           nof_dl_slots  = 0;
+  unsigned                                           nof_ul_slots  = 0;
   std::vector<scheduler_ue_metrics>                  last_ue_metrics;
   std::chrono::system_clock::time_point              last_rlc_metrics_clear_time = std::chrono::system_clock::now();
   size_t                                             max_rlc_metrics             = 1;

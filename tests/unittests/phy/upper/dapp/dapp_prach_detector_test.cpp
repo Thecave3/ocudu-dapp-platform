@@ -1,5 +1,8 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
+// SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 // SPDX-License-Identifier: BSD-3-Clause-Clear
+// SPDX-License-Identifier: BSD-3-Clause-Open-MPI
+// Portions of this file may implement 3GPP specifications, which may be subject to additional licensing requirements.
 
 #include "ocudu/ocudulog/ocudulog.h"
 #include "ocudu/ocuduvec/conversion.h"
@@ -538,8 +541,8 @@ TEST(prach_dapp_detector, an_occasion_the_adapter_cannot_describe_is_reported_an
 TEST(prach_dapp_detector, a_detector_describes_each_new_configuration_of_its_occasions)
 {
   adapter_fixture test;
-  const auto      first = test.config;
-  auto            other = first;
+  const auto      first       = test.config;
+  auto            other       = first;
   other.root_sequence_index   = 20;
   other.start_preamble_index  = 8;
   other.nof_preamble_indices  = 16;

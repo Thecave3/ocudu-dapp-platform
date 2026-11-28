@@ -1,5 +1,6 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 // SPDX-License-Identifier: BSD-3-Clause-Open-MPI
+// Portions of this file may implement 3GPP specifications, which may be subject to additional licensing requirements.
 
 #include "e2sm_ccc_report_service.h"
 #include "../e2sm_slice_policy.h"
@@ -80,11 +81,13 @@ bool read_cell(const cell_global_id_c&                              source,
     return false;
   }
   const nr_cell_global_id_t value(plmn.value(), nci.value());
-  const bool                provider_cell = provider != nullptr and [&]() {
+  const bool                provider_cell = provider != nullptr and [&]()
+  {
     const std::vector<cell_global_id_c> held = provider->get_cells();
     return std::any_of(
         held.begin(), held.end(), [&source](const cell_global_id_c& item) { return is_same_nr_cell(item, source); });
-  }();
+  }
+  ();
   if (not provider_cell and
       std::none_of(cells.begin(), cells.end(), [&value](const auto& item) { return item.nr_cgi == value; })) {
     detail = "the cell global identity names no cell of the DU";
@@ -245,8 +248,8 @@ bool read_provider_structure(const std::string&              name,
                              bool                            trigger = false)
 {
   if (provider == nullptr) {
-    detail = "configuration structure " + name + " is not reported: the DU reports " + e2sm_ccc_o_rrm_policy_ratio +
-             " only";
+    detail =
+        "configuration structure " + name + " is not reported: the DU reports " + e2sm_ccc_o_rrm_policy_ratio + " only";
     return false;
   }
   const std::vector<std::string> names =
@@ -258,8 +261,8 @@ bool read_provider_structure(const std::string&              name,
     return false;
   }
   const std::vector<std::string> held_attributes = provider->get_supported_attribute_names(*held);
-  selection.structure                             = *held;
-  selection.node_level                            = node_level;
+  selection.structure                            = *held;
+  selection.node_level                           = node_level;
   selection.attribute_names.clear();
   for (const std::string& attribute : attributes) {
     const std::string* held_attribute = find_e2sm_ccc_name(held_attributes, attribute);
@@ -363,7 +366,8 @@ ocudu::e2sm_ccc_read_event_trigger(const byte_buffer&                           
   const auto&                          format = definition.event_trigger_definition_format;
   if (format.type() == event_trigger_definition_format_c::types::event_trigger_definition_format1) {
     // Node-level configuration change, as per O-RAN.WG3.TS.E2SM-CCC-R005-v08.00, Section 9.2.1.1.1.
-    for (const auto& structure : format.event_trigger_definition_format1().list_of_node_level_cfg_structures_for_event_trigger) {
+    for (const auto& structure :
+         format.event_trigger_definition_format1().list_of_node_level_cfg_structures_for_event_trigger) {
       e2sm_ccc_cell_selection  selection;
       std::vector<std::string> attributes;
       for (const auto& name : structure.list_of_attributes) {
@@ -376,7 +380,8 @@ ocudu::e2sm_ccc_read_event_trigger(const byte_buffer&                           
       result.push_back(selection);
     }
   } else if (format.type() == event_trigger_definition_format_c::types::event_trigger_definition_format2) {
-    for (const auto& entry : format.event_trigger_definition_format2().list_of_cell_level_cfg_structures_for_event_trigger) {
+    for (const auto& entry :
+         format.event_trigger_definition_format2().list_of_cell_level_cfg_structures_for_event_trigger) {
       if (not read_cell_trigger_entry(entry, cells, provider, result, detail)) {
         return std::nullopt;
       }
@@ -633,8 +638,8 @@ ocudu::e2sm_ccc_make_cfg_change_indication(const e2sm_ccc_report_request&       
       if (action.report_all and action.attribute_names.empty()) {
         all = true;
       }
-      for (const std::string& name : action.report_all ? action.attribute_names
-                                                       : changed_among(action.attribute_names, change)) {
+      for (const std::string& name :
+           action.report_all ? action.attribute_names : changed_among(action.attribute_names, change)) {
         if (find_e2sm_ccc_name(kept, name) == nullptr) {
           kept.push_back(name);
         }
@@ -781,7 +786,7 @@ public:
     if (not request.names_rrm_policy_ratio() or source.slice_policy == nullptr) {
       return true;
     }
-    listener_id    = source.slice_policy->add_change_listener(
+    listener_id = source.slice_policy->add_change_listener(
         [state = shared, req = request, exec = source.e2_exec](const ran_functions::slice_policy_change& change) {
           std::optional<std::pair<byte_buffer, byte_buffer>> indication;
           try {

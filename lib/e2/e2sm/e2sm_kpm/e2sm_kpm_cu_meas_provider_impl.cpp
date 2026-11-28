@@ -83,16 +83,14 @@ e2sm_kpm_cu_cp_meas_provider_impl::e2sm_kpm_cu_cp_meas_provider_impl() : e2sm_kp
   }
 
   // Section 5.1.1.4: numbers of RRC connections, over the metrics period of the CU-CP.
-  supported_metrics.emplace("RRC.ConnMean",
-                            e2sm_kpm_supported_metric_t{NO_LABEL | PLMN_ID_LABEL,
-                                                        E2_NODE_LEVEL,
-                                                        false,
-                                                        &e2sm_kpm_cu_cp_meas_provider_impl::get_rrc_conn_mean});
-  supported_metrics.emplace("RRC.ConnMax",
-                            e2sm_kpm_supported_metric_t{NO_LABEL | PLMN_ID_LABEL,
-                                                        E2_NODE_LEVEL,
-                                                        false,
-                                                        &e2sm_kpm_cu_cp_meas_provider_impl::get_rrc_conn_max});
+  supported_metrics.emplace(
+      "RRC.ConnMean",
+      e2sm_kpm_supported_metric_t{
+          NO_LABEL | PLMN_ID_LABEL, E2_NODE_LEVEL, false, &e2sm_kpm_cu_cp_meas_provider_impl::get_rrc_conn_mean});
+  supported_metrics.emplace(
+      "RRC.ConnMax",
+      e2sm_kpm_supported_metric_t{
+          NO_LABEL | PLMN_ID_LABEL, E2_NODE_LEVEL, false, &e2sm_kpm_cu_cp_meas_provider_impl::get_rrc_conn_max});
   supported_metrics.emplace(
       "RRC.InactiveConnMean",
       e2sm_kpm_supported_metric_t{NO_LABEL | PLMN_ID_LABEL,
@@ -366,11 +364,11 @@ kpm_cu_cp_counters du_counters(const rrc_du_metrics& rrc)
 {
   using c = kpm_cu_cp_counter;
   kpm_cu_cp_counters v;
-  v[c::rrc_conn_estab_att]                     = sum_of(rrc.attempted_rrc_connection_establishments);
-  v[c::rrc_conn_estab_succ]                    = sum_of(rrc.successful_rrc_connection_establishments);
-  v[c::rrc_conn_estab_fail]                    = sum_of(rrc.failed_rrc_connection_establishments);
-  v[c::rrc_conn_estab_fail_network_reject]     = rrc.failed_rrc_connection_establishments.get_count(
-      establishment_fail_cause_t::network_reject);
+  v[c::rrc_conn_estab_att]  = sum_of(rrc.attempted_rrc_connection_establishments);
+  v[c::rrc_conn_estab_succ] = sum_of(rrc.successful_rrc_connection_establishments);
+  v[c::rrc_conn_estab_fail] = sum_of(rrc.failed_rrc_connection_establishments);
+  v[c::rrc_conn_estab_fail_network_reject] =
+      rrc.failed_rrc_connection_establishments.get_count(establishment_fail_cause_t::network_reject);
   v[c::rrc_reestab_att]                        = rrc.attempted_rrc_connection_reestablishments;
   v[c::rrc_reestab_succ_with_ue_context]       = rrc.successful_rrc_connection_reestablishments_with_ue_context;
   v[c::rrc_reestab_succ_without_ue_context]    = rrc.successful_rrc_connection_reestablishments_without_ue_context;
@@ -403,9 +401,8 @@ kpm_cu_cp_counters amf_counters(const ngap_metrics& ngap)
   v[c::paging_cn_discarded]    = ngap.nof_discarded_cn_initiated_paging_requests;
   for (const auto& [snssai, sessions] : ngap.pdu_session_metrics) {
     const uint64_t failed  = sum_of(sessions.nof_pdu_sessions_failed_to_setup);
-    v.pdu_sessions[snssai] = {sessions.nof_pdu_sessions_requested_to_setup,
-                              sessions.nof_pdu_sessions_successfully_setup,
-                              failed};
+    v.pdu_sessions[snssai] = {
+        sessions.nof_pdu_sessions_requested_to_setup, sessions.nof_pdu_sessions_successfully_setup, failed};
     v[c::pdu_session_setup_req] += sessions.nof_pdu_sessions_requested_to_setup;
     v[c::pdu_session_setup_succ] += sessions.nof_pdu_sessions_successfully_setup;
     v[c::pdu_session_setup_fail] += failed;
@@ -451,15 +448,15 @@ void e2sm_kpm_cu_meas_provider_impl::accumulate(const cu_cp_metrics_report& metr
   // DU that leaves takes nothing away and a DU that comes back starts from zero.
   std::map<uint64_t, unsigned> du_occurrences;
   for (const auto& du : metrics.dus) {
-    const uint64_t id  = static_cast<uint64_t>(du.id);
-    auto&          old = last_du_values[{id, du_occurrences[id]++}];
+    const uint64_t     id  = static_cast<uint64_t>(du.id);
+    auto&              old = last_du_values[{id, du_occurrences[id]++}];
     kpm_cu_cp_counters now = du_counters(du);
     add_increments(totals, now, old);
     old = std::move(now);
   }
   std::map<std::string, unsigned> amf_occurrences;
   for (const auto& amf : metrics.ngaps) {
-    auto& old = last_amf_values[{amf.amf_name, amf_occurrences[amf.amf_name]++}];
+    auto&              old = last_amf_values[{amf.amf_name, amf_occurrences[amf.amf_name]++}];
     kpm_cu_cp_counters now = amf_counters(amf.metrics);
     add_increments(totals, now, old);
     old = std::move(now);
@@ -516,10 +513,10 @@ static bool label_selects_snssai(const kpm_label_filter& filter, const s_nssai_t
   return *filter.sst == snssai.sst.value() and filter.sd == sd;
 }
 
-bool e2sm_kpm_cu_meas_provider_impl::get_counter(kpm_cu_cp_counter                    counter,
-                                                 const label_info_list_l&             label_info_list,
-                                                 const std::vector<ue_id_c>&          ues,
-                                                 std::vector<meas_record_item_c>&     items)
+bool e2sm_kpm_cu_meas_provider_impl::get_counter(kpm_cu_cp_counter                counter,
+                                                 const label_info_list_l&         label_info_list,
+                                                 const std::vector<ue_id_c>&      ues,
+                                                 std::vector<meas_record_item_c>& items)
 {
   if (not ues.empty()) {
     // The counters are counts of the node.
@@ -554,7 +551,7 @@ bool e2sm_kpm_cu_meas_provider_impl::get_counter(kpm_cu_cp_counter              
       const size_t column = counter == kpm_cu_cp_counter::pdu_session_setup_req    ? 0
                             : counter == kpm_cu_cp_counter::pdu_session_setup_succ ? 1
                                                                                    : 2;
-      value = 0;
+      value               = 0;
       for (const auto& [snssai, counts] : values->pdu_sessions) {
         if (label_selects_snssai(*filter, snssai)) {
           value += counts[column];
@@ -656,7 +653,6 @@ bool e2sm_kpm_cu_meas_provider_impl::get_connections(unsigned (*value)(const rrc
   }
   return true;
 }
-
 
 e2sm_kpm_cu_up_meas_provider_impl::e2sm_kpm_cu_up_meas_provider_impl() : e2sm_kpm_cu_meas_provider_impl()
 {

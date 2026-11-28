@@ -1,5 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
+// SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 // SPDX-License-Identifier: BSD-3-Clause-Clear
+// SPDX-License-Identifier: BSD-3-Clause-Open-MPI
 
 #include "ocudu/dapp/e3/e3ap_sctp_server.h"
 #include "ran_functions/isac_function.h"
@@ -52,24 +54,24 @@ uint64_t monotonic_ns() noexcept
 
 /// Partially reassembled inbound control action (fragments share the PDU id).
 struct control_assembly {
-  uint32_t             pdu_id{};
-  uint16_t             ran_function{};
-  uint16_t             control_id{};
-  uint32_t             fragment_count{};
-  uint32_t             next_index{};
-  uint32_t             payload_bytes{};
+  uint32_t pdu_id{};
+  uint16_t ran_function{};
+  uint16_t control_id{};
+  uint32_t fragment_count{};
+  uint32_t next_index{};
+  uint32_t payload_bytes{};
   /// The control's first fragment asked for an E3-ControlResponse.
-  bool                 request_ack{};
+  bool request_ack{};
   /// Target slot and validity of the control, read from its first fragment.
   std::optional<e3ap_time_target> target_time;
   std::optional<uint32_t>         validity_slots;
-  uint64_t             started_ns{};
-  std::vector<uint8_t> bytes;
+  uint64_t                        started_ns{};
+  std::vector<uint8_t>            bytes;
 };
 
 struct subscription_state {
-  uint16_t                    subscription_id{};
-  uint16_t                    ran_function{};
+  uint16_t subscription_id{};
+  uint16_t ran_function{};
   /// Controls of the function that the dApp named in its request.
   std::vector<uint16_t> control_ids;
   /// The request as admitted, kept to recognise a repeat and to modify in place.
@@ -135,7 +137,7 @@ uint64_t request_key(const e3ap_subscription_request& request) noexcept
   uint64_t   hash = 14695981039346656037ULL;
   const auto mix  = [&hash](uint64_t value, unsigned bytes) {
     for (unsigned index = 0; index != bytes; ++index) {
-      hash ^= (value >> (8 * index)) & 0xFFU;
+      hash ^= (value >> (8 * index)) & 0xffU;
       hash *= 1099511628211ULL;
     }
   };
@@ -192,7 +194,7 @@ struct dapp_session {
   std::array<char, ocudu::ran_functions::audit_record::text_length + 1> audit_peer{};
   /// Counters of the identity of the dApp in the management inventory, moved by its audit records.
   std::shared_ptr<ocudu::ran_functions::peer_counter> counters;
-  bool        setup_done{};
+  bool                                                setup_done{};
   /// The peer stamped its setup request, so it decodes the timestamp field;
   /// a peer built against the pre-timestamp module cannot, and gets none.
   bool peer_timestamps{};
@@ -227,9 +229,9 @@ struct dapp_session {
     std::shared_ptr<e3_shared_region> region;
     unsigned                          uses{};
   };
-  std::vector<held_region>               regions;
-  std::optional<control_assembly>        control;
-  uint64_t                               control_requests{};
+  std::vector<held_region>        regions;
+  std::optional<control_assembly> control;
+  uint64_t                        control_requests{};
   /// A control in fragments that was refused before its last fragment arrived.
   struct refused_control {
     uint32_t pdu_id{};
@@ -537,7 +539,7 @@ struct e3ap_sctp_server::implementation {
 
   /// A dApp that vanished without a release, kept for \c restore_grace under its dAppInstance.
   struct parked_dapp {
-    uint16_t                                   dapp_id{};
+    uint16_t dapp_id{};
     /// Identity of the dApp: only the same identity takes the identifiers up.
     std::string                                identity_key;
     std::vector<std::pair<uint64_t, uint16_t>> subscriptions;
@@ -593,7 +595,7 @@ struct e3ap_sctp_server::implementation {
     parked_dapp record;
     record.dapp_id      = session.dapp_id;
     record.identity_key = session.identity_key;
-    record.deadline = std::chrono::steady_clock::now() + config.restore_grace;
+    record.deadline     = std::chrono::steady_clock::now() + config.restore_grace;
     for (const auto& [id, subscription] : session.subscriptions) {
       record.subscriptions.emplace_back(subscription.request_key, id);
     }
@@ -801,7 +803,7 @@ struct e3ap_sctp_server::implementation {
       try {
         if (!request.sequence_identifier) {
           request.sequence_identifier = next_sequence_identifier;
-          next_sequence_identifier    = next_sequence_identifier == 0xFFFFFFFFU ? 1U : next_sequence_identifier + 1;
+          next_sequence_identifier    = next_sequence_identifier == 0xffffffffU ? 1U : next_sequence_identifier + 1;
         }
         pending_xapp_controls.push_back({request.dapp_identifier,
                                          request.ran_function_identifier,
@@ -926,8 +928,8 @@ struct e3ap_sctp_server::implementation {
     record.subscriptions.reserve(session.subscriptions.size());
     for (const auto& [id, subscription] : session.subscriptions) {
       e3_subscription_record item;
-      item.subscription_id = id;
-      item.ran_function_id = subscription.ran_function;
+      item.subscription_id       = id;
+      item.ran_function_id       = subscription.ran_function;
       item.telemetry_identifiers = subscription.request.telemetry_identifiers;
       record.subscriptions.push_back(std::move(item));
     }
@@ -1149,9 +1151,9 @@ struct e3ap_sctp_server::implementation {
         if (session.wire == wire_format::protobuf) {
           protobuf_setups_completed.fetch_add(1, std::memory_order_relaxed);
         }
-        session.dapp_name              = request.dapp_name;
-        response.response_code         = e3ap_response_code::positive;
-        response.dapp_identifier       = session.dapp_id;
+        session.dapp_name        = request.dapp_name;
+        response.response_code   = e3ap_response_code::positive;
+        response.dapp_identifier = session.dapp_id;
         for (const auto& function : functions) {
           // A dApp is told of the functions, telemetry and controls that its role lets it use.
           const auto& definition = function->definition();
@@ -1332,9 +1334,9 @@ struct e3ap_sctp_server::implementation {
 
   /// Outcome of admitting a subscription request.
   struct admission {
-    std::optional<subscription_state> created;
-    e3ap_cause                        cause{e3ap_cause::unspecified};
-    std::string                       detail;
+    std::optional<subscription_state>   created;
+    e3ap_cause                          cause{e3ap_cause::unspecified};
+    std::string                         detail;
     ocudu::ran_functions::audit_refusal refusal{ocudu::ran_functions::audit_refusal::other};
   };
 
@@ -1374,7 +1376,8 @@ struct e3ap_sctp_server::implementation {
     }
     for (const uint16_t telemetry_id : request.telemetry_identifiers) {
       if (!advertised(definition.telemetry_identifiers, telemetry_id)) {
-        return refused(e3ap_cause::unsupported_identifier, "unknown telemetry identifier " + std::to_string(telemetry_id));
+        return refused(e3ap_cause::unsupported_identifier,
+                       "unknown telemetry identifier " + std::to_string(telemetry_id));
       }
     }
     const uint16_t function_id = request.ran_function_identifier;
@@ -1444,11 +1447,11 @@ struct e3ap_sctp_server::implementation {
     } catch (...) {
       // Without its row the subscription is served and not counted.
     }
-    created.control_ids     = request.control_identifiers;
-    created.request         = request;
-    created.request_key     = request_key(request);
-    created.generation      = generation;
-    created.handle          = std::move(admitted.subscription);
+    created.control_ids = request.control_identifiers;
+    created.request     = request;
+    created.request_key = request_key(request);
+    created.generation  = generation;
+    created.handle      = std::move(admitted.subscription);
     created.sequences.reserve(request.telemetry_identifiers.size());
     for (const uint16_t telemetry_id : request.telemetry_identifiers) {
       created.sequences.emplace_back(telemetry_id, 0);
@@ -1501,7 +1504,7 @@ struct e3ap_sctp_server::implementation {
     response.telemetry_identifiers   = subscription.request.telemetry_identifiers;
     response.control_identifiers     = subscription.control_ids;
     response.ran_function_identifier = subscription.ran_function;
-    response.periodicity = subscription.handle->granted_interval();
+    response.periodicity             = subscription.handle->granted_interval();
     if (!subscription.regions.empty()) {
       response.shared_region = subscription.regions.front()->descriptor();
     }
@@ -1629,7 +1632,7 @@ struct e3ap_sctp_server::implementation {
     if (found == session.subscriptions.end()) {
       return reject(e3ap_cause::not_found, "subscription does not exist");
     }
-    auto& current                     = found->second;
+    auto&                     current = found->second;
     e3ap_subscription_request request = current.request;
     if (modification.subscription_time_s) {
       request.subscription_time_s = modification.subscription_time_s;
@@ -2095,10 +2098,7 @@ struct e3ap_sctp_server::implementation {
     {
     }
 
-    bool ready() const noexcept override
-    {
-      return association.queue_capacity_remaining() >= owner.required_headroom();
-    }
+    bool ready() const noexcept override { return association.queue_capacity_remaining() >= owner.required_headroom(); }
     bool send(const e3_indication& indication) noexcept override
     {
       return owner.send_indication(association, session, subscription, indication);
@@ -2119,7 +2119,8 @@ struct e3ap_sctp_server::implementation {
   };
 
   /// False when the association has no room left for more.
-  bool drain_subscription(sctp_association& association, dapp_session& session, subscription_state& subscription) noexcept
+  bool
+  drain_subscription(sctp_association& association, dapp_session& session, subscription_state& subscription) noexcept
   {
     subscription_sink sink(*this, association, session, subscription);
     return subscription.handle->drain(sink);
@@ -2197,9 +2198,9 @@ struct e3ap_sctp_server::implementation {
     }
   }
 
-  e3ap_sctp_server_config                  config;
-  std::shared_ptr<e3_connection_registry>  connections;
-  management::identifier                   ran_instance;
+  e3ap_sctp_server_config                 config;
+  std::shared_ptr<e3_connection_registry> connections;
+  management::identifier                  ran_instance;
   /// The RAN functions served, fixed at creation. Declared before the transports, whose sessions
   /// hold subscriptions of these functions.
   std::vector<std::shared_ptr<e3_ran_function>> functions;
@@ -2208,8 +2209,8 @@ struct e3ap_sctp_server::implementation {
   /// dAppInstance of each association that presented one.
   std::map<uint64_t, std::array<uint8_t, 16>> live_instances;
   /// Set by stop(): the next timer tick releases every dApp.
-  std::atomic<bool>     stopping{false};
-  std::atomic<uint32_t> open_sessions{0};
+  std::atomic<bool>                        stopping{false};
+  std::atomic<uint32_t>                    open_sessions{0};
   std::unique_ptr<sctp_association_server> transport;
   std::unique_ptr<zmq_association_server>  zmq_transport;
   std::atomic<uint32_t>                    zmq_pdu_ids{1};
@@ -2279,8 +2280,7 @@ void e3ap_sctp_server::on_opened(sctp_association& association)
   if (state->config.zmq) {
     session->shared_pdu_ids = &state->zmq_pdu_ids;
     // A ZMQ link speaks the one encoding its configuration names.
-    session->wire =
-        state->config.zmq->encoding == e3ap_encoding::protobuf ? wire_format::protobuf : wire_format::aper;
+    session->wire = state->config.zmq->encoding == e3ap_encoding::protobuf ? wire_format::protobuf : wire_format::aper;
   }
   association.set_context(session);
   state->open_sessions.fetch_add(1, std::memory_order_relaxed);
@@ -2302,8 +2302,8 @@ void e3ap_sctp_server::on_message(sctp_association& association, ocudu::span<con
     // tried, and the one that reads a setup request binds the association for good. A foreign
     // setup can parse as a DIFFERENT procedure of another encoding: successful decoding alone is
     // not negotiation; only a setup can select an encoding.
-    const auto& zmq           = state->config.zmq;
-    const bool  protobuf_link = zmq && zmq->encoding == e3ap_encoding::protobuf;
+    const auto&                zmq           = state->config.zmq;
+    const bool                 protobuf_link = zmq && zmq->encoding == e3ap_encoding::protobuf;
     std::array<wire_format, 2> formats{};
     std::size_t                count = 0;
     if (!protobuf_link) {
@@ -2467,8 +2467,7 @@ void e3ap_sctp_server::on_closed(sctp_association& association)
   // A dApp that vanished without a release keeps its identifiers for a while under its instance,
   // so that its return is the same dApp to everything that refers to it.
   const bool keep = session->setup_done && !session->released && session->dapp_instance &&
-                    state->config.restore_grace.count() > 0 &&
-                    !state->stopping.load(std::memory_order_relaxed);
+                    state->config.restore_grace.count() > 0 && !state->stopping.load(std::memory_order_relaxed);
   if (keep) {
     try {
       state->park(*session);
@@ -2840,40 +2839,39 @@ e3ap_sctp_server_metrics e3ap_sctp_server::metrics() const noexcept
   if (state->zmq_transport != nullptr) {
     result.transport = state->zmq_transport->metrics();
   }
-  result.setups_completed          = state->setups_completed.load(std::memory_order_relaxed);
+  result.setups_completed                   = state->setups_completed.load(std::memory_order_relaxed);
   result.authorization_refusals             = state->authorization_refusals.load(std::memory_order_relaxed);
-  result.setups_rejected           = state->setups_rejected.load(std::memory_order_relaxed);
-  result.subscriptions_created     = state->subscriptions_created.load(std::memory_order_relaxed);
-  result.subscriptions_removed     = state->subscriptions_removed.load(std::memory_order_relaxed);
-  result.subscriptions_expired     = state->subscriptions_expired.load(std::memory_order_relaxed);
-  result.control_requests          = state->control_requests.load(std::memory_order_relaxed);
-  result.control_failures          = state->control_failures.load(std::memory_order_relaxed);
-  result.indications_sent          = state->indications_sent.load(std::memory_order_relaxed);
-  result.indications_filtered      = state->indications_filtered.load(std::memory_order_relaxed);
-  result.indications_dropped       = state->indications_dropped.load(std::memory_order_relaxed);
-  result.protocol_errors           = state->protocol_errors.load(std::memory_order_relaxed);
-  result.live_subscriptions        = state->live_subscriptions.load(std::memory_order_relaxed);
-  result.indications_by_reference  = state->indications_by_reference.load(std::memory_order_relaxed);
+  result.setups_rejected                    = state->setups_rejected.load(std::memory_order_relaxed);
+  result.subscriptions_created              = state->subscriptions_created.load(std::memory_order_relaxed);
+  result.subscriptions_removed              = state->subscriptions_removed.load(std::memory_order_relaxed);
+  result.subscriptions_expired              = state->subscriptions_expired.load(std::memory_order_relaxed);
+  result.control_requests                   = state->control_requests.load(std::memory_order_relaxed);
+  result.control_failures                   = state->control_failures.load(std::memory_order_relaxed);
+  result.indications_sent                   = state->indications_sent.load(std::memory_order_relaxed);
+  result.indications_filtered               = state->indications_filtered.load(std::memory_order_relaxed);
+  result.indications_dropped                = state->indications_dropped.load(std::memory_order_relaxed);
+  result.protocol_errors                    = state->protocol_errors.load(std::memory_order_relaxed);
+  result.live_subscriptions                 = state->live_subscriptions.load(std::memory_order_relaxed);
+  result.indications_by_reference           = state->indications_by_reference.load(std::memory_order_relaxed);
   result.subscriptions_without_data_channel = state->subscriptions_without_data_channel.load(std::memory_order_relaxed);
   result.shared_regions                     = state->regions.account->regions.load(std::memory_order_relaxed);
   result.shared_region_bytes                = state->regions.account->bytes.load(std::memory_order_relaxed);
   if (state->channel != nullptr) {
     result.data_channel = state->channel->metrics();
   }
-  result.reports_received          = state->reports_received.load(std::memory_order_relaxed);
-  result.xapp_controls_sent        = state->xapp_controls_sent.load(std::memory_order_relaxed);
-  result.xapp_controls_dropped     = state->xapp_controls_dropped.load(std::memory_order_relaxed);
-  result.root_grammar_setups_completed = state->root_grammar_setups_completed.load(std::memory_order_relaxed);
-  result.indications_not_representable = state->indications_not_representable.load(std::memory_order_relaxed);
-  result.protobuf_setups_completed     = state->protobuf_setups_completed.load(std::memory_order_relaxed);
-  result.subscriptions_repeated        = state->subscriptions_repeated.load(std::memory_order_relaxed);
-  result.subscriptions_modified        = state->subscriptions_modified.load(std::memory_order_relaxed);
-  result.sessions_restored             = state->sessions_restored.load(std::memory_order_relaxed);
-  result.releases_sent                 = state->releases_sent.load(std::memory_order_relaxed);
-  result.control_responses_sent        = state->control_responses_sent.load(std::memory_order_relaxed);
-  result.control_fragments_discarded   = state->control_fragments_discarded.load(std::memory_order_relaxed);
-  result.xapp_control_responses_received =
-      state->xapp_control_responses_received.load(std::memory_order_relaxed);
+  result.reports_received                 = state->reports_received.load(std::memory_order_relaxed);
+  result.xapp_controls_sent               = state->xapp_controls_sent.load(std::memory_order_relaxed);
+  result.xapp_controls_dropped            = state->xapp_controls_dropped.load(std::memory_order_relaxed);
+  result.root_grammar_setups_completed    = state->root_grammar_setups_completed.load(std::memory_order_relaxed);
+  result.indications_not_representable    = state->indications_not_representable.load(std::memory_order_relaxed);
+  result.protobuf_setups_completed        = state->protobuf_setups_completed.load(std::memory_order_relaxed);
+  result.subscriptions_repeated           = state->subscriptions_repeated.load(std::memory_order_relaxed);
+  result.subscriptions_modified           = state->subscriptions_modified.load(std::memory_order_relaxed);
+  result.sessions_restored                = state->sessions_restored.load(std::memory_order_relaxed);
+  result.releases_sent                    = state->releases_sent.load(std::memory_order_relaxed);
+  result.control_responses_sent           = state->control_responses_sent.load(std::memory_order_relaxed);
+  result.control_fragments_discarded      = state->control_fragments_discarded.load(std::memory_order_relaxed);
+  result.xapp_control_responses_received  = state->xapp_control_responses_received.load(std::memory_order_relaxed);
   result.xapp_control_responses_unmatched = state->xapp_control_responses_unmatched.load(std::memory_order_relaxed);
   result.xapp_controls_unanswered         = state->xapp_controls_unanswered.load(std::memory_order_relaxed);
   return result;

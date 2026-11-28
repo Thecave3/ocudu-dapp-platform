@@ -1,25 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
+// SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 // SPDX-License-Identifier: BSD-3-Clause-Clear
-//
-// Cross-encoder vectors for the OCUDU <-> libe3 interoperability gate. Links
-// upstream libe3 only (never an OCUDU codec, whose asn1c symbols would clash),
-// and speaks JSON lines on stdout:
-//
-//   libe3_interop_vectors encode [asn1|protobuf]
-//       one {"name": <vector>, "hex": <bytes>} per vector, encoded by libe3's
-//       own Asn1E3Encoder (APER, the default) or ProtobufE3Encoder with fixed
-//       content (message id 42, timestamp 1756800000123456789). There is one
-//       vector named after each libe3 E3AP 1.0.0 message, and further ones
-//       named <message>.<what> for the fields libe3 0.6.0 writes besides
-//       (causes and texts of refusals, granted lists, requestAck, the control
-//       response);
-//   libe3_interop_vectors decode <hex> [asn1|protobuf]
-//       {"name": ..., "id": ..., "timestamp": ..., <procedure fields>} for the
-//       PDU libe3's decoder reads from those bytes.
-//
-// OCUDU's e3ap_libe3_codec (APER) and e3ap_protobuf_codec (Protobuf) must
-// decode the encode output and reproduce it byte for byte, and libe3 must
-// decode what they (and asn1tools) emit.
+// SPDX-License-Identifier: BSD-3-Clause-Open-MPI
 
 #include <cstdio>
 #include <cstring>
@@ -126,7 +108,7 @@ std::vector<named_pdu> vectors()
     function.ran_function_identifier   = 1;
     function.telemetry_identifier_list = {1, 2};
     function.control_identifier_list   = {1};
-    function.ran_function_data         = {0xDE, 0xAD};
+    function.ran_function_data         = {0xde, 0xad};
     response.ran_function_list.push_back(function);
     Pdu pdu    = make(PduType::SETUP_RESPONSE);
     pdu.choice = response;
@@ -177,7 +159,7 @@ std::vector<named_pdu> vectors()
     control.dapp_identifier         = 7;
     control.ran_function_identifier = 1;
     control.control_identifier      = 1;
-    control.action_data             = {0xAA, 0xBB};
+    control.action_data             = {0xaa, 0xbb};
     // optional field, present (a re-issued xApp control)
     control.sequence_id = 3000000000U;
     Pdu pdu             = make(PduType::DAPP_CONTROL_ACTION);
@@ -190,7 +172,7 @@ std::vector<named_pdu> vectors()
     report.dapp_identifier = 300;
     // likewise
     report.ran_function_identifier = 1000;
-    report.report_data             = {0xCC};
+    report.report_data             = {0xcc};
     report.sequence_id             = 4242;
     Pdu pdu                        = make(PduType::DAPP_REPORT);
     pdu.choice                     = report;
@@ -200,7 +182,7 @@ std::vector<named_pdu> vectors()
     XAppControlAction xapp;
     xapp.dapp_identifier         = 40000;
     xapp.ran_function_identifier = 1;
-    xapp.xapp_control_data       = {0xEE, 0xFF};
+    xapp.xapp_control_data       = {0xee, 0xff};
     xapp.sequence_id             = 70000;
     Pdu pdu                      = make(PduType::XAPP_CONTROL_ACTION);
     pdu.choice                   = xapp;
@@ -310,7 +292,7 @@ std::vector<named_pdu> vectors()
     response.ran_function_identifier = 1;
     response.control_identifier      = 2;
     response.response_code           = ResponseCode::POSITIVE;
-    response.control_outcome         = std::vector<uint8_t>{0xCA, 0xFE};
+    response.control_outcome         = std::vector<uint8_t>{0xca, 0xfe};
     Pdu pdu                          = make(PduType::CONTROL_RESPONSE);
     pdu.choice                       = response;
     result.push_back(pdu);

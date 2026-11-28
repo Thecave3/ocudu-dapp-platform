@@ -1,5 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
+// SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 // SPDX-License-Identifier: BSD-3-Clause-Clear
+// SPDX-License-Identifier: BSD-3-Clause-Open-MPI
 #ifndef OCUDU_DAPP_USE_CASES_V1_PUCCH_DETECTOR_H
 #define OCUDU_DAPP_USE_CASES_V1_PUCCH_DETECTOR_H
 #include "common.h"
@@ -23,7 +25,7 @@ extern "C" {
 ///
 /// The host falls back to its own receiver for any reception outside the module's profile, and for any invocation the
 /// module does not complete.
-#define OCUDU_DAPP_INTERFACE_PUCCH_DETECTOR_V1 0x0001000Au
+#define OCUDU_DAPP_INTERFACE_PUCCH_DETECTOR_V1 0x0001000au
 
 #define OCUDU_DAPP_METADATA_PUCCH_DETECTOR_V1 0x00010501u
 #define OCUDU_DAPP_PUCCH_PROFILE_V1 0x00010502u
@@ -209,8 +211,8 @@ typedef struct {
 } ocudu_dapp_pucch_detector_output_v1;
 
 typedef ocudu_dapp_status_v1 (*ocudu_dapp_pucch_detector_invoke_v1)(void*,
-                                                                     const ocudu_dapp_pucch_detector_input_v1*,
-                                                                     ocudu_dapp_pucch_detector_output_v1*);
+                                                                    const ocudu_dapp_pucch_detector_input_v1*,
+                                                                    ocudu_dapp_pucch_detector_output_v1*);
 
 typedef struct {
   ocudu_dapp_worker_api_v1            worker;

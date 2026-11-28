@@ -292,12 +292,12 @@ o_du_unit flexible_o_du_factory::create_flexible_o_du(const o_du_unit_dependenci
   // endpoint of the dApp service. It reads the slot control plane of the DU scheduler and the seams, which are
   // created here when either interface asks for the function. Without a subscription the scheduler writes no
   // snapshot for it and no seam is armed.
-  std::shared_ptr<slot_control_plane>       slot_control;
+  std::shared_ptr<slot_control_plane>                  slot_control;
   std::shared_ptr<seams::seam_drain_worker>            seam_worker = dependencies.seam_worker;
-  std::shared_ptr<llc::llc_service>         llc_service;
+  std::shared_ptr<llc::llc_service>                    llc_service;
   std::shared_ptr<ran_functions::slice_policy_service> slice_policy;
   std::shared_ptr<du_kpm_function_core>                kpm_core;
-  bool llc_wanted =
+  bool                                                 llc_wanted =
       config.odu_high_cfg.e2_cfg.base_cfg.enable_unit_e2 and config.odu_high_cfg.e2_cfg.base_cfg.e2sm_llc_enabled;
   // The KPM core serves E2SM-KPM through the E2 agent of the DU and E3SM-KPM through the E3AP endpoint: one
   // collection of the measurements for both.
@@ -346,9 +346,9 @@ o_du_unit flexible_o_du_factory::create_flexible_o_du(const o_du_unit_dependenci
   if (llc_wanted) {
     slot_control = create_slot_control_plane();
     llc::service_config llc_config;
-    llc_config.slot_control = slot_control;
-    llc_config.seams        = seam_worker;
-    llc_config.control      = llc_control;
+    llc_config.slot_control     = slot_control;
+    llc_config.seams            = seam_worker;
+    llc_config.control          = llc_control;
     llc_config.co_located_cu_up = dependencies.co_located_cu_up;
     for (unsigned i = 0, e = du_cells.size(); i != e; ++i) {
       llc::cell_config cell;
@@ -416,7 +416,7 @@ o_du_unit flexible_o_du_factory::create_flexible_o_du(const o_du_unit_dependenci
           dapp_config.rc_report_core = create_rc_report_function_core(std::move(rc_config));
         }
       }
-      dapp_config.seam_worker  = seam_worker;
+      dapp_config.seam_worker = seam_worker;
       // The slice policy core is shared by RAN function 15 of the endpoint, the E2 agent of the DU and its operator
       // command. The endpoint is the one submitter that needs a lead for its transport.
       ran_functions::slice_policy_config slice_policy_cfg;
@@ -434,7 +434,7 @@ o_du_unit flexible_o_du_factory::create_flexible_o_du(const o_du_unit_dependenci
         dapp_config.kpm_core = kpm_core;
       }
     }
-    auto created            = app_services::dapp_service::create(std::move(dapp_config));
+    auto created = app_services::dapp_service::create(std::move(dapp_config));
     report_fatal_error_if_not(created, "Unable to create dApp service: {}", created.detail);
     dapp_service = std::move(created.service);
   }

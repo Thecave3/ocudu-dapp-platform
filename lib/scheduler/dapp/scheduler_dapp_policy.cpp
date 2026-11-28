@@ -1,5 +1,8 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
+// SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 // SPDX-License-Identifier: BSD-3-Clause-Clear
+// SPDX-License-Identifier: BSD-3-Clause-Open-MPI
+// Portions of this file may implement 3GPP specifications, which may be subject to additional licensing requirements.
 
 #include "ocudu/scheduler/dapp/scheduler_dapp_policy.h"
 #include "../policy/scheduler_policy.h"
@@ -453,7 +456,7 @@ private:
       }
       // Clear any stale Class-B overrides before this invocation.
       candidates[index].dapp_overrides = nullptr;
-      workspace->overrides[index] = {};
+      workspace->overrides[index]      = {};
 
       auto& feature                 = workspace->candidates[index];
       feature                       = {};
@@ -726,7 +729,7 @@ private:
     measurement.commit_time_ns = elapsed_ns(commit_start, commit_end);
     if (elapsed_ns(boundary_start_ns, commit_end) > static_cast<uint64_t>(deadline.count())) {
       for (uint32_t index = 0; index != candidates.size(); ++index) {
-        candidates[index].priority = workspace->candidates[index].conventional_priority;
+        candidates[index].priority       = workspace->candidates[index].conventional_priority;
         candidates[index].dapp_overrides = nullptr;
       }
       accepted_avoidance_slot.clear();
@@ -925,12 +928,12 @@ private:
   std::shared_ptr<quiet_reservation_manager>         reservations;
   scheduler_dapp_guardrails                          guardrails;
   /// Sensing state of the cell that slot actuations set. Null without a slot control plane.
-  const slot_cell_control*                           sensing_control;
-  std::chrono::nanoseconds                           deadline;
-  scheduler_dapp_policy_mode                         mode;
-  std::unique_ptr<scheduler_workspace>               workspace;
-  uint64_t                                           invocation_sequence{};
-  slot_point                                         accepted_avoidance_slot;
+  const slot_cell_control*             sensing_control;
+  std::chrono::nanoseconds             deadline;
+  scheduler_dapp_policy_mode           mode;
+  std::unique_ptr<scheduler_workspace> workspace;
+  uint64_t                             invocation_sequence{};
+  slot_point                           accepted_avoidance_slot;
 };
 
 class scheduler_hook_provider_impl final : public scheduler_dapp_hook_provider

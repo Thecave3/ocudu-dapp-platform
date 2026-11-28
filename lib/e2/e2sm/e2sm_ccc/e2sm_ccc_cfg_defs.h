@@ -83,7 +83,8 @@ inline span<const e2sm_ccc_cfg_structure_t> get_e2sm_ccc_cfg_structures()
   return cfg_structures;
 }
 
-/// \brief Checks if the DU reports the changes of an attribute of a structure of the configuration provider upon change.
+/// \brief Checks if the DU reports the changes of an attribute of a structure of the configuration provider upon
+/// change.
 ///
 /// The attributes are those that change while the DU runs: the state of a cell, which the gNB-CU, the operator and
 /// CONTROL change, and the node-level structure. The other attributes of O-NRCellDU and O-BWP hold the configuration of

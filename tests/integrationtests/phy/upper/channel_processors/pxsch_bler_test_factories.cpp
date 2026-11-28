@@ -4,8 +4,8 @@
 // Portions of this file may implement 3GPP specifications, which may be subject to additional licensing requirements.
 
 #include "pxsch_bler_test_factories.h"
-#include "ocudu/adt/format.h"
 #include "pusch_test_cold_trace.h"
+#include "ocudu/adt/format.h"
 #include "ocudu/support/error_handling.h"
 #if defined(HWACC_PDSCH_ENABLED) && defined(HWACC_PUSCH_ENABLED)
 #include "ocudu/hal/dpdk/bbdev/bbdev_acc.h"
@@ -192,11 +192,11 @@ ocudu::create_sw_pusch_processor_factory(task_executor&                         
                                          unsigned                                         receiver_max_ports,
                                          test_support::pusch_cold_trace*                  cold_trace)
 {
-  report_fatal_error_if_not(decoder_max_prb > 0 && decoder_max_prb <= MAX_NOF_PRBS &&
-                           decoder_max_layers > 0 && decoder_max_layers <= pusch_constants::MAX_NOF_LAYERS &&
-                           receiver_max_ports > 0 && receiver_max_ports <= pusch_constants::MAX_NOF_RX_PORTS &&
-                           receiver_max_ports >= decoder_max_layers,
-                           "Invalid configured test decoder capacity");
+  report_fatal_error_if_not(decoder_max_prb > 0 && decoder_max_prb <= MAX_NOF_PRBS && decoder_max_layers > 0 &&
+                                decoder_max_layers <= pusch_constants::MAX_NOF_LAYERS && receiver_max_ports > 0 &&
+                                receiver_max_ports <= pusch_constants::MAX_NOF_RX_PORTS &&
+                                receiver_max_ports >= decoder_max_layers,
+                            "Invalid configured test decoder capacity");
   // Offline-harness cold path only. A flushed subphase survives cancellation
   // inside runtime initialization; no callbacks/instrumentation on L1 grants.
   auto measure = [cold_trace](const char* phase, auto&& operation) {
@@ -247,9 +247,8 @@ ocudu::create_sw_pusch_processor_factory(task_executor&                         
     pusch_decoder_factory_sw_config.nof_layers                = decoder_max_layers;
     bool enable_gpu_decoder = (pxsch_type == "gpu") || (pxsch_type.find("gpu-decoder") != std::string::npos);
     pusch_decoder_factory_sw_config.enable_resident_acceleration_decoder = enable_gpu_decoder;
-    pusch_dec_factory = measure("decoder_factory_create", [&] {
-      return create_pusch_decoder_factory_sw(pusch_decoder_factory_sw_config);
-    });
+    pusch_dec_factory                                                    = measure("decoder_factory_create",
+                                [&] { return create_pusch_decoder_factory_sw(pusch_decoder_factory_sw_config); });
 #if defined(HWACC_PDSCH_ENABLED) && defined(HWACC_PUSCH_ENABLED)
   }
 #endif // HWACC_PDSCH_ENABLED && HWACC_PUSCH_ENABLED
@@ -301,9 +300,8 @@ ocudu::create_sw_pusch_processor_factory(task_executor&                         
 
   std::shared_ptr<pusch_demodulator_factory> pusch_demod_factory = nullptr;
   bool enable_gpu_demodulator = (pxsch_type == "gpu") || (pxsch_type.find("gpu-demod") != std::string::npos);
-  if (enable_gpu_demodulator && measure("demodulator_availability", [] {
-        return is_pusch_demodulator_acceleration_available();
-      })) {
+  if (enable_gpu_demodulator &&
+      measure("demodulator_availability", [] { return is_pusch_demodulator_acceleration_available(); })) {
     pusch_demodulator_factory_accelerated_configuration gpu_demod_config;
     gpu_demod_config.equalizer_factory         = eq_factory;
     gpu_demod_config.precoder_factory          = precoding_factory;
@@ -365,9 +363,9 @@ ocudu::create_sw_pusch_processor_factory(task_executor&                         
   pusch_proc_factory_config.max_nof_concurrent_threads = max_nof_threads;
   pusch_proc_factory_config.csi_sinr_calc_method       = csi_sinr_calc_method;
 
-  std::shared_ptr<pusch_processor_factory> pusch_proc_factory = measure("processor_factory_dependencies_and_warmup", [&] {
-    return create_pusch_processor_factory_sw(pusch_proc_factory_config);
-  });
+  std::shared_ptr<pusch_processor_factory> pusch_proc_factory =
+      measure("processor_factory_dependencies_and_warmup",
+              [&] { return create_pusch_processor_factory_sw(pusch_proc_factory_config); });
   report_fatal_error_if_not(pusch_proc_factory, "Failed to create factory.");
 
   return pusch_proc_factory;

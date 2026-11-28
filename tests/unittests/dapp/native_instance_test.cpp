@@ -1,5 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
+// SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 // SPDX-License-Identifier: BSD-3-Clause-Clear
+// SPDX-License-Identifier: BSD-3-Clause-Open-MPI
 
 #include "fixtures/fixture_common.h"
 #include "ocudu/dapp/runtime/native_hook_point.h"
@@ -1089,14 +1091,14 @@ struct pucch_invocation_fixture {
                                                       sizeof(complex32),
                                                       OCUDU_DAPP_ACCESS_READ_V1,
                                                       OCUDU_DAPP_LAYOUT_PUCCH_RX_PORT_SYMBOL_SUBCARRIER_CF32_V1,
-                                                      {metadata.nof_rx_ports, metadata.nof_symbols, subcarriers},
+                                                         {metadata.nof_rx_ports, metadata.nof_symbols, subcarriers},
                                                       1);
     input.reference     = srs_invocation_fixture::tensor(reference.data(),
                                                      OCUDU_DAPP_ELEMENT_CF32_V1,
                                                      sizeof(complex32),
                                                      OCUDU_DAPP_ACCESS_READ_V1,
                                                      OCUDU_DAPP_LAYOUT_PUCCH_REFERENCE_SYMBOL_SUBCARRIER_CF32_V1,
-                                                     {metadata.nof_symbols, subcarriers},
+                                                         {metadata.nof_symbols, subcarriers},
                                                      2);
     output.decisions =
         sequence ? srs_invocation_fixture::tensor(decisions.data(),

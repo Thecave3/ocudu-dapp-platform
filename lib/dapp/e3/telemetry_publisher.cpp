@@ -1,5 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
+// SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 // SPDX-License-Identifier: BSD-3-Clause-Clear
+// SPDX-License-Identifier: BSD-3-Clause-Open-MPI
 
 #include "ocudu/dapp/e3/telemetry_publisher.h"
 #include <array>
@@ -173,12 +175,12 @@ struct telemetry_publisher::implementation {
   {
     header_of(metadata).monotonic_ns = monotonic_ns();
     portable_publication_source source;
-    source.interface_id         = interface_id;
-    source.cell_id              = cell_id;
-    source.publication_sequence = sequence.fetch_add(1, std::memory_order_relaxed) + 1;
-    source.route_epoch          = route_epoch;
-    source.metadata             = {reinterpret_cast<const uint8_t*>(&metadata), sizeof(metadata)};
-    source.tensor               = {static_cast<const uint8_t*>(tensor), bytes};
+    source.interface_id                  = interface_id;
+    source.cell_id                       = cell_id;
+    source.publication_sequence          = sequence.fetch_add(1, std::memory_order_relaxed) + 1;
+    source.route_epoch                   = route_epoch;
+    source.metadata                      = {reinterpret_cast<const uint8_t*>(&metadata), sizeof(metadata)};
+    source.tensor                        = {static_cast<const uint8_t*>(tensor), bytes};
     const portable_publish_result result = config.store->publish(source);
     account(result);
     return result;
@@ -207,20 +209,20 @@ struct telemetry_publisher::implementation {
     }
   }
 
-  telemetry_publisher_config                                                     config;
-  uint64_t                                                                       route_epoch;
-  std::array<uint64_t, nof_streams>                                              minimum_interval_ns{};
-  std::array<uint64_t, nof_streams>                                              hard_floor_ns{};
+  telemetry_publisher_config        config;
+  uint64_t                          route_epoch;
+  std::array<uint64_t, nof_streams> minimum_interval_ns{};
+  std::array<uint64_t, nof_streams> hard_floor_ns{};
   /// Per-stream last-emission timestamps: one slot per hashed RNTI plus one aggregate slot (index rate_table_entries)
   /// used for the stream-wide hard floor.
   std::array<std::array<std::atomic<uint64_t>, rate_table_entries + 1>, nof_streams> last_emission_ns{};
-  std::atomic<uint64_t>                                                          sequence{0};
-  std::atomic<uint64_t>                                                          published{0};
-  std::atomic<uint64_t>                                                          rate_limited{0};
-  std::atomic<uint64_t>                                                          no_subscription{0};
-  std::atomic<uint64_t>                                                          dropped{0};
-  std::atomic<uint64_t>                                                          oversized{0};
-  std::atomic<uint64_t>                                                          invalid{0};
+  std::atomic<uint64_t>                                                              sequence{0};
+  std::atomic<uint64_t>                                                              published{0};
+  std::atomic<uint64_t>                                                              rate_limited{0};
+  std::atomic<uint64_t>                                                              no_subscription{0};
+  std::atomic<uint64_t>                                                              dropped{0};
+  std::atomic<uint64_t>                                                              oversized{0};
+  std::atomic<uint64_t>                                                              invalid{0};
 };
 
 std::pair<std::shared_ptr<telemetry_publisher>, std::string>
@@ -269,9 +271,9 @@ bool telemetry_publisher::is_collect_due(phy_diagnostic_stream stream, uint16_t 
 void telemetry_publisher::on_pusch_crc(const pusch_crc_diagnostic& event)
 {
   pusch_crc_metadata_v1 metadata;
-  metadata.rnti       = event.rnti;
-  metadata.radio_slot = to_radio_slot(event.slot);
-  metadata.crc_ok     = event.crc_ok ? 1 : 0;
+  metadata.rnti           = event.rnti;
+  metadata.radio_slot     = to_radio_slot(event.slot);
+  metadata.crc_ok         = event.crc_ok ? 1 : 0;
   metadata.nof_codeblocks = event.nof_codeblocks;
   state->publish(telemetry_stream_pusch_crc, state->config.default_cell_id, metadata, &metadata.crc_ok, 1);
 }

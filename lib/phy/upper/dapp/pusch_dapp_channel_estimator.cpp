@@ -1,5 +1,8 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
+// SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 // SPDX-License-Identifier: BSD-3-Clause-Clear
+// SPDX-License-Identifier: BSD-3-Clause-Open-MPI
+// Portions of this file may implement 3GPP specifications, which may be subject to additional licensing requirements.
 
 #include "ocudu/phy/upper/dapp/pusch_dapp_channel_estimator.h"
 #include "../signal_processors/dmrs_helper.h"
@@ -388,8 +391,9 @@ private:
   float estimate_time_alignment(unsigned port) const noexcept
   {
     // The MAC timing-advance loop consumes this measurement on every PUSCH: a constant zero would freeze the loop while
-    // the UE timing drifts. A delay tau rotates subcarrier k by -2 pi k scs tau, so the phase of the correlation between
-    // adjacent subcarriers measures it, unambiguously while |tau| < 1 / (2 scs). Every symbol carries the same delay.
+    // the UE timing drifts. A delay tau rotates subcarrier k by -2 pi k scs tau, so the phase of the correlation
+    // between adjacent subcarriers measures it, unambiguously while |tau| < 1 / (2 scs). Every symbol carries the same
+    // delay.
     cf_t correlation = {};
     for (unsigned subcarrier = 1; subcarrier < nof_subcarriers; ++subcarrier) {
       correlation += output_storage[channel_index(port, 0, 0, subcarrier)] *
@@ -520,18 +524,18 @@ private:
   std::vector<float>                                   committed_noise;
   std::vector<float>                                   path_rsrp;
   /// Time alignment in seconds measured on each receive port.
-  std::vector<float>                                   port_time_alignment_s;
-  std::vector<cf_t>                                    references;
-  std::vector<uint16_t>                                coordinates;
-  std::vector<cf_t>                                    pilot_sequence;
-  uint64_t                                             invocation_sequence{};
-  unsigned                                             first_subcarrier{};
-  unsigned                                             nof_subcarriers{};
-  unsigned                                             first_symbol{};
-  unsigned                                             nof_symbols{};
-  unsigned                                             nof_rx_ports{};
-  unsigned                                             nof_tx_layers{};
-  float                                                subcarrier_spacing_hz{};
+  std::vector<float>    port_time_alignment_s;
+  std::vector<cf_t>     references;
+  std::vector<uint16_t> coordinates;
+  std::vector<cf_t>     pilot_sequence;
+  uint64_t              invocation_sequence{};
+  unsigned              first_subcarrier{};
+  unsigned              nof_subcarriers{};
+  unsigned              first_symbol{};
+  unsigned              nof_symbols{};
+  unsigned              nof_rx_ports{};
+  unsigned              nof_tx_layers{};
+  float                 subcarrier_spacing_hz{};
 };
 
 class channel_estimator_factory final : public dmrs_pusch_estimator_factory

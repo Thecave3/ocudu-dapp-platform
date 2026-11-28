@@ -55,7 +55,7 @@ public:
 private:
   ocudulog::basic_logger&                           logger;
   std::shared_ptr<ran_functions::ran_function_core> report_core;
-  std::map<uint32_t, e2sm_control_service*> control_services;
+  std::map<uint32_t, e2sm_control_service*>         control_services;
   /// REPORT styles and event trigger styles that the RAN function definition advertises.
   std::vector<asn1::e2sm::ran_function_definition_report_item_s>              report_styles;
   std::vector<asn1::e2sm::ran_function_definition_event_trigger_style_item_s> event_trigger_styles;

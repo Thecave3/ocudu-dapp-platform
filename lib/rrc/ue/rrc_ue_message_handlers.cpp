@@ -1050,7 +1050,7 @@ rrc_ue_impl::get_rrc_ue_release_context(bool                                    
         return release_context;
       }
 
-      dl_dcch_msg_s      dl_dcch_msg;
+      dl_dcch_msg_s dl_dcch_msg;
       OCUDU_SEAM(rrc_procedure, emit_rrc_release_seam(context));
       rrc_release_ies_s& release = dl_dcch_msg.msg.set_c1().set_rrc_release().crit_exts.set_rrc_release();
       if (release_wait_time.has_value()) {

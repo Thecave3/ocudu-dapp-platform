@@ -16,7 +16,7 @@ namespace {
 using result = sctp_message_reassembler::result;
 
 /// Writes the next part of a message as recvmsg() does: at most the free space of the reassembler.
-result write_part(sctp_message_reassembler& reassembler,
+result write_part(sctp_message_reassembler&   reassembler,
                   const std::vector<uint8_t>& message,
                   size_t&                     offset,
                   size_t                      max_part,

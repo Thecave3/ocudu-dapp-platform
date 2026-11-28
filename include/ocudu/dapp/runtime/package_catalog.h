@@ -1,8 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
+// SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 // SPDX-License-Identifier: BSD-3-Clause-Clear
-//
-// Package admission catalog: factored out of instance_manager so registration
-// and lookup are not mixed with lifecycle/control paths.
+// SPDX-License-Identifier: BSD-3-Clause-Open-MPI
 
 #pragma once
 
@@ -71,10 +70,10 @@ public:
   artifact_verifier& verifier() noexcept { return verifier_; }
 
 private:
-  artifact_verifier                                                                                   verifier_;
-  uint64_t                                                                                            inventory_generation_{1};
+  artifact_verifier verifier_;
+  uint64_t          inventory_generation_{1};
   std::unordered_map<management::identifier, management::package_record, management::identifier_hash> packages_;
-  std::unordered_map<management::identifier, process_runtime_factory, management::identifier_hash>    process_factories_;
+  std::unordered_map<management::identifier, process_runtime_factory, management::identifier_hash> process_factories_;
 };
 
 } // namespace ocudu::dapp

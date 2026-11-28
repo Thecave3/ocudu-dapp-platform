@@ -1,5 +1,6 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 // SPDX-License-Identifier: BSD-3-Clause-Open-MPI
+// Portions of this file may implement 3GPP specifications, which may be subject to additional licensing requirements.
 
 #pragma once
 
@@ -101,20 +102,20 @@ public:
   {
     timing_source.store(static_cast<uint8_t>(source), std::memory_order_relaxed);
   }
-  void subscribe_snapshot() noexcept override;
-  void unsubscribe_snapshot() noexcept override;
-  void                   subscribe_snapshot(slot_snapshot_detail detail) noexcept override;
-  void                   unsubscribe_snapshot(slot_snapshot_detail detail) noexcept override;
-  bool                   read_snapshot(slot_snapshot& snapshot) const noexcept override;
-  uint64_t               nof_snapshots() const noexcept override { return snapshot_seq.load(); }
-  bool                   read_snapshot(uint64_t number, slot_snapshot& snapshot) const noexcept override;
-  bool                   read_snapshot_clock(uint64_t number, slot_clock_reading& reading) const noexcept override;
+  void     subscribe_snapshot() noexcept override;
+  void     unsubscribe_snapshot() noexcept override;
+  void     subscribe_snapshot(slot_snapshot_detail detail) noexcept override;
+  void     unsubscribe_snapshot(slot_snapshot_detail detail) noexcept override;
+  bool     read_snapshot(slot_snapshot& snapshot) const noexcept override;
+  uint64_t nof_snapshots() const noexcept override { return snapshot_seq.load(); }
+  bool     read_snapshot(uint64_t number, slot_snapshot& snapshot) const noexcept override;
+  bool     read_snapshot_clock(uint64_t number, slot_clock_reading& reading) const noexcept override;
   bool     set_lower_layers_snapshot_period(uint32_t nof_slots) noexcept override;
   uint64_t nof_lower_layers_snapshots() const noexcept override { return lower_layers_seq.load(); }
   bool     read_lower_layers_snapshot(uint64_t number, slot_lower_layers_snapshot& snapshot) const noexcept override;
-  unsigned               minimum_lead_slots() const noexcept override;
+  unsigned minimum_lead_slots() const noexcept override;
   unsigned ul_grant_lead_slots() const noexcept override { return ul_grant_lead.load(std::memory_order_relaxed); }
-  void                   set_minimum_lead_slots(unsigned nof_slots) noexcept override;
+  void     set_minimum_lead_slots(unsigned nof_slots) noexcept override;
   slot_mailbox_client_id open_mailbox_client() noexcept override;
   slot_submit_result     submit(slot_mailbox_client_id client, const slot_actuation& actuation) noexcept override;
   size_t   poll_outcomes(slot_mailbox_client_id client, span<slot_actuation_outcome> outcomes) noexcept override;
@@ -128,11 +129,11 @@ public:
   {
     return lc_records_lost.load(std::memory_order_relaxed);
   }
-  bool             read_sensing_state(slot_sensing_state& state) const noexcept override;
-  bool             mark_quiet_prbs(slot_point                         transmission_slot,
-                                   const dapp::sensing_slot_schedule& configured,
-                                   bool                               merge,
-                                   span<uint8_t>                      quiet_prbs) const noexcept override;
+  bool read_sensing_state(slot_sensing_state& state) const noexcept override;
+  bool mark_quiet_prbs(slot_point                         transmission_slot,
+                       const dapp::sensing_slot_schedule& configured,
+                       bool                               merge,
+                       span<uint8_t>                      quiet_prbs) const noexcept override;
 
   /// \brief Publishes the slot that the scheduler starts to decide and applies the actuations that target it.
   ///
@@ -350,9 +351,9 @@ private:
   /// Part of \c mark_quiet_prbs() for a cell in whose slots an entry of the sensing state may hold. Kept out of line
   /// so that the short path of a cell without one stays short.
   [[gnu::noinline]] bool mark_quiet_prbs_in_use(slot_point                         transmission_slot,
-                                              const dapp::sensing_slot_schedule& configured,
-                                              bool                               merge,
-                                              span<uint8_t>                      quiet_prbs) const noexcept;
+                                                const dapp::sensing_slot_schedule& configured,
+                                                bool                               merge,
+                                                span<uint8_t>                      quiet_prbs) const noexcept;
   /// Applies an actuation that changes the sensing state of the cell, which the mailbox itself keeps.
   void apply_sensing(const slot_actuation& actuation, uint64_t now_count) noexcept;
   /// Publishes a change of the sensing state to the readers on other threads.
@@ -460,8 +461,8 @@ private:
   std::atomic<uint32_t> nof_clients{0};
   /// Actuations on their way to the scheduler thread. Lock-free, so that a submitter may be a real-time thread.
   concurrent_queue<queued_actuation, concurrent_queue_policy::lockfree_mpmc, concurrent_queue_wait_policy::non_blocking>
-                                                             submitted{submit_ring_size};
-  std::array<client_state, max_clients>                      clients;
+                                        submitted{submit_ring_size};
+  std::array<client_state, max_clients> clients;
 
   /// Mailbox state owned by the scheduler thread: the actuations that wait, ordered by target slot.
   std::array<queued_actuation, max_pending> pending;

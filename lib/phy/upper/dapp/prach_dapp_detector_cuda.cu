@@ -1,5 +1,8 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
+// SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 // SPDX-License-Identifier: BSD-3-Clause-Clear
+// SPDX-License-Identifier: BSD-3-Clause-Open-MPI
+// Portions of this file may implement 3GPP specifications, which may be subject to additional licensing requirements.
 
 #include "prach_dapp_detector_cuda.h"
 #include <cuda_runtime_api.h>
@@ -24,9 +27,9 @@ __global__ void prach_rx_symbol_gather_kernel(const uint32_t* __restrict__ buffe
   const uint32_t   row    = blockIdx.x;
   const uint32_t   offset = config.first_offset + (row / config.nof_symbols) * config.port_stride +
                           (row % config.nof_symbols) * config.symbol_stride;
-  const uint32_t*  source = buffer + offset;
-  float2*          output = rx_symbols + static_cast<uint64_t>(row) * config.sequence_length;
-  float            sum    = 0.0F;
+  const uint32_t* source = buffer + offset;
+  float2*         output = rx_symbols + static_cast<uint64_t>(row) * config.sequence_length;
+  float           sum    = 0.0F;
   for (uint32_t k = threadIdx.x; k < config.sequence_length; k += blockDim.x) {
     const uint32_t packed = source[k];
     const float2   value  = {bfloat16_to_float(static_cast<uint16_t>(packed)),

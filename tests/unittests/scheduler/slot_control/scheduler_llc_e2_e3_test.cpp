@@ -1,5 +1,6 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 // SPDX-License-Identifier: BSD-3-Clause-Open-MPI
+// Portions of this file may implement 3GPP specifications, which may be subject to additional licensing requirements.
 
 /// \file
 /// \brief The Lower Layers Control REPORT services of a scheduler, seen by an xApp over E2 and by a dApp over E3.
@@ -60,9 +61,8 @@ TEST_F(scheduler_llc_e2_e3_test, e3_subscriptions_that_cannot_be_served_are_refu
           e3ap_cause::invalid_request);
   refused(e3_subscribe(2, subscription_data(trigger, golden("action_definition_all_measurements"))),
           e3ap_cause::invalid_request);
-  refused(e3_subscribe(1,
-                       subscription_data(golden("event_trigger_srs_or_csi_global_group"),
-                                         golden("action_definition_csi"))),
+  refused(e3_subscribe(
+              1, subscription_data(golden("event_trigger_srs_or_csi_global_group"), golden("action_definition_csi"))),
           e3ap_cause::invalid_request);
   // A slot grid for a report that follows events.
   refused(e3_subscribe(1,
@@ -190,11 +190,12 @@ TEST_F(scheduler_llc_e2_e3_test, e2_and_e3_receive_the_same_octets_for_the_same_
 TEST_F(scheduler_llc_e2_e3_test, a_slot_aligned_e3_subscription_shares_the_report_of_an_e2_subscription)
 {
   ASSERT_TRUE(dapp->setup().has_value());
-  const auto action = measurements_action(
-      {lower_layers_meas_type_e::dl_rlc_buffer_status, lower_layers_meas_type_e::slot_time_stamp});
+  const auto action =
+      measurements_action({lower_layers_meas_type_e::dl_rlc_buffer_status, lower_layers_meas_type_e::slot_time_stamp});
   ASSERT_EQ(e2ap_pdu_c::types_opts::successful_outcome, e2_subscribe(7, periodic_trigger(2), action).pdu.type().value);
   // The reporting period of the trigger is replaced by the grid: 4 slots of 30 kHz are the 2 ms of the xApp.
-  auto response = e3_subscribe(2, subscription_data(periodic_trigger(1000), action), e3ap_time_alignment{4, 0, uint16_t{0}});
+  auto response =
+      e3_subscribe(2, subscription_data(periodic_trigger(1000), action), e3ap_time_alignment{4, 0, uint16_t{0}});
   ASSERT_TRUE(response.has_value());
   ASSERT_EQ(response->response_code, e3ap_response_code::positive) << response->detail;
   EXPECT_EQ(response->periodicity, std::optional<std::chrono::microseconds>(std::chrono::microseconds(2000)));

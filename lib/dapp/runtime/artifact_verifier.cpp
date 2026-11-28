@@ -1,5 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
+// SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 // SPDX-License-Identifier: BSD-3-Clause-Clear
+// SPDX-License-Identifier: BSD-3-Clause-Open-MPI
 
 #include "ocudu/dapp/runtime/artifact_verifier.h"
 #include <array>
@@ -242,7 +244,7 @@ artifact_verification_result artifact_verifier::inspect_impl(const std::string& 
   if (error || !path_is_below(canonical, root)) {
     return {artifact_error::path_outside_catalog, nullptr, "candidate does not resolve below catalog root"};
   }
-  struct stat link_status {};
+  struct stat link_status{};
   if (::lstat(candidate.c_str(), &link_status) != 0 || S_ISLNK(link_status.st_mode)) {
     return {artifact_error::open_failed, nullptr, "symbolic links are not admitted"};
   }
@@ -260,7 +262,7 @@ artifact_verification_result artifact_verifier::inspect_impl(const std::string& 
     }
   } guard{fd};
 
-  struct stat status {};
+  struct stat status{};
   if (::fstat(fd, &status) != 0 || !S_ISREG(status.st_mode)) {
     return {artifact_error::not_regular_file, nullptr, "artifact is not a regular file"};
   }

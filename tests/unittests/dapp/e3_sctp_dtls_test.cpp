@@ -1,5 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
+// SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 // SPDX-License-Identifier: BSD-3-Clause-Clear
+// SPDX-License-Identifier: BSD-3-Clause-Open-MPI
 
 /// Tests of the SCTP carrier of E3: admission of the peers, bounds of the associations, and DTLS over SCTP with
 /// mutual authentication, identity of the peer and the bound of a message.

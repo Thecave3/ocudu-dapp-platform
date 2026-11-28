@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc. -->
+<!-- SPDX-License-Identifier: BSD-3-Clause-Clear -->
+
 # E3 data channel and shared regions
 
 Bulk data that a dApp on the same host subscribes to by reference does not travel in E3AP messages. The RAN writes
@@ -107,7 +110,9 @@ Behaviour:
    told `BYE {overloaded}` and closed. Its token is **not** spent: the dApp tries again after a short pause.
 
 Bounds: 64 connections; 32 awaiting a hello; 2 s to send the hello; 2 s for a peer to take a queued message; 256
-messages queued per peer; region names of 1 to 63 characters of `[A-Za-z0-9_.-]`; regions of at most 256 MiB.
+messages queued per peer; `SO_SNDBUF` bounded to `send_buffer_bytes` (default 64 KiB) on each accepted socket so large
+host `net.core.wmem_default` settings (e.g. 32 MiB from `scripts/ocudu_performance`) cannot mask slow-peer backpressure
+or defeat `send_timeout`; region names of 1 to 63 characters of `[A-Za-z0-9_.-]`; regions of at most 256 MiB.
 
 Robustness, each with a test in `dapp_e3_data_channel` (`tests/unittests/dapp/e3_data_channel_test.cpp`):
 
@@ -332,8 +337,8 @@ A device copy is asynchronous work on a row that the writer will reuse: copy the
 Method as `impl/PERF.md` §2/§5: GH200 (72 Neoverse-V2 cores, 64 KiB pages), builder container pinned to cores
 40–47 (agent 42, publisher 43, subscribers 44–47), `e3_agent_benchmark` over loopback SCTP, **11 alternated runs**
 of base and new, median [Q1..Q3]. Base is `77bd9747ad` (named `shm_open` regions, one region and one store
-subscription per subscriber); new is this work. The container has a 2 GiB `/dev/shm`; with the default of 64 MiB the baseline cannot
-create more than four of its regions.
+subscription per subscriber); new is this work. The container has a 2 GiB `/dev/shm`; with the default of 64 MiB the
+baseline cannot create more than four of its regions.
 
 Series names: `small` = 45-octet PUSCH CRC record, `large367k` / `large734k` / `large` = PUSCH symbol objects of
 367 kB / 734 kB / 1.47 MB; `byref` / `inband` = delivery; `100hz` / `2khz` paced, `sat` = as fast as the agent

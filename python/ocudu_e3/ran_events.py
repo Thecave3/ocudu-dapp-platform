@@ -1,5 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
+# SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 # SPDX-License-Identifier: BSD-3-Clause-Clear
+# SPDX-License-Identifier: BSD-3-Clause-Open-MPI
 """Typed views of E3SM-OCUDU-RAN-EVENTS (RAN function 17 on OCUDU by default): the RAN seams as event
 streams and the slot snapshot as a slot-aligned stream. See ``schemas/e3/e3sm-ocudu-ran-events-v1.asn1``.
 

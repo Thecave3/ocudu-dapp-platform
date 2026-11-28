@@ -1,5 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
+// SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 // SPDX-License-Identifier: BSD-3-Clause-Clear
+// SPDX-License-Identifier: BSD-3-Clause-Open-MPI
 
 #pragma once
 
@@ -59,8 +61,8 @@ public:
 
   bool bound(const management::identifier& instance_id) const noexcept;
   /// Applies the current host binding state to a manifest-ordered interface inventory.
-  bool                               binding_states(const management::identifier&              instance_id,
-                                                    std::vector<management::interface_record>& interfaces) const noexcept;
+  bool binding_states(const management::identifier&              instance_id,
+                      std::vector<management::interface_record>& interfaces) const noexcept;
   /// Slot 0 of an interface.
   std::shared_ptr<native_hook_point> find(uint32_t interface_id) const noexcept;
   /// Every point of an interface in slot order (one entry unless the interface is routed).

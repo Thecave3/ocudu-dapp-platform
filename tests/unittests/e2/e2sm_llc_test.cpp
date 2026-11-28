@@ -1,5 +1,6 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 // SPDX-License-Identifier: BSD-3-Clause-Open-MPI
+// Portions of this file may implement 3GPP specifications, which may be subject to additional licensing requirements.
 
 /// \file
 /// \brief Tests of the E2SM-LLC service model on a DU E2 agent, between a scripted RIC and a scripted scheduler.
@@ -301,8 +302,8 @@ protected:
   scripted_ue_ids                           ue_ids;
   std::shared_ptr<llc_service>              service;
   /// Bulk plane of the agent, or null.
-  std::shared_ptr<e2_bulk_plane>            bulk_plane;
-  std::unique_ptr<e2_agent>                 e2agent;
+  std::shared_ptr<e2_bulk_plane> bulk_plane;
+  std::unique_ptr<e2_agent>      e2agent;
 };
 
 // The E2 Setup Request announces the function with the O-RAN object identifier and the description that
@@ -453,8 +454,8 @@ TEST_F(e2sm_llc_test, two_subscriptions_to_one_report_share_the_collection)
 {
   connect();
   const auto trigger = periodic_trigger(1);
-  const auto action  = measurements_action(
-      {lower_layers_meas_type_e::dl_rlc_buffer_status, lower_layers_meas_type_e::slot_time_stamp});
+  const auto action =
+      measurements_action({lower_layers_meas_type_e::dl_rlc_buffer_status, lower_layers_meas_type_e::slot_time_stamp});
   ASSERT_EQ(e2ap_pdu_c::types_opts::successful_outcome, subscribe(31, trigger, action).pdu.type().value);
   ASSERT_EQ(e2ap_pdu_c::types_opts::successful_outcome, subscribe(32, trigger, action).pdu.type().value);
   EXPECT_EQ(service->stats().nof_streams, 1U);

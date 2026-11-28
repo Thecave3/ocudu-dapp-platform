@@ -1288,9 +1288,9 @@ public:
   /// Cells that the core controls.
   std::vector<ran_functions::slice_policy_cell> cell_list;
   /// Whether the core states that it reports changes. It reports none.
-  bool                                             changes_reported = false;
-  last_request                                     config;
-  ran_functions::slice_policy_outcome              next_outcome;
+  bool                                changes_reported = false;
+  last_request                        config;
+  ran_functions::slice_policy_outcome next_outcome;
   /// Number of polls after which the core answers, as it does when the scheduler acts. Zero: during the request.
   unsigned polls_before_answer = 0;
   unsigned nof_polls           = 0;

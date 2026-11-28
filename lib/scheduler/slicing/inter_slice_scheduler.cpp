@@ -85,10 +85,9 @@ inter_slice_scheduler::inter_slice_scheduler(const cell_configuration&          
                              std::min(rrm_adjusted.rbs.max(), cell_max_rbs)};
     rrm_adjusted.priority = std::min(rrm.priority, slice_rrm_policy_config::max_priority);
     // Create custom RAN slice based on the RRM policy.
-    slices.emplace(
-        id_count,
-        std::make_unique<ran_slice_sched_context>(
-            id_count, cell_cfg, rrm_adjusted, create_policy(rrm.policy_sched_cfg, id_count), ues));
+    slices.emplace(id_count,
+                   std::make_unique<ran_slice_sched_context>(
+                       id_count, cell_cfg, rrm_adjusted, create_policy(rrm.policy_sched_cfg, id_count), ues));
     ++id_count;
   }
   slice_id_range = id_count.value();

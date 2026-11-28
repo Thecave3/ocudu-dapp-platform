@@ -1,5 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
+// SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 // SPDX-License-Identifier: BSD-3-Clause-Clear
+// SPDX-License-Identifier: BSD-3-Clause-Open-MPI
 #ifndef OCUDU_DAPP_USE_CASES_V1_CHANNEL_ESTIMATOR_H
 #define OCUDU_DAPP_USE_CASES_V1_CHANNEL_ESTIMATOR_H
 #include "common.h"
@@ -31,7 +33,7 @@ typedef struct {
   /// Caller-owned writable F32 [rx_port, layer] tensor.
   ocudu_dapp_tensor_view_v1 noise_variances;
   /// Optional resident scheduler-noise extension described above.
-  uint64_t                  reserved[4];
+  uint64_t reserved[4];
 } ocudu_dapp_channel_estimator_output_v1;
 typedef ocudu_dapp_status_v1 (*ocudu_dapp_channel_estimator_invoke_v1)(void*,
                                                                        const ocudu_dapp_channel_estimator_input_v1*,

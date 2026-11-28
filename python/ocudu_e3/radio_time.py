@@ -1,5 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
+# SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 # SPDX-License-Identifier: BSD-3-Clause-Clear
+# SPDX-License-Identifier: BSD-3-Clause-Open-MPI
 """E3AP radio time: the slot of an indication, the target and applied slot of a control, and the
 slot grid of a subscription (``E3-RadioTime``, ``E3-TimeTarget``, ``E3-TimeAlignment``).
 

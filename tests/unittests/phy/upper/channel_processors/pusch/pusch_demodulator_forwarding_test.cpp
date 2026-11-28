@@ -1,5 +1,8 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
+// SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 // SPDX-License-Identifier: BSD-3-Clause-Clear
+// SPDX-License-Identifier: BSD-3-Clause-Open-MPI
+// Portions of this file may implement 3GPP specifications, which may be subject to additional licensing requirements.
 #include "../../../support/resource_grid_test_doubles.h"
 #include "lib/phy/metrics/phy_metrics_pusch_demodulator_decorator.h"
 #include "lib/phy/upper/channel_processors/pusch/pusch_demodulator_layer_select.h"

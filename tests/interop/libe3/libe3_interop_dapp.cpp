@@ -1,16 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
+// SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 // SPDX-License-Identifier: BSD-3-Clause-Clear
-//
-// A dApp built on upstream libe3 (dApp role) that attaches to a running OCUDU E3AP agent and drives
-// one complete E3AP session over libe3's own link layers (its POSIX link over SCTP, or its ZeroMQ
-// link): setup, a subscription and its repeat, indications, a refused subscription, controls that ask
-// for an answer and controls that do not, a refused control, a report, an xApp control and its
-// answer, subscription delete, and either a release or waiting for the RAN's release. It links libe3
-// only, so it is the same binary a third party would build, and it prints one JSON object with what
-// happened so a test driver can assert on it.
-//
-//   libe3_interop_dapp --port <e3ap port> [--telemetry <id>] [--indications <n>]
-//                      [--control-hex <APER ManagementRequest>] [--timeout-ms <ms>] ...
+// SPDX-License-Identifier: BSD-3-Clause-Open-MPI
 
 #include <chrono>
 #include <condition_variable>
@@ -103,7 +94,8 @@ options parse(int argc, char** argv)
   if ((result.transport != "sctp" && result.transport != "zmq-tcp" && !ipc) || (ipc && result.ipc_dir.empty()) ||
       (!ipc && result.port == 0) || (result.encoding != "asn1" && result.encoding != "protobuf")) {
     std::fprintf(stderr,
-                 "usage: libe3_interop_dapp [--transport sctp|zmq-tcp|zmq-ipc] [--encoding asn1|protobuf] (--port <port> | --ipc-dir <dir>) "
+                 "usage: libe3_interop_dapp [--transport sctp|zmq-tcp|zmq-ipc] [--encoding asn1|protobuf] (--port "
+                 "<port> | --ipc-dir <dir>) "
                  "[--telemetry id] [--indications n] [--control-hex hex] [--expect-xapp n] [--reissue 0|1] "
                  "[--report-sequence n] [--periodicity-us n] [--await-ran-release 0|1] [--timeout-ms ms]\n");
     std::exit(2);
@@ -232,10 +224,10 @@ int main(int argc, char** argv)
   // may then send it payloads above 32 KiB in fragments, which libe3 hands to the handler whole.
   config.capabilities = capability_bit(Capability::FRAGMENTATION);
 #endif
-  config.dapp_name       = "libe3-interop-dapp";
-  config.dapp_version    = LIBE3_VERSION_STRING;
-  config.vendor          = "OCUDU";
-  config.log_level       = 1;
+  config.dapp_name    = "libe3-interop-dapp";
+  config.dapp_version = LIBE3_VERSION_STRING;
+  config.vendor       = "OCUDU";
+  config.log_level    = 1;
 
   session_log log;
   E3Agent     dapp(config);
@@ -326,7 +318,7 @@ int main(int argc, char** argv)
   uint32_t refused_id = 0;
   bool     refused    = false;
   if (ok) {
-    ok = dapp.subscribe(10, {65000}, {}, std::nullopt, std::nullopt, &refused_id) == ErrorCode::SUCCESS;
+    ok      = dapp.subscribe(10, {65000}, {}, std::nullopt, std::nullopt, &refused_id) == ErrorCode::SUCCESS;
     refused = ok && log.wait([&] { return log.subscription_responses.count(refused_id) != 0; }, limit) &&
               log.subscription_responses[refused_id].response_code == ResponseCode::NEGATIVE;
     ok = ok && refused;
@@ -376,9 +368,10 @@ int main(int argc, char** argv)
     }
     reissue_sequence    = first.sequence_id;
     uint32_t reissue_id = 0;
-    ok = ok &&
-         dapp.send_control(11, 1, first.xapp_control_data, first.sequence_id, &reissue_id, true) == ErrorCode::SUCCESS &&
-         log.wait([&] { return answered(reissue_id); }, limit);
+    ok =
+        ok &&
+        dapp.send_control(11, 1, first.xapp_control_data, first.sequence_id, &reissue_id, true) == ErrorCode::SUCCESS &&
+        log.wait([&] { return answered(reissue_id); }, limit);
     std::lock_guard<std::mutex> lock(log.mutex);
     log.reissue_id = reissue_id;
   }
@@ -405,9 +398,10 @@ int main(int argc, char** argv)
   dapp.stop();
 
   std::lock_guard<std::mutex> lock(log.mutex);
-  std::cout << "{\"libe3_version\": \"" << LIBE3_VERSION_STRING << "\"" << ", \"granted_capabilities\": " << granted_capabilities << ", \"transport\": \"" << opts.transport << "\", \"encoding\": \"" << opts.encoding
-            << "\"" << ", \"setup\": " << (setup ? "true" : "false") << ", \"dapp_id\": " << log.dapp_id
-            << ", \"ran_identifier\": \"" << log.ran_identifier << "\""
+  std::cout << "{\"libe3_version\": \"" << LIBE3_VERSION_STRING << "\""
+            << ", \"granted_capabilities\": " << granted_capabilities << ", \"transport\": \"" << opts.transport
+            << "\", \"encoding\": \"" << opts.encoding << "\"" << ", \"setup\": " << (setup ? "true" : "false")
+            << ", \"dapp_id\": " << log.dapp_id << ", \"ran_identifier\": \"" << log.ran_identifier << "\""
             << ", \"ran_functions\": " << json_list(log.ran_functions)
             << ", \"telemetry_ids\": " << json_list(log.telemetry_ids)
             << ", \"control_ids\": " << json_list(log.control_ids)
@@ -443,8 +437,9 @@ int main(int argc, char** argv)
   std::cout << ", \"indications\": " << log.indication_bytes.size()
             << ", \"indication_bytes\": " << json_sizes(log.indication_bytes) << ", \"control_response\": \""
             << (controls ? code_text(log.control_responses, control_id) : "skipped") << "\""
-            << ", \"control_outcome_bytes\": " << outcome_bytes(control_id) << ", \"quiet_control_answered\": "
-            << (quiet_answered ? "true" : "false") << ", \"malformed_control_response\": \""
+            << ", \"control_outcome_bytes\": " << outcome_bytes(control_id)
+            << ", \"quiet_control_answered\": " << (quiet_answered ? "true" : "false")
+            << ", \"malformed_control_response\": \""
             << (controls ? code_text(log.control_responses, malformed_id) : "skipped") << "\""
             << ", \"malformed_control_cause\": " << cause_of(malformed_id) << ", \"message_acks\": " << log.message_acks
             << ", \"xapp_controls\": " << log.xapp_controls.size() << ", \"xapp_control_hex\": \""
@@ -452,8 +447,9 @@ int main(int argc, char** argv)
             << ", \"xapp_ran_function\": "
             << (log.xapp_controls.empty() ? 0U : log.xapp_controls.front().ran_function_identifier)
             << ", \"xapp_sequence\": " << (log.xapp_controls.empty() ? 0U : log.xapp_controls.front().sequence_id)
-            << ", \"xapp_asked\": " << (xapp_asked ? "true" : "false") << ", \"report_sequence\": " << opts.report_sequence
-            << ", \"reissue_sequence\": " << reissue_sequence << ", \"reissue_response\": \""
+            << ", \"xapp_asked\": " << (xapp_asked ? "true" : "false")
+            << ", \"report_sequence\": " << opts.report_sequence << ", \"reissue_sequence\": " << reissue_sequence
+            << ", \"reissue_response\": \""
             << (opts.reissue ? code_text(log.control_responses, log.reissue_id) : "skipped") << "\""
             << ", \"unsubscribed\": " << (unsubscribed ? "true" : "false")
             << ", \"released\": " << (released ? "true" : "false") << ", \"disconnect\": \""

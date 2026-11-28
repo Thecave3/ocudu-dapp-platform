@@ -1,5 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
+// SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 // SPDX-License-Identifier: BSD-3-Clause-Clear
+// SPDX-License-Identifier: BSD-3-Clause-Open-MPI
 
 #include "ocudu/dapp/ipc/class_c_publication_encoder.h"
 #include "class-c-publication-v1_generated.h"
@@ -208,8 +210,7 @@ struct class_c_publication_encoder::impl {
         (metadata->timing_advance_ns != OCUDU_DAPP_SRS_ISAC_TA_NOT_MEASURED_V1 &&
          (metadata->timing_advance_ns <= std::numeric_limits<int32_t>::min() ||
           metadata->timing_advance_ns > std::numeric_limits<int32_t>::max())) ||
-        input.channel_estimates.rank != 3 ||
-        input.channel_estimates.dimensions[0] != metadata->rx_ports ||
+        input.channel_estimates.rank != 3 || input.channel_estimates.dimensions[0] != metadata->rx_ports ||
         input.channel_estimates.dimensions[1] != metadata->tx_ports ||
         input.channel_estimates.dimensions[2] != metadata->frequency_points ||
         !std::all_of(
@@ -262,9 +263,10 @@ struct class_c_publication_encoder::impl {
         (plan.context.producer_instance_id[0] == 0 && plan.context.producer_instance_id[1] == 0) ||
         plan.context.producer_generation == 0 || plan.context.source_sequence != plan.plan_generation ||
         plan.context.confidence_q16 > (1U << 16U) || plan.context.provenance_hash != 0 ||
-        !std::all_of(std::begin(plan.context.reserved),
-                     std::end(plan.context.reserved),
-                     [](uint64_t value) { return value == 0; }) ||
+        !std::all_of(
+            std::begin(plan.context.reserved),
+            std::end(plan.context.reserved),
+            [](uint64_t value) { return value == 0; }) ||
         !valid_radio_time(plan.context.created) || !valid_radio_time(plan.context.valid_from) ||
         !valid_radio_time(plan.context.valid_until) || !valid_radio_time(plan.planned_time) ||
         !same_radio_time(plan.planned_time, plan.context.valid_from) ||

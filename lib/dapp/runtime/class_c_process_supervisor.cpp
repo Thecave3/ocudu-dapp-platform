@@ -1,5 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
+// SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 // SPDX-License-Identifier: BSD-3-Clause-Clear
+// SPDX-License-Identifier: BSD-3-Clause-Open-MPI
 
 #include "ocudu/dapp/runtime/class_c_process_supervisor.h"
 #include "class_c_process_supervisor_support.h"
@@ -1320,7 +1322,7 @@ private:
   bool                                                     publication_requested{};
   bool                                                     routes_active{};
   uint32_t                                                 restart_attempts{};
-  uint64_t                                                 jitter_state{0x9E3779B97F4A7C15ULL};
+  uint64_t                                                 jitter_state{0x9e3779b97f4a7c15ULL};
   uint64_t                                                 generation{};
   uint64_t                                                 starts{};
   uint64_t                                                 restarts{};

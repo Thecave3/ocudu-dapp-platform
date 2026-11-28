@@ -1,5 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
+// SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 // SPDX-License-Identifier: BSD-3-Clause-Clear
+// SPDX-License-Identifier: BSD-3-Clause-Open-MPI
 
 #include "ocudu/dapp/runtime/native_instance.h"
 #include "native_worker_internal.h"
@@ -173,7 +175,7 @@ instance_operation_result native_instance::prepare(const void* typed_config, con
 instance_operation_result native_instance::arm(const void* admitted_shapes)
 {
   std::lock_guard<std::mutex> lock(management_mutex);
-  const auto current = lifecycle_state.state();
+  const auto                  current = lifecycle_state.state();
   // Allow re-arm from inactive without unload/destroy. Hot unload of CUDA Class-A
   // packages has SIGSEGV'd the gNB (destroy path / CUDA static teardown). Lifecycle
   // matrix already permits inactive→armed; keep prepare-only path for first arm.
@@ -466,25 +468,29 @@ management_call_result native_instance::manage_model(const ocudu_dapp_model_requ
   return {called, 0, generation};
 }
 
-native_worker_create_result native_instance::create_worker(uint32_t interface_id, uint32_t worker_id,
-                                                          std::shared_ptr<native_control_context> context)
+native_worker_create_result native_instance::create_worker(uint32_t                                interface_id,
+                                                           uint32_t                                worker_id,
+                                                           std::shared_ptr<native_control_context> context)
 {
   std::lock_guard<std::mutex> lock(management_mutex);
   if (lifecycle_state.state() != OCUDU_DAPP_STATE_SHADOW_V1 && lifecycle_state.state() != OCUDU_DAPP_STATE_ACTIVE_V1) {
     return {OCUDU_DAPP_INVALID_INPUT_V1, "worker creation requires shadow or active state", {}};
   }
-  const auto* descriptor = std::find_if(module.interfaces, module.interfaces + module.nof_interfaces,
-      [interface_id](const auto& item) { return item.interface_id == interface_id; });
-  const bool needs_context = descriptor != module.interfaces + module.nof_interfaces &&
-      interface_id == OCUDU_DAPP_INTERFACE_RECEIVER_V1 && selected_backend_id == OCUDU_DAPP_BACKEND_CUDA_V1 &&
-      (descriptor->capability_bits & OCUDU_DAPP_RECEIVER_CAP_COMPLETION_V1);
+  const auto* descriptor    = std::find_if(module.interfaces,
+                                        module.interfaces + module.nof_interfaces,
+                                        [interface_id](const auto& item) { return item.interface_id == interface_id; });
+  const bool  needs_context = descriptor != module.interfaces + module.nof_interfaces &&
+                             interface_id == OCUDU_DAPP_INTERFACE_RECEIVER_V1 &&
+                             selected_backend_id == OCUDU_DAPP_BACKEND_CUDA_V1 &&
+                             (descriptor->capability_bits & OCUDU_DAPP_RECEIVER_CAP_COMPLETION_V1);
   if (needs_context) {
     if (!context || !context->identity() || context->backend_id() != selected_backend_id)
       return {OCUDU_DAPP_UNSUPPORTED_V1, "completion receiver needs a retained host control context", {}};
     if (control_context && control_context->identity() != context->identity())
       return {OCUDU_DAPP_CONFLICT_V1, "one instance cannot mix CUDA contexts", {}};
     // Retain BEFORE creation: a failed module callback can leave private GPU allocations for quiescence.
-    if (!control_context) control_context = std::move(context);
+    if (!control_context)
+      control_context = std::move(context);
   }
   return native_worker::create(*this, interface_id, worker_id);
 }
@@ -503,9 +509,12 @@ instance_operation_result native_instance::call_locked(incident_phase phase,
   incident_context context{};
   context            = incident_identity;
   context.phase      = phase;
-  const auto guarded = guarded_call([&] {
-    return control_context && phase != incident_phase::report ? control_context->call(callback) : callback();
-  }, lifecycle_breaker, incidents, context, cleanup);
+  const auto guarded = guarded_call(
+      [&] { return control_context && phase != incident_phase::report ? control_context->call(callback) : callback(); },
+      lifecycle_breaker,
+      incidents,
+      context,
+      cleanup);
   return result(guarded.status);
 }
 

@@ -1,5 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
+# SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 # SPDX-License-Identifier: BSD-3-Clause-Clear
+# SPDX-License-Identifier: BSD-3-Clause-Open-MPI
 
 add_library(dapp_c_abi_compile_test OBJECT dapp_c_abi_compile_test.c)
 target_include_directories(dapp_c_abi_compile_test PRIVATE ${PROJECT_SOURCE_DIR}/include)

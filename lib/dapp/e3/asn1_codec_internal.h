@@ -1,5 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
+// SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 // SPDX-License-Identifier: BSD-3-Clause-Clear
+// SPDX-License-Identifier: BSD-3-Clause-Open-MPI
 
 #pragma once
 
@@ -16,8 +18,8 @@ extern "C" {
 #include "constraints.h"
 }
 
-#include "ocudu/adt/span.h"
 #include "utf8.h"
+#include "ocudu/adt/span.h"
 #include "ocudu/dapp/management/types.h"
 #include <algorithm>
 #include <array>

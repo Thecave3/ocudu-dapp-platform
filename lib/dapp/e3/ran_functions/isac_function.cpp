@@ -1,5 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
+// SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 // SPDX-License-Identifier: BSD-3-Clause-Clear
+// SPDX-License-Identifier: BSD-3-Clause-Open-MPI
 
 #include "isac_function.h"
 #include "isac_processing.h"
@@ -210,16 +212,15 @@ struct function_state {
     if (distance < 0 && static_cast<uint64_t>(-distance) > now.slot_count) {
       return;
     }
-    const uint64_t slot_count = now.slot_count + static_cast<uint64_t>(distance);
-    const slot_point slot{observation.numerology,
-                          static_cast<uint32_t>(observation.sfn),
-                          static_cast<uint32_t>(observation.slot)};
+    const uint64_t   slot_count = now.slot_count + static_cast<uint64_t>(distance);
+    const slot_point slot{
+        observation.numerology, static_cast<uint32_t>(observation.sfn), static_cast<uint32_t>(observation.slot)};
     // A copy of some kilobytes per grid record.
     if (!view->control->read_sensing_state(sensing_scratch)) {
       return;
     }
-    static_cast<void>(isac_mark_reserved_quiet(
-        sensing_scratch, config.isac.configured_schedule, slot_count, slot, nof_blocks, use));
+    static_cast<void>(
+        isac_mark_reserved_quiet(sensing_scratch, config.isac.configured_schedule, slot_count, slot, nof_blocks, use));
   }
 
   /// Copy of the sensing state of the cell of the grid in hand. Touched by the worker of the agent only.
@@ -1483,8 +1484,8 @@ private:
     return id;
   }
 
-  std::shared_ptr<function_state>     state;
-  e3ap_ran_function_definition        function;
+  std::shared_ptr<function_state> state;
+  e3ap_ran_function_definition    function;
   /// The function data as last encoded into \c function.
   isac_function_data                  advertised;
   std::unique_ptr<isac_task_executor> tasks;

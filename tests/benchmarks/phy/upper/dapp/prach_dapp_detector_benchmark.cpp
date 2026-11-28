@@ -1,5 +1,8 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
+// SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 // SPDX-License-Identifier: BSD-3-Clause-Clear
+// SPDX-License-Identifier: BSD-3-Clause-Open-MPI
+// Portions of this file may implement 3GPP specifications, which may be subject to additional licensing requirements.
 
 /// \file
 /// \brief Per-occasion latency of the Class-A PRACH dApp detector path, as a gNB runs it.
@@ -29,6 +32,7 @@
 #include "ocudu/support/error_handling.h"
 #include "fmt/format.h"
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <filesystem>
@@ -39,7 +43,6 @@
 #include <pthread.h>
 #include <random>
 #include <string>
-#include <atomic>
 #include <sys/stat.h>
 #include <thread>
 #include <unistd.h>
@@ -62,13 +65,13 @@ struct benchmark_options {
   unsigned                 nof_rx_ports    = 1;
   /// Per-sample SNR of the injected preamble in dB; none for a noise-only occasion.
   std::optional<double> preamble_snr_dB;
-  bool                  empty_window    = false;
-  bool                  copy_results    = false;
-  bool                  convert_rx      = false;
-  bool                  host_buffer     = false;
-  bool                  skip_reference  = false;
-  int                   cpu             = -1;
-  bool                  contention      = false;
+  bool                  empty_window   = false;
+  bool                  copy_results   = false;
+  bool                  convert_rx     = false;
+  bool                  host_buffer    = false;
+  bool                  skip_reference = false;
+  int                   cpu            = -1;
+  bool                  contention     = false;
   /// Completion poll window of the adapter; the adapter's default when unset.
   std::optional<std::chrono::nanoseconds> completion_poll;
 };
@@ -163,8 +166,8 @@ prach_detector::configuration make_configuration(const benchmark_options& option
   config.nof_preamble_indices  = 64;
   config.nof_rx_ports          = options.nof_rx_ports;
   if (is_long_preamble(options.format)) {
-    config.ra_scs = options.format == prach_format_type::three ? prach_subcarrier_spacing::kHz5
-                                                               : prach_subcarrier_spacing::kHz1_25;
+    config.ra_scs =
+        options.format == prach_format_type::three ? prach_subcarrier_spacing::kHz5 : prach_subcarrier_spacing::kHz1_25;
   } else {
     config.ra_scs = prach_subcarrier_spacing::kHz30;
   }
@@ -179,8 +182,8 @@ std::vector<cf_t> make_occasion(const benchmark_options& options, const prach_de
   const bool     long_preamble = is_long_preamble(config.format);
   const unsigned length =
       long_preamble ? prach_constants::LONG_SEQUENCE_LENGTH : prach_constants::SHORT_SEQUENCE_LENGTH;
-  const auto info = long_preamble ? get_prach_preamble_long_info(config.format)
-                                  : get_prach_preamble_short_info(config.format, config.ra_scs, false);
+  const auto        info = long_preamble ? get_prach_preamble_long_info(config.format)
+                                         : get_prach_preamble_short_info(config.format, config.ra_scs, false);
   std::vector<cf_t> samples(static_cast<size_t>(config.nof_rx_ports) * info.nof_symbols * length);
   if (options.empty_window) {
     return samples;
@@ -193,7 +196,7 @@ std::vector<cf_t> make_occasion(const benchmark_options& options, const prach_de
   if (!options.preamble_snr_dB) {
     return samples;
   }
-  auto generator = create_prach_generator_factory_sw()->create();
+  auto                           generator = create_prach_generator_factory_sw()->create();
   prach_generator::configuration preamble{
       config.format, config.root_sequence_index, 5, config.restricted_set, config.zero_correlation_zone};
   const span<const cf_t> sequence  = generator->generate(preamble);
@@ -206,8 +209,7 @@ std::vector<cf_t> make_occasion(const benchmark_options& options, const prach_de
       for (unsigned k = 0; k != length; ++k) {
         const std::complex<double> unit =
             std::complex<double>(sequence[k]) / static_cast<double>(std::abs(sequence[k]));
-        const std::complex<double> value =
-            unit * amplitude * std::polar(1.0, -2.0 * M_PI * scs_hz * delay_s * k);
+        const std::complex<double> value = unit * amplitude * std::polar(1.0, -2.0 * M_PI * scs_hz * delay_s * k);
         row[k] += cf_t(value);
       }
     }
@@ -219,8 +221,8 @@ std::unique_ptr<prach_buffer>
 make_buffer(const prach_detector::configuration& config, const std::vector<cf_t>& samples, bool device_visible)
 {
   const bool long_preamble = is_long_preamble(config.format);
-  auto buffer = long_preamble ? create_phy_acceleration_prach_buffer_long(config.nof_rx_ports, 1, device_visible)
-                              : create_phy_acceleration_prach_buffer_short(config.nof_rx_ports, 1, 1, device_visible);
+  auto       buffer = long_preamble ? create_phy_acceleration_prach_buffer_long(config.nof_rx_ports, 1, device_visible)
+                                    : create_phy_acceleration_prach_buffer_short(config.nof_rx_ports, 1, 1, device_visible);
   report_fatal_error_if_not(buffer, "Failed to create the PRACH buffer.");
   report_fatal_error_if_not(!device_visible || buffer->supports_device_prach_buffer_reading(),
                             "No CUDA-visible PRACH buffer on this system.");
@@ -342,11 +344,11 @@ void print_phases(const probe_phase (&phases)[N], const std::vector<dapp::prach_
 #endif
 
 /// Measures \p detector on \p buffer; returns the detect() latencies in microseconds.
-std::vector<double> measure(prach_detector&                      detector,
-                            const prach_buffer&                  buffer,
-                            const prach_detector::configuration& config,
-                            const benchmark_options&             options,
-                            size_t&                              nof_preambles,
+std::vector<double> measure(prach_detector&                        detector,
+                            const prach_buffer&                    buffer,
+                            const prach_detector::configuration&   config,
+                            const benchmark_options&               options,
+                            size_t&                                nof_preambles,
                             std::vector<dapp::prach_probe_record>* records)
 {
   for (unsigned i = 0; i != options.nof_warmups; ++i) {
@@ -398,11 +400,11 @@ public:
                                         ocudu_dapp_prach_detector_output_v1&      output) noexcept override
   {
     if (capture) {
-      captured_input           = input;
-      captured_output          = output;
-      metadata                 = *static_cast<const ocudu_dapp_prach_detector_metadata_v1*>(input.prach.metadata.data);
+      captured_input  = input;
+      captured_output = output;
+      metadata        = *static_cast<const ocudu_dapp_prach_detector_metadata_v1*>(input.prach.metadata.data);
       captured_input.prach.metadata.data = &metadata;
-      capture                  = false;
+      capture                            = false;
     }
     return base->invoke(lane, input, output);
   }
@@ -438,8 +440,8 @@ private:
 std::vector<double>
 measure_module(dapp::native_hook_point& hook, const capturing_target& target, const benchmark_options& options)
 {
-  auto input  = target.captured_input;
-  auto output = target.captured_output;
+  auto input                             = target.captured_input;
+  auto output                            = target.captured_output;
   input.invocation.deadline_monotonic_ns = std::numeric_limits<uint64_t>::max();
 #ifdef ENABLE_CUDA
   auto stream = reinterpret_cast<cudaStream_t>(static_cast<uintptr_t>(input.invocation.execution_stream));
@@ -532,11 +534,9 @@ void benchmark_module(const std::string&                   module,
     if (options.completion_poll) {
       adapter_config.completion_poll = *options.completion_poll;
     }
-    auto target                = std::make_shared<capturing_target>(create_native_prach_dapp_detector_target(hook));
-    auto factory               = create_prach_dapp_detector_factory(host_detector_factory(),
-                                                      target,
-                                                      create_prach_generator_factory_sw(),
-                                                      adapter_config);
+    auto target  = std::make_shared<capturing_target>(create_native_prach_dapp_detector_target(hook));
+    auto factory = create_prach_dapp_detector_factory(
+        host_detector_factory(), target, create_prach_generator_factory_sw(), adapter_config);
     report_fatal_error_if_not(factory, "Failed to create the adapter.");
     auto detector = factory->create();
     report_fatal_error_if_not(detector, "Failed to create the adapter's detector.");
@@ -581,9 +581,8 @@ void benchmark_module(const std::string&                   module,
     }
   }
 
-  report_fatal_error_if_not(hook->deactivate(std::chrono::steady_clock::now() + 1s) == OCUDU_DAPP_OK_V1,
-                            "Failed to unbind {}.",
-                            module);
+  report_fatal_error_if_not(
+      hook->deactivate(std::chrono::steady_clock::now() + 1s) == OCUDU_DAPP_OK_V1, "Failed to unbind {}.", module);
   static_cast<void>(instance.drain(std::chrono::steady_clock::now() + 1s));
   static_cast<void>(instance.unload());
 }

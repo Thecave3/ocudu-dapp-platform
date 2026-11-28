@@ -1,5 +1,8 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
+// SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 // SPDX-License-Identifier: BSD-3-Clause-Clear
+// SPDX-License-Identifier: BSD-3-Clause-Open-MPI
+// Portions of this file may implement 3GPP specifications, which may be subject to additional licensing requirements.
 
 #pragma once
 
@@ -79,7 +82,7 @@ public:
 class scheduler_dapp_ul_plan_sink
 {
 public:
-  virtual ~scheduler_dapp_ul_plan_sink()                                                          = default;
+  virtual ~scheduler_dapp_ul_plan_sink()                                                                      = default;
   virtual void publish(uint32_t cell_id, slot_point slot, const sched_slot_ul_result_reader& result) noexcept = 0;
 };
 
@@ -91,7 +94,7 @@ public:
 
   virtual std::unique_ptr<scheduler_policy> decorate_scheduler_policy(std::unique_ptr<scheduler_policy> fallback,
                                                                       scheduler_dapp_policy_context     context) = 0;
-  virtual void                              publish_ul_plan(uint32_t, slot_point, const sched_slot_ul_result_reader&) noexcept {}
+  virtual void publish_ul_plan(uint32_t, slot_point, const sched_slot_ul_result_reader&) noexcept {}
 };
 
 /// Decorates one conventional policy with a bounded priority-intent adapter.

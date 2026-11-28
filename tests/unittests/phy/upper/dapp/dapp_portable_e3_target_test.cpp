@@ -1,5 +1,8 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
+// SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 // SPDX-License-Identifier: BSD-3-Clause-Clear
+// SPDX-License-Identifier: BSD-3-Clause-Open-MPI
+// Portions of this file may implement 3GPP specifications, which may be subject to additional licensing requirements.
 
 #include "../../support/resource_grid_test_doubles.h"
 #include "ocudu/dapp/e3/portable_data_store.h"
@@ -26,7 +29,7 @@ public:
     return storage;
   }
   /// Host views handed out: on an accelerated grid each one waits for the grid's producers.
-  mutable unsigned host_reads = 0;
+  mutable unsigned    host_reads = 0;
   span<const cbf16_t> view() const { return storage; }
 
 private:

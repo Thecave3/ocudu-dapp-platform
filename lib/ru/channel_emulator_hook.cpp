@@ -1,5 +1,8 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc
+// SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 // SPDX-License-Identifier: BSD-3-Clause-Clear
+// SPDX-License-Identifier: BSD-3-Clause-Open-MPI
+// Portions of this file may implement 3GPP specifications, which may be subject to additional licensing requirements.
 
 #include "ocudu/ru/channel_emulator_hook.h"
 #include "ocudu/ocudulog/ocudulog.h"
@@ -446,12 +449,12 @@ void channel_emulator_hook::apply_host(const shared_resource_grid& grid,
       }
     }
   }
-  impl::direction_state& st         = pimpl->state[static_cast<uint32_t>(lane)];
+  impl::direction_state&      st = pimpl->state[static_cast<uint32_t>(lane)];
   std::lock_guard<std::mutex> lane_lock(st.mutex);
-  const uint64_t         generation = pimpl->next_invocation.load(std::memory_order_relaxed);
-  const uint32_t         direction  = lane == channel_emulator_lane::uplink ? OCUDU_DAPP_CHANNEL_EMULATOR_UPLINK_V1
-                                                                            : OCUDU_DAPP_CHANNEL_EMULATOR_DOWNLINK_V1;
-  const auto             metadata   = pimpl->grid_metadata(direction,
+  const uint64_t              generation = pimpl->next_invocation.load(std::memory_order_relaxed);
+  const uint32_t              direction  = lane == channel_emulator_lane::uplink ? OCUDU_DAPP_CHANNEL_EMULATOR_UPLINK_V1
+                                                                                 : OCUDU_DAPP_CHANNEL_EMULATOR_DOWNLINK_V1;
+  const auto                  metadata   = pimpl->grid_metadata(direction,
                                              slot,
                                              st.unwrap(slot),
                                              nof_ports,
@@ -459,7 +462,7 @@ void channel_emulator_hook::apply_host(const shared_resource_grid& grid,
                                              end_symbol - first_symbol,
                                              nof_symbols,
                                              nof_subcarriers);
-  const auto             tensor     = make_tensor(base,
+  const auto                  tensor     = make_tensor(base,
                                   false,
                                   OCUDU_DAPP_LAYOUT_CHANNEL_EMULATOR_GRID_CBF16_V1,
                                   OCUDU_DAPP_ACCESS_READ_V1 | OCUDU_DAPP_ACCESS_WRITE_V1,
@@ -496,13 +499,13 @@ void channel_emulator_hook::apply_device(const shared_resource_grid& grid,
     return;
   }
 
-  impl::direction_state& st            = pimpl->state[static_cast<uint32_t>(lane)];
+  impl::direction_state&      st = pimpl->state[static_cast<uint32_t>(lane)];
   std::lock_guard<std::mutex> lane_lock(st.mutex);
-  const uint64_t         generation    = pimpl->next_invocation.load(std::memory_order_relaxed);
-  const uint64_t         port_stride   = static_cast<uint64_t>(nof_symbols) * nof_subcarriers;
-  const uint64_t         symbol_stride = nof_subcarriers;
-  const bool             uplink        = lane == channel_emulator_lane::uplink;
-  const auto             metadata =
+  const uint64_t              generation    = pimpl->next_invocation.load(std::memory_order_relaxed);
+  const uint64_t              port_stride   = static_cast<uint64_t>(nof_symbols) * nof_subcarriers;
+  const uint64_t              symbol_stride = nof_subcarriers;
+  const bool                  uplink        = lane == channel_emulator_lane::uplink;
+  const auto                  metadata =
       pimpl->grid_metadata(uplink ? OCUDU_DAPP_CHANNEL_EMULATOR_UPLINK_V1 : OCUDU_DAPP_CHANNEL_EMULATOR_DOWNLINK_V1,
                            slot,
                            st.unwrap(slot),
@@ -642,11 +645,11 @@ void channel_emulator_hook::apply_prach(prach_buffer& buffer, const prach_buffer
            reinterpret_cast<const uint32_t*>(buffer.get_symbol(0, td, fd, 0).data());
   };
 
-  impl::direction_state& st         = pimpl->state[static_cast<uint32_t>(channel_emulator_lane::prach)];
+  impl::direction_state&      st = pimpl->state[static_cast<uint32_t>(channel_emulator_lane::prach)];
   std::lock_guard<std::mutex> lane_lock(st.mutex);
-  const uint64_t         slot_count = st.unwrap(context.slot);
-  const uint64_t         generation = pimpl->next_invocation.load(std::memory_order_relaxed);
-  bool                   ok         = true;
+  const uint64_t              slot_count = st.unwrap(context.slot);
+  const uint64_t              generation = pimpl->next_invocation.load(std::memory_order_relaxed);
+  bool                        ok         = true;
   for (unsigned td = 0; td != context.nof_td_occasions && ok; ++td) {
     for (unsigned fd = 0; fd != context.nof_fd_occasions && ok; ++fd) {
       // Occasion fd starts at the PRACH frequency origin plus one occasion bandwidth per previous occasion.

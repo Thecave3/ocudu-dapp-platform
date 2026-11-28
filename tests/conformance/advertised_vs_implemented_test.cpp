@@ -1,10 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
+// SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 // SPDX-License-Identifier: BSD-3-Clause-Clear
-//
-// Advertised = implemented: the RAN function definitions that the DU, CU-CP and CU-UP E2 agents send in the E2 Setup
-// Request are decoded and every style, format, control action, RAN parameter, configuration attribute and measurement
-// name they carry is looked up in the feature matrix (schemas/conformance/features.yaml), where it must be
-// implemented. The matrix is checked the other way too: what it says a node serves, the node advertises.
+// SPDX-License-Identifier: BSD-3-Clause-Open-MPI
 
 #include "lib/e2/e2sm/e2sm_ccc/e2sm_ccc_asn1_packer.h"
 #include "lib/e2/e2sm/e2sm_kpm/e2sm_kpm_asn1_packer.h"
@@ -40,12 +37,12 @@ namespace {
 
 /// Entry of the feature matrix.
 struct feature {
-  std::string        kind;
-  std::string        name;
-  std::string        status;
-  std::string        node;
-  std::string        provider;
-  std::string        levels;
+  std::string kind;
+  std::string name;
+  std::string status;
+  std::string node;
+  std::string provider;
+  std::string levels;
   /// Source that a node needs to advertise a measurement, or empty.
   std::string        source;
   std::set<uint32_t> params;
@@ -112,13 +109,13 @@ private:
     for (const auto& spec : doc["specs"]) {
       for (const auto& item : spec["items"]) {
         feature f;
-        f.kind     = item["kind"].as<std::string>();
-        f.name     = item["name"].as<std::string>();
-        f.status   = item["status"].as<std::string>();
-        f.node     = item["node"].as<std::string>("");
-        f.provider = item["provider"].as<std::string>("");
-        f.levels   = item["levels"].as<std::string>("");
-        f.source   = item["source"].as<std::string>("");
+        f.kind        = item["kind"].as<std::string>();
+        f.name        = item["name"].as<std::string>();
+        f.status      = item["status"].as<std::string>();
+        f.node        = item["node"].as<std::string>("");
+        f.provider    = item["provider"].as<std::string>("");
+        f.levels      = item["levels"].as<std::string>("");
+        f.source      = item["source"].as<std::string>("");
         f.node_labels = item["node_labels"].as<std::string>("no_label");
         f.ue_labels   = item["ue_labels"].as<std::string>("no_label");
         if (item["params"]) {
@@ -580,7 +577,7 @@ protected:
           // The matrix has no implemented E2SM-CCC INSERT, POLICY or QUERY item. An event trigger and a REPORT style
           // are advertised only with the formats that they name implemented.
           const ric_services_s& services = attribute.supported_services;
-          std::set<int64_t> trigger_styles;
+          std::set<int64_t>     trigger_styles;
           if (services.event_trigger_present) {
             for (const auto& style : services.event_trigger.list_of_supported_event_trigger_styles) {
               EXPECT_IMPLEMENTED(fmt::format("e2sm_ccc.event_trigger.format{}", style.event_trigger_format_type));
@@ -589,8 +586,9 @@ protected:
               ASSERT_EQ(matrix.all().count(style_id), 1U) << "advertised by the " << node << ": " << style_id;
               EXPECT_TRUE(matrix.at(style_id).served()) << "advertised by the " << node << ": " << style_id;
               EXPECT_TRUE(lists(matrix.at(style_id).node, node)) << style_id << " does not name the " << node;
-              EXPECT_EQ(formats_of_trigger_style.at(style.event_trigger_style_type).count(style.event_trigger_format_type),
-                        1U)
+              EXPECT_EQ(
+                  formats_of_trigger_style.at(style.event_trigger_style_type).count(style.event_trigger_format_type),
+                  1U)
                   << attribute_id << ": " << style_id << " in format " << style.event_trigger_format_type;
               EXPECT_TRUE(trigger_styles.insert(style.event_trigger_style_type).second)
                   << attribute_id << " advertises " << style_id << " twice";
@@ -627,8 +625,10 @@ protected:
             continue;
           }
           // CONTROL of an attribute is advertised only when the matrix says the DU writes it.
-          const std::string control_id = fmt::format("e2sm_ccc.control.{}.{}", name, attribute.attribute_name.to_string());
-          ASSERT_EQ(matrix.all().count(control_id), 1U) << "advertised by the " << node << ": CONTROL of " << control_id;
+          const std::string control_id =
+              fmt::format("e2sm_ccc.control.{}.{}", name, attribute.attribute_name.to_string());
+          ASSERT_EQ(matrix.all().count(control_id), 1U)
+              << "advertised by the " << node << ": CONTROL of " << control_id;
           EXPECT_IMPLEMENTED(control_id);
           EXPECT_TRUE(lists(matrix.at(control_id).node, node)) << control_id << " does not name the " << node;
           advertised_controls.insert(control_id);
@@ -679,9 +679,9 @@ protected:
     }
   }
 
-  std::unique_ptr<dummy_e2_cu_metrics> cu_metrics;
-  std::shared_ptr<llc::llc_service>    llc_service;
-  std::shared_ptr<du_kpm_function_core> kpm_core;
+  std::unique_ptr<dummy_e2_cu_metrics>              cu_metrics;
+  std::shared_ptr<llc::llc_service>                 llc_service;
+  std::shared_ptr<du_kpm_function_core>             kpm_core;
   std::shared_ptr<seams::seam_drain_worker>         seam_worker = std::make_shared<seams::seam_drain_worker>();
   std::shared_ptr<ran_functions::ran_function_core> rc_report_core;
 };
@@ -917,7 +917,7 @@ std::optional<size_t> advertised_vs_implemented_test::start_du_of_cells(unsigned
 // RIC up to release 6.0.8 reads a message into 8 KiB.
 TEST_F(advertised_vs_implemented_test, du_e2_setup_request_size_for_one_to_four_cells)
 {
-  auto drain = std::make_shared<seams::seam_drain_worker>();
+  auto                drain = std::make_shared<seams::seam_drain_worker>();
   llc::service_config llc_config;
   llc_config.slot_control = std::make_shared<llc::scripted_control_plane>();
   llc_config.seams        = drain;
@@ -994,7 +994,7 @@ TEST_F(advertised_vs_implemented_test, du_with_the_slot_sources_advertises_their
   config.slot_control = std::make_shared<llc::scripted_control_plane>();
   config.cells.push_back({});
   config.pdcp_seams = std::make_shared<seams::seam_drain_worker>();
-  kpm_core = create_du_kpm_function_core(std::move(config));
+  kpm_core          = create_du_kpm_function_core(std::move(config));
 
   ran_function_map definitions = setup_request_of("du");
   ASSERT_EQ(definitions.count(e2sm_kpm_asn1_packer::oid), 1U);
@@ -1011,7 +1011,7 @@ TEST_F(advertised_vs_implemented_test, du_with_the_slot_sources_advertises_their
 // E2SM-LLC on a DU that has the sources of its reports: the slot control plane of the scheduler and the seams.
 TEST_F(advertised_vs_implemented_test, du_advertises_e2sm_llc_as_the_matrix_says)
 {
-  auto drain = std::make_shared<seams::seam_drain_worker>();
+  auto                drain = std::make_shared<seams::seam_drain_worker>();
   llc::service_config config;
   config.slot_control = std::make_shared<llc::scripted_control_plane>();
   config.seams        = drain;

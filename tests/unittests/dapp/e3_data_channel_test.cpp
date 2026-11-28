@@ -1,5 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
+// SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 // SPDX-License-Identifier: BSD-3-Clause-Clear
+// SPDX-License-Identifier: BSD-3-Clause-Open-MPI
 
 #include "ocudu/dapp/e3/data_channel.h"
 #include "ocudu/dapp/e3/data_channel_client.h"
@@ -179,7 +181,7 @@ TEST(dapp_e3_shared_region, the_region_is_a_sealed_memory_file_without_a_name)
   EXPECT_EQ(descriptor.region_bytes, 64U + 4 * (64U + 4096U));
   // Nothing is entered in the shared-memory file system.
   EXPECT_NE(::access("/dev/shm/sealed-1", F_OK), 0);
-  struct stat info {};
+  struct stat info{};
   ASSERT_EQ(::fstat(region->consumer_descriptor(), &info), 0);
   EXPECT_EQ(static_cast<uint64_t>(info.st_size), descriptor.region_bytes);
   EXPECT_EQ(info.st_nlink, 0U);
@@ -196,7 +198,7 @@ TEST(dapp_e3_shared_region, a_consumer_can_neither_write_nor_map_writable_nor_re
   ASSERT_NE(region, nullptr);
   const int      fd    = region->consumer_descriptor();
   const uint64_t bytes = region->size();
-  const uint8_t  byte  = 0xAB;
+  const uint8_t  byte  = 0xab;
   // The descriptor is open for reading only.
   EXPECT_EQ(::fcntl(fd, F_GETFL) & O_ACCMODE, O_RDONLY);
   EXPECT_LT(::pwrite(fd, &byte, 1, 0), 0);
@@ -261,8 +263,8 @@ TEST(dapp_e3_shared_region, a_reader_counts_every_read_by_what_became_of_it)
   }
   // A row that the writer is filling reads as taken, and a descriptor that names no row of the region as invalid.
   ASSERT_TRUE(region->begin(7, 1, 1, 0, 8));
-  EXPECT_FALSE(
-      mapping.read(written[2].row_index, written[2].byte_offset, written[2].byte_length, written[2].generation, copy.data()));
+  EXPECT_FALSE(mapping.read(
+      written[2].row_index, written[2].byte_offset, written[2].byte_length, written[2].generation, copy.data()));
   region->abort();
   EXPECT_EQ(mapping.read_checked(9, written[3].byte_offset, 8, written[3].generation, copy.data()),
             e3_region_read_result::invalid);
@@ -463,10 +465,10 @@ TEST(dapp_e3_data_channel, malformed_input_closes_the_connection_and_nothing_els
   const auto                        valid = hello_packet(token, 4);
   std::vector<std::vector<uint8_t>> inputs;
   inputs.push_back({0x01});
-  inputs.push_back(std::vector<uint8_t>(127, 0xFF));
+  inputs.push_back(std::vector<uint8_t>(127, 0xff));
   inputs.push_back(std::vector<uint8_t>(4096, 0x00));
   auto bad_magic = valid;
-  bad_magic[0] ^= 0xFF;
+  bad_magic[0] ^= 0xff;
   inputs.push_back(bad_magic);
   auto bad_version = valid;
   bad_version[4]   = 2;
@@ -628,7 +630,7 @@ TEST(dapp_e3_data_channel, a_socket_in_the_file_system_is_replaced_when_stale_an
   config.mode = 0600;
   {
     served_channel server(config);
-    struct stat    info {};
+    struct stat    info{};
     ASSERT_EQ(::lstat(path.c_str(), &info), 0);
     EXPECT_TRUE(S_ISSOCK(info.st_mode));
     EXPECT_EQ(info.st_mode & 0777, 0600U);

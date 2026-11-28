@@ -1,5 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
+// SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 // SPDX-License-Identifier: BSD-3-Clause-Clear
+// SPDX-License-Identifier: BSD-3-Clause-Open-MPI
 
 #include "fixtures/fixture_common.h"
 #include "ocudu/dapp/runtime/instance_manager.h"
@@ -459,7 +461,7 @@ TEST(dapp_native_hook_registry, an_invocation_fallback_does_not_stop_a_lifecycle
 {
   // A failing instance records an invocation fallback per invocation; the operator stops it with a deactivate that
   // names the generation it read. The fallback is in the incident history but leaves the instance generation alone.
-  auto channel_result = native_hook_point::create(OCUDU_DAPP_INTERFACE_CHANNEL_ESTIMATOR_V1, 30, 2);
+  auto channel_result  = native_hook_point::create(OCUDU_DAPP_INTERFACE_CHANNEL_ESTIMATOR_V1, 30, 2);
   auto spectrum_result = native_hook_point::create(OCUDU_DAPP_INTERFACE_SPECTRUM_V1, 40, 1);
   ASSERT_TRUE(channel_result && spectrum_result);
   auto channel  = std::shared_ptr<native_hook_point>(std::move(channel_result.point));
@@ -494,7 +496,7 @@ TEST(dapp_native_hook_registry, an_invocation_fallback_does_not_stop_a_lifecycle
   incident_filter         filter;
   std::array<uint64_t, 2> identity_words{};
   std::memcpy(identity_words.data(), instance_id.bytes.data(), instance_id.bytes.size());
-  filter.instance_id = identity_words;
+  filter.instance_id   = identity_words;
   const auto incidents = manager.incidents().query(filter);
   ASSERT_FALSE(incidents.empty());
   EXPECT_EQ(incidents.back().action, incident_action::invocation_fallback);

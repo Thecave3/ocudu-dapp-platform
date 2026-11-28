@@ -1,5 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
+// SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 // SPDX-License-Identifier: BSD-3-Clause-Clear
+// SPDX-License-Identifier: BSD-3-Clause-Open-MPI
 
 #include "ocudu/dapp/runtime/package_provenance.h"
 #include "bounded_json.h"
@@ -173,7 +175,7 @@ package_provenance_result ocudu::dapp::verify_package_provenance(const std::stri
     if (error || canonical != candidate || !path_is_below(canonical, root)) {
       return {false, "SBOM path contains a symbolic link or escapes the catalog"};
     }
-    struct stat link_status {};
+    struct stat link_status{};
     if (::lstat(candidate.c_str(), &link_status) != 0 || S_ISLNK(link_status.st_mode)) {
       return {false, "SBOM must be an existing non-symbolic file"};
     }
@@ -181,7 +183,7 @@ package_provenance_result ocudu::dapp::verify_package_provenance(const std::stri
     if (descriptor.value < 0) {
       return {false, std::string("unable to open SBOM: ") + std::strerror(errno)};
     }
-    struct stat status {};
+    struct stat status{};
     if (::fstat(descriptor.value, &status) != 0 || !S_ISREG(status.st_mode) || status.st_size <= 0 ||
         static_cast<uint64_t>(status.st_size) > maximum_sbom_bytes ||
         (status.st_uid != ::geteuid() && status.st_uid != 0) || (status.st_mode & (S_IWGRP | S_IWOTH)) != 0) {

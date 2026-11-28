@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
+// SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 // SPDX-License-Identifier: BSD-3-Clause-Clear
-// CUDA entry points below are host-only fakes. This executable must not link cudart.
+// SPDX-License-Identifier: BSD-3-Clause-Open-MPI
+// Portions of this file may implement 3GPP specifications, which may be subject to additional licensing requirements.
 #include "pusch_test_payload_buffer.h"
 #include <cstdlib>
 #include <gtest/gtest.h>

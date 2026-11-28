@@ -499,10 +499,8 @@ TEST_F(sctp_network_client_test, when_server_sends_a_message_longer_than_the_max
 
   // The client reads the message in two parts: the first fills its buffer without ending the message.
   std::vector<uint8_t> too_long(70000, 0x5a);
-  ASSERT_TRUE(server.send_data(too_long,
-                               client_cfg.sctp.ppid,
-                               (const struct sockaddr&)server_recv->msg_src_addr,
-                               server_recv->msg_src_addrlen));
+  ASSERT_TRUE(server.send_data(
+      too_long, client_cfg.sctp.ppid, (const struct sockaddr&)server_recv->msg_src_addr, server_recv->msg_src_addrlen));
   trigger_broker();
   trigger_broker();
   ASSERT_EQ(recv_notifier_factory.nof_sdus, 0U) << "a message longer than the maximum is not delivered in parts";

@@ -1,5 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
+// SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 // SPDX-License-Identifier: BSD-3-Clause-Clear
+// SPDX-License-Identifier: BSD-3-Clause-Open-MPI
 
 #pragma once
 
@@ -10,8 +12,8 @@
 namespace ocudu::dapp::e3 {
 
 /// Generated ASN.1 aligned-PER bindings for the service models E3AP carries: OCUDU-TELEMETRY-SM and
-/// OCUDU-DAPP-MGMT-CARRIER-SM (the E3AP envelope itself is e3ap_asn1_codec / e3ap_protobuf_codec). The codec owns decoded storage and returns
-/// plain C++ values; it never touches sockets or the data store.
+/// OCUDU-DAPP-MGMT-CARRIER-SM (the E3AP envelope itself is e3ap_asn1_codec / e3ap_protobuf_codec). The codec owns
+/// decoded storage and returns plain C++ values; it never touches sockets or the data store.
 class e3ap_codec
 {
 public:

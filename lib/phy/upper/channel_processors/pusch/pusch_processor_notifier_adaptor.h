@@ -153,17 +153,17 @@ public:
   {
     ocudu_assert(!pending_csi_part2, "Resident CSI Part 2 rejection is unsupported.");
     uci_payload.csi = channel_state_information();
-    crc_sink_ = nullptr;
-    sym_sink_ = nullptr;
+    crc_sink_       = nullptr;
+    sym_sink_       = nullptr;
     sym_buffer_.clear();
     const bool notify = pending_harq_ack || pending_csi_part1;
     if (pending_harq_ack) {
       uci_payload.harq_ack = {uci_payload_type(nof_harq_ack), uci_status::unknown};
-      pending_harq_ack = false;
+      pending_harq_ack     = false;
     }
     if (pending_csi_part1) {
       uci_payload.csi_part1 = {uci_payload_type(nof_csi_part1), uci_status::unknown};
-      pending_csi_part1 = false;
+      pending_csi_part1     = false;
     }
     if (notify) {
       check_and_notify_uci();
@@ -360,11 +360,11 @@ private:
     notifier->on_sch(result_data);
 
     if (crc_sink_ != nullptr) {
-      crc_sink_->on_pusch_crc({.rnti           = crc_rnti_,
-                               .slot           = crc_slot_,
-                               .crc_ok         = result.tb_crc_ok,
-                               .nof_codeblocks = static_cast<uint16_t>(
-                                   std::min<unsigned>(result.nof_codeblocks_total, UINT16_MAX))});
+      crc_sink_->on_pusch_crc(
+          {.rnti           = crc_rnti_,
+           .slot           = crc_slot_,
+           .crc_ok         = result.tb_crc_ok,
+           .nof_codeblocks = static_cast<uint16_t>(std::min<unsigned>(result.nof_codeblocks_total, UINT16_MAX))});
       crc_sink_ = nullptr;
     }
     if (sym_sink_ != nullptr) {

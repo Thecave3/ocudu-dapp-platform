@@ -1,5 +1,8 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
+// SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 // SPDX-License-Identifier: BSD-3-Clause-Clear
+// SPDX-License-Identifier: BSD-3-Clause-Open-MPI
+// Portions of this file may implement 3GPP specifications, which may be subject to additional licensing requirements.
 
 #include "ocudu/dapp/e3/local_client.h"
 #include "CLI/CLI11.hpp"
@@ -155,13 +158,13 @@ pusch_route_entry parse_route_entry(const std::string& text)
   const auto          cell = ue.find('@');
   pusch_route_entry   entry;
   const unsigned long rnti = std::stoul(ue.substr(0, cell), nullptr, 0);
-  if (rnti == 0 || rnti > 0xFFEF) {
-    throw std::invalid_argument("RNTI must be in 1..0xFFEF");
+  if (rnti == 0 || rnti > 0xffef) {
+    throw std::invalid_argument("RNTI must be in 1..0xffef");
   }
   entry.rnti = static_cast<uint16_t>(rnti);
   if (cell != std::string::npos) {
     const unsigned long index = std::stoul(ue.substr(cell + 1), nullptr, 0);
-    if (index > 0xFFFE) {
+    if (index > 0xfffe) {
       throw std::invalid_argument("cell index must be in 0..65534");
     }
     entry.cell_index = static_cast<uint16_t>(index);

@@ -66,10 +66,10 @@ static std::unique_ptr<e2_entity> make_du_ric_agent(const e2ap_config&          
     ocudu_assert(dependencies.du_configurator, "Invalid DU configurator");
     ocudu_assert(dependencies.f1ap_ue_id_translator, "Invalid F1AP UE id translator");
 
-    auto e2sm_rc_packer             = std::make_unique<e2sm_rc_asn1_packer>();
-    auto e2sm_rc_iface              = std::make_unique<e2sm_rc_impl>(logger, *e2sm_rc_packer);
-    int  control_service_style_id   = 2;
-    auto rc_control_service_style   = std::make_unique<e2sm_rc_control_service>(control_service_style_id);
+    auto e2sm_rc_packer           = std::make_unique<e2sm_rc_asn1_packer>();
+    auto e2sm_rc_iface            = std::make_unique<e2sm_rc_impl>(logger, *e2sm_rc_packer);
+    int  control_service_style_id = 2;
+    auto rc_control_service_style = std::make_unique<e2sm_rc_control_service>(control_service_style_id);
     ocudu_assert(dependencies.slice_policy, "Invalid slice policy core");
     auto rc_control_action_executor =
         std::make_unique<e2sm_rc_control_action_2_6_du_executor>(*dependencies.du_configurator,
@@ -162,8 +162,8 @@ static std::unique_ptr<e2_entity> make_du_ric_agent(const e2ap_config&          
   e2ap_config e2ap_cfg = e2ap_cfg_;
   if (e2ap_cfg.e2sm_llc_enabled) {
     const auto& service = dependencies.llc_service;
-    if (service == nullptr or not(service->offers(llc::report_style::measurements) or
-                                  service->offers(llc::report_style::information_copy))) {
+    if (service == nullptr or
+        not(service->offers(llc::report_style::measurements) or service->offers(llc::report_style::information_copy))) {
       // A function that serves no style is not announced.
       logger.warning("E2SM-LLC is enabled but this node has no source for its reports. The service model is left out");
       e2ap_cfg.e2sm_llc_enabled = false;

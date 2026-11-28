@@ -221,7 +221,7 @@ private:
 
 bool readable_file(const std::string& path)
 {
-  struct stat info {};
+  struct stat info{};
   return not path.empty() and ::stat(path.c_str(), &info) == 0 and S_ISREG(info.st_mode);
 }
 

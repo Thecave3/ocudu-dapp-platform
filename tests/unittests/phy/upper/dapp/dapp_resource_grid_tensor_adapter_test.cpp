@@ -1,5 +1,8 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
+// SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 // SPDX-License-Identifier: BSD-3-Clause-Clear
+// SPDX-License-Identifier: BSD-3-Clause-Open-MPI
+// Portions of this file may implement 3GPP specifications, which may be subject to additional licensing requirements.
 
 #include "../../support/resource_grid_test_doubles.h"
 #include "ocudu/dapp/runtime/abi_validation.h"
@@ -265,8 +268,12 @@ TEST(dapp_resource_grid_tensor_adapter, real_cuda_visible_grid_stages_owned_snap
 
   // 1. Managed placement (GB10/GH200): real UL grid stages an owned cudaMalloc snapshot with ready event.
   {
-    auto managed_factory = create_phy_acceleration_resource_grid_factory(
-        fallback, phy_acceleration_resource_grid_direction::uplink, true, 0, phy_acceleration_resource_grid_memory_mode::managed);
+    auto managed_factory =
+        create_phy_acceleration_resource_grid_factory(fallback,
+                                                      phy_acceleration_resource_grid_direction::uplink,
+                                                      true,
+                                                      0,
+                                                      phy_acceleration_resource_grid_memory_mode::managed);
     ASSERT_NE(managed_factory, nullptr);
     auto grid = managed_factory->create(nof_ports, nof_symbols, nof_subc);
     ASSERT_NE(grid, nullptr);
@@ -309,8 +316,12 @@ TEST(dapp_resource_grid_tensor_adapter, real_cuda_visible_grid_stages_owned_snap
   // 2. Pinned placement (discrete PCIe): host tensor view borrows the pinned buffer zero-copy, while
   //    accelerator-device lease cleanly reports unsupported (never exposes a live host pointer as device memory).
   {
-    auto pinned_factory = create_phy_acceleration_resource_grid_factory(
-        fallback, phy_acceleration_resource_grid_direction::uplink, true, 0, phy_acceleration_resource_grid_memory_mode::pinned);
+    auto pinned_factory =
+        create_phy_acceleration_resource_grid_factory(fallback,
+                                                      phy_acceleration_resource_grid_direction::uplink,
+                                                      true,
+                                                      0,
+                                                      phy_acceleration_resource_grid_memory_mode::pinned);
     ASSERT_NE(pinned_factory, nullptr);
     auto grid = pinned_factory->create(nof_ports, nof_symbols, nof_subc);
     ASSERT_NE(grid, nullptr);

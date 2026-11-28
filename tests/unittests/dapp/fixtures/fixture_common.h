@@ -1,5 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
+// SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 // SPDX-License-Identifier: BSD-3-Clause-Clear
+// SPDX-License-Identifier: BSD-3-Clause-Open-MPI
 
 #pragma once
 
@@ -50,10 +52,10 @@ struct fixture_control {
   std::atomic<bool>                 publish_prb_avoidance{};
   std::atomic<bool>                 publish_srs_preview{};
   /// The SRS preview keeps a finite noise-corrected power when the noise is not measured, which a host refuses.
-  std::atomic<bool>                 srs_preview_corrects_unmeasured_noise{};
-  std::atomic<bool>                 throw_after_prepared_output{};
-  std::atomic<uint64_t>             monotonic_ns{1};
-  ocudu_dapp_host_api_v1            host_api{};
+  std::atomic<bool>      srs_preview_corrects_unmeasured_noise{};
+  std::atomic<bool>      throw_after_prepared_output{};
+  std::atomic<uint64_t>  monotonic_ns{1};
+  ocudu_dapp_host_api_v1 host_api{};
   /// Receiver completion: statuses and readiness that the completion callbacks of the receiver fixture report.
   std::atomic<ocudu_dapp_status_v1> receiver_inspect_status{OCUDU_DAPP_OK_V1};
   std::atomic<ocudu_dapp_status_v1> receiver_release_status{OCUDU_DAPP_OK_V1};

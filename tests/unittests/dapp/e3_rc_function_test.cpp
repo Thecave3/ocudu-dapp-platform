@@ -1,5 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
+// SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 // SPDX-License-Identifier: BSD-3-Clause-Clear
+// SPDX-License-Identifier: BSD-3-Clause-Open-MPI
 
 #include "fixtures/e3_test_peer.h"
 #include "fixtures/sctp_support.h"
@@ -383,11 +385,11 @@ TEST(dapp_e3_rc_function, e3_and_other_submitters_share_the_one_mailbox_of_the_c
   }
   // E2, without a target: 15 RBs for good, from the next slot.
   slot_actuation reconfiguration;
-  reconfiguration.request_id                          = 1;
-  reconfiguration.kind                                = slot_actuation_kind::slice_allocation;
-  reconfiguration.slice_allocation.nof_slices         = 1;
-  reconfiguration.slice_allocation.slices[0]          = b.cell.slices[0];
-  reconfiguration.slice_allocation.slices[0].max_rbs  = 15;
+  reconfiguration.request_id                         = 1;
+  reconfiguration.kind                               = slot_actuation_kind::slice_allocation;
+  reconfiguration.slice_allocation.nof_slices        = 1;
+  reconfiguration.slice_allocation.slices[0]         = b.cell.slices[0];
+  reconfiguration.slice_allocation.slices[0].max_rbs = 15;
   ASSERT_EQ(control->submit(du, reconfiguration).status, slot_submit_status::queued);
   for (unsigned i = 8; i != 40; ++i) {
     b.cell.run_slot();

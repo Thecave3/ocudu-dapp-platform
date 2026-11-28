@@ -1,5 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
+// SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 // SPDX-License-Identifier: BSD-3-Clause-Clear
+// SPDX-License-Identifier: BSD-3-Clause-Open-MPI
 
 #pragma once
 
@@ -70,8 +72,8 @@ struct class_c_srs_view {
   float               rsrp_db{};
   float               epre_db{};
   /// Delay that the host measured, or \c class_c_srs_ta_not_measured.
-  int32_t             timing_advance_ns{};
-  int32_t             cfo_hz{};
+  int32_t timing_advance_ns{};
+  int32_t cfo_hz{};
   /// C-RNTI of the sounding UE. Zero: not attributed.
   uint16_t rnti{};
 };
@@ -80,7 +82,7 @@ struct class_c_srs_view {
 bool read_class_c_spectrum(ocudu::span<const uint8_t> buffer, class_c_spectrum_view& view) noexcept;
 
 /// Reads a valid SRS channel publication. Returns false for any other buffer.
-bool           read_class_c_srs(ocudu::span<const uint8_t> buffer, class_c_srs_view& view) noexcept;
-const char*    to_string(metadata_error error) noexcept;
+bool        read_class_c_srs(ocudu::span<const uint8_t> buffer, class_c_srs_view& view) noexcept;
+const char* to_string(metadata_error error) noexcept;
 
 } // namespace ocudu::dapp::ipc

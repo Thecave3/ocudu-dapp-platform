@@ -1070,8 +1070,8 @@ private:
     ocudulog::fetch_basic_logger("PHY").warning(
         "CUDA-visible resource grid read served from its host shadow, not from the grid ({} reads so far): the data is "
         "blank where the grid has content. Host access failed: {}.",
-               count,
-               describe_host_access_failure());
+        count,
+        describe_host_access_failure());
   }
 
   bool allocate_host_pinned() const
@@ -1558,22 +1558,22 @@ private:
     const uint64_t prefetch = st.device_prefetches.exchange(0, std::memory_order_relaxed);
     ocudulog::fetch_basic_logger("PHY").info(
         "CUDA-visible grid stats/s: host reads {} (mirror {}, live {}, failed {}) wait avg {:.1f} us max {:.1f} us, "
-               "{} > 100 us, {} > 1 ms; device mappings {} (mirrored regions {}, device prefetches {}) lock wait avg "
+        "{} > 100 us, {} > 1 ms; device mappings {} (mirrored regions {}, device prefetches {}) lock wait avg "
         "{:.1f} us max {:.1f} us, {} > 100 us",
-               reads,
-               mirror,
-               live,
-               failed,
-               reads != 0 ? static_cast<double>(total_ns) / reads / 1000.0 : 0.0,
-               static_cast<double>(max_ns) / 1000.0,
-               n100us,
-               n1ms,
-               prepares,
-               mirrored,
-               prefetch,
-               prepares != 0 ? static_cast<double>(p_ns) / prepares / 1000.0 : 0.0,
-               static_cast<double>(p_max_ns) / 1000.0,
-               p_100us);
+        reads,
+        mirror,
+        live,
+        failed,
+        reads != 0 ? static_cast<double>(total_ns) / reads / 1000.0 : 0.0,
+        static_cast<double>(max_ns) / 1000.0,
+        n100us,
+        n1ms,
+        prepares,
+        mirrored,
+        prefetch,
+        prepares != 0 ? static_cast<double>(p_ns) / prepares / 1000.0 : 0.0,
+        static_cast<double>(p_max_ns) / 1000.0,
+        p_100us);
   }
 
   void*                                      mirror_host = nullptr;
@@ -1778,7 +1778,7 @@ private:
         !synchronize_owned_snapshot_overwrite_locked(next)) {
       return nullptr;
     }
-    owned_snapshot_writing = next;
+    owned_snapshot_writing          = next;
     owned_snapshot_generation[next] = snapshot_generation_of_current_writes();
     return owned_snapshot[next];
   }
@@ -1981,16 +1981,16 @@ private:
     unsigned snapshot_index;
   };
 
-  mutable void*                                  owned_snapshot[owned_snapshot_ring]{};
-  mutable void*                                  owned_snapshot_ready[owned_snapshot_ring]{};
-  mutable void*                                  host_pinned[owned_snapshot_ring]{};
-  mutable void*                                  host_pinned_dev[owned_snapshot_ring]{};
-  mutable void*                                  host_pinned_ready[owned_snapshot_ring]{};
-  mutable bool                                   host_pinned_enqueued[owned_snapshot_ring]{};
-  mutable unsigned                               owned_snapshot_index{0};
-  mutable unsigned                               owned_snapshot_writing{0};
-  mutable bool                                   owned_snapshot_ready_ok{false};
-  mutable bool                                   owned_snapshot_pusch_compatible{false};
+  mutable void*    owned_snapshot[owned_snapshot_ring]{};
+  mutable void*    owned_snapshot_ready[owned_snapshot_ring]{};
+  mutable void*    host_pinned[owned_snapshot_ring]{};
+  mutable void*    host_pinned_dev[owned_snapshot_ring]{};
+  mutable void*    host_pinned_ready[owned_snapshot_ring]{};
+  mutable bool     host_pinned_enqueued[owned_snapshot_ring]{};
+  mutable unsigned owned_snapshot_index{0};
+  mutable unsigned owned_snapshot_writing{0};
+  mutable bool     owned_snapshot_ready_ok{false};
+  mutable bool     owned_snapshot_pusch_compatible{false};
   /// Grid write count at which each snapshot was taken (see note_grid_written()).
   mutable uint64_t owned_snapshot_generation[owned_snapshot_ring]{};
   /// Number of writes to the grid: host writes, device producers and clears.

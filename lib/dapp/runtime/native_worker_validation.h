@@ -1,8 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
+// SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 // SPDX-License-Identifier: BSD-3-Clause-Clear
-//
-// Host-side Class-A/B/C input validation helpers used by native_worker.
-// Internal to lib/dapp: not part of the public runtime ABI.
+// SPDX-License-Identifier: BSD-3-Clause-Open-MPI
 
 #pragma once
 
@@ -31,8 +30,9 @@ bool valid_input_tensor(const ocudu_dapp_tensor_view_v1& tensor) noexcept;
 bool valid_output_tensor(const ocudu_dapp_tensor_view_v1& tensor) noexcept;
 bool valid_ul_resource_plan(const ocudu_dapp_ul_resource_plan_v1& plan) noexcept;
 bool spectrum_plan_generation(const ocudu_dapp_spectrum_input_v1& input, uint64_t& generation) noexcept;
-bool srs_source_metadata(const ocudu_dapp_srs_isac_input_v1& input, uint32_t& resource_id,
-                         uint32_t& config_id) noexcept;
+bool srs_source_metadata(const ocudu_dapp_srs_isac_input_v1& input,
+                         uint32_t&                           resource_id,
+                         uint32_t&                           config_id) noexcept;
 bool valid_scheduler_interference(const ocudu_dapp_scheduler_input_v1& input) noexcept;
 bool valid_scheduler_free_vrb(const ocudu_dapp_scheduler_input_v1& input) noexcept;
 bool valid_interface_callback(const ocudu_dapp_interface_descriptor_v1& descriptor) noexcept;
@@ -82,7 +82,7 @@ bool valid_pucch_detector_output(const ocudu_dapp_pucch_detector_input_v1&  inpu
 
 class_a_fallback_reason status_reason(ocudu_dapp_status_v1 status) noexcept;
 
-uint64_t                         steady_now_ns() noexcept;
-const ocudu_dapp_worker_api_v1*  get_worker_api(const ocudu_dapp_interface_descriptor_v1& descriptor) noexcept;
+uint64_t                        steady_now_ns() noexcept;
+const ocudu_dapp_worker_api_v1* get_worker_api(const ocudu_dapp_interface_descriptor_v1& descriptor) noexcept;
 
 } // namespace ocudu::dapp::native_worker_detail

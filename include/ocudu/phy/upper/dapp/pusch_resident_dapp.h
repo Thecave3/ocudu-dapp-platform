@@ -1,5 +1,8 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
+// SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 // SPDX-License-Identifier: BSD-3-Clause-Clear
+// SPDX-License-Identifier: BSD-3-Clause-Open-MPI
+// Portions of this file may implement 3GPP specifications, which may be subject to additional licensing requirements.
 
 #pragma once
 
@@ -50,7 +53,7 @@ public:
   /// accounting then use the instance on that route.
   virtual void select_route(const dapp::pusch_route& /*route*/) noexcept {}
 
-  virtual pusch_resident_dapp_mode       mode() const noexcept = 0;
+  virtual pusch_resident_dapp_mode mode() const noexcept = 0;
   /// Host admission may reject a grant before invoking the module. Account it
   /// through the same bounded host counters as adapter preflight failures.
   virtual void report_fallback(pusch_resident_dapp_mode, dapp::class_a_fallback_reason) noexcept {}
@@ -59,7 +62,7 @@ public:
   /// conventional CUDA receiver, with exactly one accounted admission skip.
   /// This is not module invocation and must not increment invocation counters.
   pusch_resident_dapp_mode mode_with_pilot_admission(bool common_feedback_required,
-                                                   bool pilot_profile_supported) noexcept
+                                                     bool pilot_profile_supported) noexcept
   {
     const auto selected = mode();
     if (selected == pusch_resident_dapp_mode::receiver && common_feedback_required && !pilot_profile_supported) {

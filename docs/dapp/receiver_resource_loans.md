@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc. -->
+<!-- SPDX-License-Identifier: BSD-3-Clause-Clear -->
+
 # Host resource loans for deferred full receivers
 
 Keeping an uplink slot alive does not by itself keep a PUSCH demodulator

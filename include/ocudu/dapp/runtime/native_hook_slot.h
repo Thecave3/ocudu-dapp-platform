@@ -1,5 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
+// SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 // SPDX-License-Identifier: BSD-3-Clause-Clear
+// SPDX-License-Identifier: BSD-3-Clause-Open-MPI
 
 #pragma once
 
@@ -52,9 +54,9 @@ public:
   /// Retains the exact issuing worker before releasing publication protection.
   /// owner must be empty and remains set for any nonempty ticket, even on an uncertain enqueue error.
   native_invocation_result invoke_receiver_deferred(const ocudu_dapp_receiver_input_v1& input,
-                                                     ocudu_dapp_receiver_output_v1& output,
-                                                     native_receiver_ticket& ticket,
-                                                     std::shared_ptr<native_worker>& owner) noexcept;
+                                                    ocudu_dapp_receiver_output_v1&      output,
+                                                    native_receiver_ticket&             ticket,
+                                                    std::shared_ptr<native_worker>&     owner) noexcept;
   native_invocation_result invoke(const ocudu_dapp_scheduler_input_v1& input,
                                   ocudu_dapp_scheduler_output_v1&      output) noexcept;
   void report_failure(const ocudu_dapp_invocation_v1& invocation, ocudu_dapp_status_v1 status) noexcept;
@@ -78,7 +80,7 @@ private:
   public:
     explicit reader_guard(native_hook_slot& owner_) noexcept;
     ~reader_guard();
-    native_worker* get() const noexcept;
+    native_worker*                 get() const noexcept;
     std::shared_ptr<native_worker> retain() const noexcept;
 
   private:

@@ -140,8 +140,8 @@ private:
   /// Creates the Lower Layers Control core over the plane and the seams, and subscribes to its reports.
   void subscribe_llc()
   {
-    const char*    grid  = std::getenv("OCUDU_BENCH_LLC_EVERY_SLOTS");
-    const uint32_t every = grid != nullptr ? static_cast<uint32_t>(std::strtoul(grid, nullptr, 10)) : 20U;
+    const char*         grid  = std::getenv("OCUDU_BENCH_LLC_EVERY_SLOTS");
+    const uint32_t      every = grid != nullptr ? static_cast<uint32_t>(std::strtoul(grid, nullptr, 10)) : 20U;
     llc::service_config config;
     config.slot_control = plane;
     config.seams        = worker;
@@ -151,10 +151,10 @@ private:
     // E2SM-LLC-EventTrigger format 2 with a period of 10 ms, E2SM-LLC-ActionDefinition format 2 for the DL RLC buffer
     // status, the DL HARQ statistics and the slot time stamp; E2SM-LLC-EventTrigger format 1 for the CSI of any UE and
     // E2SM-LLC-ActionDefinition format 1 for its copy. The octets are those of tests/unittests/e2/e2sm_llc_golden.inc.
-    static const uint8_t periodic_trigger[] = {0x20, 0x00, 0x09};
-    static const uint8_t measurements[]     = {0x00, 0x01, 0x02, 0x40, 0x00, 0x02, 0x02, 0x30};
-    static const uint8_t csi_trigger[]      = {0x00, 0x00, 0x00, 0x00, 0x40};
-    static const uint8_t csi_copy[]         = {0x00, 0x01, 0x01, 0x08};
+    static const uint8_t      periodic_trigger[] = {0x20, 0x00, 0x09};
+    static const uint8_t      measurements[]     = {0x00, 0x01, 0x02, 0x40, 0x00, 0x02, 0x02, 0x30};
+    static const uint8_t      csi_trigger[]      = {0x00, 0x00, 0x00, 0x00, 0x40};
+    static const uint8_t      csi_copy[]         = {0x00, 0x01, 0x01, 0x08};
     llc::subscription_request periodic;
     periodic.event_trigger     = periodic_trigger;
     periodic.action_definition = measurements;
@@ -172,17 +172,17 @@ private:
     }
   }
 
-  bool                                             all = false;
-  bool                                             kpm = false;
+  bool all = false;
+  bool kpm = false;
   /// Whether a tap counts the records of armed seams.
   bool tapped = false;
   /// Level of the reader of the slot snapshot of cell 0 that the observation adds, besides that of \c all.
-  std::optional<slot_snapshot_detail>              reader;
-  counting_tap                                     tap;
-  std::shared_ptr<seams::seam_drain_worker>        worker;
-  ue_ids                                           llc_ue_ids;
-  counting_sink                                    llc_sink;
-  std::shared_ptr<llc::llc_service>                llc_core;
+  std::optional<slot_snapshot_detail>             reader;
+  counting_tap                                    tap;
+  std::shared_ptr<seams::seam_drain_worker>       worker;
+  ue_ids                                          llc_ue_ids;
+  counting_sink                                   llc_sink;
+  std::shared_ptr<llc::llc_service>               llc_core;
   std::vector<std::unique_ptr<llc::subscription>> llc_subscriptions;
 };
 

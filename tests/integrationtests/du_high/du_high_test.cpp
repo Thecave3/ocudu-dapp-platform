@@ -667,7 +667,7 @@ public:
 protected:
   plmn_identity plmn_id;
   /// Single Network Slice Selection Assistance Information (S-NSSAI).
-  s_nssai_t s_nssai;
+  s_nssai_t                                            s_nssai;
   odu::du_slice_policy_store                           slice_policy_store;
   std::shared_ptr<ran_functions::slice_policy_service> slice_policy;
 };

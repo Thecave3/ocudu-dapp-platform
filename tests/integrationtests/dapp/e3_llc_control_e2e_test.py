@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
+
 # SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
+# SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 # SPDX-License-Identifier: BSD-3-Clause-Clear
+# SPDX-License-Identifier: BSD-3-Clause-Open-MPI
 
 """The CONTROL services of E3SM-LLC against a real DU: the scheduler, MAC and RLC adapter of ``odu`` with the
 dummy RU in real time and a test-mode UE whose DL traffic is that of a data radio bearer.

@@ -1,5 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
+// SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 // SPDX-License-Identifier: BSD-3-Clause-Clear
+// SPDX-License-Identifier: BSD-3-Clause-Open-MPI
 
 #include "ocudu/dapp/runtime/native_hook_point.h"
 #include "ocudu/dapp/runtime/native_instance.h"
@@ -96,8 +98,8 @@ ocudu_dapp_status_v1 native_hook_point::stage_locked(native_instance&           
     workers.push_back(std::move(created.worker));
   }
 
-  const uint32_t backend = workers.front()->backend_id();
-  const bool receiver_completion = workers.front()->receiver_completion_required();
+  const uint32_t backend             = workers.front()->backend_id();
+  const bool     receiver_completion = workers.front()->receiver_completion_required();
   const uint32_t profile_flags       = workers.front()->profile_flags();
   if (std::any_of(workers.begin(), workers.end(), [backend, receiver_completion, profile_flags](const auto& worker) {
         return worker->backend_id() != backend || worker->receiver_completion_required() != receiver_completion ||
@@ -189,7 +191,8 @@ bool native_hook_point::active() const noexcept
 bool native_hook_point::set_control_context(uint32_t lane, std::shared_ptr<native_control_context> context) noexcept
 {
   std::lock_guard<std::mutex> lock(control_mutex);
-  if (!context || !context->identity() || lane >= control_contexts.size() || activation || draining || control_contexts[lane])
+  if (!context || !context->identity() || lane >= control_contexts.size() || activation || draining ||
+      control_contexts[lane])
     return false;
   control_contexts[lane] = std::move(context);
   return true;
@@ -257,11 +260,14 @@ native_invocation_result native_hook_point::invoke(uint32_t                     
   return dispatch(lane, [&](native_hook_slot& slot) { return slot.invoke(input, output); });
 }
 
-native_invocation_result native_hook_point::invoke_receiver_deferred(
-    uint32_t lane, const ocudu_dapp_receiver_input_v1& input, ocudu_dapp_receiver_output_v1& output,
-    native_receiver_ticket& ticket, std::shared_ptr<native_worker>& owner) noexcept
+native_invocation_result native_hook_point::invoke_receiver_deferred(uint32_t                            lane,
+                                                                     const ocudu_dapp_receiver_input_v1& input,
+                                                                     ocudu_dapp_receiver_output_v1&      output,
+                                                                     native_receiver_ticket&             ticket,
+                                                                     std::shared_ptr<native_worker>&     owner) noexcept
 {
-  return dispatch(lane, [&](native_hook_slot& slot) { return slot.invoke_receiver_deferred(input, output, ticket, owner); });
+  return dispatch(lane,
+                  [&](native_hook_slot& slot) { return slot.invoke_receiver_deferred(input, output, ticket, owner); });
 }
 
 void native_hook_point::report_failure(uint32_t                        lane,

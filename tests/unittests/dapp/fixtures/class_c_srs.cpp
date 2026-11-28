@@ -1,5 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
+// SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 // SPDX-License-Identifier: BSD-3-Clause-Clear
+// SPDX-License-Identifier: BSD-3-Clause-Open-MPI
 
 #include "fixture_common.h"
 #include "ocudu/dapp/use_cases/v1/srs_isac.h"
@@ -81,10 +83,10 @@ ocudu_dapp_status_v1 publish(void* context, const ocudu_dapp_srs_isac_input_v1* 
               !worker->control->srs_preview_corrects_unmeasured_noise.load(std::memory_order_relaxed)
           ? std::numeric_limits<float>::quiet_NaN()
           : 1.75F;
-  output.peak_cir_power          = 1.0F;
-  output.noise_variance          = metadata->noise_variance;
-  output.tap_power[0]            = 0.25F;
-  output.tap_power[1]            = 1.0F;
+  output.peak_cir_power = 1.0F;
+  output.noise_variance = metadata->noise_variance;
+  output.tap_power[0]   = 0.25F;
+  output.tap_power[1]   = 1.0F;
   return host.publish_prepared(host.host_context,
                                OCUDU_DAPP_SRS_ISAC_OUTPUT_CIR_PREVIEW_V1,
                                OCUDU_DAPP_REPORT_SRS_CIR_PREVIEW_V1,

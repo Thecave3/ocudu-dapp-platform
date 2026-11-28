@@ -74,24 +74,24 @@ void to_json(nlohmann::json& json, const scheduler_ue_metrics& metrics)
                             : 0.0f;
   json["srs_ta_ns"] =
       (metrics.srs_ta_stats.get_nof_observations() > 0) ? std::optional{metrics.srs_ta_stats.get_mean() * 1e9} : 0.0f;
-  json["ul_mcs"]                       = metrics.ul_mcs.value();
-  json["ul_nof_prbs"]                  = metrics.tot_pusch_prbs_used;
-  json["ul_brate"]                     = metrics.ul_brate_kbps * 1e3;
-  json["ul_nof_ok"]                    = metrics.ul_nof_ok;
-  json["ul_nof_nok"]                   = metrics.ul_nof_nok;
-  json["report_period_ms"]             = metrics.report_period.count();
-  json["report_sequence"]              = metrics.report_sequence;
-  json["ul_mac_delivered_bytes"]       = metrics.ul_mac_delivered_bytes;
-  json["ul_prb_symbols"]               = metrics.ul_prb_symbols;
-  json["ul_retx_prb_symbols"]          = metrics.ul_retx_prb_symbols;
-  json["ul_first_tx_ok"]               = metrics.ul_first_tx_ok;
-  json["ul_first_tx_nok"]              = metrics.ul_first_tx_nok;
-  json["ul_retx_ok"]                   = metrics.ul_retx_ok;
-  json["ul_retx_nok"]                  = metrics.ul_retx_nok;
-  json["ul_olla_eligible_ok"]          = metrics.ul_olla_eligible_ok;
-  json["ul_olla_eligible_nok"]         = metrics.ul_olla_eligible_nok;
-  json["ul_olla_skipped"]              = metrics.ul_olla_skipped;
-  json["dl_olla_offset_db"]            = metrics.last_dl_olla;
+  json["ul_mcs"]                 = metrics.ul_mcs.value();
+  json["ul_nof_prbs"]            = metrics.tot_pusch_prbs_used;
+  json["ul_brate"]               = metrics.ul_brate_kbps * 1e3;
+  json["ul_nof_ok"]              = metrics.ul_nof_ok;
+  json["ul_nof_nok"]             = metrics.ul_nof_nok;
+  json["report_period_ms"]       = metrics.report_period.count();
+  json["report_sequence"]        = metrics.report_sequence;
+  json["ul_mac_delivered_bytes"] = metrics.ul_mac_delivered_bytes;
+  json["ul_prb_symbols"]         = metrics.ul_prb_symbols;
+  json["ul_retx_prb_symbols"]    = metrics.ul_retx_prb_symbols;
+  json["ul_first_tx_ok"]         = metrics.ul_first_tx_ok;
+  json["ul_first_tx_nok"]        = metrics.ul_first_tx_nok;
+  json["ul_retx_ok"]             = metrics.ul_retx_ok;
+  json["ul_retx_nok"]            = metrics.ul_retx_nok;
+  json["ul_olla_eligible_ok"]    = metrics.ul_olla_eligible_ok;
+  json["ul_olla_eligible_nok"]   = metrics.ul_olla_eligible_nok;
+  json["ul_olla_skipped"]        = metrics.ul_olla_skipped;
+  json["dl_olla_offset_db"]      = metrics.last_dl_olla;
   json["ul_olla_offset_db"] =
       metrics.ul_link_adaptation ? std::optional<float>{metrics.ul_link_adaptation->offset_db} : metrics.last_ul_olla;
   if (metrics.ul_link_adaptation) {
@@ -102,7 +102,7 @@ void to_json(nlohmann::json& json, const scheduler_ue_metrics& metrics)
     json["ul_olla_at_lower_limit"] = feedback.olla_enabled && feedback.offset_db <= -feedback.max_offset_db;
     json["ul_olla_at_upper_limit"] = feedback.olla_enabled && feedback.offset_db >= feedback.max_offset_db;
   }
-  json["last_phr"]                     = metrics.last_phr.has_value() ? metrics.last_phr : 0;
+  json["last_phr"] = metrics.last_phr.has_value() ? metrics.last_phr : 0;
   if (metrics.phr_stats.get_nof_observations() > 0) {
     json["phr_avg_db"] = metrics.phr_stats.get_mean();
     json["phr_min_db"] = metrics.phr_stats.get_min();

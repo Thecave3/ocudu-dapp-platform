@@ -1,5 +1,8 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
+// SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 // SPDX-License-Identifier: BSD-3-Clause-Clear
+// SPDX-License-Identifier: BSD-3-Clause-Open-MPI
+// Portions of this file may implement 3GPP specifications, which may be subject to additional licensing requirements.
 
 #pragma once
 
@@ -303,16 +306,16 @@ struct dapp_service_config {
   /// Hook points per Class-A PUSCH hook (channel estimator, equalizer, receiver) for per-UE routing
   /// (1 to 8). One keeps the single-owner topology; more lets that many instances of one hook stay
   /// active at once, each serving the UEs the E3 route table sends it.
-  unsigned                                  pusch_route_slots{1};
-  uint32_t                                  nof_srs_lanes{};
+  unsigned pusch_route_slots{1};
+  uint32_t nof_srs_lanes{};
   /// Lanes of the Class-A PRACH detector hook: the PRACH executor concurrency.
-  uint32_t                                  nof_prach_lanes{1};
+  uint32_t nof_prach_lanes{1};
   /// Lanes of the Class-A PUCCH detector hook: the PUCCH executor concurrency.
-  uint32_t                                  nof_pucch_lanes{1};
-  uint32_t                                  nof_scheduler_lanes{};
-  uint32_t                                  max_scheduler_ul_prbs_avoided{};
-  std::chrono::nanoseconds                  scheduler_deadline{std::chrono::microseconds(100)};
-  bool                                      scheduler_evaluation_only{};
+  uint32_t                 nof_pucch_lanes{1};
+  uint32_t                 nof_scheduler_lanes{};
+  uint32_t                 max_scheduler_ul_prbs_avoided{};
+  std::chrono::nanoseconds scheduler_deadline{std::chrono::microseconds(100)};
+  bool                     scheduler_evaluation_only{};
   /// Class-B output authorities (default off except avoid budget above).
   bool scheduler_allow_mcs{false};
   bool scheduler_allow_prb_limits{false};
@@ -334,10 +337,10 @@ struct dapp_service_config {
   std::shared_ptr<dapp::e3::ran_control_handler> ran_control;
   /// Slot control plane of the DU scheduler, shared with the E3AP endpoint. Set by the application when
   /// \c e3ap_sctp is configured.
-  std::shared_ptr<slot_control_plane>            slot_control;
+  std::shared_ptr<slot_control_plane> slot_control;
   /// Core of the Lower Layers Control RAN function, shared with the E2 agent of the DU. Set by the application when
   /// \c e3ap_sctp is configured with \c llc, or when the E2 agent serves E2SM-LLC.
-  std::shared_ptr<llc::llc_service>              llc_service;
+  std::shared_ptr<llc::llc_service> llc_service;
   /// Core of the slice-level PRB quota of the DU, shared with its E2 agent and its operator commands. RAN function 15
   /// of the E3AP endpoint is its E3 adapter.
   std::shared_ptr<ran_functions::slice_policy_service> slice_policy;
@@ -349,14 +352,14 @@ struct dapp_service_config {
   std::shared_ptr<ran_functions::ran_function_core> rc_report_core;
   /// Worker that drains the seams, when the application created it for the Lower Layers Control core. The service
   /// creates its own otherwise.
-  std::shared_ptr<seams::seam_drain_worker>      seam_worker;
-  dapp_class_c_process_config                    class_c_process;
-  std::optional<dapp_portable_e3_data_config>    portable_e3_data;
-  dapp_quiet_reservation_config                  quiet_reservation;
-  std::optional<dapp_local_e3_config>            local_e3;
-  std::optional<dapp_e3ap_sctp_config>           e3ap_sctp;
-  dapp_telemetry_config                          telemetry;
-  std::optional<dapp_sensing_slots_config>       sensing_slots;
+  std::shared_ptr<seams::seam_drain_worker>   seam_worker;
+  dapp_class_c_process_config                 class_c_process;
+  std::optional<dapp_portable_e3_data_config> portable_e3_data;
+  dapp_quiet_reservation_config               quiet_reservation;
+  std::optional<dapp_local_e3_config>         local_e3;
+  std::optional<dapp_e3ap_sctp_config>        e3ap_sctp;
+  dapp_telemetry_config                       telemetry;
+  std::optional<dapp_sensing_slots_config>    sensing_slots;
 };
 
 class dapp_service;

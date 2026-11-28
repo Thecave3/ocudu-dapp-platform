@@ -1,5 +1,6 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 // SPDX-License-Identifier: BSD-3-Clause-Open-MPI
+// Portions of this file may implement 3GPP specifications, which may be subject to additional licensing requirements.
 
 #include "e2sm_kpm_l2_aggregator.h"
 #include <cstring>
@@ -17,10 +18,10 @@ kpm_l2_counters ocudu::operator-(const kpm_l2_counters& now, const kpm_l2_counte
   for (unsigned i = 0; i != d.dl_delay_hist.size(); ++i) {
     d.dl_delay_hist[i] = now.dl_delay_hist[i] - before.dl_delay_hist[i];
   }
-  d.ul_pdus         = now.ul_pdus - before.ul_pdus;
-  d.ul_sdus         = now.ul_sdus - before.ul_sdus;
-  d.ul_sdu_bytes    = now.ul_sdu_bytes - before.ul_sdu_bytes;
-  d.ul_lost_pdus    = now.ul_lost_pdus - before.ul_lost_pdus;
+  d.ul_pdus      = now.ul_pdus - before.ul_pdus;
+  d.ul_sdus      = now.ul_sdus - before.ul_sdus;
+  d.ul_sdu_bytes = now.ul_sdu_bytes - before.ul_sdu_bytes;
+  d.ul_lost_pdus = now.ul_lost_pdus - before.ul_lost_pdus;
   return d;
 }
 
@@ -47,7 +48,7 @@ e2sm_kpm_l2_aggregator::e2sm_kpm_l2_aggregator(std::shared_ptr<seams::seam_drain
   if (worker != nullptr) {
     // The bearers change at signalling rate; they need not be followed every poll period of the worker.
     identity_tap.tolerated_delay = bearer_identity_tolerated_delay;
-    const seams::seam_id ids[] = {seams::seam_id::bearer_identity};
+    const seams::seam_id ids[]   = {seams::seam_id::bearer_identity};
     worker->add_tap(identity_tap, ids);
   }
 }

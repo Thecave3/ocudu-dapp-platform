@@ -1,5 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
+// SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 // SPDX-License-Identifier: BSD-3-Clause-Clear
+// SPDX-License-Identifier: BSD-3-Clause-Open-MPI
 
 /// Layout of the shared-memory region used for by-reference E3AP delivery
 /// (E3-SharedRegion / E3-TensorDescriptor). The region is a sealed memory
@@ -29,11 +31,11 @@ extern "C" {
 #endif
 
 /// "OCE3SHM1" as a little-endian 64-bit integer.
-#define OCUDU_E3_SHARED_REGION_MAGIC_V1 UINT64_C(0x314D48533345434F)
+#define OCUDU_E3_SHARED_REGION_MAGIC_V1 UINT64_C(0x314d48533345434f)
 #define OCUDU_E3_SHARED_REGION_VERSION_V1 1u
 #define OCUDU_E3_SHARED_REGION_HEADER_BYTES_V1 64u
 #define OCUDU_E3_SHARED_ROW_HEADER_BYTES_V1 64u
-#define OCUDU_E3_SHARED_REGION_NO_ROW UINT64_C(0xFFFFFFFFFFFFFFFF)
+#define OCUDU_E3_SHARED_REGION_NO_ROW UINT64_C(0xffffffffffffffff)
 
 typedef struct {
   uint64_t magic;

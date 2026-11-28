@@ -510,10 +510,7 @@ public:
     ptr clone() const { return ptr{rc}; }
 
     /// Whether this live loan was issued by the specified pool, without changing its reference count.
-    bool belongs_to(const bounded_rc_object_pool& pool) const noexcept
-    {
-      return rc != nullptr && &rc->parent == &pool;
-    }
+    bool belongs_to(const bounded_rc_object_pool& pool) const noexcept { return rc != nullptr && &rc->parent == &pool; }
 
     bool operator==(const ptr& other) const { return rc == other.rc; }
     bool operator==(std::nullptr_t) const { return rc == nullptr; }

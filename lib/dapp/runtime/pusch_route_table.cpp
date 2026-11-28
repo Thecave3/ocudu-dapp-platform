@@ -1,5 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
+// SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 // SPDX-License-Identifier: BSD-3-Clause-Clear
+// SPDX-License-Identifier: BSD-3-Clause-Open-MPI
 
 #include "ocudu/dapp/runtime/pusch_route_table.h"
 #include "ocudu/dapp/use_cases/v1/channel_estimator.h"
@@ -15,7 +17,7 @@ using namespace ocudu::dapp;
 namespace {
 
 /// Highest C-RNTI (TS 38.321 Table 7.1-1); larger values are reserved and never carry PUSCH data.
-constexpr uint16_t max_c_rnti = 0xFFEFU;
+constexpr uint16_t max_c_rnti = 0xffefU;
 /// A reader holds a snapshot only for two binary searches; this bound only guards against a
 /// descheduled reader and is never reached in practice.
 constexpr auto reader_drain_timeout = std::chrono::seconds(1);

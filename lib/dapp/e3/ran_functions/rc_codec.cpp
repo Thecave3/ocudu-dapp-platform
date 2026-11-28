@@ -1,5 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
+// SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 // SPDX-License-Identifier: BSD-3-Clause-Clear
+// SPDX-License-Identifier: BSD-3-Clause-Open-MPI
 
 #include "ocudu/dapp/e3/e3sm_rc.h"
 
@@ -140,7 +142,8 @@ codec_result<e3rc_control_message> e3rc_codec::decode_control(span<const uint8_t
           for (int j = 0; j != members.count; ++j) {
             const auto* entry = members.array[j];
             if (entry == nullptr || entry->sNSSAI == nullptr || entry->plmnIdentity.size != 3 ||
-                entry->plmnIdentity.buf == nullptr || entry->sNSSAI->sST.size != 1 || entry->sNSSAI->sST.buf == nullptr ||
+                entry->plmnIdentity.buf == nullptr || entry->sNSSAI->sST.size != 1 ||
+                entry->sNSSAI->sST.buf == nullptr ||
                 (entry->sNSSAI->sD != nullptr && (entry->sNSSAI->sD->size != 3 || entry->sNSSAI->sD->buf == nullptr))) {
               throw std::runtime_error("invalid RRM policy member");
             }
@@ -149,12 +152,14 @@ codec_result<e3rc_control_message> e3rc_codec::decode_control(span<const uint8_t
             member.sst = entry->sNSSAI->sST.buf[0];
             if (entry->sNSSAI->sD != nullptr) {
               const uint8_t* sd = entry->sNSSAI->sD->buf;
-              member.sd = (static_cast<uint32_t>(sd[0]) << 16U) | (static_cast<uint32_t>(sd[1]) << 8U) | sd[2];
+              member.sd         = (static_cast<uint32_t>(sd[0]) << 16U) | (static_cast<uint32_t>(sd[1]) << 8U) | sd[2];
             }
             group.members.push_back(member);
           }
-          group.min_prb_policy_ratio = static_cast<uint8_t>(read_ranged(item->minPRBPolicyRatio, 0, 100, "minimum ratio"));
-          group.max_prb_policy_ratio = static_cast<uint8_t>(read_ranged(item->maxPRBPolicyRatio, 0, 100, "maximum ratio"));
+          group.min_prb_policy_ratio =
+              static_cast<uint8_t>(read_ranged(item->minPRBPolicyRatio, 0, 100, "minimum ratio"));
+          group.max_prb_policy_ratio =
+              static_cast<uint8_t>(read_ranged(item->maxPRBPolicyRatio, 0, 100, "maximum ratio"));
           group.dedicated_prb_policy_ratio =
               static_cast<uint8_t>(read_ranged(item->dedicatedPRBPolicyRatio, 0, 100, "dedicated ratio"));
           message.rrm_policy_ratio_list.push_back(std::move(group));
@@ -166,8 +171,8 @@ codec_result<e3rc_control_message> e3rc_codec::decode_control(span<const uint8_t
 codec_result<std::vector<uint8_t>> e3rc_codec::encode(const e3rc_control_outcome& outcome) noexcept
 {
   return encode_with<E3RC_ControlOutcome_t>(asn_DEF_E3RC_ControlOutcome, [&](E3RC_ControlOutcome_t& value) {
-    value.result = outcome.applied_partially ? E3RC_ControlOutcome__result_appliedPartially
-                                             : E3RC_ControlOutcome__result_applied;
+    value.result =
+        outcome.applied_partially ? E3RC_ControlOutcome__result_appliedPartially : E3RC_ControlOutcome__result_applied;
     set_u64(value.slotCount, outcome.slot_count);
   });
 }

@@ -484,8 +484,7 @@ void ue_scheduler_impl::cell_context::capture_slice_allocation(slice_allocation_
   }
 }
 
-void ue_scheduler_impl::cell_context::fill_lower_layers_snapshot(slot_point                  sl_tx,
-                                                                slot_lower_layers_snapshot& snapshot)
+void ue_scheduler_impl::cell_context::fill_lower_layers_snapshot(slot_point sl_tx, slot_lower_layers_snapshot& snapshot)
 {
   // The other cells of the group may be updating the UEs read below.
   std::unique_lock<std::mutex> lock(parent.cell_group_mutex, std::defer_lock);

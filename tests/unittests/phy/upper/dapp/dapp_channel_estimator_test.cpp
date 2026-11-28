@@ -1,5 +1,8 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
+// SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 // SPDX-License-Identifier: BSD-3-Clause-Clear
+// SPDX-License-Identifier: BSD-3-Clause-Open-MPI
+// Portions of this file may implement 3GPP specifications, which may be subject to additional licensing requirements.
 
 #include "../../support/resource_grid_test_doubles.h"
 #include "ocudu/dapp/runtime/native_hook_point.h"
@@ -266,8 +269,7 @@ TEST(dapp_channel_estimator, publishes_compact_metadata_and_commits_caller_owned
   EXPECT_EQ(target->pusch.start_subcarrier, 0U);
   EXPECT_EQ(target->pusch.nof_subcarriers, NOF_SUBCARRIERS_PER_RB);
   EXPECT_EQ(target->pusch.reserved[OCUDU_DAPP_PUSCH_RESERVED_SUBCARRIER_SPACING_HZ_V1], 30000U);
-  EXPECT_EQ(target->pusch.reserved[OCUDU_DAPP_PUSCH_RESERVED_GRID_NOF_SUBCARRIERS_V1],
-            NOF_SUBCARRIERS_PER_RB);
+  EXPECT_EQ(target->pusch.reserved[OCUDU_DAPP_PUSCH_RESERVED_GRID_NOF_SUBCARRIERS_V1], NOF_SUBCARRIERS_PER_RB);
   EXPECT_EQ(target->pusch.flags, 0U);
   EXPECT_EQ(target->dmrs.nof_pilots, 6U);
   EXPECT_EQ(target->dmrs.flags,

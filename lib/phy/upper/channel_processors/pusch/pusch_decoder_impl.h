@@ -224,7 +224,10 @@ public:
   }
 
   // See interface for the documentation.
-  void set_pre_join_callback(resident_completion_callback callback) override { pre_join_callback_ = std::move(callback); }
+  void set_pre_join_callback(resident_completion_callback callback) override
+  {
+    pre_join_callback_ = std::move(callback);
+  }
 #endif
 
 private:

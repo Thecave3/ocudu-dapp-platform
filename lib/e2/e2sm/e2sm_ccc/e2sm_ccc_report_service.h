@@ -1,5 +1,6 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 // SPDX-License-Identifier: BSD-3-Clause-Open-MPI
+// Portions of this file may implement 3GPP specifications, which may be subject to additional licensing requirements.
 
 /// \file
 /// \brief E2SM-CCC REPORT upon change: style 1 (node-level configuration) and style 2 (cell-level configuration).
@@ -108,9 +109,9 @@ e2sm_ccc_read_action_definition(const byte_buffer&                              
 /// \brief Builds the indication of changes of the configuration provider for a subscription, or nothing when the
 /// subscription does not ask for any of them.
 ///
-/// The message is RIC Indication Header format 1 (reason "upon change") and RIC Indication Message format 1 (node level)
-/// or 2 (cell level): per changed instance that the trigger names and the action asks for, the structure with the
-/// attributes that the action asks for, and the old values of a modification.
+/// The message is RIC Indication Header format 1 (reason "upon change") and RIC Indication Message format 1 (node
+/// level) or 2 (cell level): per changed instance that the trigger names and the action asks for, the structure with
+/// the attributes that the action asks for, and the old values of a modification.
 std::optional<std::pair<byte_buffer, byte_buffer>>
 e2sm_ccc_make_cfg_change_indication(const e2sm_ccc_report_request&          request,
                                     const std::vector<e2sm_ccc_cfg_change>& changes);
@@ -131,9 +132,10 @@ unsigned e2sm_ccc_ratio_of(unsigned rbs, uint16_t nof_prbs);
 /// \brief Returns the ratios of RB limits: those of the request that set them, or else those that give their RBs.
 ///
 /// A RIC that writes these ratios back over E2SM-CCC or E2SM-RC CONTROL sets the same RB limits.
-ran_functions::slice_policy_ratios e2sm_ccc_ratios_of(const rrm_policy_ratio_rb_limits&                        limits,
-                                                      const std::optional<ran_functions::slice_policy_ratios>& requested,
-                                                      uint16_t                                                 nof_prbs);
+ran_functions::slice_policy_ratios
+e2sm_ccc_ratios_of(const rrm_policy_ratio_rb_limits&                        limits,
+                   const std::optional<ran_functions::slice_policy_ratios>& requested,
+                   uint16_t                                                 nof_prbs);
 
 /// Returns the format of an event trigger definition, or nothing when it does not read.
 std::optional<asn1::e2sm_ccc::event_trigger_definition_format_c::types>

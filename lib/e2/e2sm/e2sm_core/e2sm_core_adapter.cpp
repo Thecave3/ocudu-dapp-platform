@@ -1,5 +1,6 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 // SPDX-License-Identifier: BSD-3-Clause-Open-MPI
+// Portions of this file may implement 3GPP specifications, which may be subject to additional licensing requirements.
 
 #include "ocudu/e2/e2sm/e2sm_core_adapter.h"
 #include "ocudu/support/async/manual_event.h"
@@ -81,8 +82,8 @@ public:
 
   e2sm_ric_control_request handle_packed_ric_control_request(const ric_ctrl_request_s& req) override
   {
-    e2sm_ric_control_request request     = {};
-    request.service_model                = e2sm_service_model_t::UNKNOWN_SM;
+    e2sm_ric_control_request request = {};
+    request.service_model            = e2sm_service_model_t::UNKNOWN_SM;
     // A core serves no INSERT: the RIC Control procedure refuses a control that carries a RIC Call Process ID before it
     // gets here.
     request.ric_call_process_id_present  = false;
@@ -280,8 +281,8 @@ private:
   std::shared_ptr<shared_state>           shared;
   std::unique_ptr<e2sm_indication_sender> sender;
   /// Delivery by reference of the sender, or nullptr.
-  e2sm_bulk_delivery*                     bulk = nullptr;
-  std::unique_ptr<subscription>           core_subscription;
+  e2sm_bulk_delivery*           bulk = nullptr;
+  std::unique_ptr<subscription> core_subscription;
 };
 
 /// Control service that hands the octets of every RIC Control Request of the function to the core.

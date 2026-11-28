@@ -1,5 +1,6 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 // SPDX-License-Identifier: BSD-3-Clause-Open-MPI
+// Portions of this file may implement 3GPP specifications, which may be subject to additional licensing requirements.
 
 /// \file
 /// \brief Slot-granularity source of the E2SM-KPM measurements of a DU: PRB usage and transport block counts from the
@@ -146,9 +147,9 @@ private:
   kpm_slot_counters              counters;
   bool                           following = false;
   /// Whether the slices of the snapshots are counted.
-  bool                           count_slices = false;
-  std::condition_variable        wake;
-  std::thread                    follower;
+  bool                    count_slices = false;
+  std::condition_variable wake;
+  std::thread             follower;
 };
 
 } // namespace ocudu

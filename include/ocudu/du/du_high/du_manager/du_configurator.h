@@ -255,8 +255,8 @@ public:
   /// down bars it and admits no new UE, and locks it once its last UE is gone; unlocking starts it. The DU states the
   /// service state of the cell to the gNB-CU in a gNB-DU Configuration Update. The default does not support it.
   /// \param[in] continuation_exec Task executor to which the procedure moves once it is complete.
-  virtual async_task<du_cell_admin_state_response> handle_cell_admin_state_request(const du_cell_admin_state_request& req,
-                                                                                   task_executor& continuation_exec)
+  virtual async_task<du_cell_admin_state_response>
+  handle_cell_admin_state_request(const du_cell_admin_state_request& req, task_executor& continuation_exec)
   {
     return launch_async([](coro_context<async_task<du_cell_admin_state_response>>& ctx) {
       CORO_BEGIN(ctx);

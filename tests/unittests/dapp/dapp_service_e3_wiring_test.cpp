@@ -1,5 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
+// SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 // SPDX-License-Identifier: BSD-3-Clause-Clear
+// SPDX-License-Identifier: BSD-3-Clause-Open-MPI
 
 #include "apps/services/dapp/dapp_service.h"
 #include "fixtures/e3_test_peer.h"
@@ -250,9 +252,9 @@ TEST(dapp_service_e3_wiring, a_dapp_reads_the_scheduler_plane_that_the_applicati
   temporary_endpoint local;
   auto               plane  = create_slot_control_plane();
   auto               config = service_config(local);
-  config.e3ap_sctp    = endpoint();
-  config.slot_control = plane;
-  auto created        = dapp_service::create(std::move(config));
+  config.e3ap_sctp          = endpoint();
+  config.slot_control       = plane;
+  auto created              = dapp_service::create(std::move(config));
   ASSERT_TRUE(created) << created.detail;
   // The scheduler of the DU would drive the plane; a synthetic cell does it here.
   synthetic_slot_cell cell(*plane, to_du_cell_index(0), slot_point{1, 10, 0});

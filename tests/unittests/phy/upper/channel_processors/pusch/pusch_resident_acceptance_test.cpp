@@ -1,5 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
+// SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 // SPDX-License-Identifier: BSD-3-Clause-Open-MPI
+// Portions of this file may implement 3GPP specifications, which may be subject to additional licensing requirements.
 
 // Links the actual ENABLE_CUDA decoder control flow to a CPU-only resident backend.
 // No CUDA runtime, driver, context, stream or kernel is used by this test.
@@ -345,7 +347,7 @@ TEST(resident_acceptance_contract, missing_or_ambiguous_required_check_rejects)
   input.accept_completion  = nullptr;
   input.completion_context = &state;
   EXPECT_FALSE(input.accept_completed_input());
-  input.completion_context = nullptr;
+  input.completion_context    = nullptr;
   input.completion_generation = 1;
   EXPECT_FALSE(input.accept_completed_input());
 }

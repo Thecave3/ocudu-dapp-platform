@@ -1,5 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
+// SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 // SPDX-License-Identifier: BSD-3-Clause-Clear
+// SPDX-License-Identifier: BSD-3-Clause-Open-MPI
 #ifndef OCUDU_DAPP_USE_CASES_V1_RECEIVER_H
 #define OCUDU_DAPP_USE_CASES_V1_RECEIVER_H
 #include "common.h"
@@ -15,7 +17,7 @@ extern "C" {
 #define OCUDU_DAPP_RECEIVER_METRICS_VALID_V1 (1u << 0)
 /// The receiver filled the optional caller-owned equalized-symbol tensor.
 #define OCUDU_DAPP_RECEIVER_EQUALIZED_SYMBOLS_VALID_V1 (1u << 1)
-#define OCUDU_DAPP_RECEIVER_KNOWN_OUTPUT_FLAGS_V1 \
+#define OCUDU_DAPP_RECEIVER_KNOWN_OUTPUT_FLAGS_V1                                                                      \
   (OCUDU_DAPP_RECEIVER_METRICS_VALID_V1 | OCUDU_DAPP_RECEIVER_EQUALIZED_SYMBOLS_VALID_V1)
 
 /// Optional receiver auxiliary-output storage supplied and owned by the caller.
@@ -50,7 +52,7 @@ typedef struct {
   ocudu_dapp_tensor_view_v1 equalized_symbols;
 } ocudu_dapp_receiver_metrics_v1;
 
-#define OCUDU_DAPP_RECEIVER_EQUALIZED_SYMBOLS_MIN_SIZE_V1 \
+#define OCUDU_DAPP_RECEIVER_EQUALIZED_SYMBOLS_MIN_SIZE_V1                                                              \
   (offsetof(ocudu_dapp_receiver_metrics_v1, equalized_symbols) + sizeof(ocudu_dapp_tensor_view_v1))
 
 typedef struct {

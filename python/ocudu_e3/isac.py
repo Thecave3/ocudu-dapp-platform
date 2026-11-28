@@ -1,5 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
+# SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 # SPDX-License-Identifier: BSD-3-Clause-Clear
+# SPDX-License-Identifier: BSD-3-Clause-Open-MPI
 """E3SM-ISAC (RAN function 12 on OCUDU by default): sensing products and sensing tasks over E3.
 
 The service model is ``schemas/e3/e3sm-isac-v1.asn1``. A RAN advertises it as ``"E3SM-ISAC"``.

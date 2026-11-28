@@ -4,8 +4,8 @@
 // Portions of this file may implement 3GPP specifications, which may be subject to additional licensing requirements.
 
 #include "e2sm_ccc_asn1_packer.h"
-#include "e2sm_ccc_report_service.h"
 #include "e2sm_ccc_cfg_defs.h"
+#include "e2sm_ccc_report_service.h"
 #include "ocudu/asn1/asn1_openapi_codec.h"
 #include "ocudu/asn1/e2sm_ccc/e2sm_ccc.h"
 #include <algorithm>
@@ -144,7 +144,7 @@ e2sm_ccc_asn1_packer::handle_change_event_trigger_definition(const ocudu::byte_b
 {
   e2sm_event_trigger_definition definition = {};
   definition.ric_service_type              = e2sm_event_trigger_definition::UNKNOWN;
-  const bool core_reports = report_cells.has_value() and reported;
+  const bool core_reports                  = report_cells.has_value() and reported;
   if (not core_reports and cfg_provider == nullptr) {
     logger.info("E2SM-CCC: event trigger refused: the function serves no REPORT");
     return definition;
@@ -435,8 +435,9 @@ static bool is_ratio_attribute(const std::string& name)
   return false;
 }
 
-ran_cfg_structure_s e2sm_ccc_asn1_packer::make_cell_level_cfg_structure(const std::string&              name,
-                                                                        const std::vector<std::string>& attributes) const
+ran_cfg_structure_s
+e2sm_ccc_asn1_packer::make_cell_level_cfg_structure(const std::string&              name,
+                                                    const std::vector<std::string>& attributes) const
 {
   // CONTROL Service Style 2 writes O-RRMPolicyRatio, through the slice policy core.
   const bool is_rrm_policy_ratio = name == E2SM_CCC_RRM_POLICY_RATIO_NAME;
@@ -463,7 +464,7 @@ ran_cfg_structure_s e2sm_ccc_asn1_packer::make_cell_level_cfg_structure(const st
       triggers.push_back(make_upon_change_event_trigger_style());
     }
     if (triggers.size() != 0) {
-      services.event_trigger_present = true;
+      services.event_trigger_present                                = true;
       services.event_trigger.list_of_supported_event_trigger_styles = triggers;
       services.report_service_present                               = true;
       services.report_service.list_of_supported_report_styles.push_back(make_cell_level_report_style(triggers));
@@ -480,8 +481,9 @@ ran_cfg_structure_s e2sm_ccc_asn1_packer::make_cell_level_cfg_structure(const st
   return out;
 }
 
-ran_cfg_structure_s e2sm_ccc_asn1_packer::make_node_level_cfg_structure(const std::string&              name,
-                                                                        const std::vector<std::string>& attributes) const
+ran_cfg_structure_s
+e2sm_ccc_asn1_packer::make_node_level_cfg_structure(const std::string&              name,
+                                                    const std::vector<std::string>& attributes) const
 {
   ran_cfg_structure_s out;
   out.ran_cfg_structure_name.from_string(name);

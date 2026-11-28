@@ -908,8 +908,7 @@ TEST_F(e2sm_kpm_meas_provider_metrics_test, transport_block_errors_are_those_of_
     EXPECT_FALSE(du_meas_provider->is_metric_supported(meas_type, item.meas_label, UE_LEVEL, false)) << name;
     std::vector<meas_record_item_c> records;
     EXPECT_TRUE(du_meas_provider->get_meas_data(meas_type, labels, {}, std::nullopt, records));
-    return records.size() == 1 and records[0].type() == meas_record_item_c::types::integer ? records[0].integer()
-                                                                                          : -1;
+    return records.size() == 1 and records[0].type() == meas_record_item_c::types::integer ? records[0].integer() : -1;
   };
 
   report(5, 3, 2);
@@ -1322,7 +1321,7 @@ cu_cp_metrics_report cu_cp_report(unsigned n)
     rrc.failed_rrc_connection_establishments.increase(establishment_fail_cause_t::network_reject);
     rrc.failed_rrc_connection_establishments.increase(establishment_fail_cause_t::other);
   }
-  rrc.successful_rrc_connection_reestablishments_without_ue_context = 3 * n;
+  rrc.successful_rrc_connection_reestablishments_without_ue_context   = 3 * n;
   rrc.attempted_rrc_connection_reestablishments_followed_by_rrc_setup = 4 * n;
   rrc.mean_nof_inactive_rrc_connections                               = 5;
   rrc.max_nof_inactive_rrc_connections                                = 6;
@@ -1330,19 +1329,20 @@ cu_cp_metrics_report cu_cp_report(unsigned n)
   report.dus[0].nof_ue_context_release_commands                       = 16 * n;
 
   report.ngaps.resize(1);
-  report.ngaps[0].amf_name = "amf";
-  auto& ngap               = report.ngaps[0].metrics;
+  report.ngaps[0].amf_name                        = "amf";
+  auto& ngap                                      = report.ngaps[0].metrics;
   ngap.nof_cn_initiated_paging_requests           = 10 * n;
   ngap.nof_discarded_cn_initiated_paging_requests = n;
   auto& embb                                      = ngap.pdu_session_metrics[s_nssai_t{slice_service_type{1}, {}}];
   embb.nof_pdu_sessions_requested_to_setup        = 5 * n;
   embb.nof_pdu_sessions_successfully_setup        = 4 * n;
   embb.nof_pdu_sessions_failed_to_setup.increase(ngap_cause_radio_network_t::unspecified);
-  auto& urllc = ngap.pdu_session_metrics[s_nssai_t{slice_service_type{2}, slice_differentiator::create(0x123456).value()}];
+  auto& urllc =
+      ngap.pdu_session_metrics[s_nssai_t{slice_service_type{2}, slice_differentiator::create(0x123456).value()}];
   urllc.nof_pdu_sessions_requested_to_setup = 2 * n;
   urllc.nof_pdu_sessions_successfully_setup = 2 * n;
 
-  auto& mobility                                              = report.mobility;
+  auto& mobility                                                  = report.mobility;
   mobility.nof_handover_preparations_requested                    = 7 * n;
   mobility.nof_successful_handover_preparations                   = 6 * n;
   mobility.nof_inter_gnb_handover_resource_allocations_requested  = 5 * n;
@@ -1550,9 +1550,9 @@ TEST_F(e2sm_kpm_cu_cp_meas_provider_metrics_test, the_connection_counts_select_t
   cu_cp_metrics_report               report;
   report.dus.resize(3);
   for (unsigned i = 0; i != 3; ++i) {
-    report.dus[i].id                                    = int_to_gnb_du_id(i + 1);
-    report.dus[i].rrc_metrics.mean_nof_rrc_connections  = 10 * (i + 1);
-    report.dus[i].rrc_metrics.max_nof_rrc_connections   = 11 * (i + 1);
+    report.dus[i].id                                            = int_to_gnb_du_id(i + 1);
+    report.dus[i].rrc_metrics.mean_nof_rrc_connections          = 10 * (i + 1);
+    report.dus[i].rrc_metrics.max_nof_rrc_connections           = 11 * (i + 1);
     report.dus[i].rrc_metrics.mean_nof_inactive_rrc_connections = i + 1;
     report.dus[i].rrc_metrics.max_nof_inactive_rrc_connections  = 2 * (i + 1);
   }
@@ -1585,4 +1585,3 @@ TEST_F(e2sm_kpm_cu_cp_meas_provider_metrics_test, the_connection_counts_select_t
   ASSERT_EQ(items.size(), 1U);
   EXPECT_EQ(items[0].type(), meas_record_item_c::types::no_value);
 }
-

@@ -1,5 +1,6 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 // SPDX-License-Identifier: BSD-3-Clause-Open-MPI
+// Portions of this file may implement 3GPP specifications, which may be subject to additional licensing requirements.
 
 /// \file
 /// \brief Tests of an E2 node that connects to several Near-RT RICs, of the RIC Subscription Audit and of the
@@ -379,10 +380,10 @@ protected:
   /// E3 side of E2SM-DAPP, if the test gives one.
   std::shared_ptr<scripted_dapp_bridge> dapp_bridge;
   /// KPM core of the DU, if the test gives one; otherwise a DU agent that serves E2SM-KPM creates its own.
-  std::shared_ptr<du_kpm_function_core>      kpm_core;
-  std::unique_ptr<multi_ric_client>          client;
-  e2_node_component_config_collector*        collector = nullptr;
-  std::unique_ptr<e2_agent>                  agent;
+  std::shared_ptr<du_kpm_function_core> kpm_core;
+  std::unique_ptr<multi_ric_client>     client;
+  e2_node_component_config_collector*   collector = nullptr;
+  std::unique_ptr<e2_agent>             agent;
 };
 
 // Each RIC has its own association, E2 Setup and subscriptions; the reports of the shared core fan out to the

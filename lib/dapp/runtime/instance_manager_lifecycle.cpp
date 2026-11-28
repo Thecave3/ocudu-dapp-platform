@@ -1,8 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
+// SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 // SPDX-License-Identifier: BSD-3-Clause-Clear
-//
-// Lifecycle orchestration for instance_manager: load() and control().
-// Split translation unit only: identical methods, no behavior change.
+// SPDX-License-Identifier: BSD-3-Clause-Open-MPI
 
 #include "ocudu/dapp/abi/v1/memory.h"
 #include "ocudu/dapp/abi/v1/metric_catalog.h"
@@ -32,7 +31,8 @@ operation_result instance_manager::load(const load_request& request)
   if (auto prior = replay(request.transaction_id, request_fingerprint)) {
     return *prior;
   }
-  if (request.expected_inventory_generation && *request.expected_inventory_generation != catalog.inventory_generation()) {
+  if (request.expected_inventory_generation &&
+      *request.expected_inventory_generation != catalog.inventory_generation()) {
     auto response = make_result(result_code::conflict, request.transaction_id, "inventory generation mismatch");
     remember(request_fingerprint, response);
     return response;
@@ -44,7 +44,7 @@ operation_result instance_manager::load(const load_request& request)
     remember(request_fingerprint, response);
     return response;
   }
-  const auto& catalog_package   = package_it->second;
+  const auto& catalog_package = package_it->second;
   if (package_signatures) {
     auto permitted = package_signatures->authorize_admitted(catalog_package);
     if (!permitted) {
@@ -53,7 +53,7 @@ operation_result instance_manager::load(const load_request& request)
       return response;
     }
   }
-  const bool  process_placement = request.placement == OCUDU_DAPP_PLACEMENT_OUT_OF_PROCESS_V1;
+  const bool process_placement = request.placement == OCUDU_DAPP_PLACEMENT_OUT_OF_PROCESS_V1;
   if ((request.placement != OCUDU_DAPP_PLACEMENT_IN_PROCESS_V1 && !process_placement) ||
       (process_placement && request.create_args != nullptr)) {
     auto response = make_result(result_code::invalid_request, request.transaction_id, "invalid placement load request");
@@ -83,7 +83,7 @@ operation_result instance_manager::load(const load_request& request)
     return response;
   }
 
-  auto        approved = catalog.verifier().verify(catalog_package.canonical_artifact_path, catalog_package.content_digest);
+  auto approved = catalog.verifier().verify(catalog_package.canonical_artifact_path, catalog_package.content_digest);
   std::string refresh_refusal;
   if (!approved && !package_has_resident_instance(request.package_id)) {
     if (try_refresh_package_from_disk(request.package_id, refresh_refusal)) {

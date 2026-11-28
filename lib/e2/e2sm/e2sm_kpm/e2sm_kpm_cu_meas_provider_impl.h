@@ -205,7 +205,7 @@ protected:
 
   ocudulog::basic_logger& logger;
 
-  std::map<std::string, e2sm_kpm_supported_metric_t>           supported_metrics;
+  std::map<std::string, e2sm_kpm_supported_metric_t> supported_metrics;
   /// Distributions of \c counter_metrics, whose counter is the one of their first bin.
   std::set<std::string> distributions;
   /// Bins of the distributions of the measurement reports, in reported values.

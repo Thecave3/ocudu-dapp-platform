@@ -1,5 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
+// SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 // SPDX-License-Identifier: BSD-3-Clause-Clear
+// SPDX-License-Identifier: BSD-3-Clause-Open-MPI
 
 #pragma once
 
@@ -216,7 +218,7 @@ enum class ran_control_action : uint8_t { release_ue_to_idle = 0, handover_ue = 
 /// (handover adds the target PCI); the gain actions address an RU port and
 /// carry the gain in dB (rnti is 0 for them).
 struct ran_control {
-  request_header header;
+  request_header     header;
   ran_control_action action{ran_control_action::release_ue_to_idle};
   /// Physical cell identity (0..1007) of the serving cell.
   uint16_t serving_pci{};

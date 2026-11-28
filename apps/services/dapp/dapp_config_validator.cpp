@@ -1,5 +1,8 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
+// SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 // SPDX-License-Identifier: BSD-3-Clause-Clear
+// SPDX-License-Identifier: BSD-3-Clause-Open-MPI
+// Portions of this file may implement 3GPP specifications, which may be subject to additional licensing requirements.
 
 #include "dapp_config_validator.h"
 #include "dapp_service.h"
@@ -56,7 +59,7 @@ bool validate_package_signatures(const ocudu::dapp::package_signature_config& co
     return true;
   }
   const std::filesystem::path path(config.trust_store_path);
-  struct stat                 status {};
+  struct stat                 status{};
   if (!path.is_absolute() || path.lexically_normal() != path || config.minimum_policy_epoch == 0 ||
       ::lstat(path.c_str(), &status) != 0 || !S_ISREG(status.st_mode) || S_ISLNK(status.st_mode) ||
       (status.st_uid != 0 && status.st_uid != ::geteuid()) || (status.st_mode & (S_IWGRP | S_IWOTH)) != 0 ||
@@ -238,7 +241,7 @@ bool ocudu::app_services::validate_dapp_service_config(const dapp_service_config
     return false;
   }
   const std::filesystem::path preflight_helper(config.native_preflight_helper);
-  struct stat                 helper_status {};
+  struct stat                 helper_status{};
   if (!preflight_helper.is_absolute() || preflight_helper.lexically_normal() != preflight_helper ||
       ::lstat(preflight_helper.c_str(), &helper_status) != 0 || !S_ISREG(helper_status.st_mode) ||
       (helper_status.st_mode & (S_IWGRP | S_IWOTH)) != 0 || ::access(preflight_helper.c_str(), R_OK | X_OK) != 0 ||

@@ -1,11 +1,12 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
+// SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 // SPDX-License-Identifier: BSD-3-Clause-Clear
+// SPDX-License-Identifier: BSD-3-Clause-Open-MPI
 
 #include "ocudu/dapp/e3/e3ap_asn1_codec.h"
 
 extern "C" {
 #include "BOOLEAN.h"
-#include "OBJECT_IDENTIFIER.h"
 #include "E3AP_E3-Capabilities.h"
 #include "E3AP_E3-Cause.h"
 #include "E3AP_E3-ControlResponse.h"
@@ -37,6 +38,7 @@ extern "C" {
 #include "E3AP_E3-Timestamp.h"
 #include "E3AP_E3-Unsigned64.h"
 #include "E3AP_E3-XAppControlAction.h"
+#include "OBJECT_IDENTIFIER.h"
 }
 
 #include "asn1_codec_internal.h"
@@ -51,19 +53,19 @@ using namespace ocudu::dapp::e3::asn1_detail;
 
 namespace {
 
-constexpr uint64_t    maximum_identifier    = e3ap_asn1_codec::maximum_identifier;
-constexpr uint64_t    maximum_message_id    = e3ap_asn1_codec::maximum_message_id;
-constexpr std::size_t maximum_payload_bytes = e3ap_asn1_codec::maximum_payload_bytes;
-constexpr std::size_t maximum_name_bytes    = e3ap_asn1_codec::maximum_name_bytes;
-constexpr std::size_t maximum_version_bytes = e3ap_asn1_codec::maximum_version_bytes;
-constexpr std::size_t maximum_text_bytes    = e3ap_asn1_codec::maximum_text_bytes;
-constexpr std::size_t maximum_list_entries  = e3ap_asn1_codec::maximum_list_entries;
-constexpr std::size_t maximum_ran_functions   = e3ap_asn1_codec::maximum_ran_functions;
-constexpr std::size_t maximum_function_data   = e3ap_maximum_function_data;
-constexpr uint32_t    maximum_subscription_s  = 86400;
-constexpr uint32_t    maximum_periodicity_us  = 60'000'000;
-constexpr uint32_t    maximum_validity_slots  = 1048575;
-constexpr std::size_t maximum_oid_arcs        = 32;
+constexpr uint64_t    maximum_identifier     = e3ap_asn1_codec::maximum_identifier;
+constexpr uint64_t    maximum_message_id     = e3ap_asn1_codec::maximum_message_id;
+constexpr std::size_t maximum_payload_bytes  = e3ap_asn1_codec::maximum_payload_bytes;
+constexpr std::size_t maximum_name_bytes     = e3ap_asn1_codec::maximum_name_bytes;
+constexpr std::size_t maximum_version_bytes  = e3ap_asn1_codec::maximum_version_bytes;
+constexpr std::size_t maximum_text_bytes     = e3ap_asn1_codec::maximum_text_bytes;
+constexpr std::size_t maximum_list_entries   = e3ap_asn1_codec::maximum_list_entries;
+constexpr std::size_t maximum_ran_functions  = e3ap_asn1_codec::maximum_ran_functions;
+constexpr std::size_t maximum_function_data  = e3ap_maximum_function_data;
+constexpr uint32_t    maximum_subscription_s = 86400;
+constexpr uint32_t    maximum_periodicity_us = 60'000'000;
+constexpr uint32_t    maximum_validity_slots = 1048575;
+constexpr std::size_t maximum_oid_arcs       = 32;
 
 // ---------------------------------------------------------------------------
 // Small conversions
@@ -129,8 +131,11 @@ unsigned long required_sequence(const std::optional<uint32_t>& value, const char
   return message_id(*value, "sequence identifier");
 }
 
-void set_bounded_text(OCTET_STRING_t& destination, const std::string& value, std::size_t minimum, std::size_t maximum,
-                      const char* what)
+void set_bounded_text(OCTET_STRING_t&    destination,
+                      const std::string& value,
+                      std::size_t        minimum,
+                      std::size_t        maximum,
+                      const char*        what)
 {
   if (value.size() < minimum || value.size() > maximum) {
     throw std::runtime_error(std::string(what) + " must be " + std::to_string(minimum) + ".." +
@@ -214,7 +219,11 @@ std::optional<std::vector<uint16_t>> read_optional_identifier_list(const List* s
 }
 
 template <typename T>
-void set_optional(long*& destination, const std::optional<T>& value, uint64_t minimum, uint64_t maximum, const char* what)
+void set_optional(long*&                  destination,
+                  const std::optional<T>& value,
+                  uint64_t                minimum,
+                  uint64_t                maximum,
+                  const char*             what)
 {
   if (value) {
     const auto number = static_cast<uint64_t>(*value);
@@ -536,14 +545,14 @@ std::vector<uint32_t> read_optional_oid(const OBJECT_IDENTIFIER_t* source)
     return {};
   }
   std::array<asn_oid_arc_t, maximum_oid_arcs> wire{};
-  const auto count = OBJECT_IDENTIFIER_get_arcs(source, wire.data(), wire.size());
+  const auto                                  count = OBJECT_IDENTIFIER_get_arcs(source, wire.data(), wire.size());
   if (count < 2 || static_cast<std::size_t>(count) > wire.size()) {
     throw std::runtime_error("object identifier is malformed or has more than 32 arcs");
   }
   std::vector<uint32_t> arcs;
   arcs.reserve(static_cast<std::size_t>(count));
   for (ssize_t index = 0; index != count; ++index) {
-    if (wire[static_cast<std::size_t>(index)] > 0xFFFFFFFFULL) {
+    if (wire[static_cast<std::size_t>(index)] > 0xffffffffULL) {
       throw std::runtime_error("object identifier arc exceeds 32 bits");
     }
     arcs.push_back(static_cast<uint32_t>(wire[static_cast<std::size_t>(index)]));
@@ -648,16 +657,17 @@ void set_descriptor(E3AP_E3_TensorDescriptor_t& destination, const e3ap_tensor_d
   destination.location     = make_asn<E3AP_E3_TensorLocation_t>();
   auto& location           = *destination.location;
   if (const auto* shared = std::get_if<e3ap_posix_shared_location>(&source.location)) {
-    auto& wire = *(location.choice.posixShared = make_asn<std::remove_pointer_t<decltype(location.choice.posixShared)>>());
+    auto& wire =
+        *(location.choice.posixShared = make_asn<std::remove_pointer_t<decltype(location.choice.posixShared)>>());
     location.present = E3AP_E3_TensorLocation_PR_posixShared;
     set_name(wire.regionName, shared->region_name, "tensor region name");
     wire.rowIndex = shared->row_index;
     set_u64(wire.byteOffset, shared->byte_offset);
   } else {
-    const auto& ipc  = std::get<e3ap_accelerator_ipc_location>(source.location);
-    auto&       wire = *(location.choice.acceleratorIpc =
-                       make_asn<std::remove_pointer_t<decltype(location.choice.acceleratorIpc)>>());
-    location.present = E3AP_E3_TensorLocation_PR_acceleratorIpc;
+    const auto& ipc = std::get<e3ap_accelerator_ipc_location>(source.location);
+    auto&       wire =
+        *(location.choice.acceleratorIpc = make_asn<std::remove_pointer_t<decltype(location.choice.acceleratorIpc)>>());
+    location.present   = E3AP_E3_TensorLocation_PR_acceleratorIpc;
     wire.deviceOrdinal = ipc.device_ordinal;
     set_u64(wire.allocationId, ipc.allocation_id);
     set_octets(wire.memoryHandle, ipc.memory_handle.data(), ipc.memory_handle.size());
@@ -910,14 +920,20 @@ void set_message(E3AP_E3_PDU_t& pdu, const e3ap_setup_response& source)
   set_optional_text(destination.detail, source.detail);
   set_optional_capabilities(destination.capabilities, source.capabilities);
   set_optional_instance(destination.ranInstance, source.ran_instance);
-  set_optional(destination.maximumPayloadBytes, source.maximum_payload_bytes, 1, e3ap_maximum_payload_bytes,
+  set_optional(destination.maximumPayloadBytes,
+               source.maximum_payload_bytes,
+               1,
+               e3ap_maximum_payload_bytes,
                "maximumPayloadBytes");
-  set_optional(destination.maximumFragmentBytes, source.maximum_fragment_bytes, 1, e3ap_maximum_fragment_bytes,
+  set_optional(destination.maximumFragmentBytes,
+               source.maximum_fragment_bytes,
+               1,
+               e3ap_maximum_fragment_bytes,
                "maximumFragmentBytes");
   if (source.data_channel) {
     destination.dataChannel = make_asn<E3AP_E3_DataChannel_t>();
-    set_bounded_text(destination.dataChannel->path, source.data_channel->path, 1, maximum_text_bytes,
-                     "data channel path");
+    set_bounded_text(
+        destination.dataChannel->path, source.data_channel->path, 1, maximum_text_bytes, "data channel path");
     asn1_detail::set_identifier(destination.dataChannel->token, source.data_channel->token);
   }
 }
@@ -938,12 +954,12 @@ e3ap_setup_response read_message(const E3AP_E3_SetupResponse_t& source)
     result.ran_functions_present = true;
     result.ran_functions         = read_ran_function_list(*source.ranFunctionList);
   }
-  result.cause                 = read_optional_cause(source.cause);
-  result.detail                = read_optional_text(source.detail);
-  result.capabilities          = read_optional_capabilities(source.capabilities);
-  result.ran_instance          = read_optional_instance(source.ranInstance);
-  result.maximum_payload_bytes = read_optional(source.maximumPayloadBytes, 1, e3ap_maximum_payload_bytes,
-                                               "maximumPayloadBytes");
+  result.cause        = read_optional_cause(source.cause);
+  result.detail       = read_optional_text(source.detail);
+  result.capabilities = read_optional_capabilities(source.capabilities);
+  result.ran_instance = read_optional_instance(source.ranInstance);
+  result.maximum_payload_bytes =
+      read_optional(source.maximumPayloadBytes, 1, e3ap_maximum_payload_bytes, "maximumPayloadBytes");
   result.maximum_fragment_bytes =
       read_optional(source.maximumFragmentBytes, 1, e3ap_maximum_fragment_bytes, "maximumFragmentBytes");
   if (source.dataChannel != nullptr) {
@@ -960,17 +976,21 @@ e3ap_setup_response read_message(const E3AP_E3_SetupResponse_t& source)
 
 void set_message(E3AP_E3_PDU_t& pdu, const e3ap_subscription_request& source)
 {
-  auto& destination          = *(pdu.msg.choice.subscriptionRequest = make_asn<E3AP_E3_SubscriptionRequest_t>());
-  pdu.msg.present            = E3AP_E3_PDU__msg_PR_subscriptionRequest;
-  destination.dAppIdentifier = identifier(source.dapp_identifier, "dApp identifier");
+  auto& destination                 = *(pdu.msg.choice.subscriptionRequest = make_asn<E3AP_E3_SubscriptionRequest_t>());
+  pdu.msg.present                   = E3AP_E3_PDU__msg_PR_subscriptionRequest;
+  destination.dAppIdentifier        = identifier(source.dapp_identifier, "dApp identifier");
   destination.ranFunctionIdentifier = identifier(source.ran_function_identifier, "RAN function identifier");
   set_identifier_list(destination.telemetryIdentifierList, source.telemetry_identifiers, "telemetry identifier");
   set_identifier_list(destination.controlIdentifierList, source.control_identifiers, "control identifier");
-  set_optional(destination.subscriptionTime, source.subscription_time_s, 0, maximum_subscription_s, "subscription time");
+  set_optional(
+      destination.subscriptionTime, source.subscription_time_s, 0, maximum_subscription_s, "subscription time");
   set_optional_periodicity(destination.periodicity, source.periodicity);
   set_optional_function_data(destination.subscriptionData, source.subscription_data, "subscriptionData");
   set_optional_delivery(destination.deliveryMode, source.delivery_mode);
-  set_optional(destination.minimumByReferenceBytes, source.minimum_by_reference_bytes, 0, e3ap_maximum_payload_bytes,
+  set_optional(destination.minimumByReferenceBytes,
+               source.minimum_by_reference_bytes,
+               0,
+               e3ap_maximum_payload_bytes,
                "minimumByReferenceBytes");
   set_optional_alignment(destination.timeAlignment, source.time_alignment);
 }
@@ -982,8 +1002,8 @@ e3ap_subscription_request read_message(const E3AP_E3_SubscriptionRequest_t& sour
   result.ran_function_identifier = read_identifier(source.ranFunctionIdentifier, "RAN function identifier");
   result.telemetry_identifiers   = read_identifier_list(source.telemetryIdentifierList, "telemetry identifier");
   result.control_identifiers     = read_identifier_list(source.controlIdentifierList, "control identifier");
-  result.subscription_time_s     = read_optional(source.subscriptionTime, 0, maximum_subscription_s, "subscription time");
-  result.periodicity             = read_optional_periodicity(source.periodicity);
+  result.subscription_time_s = read_optional(source.subscriptionTime, 0, maximum_subscription_s, "subscription time");
+  result.periodicity         = read_optional_periodicity(source.periodicity);
   if (source.subscriptionData != nullptr) {
     result.subscription_data = read_bytes(*source.subscriptionData, maximum_function_data);
   }
@@ -1069,16 +1089,19 @@ e3ap_subscription_response read_message(const E3AP_E3_SubscriptionResponse_t& so
 
 void set_message(E3AP_E3_PDU_t& pdu, const e3ap_subscription_modification& source)
 {
-  auto& destination =
-      *(pdu.msg.choice.subscriptionModification = make_asn<E3AP_E3_SubscriptionModification_t>());
-  pdu.msg.present            = E3AP_E3_PDU__msg_PR_subscriptionModification;
+  auto& destination = *(pdu.msg.choice.subscriptionModification = make_asn<E3AP_E3_SubscriptionModification_t>());
+  pdu.msg.present   = E3AP_E3_PDU__msg_PR_subscriptionModification;
   destination.dAppIdentifier = identifier(source.dapp_identifier, "dApp identifier");
   destination.subscriptionId = identifier(source.subscription_id, "subscription identifier");
-  set_optional(destination.subscriptionTime, source.subscription_time_s, 0, maximum_subscription_s, "subscription time");
+  set_optional(
+      destination.subscriptionTime, source.subscription_time_s, 0, maximum_subscription_s, "subscription time");
   set_optional_periodicity(destination.periodicity, source.periodicity);
   set_optional_function_data(destination.subscriptionData, source.subscription_data, "subscriptionData");
   set_optional_delivery(destination.deliveryMode, source.delivery_mode);
-  set_optional(destination.minimumByReferenceBytes, source.minimum_by_reference_bytes, 0, e3ap_maximum_payload_bytes,
+  set_optional(destination.minimumByReferenceBytes,
+               source.minimum_by_reference_bytes,
+               0,
+               e3ap_maximum_payload_bytes,
                "minimumByReferenceBytes");
   set_optional_alignment(destination.timeAlignment, source.time_alignment);
 }
@@ -1141,8 +1164,8 @@ e3ap_service_update read_message(const E3AP_E3_ServiceUpdate_t& source)
 
 void set_message(E3AP_E3_PDU_t& pdu, const e3ap_indication_message& source)
 {
-  auto& destination = *(pdu.msg.choice.indicationMessage = make_asn<E3AP_E3_IndicationMessage_t>());
-  pdu.msg.present   = E3AP_E3_PDU__msg_PR_indicationMessage;
+  auto& destination                 = *(pdu.msg.choice.indicationMessage = make_asn<E3AP_E3_IndicationMessage_t>());
+  pdu.msg.present                   = E3AP_E3_PDU__msg_PR_indicationMessage;
   destination.dAppIdentifier        = identifier(source.dapp_identifier, "dApp identifier");
   destination.ranFunctionIdentifier = identifier(source.ran_function_identifier, "RAN function identifier");
   set_payload(destination.protocolData, source.protocol_data, "protocolData");
@@ -1211,8 +1234,8 @@ void set_request_ack(BOOLEAN_t*& destination, bool request_ack)
 
 void set_message(E3AP_E3_PDU_t& pdu, const e3ap_dapp_control_action& source)
 {
-  auto& destination = *(pdu.msg.choice.dAppControlAction = make_asn<E3AP_E3_DAppControlAction_t>());
-  pdu.msg.present   = E3AP_E3_PDU__msg_PR_dAppControlAction;
+  auto& destination                 = *(pdu.msg.choice.dAppControlAction = make_asn<E3AP_E3_DAppControlAction_t>());
+  pdu.msg.present                   = E3AP_E3_PDU__msg_PR_dAppControlAction;
   destination.dAppIdentifier        = identifier(source.dapp_identifier, "dApp identifier");
   destination.ranFunctionIdentifier = identifier(source.ran_function_identifier, "RAN function identifier");
   destination.controlIdentifier     = identifier(source.control_identifier, "control identifier");
@@ -1332,8 +1355,8 @@ e3ap_message_ack read_message(const E3AP_E3_MessageAck_t& source)
 
 void set_message(E3AP_E3_PDU_t& pdu, const e3ap_control_response& source)
 {
-  auto& destination = *(pdu.msg.choice.controlResponse = make_asn<E3AP_E3_ControlResponse_t>());
-  pdu.msg.present   = E3AP_E3_PDU__msg_PR_controlResponse;
+  auto& destination                 = *(pdu.msg.choice.controlResponse = make_asn<E3AP_E3_ControlResponse_t>());
+  pdu.msg.present                   = E3AP_E3_PDU__msg_PR_controlResponse;
   destination.requestId             = message_id(source.request_id);
   destination.dAppIdentifier        = identifier(source.dapp_identifier, "dApp identifier");
   destination.ranFunctionIdentifier = identifier(source.ran_function_identifier, "RAN function identifier");

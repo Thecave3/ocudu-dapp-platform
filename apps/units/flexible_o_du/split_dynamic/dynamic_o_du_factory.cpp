@@ -47,8 +47,8 @@ generate_ru_config(const std::variant<ru_sdr_unit_config, ru_ofh_unit_parsed_con
   return {};
 }
 
-dynamic_o_du_factory::dynamic_o_du_factory(const o_du_high_unit_config&                           odu_high_cfg,
-                                           const dynamic_o_du_low&                                odu_low_cfg_,
+dynamic_o_du_factory::dynamic_o_du_factory(const o_du_high_unit_config&                            odu_high_cfg,
+                                           const dynamic_o_du_low&                                 odu_low_cfg_,
                                            const std::optional<app_services::dapp_service_config>& dapp_cfg) :
   flexible_o_du_factory(flexible_o_du_unit_config{.odu_high_cfg = odu_high_cfg,
                                                   .du_low_cfg   = odu_low_cfg_.du_low_cfg,

@@ -454,18 +454,18 @@ public:
   public:
     dummy_resource_updater(dummy_ue_resource_configurator_factory& parent_, du_ue_index_t ue_index_);
     ~dummy_resource_updater();
-    du_ue_resource_update_response              update(du_cell_index_t                       pcell_index,
-                                                       const f1ap_ue_context_update_request& upd_req,
-                                                       const du_ue_resource_config*          reestablished_context,
-                                                       const ue_capability_summary*          reestablished_ue_caps) override;
-    void                                        config_applied() override {}
-    const du_ue_resource_config&                get() override;
-    void                                        set_cs_rnti(rnti_t cs_rnti) override
+    du_ue_resource_update_response update(du_cell_index_t                       pcell_index,
+                                          const f1ap_ue_context_update_request& upd_req,
+                                          const du_ue_resource_config*          reestablished_context,
+                                          const ue_capability_summary*          reestablished_ue_caps) override;
+    void                           config_applied() override {}
+    const du_ue_resource_config&   get() override;
+    void                           set_cs_rnti(rnti_t cs_rnti) override
     {
       parent.ue_resource_pool[ue_index].cell_group.pcg_cfg.cs_rnti = cs_rnti;
     }
     void clear_cs_rnti() override { parent.ue_resource_pool[ue_index].cell_group.pcg_cfg.cs_rnti.reset(); }
-    const std::optional<ue_capability_summary>& ue_capabilities() const override;
+    const std::optional<ue_capability_summary>&  ue_capabilities() const override;
     expected<du_ue_resource_config, std::string> prepare_ric_rrc_config(const du_ue_ric_rrc_config& ric_cfg) override;
     void                                         commit_ric_rrc_config() override;
     void                                         discard_ric_rrc_config() override;

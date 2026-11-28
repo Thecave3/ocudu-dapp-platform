@@ -1,5 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
+// SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 // SPDX-License-Identifier: BSD-3-Clause-Clear
+// SPDX-License-Identifier: BSD-3-Clause-Open-MPI
 #ifndef OCUDU_DAPP_USE_CASES_V1_PRACH_DETECTOR_H
 #define OCUDU_DAPP_USE_CASES_V1_PRACH_DETECTOR_H
 #include "common.h"
@@ -173,8 +175,8 @@ typedef struct {
 } ocudu_dapp_prach_detector_output_v1;
 
 typedef ocudu_dapp_status_v1 (*ocudu_dapp_prach_detector_invoke_v1)(void*,
-                                                                     const ocudu_dapp_prach_detector_input_v1*,
-                                                                     ocudu_dapp_prach_detector_output_v1*);
+                                                                    const ocudu_dapp_prach_detector_input_v1*,
+                                                                    ocudu_dapp_prach_detector_output_v1*);
 
 typedef struct {
   ocudu_dapp_worker_api_v1            worker;

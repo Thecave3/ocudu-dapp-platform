@@ -1,5 +1,8 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
+// SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 // SPDX-License-Identifier: BSD-3-Clause-Clear
+// SPDX-License-Identifier: BSD-3-Clause-Open-MPI
+// Portions of this file may implement 3GPP specifications, which may be subject to additional licensing requirements.
 
 #include "ocudu/phy/upper/dapp/upper_phy_dapp_data_router.h"
 #include "ocudu/adt/complex.h"
@@ -455,12 +458,11 @@ public:
     const bool received = result.rsrp_dB.has_value() && std::isfinite(*result.rsrp_dB);
     metadata.noise_variance =
         received ? measured_variance_or_nan(result.noise_variance) : std::numeric_limits<float>::quiet_NaN();
-    metadata.rsrp_db = measured_or_nan(result.rsrp_dB);
-    metadata.epre_db = received ? measured_or_nan(result.epre_dB) : std::numeric_limits<float>::quiet_NaN();
-    metadata.timing_advance_ns =
-        received && std::isfinite(result.time_alignment.time_alignment)
-            ? seconds_to_nanoseconds(result.time_alignment.time_alignment)
-            : OCUDU_DAPP_SRS_ISAC_TA_NOT_MEASURED_V1;
+    metadata.rsrp_db           = measured_or_nan(result.rsrp_dB);
+    metadata.epre_db           = received ? measured_or_nan(result.epre_dB) : std::numeric_limits<float>::quiet_NaN();
+    metadata.timing_advance_ns = received && std::isfinite(result.time_alignment.time_alignment)
+                                     ? seconds_to_nanoseconds(result.time_alignment.time_alignment)
+                                     : OCUDU_DAPP_SRS_ISAC_TA_NOT_MEASURED_V1;
     // Per-UE attribution for multi-UE ISAC stream demux; 0 = unknown (see ABI header).
     metadata.rnti = config.context.has_value() ? to_underlying(config.context->get_rnti()) : 0U;
 

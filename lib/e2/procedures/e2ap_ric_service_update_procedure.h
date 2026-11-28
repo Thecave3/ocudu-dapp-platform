@@ -1,5 +1,6 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 // SPDX-License-Identifier: BSD-3-Clause-Open-MPI
+// Portions of this file may implement 3GPP specifications, which may be subject to additional licensing requirements.
 
 #pragma once
 
@@ -41,7 +42,7 @@ private:
   bool retry_required();
   /// Returns the RIC SERVICE UPDATE of the request.
   e2_message make_ric_service_update() const;
-  void apply_accepted_functions();
+  void       apply_accepted_functions();
 
   const e2_ric_service_update_message request;
   uint8_t                             transaction_id;

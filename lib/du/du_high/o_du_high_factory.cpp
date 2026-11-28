@@ -11,6 +11,7 @@
 #include "ocudu/du/du_high/du_high_factory.h"
 #include "ocudu/du/du_high/o_du_high_config.h"
 #include "ocudu/e2/e2_du_factory.h"
+#include "ocudu/f1ap/du/f1ap_du.h"
 #include "ocudu/fapi_adaptor/mac/mac_fapi_fastpath_adaptor_factory.h"
 #include "ocudu/fapi_adaptor/mac/mac_fapi_sector_fastpath_adaptor.h"
 #include "ocudu/fapi_adaptor/mac/p5/mac_fapi_p5_sector_fastpath_adaptor.h"
@@ -18,7 +19,6 @@
 #include "ocudu/fapi_adaptor/uci_part2_correspondence_generator.h"
 #include "ocudu/ran/band_helper.h"
 #include "ocudu/ran/ssb/ssb_mapping.h"
-#include "ocudu/f1ap/du/f1ap_du.h"
 #include "ocudu/support/ocudu_assert.h"
 
 using namespace ocudu;

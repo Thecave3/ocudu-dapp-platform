@@ -4,10 +4,10 @@
 // Portions of this file may implement 3GPP specifications, which may be subject to additional licensing requirements.
 
 #include "pusch_processor_impl.h"
-#include "pusch_pooled_resources.h"
 #include "../../phy_acceleration_runtime_options.h"
 #include "pusch_acceleration_runtime_options.h"
 #include "pusch_decoder_buffer_dummy.h"
+#include "pusch_pooled_resources.h"
 #include "pusch_processor_notifier_adaptor.h"
 #include "pusch_processor_validator_impl.h"
 #include "ocudu/adt/format.h"
@@ -73,20 +73,20 @@ pusch_grant_diagnostic make_pusch_grant_diagnostic(const pusch_processor::common
                                                    unsigned                                  n_rs_id,
                                                    unsigned                                  scrambling_id,
                                                    bool                                      n_scid,
-                                                   unsigned                                  nof_cdm_groups_without_data,
-                                                   dmrs_config_type                          dmrs_type)
+                                                   unsigned         nof_cdm_groups_without_data,
+                                                   dmrs_config_type dmrs_type)
 {
   pusch_grant_diagnostic grant;
-  grant.harq_id         = static_cast<uint8_t>(ue.context.harq_id == INVALID_HARQ_ID ? 0 : ue.context.harq_id);
-  grant.n_id            = static_cast<uint16_t>(ue.n_id);
-  grant.tbs_bytes       = static_cast<uint32_t>(tbs_bytes);
-  grant.rv              = ue.codeword ? static_cast<uint8_t>(ue.codeword->rv) : 0;
-  grant.new_data        = ue.codeword ? ue.codeword->new_data : true;
-  grant.ldpc_base_graph = (ue.codeword && ue.codeword->ldpc_base_graph == ldpc_base_graph_type::BG2) ? 2 : 1;
-  grant.tbs_lbrm_bytes  = static_cast<uint32_t>(ue.tbs_lbrm.value());
-  grant.mcs_known       = ue.mcs_index.has_value() && ue.mcs_table.has_value();
-  grant.mcs_index       = ue.mcs_index.value_or(0);
-  grant.mcs_table       = static_cast<uint8_t>(ue.mcs_table.value_or(pusch_mcs_table::qam64));
+  grant.harq_id             = static_cast<uint8_t>(ue.context.harq_id == INVALID_HARQ_ID ? 0 : ue.context.harq_id);
+  grant.n_id                = static_cast<uint16_t>(ue.n_id);
+  grant.tbs_bytes           = static_cast<uint32_t>(tbs_bytes);
+  grant.rv                  = ue.codeword ? static_cast<uint8_t>(ue.codeword->rv) : 0;
+  grant.new_data            = ue.codeword ? ue.codeword->new_data : true;
+  grant.ldpc_base_graph     = (ue.codeword && ue.codeword->ldpc_base_graph == ldpc_base_graph_type::BG2) ? 2 : 1;
+  grant.tbs_lbrm_bytes      = static_cast<uint32_t>(ue.tbs_lbrm.value());
+  grant.mcs_known           = ue.mcs_index.has_value() && ue.mcs_table.has_value();
+  grant.mcs_index           = ue.mcs_index.value_or(0);
+  grant.mcs_table           = static_cast<uint8_t>(ue.mcs_table.value_or(pusch_mcs_table::qam64));
   grant.transform_precoding = enable_transform_precoding;
   grant.n_rs_id             = static_cast<uint16_t>(n_rs_id);
   grant.cyclic_prefix       = pdu.cp == cyclic_prefix::EXTENDED ? 1 : 0;
@@ -375,7 +375,7 @@ void pusch_processor_impl::process(pusch_processor_result_notifier& notifier,
                                    span<ue_specific_parameters>     ues)
 {
   auto processing = notifier.acquire_processing_activity();
-  auto scope = make_scoped_trace(l1_ul_tracer, "L1.UL.PUSCH.process");
+  auto scope      = make_scoped_trace(l1_ul_tracer, "L1.UL.PUSCH.process");
 
   // Host-side phase clocks are always collected (steady_clock only) so OTA logs can show
   // chest/setup/demod/decode like PDSCH phase. CUDA-event sub-phases remain opt-in.
@@ -555,7 +555,7 @@ void pusch_processor_impl::process(pusch_processor_result_notifier& notifier,
   dmrs_pusch_estimator::configuration ch_est_config;
   ch_est_config.cell_id = pdu.cell_id;
   ch_est_config.rnti    = ue.context.rnti;
-  ch_est_config.slot = get_transmission_slot(pdu);
+  ch_est_config.slot    = get_transmission_slot(pdu);
   if (enable_transform_precoding) {
     ch_est_config.sequence_config = dmrs_pusch_estimator::low_papr_sequence_configuration{.n_rs_id = n_rs_id};
   } else {
@@ -608,7 +608,7 @@ void pusch_processor_impl::process_data(span<uint8_t>                          d
 {
   auto processing = notifier.acquire_processing_activity();
   // Return the demodulator/dependency lease before releasing the processing activity.
-  auto dependencies = std::move(incoming_dependencies);
+  auto                                                              dependencies = std::move(incoming_dependencies);
   pooled_pusch_resource_provider<concurrent_dependencies_pool_type> resource_owner(
       dependencies_pool, dependencies, notifier);
   using namespace units::literals;
@@ -799,10 +799,10 @@ void pusch_processor_impl::process_data(span<uint8_t>                          d
     demod_config.dmrs_scrambling_id = ue.n_id;
     demod_config.n_scid             = false;
   }
-  demod_config.nof_tx_layers              = ue.dmrs_ports.count();
+  demod_config.nof_tx_layers = ue.dmrs_ports.count();
   demod_config.dmrs_scaling  = convert_dB_to_amplitude(-get_sch_to_dmrs_ratio_dB(nof_cdm_groups_without_data));
   demod_config.c_prefix      = pdu.cp;
-  demod_config.dc_position                = pdu.dc_position;
+  demod_config.dc_position   = pdu.dc_position;
   demod_config.enable_transform_precoding = enable_transform_precoding;
   if (enable_transform_precoding) {
     const auto& dmrs_cfg = std::get<ocudu::pusch_processor::dmrs_transform_precoding_configuration>(pdu.dmrs);

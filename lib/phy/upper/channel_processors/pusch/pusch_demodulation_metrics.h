@@ -1,5 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc
+// SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 // SPDX-License-Identifier: BSD-3-Clause-Open-MPI
+// Portions of this file may implement 3GPP specifications, which may be subject to additional licensing requirements.
 
 #pragma once
 
@@ -47,12 +49,12 @@ inline pusch_demodulator_notifier::demodulation_stats make_pusch_e2e_demodulatio
 /// Select only current, completion-fenced inline-receiver sources. A receiver's
 /// learned LLR scale is not a noise measurement contract; EVM is kept only when the
 /// host reduced the receiver's equalized symbols with the baseline QAM convention.
-inline pusch_demodulator_notifier::demodulation_stats select_pusch_inline_demodulation_stats(
-    pusch_demodulator_notifier::demodulation_stats stats,
-    bool completion_ok,
-    bool pilot_valid,
-    bool post_eq_valid,
-    bool evm_valid)
+inline pusch_demodulator_notifier::demodulation_stats
+select_pusch_inline_demodulation_stats(pusch_demodulator_notifier::demodulation_stats stats,
+                                       bool                                           completion_ok,
+                                       bool                                           pilot_valid,
+                                       bool                                           post_eq_valid,
+                                       bool                                           evm_valid)
 {
   if (!completion_ok) {
     return {};

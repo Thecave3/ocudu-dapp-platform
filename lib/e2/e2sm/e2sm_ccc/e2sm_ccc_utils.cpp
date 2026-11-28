@@ -38,8 +38,8 @@ bool ocudu::is_same_nr_cell(const cell_global_id_c& lhs, const cell_global_id_c&
          lhs_cgi.nr_cell_id.to_number() == rhs_cgi.nr_cell_id.to_number();
 }
 
-std::optional<nlohmann::ordered_json>
-ocudu::e2sm_ccc_values_to_json(std::string_view name, const e2sm_ccc_ran_cfg_structure_c& values)
+std::optional<nlohmann::ordered_json> ocudu::e2sm_ccc_values_to_json(std::string_view                    name,
+                                                                     const e2sm_ccc_ran_cfg_structure_c& values)
 {
   ric_ind_msg_s   msg;
   cfg_structure_s item;

@@ -1,5 +1,6 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 // SPDX-License-Identifier: BSD-3-Clause-Open-MPI
+// Portions of this file may implement 3GPP specifications, which may be subject to additional licensing requirements.
 
 #include "e2ap_ric_service_update_procedure.h"
 #include "../common/e2ap_asn1_utils.h"
@@ -138,9 +139,9 @@ e2_message e2ap_ric_service_update_procedure::make_ric_service_update() const
   e2_message msg = {};
   msg.pdu.set_init_msg();
   msg.pdu.init_msg().load_info_obj(ASN1_E2AP_ID_RIC_SERVICE_UPD);
-  ric_service_upd_s& update              = msg.pdu.init_msg().value.ric_service_upd();
-  update->transaction_id                 = transaction_id;
-  auto fill_functions = [](ran_functions_list_l& list, const std::vector<e2_ran_function_update>& functions) {
+  ric_service_upd_s& update = msg.pdu.init_msg().value.ric_service_upd();
+  update->transaction_id    = transaction_id;
+  auto fill_functions       = [](ran_functions_list_l& list, const std::vector<e2_ran_function_update>& functions) {
     list.resize(functions.size());
     for (unsigned i = 0, e = functions.size(); i != e; ++i) {
       list[i].load_info_obj(ASN1_E2AP_ID_RAN_FUNCTION_ITEM);

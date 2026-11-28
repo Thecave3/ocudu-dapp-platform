@@ -1,5 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
+// SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 // SPDX-License-Identifier: BSD-3-Clause-Clear
+// SPDX-License-Identifier: BSD-3-Clause-Open-MPI
 
 #include "ocudu/dapp/e3/data_channel.h"
 #include "ocudu/dapp/e3/shared_region.h"
@@ -363,8 +365,8 @@ struct e3_data_channel::implementation {
         continue;
       }
       if (config.send_buffer_bytes != 0) {
-        const int sndbuf =
-            static_cast<int>(std::min<uint32_t>(config.send_buffer_bytes, static_cast<uint32_t>(std::numeric_limits<int>::max())));
+        const int sndbuf = static_cast<int>(
+            std::min<uint32_t>(config.send_buffer_bytes, static_cast<uint32_t>(std::numeric_limits<int>::max())));
         static_cast<void>(::setsockopt(socket.value(), SOL_SOCKET, SO_SNDBUF, &sndbuf, sizeof(sndbuf)));
       }
       epoll_event event{};
@@ -594,7 +596,7 @@ struct e3_data_channel::implementation {
       static_cast<void>(listener.close());
     }
     if (bound_file) {
-      struct stat info {};
+      struct stat info{};
       if (::lstat(config.path.c_str(), &info) == 0 && info.st_dev == bound_file->first &&
           info.st_ino == bound_file->second) {
         ::unlink(config.path.c_str());
@@ -619,7 +621,7 @@ std::pair<std::unique_ptr<e3_data_channel>, std::string> e3_data_channel::create
       config.path                    = "@ocudu-e3-data-" + std::to_string(::getpid()) + "-";
       for (std::size_t index = 0; index != 4; ++index) {
         config.path.push_back(digits[suffix[index] >> 4]);
-        config.path.push_back(digits[suffix[index] & 0x0F]);
+        config.path.push_back(digits[suffix[index] & 0x0f]);
       }
     }
     if (config.maximum_connections == 0 || config.maximum_pending_connections == 0 ||
@@ -640,7 +642,7 @@ std::pair<std::unique_ptr<e3_data_channel>, std::string> e3_data_channel::create
     } else {
       std::memcpy(address.sun_path, config.path.data(), len);
       address_bytes = static_cast<socklen_t>(offsetof(sockaddr_un, sun_path) + len + 1);
-      struct stat info {};
+      struct stat info{};
       if (::lstat(config.path.c_str(), &info) == 0) {
         if (!S_ISSOCK(info.st_mode)) {
           return {nullptr, "data channel path exists and is not a socket"};
@@ -664,7 +666,7 @@ std::pair<std::unique_ptr<e3_data_channel>, std::string> e3_data_channel::create
       return {nullptr, std::string("cannot bind the data channel to ") + config.path + ": " + std::strerror(errno)};
     }
     if (!abstract) {
-      struct stat info {};
+      struct stat info{};
       if (::chmod(config.path.c_str(), config.mode) != 0 || ::lstat(config.path.c_str(), &info) != 0) {
         const std::string detail =
             std::string("cannot set the mode of the data channel socket: ") + std::strerror(errno);

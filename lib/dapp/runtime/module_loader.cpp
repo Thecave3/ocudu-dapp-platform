@@ -1,5 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
+// SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 // SPDX-License-Identifier: BSD-3-Clause-Clear
+// SPDX-License-Identifier: BSD-3-Clause-Open-MPI
 
 #include "ocudu/dapp/runtime/module_loader.h"
 #include "ocudu/dapp/runtime/abi_validation.h"
@@ -168,7 +170,7 @@ module_load_result ocudu::dapp::load_native_module(approved_artifact&& artifact,
     std::memcpy(&extension_query, &extension_symbol, sizeof(extension_query));
     ocudu_dapp_receiver_completion_api_v1 api{};
     api.struct_size = sizeof(api);
-    api.abi_major = OCUDU_DAPP_ABI_MAJOR_V1;
+    api.abi_major   = OCUDU_DAPP_ABI_MAJOR_V1;
     try {
       status = extension_query(&host, &api);
     } catch (...) {

@@ -1,5 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
+// SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 // SPDX-License-Identifier: BSD-3-Clause-Clear
+// SPDX-License-Identifier: BSD-3-Clause-Open-MPI
 
 #pragma once
 
@@ -68,17 +70,17 @@ public:
   uint32_t profile_flags() const noexcept;
   /// Limits of the bound use case's profile (the PUCCH detector's); zero without one.
   native_profile_limits profile_limits() const noexcept;
-  bool receiver_completion_required() const noexcept;
-  unsigned pending_receiver_completions() const noexcept;
+  bool                  receiver_completion_required() const noexcept;
+  unsigned              pending_receiver_completions() const noexcept;
 
   /// Caller retains this worker, its module and authentic global tensor loans through all consumers.
   /// A nonempty ticket on failure still needs release/retirement; invoke_fallback=false forbids overwriting
   /// a possibly queued output. Empty ticket storage is required on entry. Four fixed outstanding slots.
   native_invocation_result invoke_receiver_deferred(const ocudu_dapp_receiver_input_v1& input,
-                                                     ocudu_dapp_receiver_output_v1& output,
-                                                     native_receiver_ticket& ticket) noexcept;
+                                                    ocudu_dapp_receiver_output_v1&      output,
+                                                    native_receiver_ticket&             ticket) noexcept;
   /// Only OK/ready/valid admits the grant. Does not release it. Works after admission closes.
-  ocudu_dapp_status_v1 inspect_receiver(const native_receiver_ticket& ticket,
+  ocudu_dapp_status_v1 inspect_receiver(const native_receiver_ticket&             ticket,
                                         ocudu_dapp_receiver_completion_result_v1& result) noexcept;
   /// Call after every consumer finishes/fences. Success retires this exact ticket, never another worker's.
   ocudu_dapp_status_v1 release_receiver(const native_receiver_ticket& ticket) noexcept;
@@ -121,9 +123,9 @@ private:
   struct implementation;
   explicit native_worker(std::unique_ptr<implementation> implementation_);
   static native_worker_create_result create(native_instance& owner, uint32_t interface_id, uint32_t worker_id);
-  native_invocation_result invoke_receiver_impl(const ocudu_dapp_receiver_input_v1& input,
-                                                ocudu_dapp_receiver_output_v1& output,
-                                                native_receiver_ticket* ticket) noexcept;
+  native_invocation_result           invoke_receiver_impl(const ocudu_dapp_receiver_input_v1& input,
+                                                          ocudu_dapp_receiver_output_v1&      output,
+                                                          native_receiver_ticket*             ticket) noexcept;
 
   std::unique_ptr<implementation> state;
 };

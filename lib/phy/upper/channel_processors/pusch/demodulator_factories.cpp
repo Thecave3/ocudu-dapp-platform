@@ -100,7 +100,6 @@ ocudu::create_pusch_demodulator_factory_sw(std::shared_ptr<channel_equalizer_fac
 
 namespace {
 
-
 class pusch_demodulator_factory_accelerated : public pusch_demodulator_factory
 {
 public:

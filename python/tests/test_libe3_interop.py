@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
+
 # SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
+# SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 # SPDX-License-Identifier: BSD-3-Clause-Clear
+# SPDX-License-Identifier: BSD-3-Clause-Open-MPI
 """Shared E3AP grammar <-> libe3 alignment gate.
 
 The shared grammar (``schemas/e3/e3ap-shared-1.0.0.asn1``) is the vendored upstream libe3 0.6.0

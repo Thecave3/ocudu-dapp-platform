@@ -1,5 +1,6 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 // SPDX-License-Identifier: BSD-3-Clause-Open-MPI
+// Portions of this file may implement 3GPP specifications, which may be subject to additional licensing requirements.
 
 /// \file
 /// \brief Aligned PER codec of the module E2SM-OCUDU-BULK-IEs (schemas/e2/e2sm-ocudu-bulk.asn), as per ITU-T X.691.

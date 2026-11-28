@@ -16,8 +16,8 @@ class dynamic_o_du_factory : public flexible_o_du_factory
   const dynamic_o_du_low& odu_low_cfg;
 
 public:
-  dynamic_o_du_factory(const o_du_high_unit_config&                           odu_high_cfg,
-                       const dynamic_o_du_low&                                odu_low_cfg_,
+  dynamic_o_du_factory(const o_du_high_unit_config&                            odu_high_cfg,
+                       const dynamic_o_du_low&                                 odu_low_cfg_,
                        const std::optional<app_services::dapp_service_config>& dapp_cfg);
 
 private:

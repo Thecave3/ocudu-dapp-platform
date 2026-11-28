@@ -1,5 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
+// SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 // SPDX-License-Identifier: BSD-3-Clause-Clear
+// SPDX-License-Identifier: BSD-3-Clause-Open-MPI
 
 #pragma once
 
@@ -91,10 +93,10 @@ public:
   void unbind(const management::identifier& instance_id) noexcept;
 
 private:
-  static constexpr uint16_t any_cell = 0xFFFFU;
+  static constexpr uint16_t any_cell = 0xffffU;
 
   struct compiled_entry {
-    /// (cell << 16) | rnti; cell 0xFFFF matches every cell.
+    /// (cell << 16) | rnti; cell 0xffff matches every cell.
     uint32_t    key = 0;
     pusch_route route;
     bool        unavailable = false;

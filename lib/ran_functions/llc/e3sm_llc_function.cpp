@@ -565,8 +565,8 @@ private:
 
 std::shared_ptr<e3_ran_function> ocudu::llc::create_e3sm_llc_function(e3sm_llc_function_config config)
 {
-  if (config.service == nullptr or
-      not(config.service->offers(report_style::measurements) or config.service->offers(report_style::information_copy))) {
+  if (config.service == nullptr or not(config.service->offers(report_style::measurements) or
+                                       config.service->offers(report_style::information_copy))) {
     return nullptr;
   }
   return std::make_shared<e3sm_llc_function>(std::move(config));

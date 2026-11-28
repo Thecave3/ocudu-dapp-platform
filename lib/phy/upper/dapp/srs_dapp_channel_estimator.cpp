@@ -1,5 +1,8 @@
 // SPDX-FileCopyrightText: Copyright (C) 2026 DeepSig Inc.
+// SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 // SPDX-License-Identifier: BSD-3-Clause-Clear
+// SPDX-License-Identifier: BSD-3-Clause-Open-MPI
+// Portions of this file may implement 3GPP specifications, which may be subject to additional licensing requirements.
 
 #include "ocudu/phy/upper/dapp/srs_dapp_channel_estimator.h"
 #include "ocudu/dapp/runtime/abi_validation.h"
@@ -629,11 +632,11 @@ private:
     return result;
   }
 
-  std::unique_ptr<srs_estimator>                         fallback;
-  std::shared_ptr<srs_dapp_channel_estimator_target>     target;
-  const uint32_t                                         lane;
-  std::unique_ptr<low_papr_sequence_generator>           sequence_generator;
-  const std::chrono::nanoseconds                         deadline;
+  std::unique_ptr<srs_estimator>                     fallback;
+  std::shared_ptr<srs_dapp_channel_estimator_target> target;
+  const uint32_t                                     lane;
+  std::unique_ptr<low_papr_sequence_generator>       sequence_generator;
+  const std::chrono::nanoseconds                     deadline;
   // Read by the CUDA backend only.
   [[maybe_unused]] const std::chrono::nanoseconds        completion_deadline;
   const unsigned                                         max_sequence_length;
