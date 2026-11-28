@@ -1761,7 +1761,7 @@ __global__ void kernel_cross_validation_noise_variance(
                  * More robust under fading where CV overestimates noise. */
                 for (int p = 0; p < nof_ports; p++) {
                     float noise_var = d_sinr_noise_accum[p] / (float)(nof_dmrs_re_per_port - 1);
-                    d_noise_vars_out[p] = fmaxf(noise_var, 1e-6f);
+                    d_noise_vars_out[p] = fmaxf(noise_var, 1e-10f);
                 }
             } else {
                 /* Cross-validation noise (default) */
@@ -1770,7 +1770,7 @@ __global__ void kernel_cross_validation_noise_variance(
                         ? (d_noise_var_accum[p] / (float)nof_sc) : 0.001f;
                     /* Calibration: CV variance is ~40% of CPU noise */
                     noise_var *= 2.5f;
-                    d_noise_vars_out[p] = fmaxf(noise_var, 1e-6f);
+                    d_noise_vars_out[p] = fmaxf(noise_var, 1e-10f);
                 }
             }
 
@@ -1985,7 +1985,7 @@ __global__ void kernel_mimo_dmrs_residual_noise_variance(
             int divisor = nof_dmrs_pilots * nof_cdm - 1;
             for (int p = 0; p < nof_ports; p++) {
                 float noise_var = (divisor > 0) ? (d_noise_var_accum[p] / (float)divisor) : 0.001f;
-                d_noise_vars_out[p] = fmaxf(noise_var, 1e-6f);
+                d_noise_vars_out[p] = fmaxf(noise_var, 1e-10f);
             }
             mimo_finalize_channel_estimator_sinr(
                 d_layer0_rsrp_accum, d_noise_vars_out, d_sinr_epre_result, nof_ports, nof_dmrs_pilots, dmrs_scaling);
@@ -2071,7 +2071,7 @@ __global__ void kernel_mimo_dmrs_residual_noise_variance_wide(
             int divisor = nof_dmrs_pilots * nof_cdm - 1;
             for (int p = 0; p < nof_ports; p++) {
                 float noise_var = (divisor > 0) ? (d_noise_var_accum[p] / (float)divisor) : 0.001f;
-                d_noise_vars_out[p] = fmaxf(noise_var, 1e-6f);
+                d_noise_vars_out[p] = fmaxf(noise_var, 1e-10f);
             }
             mimo_finalize_channel_estimator_sinr(
                 d_layer0_rsrp_accum, d_noise_vars_out, d_sinr_epre_result, nof_ports, nof_dmrs_pilots, dmrs_scaling);
@@ -4268,7 +4268,7 @@ kernel_mimo_tiled_fp16(const mimo_equalizer_args args, const mimo_symbol_plan pl
                     const float c = 1.0f - noise_reg * G_inv[l * NOF_LAYERS + l].x;
                     const float corr = (c > 1e-10f) ? (1.0f / c) : 0.0f;
                     row_scale = inv_scaling * corr;
-                    eq_nv = (corr > 1.0f) ? (corr - 1.0f) : EQ_NOISE_VAR_DEEP_FADE;
+                    eq_nv = (c > 1e-10f) ? fmaxf(corr - 1.0f, 1e-10f) : EQ_NOISE_VAR_DEEP_FADE;
                 } else {
                     const float nv = noise_reg * G_inv[l * NOF_LAYERS + l].x;
                     eq_nv = (nv > 1e-10f) ? nv : EQ_NOISE_VAR_DEEP_FADE;

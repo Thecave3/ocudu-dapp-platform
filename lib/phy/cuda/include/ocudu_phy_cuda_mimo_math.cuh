@@ -51,11 +51,14 @@ __device__ __forceinline__ void mimo_invert_2x2_hermitian(
     cuFloatComplex g10 = cuConjf(g01);
 
     // det(G) = g00*g11 - |g01|² for Hermitian matrices.
+    // Scale-invariant inversion: an absolute additive floor (e.g. 1e-6) on det² destroys
+    // multi-layer equalization at realistic O-RAN / RF amplitudes (e.g. -40 dB RSRP where
+    // |h|² ~ 1e-4 and det² ~ 1e-16).
     float det_real = g00.x * g11.x - (g01.x * g01.x + g01.y * g01.y);
-    float det_mag_sq = det_real * det_real;
-
-    // Regularized inverse: 1 / (det + reg)
-    float inv_det = det_real / (det_mag_sq + reg);
+    float scale    = fabsf(g00.x * g11.x);
+    float det_eps  = fmaxf(scale * 1e-12f, 1e-30f);
+    float inv_det  = (fabsf(det_real) > det_eps && isfinite(det_real)) ? (1.0f / det_real) : 0.0f;
+    (void)reg;
 
     // adj(G) = [[g11, -g01], [-g10, g00]]
     // G^{-1} = adj(G) / det

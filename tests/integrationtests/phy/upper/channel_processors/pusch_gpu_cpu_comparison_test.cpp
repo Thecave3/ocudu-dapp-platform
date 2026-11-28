@@ -462,28 +462,32 @@ private:
     std::iota(rx_ports.begin(), rx_ports.end(), 0U);
 
     // Prepare PUSCH processor configuration
-    pusch_processor::pdu_t pusch_config = {};
-    pusch_config.slot                   = slot_point(to_numerology_value(scs), 0);
-    pusch_config.rnti                   = to_rnti(rnti);
-    pusch_config.bwp_size_rb            = live_cfo_regression ? 106 : nof_prb;
-    pusch_config.bwp_start_rb           = bwp_start_rb;
-    pusch_config.cp                     = cy_prefix;
-    pusch_config.mcs_descr              = mcs_descr;
-    pusch_config.codeword               = {rv, ldpc_base_graph, true, true};
-    pusch_config.uci                    = {};
-    pusch_config.n_id                   = n_id;
-    pusch_config.nof_tx_layers          = test_nof_layers;
-    pusch_config.rx_ports               = rx_ports;
-    pusch_config.dmrs_symbol_mask       = dmrs_symbols_mask;
-    pusch_config.dmrs                   = pusch_processor::dmrs_configuration{.dmrs                        = dmrs,
-                                                                              .scrambling_id               = scrambling_id,
-                                                                              .n_scid                      = n_scid,
-                                                                              .nof_cdm_groups_without_data = nof_cdm_groups_without_data};
-    pusch_config.freq_alloc             = freq_alloc;
-    pusch_config.start_symbol_index     = 0;
-    pusch_config.nof_symbols            = nof_ofdm_symbols;
-    pusch_config.tbs_lbrm               = tbs_lbrm_default;
-    pusch_config.dc_position            = {};
+    pusch_processor::common_parameters pusch_common = {};
+    pusch_common.slot                               = slot_point(to_numerology_value(scs), 0);
+    pusch_common.bwp_size_rb                        = live_cfo_regression ? 106 : nof_prb;
+    pusch_common.bwp_start_rb                       = bwp_start_rb;
+    pusch_common.cp                                 = cy_prefix;
+    pusch_common.rx_ports                           = rx_ports;
+    pusch_common.dmrs_symbol_mask                   = dmrs_symbols_mask;
+    pusch_common.dmrs                               = pusch_processor::dmrs_configuration{
+                                      .dmrs                        = dmrs,
+                                      .scrambling_id               = scrambling_id,
+                                      .n_scid                      = n_scid,
+                                      .nof_cdm_groups_without_data = nof_cdm_groups_without_data};
+    pusch_common.freq_alloc         = freq_alloc;
+    pusch_common.start_symbol_index = 0;
+    pusch_common.nof_symbols        = nof_ofdm_symbols;
+    pusch_common.dc_position        = {};
+
+    pusch_processor::ue_grant pusch_ue_grant = {};
+    pusch_ue_grant.context.rnti              = to_rnti(rnti);
+    pusch_ue_grant.mcs_descr                 = mcs_descr;
+    pusch_ue_grant.codeword                  = {rv, ldpc_base_graph, true, true};
+    pusch_ue_grant.uci                       = {};
+    pusch_ue_grant.n_id                      = n_id;
+    pusch_ue_grant.dmrs_ports                = dmrs_port_mask(DMRS_MAX_NPORTS);
+    pusch_ue_grant.dmrs_ports.fill(0, test_nof_layers);
+    pusch_ue_grant.tbs_lbrm = tbs_lbrm_default;
 
     // Resize data buffers
     std::vector<uint8_t> tx_data(tbs / 8);
@@ -515,7 +519,7 @@ private:
     for (unsigned n = 0; n != nof_repetitions; ++n) {
       if (live_cfo_regression) {
         pdsch_config.slot = slot_point(to_numerology_value(scs), n);
-        pusch_config.slot = pdsch_config.slot;
+        pusch_common.slot = pdsch_config.slot;
       }
       // Generate random data
       std::generate(tx_data.begin(), tx_data.end(), [&rgen]() { return static_cast<uint8_t>(rgen() & 0xff); });
@@ -534,22 +538,26 @@ private:
 
       // Get CPU receive buffer
       unique_rx_buffer cpu_buffer = cpu_buffer_pool->get_pool().reserve(
-          pusch_config.slot, trx_buffer_identifier(to_rnti(rnti), 0), nof_codeblocks, true);
+          pusch_common.slot, trx_buffer_identifier(to_rnti(rnti), 0), nof_codeblocks, true);
       report_error_if_not(cpu_buffer, "Invalid CPU buffer.");
 
       // Get GPU receive buffer
       unique_rx_buffer gpu_buffer = gpu_buffer_pool->get_pool().reserve(
-          pusch_config.slot, trx_buffer_identifier(to_rnti(rnti), 1), nof_codeblocks, true);
+          pusch_common.slot, trx_buffer_identifier(to_rnti(rnti), 1), nof_codeblocks, true);
       report_error_if_not(gpu_buffer, "Invalid GPU buffer.");
 
       // Process CPU PUSCH
-      pusch_processor_notifier_adaptor cpu_notifier;
-      cpu_receiver->process(cpu_rx_data, std::move(cpu_buffer), cpu_notifier, rx_grid->get_reader(), pusch_config);
+      pusch_processor_notifier_adaptor                             cpu_notifier;
+      std::array<pusch_processor::ue_specific_parameters, 1> cpu_ues = {
+          pusch_processor::ue_specific_parameters{pusch_ue_grant, std::move(cpu_buffer), cpu_rx_data}};
+      cpu_receiver->process(cpu_notifier, rx_grid->get_reader(), pusch_common, cpu_ues);
       const pusch_processor_result_data& cpu_result = cpu_notifier.wait_for_completion();
 
       // Process GPU PUSCH (using same rx_grid)
-      pusch_processor_notifier_adaptor gpu_notifier;
-      gpu_receiver->process(gpu_rx_data, std::move(gpu_buffer), gpu_notifier, rx_grid->get_reader(), pusch_config);
+      pusch_processor_notifier_adaptor                             gpu_notifier;
+      std::array<pusch_processor::ue_specific_parameters, 1> gpu_ues = {
+          pusch_processor::ue_specific_parameters{pusch_ue_grant, std::move(gpu_buffer), gpu_rx_data}};
+      gpu_receiver->process(gpu_notifier, rx_grid->get_reader(), pusch_common, gpu_ues);
       const pusch_processor_result_data& gpu_result = gpu_notifier.wait_for_completion();
 
       // Collect CPU metrics
@@ -605,7 +613,7 @@ private:
 
       // Increment slots
       ++pdsch_config.slot;
-      ++pusch_config.slot;
+      ++pusch_common.slot;
     }
 
     worker_pool->stop();

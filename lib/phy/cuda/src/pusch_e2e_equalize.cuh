@@ -242,8 +242,8 @@ __device__ __forceinline__ void mimo_equalize_from_gram(mimo_gram_acc<NOF_LAYERS
             float corr1 = (c1 > 1e-10f) ? (1.0f / c1) : 0.0f;
             eq_symbols[0] = make_cuFloatComplex(eq0.x * inv_scaling * corr0, eq0.y * inv_scaling * corr0);
             eq_symbols[1] = make_cuFloatComplex(eq1.x * inv_scaling * corr1, eq1.y * inv_scaling * corr1);
-            eq_noise_vars[0] = (corr0 > 1.0f) ? (corr0 - 1.0f) : EQ_NOISE_VAR_DEEP_FADE;
-            eq_noise_vars[1] = (corr1 > 1.0f) ? (corr1 - 1.0f) : EQ_NOISE_VAR_DEEP_FADE;
+            eq_noise_vars[0] = (c0 > 1e-10f) ? fmaxf(corr0 - 1.0f, 1e-10f) : EQ_NOISE_VAR_DEEP_FADE;
+            eq_noise_vars[1] = (c1 > 1e-10f) ? fmaxf(corr1 - 1.0f, 1e-10f) : EQ_NOISE_VAR_DEEP_FADE;
         } else {
             eq_symbols[0] = make_cuFloatComplex(eq0.x * inv_scaling, eq0.y * inv_scaling);
             eq_symbols[1] = make_cuFloatComplex(eq1.x * inv_scaling, eq1.y * inv_scaling);
@@ -294,7 +294,7 @@ __device__ __forceinline__ void mimo_equalize_from_gram(mimo_gram_acc<NOF_LAYERS
                 float c = 1.0f - noise_reg * G_inv[l * L + l].x;
                 float corr = (c > 1e-10f) ? (1.0f / c) : 0.0f;
                 eq_symbols[l] = make_cuFloatComplex(eq.x * inv_scaling * corr, eq.y * inv_scaling * corr);
-                eq_noise_vars[l] = (corr > 1.0f) ? (corr - 1.0f) : EQ_NOISE_VAR_DEEP_FADE;
+                eq_noise_vars[l] = (c > 1e-10f) ? fmaxf(corr - 1.0f, 1e-10f) : EQ_NOISE_VAR_DEEP_FADE;
             } else {
                 float noise_scale = noise_var_est / tx_scaling_sq;
                 eq_symbols[l] = make_cuFloatComplex(eq.x * inv_scaling, eq.y * inv_scaling);
@@ -439,8 +439,9 @@ __device__ __forceinline__ void mimo_invert_3x3(
     cuFloatComplex cof7 = cuCnegf_local(cuCsubf(cuCmulf(a, f), cuCmulf(c, d)));
     cuFloatComplex cof8 = cuCsubf(cuCmulf(a, e), cuCmulf(b, d));
 
-    const float det_denom = det.x * det.x + det.y * det.y + reg;
-    const float inv_det_denom = 1.0f / det_denom;
+    const float det_mag_sq = det.x * det.x + det.y * det.y;
+    const float inv_det_denom = (det_mag_sq > 1e-36f && isfinite(det_mag_sq)) ? (1.0f / det_mag_sq) : 0.0f;
+    (void)reg;
     const cuFloatComplex inv_det = make_cuFloatComplex(det.x * inv_det_denom, -det.y * inv_det_denom);
 
     G_inv[0] = cuCmulf(cof0, inv_det);
