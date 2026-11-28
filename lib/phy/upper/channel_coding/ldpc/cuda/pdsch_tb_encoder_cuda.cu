@@ -885,6 +885,35 @@ public:
     return true;
   }
 
+  span<const ci8_t> get_pinned_symbols_view(unsigned offset, unsigned count) override
+  {
+    static_assert(sizeof(ci8_t) == 2 * sizeof(int8_t), "ci8_t must match interleaved int8 IQ layout");
+    if (!gpu_available_ || (h_symbols_pinned_ == nullptr) || (count == 0) || (offset + count > MAX_SYMBOLS)) {
+      return {};
+    }
+
+    if (!check_gpu_wait(cuda_event_wait_bounded(completion_event_), "encode")) {
+      return {};
+    }
+    collect_timing_stats();
+
+    if (!symbols_pinned_valid_) {
+      cudaMemcpyAsync(h_symbols_pinned_ + offset * 2,
+                      d_symbols_int8_ + offset * 2,
+                      count * sizeof(ci8_t),
+                      cudaMemcpyDeviceToHost,
+                      stream_);
+      if (!check_gpu_wait(cuda_stream_wait_bounded(stream_), "symbol readback")) {
+        return {};
+      }
+      if ((offset == 0) && (count == num_symbols_)) {
+        symbols_pinned_valid_ = true;
+      }
+    }
+
+    return span<const ci8_t>(reinterpret_cast<const ci8_t*>(h_symbols_pinned_ + offset * 2), count);
+  }
+
   bool wait_for_recorded_work(void* event, const char* stage) override
   {
     return check_gpu_wait(cuda_event_wait_bounded(static_cast<cudaEvent_t>(event)), stage);

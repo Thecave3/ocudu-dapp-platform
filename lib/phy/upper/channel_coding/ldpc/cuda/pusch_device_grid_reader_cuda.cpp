@@ -187,6 +187,131 @@ bool pusch_device_grid_reader_cuda::stage_host_grid_async(void* stream)
   return true;
 }
 
+bool pusch_device_grid_reader_cuda::stage_host_grid_symbols_async(void*               stream,
+                                                                  unsigned            start_symbol,
+                                                                  unsigned            nof_symbols,
+                                                                  span<const uint8_t> rx_ports)
+{
+  if (!supports_device_grid_reading() ||
+      !resize(host_reader->get_nof_ports(), host_reader->get_nof_symbols(), host_reader->get_nof_subc())) {
+    return false;
+  }
+
+  if ((nof_symbols == 0) || (start_symbol + nof_symbols > device_grid_nof_symbols) || rx_ports.empty()) {
+    return false;
+  }
+  for (uint8_t port : rx_ports) {
+    if (port >= device_grid_nof_ports) {
+      return false;
+    }
+  }
+
+  // When every port and symbol of the grid is requested, delegate to the full-grid path so a single coalesced H2D
+  // transfer can be used for pageable grids.
+  if ((start_symbol == 0) && (nof_symbols == device_grid_nof_symbols) && (rx_ports.size() == device_grid_nof_ports)) {
+    return stage_host_grid_async(stream);
+  }
+
+  cudaStream_t cuda_stream  = static_cast<cudaStream_t>(stream);
+  const size_t grid_stride  = static_cast<size_t>(device_grid_nof_symbols) * device_grid_nof_subc;
+  const size_t range_re     = static_cast<size_t>(nof_symbols) * device_grid_nof_subc;
+  const size_t range_bytes  = range_re * sizeof(cbf16_t);
+  char*        device_bytes = static_cast<char*>(d_grid_bf16);
+
+  auto is_active_ports_pinned = [this, start_symbol, rx_ports]() {
+    for (uint8_t port : rx_ports) {
+      if (!is_host_memory_pinned(host_reader->get_view(port, start_symbol).data())) {
+        return false;
+      }
+    }
+    return true;
+  };
+
+  if (allocation_mode == grid_allocation_mode::managed) {
+    for (uint8_t port : rx_ports) {
+      for (unsigned symbol = start_symbol, symbol_end = start_symbol + nof_symbols; symbol != symbol_end; ++symbol) {
+        span<const cbf16_t> src = host_reader->get_view(port, symbol);
+        auto*    dst    = static_cast<cbf16_t*>(d_grid_bf16) + port * grid_stride + symbol * device_grid_nof_subc;
+        unsigned nof_re = std::min<unsigned>(device_grid_nof_subc, src.size());
+        std::memcpy(dst, src.data(), nof_re * sizeof(cbf16_t));
+      }
+    }
+  } else if (!is_active_ports_pinned()) {
+    // Stage only the active symbol range of each active port into pinned host memory, then DMA each active range
+    // straight into its native (port, symbol) offset in d_grid_bf16.
+    if (grid_ready_recorded && (cuda_event_wait_bounded(static_cast<cudaEvent_t>(grid_ready_event)) != cudaSuccess)) {
+      static_cast<void>(cudaGetLastError());
+      grid_ready_recorded = false;
+      return false;
+    }
+    if (!h_grid_staging.reserve(static_cast<size_t>(device_grid_nof_ports) * grid_stride)) {
+      return false;
+    }
+    for (uint8_t port : rx_ports) {
+      const size_t range_offset = static_cast<size_t>(port) * grid_stride +
+                                  static_cast<size_t>(start_symbol) * device_grid_nof_subc;
+      for (unsigned symbol = start_symbol, symbol_end = start_symbol + nof_symbols; symbol != symbol_end; ++symbol) {
+        span<const cbf16_t> src    = host_reader->get_view(port, symbol);
+        unsigned            nof_re = std::min<unsigned>(device_grid_nof_subc, src.size());
+        std::memcpy(h_grid_staging.data() + static_cast<size_t>(port) * grid_stride +
+                        static_cast<size_t>(symbol) * device_grid_nof_subc,
+                    src.data(),
+                    nof_re * sizeof(cbf16_t));
+      }
+      cudaMemcpyAsync(device_bytes + range_offset * sizeof(cbf16_t),
+                      h_grid_staging.data() + range_offset,
+                      range_bytes,
+                      cudaMemcpyHostToDevice,
+                      cuda_stream);
+    }
+  } else {
+    // Pinned host grid (the standard discrete-PCIe uplink grid): DMA only [start_symbol, start_symbol + nof_symbols)
+    // for each active port directly into its native offset in d_grid_bf16.
+    for (uint8_t port : rx_ports) {
+      span<const cbf16_t> first_view    = host_reader->get_view(port, start_symbol);
+      bool                is_contiguous = first_view.size() >= device_grid_nof_subc;
+      for (unsigned i_sym = 1; i_sym != nof_symbols && is_contiguous; ++i_sym) {
+        span<const cbf16_t> view = host_reader->get_view(port, start_symbol + i_sym);
+        is_contiguous            = (view.data() == first_view.data() + i_sym * device_grid_nof_subc);
+      }
+
+      if (is_contiguous) {
+        const size_t dst_offset = (static_cast<size_t>(port) * grid_stride +
+                                   static_cast<size_t>(start_symbol) * device_grid_nof_subc) *
+                                  sizeof(cbf16_t);
+        cudaMemcpyAsync(
+            device_bytes + dst_offset, first_view.data(), range_bytes, cudaMemcpyHostToDevice, cuda_stream);
+      } else {
+        for (unsigned symbol = start_symbol, symbol_end = start_symbol + nof_symbols; symbol != symbol_end; ++symbol) {
+          span<const cbf16_t> src    = host_reader->get_view(port, symbol);
+          const size_t        offset = (static_cast<size_t>(port) * grid_stride +
+                                 static_cast<size_t>(symbol) * device_grid_nof_subc) *
+                                sizeof(cbf16_t);
+          cudaMemcpyAsync(device_bytes + offset,
+                          src.data(),
+                          std::min<unsigned>(device_grid_nof_subc, src.size()) * sizeof(cbf16_t),
+                          cudaMemcpyHostToDevice,
+                          cuda_stream);
+        }
+      }
+    }
+  }
+
+  if (cudaGetLastError() != cudaSuccess) {
+    grid_ready_recorded = false;
+    return false;
+  }
+
+  if (grid_ready_event == nullptr ||
+      cudaEventRecord(static_cast<cudaEvent_t>(grid_ready_event), cuda_stream) != cudaSuccess) {
+    grid_ready_recorded = false;
+    return false;
+  }
+
+  grid_ready_recorded = true;
+  return true;
+}
+
 bool pusch_device_grid_reader_cuda::synchronize_device_grid_ready() const
 {
   if (!grid_ready_recorded || (grid_ready_event == nullptr)) {

@@ -420,7 +420,9 @@ srs_estimator_result srs_estimator_cuda_impl::estimate(const resource_grid_reade
       staged_grid_reader->rebind(grid);
     }
     staged_grid_source = &grid;
-    if (!staged_grid_reader->stage_host_grid_async(stream)) {
+    // Stage only the active SRS symbol range and receive ports rather than the full 14-symbol slot grid.
+    if (!staged_grid_reader->stage_host_grid_symbols_async(
+            stream, config.resource.start_symbol.value(), nof_symbols, config.ports)) {
       // The reader is kept: destroying it would free its device grid, which synchronizes the device on the real-time
       // thread. The next call rebinds it and retries.
       staged_grid_source = nullptr;

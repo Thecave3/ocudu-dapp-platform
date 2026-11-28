@@ -9,6 +9,7 @@
 #include "ocudu/phy/support/resource_grid_reader.h"
 #include <array>
 #include <cstddef>
+#include <cstdint>
 
 namespace ocudu {
 
@@ -37,6 +38,16 @@ public:
 
   /// Stages the delegated host reader into the CUDA-visible grid and records a readiness event.
   bool stage_host_grid_async(void* stream = nullptr);
+
+  /// \brief Stages only symbols \c [start_symbol, start_symbol + nof_symbols) of \c rx_ports into the CUDA-visible
+  /// grid at their native \c (port, symbol) offsets and records a readiness event.
+  ///
+  /// Sparse-symbol estimators such as SRS (1-4 symbols of a 14-symbol slot) use this on discrete PCIe GPUs to avoid
+  /// staging and transferring unused OFDM symbols and ports while preserving device kernel grid indexing.
+  bool stage_host_grid_symbols_async(void*               stream,
+                                     unsigned            start_symbol,
+                                     unsigned            nof_symbols,
+                                     span<const uint8_t> rx_ports);
 
   /// Synchronizes with the most recently staged device-visible grid.
   bool synchronize_device_grid_ready() const;

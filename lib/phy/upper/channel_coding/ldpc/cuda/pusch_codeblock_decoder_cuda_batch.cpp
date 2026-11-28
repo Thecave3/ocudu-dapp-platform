@@ -371,6 +371,14 @@ pusch_codeblock_decoder_cuda_batch::pusch_codeblock_decoder_cuda_batch(
       if (cuda_status == cudaSuccess) {
         cuda_status = cudaMallocHost(&h_export_i8_, export_bytes);
       }
+      if (cuda_status == cudaSuccess) {
+        for (cudaEvent_t& ev : export_chunk_events_) {
+          if (cudaEventCreateWithFlags(&ev, cudaEventDisableTiming) != cudaSuccess) {
+            ev = nullptr;
+            static_cast<void>(cudaGetLastError());
+          }
+        }
+      }
     }
     ocudu_assert(cuda_status == cudaSuccess, "Failed to allocate soft-bit export staging: {}", cudaGetErrorString(cuda_status));
   }
@@ -579,9 +587,15 @@ pusch_codeblock_decoder_cuda_batch::~pusch_codeblock_decoder_cuda_batch()
     cudaStreamDestroy(stream_);
   }
 
-  // Destroy completion event.
+  // Destroy completion event and soft-bit export chunk events.
   if (completion_event_) {
     cudaEventDestroy(completion_event_);
+  }
+  for (cudaEvent_t& ev : export_chunk_events_) {
+    if (ev != nullptr) {
+      cudaEventDestroy(ev);
+      ev = nullptr;
+    }
   }
 
   // Free pinned TB CRC memory.
@@ -1123,6 +1137,65 @@ bool pusch_codeblock_decoder_cuda_batch::export_pair_layout_softbits(const resid
     static_cast<void>(cudaGetLastError());
     return false;
   }
+  static_assert(sizeof(log_likelihood_ratio) == sizeof(int8_t), "LLR must be a byte");
+  auto zero_cb_tails = [&](unsigned cb_beg, unsigned cb_end) {
+    for (unsigned cb = cb_beg; cb != cb_end; ++cb) {
+      span<log_likelihood_ratio> rm_buffer = rm_buffers[cb];
+      const unsigned             count     = std::min<unsigned>(rm_buffer.size(), export_per_cb);
+      if (count < rm_buffer.size()) {
+        std::memset(reinterpret_cast<int8_t*>(rm_buffer.data()) + count, 0, rm_buffer.size() - count);
+      }
+    }
+  };
+  auto copy_cb_valid = [&](unsigned cb_beg, unsigned cb_end) {
+    for (unsigned cb = cb_beg; cb != cb_end; ++cb) {
+      span<log_likelihood_ratio> rm_buffer = rm_buffers[cb];
+      const unsigned             count     = std::min<unsigned>(rm_buffer.size(), export_per_cb);
+      std::memcpy(reinterpret_cast<int8_t*>(rm_buffer.data()),
+                  h_export_i8_ + static_cast<size_t>(cb) * export_per_cb,
+                  count);
+    }
+  };
+
+  // On discrete PCIe GPUs (!export_direct_host_), pipeline the D2H transfer in EXPORT_D2H_CHUNKS chunks and
+  // interleave host tail zeroing + valid-LLR memcpy across chunks. This hides both the tail memset (~2.3 MB for
+  // 4L MCS27) and most of the valid-LLR memcpy (~1.27 MB) behind the PCIe DMA wire time.
+  const bool use_chunked_d2h =
+      !export_direct_host_ && (state.nof_cbs >= EXPORT_D2H_CHUNKS * 2U) &&
+      std::all_of(export_chunk_events_.begin(), export_chunk_events_.end(), [](cudaEvent_t ev) { return ev != nullptr; });
+  if (use_chunked_d2h) {
+    std::array<unsigned, EXPORT_D2H_CHUNKS + 1> cb_bounds = {};
+    for (unsigned c = 0; c <= EXPORT_D2H_CHUNKS; ++c) {
+      cb_bounds[c] = (c * state.nof_cbs) / EXPORT_D2H_CHUNKS;
+    }
+    for (unsigned c = 0; c != EXPORT_D2H_CHUNKS; ++c) {
+      const size_t offset_bytes = static_cast<size_t>(cb_bounds[c]) * export_per_cb;
+      const size_t chunk_bytes  = static_cast<size_t>(cb_bounds[c + 1] - cb_bounds[c]) * export_per_cb;
+      if (cudaMemcpyAsync(h_export_i8_ + offset_bytes,
+                          d_export_i8_ + offset_bytes,
+                          chunk_bytes,
+                          cudaMemcpyDeviceToHost,
+                          state.stream) != cudaSuccess ||
+          cudaEventRecord(export_chunk_events_[c], state.stream) != cudaSuccess) {
+        static_cast<void>(cudaGetLastError());
+        return false;
+      }
+    }
+    // Zero chunk 0 tails while the export kernel and chunk 0 PCIe D2H execute in parallel.
+    zero_cb_tails(cb_bounds[0], cb_bounds[1]);
+    for (unsigned c = 0; c != EXPORT_D2H_CHUNKS; ++c) {
+      if (!check_gpu_wait(
+              cuda_event_wait_bounded(export_chunk_events_[c]), state.stream, "pair-layout soft-bit export")) {
+        return false;
+      }
+      copy_cb_valid(cb_bounds[c], cb_bounds[c + 1]);
+      if (c + 1 != EXPORT_D2H_CHUNKS) {
+        zero_cb_tails(cb_bounds[c + 1], cb_bounds[c + 2]);
+      }
+    }
+    return true;
+  }
+
   if (!export_direct_host_) {
     const size_t total       = static_cast<size_t>(state.nof_cbs) * export_per_cb;
     cudaError_t  cuda_status = cudaMemcpyAsync(h_export_i8_, d_export_i8_, total, cudaMemcpyDeviceToHost, state.stream);
@@ -1131,20 +1204,12 @@ bool pusch_codeblock_decoder_cuda_batch::export_pair_layout_softbits(const resid
       return false;
     }
   }
+  // Overlap host zeroing of unreceived buffer tails with the in-flight GPU export (and optional D2H copy).
+  zero_cb_tails(0, state.nof_cbs);
   if (!check_gpu_wait(cuda_stream_wait_bounded(state.stream), state.stream, "pair-layout soft-bit export")) {
     return false;
   }
-  static_assert(sizeof(log_likelihood_ratio) == sizeof(int8_t), "LLR must be a byte");
-  for (unsigned cb = 0; cb != state.nof_cbs; ++cb) {
-    span<log_likelihood_ratio> rm_buffer = rm_buffers[cb];
-    const unsigned             count     = std::min<unsigned>(rm_buffer.size(), export_per_cb);
-    std::memcpy(reinterpret_cast<int8_t*>(rm_buffer.data()),
-                h_export_i8_ + static_cast<size_t>(cb) * export_per_cb,
-                count);
-    if (count < rm_buffer.size()) {
-      std::memset(reinterpret_cast<int8_t*>(rm_buffer.data()) + count, 0, rm_buffer.size() - count);
-    }
-  }
+  copy_cb_valid(0, state.nof_cbs);
   return true;
 }
 

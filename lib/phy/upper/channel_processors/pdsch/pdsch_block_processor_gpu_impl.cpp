@@ -312,6 +312,7 @@ pdsch_block_processor_gpu_impl::configure_new_transmission(span<const uint8_t>  
   current_slice_uses_symbol_cache = false;
   device_grid_mapping_requested   = false;
   host_fallback_active            = false;
+  direct_pinned_symbols_view      = {};
 
   const unsigned mod_order = get_bits_per_symbol(modulation);
   for (unsigned cb = start_i_cb; cb <= last_i_cb; ++cb) {
@@ -346,6 +347,8 @@ void pdsch_block_processor_gpu_impl::drop_transmission(const char* reason)
   current_slice_uses_symbol_cache = false;
   cached_encode_valid             = false;
   cached_symbols_left             = 0;
+  cached_pinned_symbols_view      = {};
+  direct_pinned_symbols_view      = {};
   // Zero symbols put no energy on the dropped resource elements.
   symbols_buffer.assign(total_symbols, ci8_t());
 }
@@ -559,6 +562,7 @@ bool pdsch_block_processor_gpu_impl::map_ports_in_order(span<const uint32_t>    
     current_slice_uses_symbol_cache = false;
     cached_encode_valid             = false;
     cached_symbols_host_valid       = false;
+    cached_pinned_symbols_view      = {};
     cached_symbols_left             = 0;
     batch_processed                 = true;
     return true;
@@ -706,8 +710,10 @@ bool pdsch_block_processor_gpu_impl::reject_gpu_encode(const char* reason)
 {
   // Never serve stale symbols: the host block processor produces the batch bit-exactly, or, without one, the
   // transmission is dropped.
-  cached_encode_valid = false;
-  cached_symbols_left = 0;
+  cached_encode_valid        = false;
+  cached_symbols_left        = 0;
+  cached_pinned_symbols_view = {};
+  direct_pinned_symbols_view = {};
   if (host_fallback) {
     process_batch_host_fallback();
     return true;
@@ -742,15 +748,20 @@ bool pdsch_block_processor_gpu_impl::process_batch_gpu()
       return reject_gpu_encode("the GPU encode failed");
     }
 
-    symbols_buffer.resize(total_symbols);
-    if (!tb_encoder->get_symbols(symbols_buffer, first_symbol_offset, total_symbols)) {
-      drop_transmission("the GPU symbols did not arrive in time");
-      return false;
+    direct_pinned_symbols_view = tb_encoder->get_pinned_symbols_view(first_symbol_offset, total_symbols);
+    if (direct_pinned_symbols_view.size() != total_symbols) {
+      direct_pinned_symbols_view = {};
+      symbols_buffer.resize(total_symbols);
+      if (!tb_encoder->get_symbols(symbols_buffer, first_symbol_offset, total_symbols)) {
+        drop_transmission("the GPU symbols did not arrive in time");
+        return false;
+      }
     }
 
-    cached_encode_valid = false;
-    cached_symbols_left = 0;
-    batch_processed     = true;
+    cached_encode_valid        = false;
+    cached_symbols_left        = 0;
+    cached_pinned_symbols_view = {};
+    batch_processed            = true;
     return true;
   }
 
@@ -763,14 +774,21 @@ bool pdsch_block_processor_gpu_impl::process_batch_gpu()
       return reject_gpu_encode("the GPU encode failed");
     }
 
-    cached_symbols_buffer.resize(result_symbols);
-    cached_symbols_host_valid = false;
+    cached_symbols_host_valid  = false;
+    cached_pinned_symbols_view = {};
     if (!device_grid_mapping_requested && !is_symbol_d2h_deferred()) {
-      if (!tb_encoder->get_symbols(cached_symbols_buffer, 0, result_symbols)) {
-        drop_transmission("the GPU symbols did not arrive in time");
-        return false;
+      cached_pinned_symbols_view = tb_encoder->get_pinned_symbols_view(0, result_symbols);
+      if (cached_pinned_symbols_view.size() == result_symbols) {
+        cached_symbols_host_valid = true;
+      } else {
+        cached_pinned_symbols_view = {};
+        cached_symbols_buffer.resize(result_symbols);
+        if (!tb_encoder->get_symbols(cached_symbols_buffer, 0, result_symbols)) {
+          drop_transmission("the GPU symbols did not arrive in time");
+          return false;
+        }
+        cached_symbols_host_valid = true;
       }
-      cached_symbols_host_valid = true;
     }
 
     cached_encode_valid = true;
@@ -856,18 +874,27 @@ span<const ci8_t> pdsch_block_processor_gpu_impl::pop_symbols(unsigned block_siz
                total_symbols - read_offset);
 
   if (!dropped && current_slice_uses_symbol_cache && !cached_symbols_host_valid) {
-    if (tb_encoder->get_symbols(cached_symbols_buffer, 0, cached_nof_symbols)) {
+    cached_pinned_symbols_view = tb_encoder->get_pinned_symbols_view(0, cached_nof_symbols);
+    if (cached_pinned_symbols_view.size() == cached_nof_symbols) {
       cached_symbols_host_valid = true;
     } else {
-      drop_transmission("the GPU symbols did not arrive in time");
+      cached_pinned_symbols_view = {};
+      cached_symbols_buffer.resize(cached_nof_symbols);
+      if (tb_encoder->get_symbols(cached_symbols_buffer, 0, cached_nof_symbols)) {
+        cached_symbols_host_valid = true;
+      } else {
+        drop_transmission("the GPU symbols did not arrive in time");
+      }
     }
   }
 
-  // Return view of symbols.
-  span<const ci8_t> result =
+  // Return view of symbols (directly from pinned staging when available, avoiding a full-TB host copy).
+  span<const ci8_t> source_view =
       current_slice_uses_symbol_cache
-          ? span<const ci8_t>(cached_symbols_buffer).subspan(current_slice_symbol_offset + read_offset, block_size)
-          : span<const ci8_t>(symbols_buffer).subspan(read_offset, block_size);
+          ? (!cached_pinned_symbols_view.empty() ? cached_pinned_symbols_view : span<const ci8_t>(cached_symbols_buffer))
+          : (!direct_pinned_symbols_view.empty() ? direct_pinned_symbols_view : span<const ci8_t>(symbols_buffer));
+  const unsigned    base_offset = current_slice_uses_symbol_cache ? current_slice_symbol_offset : 0U;
+  span<const ci8_t> result      = source_view.subspan(base_offset + read_offset, block_size);
   read_offset += block_size;
 
   return result;

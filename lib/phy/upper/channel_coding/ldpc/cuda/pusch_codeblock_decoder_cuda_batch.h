@@ -308,6 +308,10 @@ private:
   int8_t* h_export_i8_        = nullptr;
   bool    export_direct_host_ = false;
 
+  /// Pre-allocated events for chunked pipelined D2H soft-bit export on discrete PCIe GPUs (zero per-slot create/destroy).
+  static constexpr unsigned                    EXPORT_D2H_CHUNKS    = 4;
+  std::array<cudaEvent_t, EXPORT_D2H_CHUNKS>   export_chunk_events_ = {};
+
   /// Host staging for exported fp16 dematched LLRs.
   cuda_pinned_host_buffer<uint16_t> h_export_half_;
 

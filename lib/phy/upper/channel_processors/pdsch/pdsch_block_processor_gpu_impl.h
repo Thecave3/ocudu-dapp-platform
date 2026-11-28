@@ -178,11 +178,17 @@ private:
   /// True if the batch has been processed on GPU.
   bool batch_processed = false;
 
-  /// Buffer for all modulated symbols from GPU.
+  /// Buffer for all modulated symbols from GPU (used for dropped/fallback transmissions or non-pinned encoders).
   std::vector<ci8_t> symbols_buffer;
+
+  /// Direct view into the encoder's pinned host symbol buffer when cache is disabled (avoids extra host memcpy).
+  span<const ci8_t> direct_pinned_symbols_view;
 
   /// Full-TB host symbol cache used to serve multiple mapper slices without extra downloads.
   std::vector<ci8_t> cached_symbols_buffer;
+
+  /// Direct view into the encoder's pinned host symbol buffer for the cached full-TB encode (zero extra host memcpy).
+  span<const ci8_t> cached_pinned_symbols_view;
 
   /// Current read position in the symbols buffer.
   unsigned read_offset = 0;

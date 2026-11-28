@@ -191,6 +191,17 @@ public:
   /// out. The content of \c symbols is then unspecified.
   virtual bool get_symbols(span<ci8_t> symbols, unsigned offset, unsigned count) = 0;
 
+  /// \brief Returns a direct read-only view of the pinned host symbol staging buffer without an extra host copy.
+  ///
+  /// The returned view stays valid until the next \ref encode call on this encoder instance. Backends without a
+  /// contiguous pinned host staging buffer return an empty span, and callers fall back to \ref get_symbols.
+  virtual span<const ci8_t> get_pinned_symbols_view(unsigned offset, unsigned count)
+  {
+    (void)offset;
+    (void)count;
+    return {};
+  }
+
   /// \brief Get modulated symbols from GPU as cf_t (float).
   ///
   /// Copies symbols from GPU to host buffer without conversion.
