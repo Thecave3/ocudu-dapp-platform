@@ -42,14 +42,21 @@ bool ocudu::phy_acceleration_cuda_current_device_is_discrete(int nvcuda_device_i
 {
 #ifdef ENABLE_CUDA
   (void)cudaGetLastError();
-
-  int integrated = 0;
-  if (cudaDeviceGetAttribute(&integrated, cudaDevAttrIntegrated, nvcuda_device_id) != cudaSuccess) {
-    (void)cudaGetLastError();
-    return false;
-  }
-
-  return integrated == 0;
+  bool valid = true;
+  auto query = [&valid, nvcuda_device_id](cudaDeviceAttr attribute) {
+    int value = 0;
+    if (cudaDeviceGetAttribute(&value, attribute, nvcuda_device_id) != cudaSuccess) {
+      (void)cudaGetLastError();
+      valid = false;
+    }
+    return value != 0;
+  };
+  const cuda_visible_memory_model model =
+      cuda_visible_memory_model_of(query(cudaDevAttrIntegrated),
+                                   query(cudaDevAttrConcurrentManagedAccess),
+                                   query(cudaDevAttrPageableMemoryAccessUsesHostPageTables),
+                                   query(cudaDevAttrDirectManagedMemAccessFromHost));
+  return valid && (model == cuda_visible_memory_model::discrete);
 #else
   (void)nvcuda_device_id;
   return false;

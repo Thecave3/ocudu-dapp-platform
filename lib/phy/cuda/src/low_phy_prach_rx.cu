@@ -68,11 +68,13 @@ static bool runtime_host_registration_enabled()
 
 static bool device_is_integrated()
 {
-    static const bool integrated = [] {
-        int value = 0;
-        return (cudaDeviceGetAttribute(&value, cudaDevAttrIntegrated, 0) == cudaSuccess) && (value != 0);
-    }();
-    return integrated;
+    int device = 0;
+    if (cudaGetDevice(&device) != cudaSuccess) {
+        (void)cudaGetLastError();
+        device = 0;
+    }
+    int value = 0;
+    return (cudaDeviceGetAttribute(&value, cudaDevAttrIntegrated, device) == cudaSuccess) && (value != 0);
 }
 
 // Zero-copy staging: the kernels read the pinned staging slot through its device mapping instead of a host-to-device

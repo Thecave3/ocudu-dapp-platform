@@ -147,11 +147,16 @@ bool is_gpu_mapper_disabled(int device_id, bool device_grid_mapping)
       (void)cudaGetLastError();
       return false;
     }
+    int direct_managed = 0;
+    if (cudaDeviceGetAttribute(&direct_managed, cudaDevAttrDirectManagedMemAccessFromHost, device_id) != cudaSuccess) {
+      (void)cudaGetLastError();
+      direct_managed = 0;
+    }
 
-    // On discrete GPUs the current sidecar grid path copies and scans the full
-    // resource grid back to host before TX. That is slower than the host mapper
-    // unless a real CUDA-visible downstream grid is selected explicitly.
-    return integrated == 0;
+    // On discrete PCIe GPUs without coherent host-managed access, the sidecar grid path copies and scans the full
+    // resource grid back to host before TX, which is slower than the host mapper unless a CUDA-visible downstream
+    // grid is selected explicitly. Integrated SoCs (GB10/Thor) and coherent superchips (GH200) map on device.
+    return (integrated == 0) && (direct_managed == 0);
   }
 }
 

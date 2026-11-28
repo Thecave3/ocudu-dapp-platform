@@ -476,11 +476,13 @@ bool ensure_capacity(void** ptr, size_t* capacity, size_t bytes)
 
 bool device_is_integrated()
 {
-    static const bool integrated = []() {
-        int value = 0;
-        return (cudaDeviceGetAttribute(&value, cudaDevAttrIntegrated, 0) == cudaSuccess) && (value != 0);
-    }();
-    return integrated;
+    int device = 0;
+    if (cudaGetDevice(&device) != cudaSuccess) {
+        (void)cudaGetLastError();
+        device = 0;
+    }
+    int value = 0;
+    return (cudaDeviceGetAttribute(&value, cudaDevAttrIntegrated, device) == cudaSuccess) && (value != 0);
 }
 
 // Allocate:

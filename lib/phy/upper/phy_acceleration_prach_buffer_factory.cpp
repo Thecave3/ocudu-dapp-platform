@@ -22,11 +22,23 @@ namespace {
 #ifdef ENABLE_CUDA
 bool should_use_managed_prach_buffer_auto(int device_id)
 {
-  int managed_memory = 0;
-  if (cudaDeviceGetAttribute(&managed_memory, cudaDevAttrManagedMemory, device_id) != cudaSuccess) {
-    return false;
-  }
-  return managed_memory != 0;
+  // Use the same capability-derived memory-model policy as CUDA-visible resource grids: managed memory only on
+  // integrated unified-memory GPUs (GB10, Jetson Thor/Orin) and fully coherent CPU-GPU superchips (GH200/GB200).
+  // Discrete PCIe GPUs fall back to host PRACH buffers so host/device accesses never trigger PCIe page migrations.
+  (void)cudaGetLastError();
+  auto query = [device_id](cudaDeviceAttr attribute) {
+    int value = 0;
+    if (cudaDeviceGetAttribute(&value, attribute, device_id) != cudaSuccess) {
+      (void)cudaGetLastError();
+      return false;
+    }
+    return value != 0;
+  };
+  return query(cudaDevAttrManagedMemory) &&
+         cuda_visible_grid_auto_uses_managed_memory(query(cudaDevAttrIntegrated),
+                                                    query(cudaDevAttrConcurrentManagedAccess),
+                                                    query(cudaDevAttrPageableMemoryAccessUsesHostPageTables),
+                                                    query(cudaDevAttrDirectManagedMemAccessFromHost));
 }
 
 bool mode_uses_managed_prach_buffer(int device_id)

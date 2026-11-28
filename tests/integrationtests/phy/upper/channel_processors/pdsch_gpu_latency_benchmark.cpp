@@ -560,7 +560,9 @@ int main(int argc, char** argv)
     inline_task_executor                           executor;
     std::shared_ptr<pdsch_block_processor_factory> block_factory;
     if (backend == "gpu") {
-      block_factory = require_factory(create_pdsch_block_processor_factory_accelerated(), "GPU block factory");
+      block_factory = require_factory(
+          create_pdsch_block_processor_factory_accelerated(0, /* device_grid_mapping = */ use_device_grid != 0),
+          "GPU block factory");
     } else if (backend == "cpu") {
       block_factory = create_cpu_pdsch_block_processor_factory();
     } else {
