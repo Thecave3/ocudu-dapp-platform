@@ -10,9 +10,8 @@ using namespace ocudu;
 namespace {
 
 /// Builds a pool with \c nof_processors spies for 30 kHz SCS and returns non-owning pointers to them.
-std::unique_ptr<uplink_processor_pool_impl> make_pool(unsigned                            nof_processors,
-                                                      std::vector<uplink_processor_spy*>& spies,
-                                                      uplink_processor_spy*&              default_spy)
+std::unique_ptr<uplink_processor_pool_impl>
+make_pool(unsigned nof_processors, std::vector<uplink_processor_spy*>& spies, uplink_processor_spy*& default_spy)
 {
   uplink_processor_pool_impl_config config;
   auto&                             set = config.procs.emplace_back();
@@ -38,7 +37,7 @@ std::unique_ptr<uplink_processor_pool_impl> make_pool(unsigned                  
 TEST(uplink_processor_pool, rx_symbols_reach_their_slot_with_requests_32_slots_ahead)
 {
   std::vector<uplink_processor_spy*> spies;
-  uplink_processor_spy*              default_spy = nullptr;
+  uplink_processor_spy*              default_spy    = nullptr;
   constexpr unsigned                 nof_processors = 80;
   constexpr unsigned                 lead_slots     = 32;
   auto                               pool           = make_pool(nof_processors, spies, default_spy);
@@ -63,7 +62,7 @@ TEST(uplink_processor_pool, rx_symbols_reach_their_slot_with_requests_32_slots_a
     slot_point             rx_slot(subcarrier_spacing::kHz30, (first_slot + rx_index) % wrap);
     uplink_slot_processor& routed   = rx_pool.get_slot_processor(rx_slot);
     uplink_slot_processor& expected = spies[rx_index % nof_processors]->get_slot_processor(rx_slot);
-    ASSERT_EQ(&routed, &expected) << "rx slot " << rx_slot.count() << " routed to another processor with requests up to "
-                                  << request_slot.count();
+    ASSERT_EQ(&routed, &expected) << "rx slot " << rx_slot.count()
+                                  << " routed to another processor with requests up to " << request_slot.count();
   }
 }

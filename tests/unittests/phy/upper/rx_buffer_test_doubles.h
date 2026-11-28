@@ -130,9 +130,9 @@ public:
   bool is_locked() const { return locked; }
 
 private:
-  unsigned         count       = 0;
-  mutable unsigned const_count = 0;
-  bool             locked      = false;
+  unsigned         count        = 0;
+  mutable unsigned const_count  = 0;
+  bool             locked       = false;
   unsigned         nof_unlocks  = 0;
   unsigned         nof_releases = 0;
   bool             defer_decode = false;

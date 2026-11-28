@@ -10,6 +10,7 @@
 #include "ocudu/phy/lower/sampling_rate.h"
 #include "ocudu/ran/antenna_topology.h"
 #include <memory>
+#include <string>
 
 namespace ocudu {
 
@@ -54,5 +55,17 @@ public:
 /// \return A PDxCH processor factory.
 std::shared_ptr<pdxch_processor_factory>
 create_pdxch_processor_factory_sw(std::shared_ptr<ofdm_modulator_factory> ofdm_mod_factory, float gain_backoff_dB);
+
+/// \brief Creates a PDxCH processor factory with implementation-specific acceleration when requested and available.
+///
+/// \param[in] ofdm_mod_factory  OFDM modulator factory used for software fallback.
+/// \param[in] gain_backoff_dB   Baseband gain back-off in decibels to accommodate the signal peak-to-average power
+///                              ratio.
+/// \param[in] acceleration_mode Acceleration mode: "auto", "enabled" or "disabled".
+/// \return A PDxCH processor factory.
+std::shared_ptr<pdxch_processor_factory>
+create_pdxch_processor_factory_accelerated(std::shared_ptr<ofdm_modulator_factory> ofdm_mod_factory,
+                                           float                                   gain_backoff_dB,
+                                           std::string                             acceleration_mode = "auto");
 
 } // namespace ocudu

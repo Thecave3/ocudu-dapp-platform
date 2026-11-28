@@ -112,44 +112,44 @@ static dmrs_config_type parse_dmrs_type(const std::string& value)
 }
 
 // Test parameters (compile-time defaults).
-static constexpr subcarrier_spacing scs                         = subcarrier_spacing::kHz30;
-static uint16_t                     rnti                        = 0x1234;
-static bool                         rotate_rnti                 = false; ///< New RNTI every iteration (per-slot scrambling regeneration).
-static constexpr unsigned           bwp_start_rb                = 0;
-static constexpr unsigned           nof_ofdm_symbols            = 14;
-static symbol_slot_mask             dmrs_symbols_mask           = make_dmrs_symbol_mask({2, 11});
-static constexpr unsigned           nof_ldpc_iterations         = 6;
-static dmrs_config_type             dmrs                        = dmrs_config_type::type1;
-static constexpr unsigned           nof_cdm_groups_without_data = 2;
-static constexpr cyclic_prefix      cy_prefix                   = cyclic_prefix::NORMAL;
-static constexpr unsigned           rv                          = 0;
-static unsigned                     n_id                        = 0;
-static unsigned                     scrambling_id               = 0;
-static bool                         n_scid                      = false;
-static constexpr bool               use_early_stop              = true;
-static pusch_mcs_table              mcs_table                   = pusch_mcs_table::qam64;
-static bool                         enable_transform_precoding  = false;
-static std::string                  transform_deprecoder_backend;
-static unsigned                     n_rs_id = 0;
+static constexpr subcarrier_spacing scs     = subcarrier_spacing::kHz30;
+static uint16_t                     rnti    = 0x1234;
+static bool                    rotate_rnti  = false; ///< New RNTI every iteration (per-slot scrambling regeneration).
+static constexpr unsigned      bwp_start_rb = 0;
+static constexpr unsigned      nof_ofdm_symbols            = 14;
+static symbol_slot_mask        dmrs_symbols_mask           = make_dmrs_symbol_mask({2, 11});
+static constexpr unsigned      nof_ldpc_iterations         = 6;
+static dmrs_config_type        dmrs                        = dmrs_config_type::type1;
+static constexpr unsigned      nof_cdm_groups_without_data = 2;
+static constexpr cyclic_prefix cy_prefix                   = cyclic_prefix::NORMAL;
+static constexpr unsigned      rv                          = 0;
+static unsigned                n_id                        = 0;
+static unsigned                scrambling_id               = 0;
+static bool                    n_scid                      = false;
+static constexpr bool          use_early_stop              = true;
+static pusch_mcs_table         mcs_table                   = pusch_mcs_table::qam64;
+static bool                    enable_transform_precoding  = false;
+static std::string             transform_deprecoder_backend;
+static unsigned                n_rs_id = 0;
 
 // CLI-configurable antenna/layer parameters.
 static unsigned test_nof_layers = 1;
 static unsigned nof_rx_ports    = 1;
 
 // CLI-configurable parameters.
-static unsigned nof_iterations       = 100;
-static unsigned nof_warmup           = 5;
-static unsigned cpu_every            = 1;
-static float    max_ta_offset_us     = 0.0f;
-static float    cfo_std_hz           = 0.0f;
-static bool     quiet_mode           = false;
+static unsigned nof_iterations   = 100;
+static unsigned nof_warmup       = 5;
+static unsigned cpu_every        = 1;
+static float    max_ta_offset_us = 0.0f;
+static float    cfo_std_hz       = 0.0f;
+static bool     quiet_mode       = false;
 /// Fail when the GPU reports fewer CSI metrics than the CPU or a mean outside the tolerance of the CPU's.
 static bool check_csi = false;
 /// Fading of the single-tap channel: uniform-phase, rayleigh or butler (an orthogonal DFT matrix, well conditioned for
 /// as many layers as receive ports).
 static std::string fading_distribution  = "uniform-phase";
-static bool     debug_logs           = false;
-static bool     require_gpu_resident = false;
+static bool        debug_logs           = false;
+static bool        require_gpu_resident = false;
 // Default to platform auto policy: managed CUDA-visible RX grids on integrated
 // GPUs (e.g. GB10), pinned/host fallback on discrete. Matches production
 // resource_grid_cuda_visible_factory auto selection. Override with --rx-device-grid.
@@ -896,10 +896,10 @@ void run_e2e_pipeline_test(unsigned nof_prb, float sinr_dB, sch_mcs_index mcs_id
       unique_rx_buffer cpu_buffer =
           cpu_pool->get_pool().reserve(pusch_pdu.slot, trx_buffer_identifier(to_rnti(rnti), 0), nof_codeblocks, true);
 
-      auto cpu_start = std::chrono::high_resolution_clock::now();
+      auto cpu_start = std::chrono::steady_clock::now();
       cpu_proc->process(cpu_rx_data, std::move(cpu_buffer), cpu_notifier, rx_grid->get_reader(), pusch_pdu);
       cpu_result_ptr = &cpu_notifier.wait_for_completion();
-      auto cpu_end   = std::chrono::high_resolution_clock::now();
+      auto cpu_end   = std::chrono::steady_clock::now();
       cpu_us         = std::chrono::duration_cast<std::chrono::microseconds>(cpu_end - cpu_start).count();
     }
 
@@ -969,11 +969,11 @@ void run_e2e_pipeline_test(unsigned nof_prb, float sinr_dB, sch_mcs_index mcs_id
 #else
     const resource_grid_reader& gpu_grid_reader = rx_grid->get_reader();
 #endif
-    auto gpu_start = std::chrono::high_resolution_clock::now();
+    auto gpu_start = std::chrono::steady_clock::now();
     gpu_rx_data.reset();
     gpu_proc->process(gpu_rx_data.as_span(), std::move(gpu_buffer), gpu_notifier, gpu_grid_reader, pusch_pdu);
     const auto& gpu_result     = gpu_notifier.wait_for_completion();
-    auto        gpu_end        = std::chrono::high_resolution_clock::now();
+    auto        gpu_end        = std::chrono::steady_clock::now();
     double      gpu_us         = std::chrono::duration_cast<std::chrono::microseconds>(gpu_end - gpu_start).count();
     auto        gpu_rx_payload = gpu_rx_data.payload_vector();
 
@@ -1104,10 +1104,10 @@ void run_e2e_pipeline_test(unsigned nof_prb, float sinr_dB, sch_mcs_index mcs_id
 
       auto gpu_sinr_val    = gpu_csi.get_sinr_dB();
       auto gpu_sinr_ce_val = gpu_csi.get_sinr_dB(channel_state_information::sinr_type::channel_estimator);
-      auto gpu_evm_val  = gpu_csi.get_total_evm();
-      auto gpu_epre_val = gpu_csi.get_epre_dB();
-      auto gpu_rsrp_val = gpu_csi.get_rsrp_dB();
-      auto gpu_cfo_val  = gpu_csi.get_cfo_Hz();
+      auto gpu_evm_val     = gpu_csi.get_total_evm();
+      auto gpu_epre_val    = gpu_csi.get_epre_dB();
+      auto gpu_rsrp_val    = gpu_csi.get_rsrp_dB();
+      auto gpu_cfo_val     = gpu_csi.get_cfo_Hz();
 
       auto                 gpu_ta_raw = gpu_csi.get_time_alignment();
       std::optional<float> gpu_ta_us =

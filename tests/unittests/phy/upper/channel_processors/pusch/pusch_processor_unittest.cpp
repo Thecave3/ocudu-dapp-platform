@@ -19,9 +19,9 @@
 #include "ocudu/ran/resource_block.h"
 #include "ocudu/ran/sch/sch_dmrs_power.h"
 #include "fmt/ostream.h"
-#include <gtest/gtest.h>
 #include <algorithm>
 #include <cstdlib>
+#include <gtest/gtest.h>
 #include <random>
 #include <vector>
 

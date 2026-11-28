@@ -34,7 +34,7 @@ bool is_env_enabled(const char* name)
 /// Product of two polynomials of degree below 24 modulo the CRC24A generator (TS 38.212, Section 5.1).
 uint32_t crc24a_mulmod(uint32_t a, uint32_t b)
 {
-  constexpr uint64_t P    = (uint64_t{1} << 24) | 0x864CFBu;
+  constexpr uint64_t P    = (uint64_t{1} << 24) | 0x864cfbu;
   uint64_t           prod = 0;
   for (int i = 0; i < 24; ++i) {
     if ((b >> i) & 1u) {
@@ -46,7 +46,7 @@ uint32_t crc24a_mulmod(uint32_t a, uint32_t b)
       prod ^= P << (i - 24);
     }
   }
-  return static_cast<uint32_t>(prod) & 0xFFFFFFu;
+  return static_cast<uint32_t>(prod) & 0xffffffu;
 }
 
 /// x^n modulo the CRC24A generator.
@@ -267,7 +267,8 @@ pusch_codeblock_decoder_cuda_batch::pusch_codeblock_decoder_cuda_batch(
       cuda_status == cudaSuccess, "Failed to allocate device bits per CB memory: {}", cudaGetErrorString(cuda_status));
 
   // Allocate the device result block: header (TB CRC flag, per-CB CRC status, information flags) + TB output.
-  ocudu_assert(capacity_.codeblocks <= MAX_BATCH_SIZE, "Codeblock capacity {} exceeds the batch limit", capacity_.codeblocks);
+  ocudu_assert(
+      capacity_.codeblocks <= MAX_BATCH_SIZE, "Codeblock capacity {} exceeds the batch limit", capacity_.codeblocks);
   cuda_status = cudaMalloc(&d_result_block_, RESULT_HEADER_BYTES + capacity_.tb_bytes);
   ocudu_assert(
       cuda_status == cudaSuccess, "Failed to allocate device TB output memory: {}", cudaGetErrorString(cuda_status));
@@ -336,11 +337,11 @@ pusch_codeblock_decoder_cuda_batch::pusch_codeblock_decoder_cuda_batch(
   cuda_status = cudaMallocHost(&h_result_block_, RESULT_HEADER_BYTES + capacity_.tb_bytes);
   ocudu_assert(cuda_status == cudaSuccess, "Failed to allocate pinned TB output: {}", cudaGetErrorString(cuda_status));
   {
-    result_header* hdr     = reinterpret_cast<result_header*>(h_result_block_);
-    h_tb_output_pinned_    = h_result_block_ + RESULT_HEADER_BYTES;
+    result_header* hdr      = reinterpret_cast<result_header*>(h_result_block_);
+    h_tb_output_pinned_     = h_result_block_ + RESULT_HEADER_BYTES;
     h_tb_crc_result_pinned_ = &hdr->tb_crc_result;
-    h_crc_results_pinned_  = hdr->cb_crc;
-    h_cb_has_info_pinned_  = hdr->cb_has_info;
+    h_crc_results_pinned_   = hdr->cb_crc;
+    h_cb_has_info_pinned_   = hdr->cb_has_info;
   }
 
   // Staging of the HARQ soft-bit export of the fused kernel: int8 per codeblock, converted on the device.
@@ -380,7 +381,8 @@ pusch_codeblock_decoder_cuda_batch::pusch_codeblock_decoder_cuda_batch(
         }
       }
     }
-    ocudu_assert(cuda_status == cudaSuccess, "Failed to allocate soft-bit export staging: {}", cudaGetErrorString(cuda_status));
+    ocudu_assert(
+        cuda_status == cudaSuccess, "Failed to allocate soft-bit export staging: {}", cudaGetErrorString(cuda_status));
   }
 
   // Keep detailed CUDA timing instrumentation opt-in for the production latency path.
@@ -616,10 +618,10 @@ pusch_codeblock_decoder_cuda_batch::~pusch_codeblock_decoder_cuda_batch()
 }
 
 void pusch_codeblock_decoder_cuda_batch::launch_information_flags(
-    const void*                                            d_llrs_half,
+    const void*                                          d_llrs_half,
     span<const codeblock_metadata::cb_specific_metadata> cb_specific,
-    unsigned                                               num_llrs,
-    cudaStream_t                                           stream)
+    unsigned                                             num_llrs,
+    cudaStream_t                                         stream)
 {
   // The codeblocks are back to back in the soft-bit buffer.
   const unsigned nof_cbs   = cb_specific.size();
@@ -648,9 +650,10 @@ void pusch_codeblock_decoder_cuda_batch::update_tb_crc_multipliers(unsigned     
     return;
   }
   for (unsigned cb_idx = 0; cb_idx != nof_cbs; ++cb_idx) {
-    const unsigned offset      = cb_idx * cb_info_bits;
-    const unsigned contributed = (offset < tb_bits_total) ? std::min<unsigned>(cb_info_bits, tb_bits_total - offset) : 0;
-    const unsigned after       = (offset < tb_bits_total) ? (tb_bits_total - offset - contributed) : 0;
+    const unsigned offset = cb_idx * cb_info_bits;
+    const unsigned contributed =
+        (offset < tb_bits_total) ? std::min<unsigned>(cb_info_bits, tb_bits_total - offset) : 0;
+    const unsigned after           = (offset < tb_bits_total) ? (tb_bits_total - offset - contributed) : 0;
     h_tb_shift_mul_pinned_[cb_idx] = crc24a_pow_x(after);
   }
   cudaError_t cuda_status = cudaMemcpyAsync(
@@ -1151,18 +1154,18 @@ bool pusch_codeblock_decoder_cuda_batch::export_pair_layout_softbits(const resid
     for (unsigned cb = cb_beg; cb != cb_end; ++cb) {
       span<log_likelihood_ratio> rm_buffer = rm_buffers[cb];
       const unsigned             count     = std::min<unsigned>(rm_buffer.size(), export_per_cb);
-      std::memcpy(reinterpret_cast<int8_t*>(rm_buffer.data()),
-                  h_export_i8_ + static_cast<size_t>(cb) * export_per_cb,
-                  count);
+      std::memcpy(
+          reinterpret_cast<int8_t*>(rm_buffer.data()), h_export_i8_ + static_cast<size_t>(cb) * export_per_cb, count);
     }
   };
 
   // On discrete PCIe GPUs (!export_direct_host_), pipeline the D2H transfer in EXPORT_D2H_CHUNKS chunks and
   // interleave host tail zeroing + valid-LLR memcpy across chunks. This hides both the tail memset (~2.3 MB for
   // 4L MCS27) and most of the valid-LLR memcpy (~1.27 MB) behind the PCIe DMA wire time.
-  const bool use_chunked_d2h =
-      !export_direct_host_ && (state.nof_cbs >= EXPORT_D2H_CHUNKS * 2U) &&
-      std::all_of(export_chunk_events_.begin(), export_chunk_events_.end(), [](cudaEvent_t ev) { return ev != nullptr; });
+  const bool use_chunked_d2h = !export_direct_host_ && (state.nof_cbs >= EXPORT_D2H_CHUNKS * 2U) &&
+                               std::all_of(export_chunk_events_.begin(),
+                                           export_chunk_events_.end(),
+                                           [](cudaEvent_t ev) { return ev != nullptr; });
   if (use_chunked_d2h) {
     std::array<unsigned, EXPORT_D2H_CHUNKS + 1> cb_bounds = {};
     for (unsigned c = 0; c <= EXPORT_D2H_CHUNKS; ++c) {
@@ -1687,13 +1690,13 @@ pusch_codeblock_decoder_cuda_batch::tb_decode_result pusch_codeblock_decoder_cud
 
   if (direct_rm_ldpc_enabled && nof_cbs >= direct_rm_min_cbs && cached_use_boxplus_ &&
       common_F == cb_specific[0].nof_filler_bits) {
-    const bool bg1              = (tb_common.base_graph == ldpc_base_graph_type::BG1);
-    const int  K_total          = (bg1 ? 22 : 10) * static_cast<int>(lifting_size);
+    const bool bg1               = (tb_common.base_graph == ldpc_base_graph_type::BG1);
+    const int  K_total           = (bg1 ? 22 : 10) * static_cast<int>(lifting_size);
     const int  num_codeword_bits = K_total + (bg1 ? 46 : 42) * static_cast<int>(lifting_size);
-    const int  N_short          = num_codeword_bits - 2 * static_cast<int>(lifting_size);
-    direct_N_cb                 = (tb_common.Nref > 0) ? std::min(static_cast<int>(tb_common.Nref), N_short) : N_short;
-    direct_k0                   = rate_matcher_compute_k0(bg1 ? 1 : 2, static_cast<int>(lifting_size),
-                                                          static_cast<int>(tb_common.rv), direct_N_cb);
+    const int  N_short           = num_codeword_bits - 2 * static_cast<int>(lifting_size);
+    direct_N_cb                  = (tb_common.Nref > 0) ? std::min(static_cast<int>(tb_common.Nref), N_short) : N_short;
+    direct_k0                    = rate_matcher_compute_k0(
+        bg1 ? 1 : 2, static_cast<int>(lifting_size), static_cast<int>(tb_common.rv), direct_N_cb);
 
     direct_rm_ldpc_path         = true;
     const int effective_N_cb    = direct_N_cb - static_cast<int>(common_F);

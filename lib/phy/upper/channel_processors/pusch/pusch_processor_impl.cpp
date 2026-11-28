@@ -61,9 +61,8 @@ bool supports_resident_accelerated_pusch_demodulation(const pusch_processor::com
 {
   unsigned nof_rx_ports  = static_cast<unsigned>(pdu.rx_ports.size());
   unsigned nof_tx_layers = static_cast<unsigned>(ue.dmrs_ports.count());
-  bool     supported_layers =
-      (nof_tx_layers == 1) || (nof_tx_layers == 2) || (nof_tx_layers == 3) || (nof_tx_layers == 4);
-  bool supported_ports     = (nof_rx_ports == 1) || (nof_rx_ports == 2) || (nof_rx_ports == 4) || (nof_rx_ports == 8);
+  bool supported_layers  = (nof_tx_layers == 1) || (nof_tx_layers == 2) || (nof_tx_layers == 3) || (nof_tx_layers == 4);
+  bool supported_ports   = (nof_rx_ports == 1) || (nof_rx_ports == 2) || (nof_rx_ports == 4) || (nof_rx_ports == 8);
   bool transform_precoding = !std::holds_alternative<pusch_processor::dmrs_configuration>(pdu.dmrs);
 
   return supported_layers && supported_ports && (nof_tx_layers <= nof_rx_ports) &&

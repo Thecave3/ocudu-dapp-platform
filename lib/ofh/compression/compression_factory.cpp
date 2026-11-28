@@ -10,7 +10,7 @@
 #include "iq_compressor_selector.h"
 #include "iq_decompressor_selector.h"
 #include "ocudu/ofh/compression/compression_properties.h"
-#include "ocudu/phy/antenna_ports.h"
+#include "ocudu/ofh/ofh_constants.h"
 #include "ocudu/ran/cyclic_prefix.h"
 #include "ocudu/ran/resource_block.h"
 #include "ocudu/support/cpu_features.h"
@@ -109,7 +109,7 @@ std::unique_ptr<iq_compressor> ocudu::ofh::create_iq_compressor(compression_type
                             "IQ compression preallocation data width exceeds the supported maximum.");
   report_fatal_error_if_not(preallocation_disabled || (preallocation.max_nof_prbs <= MAX_NOF_PRBS),
                             "IQ compression preallocation PRB count exceeds the supported maximum.");
-  report_fatal_error_if_not(preallocation_disabled || (preallocation.max_nof_ports <= MAX_PORTS),
+  report_fatal_error_if_not(preallocation_disabled || (preallocation.max_nof_ports <= MAX_NOF_SUPPORTED_EAXC),
                             "IQ compression preallocation port count exceeds the supported maximum.");
   report_fatal_error_if_not(preallocation_disabled || (preallocation.max_nof_symbols <= MAX_NSYMB_PER_SLOT),
                             "IQ compression preallocation symbol count exceeds the supported maximum.");
@@ -226,7 +226,7 @@ std::unique_ptr<iq_decompressor> ocudu::ofh::create_iq_decompressor(compression_
                             "IQ decompression preallocation requires nonzero port and symbol bounds.");
   report_fatal_error_if_not(preallocation_complete || (preallocation.max_nof_concurrent_operations == 0U),
                             "IQ decompression concurrency requires port and symbol bounds.");
-  report_fatal_error_if_not(preallocation_disabled || (preallocation.max_nof_ports <= MAX_PORTS),
+  report_fatal_error_if_not(preallocation_disabled || (preallocation.max_nof_ports <= MAX_NOF_SUPPORTED_EAXC),
                             "IQ decompression preallocation port count exceeds the supported maximum.");
   report_fatal_error_if_not(preallocation_disabled || (preallocation.max_nof_symbols <= MAX_NSYMB_PER_SLOT),
                             "IQ decompression preallocation symbol count exceeds the supported maximum.");
@@ -234,7 +234,7 @@ std::unique_ptr<iq_decompressor> ocudu::ofh::create_iq_decompressor(compression_
 #ifdef ENABLE_CUDA
   const size_t receive_shape_concurrency =
       preallocation_complete ? static_cast<size_t>(preallocation.max_nof_ports) * preallocation.max_nof_symbols
-                             : static_cast<size_t>(MAX_PORTS) * MAX_NSYMB_PER_SLOT;
+                             : static_cast<size_t>(MAX_NOF_SUPPORTED_EAXC) * MAX_NSYMB_PER_SLOT;
   report_fatal_error_if_not((preallocation.max_nof_concurrent_operations == 0U) ||
                                 (preallocation.max_nof_concurrent_operations >= receive_shape_concurrency),
                             "IQ decompression concurrency is smaller than the configured receive shape.");

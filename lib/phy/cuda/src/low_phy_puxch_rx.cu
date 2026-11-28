@@ -108,8 +108,7 @@ static bool device_is_integrated()
 static bool zero_copy_staging_enabled()
 {
   // Default on for integrated devices; force with =1, disable with =0.
-  static const bool enabled =
-      env_flag_enabled_or_default("OCUDU_LOWPHY_RX_ZERO_COPY_STAGING", device_is_integrated());
+  static const bool enabled = env_flag_enabled_or_default("OCUDU_LOWPHY_RX_ZERO_COPY_STAGING", device_is_integrated());
   return enabled;
 }
 
@@ -118,9 +117,8 @@ static bool runtime_host_registration_enabled()
   // Default on for integrated zero-copy so scattered mapped loads can skip host packing.
   // Discrete GPUs stay opt-in: multi H2D without packing is often slower than one staged copy.
   // Force with =1, disable with =0.
-  static const bool enabled =
-      env_flag_enabled_or_default("OCUDU_LOWPHY_RX_RUNTIME_HOST_REGISTRATION",
-                                  zero_copy_staging_enabled() && device_is_integrated());
+  static const bool enabled = env_flag_enabled_or_default("OCUDU_LOWPHY_RX_RUNTIME_HOST_REGISTRATION",
+                                                          zero_copy_staging_enabled() && device_is_integrated());
   return enabled;
 }
 
@@ -128,9 +126,8 @@ static bool runtime_host_registration_enabled()
 // mapped host pointer (no intermediate pack). Default on with integrated zero-copy.
 static bool scattered_zero_copy_enabled()
 {
-  static const bool enabled =
-      env_flag_enabled_or_default("OCUDU_LOWPHY_RX_SCATTERED_ZERO_COPY",
-                                  zero_copy_staging_enabled() && device_is_integrated());
+  static const bool enabled = env_flag_enabled_or_default("OCUDU_LOWPHY_RX_SCATTERED_ZERO_COPY",
+                                                          zero_copy_staging_enabled() && device_is_integrated());
   return enabled;
 }
 
@@ -190,14 +187,14 @@ __device__ __forceinline__ cuFloatComplex cmul(cuFloatComplex a, cuFloatComplex 
 // Compact extract parameters: the full config is ~370B and is too heavy to pass by value
 // on every launch/graph update. Keep only what the extract kernels need.
 struct extract_kernel_params {
-  int   dft_size;
-  int   rg_size;
-  int   grid_nof_subc;
-  int   grid_nof_symbols;
-  int   nof_ports;
-  int   symbol_index;
-  int   use_symbol_phases;
-  int   port_indices[OCUDU_LOWPHY_PUXCH_RX_MAX_PORTS];
+  int dft_size;
+  int rg_size;
+  int grid_nof_subc;
+  int grid_nof_symbols;
+  int nof_ports;
+  int symbol_index;
+  int use_symbol_phases;
+  int port_indices[OCUDU_LOWPHY_PUXCH_RX_MAX_PORTS];
   // phase_re * dft_scale
   float phase_scale_re;
   float phase_scale_im;
@@ -208,15 +205,15 @@ struct extract_kernel_params {
 static extract_kernel_params make_extract_params(const ocudu_lowphy_puxch_rx_config_t& cfg)
 {
   extract_kernel_params p{};
-  p.dft_size         = cfg.dft_size;
-  p.rg_size          = cfg.rg_size;
-  p.grid_nof_subc    = cfg.grid_nof_subc;
-  p.grid_nof_symbols = cfg.grid_nof_symbols;
-  p.nof_ports        = cfg.nof_ports;
-  p.symbol_index     = cfg.symbol_index;
+  p.dft_size          = cfg.dft_size;
+  p.rg_size           = cfg.rg_size;
+  p.grid_nof_subc     = cfg.grid_nof_subc;
+  p.grid_nof_symbols  = cfg.grid_nof_symbols;
+  p.nof_ports         = cfg.nof_ports;
+  p.symbol_index      = cfg.symbol_index;
   p.use_symbol_phases = cfg.use_symbol_phases;
-  p.phase_scale_re   = cfg.phase_re * cfg.dft_scale;
-  p.phase_scale_im   = cfg.phase_im * cfg.dft_scale;
+  p.phase_scale_re    = cfg.phase_re * cfg.dft_scale;
+  p.phase_scale_im    = cfg.phase_im * cfg.dft_scale;
   for (int port = 0; port < OCUDU_LOWPHY_PUXCH_RX_MAX_PORTS; ++port) {
     p.port_indices[port] = cfg.port_indices[port];
   }
@@ -250,8 +247,7 @@ __global__ void __launch_bounds__(THREADS) load_puxch_fft_input_ci16_kernel(cuFl
   const int32_t packed = *reinterpret_cast<const int32_t*>(d_input + 2 * src);
   const auto    re_i16 = static_cast<int16_t>(packed & 0xffff);
   const auto    im_i16 = static_cast<int16_t>((packed >> 16) & 0xffff);
-  d_freq[idx]          = make_cuFloatComplex(static_cast<float>(re_i16) * input_gain,
-                                    static_cast<float>(im_i16) * input_gain);
+  d_freq[idx] = make_cuFloatComplex(static_cast<float>(re_i16) * input_gain, static_cast<float>(im_i16) * input_gain);
 }
 
 // Max symbol×port batches for scattered zero-copy (skip host packing).
@@ -265,12 +261,12 @@ struct scattered_ci16_bases {
 
 // Load from non-contiguous mapped host windows (one pointer per batch).
 // Used on integrated GPUs to eliminate host memcpy packing before the FFT.
-__global__ void __launch_bounds__(THREADS) load_puxch_fft_input_ci16_scattered_kernel(
-    cuFloatComplex* __restrict__ d_freq,
-    scattered_ci16_bases         bases,
-    int                          dft_size,
-    int                          nof_batches,
-    float                        input_gain)
+__global__ void __launch_bounds__(THREADS)
+    load_puxch_fft_input_ci16_scattered_kernel(cuFloatComplex* __restrict__ d_freq,
+                                               scattered_ci16_bases bases,
+                                               int                  dft_size,
+                                               int                  nof_batches,
+                                               float                input_gain)
 {
   int idx   = blockIdx.x * blockDim.x + threadIdx.x;
   int total = dft_size * nof_batches;
@@ -278,14 +274,13 @@ __global__ void __launch_bounds__(THREADS) load_puxch_fft_input_ci16_scattered_k
     return;
   }
 
-  const int            re    = idx % dft_size;
-  const int            batch = idx / dft_size;
-  const int16_t* const src   = bases.ptr[batch];
+  const int            re     = idx % dft_size;
+  const int            batch  = idx / dft_size;
+  const int16_t* const src    = bases.ptr[batch];
   const int32_t        packed = *reinterpret_cast<const int32_t*>(src + 2 * re);
   const auto           re_i16 = static_cast<int16_t>(packed & 0xffff);
   const auto           im_i16 = static_cast<int16_t>((packed >> 16) & 0xffff);
-  d_freq[idx] =
-      make_cuFloatComplex(static_cast<float>(re_i16) * input_gain, static_cast<float>(im_i16) * input_gain);
+  d_freq[idx] = make_cuFloatComplex(static_cast<float>(re_i16) * input_gain, static_cast<float>(im_i16) * input_gain);
 }
 
 __global__ void init_window_phase_kernel(cuFloatComplex* __restrict__ d_window_phase, int dft_size, int window_offset)
@@ -333,9 +328,8 @@ __global__ void __launch_bounds__(THREADS) extract_puxch_grid_kernel(uint32_t* _
   }
 
   const int    output_port = p.port_indices[port_batch];
-  const size_t dst =
-      (static_cast<size_t>(output_port) * p.grid_nof_symbols + p.symbol_index) * p.grid_nof_subc + k;
-  output[dst] = cfloat_to_cbf16(x);
+  const size_t dst = (static_cast<size_t>(output_port) * p.grid_nof_symbols + p.symbol_index) * p.grid_nof_subc + k;
+  output[dst]      = cfloat_to_cbf16(x);
 }
 
 __global__ void __launch_bounds__(THREADS)
@@ -351,13 +345,13 @@ __global__ void __launch_bounds__(THREADS)
     return;
   }
 
-  const int half_grid    = p.rg_size >> 1;
-  const int k            = idx % p.rg_size;
-  const int port_batch   = (idx / p.rg_size) % p.nof_ports;
-  const int symbol_batch = idx / (p.rg_size * p.nof_ports);
-  const int src          = fft_bin_from_re(k, half_grid, p.dft_size);
-  const int fft_batch    = symbol_batch * p.nof_ports + port_batch;
-  cuFloatComplex x       = __ldg(&d_freq[fft_batch * p.dft_size + src]);
+  const int      half_grid    = p.rg_size >> 1;
+  const int      k            = idx % p.rg_size;
+  const int      port_batch   = (idx / p.rg_size) % p.nof_ports;
+  const int      symbol_batch = idx / (p.rg_size * p.nof_ports);
+  const int      src          = fft_bin_from_re(k, half_grid, p.dft_size);
+  const int      fft_batch    = symbol_batch * p.nof_ports + port_batch;
+  cuFloatComplex x            = __ldg(&d_freq[fft_batch * p.dft_size + src]);
 
   float phase_re = p.phase_scale_re;
   float phase_im = p.phase_scale_im;
@@ -372,11 +366,9 @@ __global__ void __launch_bounds__(THREADS)
 
   const int    output_port   = p.port_indices[port_batch];
   const int    output_symbol = p.symbol_index + symbol_batch;
-  const size_t dst =
-      (static_cast<size_t>(output_port) * p.grid_nof_symbols + output_symbol) * p.grid_nof_subc + k;
-  output[dst] = cfloat_to_cbf16(x);
+  const size_t dst = (static_cast<size_t>(output_port) * p.grid_nof_symbols + output_symbol) * p.grid_nof_subc + k;
+  output[dst]      = cfloat_to_cbf16(x);
 }
-
 
 /* ============================================================================
  * FUSED OFDM DEMODULATION
@@ -390,9 +382,9 @@ __global__ void __launch_bounds__(THREADS)
 
 /// Where a batch's FFT window comes from: contiguous windows (base, stride, offset) or one mapped pointer per batch.
 struct fused_demod_input {
-  const int16_t*       base;
+  const int16_t* base;
   // complex samples between consecutive batches
-  int                  stride;
+  int stride;
   // complex samples from a batch's start to its window
   int                  offset;
   int                  use_bases;
@@ -406,39 +398,39 @@ __global__ void __launch_bounds__(shared_fft::geometry<N>::THREADS)
     puxch_fused_demod_kernel(uint32_t* __restrict__ output,
                              const cuFloatComplex* __restrict__ d_twiddle,
                              const cuFloatComplex* __restrict__ d_window_phase,
-                             const fused_demod_input in,
+                             const fused_demod_input     in,
                              const extract_kernel_params p)
 {
   using G = shared_fft::geometry<N>;
   extern __shared__ __align__(16) cuFloatComplex s_fused[];
-  cuFloatComplex* s_a = s_fused;
-  cuFloatComplex* s_b = s_fused + G::PADDED;
+  cuFloatComplex*                                s_a = s_fused;
+  cuFloatComplex*                                s_b = s_fused + G::PADDED;
 
   const int batch = blockIdx.x;
   if (batch >= in.nof_batches) {
     return;
   }
-  const int16_t* src = in.use_bases ? in.bases.ptr[batch]
-                                    : in.base + (static_cast<size_t>(batch) * in.stride + in.offset) * 2U;
+  const int16_t* src =
+      in.use_bases ? in.bases.ptr[batch] : in.base + (static_cast<size_t>(batch) * in.stride + in.offset) * 2U;
 
   // Window samples, scaled to float: every load of a thread is in flight before the first store, so the latency
   // of the (possibly host-mapped) sample buffer is paid once.
   {
     constexpr int PER_THREAD = (N + G::THREADS - 1) / G::THREADS;
     int32_t       packed[PER_THREAD];
-    #pragma unroll
+#pragma unroll
     for (int i = 0; i < PER_THREAD; ++i) {
       const int n = threadIdx.x + i * G::THREADS;
       packed[i]   = (n < N) ? *reinterpret_cast<const int32_t*>(src + 2 * n) : 0;
     }
-    #pragma unroll
+#pragma unroll
     for (int i = 0; i < PER_THREAD; ++i) {
       const int n = threadIdx.x + i * G::THREADS;
       if (n < N) {
-        const auto re              = static_cast<int16_t>(packed[i] & 0xffff);
-        const auto im              = static_cast<int16_t>((packed[i] >> 16) & 0xffff);
-        s_a[shared_fft::pad(n)] = make_cuFloatComplex(static_cast<float>(re) * in.gain,
-                                                      static_cast<float>(im) * in.gain);
+        const auto re = static_cast<int16_t>(packed[i] & 0xffff);
+        const auto im = static_cast<int16_t>((packed[i] >> 16) & 0xffff);
+        s_a[shared_fft::pad(n)] =
+            make_cuFloatComplex(static_cast<float>(re) * in.gain, static_cast<float>(im) * in.gain);
       }
     }
   }
@@ -478,19 +470,19 @@ struct ocudu_lowphy_puxch_rx_handle {
   cudaEvent_t                    done_event         = nullptr;
   int                            active_nof_symbols = 1;
 
-  int16_t*        d_input_ci16        = nullptr;
-  cuFloatComplex* d_freq              = nullptr;
-  cuFloatComplex* d_window_phase      = nullptr;
+  int16_t*        d_input_ci16   = nullptr;
+  cuFloatComplex* d_freq         = nullptr;
+  cuFloatComplex* d_window_phase = nullptr;
   // fused demodulation
   shared_fft::twiddle_table twiddle;
-  size_t          input_ci16_count    = 0;
-  size_t          input_ci16_capacity = 0;
-  size_t          window_ci16_count   = 0;
-  size_t          freq_count          = 0;
-  size_t          window_phase_count  = 0;
-  int             window_phase_offset = -1;
+  size_t                    input_ci16_count    = 0;
+  size_t                    input_ci16_capacity = 0;
+  size_t                    window_ci16_count   = 0;
+  size_t                    freq_count          = 0;
+  size_t                    window_phase_count  = 0;
+  int                       window_phase_offset = -1;
 
-  int16_t*    h_input_ci16_staging[HOST_STAGING_SLOTS]        = {};
+  int16_t* h_input_ci16_staging[HOST_STAGING_SLOTS] = {};
   // device ptr for mapped staging (or null)
   int16_t*    d_input_ci16_mapped[HOST_STAGING_SLOTS]         = {};
   cudaEvent_t h_input_ci16_ready_events[HOST_STAGING_SLOTS]   = {};
@@ -527,11 +519,11 @@ struct ocudu_lowphy_puxch_rx_handle {
   bool                            device_graph_capture_failed   = false;
 
   struct host_registration {
-    const void*    ptr                   = nullptr;
-    size_t         bytes                 = 0;
-    bool           unregister_on_destroy = false;
+    const void* ptr                   = nullptr;
+    size_t      bytes                 = 0;
+    bool        unregister_on_destroy = false;
     // mapped device view, if available
-    const int16_t* device_ptr            = nullptr;
+    const int16_t* device_ptr = nullptr;
   };
   std::vector<host_registration> registered_hosts;
   std::vector<host_registration> unregistered_hosts;
@@ -554,9 +546,8 @@ static bool scattered_zero_copy_worthwhile(const ocudu_lowphy_puxch_rx_handle* h
   }
   static const size_t min_i16 =
       static_cast<size_t>(env_unsigned_or_default("OCUDU_LOWPHY_RX_SCATTERED_MIN_I16", 16 * 1024, 16 * 1024 * 1024));
-  const size_t samples_i16 =
-      static_cast<size_t>(h->cfg.nof_ports) * static_cast<size_t>(nof_symbols) * static_cast<size_t>(h->cfg.dft_size) *
-      2U;
+  const size_t samples_i16 = static_cast<size_t>(h->cfg.nof_ports) * static_cast<size_t>(nof_symbols) *
+                             static_cast<size_t>(h->cfg.dft_size) * 2U;
   return samples_i16 >= min_i16;
 }
 
@@ -667,10 +658,10 @@ static bool contains_registered_range(const std::vector<ocudu_lowphy_puxch_rx_ha
   return false;
 }
 
-static const int16_t* mapped_device_ptr_for_range(
-    const std::vector<ocudu_lowphy_puxch_rx_handle::host_registration>& registrations,
-    const void*                                                         ptr,
-    size_t                                                              bytes)
+static const int16_t*
+mapped_device_ptr_for_range(const std::vector<ocudu_lowphy_puxch_rx_handle::host_registration>& registrations,
+                            const void*                                                         ptr,
+                            size_t                                                              bytes)
 {
   if ((ptr == nullptr) || (bytes == 0)) {
     return nullptr;
@@ -821,10 +812,10 @@ static bool ensure_buffers(ocudu_lowphy_puxch_rx_handle* h)
   size_t       freq_count    = max_nof_batches * h->cfg.dft_size;
   const size_t warmup_words  = warmup_output_words(h->cfg);
 
-  if ((h->input_ci16_capacity >= input_ci16_capacity) && (h->freq_count >= freq_count) && (h->d_input_ci16 != nullptr) &&
-      (h->d_freq != nullptr) && (h->h_input_ci16_staging_count >= input_ci16_capacity) &&
-      (h->h_input_ci16_staging[0] != nullptr) && (h->d_warmup_output != nullptr) &&
-      (h->warmup_output_count >= warmup_words)) {
+  if ((h->input_ci16_capacity >= input_ci16_capacity) && (h->freq_count >= freq_count) &&
+      (h->d_input_ci16 != nullptr) && (h->d_freq != nullptr) &&
+      (h->h_input_ci16_staging_count >= input_ci16_capacity) && (h->h_input_ci16_staging[0] != nullptr) &&
+      (h->d_warmup_output != nullptr) && (h->warmup_output_count >= warmup_words)) {
     h->input_ci16_count  = input_ci16_count;
     h->window_ci16_count = window_ci16_count;
     return true;
@@ -840,16 +831,16 @@ static bool ensure_buffers(ocudu_lowphy_puxch_rx_handle* h)
   }
   // Integrated/zero-copy path: mapped pinned staging (GPU reads host DRAM directly).
   // Discrete path: write-combined pinned staging + H2D (host packs windows).
-  h->zero_copy_staging = zero_copy_staging_enabled();
-  const unsigned host_alloc_flags =
-      h->zero_copy_staging ? static_cast<unsigned>(cudaHostAllocMapped) : static_cast<unsigned>(cudaHostAllocWriteCombined);
+  h->zero_copy_staging            = zero_copy_staging_enabled();
+  const unsigned host_alloc_flags = h->zero_copy_staging ? static_cast<unsigned>(cudaHostAllocMapped)
+                                                         : static_cast<unsigned>(cudaHostAllocWriteCombined);
   for (int slot = 0; slot != HOST_STAGING_SLOTS; ++slot) {
     cudaError_t host_err =
         cudaHostAlloc(&h->h_input_ci16_staging[slot], input_ci16_capacity * sizeof(int16_t), host_alloc_flags);
     if (host_err != cudaSuccess) {
       (void)cudaGetLastError();
-      host_err = cudaHostAlloc(
-          &h->h_input_ci16_staging[slot], input_ci16_capacity * sizeof(int16_t), cudaHostAllocDefault);
+      host_err =
+          cudaHostAlloc(&h->h_input_ci16_staging[slot], input_ci16_capacity * sizeof(int16_t), cudaHostAllocDefault);
       h->zero_copy_staging = false;
     }
     if (!check_cuda(host_err) ||
@@ -992,8 +983,8 @@ static fused_demod_kernel_shape fused_demod_kernel_shape_for(int dft_size)
 {
   fused_demod_kernel_shape shape;
   shared_fft::dispatch_size(dft_size, [&shape](auto size) {
-    constexpr int N = decltype(size)::value;
-    using G         = shared_fft::geometry<N>;
+    constexpr int N           = decltype(size)::value;
+    using G                   = shared_fft::geometry<N>;
     static const bool enabled = shared_fft::enable_dynamic_shared_memory<N>(puxch_fused_demod_kernel<N>);
     if (enabled) {
       shape = {reinterpret_cast<void*>(puxch_fused_demod_kernel<N>), G::THREADS, G::SHMEM};
@@ -1016,10 +1007,9 @@ static bool launch_fused_demod(ocudu_lowphy_puxch_rx_handle* h, const fused_demo
   const cuFloatComplex* d_twiddle      = h->twiddle.data();
   const cuFloatComplex* d_window_phase = h->d_window_phase;
   extract_kernel_params extract_params = make_extract_params(h->cfg);
-  void*                 args[]         = {&output, &d_twiddle, &d_window_phase, const_cast<fused_demod_input*>(&in),
-                                          &extract_params};
-  return check_cuda(cudaLaunchKernel(shape.func, dim3(in.nof_batches), dim3(shape.threads), args, shape.shmem,
-                                     h->stream));
+  void* args[] = {&output, &d_twiddle, &d_window_phase, const_cast<fused_demod_input*>(&in), &extract_params};
+  return check_cuda(
+      cudaLaunchKernel(shape.func, dim3(in.nof_batches), dim3(shape.threads), args, shape.shmem, h->stream));
 }
 
 /// Placement of the FFT windows in a device-resident input: window b starts at (b * stride + offset) complex
@@ -1116,10 +1106,8 @@ static bool record_staging_slot_ready_event(ocudu_lowphy_puxch_rx_handle* h, int
 
 // Returns the device-side pointer the load kernel should read. On the zero-copy
 // path this is the mapped host staging buffer; otherwise it is the device copy.
-static const int16_t* publish_staged_ci16(ocudu_lowphy_puxch_rx_handle* h,
-                                          const int16_t*                staged,
-                                          size_t                        samples_i16,
-                                          int                           event_slot)
+static const int16_t*
+publish_staged_ci16(ocudu_lowphy_puxch_rx_handle* h, const int16_t* staged, size_t samples_i16, int event_slot)
 {
   // Zero-copy pays off when the packed FFT windows are large enough that an
   // explicit H2D would dominate. Tiny single-port cases stay on the H2D path.
@@ -1142,8 +1130,8 @@ static const int16_t* publish_staged_ci16(ocudu_lowphy_puxch_rx_handle* h,
     return h->d_input_ci16_mapped[event_slot];
   }
 
-  if (!check_cuda(cudaMemcpyAsync(
-          h->d_input_ci16, staged, samples_i16 * sizeof(int16_t), cudaMemcpyHostToDevice, h->stream))) {
+  if (!check_cuda(
+          cudaMemcpyAsync(h->d_input_ci16, staged, samples_i16 * sizeof(int16_t), cudaMemcpyHostToDevice, h->stream))) {
     return nullptr;
   }
   if (!record_staging_slot_ready_event(h, event_slot)) {
@@ -1176,13 +1164,13 @@ static bool copy_registered_ci16_windows_to_device(ocudu_lowphy_puxch_rx_handle*
 }
 
 static bool copy_registered_ci16_symbol_batch_windows_to_device(ocudu_lowphy_puxch_rx_handle* h,
-                                                                const void* const* input_symbols_ports_ci16,
-                                                                int                nof_symbols)
+                                                                const void* const*            input_symbols_ports_ci16,
+                                                                int                           nof_symbols)
 {
-  const unsigned input_offset             = h->cfg.cyclic_prefix_length - h->cfg.window_offset;
-  const size_t   window_i16_per_batch     = static_cast<size_t>(h->cfg.dft_size) * 2U;
-  const size_t   window_bytes_per_batch   = window_i16_per_batch * sizeof(int16_t);
-  const auto* first_src =
+  const unsigned input_offset           = h->cfg.cyclic_prefix_length - h->cfg.window_offset;
+  const size_t   window_i16_per_batch   = static_cast<size_t>(h->cfg.dft_size) * 2U;
+  const size_t   window_bytes_per_batch = window_i16_per_batch * sizeof(int16_t);
+  const auto*    first_src =
       static_cast<const int16_t*>(input_symbols_ports_ci16[0]) + static_cast<size_t>(input_offset) * 2U;
 
   for (int symbol = 0; symbol != nof_symbols; ++symbol) {
@@ -1322,10 +1310,10 @@ static bool enqueue_puxch_demod_ci16_symbol_batch_uncaptured(ocudu_lowphy_puxch_
 // Scattered zero-copy demod: each batch window is a separate mapped host pointer.
 // Skips host packing and explicit H2D; pointer table is passed by value (≤112 ptrs).
 static bool enqueue_puxch_demod_ci16_scattered_uncaptured(ocudu_lowphy_puxch_rx_handle* h,
-                                                          const scattered_ci16_bases&    bases,
-                                                          float                          input_scale,
-                                                          void*                          output_cbf16,
-                                                          int                            nof_symbols)
+                                                          const scattered_ci16_bases&   bases,
+                                                          float                         input_scale,
+                                                          void*                         output_cbf16,
+                                                          int                           nof_symbols)
 {
   if (!std::isfinite(input_scale) || (input_scale <= 0.0f) || (nof_symbols <= 0)) {
     return false;
@@ -1368,8 +1356,7 @@ static const int16_t* resolve_mapped_window_in_buffer(ocudu_lowphy_puxch_rx_hand
   if (!register_host_range(h, host_buffer, buffer_bytes)) {
     return nullptr;
   }
-  const auto* host_window =
-      static_cast<const int16_t*>(host_buffer) + window_sample_offset * 2U;
+  const auto* host_window = static_cast<const int16_t*>(host_buffer) + window_sample_offset * 2U;
   return resolve_mapped_window(h, host_window, window_bytes);
 }
 
@@ -1384,9 +1371,8 @@ static bool resolve_scattered_symbol_batch_bases(ocudu_lowphy_puxch_rx_handle* h
     return false;
   }
 
-  const size_t window_bytes = static_cast<size_t>(h->cfg.dft_size) * 2U * sizeof(int16_t);
-  const unsigned default_off =
-      static_cast<unsigned>(h->cfg.cyclic_prefix_length - h->cfg.window_offset);
+  const size_t   window_bytes = static_cast<size_t>(h->cfg.dft_size) * 2U * sizeof(int16_t);
+  const unsigned default_off  = static_cast<unsigned>(h->cfg.cyclic_prefix_length - h->cfg.window_offset);
 
   scattered_ci16_bases bases{};
   for (int symbol = 0; symbol != nof_symbols; ++symbol) {
@@ -1399,9 +1385,9 @@ static bool resolve_scattered_symbol_batch_bases(ocudu_lowphy_puxch_rx_handle* h
     }
     const size_t buffer_bytes = buffer_samples * 2U * sizeof(int16_t);
     for (int port = 0; port != h->cfg.nof_ports; ++port) {
-      const void* host_buf = input_symbols_ports_ci16[symbol * h->cfg.nof_ports + port];
-      const int   batch    = symbol * h->cfg.nof_ports + port;
-      const int16_t* mapped = resolve_mapped_window_in_buffer(
+      const void*    host_buf = input_symbols_ports_ci16[symbol * h->cfg.nof_ports + port];
+      const int      batch    = symbol * h->cfg.nof_ports + port;
+      const int16_t* mapped   = resolve_mapped_window_in_buffer(
           h, host_buf, buffer_bytes, static_cast<size_t>(symbol_input_offset), window_bytes);
       if (mapped == nullptr) {
         return false;
@@ -1420,9 +1406,9 @@ static bool resolve_scattered_ports_bases(ocudu_lowphy_puxch_rx_handle* h,
   if ((h == nullptr) || (input_ports_ci16 == nullptr) || (bases_out == nullptr)) {
     return false;
   }
-  const size_t   window_bytes  = static_cast<size_t>(h->cfg.dft_size) * 2U * sizeof(int16_t);
-  const unsigned input_offset  = static_cast<unsigned>(h->cfg.cyclic_prefix_length - h->cfg.window_offset);
-  const size_t   buffer_bytes  = static_cast<size_t>(h->cfg.input_nof_samples) * 2U * sizeof(int16_t);
+  const size_t   window_bytes = static_cast<size_t>(h->cfg.dft_size) * 2U * sizeof(int16_t);
+  const unsigned input_offset = static_cast<unsigned>(h->cfg.cyclic_prefix_length - h->cfg.window_offset);
+  const size_t   buffer_bytes = static_cast<size_t>(h->cfg.input_nof_samples) * 2U * sizeof(int16_t);
 
   scattered_ci16_bases bases{};
   for (int port = 0; port != h->cfg.nof_ports; ++port) {
@@ -1458,12 +1444,11 @@ static bool graph_configs_match(const ocudu_lowphy_puxch_rx_config_t& lhs, const
   return std::memcmp(&lhs, &rhs, sizeof(lhs)) == 0;
 }
 
-static ocudu_lowphy_puxch_rx_handle::device_graph_entry*
-find_device_graph(ocudu_lowphy_puxch_rx_handle* h,
-                  const int16_t*                d_input,
-                  float                         input_scale,
-                  int                           nof_symbols,
-                  bool                          input_is_fft_window)
+static ocudu_lowphy_puxch_rx_handle::device_graph_entry* find_device_graph(ocudu_lowphy_puxch_rx_handle* h,
+                                                                           const int16_t*                d_input,
+                                                                           float                         input_scale,
+                                                                           int                           nof_symbols,
+                                                                           bool input_is_fft_window)
 {
   for (auto& entry : h->device_graphs) {
     // Resource grids rotate in the live receiver. Keep the graph keyed on the invariant demodulation parameters
@@ -1488,7 +1473,8 @@ static void* grid_writing_kernel_function(const ocudu_lowphy_puxch_rx_handle* h,
                            : reinterpret_cast<void*>(extract_puxch_grid_kernel);
 }
 
-static cudaGraphNode_t find_extract_kernel_node(cudaGraph_t graph, const ocudu_lowphy_puxch_rx_handle* h, int nof_symbols)
+static cudaGraphNode_t
+find_extract_kernel_node(cudaGraph_t graph, const ocudu_lowphy_puxch_rx_handle* h, int nof_symbols)
 {
   void* expected_func = grid_writing_kernel_function(h, nof_symbols);
   if (expected_func == nullptr) {
@@ -1563,7 +1549,8 @@ static bool update_graph_extract_output(ocudu_lowphy_puxch_rx_handle::device_gra
     params.kernelParams   = (entry.nof_symbols > 1) ? batch_args : single_args;
   }
 
-  if ((params.func == nullptr) || (cudaGraphExecKernelNodeSetParams(entry.exec, entry.extract_node, &params) != cudaSuccess)) {
+  if ((params.func == nullptr) ||
+      (cudaGraphExecKernelNodeSetParams(entry.exec, entry.extract_node, &params) != cudaSuccess)) {
     (void)cudaGetLastError();
     return false;
   }
@@ -1611,11 +1598,11 @@ static bool capture_device_graph(ocudu_lowphy_puxch_rx_handle* h,
     return false;
   }
 
-  bool enqueue_ok = (nof_symbols > 1)
-                        ? enqueue_puxch_demod_ci16_symbol_batch_uncaptured(
-                              h, d_input, input_scale, output_cbf16, nof_symbols, input_is_fft_window)
-                        : enqueue_puxch_demod_ci16_uncaptured(
-                              h, d_input, input_scale, output_cbf16, input_is_fft_window);
+  bool enqueue_ok =
+      (nof_symbols > 1)
+          ? enqueue_puxch_demod_ci16_symbol_batch_uncaptured(
+                h, d_input, input_scale, output_cbf16, nof_symbols, input_is_fft_window)
+          : enqueue_puxch_demod_ci16_uncaptured(h, d_input, input_scale, output_cbf16, input_is_fft_window);
   cudaError_t end_status = cudaStreamEndCapture(h->stream, &captured_graph);
   if (!enqueue_ok || (end_status != cudaSuccess) || (captured_graph == nullptr)) {
     if (captured_graph != nullptr) {
@@ -1690,8 +1677,7 @@ static bool enqueue_puxch_demod_ci16(ocudu_lowphy_puxch_rx_handle* h,
         (void)cudaGetLastError();
       }
     }
-    if (!enqueued &&
-        capture_device_graph(h, d_input, input_scale, output_cbf16, nof_symbols, input_is_fft_window)) {
+    if (!enqueued && capture_device_graph(h, d_input, input_scale, output_cbf16, nof_symbols, input_is_fft_window)) {
       if (auto* entry = find_device_graph(h, d_input, input_scale, nof_symbols, input_is_fft_window);
           entry != nullptr) {
         enqueued = launch_device_graph(*entry, h, output_cbf16);
@@ -1978,8 +1964,7 @@ int ocudu_lowphy_puxch_rx_process_ci16_ports(ocudu_lowphy_puxch_rx_handle_t* han
   if (scattered_zero_copy_worthwhile(handle, 1)) {
     scattered_ci16_bases bases{};
     if (resolve_scattered_ports_bases(handle, input_ports_ci16, &bases)) {
-      const bool enqueued =
-          enqueue_puxch_demod_ci16_scattered_uncaptured(handle, bases, input_scale, output_cbf16, 1);
+      const bool enqueued = enqueue_puxch_demod_ci16_scattered_uncaptured(handle, bases, input_scale, output_cbf16, 1);
       return finish_demod_with_event(handle, enqueued, record_completion_event) ? 1 : 0;
     }
   }
@@ -2005,8 +1990,7 @@ int ocudu_lowphy_puxch_rx_process_ci16_ports(ocudu_lowphy_puxch_rx_handle_t* han
     }
   }
 
-  return enqueue_puxch_demod_ci16(handle, d_input, input_scale, output_cbf16, 1, true, record_completion_event) ? 1
-                                                                                                              : 0;
+  return enqueue_puxch_demod_ci16(handle, d_input, input_scale, output_cbf16, 1, true, record_completion_event) ? 1 : 0;
 }
 
 int ocudu_lowphy_puxch_rx_process_ci16_symbol_batch_ports(ocudu_lowphy_puxch_rx_handle_t* handle,
@@ -2047,8 +2031,8 @@ int ocudu_lowphy_puxch_rx_process_ci16_symbol_batch_ports(ocudu_lowphy_puxch_rx_
   if (scattered_zero_copy_worthwhile(handle, nof_symbols)) {
     scattered_ci16_bases bases{};
     if (resolve_scattered_symbol_batch_bases(handle, input_symbols_ports_ci16, nof_symbols, &bases)) {
-      const bool enqueued = enqueue_puxch_demod_ci16_scattered_uncaptured(
-          handle, bases, input_scale, output_cbf16, nof_symbols);
+      const bool enqueued =
+          enqueue_puxch_demod_ci16_scattered_uncaptured(handle, bases, input_scale, output_cbf16, nof_symbols);
       return finish_demod_with_event(handle, enqueued, record_completion_event) ? 1 : 0;
     }
   }

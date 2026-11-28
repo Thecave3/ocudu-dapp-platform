@@ -17,9 +17,8 @@ namespace ocudu::detail {
 
 namespace {
 
-__global__ void owned_grid_snapshot_copy_kernel(const uint32_t* __restrict__ src,
-                                                uint32_t* __restrict__ dst,
-                                                uint64_t n)
+__global__ void
+owned_grid_snapshot_copy_kernel(const uint32_t* __restrict__ src, uint32_t* __restrict__ dst, uint64_t n)
 {
   const uint64_t i = static_cast<uint64_t>(blockIdx.x) * blockDim.x + threadIdx.x;
   if (i < n) {

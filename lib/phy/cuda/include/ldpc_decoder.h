@@ -39,11 +39,11 @@ typedef enum {
   // No CRC check (confidence-only termination)
   LDPC_CRC_NONE = 0,
   // CRC16 for single-CB small TB
-  LDPC_CRC_16   = 1,
+  LDPC_CRC_16 = 1,
   // CRC24A for single-CB large TB
-  LDPC_CRC_24A  = 2,
+  LDPC_CRC_24A = 2,
   // CRC24B for multi-CB (default)
-  LDPC_CRC_24B  = 3
+  LDPC_CRC_24B = 3
 } ldpc_crc_type_t;
 
 /**
@@ -51,7 +51,7 @@ typedef enum {
  */
 typedef struct {
   // Maximum number of decoder iterations (default: 10)
-  int   max_iterations;
+  int max_iterations;
   // Min-sum normalization factor (default: 0.75, ignored if auto_scale=true)
   float min_sum_scale;
   // Min-sum offset (default: 0, set >0 for offset min-sum)
@@ -59,20 +59,20 @@ typedef struct {
   // LLR clipping value (default: 32.0)
   float llr_clamp;
   // Enable early termination on parity check (default: true)
-  bool  early_termination;
+  bool early_termination;
   // Output soft decisions (LLRs) instead of hard
-  bool  output_soft;
+  bool output_soft;
   // Use rate-adaptive scaling per cuPHY tables (default: true)
-  bool  auto_scale;
+  bool auto_scale;
   // DEPRECATED: use deferred_iteration_stats instead
-  bool  skip_iteration_stats;
+  bool skip_iteration_stats;
   // Enable async iteration tracking without blocking decode (default: false)
-  bool  deferred_iteration_stats;
+  bool deferred_iteration_stats;
   // Number of failing parity rows to tolerate for early termination (default: 0)
   // When > 0, allows early exit when <= tolerance rows fail parity check.
   // Useful for FP16 decoder where parity columns may not fully converge
   // even when information bits are correct (CRC will still validate).
-  int   syndrome_tolerance;
+  int syndrome_tolerance;
   // Enable CRC-based early termination (default: true)
   // When enabled, uses hybrid confidence + CRC check:
   // 1. Fast confidence check (|APP| > threshold) on info bits
@@ -167,24 +167,24 @@ nr_ldpc_status_t ldpc_decoder_decode_batch_half(ldpc_decoder_handle_t handle,
  */
 typedef struct {
   // [num_cbs] 1 when the codeblock's soft bits carry information
-  int*            d_cb_has_info;
+  int* d_cb_has_info;
   // [num_cbs] per-codeblock CRC status (0 = pass)
-  int*            d_cb_crc;
+  int* d_cb_crc;
   // [num_cbs]
   const uint32_t* d_tb_shift_mul;
   // [num_cbs]
-  uint32_t*       d_tb_crc_partials;
-  unsigned int*   d_tb_done_counter;
-  int*            d_tb_crc_result;
+  uint32_t*     d_tb_crc_partials;
+  unsigned int* d_tb_done_counter;
+  int*          d_tb_crc_result;
 } ldpc_decode_result_sinks_t;
 
 typedef struct {
   // Device TB byte stream (payload + TB CRC bytes)
   uint8_t* d_tb_output;
   // Total TB bits including TB CRC (byte-aligned)
-  int      tb_bits;
+  int tb_bits;
   // Info bits contributed per CB (byte-aligned)
-  int      cb_info_bits;
+  int                        cb_info_bits;
   ldpc_decode_result_sinks_t results;
 } ldpc_fused_tb_output_t;
 
@@ -342,8 +342,11 @@ int ldpc_decoder_get_last_direct_split_export(ldpc_decoder_handle_t handle, cons
  * @param[out] d_out    Device buffer of at least nof_cbs * 66 * 384 bytes.
  * @param[in]  stream   Stream to run on.
  */
-nr_ldpc_status_t ldpc_decoder_split_export_int8(ldpc_decoder_handle_t handle, const void* d_region, int nof_cbs,
-                                                int8_t* d_out, cudaStream_t stream);
+nr_ldpc_status_t ldpc_decoder_split_export_int8(ldpc_decoder_handle_t handle,
+                                                const void*           d_region,
+                                                int                   nof_cbs,
+                                                int8_t*               d_out,
+                                                cudaStream_t          stream);
 
 /**
  * @brief Like ldpc_decoder_split_export_int8(), but exports only the first @p export_per_cb soft bits per codeblock.
@@ -351,8 +354,12 @@ nr_ldpc_status_t ldpc_decoder_split_export_int8(ldpc_decoder_handle_t handle, co
  * Callers may pass export_per_cb < (N-2)*Z when positions >= export_per_cb are known to be unreceived (zero),
  * writing contiguous blocks of @p export_per_cb bytes per codeblock into @p d_out.
  */
-nr_ldpc_status_t ldpc_decoder_split_export_int8_range(ldpc_decoder_handle_t handle, const void* d_region, int nof_cbs,
-                                                      int export_per_cb, int8_t* d_out, cudaStream_t stream);
+nr_ldpc_status_t ldpc_decoder_split_export_int8_range(ldpc_decoder_handle_t handle,
+                                                      const void*           d_region,
+                                                      int                   nof_cbs,
+                                                      int                   export_per_cb,
+                                                      int8_t*               d_out,
+                                                      cudaStream_t          stream);
 
 /**
  * @brief Get CRC results on host

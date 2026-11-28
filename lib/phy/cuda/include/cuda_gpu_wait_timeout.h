@@ -134,7 +134,7 @@ inline std::chrono::steady_clock::time_point ocudu_cuda_gpu_wait_deadline()
 /// \return The stream status, or cudaErrorTimeout if the work did not finish in time.
 inline cudaError_t ocudu_cuda_stream_wait_bounded(cudaStream_t stream)
 {
-  const auto  deadline = ocudu_cuda_gpu_wait_deadline();
+  const auto            deadline = ocudu_cuda_gpu_wait_deadline();
   ocudu_cuda_poll_pacer pacer;
   cudaError_t           status;
   while ((status = cudaStreamQuery(stream)) == cudaErrorNotReady) {
@@ -150,7 +150,7 @@ inline cudaError_t ocudu_cuda_stream_wait_bounded(cudaStream_t stream)
 /// \return The event status, or cudaErrorTimeout if the event did not complete in time.
 inline cudaError_t ocudu_cuda_event_wait_bounded(cudaEvent_t event)
 {
-  const auto  deadline = ocudu_cuda_gpu_wait_deadline();
+  const auto            deadline = ocudu_cuda_gpu_wait_deadline();
   ocudu_cuda_poll_pacer pacer;
   cudaError_t           status;
   while ((status = cudaEventQuery(event)) == cudaErrorNotReady) {

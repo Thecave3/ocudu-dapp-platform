@@ -6,23 +6,17 @@
 /**
  * @file ercheck.cuh
  * @brief Macros implementing CUDA error checking
- * 
+ *
  */
 
 #pragma once
 #include <cstdio>
 
 // Logs the active CUDA error to stderr
-#define LOGERROR(call, errorstring, f, lno)             \
-    do {                                                \
-        std::fprintf (stderr,                           \
-        "CUDA error %s at %s:%d -- %s\n",               \
-        call,                                           \
-        f,                                              \
-        lno,                                            \
-        errorstring);                                          \
-    } while(0)
-
+#define LOGERROR(call, errorstring, f, lno)                                                                            \
+  do {                                                                                                                 \
+    std::fprintf(stderr, "CUDA error %s at %s:%d -- %s\n", call, f, lno, errorstring);                                 \
+  } while (0)
 
 // Checks NVIDIA CUDA error returned by argument 'call' and returns NR_LDPC_ERROR_CUDA_FAILED if it failed
 //
@@ -35,15 +29,14 @@
 //     return NR_LDPC_SUCCESS;
 // }
 //
-#define CHECK_NVFAILURE_LDPC(call)                      \
-    do {                                                \
-        cudaError_t err_ = (call);                      \
-        if (err_ != cudaSuccess) {                      \
-            LOGERROR(#call, cudaGetErrorString(err_),   \
-                __FILE__, __LINE__);                    \
-            return NR_LDPC_ERROR_CUDA_FAILED;           \
-        }                                               \
-    } while (0)
+#define CHECK_NVFAILURE_LDPC(call)                                                                                     \
+  do {                                                                                                                 \
+    cudaError_t err_ = (call);                                                                                         \
+    if (err_ != cudaSuccess) {                                                                                         \
+      LOGERROR(#call, cudaGetErrorString(err_), __FILE__, __LINE__);                                                   \
+      return NR_LDPC_ERROR_CUDA_FAILED;                                                                                \
+    }                                                                                                                  \
+  } while (0)
 
 // Checks NVIDIA CUDA error returned by argument 'call' and returns Boolean 'false' if it failed
 //
@@ -56,15 +49,14 @@
 //     return true; // success
 // }
 //
-#define CHECK_NVFAILURE_BOOL(call)                      \
-    do {                                                \
-        cudaError_t err_ = (call);                      \
-        if (err_ != cudaSuccess) {                      \
-            LOGERROR(#call, cudaGetErrorString(err_),   \
-                __FILE__, __LINE__);                    \
-            return false;           \
-        }                                               \
-    } while (0)
+#define CHECK_NVFAILURE_BOOL(call)                                                                                     \
+  do {                                                                                                                 \
+    cudaError_t err_ = (call);                                                                                         \
+    if (err_ != cudaSuccess) {                                                                                         \
+      LOGERROR(#call, cudaGetErrorString(err_), __FILE__, __LINE__);                                                   \
+      return false;                                                                                                    \
+    }                                                                                                                  \
+  } while (0)
 
 // Checks NVIDIA CUDA error returned by argument 'call' and optionally returns a value if it failed
 //
@@ -94,12 +86,11 @@
 //     return 0; // success
 // }
 //
-#define CHECK_NVFAILURE(call,...)                       \
-    do {                                                \
-        cudaError_t err_ = (call);                      \
-        if (err_ != cudaSuccess) {                      \
-            LOGERROR(#call, cudaGetErrorString(err_),   \
-                __FILE__, __LINE__);                    \
-            return __VA_ARGS__;                         \
-        }                                               \
-    } while (0)
+#define CHECK_NVFAILURE(call, ...)                                                                                     \
+  do {                                                                                                                 \
+    cudaError_t err_ = (call);                                                                                         \
+    if (err_ != cudaSuccess) {                                                                                         \
+      LOGERROR(#call, cudaGetErrorString(err_), __FILE__, __LINE__);                                                   \
+      return __VA_ARGS__;                                                                                              \
+    }                                                                                                                  \
+  } while (0)

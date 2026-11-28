@@ -7,8 +7,8 @@
 // File implements SCH LLR compaction
 //
 
-#include "pusch_uci_short_block_decoder.cuh"
 #include "ercheck.cuh"
+#include "pusch_uci_short_block_decoder.cuh"
 
 __device__ __forceinline__ void compact_one_sch_re(const __half* __restrict__ full_llrs,
                                                    __half* __restrict__ sch_llrs,
@@ -35,7 +35,7 @@ __device__ __forceinline__ void compact_one_sch_re(const __half* __restrict__ fu
   }
 }
 
-__global__ void pusch_compact_sch_llrs_half_kernel (const __half* __restrict__ full_llrs,
+__global__ void pusch_compact_sch_llrs_half_kernel(const __half* __restrict__ full_llrs,
                                                    __half* __restrict__ sch_llrs,
                                                    const int* __restrict__ sch_re_indices,
                                                    unsigned nof_sch_re,
@@ -102,7 +102,7 @@ pusch_compact_sch_and_decode_uci_short_blocks_half_kernel(const __half* __restri
   }
 }
 
-void pusch_compact_sch_llrs_half (const void*  d_full_llrs_half,
+void pusch_compact_sch_llrs_half(const void*  d_full_llrs_half,
                                  void*        d_sch_llrs_half,
                                  const int*   d_sch_re_indices,
                                  unsigned     nof_sch_re,
@@ -118,7 +118,7 @@ void pusch_compact_sch_llrs_half (const void*  d_full_llrs_half,
   constexpr unsigned block_size = 256;
   unsigned           grid_size  = (nof_sch_re + block_size - 1) / block_size;
 
-  pusch_compact_sch_llrs_half_kernel <<<grid_size, block_size, 0, stream>>> (static_cast<const __half*>(d_full_llrs_half),
+  pusch_compact_sch_llrs_half_kernel<<<grid_size, block_size, 0, stream>>>(static_cast<const __half*>(d_full_llrs_half),
                                                                            static_cast<__half*>(d_sch_llrs_half),
                                                                            d_sch_re_indices,
                                                                            nof_sch_re,
@@ -126,7 +126,7 @@ void pusch_compact_sch_llrs_half (const void*  d_full_llrs_half,
                                                                            d_sch_erasure_re_indices,
                                                                            nof_sch_erasure_re);
 
-  CHECK_NVFAILURE (cudaPeekAtLastError());
+  CHECK_NVFAILURE(cudaPeekAtLastError());
 }
 
 void pusch_compact_sch_and_decode_uci_short_blocks_half(const void*  d_full_llrs_half,
@@ -173,5 +173,5 @@ void pusch_compact_sch_and_decode_uci_short_blocks_half(const void*  d_full_llrs
       d_sch_erasure_re_indices,
       nof_sch_erasure_re);
 
-  CHECK_NVFAILURE (cudaPeekAtLastError());
+  CHECK_NVFAILURE(cudaPeekAtLastError());
 }

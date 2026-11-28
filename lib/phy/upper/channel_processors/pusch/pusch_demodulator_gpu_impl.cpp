@@ -729,11 +729,10 @@ pusch_demodulator_gpu_impl::pusch_demodulator_gpu_impl(
 
   if (e2e_status == NR_LDPC_SUCCESS) {
     // Size every buffer the processing would grow, so that no slot frees device memory.
-    nr_ldpc_status_t reserve_status =
-        pusch_e2e_reserve_capacity(e2e_handle_,
-                                   static_cast<int>(max_nof_rb_),
-                                   static_cast<int>(MAX_PUSCH_GPU_RX_PORTS),
-                                   static_cast<int>(pusch_constants::MAX_NOF_LAYERS));
+    nr_ldpc_status_t reserve_status = pusch_e2e_reserve_capacity(e2e_handle_,
+                                                                 static_cast<int>(max_nof_rb_),
+                                                                 static_cast<int>(MAX_PUSCH_GPU_RX_PORTS),
+                                                                 static_cast<int>(pusch_constants::MAX_NOF_LAYERS));
     if (reserve_status != NR_LDPC_SUCCESS) {
       ocudulog::fetch_basic_logger("PHY").warning("PUSCH GPU: E2E capacity reservation failed, status={}",
                                                   static_cast<int>(reserve_status));
@@ -1013,11 +1012,11 @@ pusch_demodulator_gpu_impl::pusch_demodulator_gpu_impl(
   if (gpu_available_ && use_gpu_chest_ && e2e_handle_) {
     ocudulog::fetch_basic_logger("PHY").debug("Pre-configuring E2E GPU caches for max size (273 PRB, 256QAM)...");
 
-    pusch_e2e_config_t max_cfg          = {};
-    max_cfg.nof_prb                     = 273; // Max bandwidth (100 MHz)
-    max_cfg.start_prb                   = 0;
-    max_cfg.nof_symbols                 = 14;
-    max_cfg.start_symbol                = 0;
+    pusch_e2e_config_t max_cfg = {};
+    max_cfg.nof_prb            = 273; // Max bandwidth (100 MHz)
+    max_cfg.start_prb          = 0;
+    max_cfg.nof_symbols        = 14;
+    max_cfg.start_symbol       = 0;
     // The most DM-RS symbols a PUSCH can carry (symbols 2, 5, 8 and 11), so that the configuration buffers are sized
     // for every transmission.
     max_cfg.dmrs_symbol_mask            = 0x0924;
@@ -1855,11 +1854,11 @@ void pusch_demodulator_gpu_impl::process_gpu_batch(pusch_codeword_buffer&      c
       } else {
         fp16_val = (sign ? -1.0f : 1.0f) * (1.0f + mant / 1024.0f) * std::pow(2.0f, static_cast<float>(exp) - 15.0f);
       }
-      float scaled  = fp16_val * (host_llr_qpsk(config.modulation) ? HOST_LLR_STEPS_PER_NAT_QPSK
-                                                                   : HOST_LLR_STEPS_PER_NAT_QAM);
-      int   clamped = static_cast<int>(std::round(scaled));
-      clamped       = clamp_host_llr(clamped);
-      block[i]      = log_likelihood_ratio(static_cast<int8_t>(clamped));
+      float scaled =
+          fp16_val * (host_llr_qpsk(config.modulation) ? HOST_LLR_STEPS_PER_NAT_QPSK : HOST_LLR_STEPS_PER_NAT_QAM);
+      int clamped = static_cast<int>(std::round(scaled));
+      clamped     = clamp_host_llr(clamped);
+      block[i]    = log_likelihood_ratio(static_cast<int8_t>(clamped));
     }
 
     static_bit_buffer<pusch_constants::MAX_NOF_BITS_PER_OFDM_SYMBOL> dummy_seq(block_size);

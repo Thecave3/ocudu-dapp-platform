@@ -14,10 +14,10 @@
 #include "ofh_compression.h"
 #include <cuda_runtime.h>
 #endif
-#include <array>
-#include <cstring>
 #include <algorithm>
+#include <array>
 #include <cstdlib>
+#include <cstring>
 #include <getopt.h>
 #include <random>
 

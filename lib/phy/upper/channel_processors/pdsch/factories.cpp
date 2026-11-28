@@ -546,8 +546,11 @@ public:
         return nullptr;
       }
     }
-    return std::make_unique<pdsch_block_processor_gpu_impl>(
-        std::move(tb_encoder), nvcuda_device_id, std::move(host_fallback), device_grid_mapping, host_while_gpu_out_of_use);
+    return std::make_unique<pdsch_block_processor_gpu_impl>(std::move(tb_encoder),
+                                                            nvcuda_device_id,
+                                                            std::move(host_fallback),
+                                                            device_grid_mapping,
+                                                            host_while_gpu_out_of_use);
   }
 
 private:

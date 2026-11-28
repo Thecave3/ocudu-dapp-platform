@@ -5,9 +5,9 @@
 
 #include "../include/cuda_gpu_wait_timeout.h"
 #include "ofh_compression.h"
-#include <cstdlib>
 #include <algorithm>
 #include <atomic>
+#include <cstdlib>
 #include <cstring>
 #include <cuda.h>
 #include <cuda_runtime.h>
@@ -15,44 +15,44 @@
 #include <thread>
 
 struct ocudu_ofh_compression_handle {
-    static constexpr unsigned HOST_INPUT_STAGING_SLOTS = 4U;
+  static constexpr unsigned HOST_INPUT_STAGING_SLOTS = 4U;
 
-    cudaStream_t stream     = nullptr;
-    cudaEvent_t  done_event = nullptr;
-    // Direct decompression writes this mapped flag after all preceding stream work. The host reclaimer can then
-    // observe completion without entering the CUDA driver.
-    uint32_t*         h_completion_flag = nullptr;
-    CUdeviceptr       d_completion_flag = 0;
-    std::atomic<bool> completion_flag_armed{false};
-    uint8_t*          d_in                                        = nullptr;
-    uint8_t*          d_out                                       = nullptr;
-    uint8_t*          h_out                                       = nullptr;
-    uint8_t*          h_direct_in                                 = nullptr;
-    uint8_t*          d_direct_in_mapped                          = nullptr;
-    uint8_t*          h_in[HOST_INPUT_STAGING_SLOTS]              = {};
-    cudaEvent_t       h_in_ready_events[HOST_INPUT_STAGING_SLOTS] = {};
-    bool              h_in_event_valid[HOST_INPUT_STAGING_SLOTS]  = {};
-    size_t            in_cap                                      = 0;
-    size_t            out_cap                                     = 0;
-    size_t            h_out_cap                                   = 0;
-    size_t            h_direct_in_cap                             = 0;
-    size_t            h_in_cap[HOST_INPUT_STAGING_SLOTS]          = {};
-    unsigned          h_in_slot                                   = 0;
-    bool              use_mapped_direct_input                     = false;
-    cudaError_t       last_error                                  = cudaSuccess;
-    const char*       last_error_operation                        = "none";
+  cudaStream_t stream     = nullptr;
+  cudaEvent_t  done_event = nullptr;
+  // Direct decompression writes this mapped flag after all preceding stream work. The host reclaimer can then
+  // observe completion without entering the CUDA driver.
+  uint32_t*         h_completion_flag = nullptr;
+  CUdeviceptr       d_completion_flag = 0;
+  std::atomic<bool> completion_flag_armed{false};
+  uint8_t*          d_in                                        = nullptr;
+  uint8_t*          d_out                                       = nullptr;
+  uint8_t*          h_out                                       = nullptr;
+  uint8_t*          h_direct_in                                 = nullptr;
+  uint8_t*          d_direct_in_mapped                          = nullptr;
+  uint8_t*          h_in[HOST_INPUT_STAGING_SLOTS]              = {};
+  cudaEvent_t       h_in_ready_events[HOST_INPUT_STAGING_SLOTS] = {};
+  bool              h_in_event_valid[HOST_INPUT_STAGING_SLOTS]  = {};
+  size_t            in_cap                                      = 0;
+  size_t            out_cap                                     = 0;
+  size_t            h_out_cap                                   = 0;
+  size_t            h_direct_in_cap                             = 0;
+  size_t            h_in_cap[HOST_INPUT_STAGING_SLOTS]          = {};
+  unsigned          h_in_slot                                   = 0;
+  bool              use_mapped_direct_input                     = false;
+  cudaError_t       last_error                                  = cudaSuccess;
+  const char*       last_error_operation                        = "none";
 };
 
 namespace {
 
-constexpr unsigned NOF_SUBCARRIERS_PER_RB = 12U;
-constexpr unsigned NOF_IQ_SAMPLES_PER_PRB = 2U * NOF_SUBCARRIERS_PER_RB;
-constexpr unsigned COMPRESS_9B_WARPS_PER_BLOCK = 8U;
-constexpr unsigned COMPRESS_9B_NONE_GROUP_LOW_PRB_THRESHOLD = 1024U;
+constexpr unsigned NOF_SUBCARRIERS_PER_RB                    = 12U;
+constexpr unsigned NOF_IQ_SAMPLES_PER_PRB                    = 2U * NOF_SUBCARRIERS_PER_RB;
+constexpr unsigned COMPRESS_9B_WARPS_PER_BLOCK               = 8U;
+constexpr unsigned COMPRESS_9B_NONE_GROUP_LOW_PRB_THRESHOLD  = 1024U;
 constexpr unsigned COMPRESS_9B_NONE_GROUP_HIGH_PRB_THRESHOLD = 8192U;
-constexpr unsigned COMPRESS_12B_WARPS_PER_BLOCK = 8U;
+constexpr unsigned COMPRESS_12B_WARPS_PER_BLOCK              = 8U;
 // Warp-per-PRB compressors for the remaining BFP widths (8, 10, 14) share this block shape.
-constexpr unsigned COMPRESS_WARP_WARPS_PER_BLOCK = 8U;
+constexpr unsigned COMPRESS_WARP_WARPS_PER_BLOCK  = 8U;
 constexpr unsigned EVENT_QUERY_SPINS_BEFORE_YIELD = 4096U;
 // BFP9 has enough bit unpack work per PRB that the PRB-parallel path wins for
 // 20 MHz / 4-port slot batches; 100 MHz batches still need RE-parallelism.
@@ -64,38 +64,38 @@ constexpr unsigned DECOMPRESS_RE_PARALLEL_PRB_THRESHOLD = 1024U;
 
 static cudaError_t create_realtime_stream(cudaStream_t* stream)
 {
-    int         least_priority    = 0;
-    int         greatest_priority = 0;
-    cudaError_t status            = cudaDeviceGetStreamPriorityRange(&least_priority, &greatest_priority);
+  int         least_priority    = 0;
+  int         greatest_priority = 0;
+  cudaError_t status            = cudaDeviceGetStreamPriorityRange(&least_priority, &greatest_priority);
+  if (status == cudaSuccess) {
+    status = cudaStreamCreateWithPriority(stream, cudaStreamNonBlocking, greatest_priority);
     if (status == cudaSuccess) {
-        status = cudaStreamCreateWithPriority(stream, cudaStreamNonBlocking, greatest_priority);
-        if (status == cudaSuccess) {
-            return cudaSuccess;
-        }
-        (void)cudaGetLastError();
+      return cudaSuccess;
     }
+    (void)cudaGetLastError();
+  }
 
-    return cudaStreamCreateWithFlags(stream, cudaStreamNonBlocking);
+  return cudaStreamCreateWithFlags(stream, cudaStreamNonBlocking);
 }
 
 static void clear_last_error(ocudu_ofh_compression_handle_t* handle)
 {
-    if (handle != nullptr) {
-        handle->last_error           = cudaSuccess;
-        handle->last_error_operation = "none";
-    }
+  if (handle != nullptr) {
+    handle->last_error           = cudaSuccess;
+    handle->last_error_operation = "none";
+  }
 }
 
 static bool record_cuda_status(ocudu_ofh_compression_handle_t* handle, cudaError_t status, const char* operation)
 {
-    if (status == cudaSuccess) {
-        return true;
-    }
-    if (handle != nullptr) {
-        handle->last_error           = status;
-        handle->last_error_operation = operation;
-    }
-    return false;
+  if (status == cudaSuccess) {
+    return true;
+  }
+  if (handle != nullptr) {
+    handle->last_error           = status;
+    handle->last_error_operation = operation;
+  }
+  return false;
 }
 
 static bool record_driver_status(ocudu_ofh_compression_handle_t* handle, CUresult status, const char* operation)
@@ -193,26 +193,25 @@ static bool enqueue_async_completion(ocudu_ofh_compression_handle_t* handle)
 
 static bool use_9b_none_group_compressor(unsigned total_prbs)
 {
-    return (total_prbs < COMPRESS_9B_NONE_GROUP_LOW_PRB_THRESHOLD) ||
-           (total_prbs >= COMPRESS_9B_NONE_GROUP_HIGH_PRB_THRESHOLD);
+  return (total_prbs < COMPRESS_9B_NONE_GROUP_LOW_PRB_THRESHOLD) ||
+         (total_prbs >= COMPRESS_9B_NONE_GROUP_HIGH_PRB_THRESHOLD);
 }
 
 static unsigned compressed_prb_size(int compression_type, unsigned data_width)
 {
-    unsigned bits = NOF_IQ_SAMPLES_PER_PRB * data_width;
-    if (compression_type == OCUDU_OFH_COMPRESSION_TYPE_BFP) {
-        bits += 8U;
-    }
-    return (bits + 7U) / 8U;
+  unsigned bits = NOF_IQ_SAMPLES_PER_PRB * data_width;
+  if (compression_type == OCUDU_OFH_COMPRESSION_TYPE_BFP) {
+    bits += 8U;
+  }
+  return (bits + 7U) / 8U;
 }
 
 static bool valid_request(int compression_type, unsigned nof_prbs, unsigned data_width)
 {
-    if ((compression_type != OCUDU_OFH_COMPRESSION_TYPE_NONE) &&
-        (compression_type != OCUDU_OFH_COMPRESSION_TYPE_BFP)) {
-        return false;
-    }
-    return (data_width > 0U) && (data_width <= 16U) && (nof_prbs > 0U);
+  if ((compression_type != OCUDU_OFH_COMPRESSION_TYPE_NONE) && (compression_type != OCUDU_OFH_COMPRESSION_TYPE_BFP)) {
+    return false;
+  }
+  return (data_width > 0U) && (data_width <= 16U) && (nof_prbs > 0U);
 }
 
 static bool valid_grid_request(int      compression_type,
@@ -223,17 +222,17 @@ static bool valid_grid_request(int      compression_type,
                                unsigned nof_prbs,
                                unsigned data_width)
 {
-    if (!valid_request(compression_type, nof_prbs, data_width)) {
-        return false;
-    }
-    if ((nof_symbols == 0U) || (nof_subc == 0U) || (symbol >= nof_symbols)) {
-        return false;
-    }
-    if ((nof_subc % NOF_SUBCARRIERS_PER_RB) != 0U) {
-        return false;
-    }
-    return (start_prb <= (nof_subc / NOF_SUBCARRIERS_PER_RB)) &&
-           (nof_prbs <= (nof_subc / NOF_SUBCARRIERS_PER_RB - start_prb));
+  if (!valid_request(compression_type, nof_prbs, data_width)) {
+    return false;
+  }
+  if ((nof_symbols == 0U) || (nof_subc == 0U) || (symbol >= nof_symbols)) {
+    return false;
+  }
+  if ((nof_subc % NOF_SUBCARRIERS_PER_RB) != 0U) {
+    return false;
+  }
+  return (start_prb <= (nof_subc / NOF_SUBCARRIERS_PER_RB)) &&
+         (nof_prbs <= (nof_subc / NOF_SUBCARRIERS_PER_RB - start_prb));
 }
 
 static bool valid_grid_symbol_batch_request(int      compression_type,
@@ -245,63 +244,64 @@ static bool valid_grid_symbol_batch_request(int      compression_type,
                                             unsigned nof_prbs,
                                             unsigned data_width)
 {
-    if ((nof_symbols == 0U) ||
-        !valid_grid_request(compression_type, nof_grid_symbols, nof_subc, first_symbol, start_prb, nof_prbs, data_width)) {
-        return false;
-    }
-    return nof_symbols <= (nof_grid_symbols - first_symbol);
+  if ((nof_symbols == 0U) ||
+      !valid_grid_request(
+          compression_type, nof_grid_symbols, nof_subc, first_symbol, start_prb, nof_prbs, data_width)) {
+    return false;
+  }
+  return nof_symbols <= (nof_grid_symbols - first_symbol);
 }
 
 static bool ensure_capacity(ocudu_ofh_compression_handle_t* handle,
-                            uint8_t**                        ptr,
-                            size_t*                          capacity,
-                            size_t                           required,
-                            const char*                      operation)
+                            uint8_t**                       ptr,
+                            size_t*                         capacity,
+                            size_t                          required,
+                            const char*                     operation)
 {
-    if (*capacity >= required) {
-        return true;
-    }
-    if (*ptr != nullptr) {
-        if (!record_cuda_status(handle, cudaFree(*ptr), operation)) {
-            return false;
-        }
-        *ptr = nullptr;
-        *capacity = 0;
-    }
-    if (required == 0) {
-        return true;
-    }
-    if (!record_cuda_status(handle, cudaMalloc(reinterpret_cast<void**>(ptr), required), operation)) {
-        return false;
-    }
-    *capacity = required;
+  if (*capacity >= required) {
     return true;
+  }
+  if (*ptr != nullptr) {
+    if (!record_cuda_status(handle, cudaFree(*ptr), operation)) {
+      return false;
+    }
+    *ptr      = nullptr;
+    *capacity = 0;
+  }
+  if (required == 0) {
+    return true;
+  }
+  if (!record_cuda_status(handle, cudaMalloc(reinterpret_cast<void**>(ptr), required), operation)) {
+    return false;
+  }
+  *capacity = required;
+  return true;
 }
 
 static bool ensure_host_capacity(ocudu_ofh_compression_handle_t* handle,
-                                 uint8_t**                        ptr,
-                                 size_t*                          capacity,
-                                 size_t                           required,
-                                 const char*                      operation)
+                                 uint8_t**                       ptr,
+                                 size_t*                         capacity,
+                                 size_t                          required,
+                                 const char*                     operation)
 {
-    if (*capacity >= required) {
-        return true;
-    }
-    if (*ptr != nullptr) {
-        if (!record_cuda_status(handle, cudaFreeHost(*ptr), operation)) {
-            return false;
-        }
-        *ptr = nullptr;
-        *capacity = 0;
-    }
-    if (required == 0) {
-        return true;
-    }
-    if (!record_cuda_status(handle, cudaMallocHost(reinterpret_cast<void**>(ptr), required), operation)) {
-        return false;
-    }
-    *capacity = required;
+  if (*capacity >= required) {
     return true;
+  }
+  if (*ptr != nullptr) {
+    if (!record_cuda_status(handle, cudaFreeHost(*ptr), operation)) {
+      return false;
+    }
+    *ptr      = nullptr;
+    *capacity = 0;
+  }
+  if (required == 0) {
+    return true;
+  }
+  if (!record_cuda_status(handle, cudaMallocHost(reinterpret_cast<void**>(ptr), required), operation)) {
+    return false;
+  }
+  *capacity = required;
+  return true;
 }
 
 static bool ensure_mapped_host_capacity(ocudu_ofh_compression_handle_t* handle,
@@ -342,20 +342,20 @@ static bool ensure_mapped_host_capacity(ocudu_ofh_compression_handle_t* handle,
 
 static cudaError_t wait_event_yielding(cudaEvent_t event)
 {
-    // Bounded: a stuck GPU makes the wait fail instead of blocking the real-time thread.
-    const auto  deadline = ocudu_cuda_gpu_wait_deadline();
-    cudaError_t status;
-    unsigned    spins = 0;
-    while ((status = cudaEventQuery(event)) == cudaErrorNotReady) {
-        if (++spins >= EVENT_QUERY_SPINS_BEFORE_YIELD) {
-            if (std::chrono::steady_clock::now() >= deadline) {
-                return cudaErrorTimeout;
-            }
-            std::this_thread::yield();
-            spins = 0;
-        }
+  // Bounded: a stuck GPU makes the wait fail instead of blocking the real-time thread.
+  const auto  deadline = ocudu_cuda_gpu_wait_deadline();
+  cudaError_t status;
+  unsigned    spins = 0;
+  while ((status = cudaEventQuery(event)) == cudaErrorNotReady) {
+    if (++spins >= EVENT_QUERY_SPINS_BEFORE_YIELD) {
+      if (std::chrono::steady_clock::now() >= deadline) {
+        return cudaErrorTimeout;
+      }
+      std::this_thread::yield();
+      spins = 0;
     }
-    return status;
+  }
+  return status;
 }
 
 /// \brief Copies device output to caller memory through the pinned staging buffer of the handle.
@@ -364,25 +364,22 @@ static cudaError_t wait_event_yielding(cudaEvent_t event)
 /// bounded wait has seen the copy finish. A wait that times out leaves the late copy landing in the staging buffer of
 /// a handle that is then discarded, never in caller memory that the caller may already have reused. (A direct copy
 /// into pageable caller memory would also wait for the stream without a bound.)
-static bool copy_device_to_host(ocudu_ofh_compression_handle_t* handle,
-                                void*                           dst,
-                                const uint8_t*                   src,
-                                size_t                           bytes)
+static bool copy_device_to_host(ocudu_ofh_compression_handle_t* handle, void* dst, const uint8_t* src, size_t bytes)
 {
-    if (!ensure_host_capacity(handle, &handle->h_out, &handle->h_out_cap, bytes, "allocate pinned compression output")) {
-        return false;
-    }
-    if (!record_cuda_status(handle,
-                            cudaMemcpyAsync(handle->h_out, src, bytes, cudaMemcpyDeviceToHost, handle->stream),
-                            "copy compressed output to host")) {
-        return false;
-    }
-    if (!record_cuda_status(
-            handle, ocudu_cuda_stream_wait_bounded(handle->stream), "synchronize compressed output copy")) {
-        return false;
-    }
-    std::memcpy(dst, handle->h_out, bytes);
-    return true;
+  if (!ensure_host_capacity(handle, &handle->h_out, &handle->h_out_cap, bytes, "allocate pinned compression output")) {
+    return false;
+  }
+  if (!record_cuda_status(handle,
+                          cudaMemcpyAsync(handle->h_out, src, bytes, cudaMemcpyDeviceToHost, handle->stream),
+                          "copy compressed output to host")) {
+    return false;
+  }
+  if (!record_cuda_status(
+          handle, ocudu_cuda_stream_wait_bounded(handle->stream), "synchronize compressed output copy")) {
+    return false;
+  }
+  std::memcpy(dst, handle->h_out, bytes);
+  return true;
 }
 
 static bool copy_device_to_host_buffers(ocudu_ofh_compression_handle_t* handle,
@@ -391,76 +388,69 @@ static bool copy_device_to_host_buffers(ocudu_ofh_compression_handle_t* handle,
                                         unsigned                        dst_buffer_bytes,
                                         const uint8_t*                  src)
 {
-    if ((nof_dst_buffers == 0U) || (dst_buffer_bytes == 0U)) {
-        return true;
-    }
-
-    size_t total_bytes = static_cast<size_t>(nof_dst_buffers) * dst_buffer_bytes;
-    if (!ensure_host_capacity(
-            handle, &handle->h_out, &handle->h_out_cap, total_bytes, "allocate batched pinned compression output")) {
-        return false;
-    }
-    if (!record_cuda_status(handle,
-                            cudaMemcpyAsync(handle->h_out, src, total_bytes, cudaMemcpyDeviceToHost, handle->stream),
-                            "copy batched compressed output to host")) {
-        return false;
-    }
-    if (!record_cuda_status(
-            handle, ocudu_cuda_stream_wait_bounded(handle->stream), "synchronize batched compressed output copy")) {
-        return false;
-    }
-
-    for (unsigned i = 0; i != nof_dst_buffers; ++i) {
-        std::memcpy(dst_buffers[i], handle->h_out + static_cast<size_t>(i) * dst_buffer_bytes, dst_buffer_bytes);
-    }
+  if ((nof_dst_buffers == 0U) || (dst_buffer_bytes == 0U)) {
     return true;
+  }
+
+  size_t total_bytes = static_cast<size_t>(nof_dst_buffers) * dst_buffer_bytes;
+  if (!ensure_host_capacity(
+          handle, &handle->h_out, &handle->h_out_cap, total_bytes, "allocate batched pinned compression output")) {
+    return false;
+  }
+  if (!record_cuda_status(handle,
+                          cudaMemcpyAsync(handle->h_out, src, total_bytes, cudaMemcpyDeviceToHost, handle->stream),
+                          "copy batched compressed output to host")) {
+    return false;
+  }
+  if (!record_cuda_status(
+          handle, ocudu_cuda_stream_wait_bounded(handle->stream), "synchronize batched compressed output copy")) {
+    return false;
+  }
+
+  for (unsigned i = 0; i != nof_dst_buffers; ++i) {
+    std::memcpy(dst_buffers[i], handle->h_out + static_cast<size_t>(i) * dst_buffer_bytes, dst_buffer_bytes);
+  }
+  return true;
 }
 
 /// \brief Copies caller memory to the device through a pinned staging slot of the handle.
 ///
 /// The host copies \c src before returning, so the device never reads caller memory after the call. (A direct copy from
 /// pageable caller memory would also wait for the stream without a bound.)
-static bool copy_host_to_device(ocudu_ofh_compression_handle_t* handle,
-                                uint8_t*                        dst,
-                                const void*                     src,
-                                size_t                          bytes)
+static bool copy_host_to_device(ocudu_ofh_compression_handle_t* handle, uint8_t* dst, const void* src, size_t bytes)
 {
-    const unsigned slot = handle->h_in_slot++ % ocudu_ofh_compression_handle::HOST_INPUT_STAGING_SLOTS;
-    if (handle->h_in_event_valid[slot] &&
-        !record_cuda_status(handle,
-                            wait_event_yielding(handle->h_in_ready_events[slot]),
-                            "wait for pinned compression input staging")) {
-        return false;
-    }
+  const unsigned slot = handle->h_in_slot++ % ocudu_ofh_compression_handle::HOST_INPUT_STAGING_SLOTS;
+  if (handle->h_in_event_valid[slot] && !record_cuda_status(handle,
+                                                            wait_event_yielding(handle->h_in_ready_events[slot]),
+                                                            "wait for pinned compression input staging")) {
+    return false;
+  }
 
-    if (!ensure_host_capacity(handle,
-                              &handle->h_in[slot],
-                              &handle->h_in_cap[slot],
-                              bytes,
-                              "allocate pinned compression input")) {
-        return false;
+  if (!ensure_host_capacity(
+          handle, &handle->h_in[slot], &handle->h_in_cap[slot], bytes, "allocate pinned compression input")) {
+    return false;
+  }
+  if (handle->h_in_ready_events[slot] == nullptr) {
+    if (!record_cuda_status(handle,
+                            cudaEventCreateWithFlags(&handle->h_in_ready_events[slot], cudaEventDisableTiming),
+                            "create pinned compression input event")) {
+      return false;
     }
-    if (handle->h_in_ready_events[slot] == nullptr) {
-        if (!record_cuda_status(handle,
-                                cudaEventCreateWithFlags(&handle->h_in_ready_events[slot], cudaEventDisableTiming),
-                                "create pinned compression input event")) {
-            return false;
-        }
-    }
+  }
 
-    std::memcpy(handle->h_in[slot], src, bytes);
-    if (!record_cuda_status(handle,
-                            cudaMemcpyAsync(dst, handle->h_in[slot], bytes, cudaMemcpyHostToDevice, handle->stream),
-                            "copy pinned compression input to device")) {
-        return false;
-    }
-    if (!record_cuda_status(handle,
-                            cudaEventRecord(handle->h_in_ready_events[slot], handle->stream),
-                            "record pinned compression input event")) {
-        return false;
-    }
-    handle->h_in_event_valid[slot] = true;
-    return true;
+  std::memcpy(handle->h_in[slot], src, bytes);
+  if (!record_cuda_status(handle,
+                          cudaMemcpyAsync(dst, handle->h_in[slot], bytes, cudaMemcpyHostToDevice, handle->stream),
+                          "copy pinned compression input to device")) {
+    return false;
+  }
+  if (!record_cuda_status(handle,
+                          cudaEventRecord(handle->h_in_ready_events[slot], handle->stream),
+                          "record pinned compression input event")) {
+    return false;
+  }
+  handle->h_in_event_valid[slot] = true;
+  return true;
 }
 
 __global__ void copy_mapped_input_to_device(uint8_t* dst, const uint8_t* src, size_t bytes)
@@ -485,10 +475,8 @@ static bool warm_mapped_input_copy(ocudu_ofh_compression_handle_t* handle)
 // cudaMemcpyAsync: on GH200, concurrent small pinned H2D submissions can enter a context-wide driver wait for several
 // milliseconds. The stream still copies the compressed bytes into preallocated device memory before decompression;
 // no host codec or host IQ path is involved.
-static bool copy_transient_host_to_device(ocudu_ofh_compression_handle_t* handle,
-                                          uint8_t*                        dst,
-                                          const void*                     src,
-                                          size_t                          bytes)
+static bool
+copy_transient_host_to_device(ocudu_ofh_compression_handle_t* handle, uint8_t* dst, const void* src, size_t bytes)
 {
   // A direct-decompression handle is not returned to its pool until the completion marker at the end of this stream
   // is visible. One handle-owned staging buffer is therefore sufficient and is guaranteed to be idle when the handle
@@ -526,212 +514,212 @@ static bool copy_transient_host_to_device(ocudu_ofh_compression_handle_t* handle
 
 __device__ __forceinline__ float bf16_to_float(uint16_t value)
 {
-    return __uint_as_float(static_cast<uint32_t>(value) << 16U);
+  return __uint_as_float(static_cast<uint32_t>(value) << 16U);
 }
 
 __device__ __forceinline__ uint16_t float_to_bf16(float value)
 {
-    uint32_t bits = __float_as_uint(value);
-    bits += 0x7fffU + ((bits >> 16U) & 1U);
-    return static_cast<uint16_t>(bits >> 16U);
+  uint32_t bits = __float_as_uint(value);
+  bits += 0x7fffU + ((bits >> 16U) & 1U);
+  return static_cast<uint16_t>(bits >> 16U);
 }
 
 /// Quantizes a scaled BF16 value as the CPU conversion does: rounds to the nearest integer with ties to even and
 /// saturates at the 16-bit range.
 __device__ __forceinline__ int16_t quantize_bf16(uint16_t value, float scale)
 {
-    return static_cast<int16_t>(fminf(fmaxf(rintf(bf16_to_float(value) * scale), -32768.0F), 32767.0F));
+  return static_cast<int16_t>(fminf(fmaxf(rintf(bf16_to_float(value) * scale), -32768.0F), 32767.0F));
 }
 
 /// Saturates a quantized sample at the symmetric full scale of a data width narrower than 16 bits, which would
 /// otherwise wrap around when packed.
 __device__ __forceinline__ int16_t saturate_to_width(int sample, unsigned data_width)
 {
-    if (data_width >= 16U) {
-        return static_cast<int16_t>(sample);
-    }
-    const int full_scale = (1 << (data_width - 1U)) - 1;
-    return static_cast<int16_t>(min(max(sample, -full_scale), full_scale));
+  if (data_width >= 16U) {
+    return static_cast<int16_t>(sample);
+  }
+  const int full_scale = (1 << (data_width - 1U)) - 1;
+  return static_cast<int16_t>(min(max(sample, -full_scale), full_scale));
 }
 
 /// Shared exponent of a BFP compressed PRB from its udCompParam octet (O-RAN.WG4.CUS clause 8.3.3.15).
 __device__ __forceinline__ unsigned decode_bfp_exponent(uint8_t comp_param)
 {
-    return comp_param & 0x0fU;
+  return comp_param & 0x0fU;
 }
 
 __device__ __forceinline__ unsigned determine_bfp_exponent(uint16_t x, unsigned data_width)
 {
-    unsigned max_shift = 16U - data_width;
-    unsigned lz_without_sign = max_shift;
-    if ((x > 0U) && (max_shift > 0U)) {
-        lz_without_sign = __clz(static_cast<unsigned>(x)) - 16U - 1U;
-    }
-    unsigned raw_exp = min(max_shift, lz_without_sign);
-    return (16U - data_width) - raw_exp;
+  unsigned max_shift       = 16U - data_width;
+  unsigned lz_without_sign = max_shift;
+  if ((x > 0U) && (max_shift > 0U)) {
+    lz_without_sign = __clz(static_cast<unsigned>(x)) - 16U - 1U;
+  }
+  unsigned raw_exp = min(max_shift, lz_without_sign);
+  return (16U - data_width) - raw_exp;
 }
 
 __device__ __forceinline__ int bfp_abs_for_exponent(int sample)
 {
-    return (sample >= 0) ? sample : (-sample - 1);
+  return (sample >= 0) ? sample : (-sample - 1);
 }
 
 template <unsigned DATA_WIDTH, bool BFP>
 __device__ __forceinline__ uint16_t prepare_quantized_sample(int16_t sample, unsigned exponent)
 {
-    if constexpr (BFP) {
-        sample = static_cast<int16_t>(sample >> exponent);
-    }
-    const uint16_t mask = (DATA_WIDTH == 16U) ? 0xffffU : static_cast<uint16_t>((1U << DATA_WIDTH) - 1U);
-    return static_cast<uint16_t>(sample) & mask;
+  if constexpr (BFP) {
+    sample = static_cast<int16_t>(sample >> exponent);
+  }
+  const uint16_t mask = (DATA_WIDTH == 16U) ? 0xffffU : static_cast<uint16_t>((1U << DATA_WIDTH) - 1U);
+  return static_cast<uint16_t>(sample) & mask;
 }
 
 template <unsigned DATA_WIDTH, bool BFP>
 __device__ __forceinline__ void pack_prb_samples_msb(uint8_t* output, const int16_t* quantized, unsigned exponent)
 {
-    if constexpr (DATA_WIDTH == 8U) {
-#pragma unroll
-        for (unsigned i = 0; i != NOF_IQ_SAMPLES_PER_PRB; ++i) {
-            output[i] = static_cast<uint8_t>(prepare_quantized_sample<DATA_WIDTH, BFP>(quantized[i], exponent));
-        }
-        return;
-    }
-
-    if constexpr (DATA_WIDTH == 9U) {
-#pragma unroll
-        for (unsigned i = 0, out_idx = 0; i != NOF_IQ_SAMPLES_PER_PRB; i += 8U, out_idx += 9U) {
-            uint16_t s0 = prepare_quantized_sample<DATA_WIDTH, BFP>(quantized[i], exponent);
-            uint16_t s1 = prepare_quantized_sample<DATA_WIDTH, BFP>(quantized[i + 1U], exponent);
-            uint16_t s2 = prepare_quantized_sample<DATA_WIDTH, BFP>(quantized[i + 2U], exponent);
-            uint16_t s3 = prepare_quantized_sample<DATA_WIDTH, BFP>(quantized[i + 3U], exponent);
-            uint16_t s4 = prepare_quantized_sample<DATA_WIDTH, BFP>(quantized[i + 4U], exponent);
-            uint16_t s5 = prepare_quantized_sample<DATA_WIDTH, BFP>(quantized[i + 5U], exponent);
-            uint16_t s6 = prepare_quantized_sample<DATA_WIDTH, BFP>(quantized[i + 6U], exponent);
-            uint16_t s7 = prepare_quantized_sample<DATA_WIDTH, BFP>(quantized[i + 7U], exponent);
-            output[out_idx]      = static_cast<uint8_t>(s0 >> 1U);
-            output[out_idx + 1U] = static_cast<uint8_t>((s0 << 7U) | (s1 >> 2U));
-            output[out_idx + 2U] = static_cast<uint8_t>((s1 << 6U) | (s2 >> 3U));
-            output[out_idx + 3U] = static_cast<uint8_t>((s2 << 5U) | (s3 >> 4U));
-            output[out_idx + 4U] = static_cast<uint8_t>((s3 << 4U) | (s4 >> 5U));
-            output[out_idx + 5U] = static_cast<uint8_t>((s4 << 3U) | (s5 >> 6U));
-            output[out_idx + 6U] = static_cast<uint8_t>((s5 << 2U) | (s6 >> 7U));
-            output[out_idx + 7U] = static_cast<uint8_t>((s6 << 1U) | (s7 >> 8U));
-            output[out_idx + 8U] = static_cast<uint8_t>(s7);
-        }
-        return;
-    }
-
-    if constexpr (DATA_WIDTH == 10U) {
-#pragma unroll
-        for (unsigned i = 0, out_idx = 0; i != NOF_IQ_SAMPLES_PER_PRB; i += 4U, out_idx += 5U) {
-            uint16_t s0 = prepare_quantized_sample<DATA_WIDTH, BFP>(quantized[i], exponent);
-            uint16_t s1 = prepare_quantized_sample<DATA_WIDTH, BFP>(quantized[i + 1U], exponent);
-            uint16_t s2 = prepare_quantized_sample<DATA_WIDTH, BFP>(quantized[i + 2U], exponent);
-            uint16_t s3 = prepare_quantized_sample<DATA_WIDTH, BFP>(quantized[i + 3U], exponent);
-            output[out_idx]      = static_cast<uint8_t>(s0 >> 2U);
-            output[out_idx + 1U] = static_cast<uint8_t>((s0 << 6U) | (s1 >> 4U));
-            output[out_idx + 2U] = static_cast<uint8_t>((s1 << 4U) | (s2 >> 6U));
-            output[out_idx + 3U] = static_cast<uint8_t>((s2 << 2U) | (s3 >> 8U));
-            output[out_idx + 4U] = static_cast<uint8_t>(s3);
-        }
-        return;
-    }
-
-    if constexpr (DATA_WIDTH == 12U) {
-#pragma unroll
-        for (unsigned i = 0, out_idx = 0; i != NOF_IQ_SAMPLES_PER_PRB; i += 2U, out_idx += 3U) {
-            uint16_t first  = prepare_quantized_sample<DATA_WIDTH, BFP>(quantized[i], exponent);
-            uint16_t second = prepare_quantized_sample<DATA_WIDTH, BFP>(quantized[i + 1U], exponent);
-            output[out_idx]      = static_cast<uint8_t>(first >> 4U);
-            output[out_idx + 1U] = static_cast<uint8_t>((first << 4U) | (second >> 8U));
-            output[out_idx + 2U] = static_cast<uint8_t>(second);
-        }
-        return;
-    }
-
-    if constexpr (DATA_WIDTH == 14U) {
-#pragma unroll
-        for (unsigned i = 0, out_idx = 0; i != NOF_IQ_SAMPLES_PER_PRB; i += 4U, out_idx += 7U) {
-            uint16_t s0 = prepare_quantized_sample<DATA_WIDTH, BFP>(quantized[i], exponent);
-            uint16_t s1 = prepare_quantized_sample<DATA_WIDTH, BFP>(quantized[i + 1U], exponent);
-            uint16_t s2 = prepare_quantized_sample<DATA_WIDTH, BFP>(quantized[i + 2U], exponent);
-            uint16_t s3 = prepare_quantized_sample<DATA_WIDTH, BFP>(quantized[i + 3U], exponent);
-            output[out_idx]      = static_cast<uint8_t>(s0 >> 6U);
-            output[out_idx + 1U] = static_cast<uint8_t>((s0 << 2U) | (s1 >> 12U));
-            output[out_idx + 2U] = static_cast<uint8_t>(s1 >> 4U);
-            output[out_idx + 3U] = static_cast<uint8_t>((s1 << 4U) | (s2 >> 10U));
-            output[out_idx + 4U] = static_cast<uint8_t>(s2 >> 2U);
-            output[out_idx + 5U] = static_cast<uint8_t>((s2 << 6U) | (s3 >> 8U));
-            output[out_idx + 6U] = static_cast<uint8_t>(s3);
-        }
-        return;
-    }
-
-    if constexpr (DATA_WIDTH == 16U) {
-#pragma unroll
-        for (unsigned i = 0, out_idx = 0; i != NOF_IQ_SAMPLES_PER_PRB; ++i, out_idx += 2U) {
-            uint16_t sample      = prepare_quantized_sample<DATA_WIDTH, BFP>(quantized[i], exponent);
-            output[out_idx]      = static_cast<uint8_t>(sample >> 8U);
-            output[out_idx + 1U] = static_cast<uint8_t>(sample);
-        }
-        return;
-    }
-
-    uint32_t       acc      = 0;
-    unsigned       acc_bits = 0;
-    unsigned       out_idx  = 0;
-
+  if constexpr (DATA_WIDTH == 8U) {
 #pragma unroll
     for (unsigned i = 0; i != NOF_IQ_SAMPLES_PER_PRB; ++i) {
-        acc = (acc << DATA_WIDTH) | prepare_quantized_sample<DATA_WIDTH, BFP>(quantized[i], exponent);
-        acc_bits += DATA_WIDTH;
-        while (acc_bits >= 8U) {
-            acc_bits -= 8U;
-            output[out_idx++] = static_cast<uint8_t>((acc >> acc_bits) & 0xffU);
-            acc = (acc_bits == 0U) ? 0U : (acc & ((1U << acc_bits) - 1U));
-        }
+      output[i] = static_cast<uint8_t>(prepare_quantized_sample<DATA_WIDTH, BFP>(quantized[i], exponent));
     }
+    return;
+  }
+
+  if constexpr (DATA_WIDTH == 9U) {
+#pragma unroll
+    for (unsigned i = 0, out_idx = 0; i != NOF_IQ_SAMPLES_PER_PRB; i += 8U, out_idx += 9U) {
+      uint16_t s0          = prepare_quantized_sample<DATA_WIDTH, BFP>(quantized[i], exponent);
+      uint16_t s1          = prepare_quantized_sample<DATA_WIDTH, BFP>(quantized[i + 1U], exponent);
+      uint16_t s2          = prepare_quantized_sample<DATA_WIDTH, BFP>(quantized[i + 2U], exponent);
+      uint16_t s3          = prepare_quantized_sample<DATA_WIDTH, BFP>(quantized[i + 3U], exponent);
+      uint16_t s4          = prepare_quantized_sample<DATA_WIDTH, BFP>(quantized[i + 4U], exponent);
+      uint16_t s5          = prepare_quantized_sample<DATA_WIDTH, BFP>(quantized[i + 5U], exponent);
+      uint16_t s6          = prepare_quantized_sample<DATA_WIDTH, BFP>(quantized[i + 6U], exponent);
+      uint16_t s7          = prepare_quantized_sample<DATA_WIDTH, BFP>(quantized[i + 7U], exponent);
+      output[out_idx]      = static_cast<uint8_t>(s0 >> 1U);
+      output[out_idx + 1U] = static_cast<uint8_t>((s0 << 7U) | (s1 >> 2U));
+      output[out_idx + 2U] = static_cast<uint8_t>((s1 << 6U) | (s2 >> 3U));
+      output[out_idx + 3U] = static_cast<uint8_t>((s2 << 5U) | (s3 >> 4U));
+      output[out_idx + 4U] = static_cast<uint8_t>((s3 << 4U) | (s4 >> 5U));
+      output[out_idx + 5U] = static_cast<uint8_t>((s4 << 3U) | (s5 >> 6U));
+      output[out_idx + 6U] = static_cast<uint8_t>((s5 << 2U) | (s6 >> 7U));
+      output[out_idx + 7U] = static_cast<uint8_t>((s6 << 1U) | (s7 >> 8U));
+      output[out_idx + 8U] = static_cast<uint8_t>(s7);
+    }
+    return;
+  }
+
+  if constexpr (DATA_WIDTH == 10U) {
+#pragma unroll
+    for (unsigned i = 0, out_idx = 0; i != NOF_IQ_SAMPLES_PER_PRB; i += 4U, out_idx += 5U) {
+      uint16_t s0          = prepare_quantized_sample<DATA_WIDTH, BFP>(quantized[i], exponent);
+      uint16_t s1          = prepare_quantized_sample<DATA_WIDTH, BFP>(quantized[i + 1U], exponent);
+      uint16_t s2          = prepare_quantized_sample<DATA_WIDTH, BFP>(quantized[i + 2U], exponent);
+      uint16_t s3          = prepare_quantized_sample<DATA_WIDTH, BFP>(quantized[i + 3U], exponent);
+      output[out_idx]      = static_cast<uint8_t>(s0 >> 2U);
+      output[out_idx + 1U] = static_cast<uint8_t>((s0 << 6U) | (s1 >> 4U));
+      output[out_idx + 2U] = static_cast<uint8_t>((s1 << 4U) | (s2 >> 6U));
+      output[out_idx + 3U] = static_cast<uint8_t>((s2 << 2U) | (s3 >> 8U));
+      output[out_idx + 4U] = static_cast<uint8_t>(s3);
+    }
+    return;
+  }
+
+  if constexpr (DATA_WIDTH == 12U) {
+#pragma unroll
+    for (unsigned i = 0, out_idx = 0; i != NOF_IQ_SAMPLES_PER_PRB; i += 2U, out_idx += 3U) {
+      uint16_t first       = prepare_quantized_sample<DATA_WIDTH, BFP>(quantized[i], exponent);
+      uint16_t second      = prepare_quantized_sample<DATA_WIDTH, BFP>(quantized[i + 1U], exponent);
+      output[out_idx]      = static_cast<uint8_t>(first >> 4U);
+      output[out_idx + 1U] = static_cast<uint8_t>((first << 4U) | (second >> 8U));
+      output[out_idx + 2U] = static_cast<uint8_t>(second);
+    }
+    return;
+  }
+
+  if constexpr (DATA_WIDTH == 14U) {
+#pragma unroll
+    for (unsigned i = 0, out_idx = 0; i != NOF_IQ_SAMPLES_PER_PRB; i += 4U, out_idx += 7U) {
+      uint16_t s0          = prepare_quantized_sample<DATA_WIDTH, BFP>(quantized[i], exponent);
+      uint16_t s1          = prepare_quantized_sample<DATA_WIDTH, BFP>(quantized[i + 1U], exponent);
+      uint16_t s2          = prepare_quantized_sample<DATA_WIDTH, BFP>(quantized[i + 2U], exponent);
+      uint16_t s3          = prepare_quantized_sample<DATA_WIDTH, BFP>(quantized[i + 3U], exponent);
+      output[out_idx]      = static_cast<uint8_t>(s0 >> 6U);
+      output[out_idx + 1U] = static_cast<uint8_t>((s0 << 2U) | (s1 >> 12U));
+      output[out_idx + 2U] = static_cast<uint8_t>(s1 >> 4U);
+      output[out_idx + 3U] = static_cast<uint8_t>((s1 << 4U) | (s2 >> 10U));
+      output[out_idx + 4U] = static_cast<uint8_t>(s2 >> 2U);
+      output[out_idx + 5U] = static_cast<uint8_t>((s2 << 6U) | (s3 >> 8U));
+      output[out_idx + 6U] = static_cast<uint8_t>(s3);
+    }
+    return;
+  }
+
+  if constexpr (DATA_WIDTH == 16U) {
+#pragma unroll
+    for (unsigned i = 0, out_idx = 0; i != NOF_IQ_SAMPLES_PER_PRB; ++i, out_idx += 2U) {
+      uint16_t sample      = prepare_quantized_sample<DATA_WIDTH, BFP>(quantized[i], exponent);
+      output[out_idx]      = static_cast<uint8_t>(sample >> 8U);
+      output[out_idx + 1U] = static_cast<uint8_t>(sample);
+    }
+    return;
+  }
+
+  uint32_t acc      = 0;
+  unsigned acc_bits = 0;
+  unsigned out_idx  = 0;
+
+#pragma unroll
+  for (unsigned i = 0; i != NOF_IQ_SAMPLES_PER_PRB; ++i) {
+    acc = (acc << DATA_WIDTH) | prepare_quantized_sample<DATA_WIDTH, BFP>(quantized[i], exponent);
+    acc_bits += DATA_WIDTH;
+    while (acc_bits >= 8U) {
+      acc_bits -= 8U;
+      output[out_idx++] = static_cast<uint8_t>((acc >> acc_bits) & 0xffU);
+      acc               = (acc_bits == 0U) ? 0U : (acc & ((1U << acc_bits) - 1U));
+    }
+  }
 }
 
 template <bool BFP>
-__device__ __forceinline__ void pack_prb_samples_msb_runtime(uint8_t*       output,
-                                                             const int16_t* quantized,
-                                                             unsigned       exponent,
-                                                             unsigned       data_width)
+__device__ __forceinline__ void
+pack_prb_samples_msb_runtime(uint8_t* output, const int16_t* quantized, unsigned exponent, unsigned data_width)
 {
-    uint32_t       acc      = 0;
-    unsigned       acc_bits = 0;
-    unsigned       out_idx  = 0;
-    const uint32_t mask     = (data_width == 16U) ? 0xffffU : ((1U << data_width) - 1U);
+  uint32_t       acc      = 0;
+  unsigned       acc_bits = 0;
+  unsigned       out_idx  = 0;
+  const uint32_t mask     = (data_width == 16U) ? 0xffffU : ((1U << data_width) - 1U);
 
 #pragma unroll
-    for (unsigned i = 0; i != NOF_IQ_SAMPLES_PER_PRB; ++i) {
-        int16_t sample = quantized[i];
-        if constexpr (BFP) {
-            sample = static_cast<int16_t>(sample >> exponent);
-        }
-
-        acc = (acc << data_width) | (static_cast<uint16_t>(sample) & mask);
-        acc_bits += data_width;
-        while (acc_bits >= 8U) {
-            acc_bits -= 8U;
-            output[out_idx++] = static_cast<uint8_t>((acc >> acc_bits) & 0xffU);
-            acc = (acc_bits == 0U) ? 0U : (acc & ((1U << acc_bits) - 1U));
-        }
+  for (unsigned i = 0; i != NOF_IQ_SAMPLES_PER_PRB; ++i) {
+    int16_t sample = quantized[i];
+    if constexpr (BFP) {
+      sample = static_cast<int16_t>(sample >> exponent);
     }
+
+    acc = (acc << data_width) | (static_cast<uint16_t>(sample) & mask);
+    acc_bits += data_width;
+    while (acc_bits >= 8U) {
+      acc_bits -= 8U;
+      output[out_idx++] = static_cast<uint8_t>((acc >> acc_bits) & 0xffU);
+      acc               = (acc_bits == 0U) ? 0U : (acc & ((1U << acc_bits) - 1U));
+    }
+  }
 }
 
 template <unsigned DATA_WIDTH>
-__device__ __forceinline__ uint16_t unpack_prb_sample_msb(const uint8_t* input, unsigned& in_idx, uint32_t& acc, unsigned& acc_bits)
+__device__ __forceinline__ uint16_t
+unpack_prb_sample_msb(const uint8_t* input, unsigned& in_idx, uint32_t& acc, unsigned& acc_bits)
 {
-    while (acc_bits < DATA_WIDTH) {
-        acc = (acc << 8U) | input[in_idx++];
-        acc_bits += 8U;
-    }
-    acc_bits -= DATA_WIDTH;
-    uint16_t value = static_cast<uint16_t>((acc >> acc_bits) & ((DATA_WIDTH == 16U) ? 0xffffU : ((1U << DATA_WIDTH) - 1U)));
-    acc = (acc_bits == 0U) ? 0U : (acc & ((1U << acc_bits) - 1U));
-    return value;
+  while (acc_bits < DATA_WIDTH) {
+    acc = (acc << 8U) | input[in_idx++];
+    acc_bits += 8U;
+  }
+  acc_bits -= DATA_WIDTH;
+  uint16_t value =
+      static_cast<uint16_t>((acc >> acc_bits) & ((DATA_WIDTH == 16U) ? 0xffffU : ((1U << DATA_WIDTH) - 1U)));
+  acc = (acc_bits == 0U) ? 0U : (acc & ((1U << acc_bits) - 1U));
+  return value;
 }
 
 __device__ __forceinline__ uint16_t unpack_prb_sample_msb_runtime(const uint8_t* input,
@@ -740,781 +728,785 @@ __device__ __forceinline__ uint16_t unpack_prb_sample_msb_runtime(const uint8_t*
                                                                   unsigned&      acc_bits,
                                                                   unsigned       data_width)
 {
-    while (acc_bits < data_width) {
-        acc = (acc << 8U) | input[in_idx++];
-        acc_bits += 8U;
-    }
-    acc_bits -= data_width;
-    uint16_t value = static_cast<uint16_t>((acc >> acc_bits) &
-                                           ((data_width == 16U) ? 0xffffU : ((1U << data_width) - 1U)));
-    acc = (acc_bits == 0U) ? 0U : (acc & ((1U << acc_bits) - 1U));
-    return value;
+  while (acc_bits < data_width) {
+    acc = (acc << 8U) | input[in_idx++];
+    acc_bits += 8U;
+  }
+  acc_bits -= data_width;
+  uint16_t value =
+      static_cast<uint16_t>((acc >> acc_bits) & ((data_width == 16U) ? 0xffffU : ((1U << data_width) - 1U)));
+  acc = (acc_bits == 0U) ? 0U : (acc & ((1U << acc_bits) - 1U));
+  return value;
 }
 
 __device__ __forceinline__ int16_t sign_extend(uint16_t value, unsigned width)
 {
-    unsigned shift = 16U - width;
-    return static_cast<int16_t>(static_cast<int16_t>(value << shift) >> shift);
+  unsigned shift = 16U - width;
+  return static_cast<int16_t>(static_cast<int16_t>(value << shift) >> shift);
 }
 
 __device__ __forceinline__ int16_t quantize_prb_sample_signed(const uint32_t* in_prb, unsigned iq_index, float gain)
 {
-    uint32_t packed = in_prb[iq_index >> 1U];
-    uint16_t value  = (iq_index & 1U) ? static_cast<uint16_t>(packed >> 16U) : static_cast<uint16_t>(packed);
-    return quantize_bf16(value, gain);
+  uint32_t packed = in_prb[iq_index >> 1U];
+  uint16_t value  = (iq_index & 1U) ? static_cast<uint16_t>(packed >> 16U) : static_cast<uint16_t>(packed);
+  return quantize_bf16(value, gain);
 }
 
 template <unsigned DATA_WIDTH>
 __device__ __forceinline__ uint16_t read_packed_prb_sample(const uint8_t* input, unsigned iq_index)
 {
-    if constexpr (DATA_WIDTH == 8U) {
-        return input[iq_index];
-    }
+  if constexpr (DATA_WIDTH == 8U) {
+    return input[iq_index];
+  }
 
-    if constexpr (DATA_WIDTH == 9U) {
-        const uint8_t* group = input + (iq_index >> 3U) * 9U;
-        switch (iq_index & 7U) {
-            case 0:
-                return static_cast<uint16_t>((static_cast<uint16_t>(group[0]) << 1U) | (group[1] >> 7U));
-            case 1:
-                return static_cast<uint16_t>(((static_cast<uint16_t>(group[1]) & 0x7fU) << 2U) | (group[2] >> 6U));
-            case 2:
-                return static_cast<uint16_t>(((static_cast<uint16_t>(group[2]) & 0x3fU) << 3U) | (group[3] >> 5U));
-            case 3:
-                return static_cast<uint16_t>(((static_cast<uint16_t>(group[3]) & 0x1fU) << 4U) | (group[4] >> 4U));
-            case 4:
-                return static_cast<uint16_t>(((static_cast<uint16_t>(group[4]) & 0x0fU) << 5U) | (group[5] >> 3U));
-            case 5:
-                return static_cast<uint16_t>(((static_cast<uint16_t>(group[5]) & 0x07U) << 6U) | (group[6] >> 2U));
-            case 6:
-                return static_cast<uint16_t>(((static_cast<uint16_t>(group[6]) & 0x03U) << 7U) | (group[7] >> 1U));
-            default:
-                return static_cast<uint16_t>(((static_cast<uint16_t>(group[7]) & 0x01U) << 8U) | group[8]);
-        }
+  if constexpr (DATA_WIDTH == 9U) {
+    const uint8_t* group = input + (iq_index >> 3U) * 9U;
+    switch (iq_index & 7U) {
+      case 0:
+        return static_cast<uint16_t>((static_cast<uint16_t>(group[0]) << 1U) | (group[1] >> 7U));
+      case 1:
+        return static_cast<uint16_t>(((static_cast<uint16_t>(group[1]) & 0x7fU) << 2U) | (group[2] >> 6U));
+      case 2:
+        return static_cast<uint16_t>(((static_cast<uint16_t>(group[2]) & 0x3fU) << 3U) | (group[3] >> 5U));
+      case 3:
+        return static_cast<uint16_t>(((static_cast<uint16_t>(group[3]) & 0x1fU) << 4U) | (group[4] >> 4U));
+      case 4:
+        return static_cast<uint16_t>(((static_cast<uint16_t>(group[4]) & 0x0fU) << 5U) | (group[5] >> 3U));
+      case 5:
+        return static_cast<uint16_t>(((static_cast<uint16_t>(group[5]) & 0x07U) << 6U) | (group[6] >> 2U));
+      case 6:
+        return static_cast<uint16_t>(((static_cast<uint16_t>(group[6]) & 0x03U) << 7U) | (group[7] >> 1U));
+      default:
+        return static_cast<uint16_t>(((static_cast<uint16_t>(group[7]) & 0x01U) << 8U) | group[8]);
     }
+  }
 
-    if constexpr (DATA_WIDTH == 10U) {
-        const uint8_t* group = input + (iq_index >> 2U) * 5U;
-        switch (iq_index & 3U) {
-            case 0:
-                return static_cast<uint16_t>((static_cast<uint16_t>(group[0]) << 2U) | (group[1] >> 6U));
-            case 1:
-                return static_cast<uint16_t>(((static_cast<uint16_t>(group[1]) & 0x3fU) << 4U) | (group[2] >> 4U));
-            case 2:
-                return static_cast<uint16_t>(((static_cast<uint16_t>(group[2]) & 0x0fU) << 6U) | (group[3] >> 2U));
-            default:
-                return static_cast<uint16_t>(((static_cast<uint16_t>(group[3]) & 0x03U) << 8U) | group[4]);
-        }
+  if constexpr (DATA_WIDTH == 10U) {
+    const uint8_t* group = input + (iq_index >> 2U) * 5U;
+    switch (iq_index & 3U) {
+      case 0:
+        return static_cast<uint16_t>((static_cast<uint16_t>(group[0]) << 2U) | (group[1] >> 6U));
+      case 1:
+        return static_cast<uint16_t>(((static_cast<uint16_t>(group[1]) & 0x3fU) << 4U) | (group[2] >> 4U));
+      case 2:
+        return static_cast<uint16_t>(((static_cast<uint16_t>(group[2]) & 0x0fU) << 6U) | (group[3] >> 2U));
+      default:
+        return static_cast<uint16_t>(((static_cast<uint16_t>(group[3]) & 0x03U) << 8U) | group[4]);
     }
+  }
 
-    if constexpr (DATA_WIDTH == 12U) {
-        const uint8_t* group = input + (iq_index >> 1U) * 3U;
-        if ((iq_index & 1U) == 0U) {
-            return static_cast<uint16_t>((static_cast<uint16_t>(group[0]) << 4U) | (group[1] >> 4U));
-        }
-        return static_cast<uint16_t>(((static_cast<uint16_t>(group[1]) & 0x0fU) << 8U) | group[2]);
+  if constexpr (DATA_WIDTH == 12U) {
+    const uint8_t* group = input + (iq_index >> 1U) * 3U;
+    if ((iq_index & 1U) == 0U) {
+      return static_cast<uint16_t>((static_cast<uint16_t>(group[0]) << 4U) | (group[1] >> 4U));
     }
+    return static_cast<uint16_t>(((static_cast<uint16_t>(group[1]) & 0x0fU) << 8U) | group[2]);
+  }
 
-    if constexpr (DATA_WIDTH == 14U) {
-        const uint8_t* group = input + (iq_index >> 2U) * 7U;
-        switch (iq_index & 3U) {
-            case 0:
-                return static_cast<uint16_t>((static_cast<uint16_t>(group[0]) << 6U) | (group[1] >> 2U));
-            case 1:
-                return static_cast<uint16_t>(((static_cast<uint16_t>(group[1]) & 0x03U) << 12U) |
-                                             (static_cast<uint16_t>(group[2]) << 4U) | (group[3] >> 4U));
-            case 2:
-                return static_cast<uint16_t>(((static_cast<uint16_t>(group[3]) & 0x0fU) << 10U) |
-                                             (static_cast<uint16_t>(group[4]) << 2U) | (group[5] >> 6U));
-            default:
-                return static_cast<uint16_t>(((static_cast<uint16_t>(group[5]) & 0x3fU) << 8U) | group[6]);
-        }
+  if constexpr (DATA_WIDTH == 14U) {
+    const uint8_t* group = input + (iq_index >> 2U) * 7U;
+    switch (iq_index & 3U) {
+      case 0:
+        return static_cast<uint16_t>((static_cast<uint16_t>(group[0]) << 6U) | (group[1] >> 2U));
+      case 1:
+        return static_cast<uint16_t>(((static_cast<uint16_t>(group[1]) & 0x03U) << 12U) |
+                                     (static_cast<uint16_t>(group[2]) << 4U) | (group[3] >> 4U));
+      case 2:
+        return static_cast<uint16_t>(((static_cast<uint16_t>(group[3]) & 0x0fU) << 10U) |
+                                     (static_cast<uint16_t>(group[4]) << 2U) | (group[5] >> 6U));
+      default:
+        return static_cast<uint16_t>(((static_cast<uint16_t>(group[5]) & 0x3fU) << 8U) | group[6]);
     }
+  }
 
-    if constexpr (DATA_WIDTH == 16U) {
-        const uint8_t* sample = input + iq_index * 2U;
-        return static_cast<uint16_t>((static_cast<uint16_t>(sample[0]) << 8U) | sample[1]);
-    }
-    return 0;
+  if constexpr (DATA_WIDTH == 16U) {
+    const uint8_t* sample = input + iq_index * 2U;
+    return static_cast<uint16_t>((static_cast<uint16_t>(sample[0]) << 8U) | sample[1]);
+  }
+  return 0;
 }
 
 template <unsigned DATA_WIDTH>
 __device__ __forceinline__ uint16_t quantize_prb_sample_bits(const uint32_t* in_prb, unsigned iq_index, float gain)
 {
-    uint32_t packed = in_prb[iq_index >> 1U];
-    uint16_t value  = (iq_index & 1U) ? static_cast<uint16_t>(packed >> 16U) : static_cast<uint16_t>(packed);
-    uint16_t sample = static_cast<uint16_t>(saturate_to_width(quantize_bf16(value, gain), DATA_WIDTH));
-    if constexpr (DATA_WIDTH == 16U) {
-        return sample;
-    }
-    return sample & static_cast<uint16_t>((1U << DATA_WIDTH) - 1U);
+  uint32_t packed = in_prb[iq_index >> 1U];
+  uint16_t value  = (iq_index & 1U) ? static_cast<uint16_t>(packed >> 16U) : static_cast<uint16_t>(packed);
+  uint16_t sample = static_cast<uint16_t>(saturate_to_width(quantize_bf16(value, gain), DATA_WIDTH));
+  if constexpr (DATA_WIDTH == 16U) {
+    return sample;
+  }
+  return sample & static_cast<uint16_t>((1U << DATA_WIDTH) - 1U);
 }
 
 __device__ __forceinline__ void pack_9b_prb_warp(uint8_t* output, uint16_t sample_bits)
 {
-    const unsigned lane = threadIdx.x & 31U;
-    if (lane >= NOF_IQ_SAMPLES_PER_PRB) {
-        return;
-    }
+  const unsigned lane = threadIdx.x & 31U;
+  if (lane >= NOF_IQ_SAMPLES_PER_PRB) {
+    return;
+  }
 
-    const unsigned group      = lane >> 3U;
-    const unsigned group_lane = lane & 7U;
-    const unsigned group_base = group << 3U;
-    const unsigned group_mask = 0xffU << group_base;
+  const unsigned group      = lane >> 3U;
+  const unsigned group_lane = lane & 7U;
+  const unsigned group_base = group << 3U;
+  const unsigned group_mask = 0xffU << group_base;
 
-    uint16_t s0 = __shfl_sync(group_mask, sample_bits, group_base);
-    uint16_t s1 = __shfl_sync(group_mask, sample_bits, group_base + 1U);
-    uint16_t s2 = __shfl_sync(group_mask, sample_bits, group_base + 2U);
-    uint16_t s3 = __shfl_sync(group_mask, sample_bits, group_base + 3U);
-    uint16_t s4 = __shfl_sync(group_mask, sample_bits, group_base + 4U);
-    uint16_t s5 = __shfl_sync(group_mask, sample_bits, group_base + 5U);
-    uint16_t s6 = __shfl_sync(group_mask, sample_bits, group_base + 6U);
-    uint16_t s7 = __shfl_sync(group_mask, sample_bits, group_base + 7U);
+  uint16_t s0 = __shfl_sync(group_mask, sample_bits, group_base);
+  uint16_t s1 = __shfl_sync(group_mask, sample_bits, group_base + 1U);
+  uint16_t s2 = __shfl_sync(group_mask, sample_bits, group_base + 2U);
+  uint16_t s3 = __shfl_sync(group_mask, sample_bits, group_base + 3U);
+  uint16_t s4 = __shfl_sync(group_mask, sample_bits, group_base + 4U);
+  uint16_t s5 = __shfl_sync(group_mask, sample_bits, group_base + 5U);
+  uint16_t s6 = __shfl_sync(group_mask, sample_bits, group_base + 6U);
+  uint16_t s7 = __shfl_sync(group_mask, sample_bits, group_base + 7U);
 
-    if (group_lane == 0U) {
-        uint8_t* group_output = output + group * 9U;
-        group_output[0]       = static_cast<uint8_t>(s0 >> 1U);
-        group_output[1]       = static_cast<uint8_t>((s0 << 7U) | (s1 >> 2U));
-        group_output[2]       = static_cast<uint8_t>((s1 << 6U) | (s2 >> 3U));
-        group_output[3]       = static_cast<uint8_t>((s2 << 5U) | (s3 >> 4U));
-        group_output[4]       = static_cast<uint8_t>((s3 << 4U) | (s4 >> 5U));
-        group_output[5]       = static_cast<uint8_t>((s4 << 3U) | (s5 >> 6U));
-        group_output[6]       = static_cast<uint8_t>((s5 << 2U) | (s6 >> 7U));
-        group_output[7]       = static_cast<uint8_t>((s6 << 1U) | (s7 >> 8U));
-        group_output[8]       = static_cast<uint8_t>(s7);
-    }
+  if (group_lane == 0U) {
+    uint8_t* group_output = output + group * 9U;
+    group_output[0]       = static_cast<uint8_t>(s0 >> 1U);
+    group_output[1]       = static_cast<uint8_t>((s0 << 7U) | (s1 >> 2U));
+    group_output[2]       = static_cast<uint8_t>((s1 << 6U) | (s2 >> 3U));
+    group_output[3]       = static_cast<uint8_t>((s2 << 5U) | (s3 >> 4U));
+    group_output[4]       = static_cast<uint8_t>((s3 << 4U) | (s4 >> 5U));
+    group_output[5]       = static_cast<uint8_t>((s4 << 3U) | (s5 >> 6U));
+    group_output[6]       = static_cast<uint8_t>((s5 << 2U) | (s6 >> 7U));
+    group_output[7]       = static_cast<uint8_t>((s6 << 1U) | (s7 >> 8U));
+    group_output[8]       = static_cast<uint8_t>(s7);
+  }
 }
 
 template <bool BFP>
-__device__ __forceinline__ void compress_9b_prb_warp(const uint32_t* in_prb, uint8_t* out_prb, ocudu_ofh_compression_scaling_t iq_scaling)
+__device__ __forceinline__ void
+compress_9b_prb_warp(const uint32_t* in_prb, uint8_t* out_prb, ocudu_ofh_compression_scaling_t iq_scaling)
 {
-    const unsigned lane = threadIdx.x & 31U;
-    constexpr unsigned full_warp_mask = 0xffffffffU;
+  const unsigned     lane           = threadIdx.x & 31U;
+  constexpr unsigned full_warp_mask = 0xffffffffU;
 
-    const float gain = static_cast<float>((1U << (BFP ? 15U : 8U)) - 1U) * iq_scaling.amplitude;
-    int         sample  = 0;
-    int         max_abs = 0;
-    if (lane < NOF_IQ_SAMPLES_PER_PRB) {
-        sample = quantize_prb_sample_signed(in_prb, lane, gain);
-        if constexpr (BFP) {
-            max_abs = bfp_abs_for_exponent(sample);
-        } else {
-            sample = saturate_to_width(sample, 9U);
-        }
-    }
-
-    unsigned exponent = 0;
+  const float gain    = static_cast<float>((1U << (BFP ? 15U : 8U)) - 1U) * iq_scaling.amplitude;
+  int         sample  = 0;
+  int         max_abs = 0;
+  if (lane < NOF_IQ_SAMPLES_PER_PRB) {
+    sample = quantize_prb_sample_signed(in_prb, lane, gain);
     if constexpr (BFP) {
+      max_abs = bfp_abs_for_exponent(sample);
+    } else {
+      sample = saturate_to_width(sample, 9U);
+    }
+  }
+
+  unsigned exponent = 0;
+  if constexpr (BFP) {
 #pragma unroll
-        for (unsigned offset = 16U; offset != 0U; offset >>= 1U) {
-            max_abs = max(max_abs, __shfl_down_sync(full_warp_mask, max_abs, offset));
-        }
-        if (lane == 0U) {
-            exponent = determine_bfp_exponent(static_cast<uint16_t>(static_cast<unsigned>(max_abs)), 9U);
-            out_prb[0] = static_cast<uint8_t>(exponent + iq_scaling.exponent_offset);
-        }
-        exponent = __shfl_sync(full_warp_mask, exponent, 0);
+    for (unsigned offset = 16U; offset != 0U; offset >>= 1U) {
+      max_abs = max(max_abs, __shfl_down_sync(full_warp_mask, max_abs, offset));
     }
-
-    uint16_t sample_bits = 0;
-    if (lane < NOF_IQ_SAMPLES_PER_PRB) {
-        int16_t prepared = static_cast<int16_t>(sample);
-        if constexpr (BFP) {
-            prepared = static_cast<int16_t>(prepared >> exponent);
-        }
-        sample_bits = static_cast<uint16_t>(prepared) & 0x01ffU;
+    if (lane == 0U) {
+      exponent   = determine_bfp_exponent(static_cast<uint16_t>(static_cast<unsigned>(max_abs)), 9U);
+      out_prb[0] = static_cast<uint8_t>(exponent + iq_scaling.exponent_offset);
     }
+    exponent = __shfl_sync(full_warp_mask, exponent, 0);
+  }
 
-    pack_9b_prb_warp(BFP ? out_prb + 1U : out_prb, sample_bits);
+  uint16_t sample_bits = 0;
+  if (lane < NOF_IQ_SAMPLES_PER_PRB) {
+    int16_t prepared = static_cast<int16_t>(sample);
+    if constexpr (BFP) {
+      prepared = static_cast<int16_t>(prepared >> exponent);
+    }
+    sample_bits = static_cast<uint16_t>(prepared) & 0x01ffU;
+  }
+
+  pack_9b_prb_warp(BFP ? out_prb + 1U : out_prb, sample_bits);
 }
 
-__device__ __forceinline__ void compress_9b_none_group(const uint32_t* in_prb,
-                                                       unsigned        group,
-                                                       uint8_t*        output,
+__device__ __forceinline__ void compress_9b_none_group(const uint32_t*                 in_prb,
+                                                       unsigned                        group,
+                                                       uint8_t*                        output,
                                                        ocudu_ofh_compression_scaling_t iq_scaling)
 {
-    const float gain = 255.0F * iq_scaling.amplitude;
-    const unsigned iq = group * 8U;
-    uint16_t       s0 = quantize_prb_sample_bits<9>(in_prb, iq, gain);
-    uint16_t       s1 = quantize_prb_sample_bits<9>(in_prb, iq + 1U, gain);
-    uint16_t       s2 = quantize_prb_sample_bits<9>(in_prb, iq + 2U, gain);
-    uint16_t       s3 = quantize_prb_sample_bits<9>(in_prb, iq + 3U, gain);
-    uint16_t       s4 = quantize_prb_sample_bits<9>(in_prb, iq + 4U, gain);
-    uint16_t       s5 = quantize_prb_sample_bits<9>(in_prb, iq + 5U, gain);
-    uint16_t       s6 = quantize_prb_sample_bits<9>(in_prb, iq + 6U, gain);
-    uint16_t       s7 = quantize_prb_sample_bits<9>(in_prb, iq + 7U, gain);
+  const float    gain = 255.0F * iq_scaling.amplitude;
+  const unsigned iq   = group * 8U;
+  uint16_t       s0   = quantize_prb_sample_bits<9>(in_prb, iq, gain);
+  uint16_t       s1   = quantize_prb_sample_bits<9>(in_prb, iq + 1U, gain);
+  uint16_t       s2   = quantize_prb_sample_bits<9>(in_prb, iq + 2U, gain);
+  uint16_t       s3   = quantize_prb_sample_bits<9>(in_prb, iq + 3U, gain);
+  uint16_t       s4   = quantize_prb_sample_bits<9>(in_prb, iq + 4U, gain);
+  uint16_t       s5   = quantize_prb_sample_bits<9>(in_prb, iq + 5U, gain);
+  uint16_t       s6   = quantize_prb_sample_bits<9>(in_prb, iq + 6U, gain);
+  uint16_t       s7   = quantize_prb_sample_bits<9>(in_prb, iq + 7U, gain);
 
-    output[0] = static_cast<uint8_t>(s0 >> 1U);
-    output[1] = static_cast<uint8_t>((s0 << 7U) | (s1 >> 2U));
-    output[2] = static_cast<uint8_t>((s1 << 6U) | (s2 >> 3U));
-    output[3] = static_cast<uint8_t>((s2 << 5U) | (s3 >> 4U));
-    output[4] = static_cast<uint8_t>((s3 << 4U) | (s4 >> 5U));
-    output[5] = static_cast<uint8_t>((s4 << 3U) | (s5 >> 6U));
-    output[6] = static_cast<uint8_t>((s5 << 2U) | (s6 >> 7U));
-    output[7] = static_cast<uint8_t>((s6 << 1U) | (s7 >> 8U));
-    output[8] = static_cast<uint8_t>(s7);
+  output[0] = static_cast<uint8_t>(s0 >> 1U);
+  output[1] = static_cast<uint8_t>((s0 << 7U) | (s1 >> 2U));
+  output[2] = static_cast<uint8_t>((s1 << 6U) | (s2 >> 3U));
+  output[3] = static_cast<uint8_t>((s2 << 5U) | (s3 >> 4U));
+  output[4] = static_cast<uint8_t>((s3 << 4U) | (s4 >> 5U));
+  output[5] = static_cast<uint8_t>((s4 << 3U) | (s5 >> 6U));
+  output[6] = static_cast<uint8_t>((s5 << 2U) | (s6 >> 7U));
+  output[7] = static_cast<uint8_t>((s6 << 1U) | (s7 >> 8U));
+  output[8] = static_cast<uint8_t>(s7);
 }
 
 __device__ __forceinline__ void pack_12b_prb_warp(uint8_t* output, uint16_t sample_bits)
 {
-    const unsigned lane = threadIdx.x & 31U;
-    uint16_t       second = __shfl_down_sync(0xffffffffU, sample_bits, 1U);
-    if ((lane >= NOF_IQ_SAMPLES_PER_PRB) || ((lane & 1U) != 0U)) {
-        return;
-    }
+  const unsigned lane   = threadIdx.x & 31U;
+  uint16_t       second = __shfl_down_sync(0xffffffffU, sample_bits, 1U);
+  if ((lane >= NOF_IQ_SAMPLES_PER_PRB) || ((lane & 1U) != 0U)) {
+    return;
+  }
 
-    uint16_t first  = sample_bits;
-    uint8_t* out    = output + (lane >> 1U) * 3U;
-    out[0]          = static_cast<uint8_t>(first >> 4U);
-    out[1]          = static_cast<uint8_t>((first << 4U) | (second >> 8U));
-    out[2]          = static_cast<uint8_t>(second);
+  uint16_t first = sample_bits;
+  uint8_t* out   = output + (lane >> 1U) * 3U;
+  out[0]         = static_cast<uint8_t>(first >> 4U);
+  out[1]         = static_cast<uint8_t>((first << 4U) | (second >> 8U));
+  out[2]         = static_cast<uint8_t>(second);
 }
 
 template <bool BFP>
-__device__ __forceinline__ void compress_12b_prb_warp(const uint32_t* in_prb, uint8_t* out_prb, ocudu_ofh_compression_scaling_t iq_scaling)
+__device__ __forceinline__ void
+compress_12b_prb_warp(const uint32_t* in_prb, uint8_t* out_prb, ocudu_ofh_compression_scaling_t iq_scaling)
 {
-    const unsigned lane = threadIdx.x & 31U;
-    constexpr unsigned full_warp_mask = 0xffffffffU;
+  const unsigned     lane           = threadIdx.x & 31U;
+  constexpr unsigned full_warp_mask = 0xffffffffU;
 
-    const float gain = static_cast<float>((1U << (BFP ? 15U : 11U)) - 1U) * iq_scaling.amplitude;
-    int         sample  = 0;
-    int         max_abs = 0;
-    if (lane < NOF_IQ_SAMPLES_PER_PRB) {
-        sample = quantize_prb_sample_signed(in_prb, lane, gain);
-        if constexpr (BFP) {
-            max_abs = bfp_abs_for_exponent(sample);
-        } else {
-            sample = saturate_to_width(sample, 12U);
-        }
-    }
-
-    unsigned exponent = 0;
+  const float gain    = static_cast<float>((1U << (BFP ? 15U : 11U)) - 1U) * iq_scaling.amplitude;
+  int         sample  = 0;
+  int         max_abs = 0;
+  if (lane < NOF_IQ_SAMPLES_PER_PRB) {
+    sample = quantize_prb_sample_signed(in_prb, lane, gain);
     if constexpr (BFP) {
+      max_abs = bfp_abs_for_exponent(sample);
+    } else {
+      sample = saturate_to_width(sample, 12U);
+    }
+  }
+
+  unsigned exponent = 0;
+  if constexpr (BFP) {
 #pragma unroll
-        for (unsigned offset = 16U; offset != 0U; offset >>= 1U) {
-            max_abs = max(max_abs, __shfl_down_sync(full_warp_mask, max_abs, offset));
-        }
-        if (lane == 0U) {
-            exponent = determine_bfp_exponent(static_cast<uint16_t>(static_cast<unsigned>(max_abs)), 12U);
-            out_prb[0] = static_cast<uint8_t>(exponent + iq_scaling.exponent_offset);
-        }
-        exponent = __shfl_sync(full_warp_mask, exponent, 0);
+    for (unsigned offset = 16U; offset != 0U; offset >>= 1U) {
+      max_abs = max(max_abs, __shfl_down_sync(full_warp_mask, max_abs, offset));
     }
-
-    uint16_t sample_bits = 0;
-    if (lane < NOF_IQ_SAMPLES_PER_PRB) {
-        int16_t prepared = static_cast<int16_t>(sample);
-        if constexpr (BFP) {
-            prepared = static_cast<int16_t>(prepared >> exponent);
-        }
-        sample_bits = static_cast<uint16_t>(prepared) & 0x0fffU;
+    if (lane == 0U) {
+      exponent   = determine_bfp_exponent(static_cast<uint16_t>(static_cast<unsigned>(max_abs)), 12U);
+      out_prb[0] = static_cast<uint8_t>(exponent + iq_scaling.exponent_offset);
     }
+    exponent = __shfl_sync(full_warp_mask, exponent, 0);
+  }
 
-    pack_12b_prb_warp(BFP ? out_prb + 1U : out_prb, sample_bits);
+  uint16_t sample_bits = 0;
+  if (lane < NOF_IQ_SAMPLES_PER_PRB) {
+    int16_t prepared = static_cast<int16_t>(sample);
+    if constexpr (BFP) {
+      prepared = static_cast<int16_t>(prepared >> exponent);
+    }
+    sample_bits = static_cast<uint16_t>(prepared) & 0x0fffU;
+  }
+
+  pack_12b_prb_warp(BFP ? out_prb + 1U : out_prb, sample_bits);
 }
 
 __device__ __forceinline__ void pack_8b_prb_warp(uint8_t* output, uint16_t sample_bits)
 {
-    const unsigned lane = threadIdx.x & 31U;
-    if (lane < NOF_IQ_SAMPLES_PER_PRB) {
-        output[lane] = static_cast<uint8_t>(sample_bits);
-    }
+  const unsigned lane = threadIdx.x & 31U;
+  if (lane < NOF_IQ_SAMPLES_PER_PRB) {
+    output[lane] = static_cast<uint8_t>(sample_bits);
+  }
 }
 
 __device__ __forceinline__ void pack_10b_prb_warp(uint8_t* output, uint16_t sample_bits)
 {
-    // Groups of 4 samples pack MSB-first into 5 bytes.
-    const unsigned lane = threadIdx.x & 31U;
-    if (lane >= NOF_IQ_SAMPLES_PER_PRB) {
-        return;
-    }
+  // Groups of 4 samples pack MSB-first into 5 bytes.
+  const unsigned lane = threadIdx.x & 31U;
+  if (lane >= NOF_IQ_SAMPLES_PER_PRB) {
+    return;
+  }
 
-    const unsigned group_base = lane & ~3U;
-    const unsigned group_mask = 0xfU << group_base;
+  const unsigned group_base = lane & ~3U;
+  const unsigned group_mask = 0xfU << group_base;
 
-    uint16_t s0 = __shfl_sync(group_mask, sample_bits, group_base);
-    uint16_t s1 = __shfl_sync(group_mask, sample_bits, group_base + 1U);
-    uint16_t s2 = __shfl_sync(group_mask, sample_bits, group_base + 2U);
-    uint16_t s3 = __shfl_sync(group_mask, sample_bits, group_base + 3U);
+  uint16_t s0 = __shfl_sync(group_mask, sample_bits, group_base);
+  uint16_t s1 = __shfl_sync(group_mask, sample_bits, group_base + 1U);
+  uint16_t s2 = __shfl_sync(group_mask, sample_bits, group_base + 2U);
+  uint16_t s3 = __shfl_sync(group_mask, sample_bits, group_base + 3U);
 
-    if ((lane & 3U) == 0U) {
-        uint8_t* group_output = output + (lane >> 2U) * 5U;
-        group_output[0]       = static_cast<uint8_t>(s0 >> 2U);
-        group_output[1]       = static_cast<uint8_t>((s0 << 6U) | (s1 >> 4U));
-        group_output[2]       = static_cast<uint8_t>((s1 << 4U) | (s2 >> 6U));
-        group_output[3]       = static_cast<uint8_t>((s2 << 2U) | (s3 >> 8U));
-        group_output[4]       = static_cast<uint8_t>(s3);
-    }
+  if ((lane & 3U) == 0U) {
+    uint8_t* group_output = output + (lane >> 2U) * 5U;
+    group_output[0]       = static_cast<uint8_t>(s0 >> 2U);
+    group_output[1]       = static_cast<uint8_t>((s0 << 6U) | (s1 >> 4U));
+    group_output[2]       = static_cast<uint8_t>((s1 << 4U) | (s2 >> 6U));
+    group_output[3]       = static_cast<uint8_t>((s2 << 2U) | (s3 >> 8U));
+    group_output[4]       = static_cast<uint8_t>(s3);
+  }
 }
 
 __device__ __forceinline__ void pack_14b_prb_warp(uint8_t* output, uint16_t sample_bits)
 {
-    // Groups of 4 samples pack MSB-first into 7 bytes.
-    const unsigned lane = threadIdx.x & 31U;
-    if (lane >= NOF_IQ_SAMPLES_PER_PRB) {
-        return;
-    }
+  // Groups of 4 samples pack MSB-first into 7 bytes.
+  const unsigned lane = threadIdx.x & 31U;
+  if (lane >= NOF_IQ_SAMPLES_PER_PRB) {
+    return;
+  }
 
-    const unsigned group_base = lane & ~3U;
-    const unsigned group_mask = 0xfU << group_base;
+  const unsigned group_base = lane & ~3U;
+  const unsigned group_mask = 0xfU << group_base;
 
-    uint16_t s0 = __shfl_sync(group_mask, sample_bits, group_base);
-    uint16_t s1 = __shfl_sync(group_mask, sample_bits, group_base + 1U);
-    uint16_t s2 = __shfl_sync(group_mask, sample_bits, group_base + 2U);
-    uint16_t s3 = __shfl_sync(group_mask, sample_bits, group_base + 3U);
+  uint16_t s0 = __shfl_sync(group_mask, sample_bits, group_base);
+  uint16_t s1 = __shfl_sync(group_mask, sample_bits, group_base + 1U);
+  uint16_t s2 = __shfl_sync(group_mask, sample_bits, group_base + 2U);
+  uint16_t s3 = __shfl_sync(group_mask, sample_bits, group_base + 3U);
 
-    if ((lane & 3U) == 0U) {
-        uint8_t* group_output = output + (lane >> 2U) * 7U;
-        group_output[0]       = static_cast<uint8_t>(s0 >> 6U);
-        group_output[1]       = static_cast<uint8_t>((s0 << 2U) | (s1 >> 12U));
-        group_output[2]       = static_cast<uint8_t>(s1 >> 4U);
-        group_output[3]       = static_cast<uint8_t>((s1 << 4U) | (s2 >> 10U));
-        group_output[4]       = static_cast<uint8_t>(s2 >> 2U);
-        group_output[5]       = static_cast<uint8_t>((s2 << 6U) | (s3 >> 8U));
-        group_output[6]       = static_cast<uint8_t>(s3);
-    }
+  if ((lane & 3U) == 0U) {
+    uint8_t* group_output = output + (lane >> 2U) * 7U;
+    group_output[0]       = static_cast<uint8_t>(s0 >> 6U);
+    group_output[1]       = static_cast<uint8_t>((s0 << 2U) | (s1 >> 12U));
+    group_output[2]       = static_cast<uint8_t>(s1 >> 4U);
+    group_output[3]       = static_cast<uint8_t>((s1 << 4U) | (s2 >> 10U));
+    group_output[4]       = static_cast<uint8_t>(s2 >> 2U);
+    group_output[5]       = static_cast<uint8_t>((s2 << 6U) | (s3 >> 8U));
+    group_output[6]       = static_cast<uint8_t>(s3);
+  }
 }
 
 /// Generic warp-per-PRB compressor for the widths without a dedicated helper (8, 10 and 14 bits).
 /// Follows the same structure as compress_9b_prb_warp/compress_12b_prb_warp: one lane per IQ
 /// sample, warp-shuffle reduction for the BFP exponent, width-specific MSB-first packing.
 template <unsigned DATA_WIDTH, bool BFP>
-__device__ __forceinline__ void compress_prb_warp_t(const uint32_t* in_prb, uint8_t* out_prb, ocudu_ofh_compression_scaling_t iq_scaling)
+__device__ __forceinline__ void
+compress_prb_warp_t(const uint32_t* in_prb, uint8_t* out_prb, ocudu_ofh_compression_scaling_t iq_scaling)
 {
-    static_assert((DATA_WIDTH == 8U) || (DATA_WIDTH == 10U) || (DATA_WIDTH == 14U),
-                  "Width must use a dedicated pack helper");
-    const unsigned     lane           = threadIdx.x & 31U;
-    constexpr unsigned full_warp_mask = 0xffffffffU;
+  static_assert((DATA_WIDTH == 8U) || (DATA_WIDTH == 10U) || (DATA_WIDTH == 14U),
+                "Width must use a dedicated pack helper");
+  const unsigned     lane           = threadIdx.x & 31U;
+  constexpr unsigned full_warp_mask = 0xffffffffU;
 
-    const float gain    = static_cast<float>((1U << (BFP ? 15U : (DATA_WIDTH - 1U))) - 1U) * iq_scaling.amplitude;
-    int         sample  = 0;
-    int         max_abs = 0;
-    if (lane < NOF_IQ_SAMPLES_PER_PRB) {
-        sample = quantize_prb_sample_signed(in_prb, lane, gain);
-        if constexpr (BFP) {
-            max_abs = bfp_abs_for_exponent(sample);
-        } else {
-            sample = saturate_to_width(sample, DATA_WIDTH);
-        }
-    }
-
-    unsigned exponent = 0;
+  const float gain    = static_cast<float>((1U << (BFP ? 15U : (DATA_WIDTH - 1U))) - 1U) * iq_scaling.amplitude;
+  int         sample  = 0;
+  int         max_abs = 0;
+  if (lane < NOF_IQ_SAMPLES_PER_PRB) {
+    sample = quantize_prb_sample_signed(in_prb, lane, gain);
     if constexpr (BFP) {
-#pragma unroll
-        for (unsigned offset = 16U; offset != 0U; offset >>= 1U) {
-            max_abs = max(max_abs, __shfl_down_sync(full_warp_mask, max_abs, offset));
-        }
-        if (lane == 0U) {
-            exponent   = determine_bfp_exponent(static_cast<uint16_t>(static_cast<unsigned>(max_abs)), DATA_WIDTH);
-            out_prb[0] = static_cast<uint8_t>(exponent + iq_scaling.exponent_offset);
-        }
-        exponent = __shfl_sync(full_warp_mask, exponent, 0);
-    }
-
-    uint16_t sample_bits = 0;
-    if (lane < NOF_IQ_SAMPLES_PER_PRB) {
-        int16_t prepared = static_cast<int16_t>(sample);
-        if constexpr (BFP) {
-            prepared = static_cast<int16_t>(prepared >> exponent);
-        }
-        sample_bits = static_cast<uint16_t>(prepared) & static_cast<uint16_t>((1U << DATA_WIDTH) - 1U);
-    }
-
-    uint8_t* payload = BFP ? out_prb + 1U : out_prb;
-    if constexpr (DATA_WIDTH == 8U) {
-        pack_8b_prb_warp(payload, sample_bits);
-    } else if constexpr (DATA_WIDTH == 10U) {
-        pack_10b_prb_warp(payload, sample_bits);
+      max_abs = bfp_abs_for_exponent(sample);
     } else {
-        pack_14b_prb_warp(payload, sample_bits);
+      sample = saturate_to_width(sample, DATA_WIDTH);
     }
+  }
+
+  unsigned exponent = 0;
+  if constexpr (BFP) {
+#pragma unroll
+    for (unsigned offset = 16U; offset != 0U; offset >>= 1U) {
+      max_abs = max(max_abs, __shfl_down_sync(full_warp_mask, max_abs, offset));
+    }
+    if (lane == 0U) {
+      exponent   = determine_bfp_exponent(static_cast<uint16_t>(static_cast<unsigned>(max_abs)), DATA_WIDTH);
+      out_prb[0] = static_cast<uint8_t>(exponent + iq_scaling.exponent_offset);
+    }
+    exponent = __shfl_sync(full_warp_mask, exponent, 0);
+  }
+
+  uint16_t sample_bits = 0;
+  if (lane < NOF_IQ_SAMPLES_PER_PRB) {
+    int16_t prepared = static_cast<int16_t>(sample);
+    if constexpr (BFP) {
+      prepared = static_cast<int16_t>(prepared >> exponent);
+    }
+    sample_bits = static_cast<uint16_t>(prepared) & static_cast<uint16_t>((1U << DATA_WIDTH) - 1U);
+  }
+
+  uint8_t* payload = BFP ? out_prb + 1U : out_prb;
+  if constexpr (DATA_WIDTH == 8U) {
+    pack_8b_prb_warp(payload, sample_bits);
+  } else if constexpr (DATA_WIDTH == 10U) {
+    pack_10b_prb_warp(payload, sample_bits);
+  } else {
+    pack_14b_prb_warp(payload, sample_bits);
+  }
 }
 
 template <unsigned DATA_WIDTH>
-__device__ __forceinline__ void compress_prb_none_t(const uint32_t* in_prb, uint8_t* out_prb, ocudu_ofh_compression_scaling_t iq_scaling)
+__device__ __forceinline__ void
+compress_prb_none_t(const uint32_t* in_prb, uint8_t* out_prb, ocudu_ofh_compression_scaling_t iq_scaling)
 {
-    float gain = static_cast<float>((1U << (DATA_WIDTH - 1U)) - 1U) * iq_scaling.amplitude;
+  float gain = static_cast<float>((1U << (DATA_WIDTH - 1U)) - 1U) * iq_scaling.amplitude;
 
-    if constexpr (DATA_WIDTH == 8U) {
+  if constexpr (DATA_WIDTH == 8U) {
 #pragma unroll
-        for (unsigned i = 0; i != NOF_IQ_SAMPLES_PER_PRB; ++i) {
-            out_prb[i] = static_cast<uint8_t>(quantize_prb_sample_bits<DATA_WIDTH>(in_prb, i, gain));
-        }
-        return;
+    for (unsigned i = 0; i != NOF_IQ_SAMPLES_PER_PRB; ++i) {
+      out_prb[i] = static_cast<uint8_t>(quantize_prb_sample_bits<DATA_WIDTH>(in_prb, i, gain));
     }
+    return;
+  }
 
-    if constexpr (DATA_WIDTH == 9U) {
+  if constexpr (DATA_WIDTH == 9U) {
 #pragma unroll
-        for (unsigned i = 0, out_idx = 0; i != NOF_IQ_SAMPLES_PER_PRB; i += 8U, out_idx += 9U) {
-            uint16_t s0 = quantize_prb_sample_bits<DATA_WIDTH>(in_prb, i, gain);
-            uint16_t s1 = quantize_prb_sample_bits<DATA_WIDTH>(in_prb, i + 1U, gain);
-            uint16_t s2 = quantize_prb_sample_bits<DATA_WIDTH>(in_prb, i + 2U, gain);
-            uint16_t s3 = quantize_prb_sample_bits<DATA_WIDTH>(in_prb, i + 3U, gain);
-            uint16_t s4 = quantize_prb_sample_bits<DATA_WIDTH>(in_prb, i + 4U, gain);
-            uint16_t s5 = quantize_prb_sample_bits<DATA_WIDTH>(in_prb, i + 5U, gain);
-            uint16_t s6 = quantize_prb_sample_bits<DATA_WIDTH>(in_prb, i + 6U, gain);
-            uint16_t s7 = quantize_prb_sample_bits<DATA_WIDTH>(in_prb, i + 7U, gain);
-            out_prb[out_idx]      = static_cast<uint8_t>(s0 >> 1U);
-            out_prb[out_idx + 1U] = static_cast<uint8_t>((s0 << 7U) | (s1 >> 2U));
-            out_prb[out_idx + 2U] = static_cast<uint8_t>((s1 << 6U) | (s2 >> 3U));
-            out_prb[out_idx + 3U] = static_cast<uint8_t>((s2 << 5U) | (s3 >> 4U));
-            out_prb[out_idx + 4U] = static_cast<uint8_t>((s3 << 4U) | (s4 >> 5U));
-            out_prb[out_idx + 5U] = static_cast<uint8_t>((s4 << 3U) | (s5 >> 6U));
-            out_prb[out_idx + 6U] = static_cast<uint8_t>((s5 << 2U) | (s6 >> 7U));
-            out_prb[out_idx + 7U] = static_cast<uint8_t>((s6 << 1U) | (s7 >> 8U));
-            out_prb[out_idx + 8U] = static_cast<uint8_t>(s7);
-        }
-        return;
+    for (unsigned i = 0, out_idx = 0; i != NOF_IQ_SAMPLES_PER_PRB; i += 8U, out_idx += 9U) {
+      uint16_t s0           = quantize_prb_sample_bits<DATA_WIDTH>(in_prb, i, gain);
+      uint16_t s1           = quantize_prb_sample_bits<DATA_WIDTH>(in_prb, i + 1U, gain);
+      uint16_t s2           = quantize_prb_sample_bits<DATA_WIDTH>(in_prb, i + 2U, gain);
+      uint16_t s3           = quantize_prb_sample_bits<DATA_WIDTH>(in_prb, i + 3U, gain);
+      uint16_t s4           = quantize_prb_sample_bits<DATA_WIDTH>(in_prb, i + 4U, gain);
+      uint16_t s5           = quantize_prb_sample_bits<DATA_WIDTH>(in_prb, i + 5U, gain);
+      uint16_t s6           = quantize_prb_sample_bits<DATA_WIDTH>(in_prb, i + 6U, gain);
+      uint16_t s7           = quantize_prb_sample_bits<DATA_WIDTH>(in_prb, i + 7U, gain);
+      out_prb[out_idx]      = static_cast<uint8_t>(s0 >> 1U);
+      out_prb[out_idx + 1U] = static_cast<uint8_t>((s0 << 7U) | (s1 >> 2U));
+      out_prb[out_idx + 2U] = static_cast<uint8_t>((s1 << 6U) | (s2 >> 3U));
+      out_prb[out_idx + 3U] = static_cast<uint8_t>((s2 << 5U) | (s3 >> 4U));
+      out_prb[out_idx + 4U] = static_cast<uint8_t>((s3 << 4U) | (s4 >> 5U));
+      out_prb[out_idx + 5U] = static_cast<uint8_t>((s4 << 3U) | (s5 >> 6U));
+      out_prb[out_idx + 6U] = static_cast<uint8_t>((s5 << 2U) | (s6 >> 7U));
+      out_prb[out_idx + 7U] = static_cast<uint8_t>((s6 << 1U) | (s7 >> 8U));
+      out_prb[out_idx + 8U] = static_cast<uint8_t>(s7);
     }
+    return;
+  }
 
-    if constexpr (DATA_WIDTH == 10U) {
+  if constexpr (DATA_WIDTH == 10U) {
 #pragma unroll
-        for (unsigned i = 0, out_idx = 0; i != NOF_IQ_SAMPLES_PER_PRB; i += 4U, out_idx += 5U) {
-            uint16_t s0 = quantize_prb_sample_bits<DATA_WIDTH>(in_prb, i, gain);
-            uint16_t s1 = quantize_prb_sample_bits<DATA_WIDTH>(in_prb, i + 1U, gain);
-            uint16_t s2 = quantize_prb_sample_bits<DATA_WIDTH>(in_prb, i + 2U, gain);
-            uint16_t s3 = quantize_prb_sample_bits<DATA_WIDTH>(in_prb, i + 3U, gain);
-            out_prb[out_idx]      = static_cast<uint8_t>(s0 >> 2U);
-            out_prb[out_idx + 1U] = static_cast<uint8_t>((s0 << 6U) | (s1 >> 4U));
-            out_prb[out_idx + 2U] = static_cast<uint8_t>((s1 << 4U) | (s2 >> 6U));
-            out_prb[out_idx + 3U] = static_cast<uint8_t>((s2 << 2U) | (s3 >> 8U));
-            out_prb[out_idx + 4U] = static_cast<uint8_t>(s3);
-        }
-        return;
+    for (unsigned i = 0, out_idx = 0; i != NOF_IQ_SAMPLES_PER_PRB; i += 4U, out_idx += 5U) {
+      uint16_t s0           = quantize_prb_sample_bits<DATA_WIDTH>(in_prb, i, gain);
+      uint16_t s1           = quantize_prb_sample_bits<DATA_WIDTH>(in_prb, i + 1U, gain);
+      uint16_t s2           = quantize_prb_sample_bits<DATA_WIDTH>(in_prb, i + 2U, gain);
+      uint16_t s3           = quantize_prb_sample_bits<DATA_WIDTH>(in_prb, i + 3U, gain);
+      out_prb[out_idx]      = static_cast<uint8_t>(s0 >> 2U);
+      out_prb[out_idx + 1U] = static_cast<uint8_t>((s0 << 6U) | (s1 >> 4U));
+      out_prb[out_idx + 2U] = static_cast<uint8_t>((s1 << 4U) | (s2 >> 6U));
+      out_prb[out_idx + 3U] = static_cast<uint8_t>((s2 << 2U) | (s3 >> 8U));
+      out_prb[out_idx + 4U] = static_cast<uint8_t>(s3);
     }
+    return;
+  }
 
-    if constexpr (DATA_WIDTH == 12U) {
+  if constexpr (DATA_WIDTH == 12U) {
 #pragma unroll
-        for (unsigned i = 0, out_idx = 0; i != NOF_IQ_SAMPLES_PER_PRB; i += 2U, out_idx += 3U) {
-            uint16_t first  = quantize_prb_sample_bits<DATA_WIDTH>(in_prb, i, gain);
-            uint16_t second = quantize_prb_sample_bits<DATA_WIDTH>(in_prb, i + 1U, gain);
-            out_prb[out_idx]      = static_cast<uint8_t>(first >> 4U);
-            out_prb[out_idx + 1U] = static_cast<uint8_t>((first << 4U) | (second >> 8U));
-            out_prb[out_idx + 2U] = static_cast<uint8_t>(second);
-        }
-        return;
+    for (unsigned i = 0, out_idx = 0; i != NOF_IQ_SAMPLES_PER_PRB; i += 2U, out_idx += 3U) {
+      uint16_t first        = quantize_prb_sample_bits<DATA_WIDTH>(in_prb, i, gain);
+      uint16_t second       = quantize_prb_sample_bits<DATA_WIDTH>(in_prb, i + 1U, gain);
+      out_prb[out_idx]      = static_cast<uint8_t>(first >> 4U);
+      out_prb[out_idx + 1U] = static_cast<uint8_t>((first << 4U) | (second >> 8U));
+      out_prb[out_idx + 2U] = static_cast<uint8_t>(second);
     }
+    return;
+  }
 
-    if constexpr (DATA_WIDTH == 14U) {
+  if constexpr (DATA_WIDTH == 14U) {
 #pragma unroll
-        for (unsigned i = 0, out_idx = 0; i != NOF_IQ_SAMPLES_PER_PRB; i += 4U, out_idx += 7U) {
-            uint16_t s0 = quantize_prb_sample_bits<DATA_WIDTH>(in_prb, i, gain);
-            uint16_t s1 = quantize_prb_sample_bits<DATA_WIDTH>(in_prb, i + 1U, gain);
-            uint16_t s2 = quantize_prb_sample_bits<DATA_WIDTH>(in_prb, i + 2U, gain);
-            uint16_t s3 = quantize_prb_sample_bits<DATA_WIDTH>(in_prb, i + 3U, gain);
-            out_prb[out_idx]      = static_cast<uint8_t>(s0 >> 6U);
-            out_prb[out_idx + 1U] = static_cast<uint8_t>((s0 << 2U) | (s1 >> 12U));
-            out_prb[out_idx + 2U] = static_cast<uint8_t>(s1 >> 4U);
-            out_prb[out_idx + 3U] = static_cast<uint8_t>((s1 << 4U) | (s2 >> 10U));
-            out_prb[out_idx + 4U] = static_cast<uint8_t>(s2 >> 2U);
-            out_prb[out_idx + 5U] = static_cast<uint8_t>((s2 << 6U) | (s3 >> 8U));
-            out_prb[out_idx + 6U] = static_cast<uint8_t>(s3);
-        }
-        return;
+    for (unsigned i = 0, out_idx = 0; i != NOF_IQ_SAMPLES_PER_PRB; i += 4U, out_idx += 7U) {
+      uint16_t s0           = quantize_prb_sample_bits<DATA_WIDTH>(in_prb, i, gain);
+      uint16_t s1           = quantize_prb_sample_bits<DATA_WIDTH>(in_prb, i + 1U, gain);
+      uint16_t s2           = quantize_prb_sample_bits<DATA_WIDTH>(in_prb, i + 2U, gain);
+      uint16_t s3           = quantize_prb_sample_bits<DATA_WIDTH>(in_prb, i + 3U, gain);
+      out_prb[out_idx]      = static_cast<uint8_t>(s0 >> 6U);
+      out_prb[out_idx + 1U] = static_cast<uint8_t>((s0 << 2U) | (s1 >> 12U));
+      out_prb[out_idx + 2U] = static_cast<uint8_t>(s1 >> 4U);
+      out_prb[out_idx + 3U] = static_cast<uint8_t>((s1 << 4U) | (s2 >> 10U));
+      out_prb[out_idx + 4U] = static_cast<uint8_t>(s2 >> 2U);
+      out_prb[out_idx + 5U] = static_cast<uint8_t>((s2 << 6U) | (s3 >> 8U));
+      out_prb[out_idx + 6U] = static_cast<uint8_t>(s3);
     }
+    return;
+  }
 
-    if constexpr (DATA_WIDTH == 16U) {
+  if constexpr (DATA_WIDTH == 16U) {
 #pragma unroll
-        for (unsigned i = 0, out_idx = 0; i != NOF_IQ_SAMPLES_PER_PRB; ++i, out_idx += 2U) {
-            uint16_t sample      = quantize_prb_sample_bits<DATA_WIDTH>(in_prb, i, gain);
-            out_prb[out_idx]     = static_cast<uint8_t>(sample >> 8U);
-            out_prb[out_idx + 1U] = static_cast<uint8_t>(sample);
-        }
-        return;
+    for (unsigned i = 0, out_idx = 0; i != NOF_IQ_SAMPLES_PER_PRB; ++i, out_idx += 2U) {
+      uint16_t sample       = quantize_prb_sample_bits<DATA_WIDTH>(in_prb, i, gain);
+      out_prb[out_idx]      = static_cast<uint8_t>(sample >> 8U);
+      out_prb[out_idx + 1U] = static_cast<uint8_t>(sample);
     }
+    return;
+  }
 }
 
 template <unsigned DATA_WIDTH, bool BFP>
-__device__ __forceinline__ void compress_prb_t(const uint32_t* in_prb, uint8_t* out_prb, ocudu_ofh_compression_scaling_t iq_scaling)
+__device__ __forceinline__ void
+compress_prb_t(const uint32_t* in_prb, uint8_t* out_prb, ocudu_ofh_compression_scaling_t iq_scaling)
 {
-    if constexpr (!BFP) {
-        compress_prb_none_t<DATA_WIDTH>(in_prb, out_prb, iq_scaling);
-        return;
-    }
-    if constexpr (DATA_WIDTH == 16U) {
-        out_prb[0] = static_cast<uint8_t>(iq_scaling.exponent_offset);
-        compress_prb_none_t<DATA_WIDTH>(in_prb, out_prb + 1, iq_scaling);
-        return;
-    }
+  if constexpr (!BFP) {
+    compress_prb_none_t<DATA_WIDTH>(in_prb, out_prb, iq_scaling);
+    return;
+  }
+  if constexpr (DATA_WIDTH == 16U) {
+    out_prb[0] = static_cast<uint8_t>(iq_scaling.exponent_offset);
+    compress_prb_none_t<DATA_WIDTH>(in_prb, out_prb + 1, iq_scaling);
+    return;
+  }
 
-    int16_t quantized[NOF_IQ_SAMPLES_PER_PRB];
-    float   gain = static_cast<float>((1U << (BFP ? 15U : (DATA_WIDTH - 1U))) - 1U) * iq_scaling.amplitude;
+  int16_t quantized[NOF_IQ_SAMPLES_PER_PRB];
+  float   gain = static_cast<float>((1U << (BFP ? 15U : (DATA_WIDTH - 1U))) - 1U) * iq_scaling.amplitude;
 
-    int16_t max_value = quantize_bf16(static_cast<uint16_t>(in_prb[0] & 0xffffU), gain);
-    int16_t min_value = max_value;
-    for (unsigned sc = 0; sc != NOF_SUBCARRIERS_PER_RB; ++sc) {
-        uint32_t packed = in_prb[sc];
-        int16_t  re     = quantize_bf16(static_cast<uint16_t>(packed & 0xffffU), gain);
-        int16_t  im     = quantize_bf16(static_cast<uint16_t>(packed >> 16U), gain);
-        quantized[2U * sc]      = re;
-        quantized[2U * sc + 1U] = im;
-        max_value = max(max_value, max(re, im));
-        min_value = min(min_value, min(re, im));
-    }
+  int16_t max_value = quantize_bf16(static_cast<uint16_t>(in_prb[0] & 0xffffU), gain);
+  int16_t min_value = max_value;
+  for (unsigned sc = 0; sc != NOF_SUBCARRIERS_PER_RB; ++sc) {
+    uint32_t packed         = in_prb[sc];
+    int16_t  re             = quantize_bf16(static_cast<uint16_t>(packed & 0xffffU), gain);
+    int16_t  im             = quantize_bf16(static_cast<uint16_t>(packed >> 16U), gain);
+    quantized[2U * sc]      = re;
+    quantized[2U * sc + 1U] = im;
+    max_value               = max(max_value, max(re, im));
+    min_value               = min(min_value, min(re, im));
+  }
 
-    uint8_t* payload = out_prb;
-    unsigned exponent = 0;
-    if constexpr (BFP) {
-        // O-RAN.WG4.CUS Annex A.1.2: the most significant bit of a negative value can be one higher. As the minimum
-        // does not exceed the maximum, the result is not negative.
-        int max_abs_signed = max(static_cast<int>(max_value), abs(static_cast<int>(min_value)) - 1);
-        unsigned max_abs = static_cast<unsigned>(max_abs_signed);
-        exponent = determine_bfp_exponent(static_cast<uint16_t>(max_abs), DATA_WIDTH);
-        out_prb[0] = static_cast<uint8_t>(exponent + iq_scaling.exponent_offset);
-        payload = out_prb + 1;
-    }
+  uint8_t* payload  = out_prb;
+  unsigned exponent = 0;
+  if constexpr (BFP) {
+    // O-RAN.WG4.CUS Annex A.1.2: the most significant bit of a negative value can be one higher. As the minimum
+    // does not exceed the maximum, the result is not negative.
+    int      max_abs_signed = max(static_cast<int>(max_value), abs(static_cast<int>(min_value)) - 1);
+    unsigned max_abs        = static_cast<unsigned>(max_abs_signed);
+    exponent                = determine_bfp_exponent(static_cast<uint16_t>(max_abs), DATA_WIDTH);
+    out_prb[0]              = static_cast<uint8_t>(exponent + iq_scaling.exponent_offset);
+    payload                 = out_prb + 1;
+  }
 
-    pack_prb_samples_msb<DATA_WIDTH, BFP>(payload, quantized, exponent);
+  pack_prb_samples_msb<DATA_WIDTH, BFP>(payload, quantized, exponent);
 }
 
 template <unsigned DATA_WIDTH, bool BFP>
-__global__ void ofh_compress_kernel_t(const uint32_t* input,
-                                      uint8_t*        output,
-                                      unsigned        nof_prbs,
-                                      unsigned        prb_size,
+__global__ void ofh_compress_kernel_t(const uint32_t*                 input,
+                                      uint8_t*                        output,
+                                      unsigned                        nof_prbs,
+                                      unsigned                        prb_size,
                                       ocudu_ofh_compression_scaling_t iq_scaling)
 {
-    unsigned prb = blockIdx.x * blockDim.x + threadIdx.x;
-    if (prb >= nof_prbs) {
-        return;
-    }
+  unsigned prb = blockIdx.x * blockDim.x + threadIdx.x;
+  if (prb >= nof_prbs) {
+    return;
+  }
 
-    compress_prb_t<DATA_WIDTH, BFP>(
-        input + prb * NOF_SUBCARRIERS_PER_RB, output + prb * prb_size, iq_scaling);
+  compress_prb_t<DATA_WIDTH, BFP>(input + prb * NOF_SUBCARRIERS_PER_RB, output + prb * prb_size, iq_scaling);
 }
 
 template <unsigned DATA_WIDTH, bool BFP>
-__global__ void ofh_compress_grid_ports_kernel_t(const uint32_t* input_grid,
-                                                 uint8_t*        output,
-                                                 unsigned        output_port_stride_bytes,
-                                                 unsigned        nof_symbols,
-                                                 unsigned        nof_subc,
-                                                 unsigned        first_port,
-                                                 unsigned        nof_ports,
-                                                 unsigned        symbol,
-                                                 unsigned        start_prb,
-                                                 unsigned        nof_prbs,
-                                                 unsigned        prb_size,
+__global__ void ofh_compress_grid_ports_kernel_t(const uint32_t*                 input_grid,
+                                                 uint8_t*                        output,
+                                                 unsigned                        output_port_stride_bytes,
+                                                 unsigned                        nof_symbols,
+                                                 unsigned                        nof_subc,
+                                                 unsigned                        first_port,
+                                                 unsigned                        nof_ports,
+                                                 unsigned                        symbol,
+                                                 unsigned                        start_prb,
+                                                 unsigned                        nof_prbs,
+                                                 unsigned                        prb_size,
                                                  ocudu_ofh_compression_scaling_t iq_scaling)
 {
-    unsigned index = blockIdx.x * blockDim.x + threadIdx.x;
-    unsigned total_prbs = nof_ports * nof_prbs;
-    if (index >= total_prbs) {
-        return;
-    }
+  unsigned index      = blockIdx.x * blockDim.x + threadIdx.x;
+  unsigned total_prbs = nof_ports * nof_prbs;
+  if (index >= total_prbs) {
+    return;
+  }
 
-    unsigned port_index = index / nof_prbs;
-    unsigned prb        = index - port_index * nof_prbs;
-    size_t   input_re   = (static_cast<size_t>(first_port + port_index) * nof_symbols + symbol) * nof_subc +
-                        (start_prb + prb) * NOF_SUBCARRIERS_PER_RB;
-    uint8_t* out_prb = output + static_cast<size_t>(port_index) * output_port_stride_bytes + prb * prb_size;
+  unsigned port_index = index / nof_prbs;
+  unsigned prb        = index - port_index * nof_prbs;
+  size_t   input_re   = (static_cast<size_t>(first_port + port_index) * nof_symbols + symbol) * nof_subc +
+                    (start_prb + prb) * NOF_SUBCARRIERS_PER_RB;
+  uint8_t* out_prb = output + static_cast<size_t>(port_index) * output_port_stride_bytes + prb * prb_size;
 
-    compress_prb_t<DATA_WIDTH, BFP>(input_grid + input_re, out_prb, iq_scaling);
+  compress_prb_t<DATA_WIDTH, BFP>(input_grid + input_re, out_prb, iq_scaling);
 }
 
 __device__ __forceinline__ void store_i16_msb(uint8_t* output, int16_t value)
 {
-    uint16_t sample = static_cast<uint16_t>(value);
-    output[0]       = static_cast<uint8_t>(sample >> 8U);
-    output[1]       = static_cast<uint8_t>(sample);
+  uint16_t sample = static_cast<uint16_t>(value);
+  output[0]       = static_cast<uint8_t>(sample >> 8U);
+  output[1]       = static_cast<uint8_t>(sample);
 }
 
 template <bool BFP>
-__global__ void ofh_compress_16b_kernel_t(const uint32_t* input,
-                                          uint8_t*        output,
-                                          unsigned        nof_prbs,
-                                          unsigned        prb_size,
+__global__ void ofh_compress_16b_kernel_t(const uint32_t*                 input,
+                                          uint8_t*                        output,
+                                          unsigned                        nof_prbs,
+                                          unsigned                        prb_size,
                                           ocudu_ofh_compression_scaling_t iq_scaling)
 {
-    unsigned index = blockIdx.x * blockDim.x + threadIdx.x;
-    unsigned total_re = nof_prbs * NOF_SUBCARRIERS_PER_RB;
-    if (index >= total_re) {
-        return;
-    }
+  unsigned index    = blockIdx.x * blockDim.x + threadIdx.x;
+  unsigned total_re = nof_prbs * NOF_SUBCARRIERS_PER_RB;
+  if (index >= total_re) {
+    return;
+  }
 
-    unsigned prb = index / NOF_SUBCARRIERS_PER_RB;
-    unsigned sc  = index - prb * NOF_SUBCARRIERS_PER_RB;
-    uint8_t* out_prb = output + prb * prb_size;
-    if constexpr (BFP) {
-        if (sc == 0U) {
-            out_prb[0] = static_cast<uint8_t>(iq_scaling.exponent_offset);
-        }
+  unsigned prb     = index / NOF_SUBCARRIERS_PER_RB;
+  unsigned sc      = index - prb * NOF_SUBCARRIERS_PER_RB;
+  uint8_t* out_prb = output + prb * prb_size;
+  if constexpr (BFP) {
+    if (sc == 0U) {
+      out_prb[0] = static_cast<uint8_t>(iq_scaling.exponent_offset);
     }
+  }
 
-    float    gain   = 32767.0F * iq_scaling.amplitude;
-    uint32_t packed = input[index];
-    int16_t  re     = quantize_bf16(static_cast<uint16_t>(packed), gain);
-    int16_t  im     = quantize_bf16(static_cast<uint16_t>(packed >> 16U), gain);
-    uint8_t* out_re = out_prb + (BFP ? 1U : 0U) + sc * 4U;
-    store_i16_msb(out_re, re);
-    store_i16_msb(out_re + 2U, im);
+  float    gain   = 32767.0F * iq_scaling.amplitude;
+  uint32_t packed = input[index];
+  int16_t  re     = quantize_bf16(static_cast<uint16_t>(packed), gain);
+  int16_t  im     = quantize_bf16(static_cast<uint16_t>(packed >> 16U), gain);
+  uint8_t* out_re = out_prb + (BFP ? 1U : 0U) + sc * 4U;
+  store_i16_msb(out_re, re);
+  store_i16_msb(out_re + 2U, im);
 }
 
 template <bool BFP>
-__global__ void ofh_compress_16b_grid_ports_kernel_t(const uint32_t* input_grid,
-                                                     uint8_t*        output,
-                                                     unsigned        output_port_stride_bytes,
-                                                     unsigned        nof_symbols,
-                                                     unsigned        nof_subc,
-                                                     unsigned        first_port,
-                                                     unsigned        nof_ports,
-                                                     unsigned        symbol,
-                                                     unsigned        start_prb,
-                                                     unsigned        nof_prbs,
-                                                     unsigned        prb_size,
+__global__ void ofh_compress_16b_grid_ports_kernel_t(const uint32_t*                 input_grid,
+                                                     uint8_t*                        output,
+                                                     unsigned                        output_port_stride_bytes,
+                                                     unsigned                        nof_symbols,
+                                                     unsigned                        nof_subc,
+                                                     unsigned                        first_port,
+                                                     unsigned                        nof_ports,
+                                                     unsigned                        symbol,
+                                                     unsigned                        start_prb,
+                                                     unsigned                        nof_prbs,
+                                                     unsigned                        prb_size,
                                                      ocudu_ofh_compression_scaling_t iq_scaling)
 {
-    unsigned index = blockIdx.x * blockDim.x + threadIdx.x;
-    unsigned total_re = nof_ports * nof_prbs * NOF_SUBCARRIERS_PER_RB;
-    if (index >= total_re) {
-        return;
-    }
+  unsigned index    = blockIdx.x * blockDim.x + threadIdx.x;
+  unsigned total_re = nof_ports * nof_prbs * NOF_SUBCARRIERS_PER_RB;
+  if (index >= total_re) {
+    return;
+  }
 
-    unsigned re_in_prb  = index % NOF_SUBCARRIERS_PER_RB;
-    unsigned prb_index  = index / NOF_SUBCARRIERS_PER_RB;
-    unsigned port_index = prb_index / nof_prbs;
-    unsigned prb        = prb_index - port_index * nof_prbs;
-    size_t   input_re   = (static_cast<size_t>(first_port + port_index) * nof_symbols + symbol) * nof_subc +
-                        (start_prb + prb) * NOF_SUBCARRIERS_PER_RB + re_in_prb;
-    uint8_t* out_prb = output + static_cast<size_t>(port_index) * output_port_stride_bytes + prb * prb_size;
-    if constexpr (BFP) {
-        if (re_in_prb == 0U) {
-            out_prb[0] = static_cast<uint8_t>(iq_scaling.exponent_offset);
-        }
+  unsigned re_in_prb  = index % NOF_SUBCARRIERS_PER_RB;
+  unsigned prb_index  = index / NOF_SUBCARRIERS_PER_RB;
+  unsigned port_index = prb_index / nof_prbs;
+  unsigned prb        = prb_index - port_index * nof_prbs;
+  size_t   input_re   = (static_cast<size_t>(first_port + port_index) * nof_symbols + symbol) * nof_subc +
+                    (start_prb + prb) * NOF_SUBCARRIERS_PER_RB + re_in_prb;
+  uint8_t* out_prb = output + static_cast<size_t>(port_index) * output_port_stride_bytes + prb * prb_size;
+  if constexpr (BFP) {
+    if (re_in_prb == 0U) {
+      out_prb[0] = static_cast<uint8_t>(iq_scaling.exponent_offset);
     }
+  }
 
-    float    gain   = 32767.0F * iq_scaling.amplitude;
-    uint32_t packed = input_grid[input_re];
-    int16_t  re     = quantize_bf16(static_cast<uint16_t>(packed), gain);
-    int16_t  im     = quantize_bf16(static_cast<uint16_t>(packed >> 16U), gain);
-    uint8_t* out_re = out_prb + (BFP ? 1U : 0U) + re_in_prb * 4U;
-    store_i16_msb(out_re, re);
-    store_i16_msb(out_re + 2U, im);
+  float    gain   = 32767.0F * iq_scaling.amplitude;
+  uint32_t packed = input_grid[input_re];
+  int16_t  re     = quantize_bf16(static_cast<uint16_t>(packed), gain);
+  int16_t  im     = quantize_bf16(static_cast<uint16_t>(packed >> 16U), gain);
+  uint8_t* out_re = out_prb + (BFP ? 1U : 0U) + re_in_prb * 4U;
+  store_i16_msb(out_re, re);
+  store_i16_msb(out_re + 2U, im);
 }
 
 template <unsigned DATA_WIDTH, bool BFP>
-__global__ void ofh_compress_grid_symbol_batch_kernel_t(const uint32_t* input_grid,
-                                                        uint8_t*        output,
-                                                        unsigned        output_symbol_stride_bytes,
-                                                        unsigned        output_port_stride_bytes,
-                                                        unsigned        nof_grid_symbols,
-                                                        unsigned        nof_subc,
-                                                        unsigned        first_port,
-                                                        unsigned        nof_ports,
-                                                        unsigned        first_symbol,
-                                                        unsigned        nof_symbols,
-                                                        unsigned        start_prb,
-                                                        unsigned        nof_prbs,
-                                                        unsigned        prb_size,
+__global__ void ofh_compress_grid_symbol_batch_kernel_t(const uint32_t*                 input_grid,
+                                                        uint8_t*                        output,
+                                                        unsigned                        output_symbol_stride_bytes,
+                                                        unsigned                        output_port_stride_bytes,
+                                                        unsigned                        nof_grid_symbols,
+                                                        unsigned                        nof_subc,
+                                                        unsigned                        first_port,
+                                                        unsigned                        nof_ports,
+                                                        unsigned                        first_symbol,
+                                                        unsigned                        nof_symbols,
+                                                        unsigned                        start_prb,
+                                                        unsigned                        nof_prbs,
+                                                        unsigned                        prb_size,
                                                         ocudu_ofh_compression_scaling_t iq_scaling)
 {
-    unsigned index = blockIdx.x * blockDim.x + threadIdx.x;
-    unsigned total_prbs = nof_symbols * nof_ports * nof_prbs;
-    if (index >= total_prbs) {
-        return;
-    }
+  unsigned index      = blockIdx.x * blockDim.x + threadIdx.x;
+  unsigned total_prbs = nof_symbols * nof_ports * nof_prbs;
+  if (index >= total_prbs) {
+    return;
+  }
 
-    unsigned prb        = index % nof_prbs;
-    unsigned port_index = (index / nof_prbs) % nof_ports;
-    unsigned symbol_idx = index / (nof_prbs * nof_ports);
-    unsigned symbol     = first_symbol + symbol_idx;
-    size_t   input_re   = (static_cast<size_t>(first_port + port_index) * nof_grid_symbols + symbol) * nof_subc +
-                        (start_prb + prb) * NOF_SUBCARRIERS_PER_RB;
-    uint8_t* out_prb = output + static_cast<size_t>(symbol_idx) * output_symbol_stride_bytes +
-                       static_cast<size_t>(port_index) * output_port_stride_bytes + prb * prb_size;
+  unsigned prb        = index % nof_prbs;
+  unsigned port_index = (index / nof_prbs) % nof_ports;
+  unsigned symbol_idx = index / (nof_prbs * nof_ports);
+  unsigned symbol     = first_symbol + symbol_idx;
+  size_t   input_re   = (static_cast<size_t>(first_port + port_index) * nof_grid_symbols + symbol) * nof_subc +
+                    (start_prb + prb) * NOF_SUBCARRIERS_PER_RB;
+  uint8_t* out_prb = output + static_cast<size_t>(symbol_idx) * output_symbol_stride_bytes +
+                     static_cast<size_t>(port_index) * output_port_stride_bytes + prb * prb_size;
 
-    compress_prb_t<DATA_WIDTH, BFP>(input_grid + input_re, out_prb, iq_scaling);
+  compress_prb_t<DATA_WIDTH, BFP>(input_grid + input_re, out_prb, iq_scaling);
 }
 
 template <bool BFP>
-__global__ void ofh_compress_16b_grid_symbol_batch_kernel_t(const uint32_t* input_grid,
-                                                            uint8_t*        output,
-                                                            unsigned        output_symbol_stride_bytes,
-                                                            unsigned        output_port_stride_bytes,
-                                                            unsigned        nof_grid_symbols,
-                                                            unsigned        nof_subc,
-                                                            unsigned        first_port,
-                                                            unsigned        nof_ports,
-                                                            unsigned        first_symbol,
-                                                            unsigned        nof_symbols,
-                                                            unsigned        start_prb,
-                                                            unsigned        nof_prbs,
-                                                            unsigned        prb_size,
+__global__ void ofh_compress_16b_grid_symbol_batch_kernel_t(const uint32_t*                 input_grid,
+                                                            uint8_t*                        output,
+                                                            unsigned                        output_symbol_stride_bytes,
+                                                            unsigned                        output_port_stride_bytes,
+                                                            unsigned                        nof_grid_symbols,
+                                                            unsigned                        nof_subc,
+                                                            unsigned                        first_port,
+                                                            unsigned                        nof_ports,
+                                                            unsigned                        first_symbol,
+                                                            unsigned                        nof_symbols,
+                                                            unsigned                        start_prb,
+                                                            unsigned                        nof_prbs,
+                                                            unsigned                        prb_size,
                                                             ocudu_ofh_compression_scaling_t iq_scaling)
 {
-    unsigned index = blockIdx.x * blockDim.x + threadIdx.x;
-    unsigned total_re = nof_symbols * nof_ports * nof_prbs * NOF_SUBCARRIERS_PER_RB;
-    if (index >= total_re) {
-        return;
-    }
+  unsigned index    = blockIdx.x * blockDim.x + threadIdx.x;
+  unsigned total_re = nof_symbols * nof_ports * nof_prbs * NOF_SUBCARRIERS_PER_RB;
+  if (index >= total_re) {
+    return;
+  }
 
-    unsigned re_in_prb  = index % NOF_SUBCARRIERS_PER_RB;
-    unsigned prb_linear = index / NOF_SUBCARRIERS_PER_RB;
-    unsigned prb        = prb_linear % nof_prbs;
-    unsigned port_index = (prb_linear / nof_prbs) % nof_ports;
-    unsigned symbol_idx = prb_linear / (nof_prbs * nof_ports);
-    unsigned symbol     = first_symbol + symbol_idx;
-    size_t   input_re   = (static_cast<size_t>(first_port + port_index) * nof_grid_symbols + symbol) * nof_subc +
-                        (start_prb + prb) * NOF_SUBCARRIERS_PER_RB + re_in_prb;
-    uint8_t* out_prb = output + static_cast<size_t>(symbol_idx) * output_symbol_stride_bytes +
-                       static_cast<size_t>(port_index) * output_port_stride_bytes + prb * prb_size;
-    if constexpr (BFP) {
-        if (re_in_prb == 0U) {
-            out_prb[0] = static_cast<uint8_t>(iq_scaling.exponent_offset);
-        }
+  unsigned re_in_prb  = index % NOF_SUBCARRIERS_PER_RB;
+  unsigned prb_linear = index / NOF_SUBCARRIERS_PER_RB;
+  unsigned prb        = prb_linear % nof_prbs;
+  unsigned port_index = (prb_linear / nof_prbs) % nof_ports;
+  unsigned symbol_idx = prb_linear / (nof_prbs * nof_ports);
+  unsigned symbol     = first_symbol + symbol_idx;
+  size_t   input_re   = (static_cast<size_t>(first_port + port_index) * nof_grid_symbols + symbol) * nof_subc +
+                    (start_prb + prb) * NOF_SUBCARRIERS_PER_RB + re_in_prb;
+  uint8_t* out_prb = output + static_cast<size_t>(symbol_idx) * output_symbol_stride_bytes +
+                     static_cast<size_t>(port_index) * output_port_stride_bytes + prb * prb_size;
+  if constexpr (BFP) {
+    if (re_in_prb == 0U) {
+      out_prb[0] = static_cast<uint8_t>(iq_scaling.exponent_offset);
     }
+  }
 
-    float    gain   = 32767.0F * iq_scaling.amplitude;
-    uint32_t packed = input_grid[input_re];
-    int16_t  re     = quantize_bf16(static_cast<uint16_t>(packed), gain);
-    int16_t  im     = quantize_bf16(static_cast<uint16_t>(packed >> 16U), gain);
-    uint8_t* out_re = out_prb + (BFP ? 1U : 0U) + re_in_prb * 4U;
-    store_i16_msb(out_re, re);
-    store_i16_msb(out_re + 2U, im);
+  float    gain   = 32767.0F * iq_scaling.amplitude;
+  uint32_t packed = input_grid[input_re];
+  int16_t  re     = quantize_bf16(static_cast<uint16_t>(packed), gain);
+  int16_t  im     = quantize_bf16(static_cast<uint16_t>(packed >> 16U), gain);
+  uint8_t* out_re = out_prb + (BFP ? 1U : 0U) + re_in_prb * 4U;
+  store_i16_msb(out_re, re);
+  store_i16_msb(out_re + 2U, im);
 }
 
 template <bool BFP>
-__global__ void ofh_compress_9b_warp_kernel_t(const uint32_t* input,
-                                              uint8_t*        output,
-                                              unsigned        nof_prbs,
-                                              unsigned        prb_size,
+__global__ void ofh_compress_9b_warp_kernel_t(const uint32_t*                 input,
+                                              uint8_t*                        output,
+                                              unsigned                        nof_prbs,
+                                              unsigned                        prb_size,
                                               ocudu_ofh_compression_scaling_t iq_scaling)
 {
-    unsigned prb = blockIdx.x * COMPRESS_9B_WARPS_PER_BLOCK + (threadIdx.x >> 5U);
-    if (prb >= nof_prbs) {
-        return;
-    }
+  unsigned prb = blockIdx.x * COMPRESS_9B_WARPS_PER_BLOCK + (threadIdx.x >> 5U);
+  if (prb >= nof_prbs) {
+    return;
+  }
 
-    compress_9b_prb_warp<BFP>(input + prb * NOF_SUBCARRIERS_PER_RB, output + prb * prb_size, iq_scaling);
+  compress_9b_prb_warp<BFP>(input + prb * NOF_SUBCARRIERS_PER_RB, output + prb * prb_size, iq_scaling);
 }
 
 template <bool BFP>
-__global__ void ofh_compress_9b_warp_grid_ports_kernel_t(const uint32_t* input_grid,
-                                                         uint8_t*        output,
-                                                         unsigned        output_port_stride_bytes,
-                                                         unsigned        nof_symbols,
-                                                         unsigned        nof_subc,
-                                                         unsigned        first_port,
-                                                         unsigned        nof_ports,
-                                                         unsigned        symbol,
-                                                         unsigned        start_prb,
-                                                         unsigned        nof_prbs,
-                                                         unsigned        prb_size,
+__global__ void ofh_compress_9b_warp_grid_ports_kernel_t(const uint32_t*                 input_grid,
+                                                         uint8_t*                        output,
+                                                         unsigned                        output_port_stride_bytes,
+                                                         unsigned                        nof_symbols,
+                                                         unsigned                        nof_subc,
+                                                         unsigned                        first_port,
+                                                         unsigned                        nof_ports,
+                                                         unsigned                        symbol,
+                                                         unsigned                        start_prb,
+                                                         unsigned                        nof_prbs,
+                                                         unsigned                        prb_size,
                                                          ocudu_ofh_compression_scaling_t iq_scaling)
 {
-    unsigned prb_index = blockIdx.x * COMPRESS_9B_WARPS_PER_BLOCK + (threadIdx.x >> 5U);
-    unsigned total_prbs = nof_ports * nof_prbs;
-    if (prb_index >= total_prbs) {
-        return;
-    }
+  unsigned prb_index  = blockIdx.x * COMPRESS_9B_WARPS_PER_BLOCK + (threadIdx.x >> 5U);
+  unsigned total_prbs = nof_ports * nof_prbs;
+  if (prb_index >= total_prbs) {
+    return;
+  }
 
-    unsigned port_index = prb_index / nof_prbs;
-    unsigned prb        = prb_index - port_index * nof_prbs;
-    size_t   input_re   = (static_cast<size_t>(first_port + port_index) * nof_symbols + symbol) * nof_subc +
-                        (start_prb + prb) * NOF_SUBCARRIERS_PER_RB;
-    uint8_t* out_prb = output + static_cast<size_t>(port_index) * output_port_stride_bytes + prb * prb_size;
+  unsigned port_index = prb_index / nof_prbs;
+  unsigned prb        = prb_index - port_index * nof_prbs;
+  size_t   input_re   = (static_cast<size_t>(first_port + port_index) * nof_symbols + symbol) * nof_subc +
+                    (start_prb + prb) * NOF_SUBCARRIERS_PER_RB;
+  uint8_t* out_prb = output + static_cast<size_t>(port_index) * output_port_stride_bytes + prb * prb_size;
 
-    compress_9b_prb_warp<BFP>(input_grid + input_re, out_prb, iq_scaling);
+  compress_9b_prb_warp<BFP>(input_grid + input_re, out_prb, iq_scaling);
 }
 
 template <bool BFP>
@@ -1533,71 +1525,70 @@ __global__ void ofh_compress_9b_warp_grid_symbol_batch_kernel_t(const uint32_t* 
                                                                 unsigned        prb_size,
                                                                 ocudu_ofh_compression_scaling_t iq_scaling)
 {
-    unsigned prb_index = blockIdx.x * COMPRESS_9B_WARPS_PER_BLOCK + (threadIdx.x >> 5U);
-    unsigned total_prbs = nof_symbols * nof_ports * nof_prbs;
-    if (prb_index >= total_prbs) {
-        return;
-    }
+  unsigned prb_index  = blockIdx.x * COMPRESS_9B_WARPS_PER_BLOCK + (threadIdx.x >> 5U);
+  unsigned total_prbs = nof_symbols * nof_ports * nof_prbs;
+  if (prb_index >= total_prbs) {
+    return;
+  }
 
-    unsigned prb        = prb_index % nof_prbs;
-    unsigned port_index = (prb_index / nof_prbs) % nof_ports;
-    unsigned symbol_idx = prb_index / (nof_prbs * nof_ports);
-    unsigned symbol     = first_symbol + symbol_idx;
-    size_t   input_re   = (static_cast<size_t>(first_port + port_index) * nof_grid_symbols + symbol) * nof_subc +
-                        (start_prb + prb) * NOF_SUBCARRIERS_PER_RB;
-    uint8_t* out_prb = output + static_cast<size_t>(symbol_idx) * output_symbol_stride_bytes +
-                       static_cast<size_t>(port_index) * output_port_stride_bytes + prb * prb_size;
+  unsigned prb        = prb_index % nof_prbs;
+  unsigned port_index = (prb_index / nof_prbs) % nof_ports;
+  unsigned symbol_idx = prb_index / (nof_prbs * nof_ports);
+  unsigned symbol     = first_symbol + symbol_idx;
+  size_t   input_re   = (static_cast<size_t>(first_port + port_index) * nof_grid_symbols + symbol) * nof_subc +
+                    (start_prb + prb) * NOF_SUBCARRIERS_PER_RB;
+  uint8_t* out_prb = output + static_cast<size_t>(symbol_idx) * output_symbol_stride_bytes +
+                     static_cast<size_t>(port_index) * output_port_stride_bytes + prb * prb_size;
 
-    compress_9b_prb_warp<BFP>(input_grid + input_re, out_prb, iq_scaling);
+  compress_9b_prb_warp<BFP>(input_grid + input_re, out_prb, iq_scaling);
 }
 
-__global__ void ofh_compress_9b_none_group_kernel_t(const uint32_t* input,
-                                                    uint8_t*        output,
-                                                    unsigned        nof_prbs,
-                                                    unsigned        prb_size,
+__global__ void ofh_compress_9b_none_group_kernel_t(const uint32_t*                 input,
+                                                    uint8_t*                        output,
+                                                    unsigned                        nof_prbs,
+                                                    unsigned                        prb_size,
                                                     ocudu_ofh_compression_scaling_t iq_scaling)
 {
-    unsigned group_index = blockIdx.x * blockDim.x + threadIdx.x;
-    unsigned total_groups = nof_prbs * 3U;
-    if (group_index >= total_groups) {
-        return;
-    }
+  unsigned group_index  = blockIdx.x * blockDim.x + threadIdx.x;
+  unsigned total_groups = nof_prbs * 3U;
+  if (group_index >= total_groups) {
+    return;
+  }
 
-    unsigned prb   = group_index / 3U;
-    unsigned group = group_index - prb * 3U;
-    compress_9b_none_group(
-        input + prb * NOF_SUBCARRIERS_PER_RB, group, output + prb * prb_size + group * 9U, iq_scaling);
+  unsigned prb   = group_index / 3U;
+  unsigned group = group_index - prb * 3U;
+  compress_9b_none_group(input + prb * NOF_SUBCARRIERS_PER_RB, group, output + prb * prb_size + group * 9U, iq_scaling);
 }
 
-__global__ void ofh_compress_9b_none_group_grid_ports_kernel_t(const uint32_t* input_grid,
-                                                               uint8_t*        output,
-                                                               unsigned        output_port_stride_bytes,
-                                                               unsigned        nof_symbols,
-                                                               unsigned        nof_subc,
-                                                               unsigned        first_port,
-                                                               unsigned        nof_ports,
-                                                               unsigned        symbol,
-                                                               unsigned        start_prb,
-                                                               unsigned        nof_prbs,
-                                                               unsigned        prb_size,
+__global__ void ofh_compress_9b_none_group_grid_ports_kernel_t(const uint32_t*                 input_grid,
+                                                               uint8_t*                        output,
+                                                               unsigned                        output_port_stride_bytes,
+                                                               unsigned                        nof_symbols,
+                                                               unsigned                        nof_subc,
+                                                               unsigned                        first_port,
+                                                               unsigned                        nof_ports,
+                                                               unsigned                        symbol,
+                                                               unsigned                        start_prb,
+                                                               unsigned                        nof_prbs,
+                                                               unsigned                        prb_size,
                                                                ocudu_ofh_compression_scaling_t iq_scaling)
 {
-    unsigned group_index = blockIdx.x * blockDim.x + threadIdx.x;
-    unsigned total_groups = nof_ports * nof_prbs * 3U;
-    if (group_index >= total_groups) {
-        return;
-    }
+  unsigned group_index  = blockIdx.x * blockDim.x + threadIdx.x;
+  unsigned total_groups = nof_ports * nof_prbs * 3U;
+  if (group_index >= total_groups) {
+    return;
+  }
 
-    unsigned prb_group  = group_index / 3U;
-    unsigned group      = group_index - prb_group * 3U;
-    unsigned port_index = prb_group / nof_prbs;
-    unsigned prb        = prb_group - port_index * nof_prbs;
-    size_t   input_re   = (static_cast<size_t>(first_port + port_index) * nof_symbols + symbol) * nof_subc +
-                        (start_prb + prb) * NOF_SUBCARRIERS_PER_RB;
-    uint8_t* out_group = output + static_cast<size_t>(port_index) * output_port_stride_bytes + prb * prb_size +
-                         group * 9U;
+  unsigned prb_group  = group_index / 3U;
+  unsigned group      = group_index - prb_group * 3U;
+  unsigned port_index = prb_group / nof_prbs;
+  unsigned prb        = prb_group - port_index * nof_prbs;
+  size_t   input_re   = (static_cast<size_t>(first_port + port_index) * nof_symbols + symbol) * nof_subc +
+                    (start_prb + prb) * NOF_SUBCARRIERS_PER_RB;
+  uint8_t* out_group =
+      output + static_cast<size_t>(port_index) * output_port_stride_bytes + prb * prb_size + group * 9U;
 
-    compress_9b_none_group(input_grid + input_re, group, out_group, iq_scaling);
+  compress_9b_none_group(input_grid + input_re, group, out_group, iq_scaling);
 }
 
 __global__ void ofh_compress_9b_none_group_grid_symbol_batch_kernel_t(const uint32_t* input_grid,
@@ -1615,68 +1606,68 @@ __global__ void ofh_compress_9b_none_group_grid_symbol_batch_kernel_t(const uint
                                                                       unsigned        prb_size,
                                                                       ocudu_ofh_compression_scaling_t iq_scaling)
 {
-    unsigned group_index = blockIdx.x * blockDim.x + threadIdx.x;
-    unsigned total_groups = nof_symbols * nof_ports * nof_prbs * 3U;
-    if (group_index >= total_groups) {
-        return;
-    }
+  unsigned group_index  = blockIdx.x * blockDim.x + threadIdx.x;
+  unsigned total_groups = nof_symbols * nof_ports * nof_prbs * 3U;
+  if (group_index >= total_groups) {
+    return;
+  }
 
-    unsigned prb_group  = group_index / 3U;
-    unsigned group      = group_index - prb_group * 3U;
-    unsigned prb        = prb_group % nof_prbs;
-    unsigned port_index = (prb_group / nof_prbs) % nof_ports;
-    unsigned symbol_idx = prb_group / (nof_prbs * nof_ports);
-    unsigned symbol     = first_symbol + symbol_idx;
-    size_t   input_re   = (static_cast<size_t>(first_port + port_index) * nof_grid_symbols + symbol) * nof_subc +
-                        (start_prb + prb) * NOF_SUBCARRIERS_PER_RB;
-    uint8_t* out_group = output + static_cast<size_t>(symbol_idx) * output_symbol_stride_bytes +
-                         static_cast<size_t>(port_index) * output_port_stride_bytes + prb * prb_size + group * 9U;
+  unsigned prb_group  = group_index / 3U;
+  unsigned group      = group_index - prb_group * 3U;
+  unsigned prb        = prb_group % nof_prbs;
+  unsigned port_index = (prb_group / nof_prbs) % nof_ports;
+  unsigned symbol_idx = prb_group / (nof_prbs * nof_ports);
+  unsigned symbol     = first_symbol + symbol_idx;
+  size_t   input_re   = (static_cast<size_t>(first_port + port_index) * nof_grid_symbols + symbol) * nof_subc +
+                    (start_prb + prb) * NOF_SUBCARRIERS_PER_RB;
+  uint8_t* out_group = output + static_cast<size_t>(symbol_idx) * output_symbol_stride_bytes +
+                       static_cast<size_t>(port_index) * output_port_stride_bytes + prb * prb_size + group * 9U;
 
-    compress_9b_none_group(input_grid + input_re, group, out_group, iq_scaling);
+  compress_9b_none_group(input_grid + input_re, group, out_group, iq_scaling);
 }
 
 template <bool BFP>
-__global__ void ofh_compress_12b_warp_kernel_t(const uint32_t* input,
-                                               uint8_t*        output,
-                                               unsigned        nof_prbs,
-                                               unsigned        prb_size,
+__global__ void ofh_compress_12b_warp_kernel_t(const uint32_t*                 input,
+                                               uint8_t*                        output,
+                                               unsigned                        nof_prbs,
+                                               unsigned                        prb_size,
                                                ocudu_ofh_compression_scaling_t iq_scaling)
 {
-    unsigned prb = blockIdx.x * COMPRESS_12B_WARPS_PER_BLOCK + (threadIdx.x >> 5U);
-    if (prb >= nof_prbs) {
-        return;
-    }
+  unsigned prb = blockIdx.x * COMPRESS_12B_WARPS_PER_BLOCK + (threadIdx.x >> 5U);
+  if (prb >= nof_prbs) {
+    return;
+  }
 
-    compress_12b_prb_warp<BFP>(input + prb * NOF_SUBCARRIERS_PER_RB, output + prb * prb_size, iq_scaling);
+  compress_12b_prb_warp<BFP>(input + prb * NOF_SUBCARRIERS_PER_RB, output + prb * prb_size, iq_scaling);
 }
 
 template <bool BFP>
-__global__ void ofh_compress_12b_warp_grid_ports_kernel_t(const uint32_t* input_grid,
-                                                          uint8_t*        output,
-                                                          unsigned        output_port_stride_bytes,
-                                                          unsigned        nof_symbols,
-                                                          unsigned        nof_subc,
-                                                          unsigned        first_port,
-                                                          unsigned        nof_ports,
-                                                          unsigned        symbol,
-                                                          unsigned        start_prb,
-                                                          unsigned        nof_prbs,
-                                                          unsigned        prb_size,
+__global__ void ofh_compress_12b_warp_grid_ports_kernel_t(const uint32_t*                 input_grid,
+                                                          uint8_t*                        output,
+                                                          unsigned                        output_port_stride_bytes,
+                                                          unsigned                        nof_symbols,
+                                                          unsigned                        nof_subc,
+                                                          unsigned                        first_port,
+                                                          unsigned                        nof_ports,
+                                                          unsigned                        symbol,
+                                                          unsigned                        start_prb,
+                                                          unsigned                        nof_prbs,
+                                                          unsigned                        prb_size,
                                                           ocudu_ofh_compression_scaling_t iq_scaling)
 {
-    unsigned prb_index = blockIdx.x * COMPRESS_12B_WARPS_PER_BLOCK + (threadIdx.x >> 5U);
-    unsigned total_prbs = nof_ports * nof_prbs;
-    if (prb_index >= total_prbs) {
-        return;
-    }
+  unsigned prb_index  = blockIdx.x * COMPRESS_12B_WARPS_PER_BLOCK + (threadIdx.x >> 5U);
+  unsigned total_prbs = nof_ports * nof_prbs;
+  if (prb_index >= total_prbs) {
+    return;
+  }
 
-    unsigned port_index = prb_index / nof_prbs;
-    unsigned prb        = prb_index - port_index * nof_prbs;
-    size_t   input_re   = (static_cast<size_t>(first_port + port_index) * nof_symbols + symbol) * nof_subc +
-                        (start_prb + prb) * NOF_SUBCARRIERS_PER_RB;
-    uint8_t* out_prb = output + static_cast<size_t>(port_index) * output_port_stride_bytes + prb * prb_size;
+  unsigned port_index = prb_index / nof_prbs;
+  unsigned prb        = prb_index - port_index * nof_prbs;
+  size_t   input_re   = (static_cast<size_t>(first_port + port_index) * nof_symbols + symbol) * nof_subc +
+                    (start_prb + prb) * NOF_SUBCARRIERS_PER_RB;
+  uint8_t* out_prb = output + static_cast<size_t>(port_index) * output_port_stride_bytes + prb * prb_size;
 
-    compress_12b_prb_warp<BFP>(input_grid + input_re, out_prb, iq_scaling);
+  compress_12b_prb_warp<BFP>(input_grid + input_re, out_prb, iq_scaling);
 }
 
 template <bool BFP>
@@ -1695,168 +1686,168 @@ __global__ void ofh_compress_12b_warp_grid_symbol_batch_kernel_t(const uint32_t*
                                                                  unsigned        prb_size,
                                                                  ocudu_ofh_compression_scaling_t iq_scaling)
 {
-    unsigned prb_index = blockIdx.x * COMPRESS_12B_WARPS_PER_BLOCK + (threadIdx.x >> 5U);
-    unsigned total_prbs = nof_symbols * nof_ports * nof_prbs;
-    if (prb_index >= total_prbs) {
-        return;
-    }
+  unsigned prb_index  = blockIdx.x * COMPRESS_12B_WARPS_PER_BLOCK + (threadIdx.x >> 5U);
+  unsigned total_prbs = nof_symbols * nof_ports * nof_prbs;
+  if (prb_index >= total_prbs) {
+    return;
+  }
 
-    unsigned prb        = prb_index % nof_prbs;
-    unsigned port_index = (prb_index / nof_prbs) % nof_ports;
-    unsigned symbol_idx = prb_index / (nof_prbs * nof_ports);
-    unsigned symbol     = first_symbol + symbol_idx;
-    size_t   input_re   = (static_cast<size_t>(first_port + port_index) * nof_grid_symbols + symbol) * nof_subc +
-                        (start_prb + prb) * NOF_SUBCARRIERS_PER_RB;
-    uint8_t* out_prb = output + static_cast<size_t>(symbol_idx) * output_symbol_stride_bytes +
-                       static_cast<size_t>(port_index) * output_port_stride_bytes + prb * prb_size;
+  unsigned prb        = prb_index % nof_prbs;
+  unsigned port_index = (prb_index / nof_prbs) % nof_ports;
+  unsigned symbol_idx = prb_index / (nof_prbs * nof_ports);
+  unsigned symbol     = first_symbol + symbol_idx;
+  size_t   input_re   = (static_cast<size_t>(first_port + port_index) * nof_grid_symbols + symbol) * nof_subc +
+                    (start_prb + prb) * NOF_SUBCARRIERS_PER_RB;
+  uint8_t* out_prb = output + static_cast<size_t>(symbol_idx) * output_symbol_stride_bytes +
+                     static_cast<size_t>(port_index) * output_port_stride_bytes + prb * prb_size;
 
-    compress_12b_prb_warp<BFP>(input_grid + input_re, out_prb, iq_scaling);
+  compress_12b_prb_warp<BFP>(input_grid + input_re, out_prb, iq_scaling);
 }
 
 template <unsigned DATA_WIDTH, bool BFP>
-__global__ void ofh_compress_warp_kernel_t(const uint32_t* input,
-                                           uint8_t*        output,
-                                           unsigned        nof_prbs,
-                                           unsigned        prb_size,
+__global__ void ofh_compress_warp_kernel_t(const uint32_t*                 input,
+                                           uint8_t*                        output,
+                                           unsigned                        nof_prbs,
+                                           unsigned                        prb_size,
                                            ocudu_ofh_compression_scaling_t iq_scaling)
 {
-    unsigned prb = blockIdx.x * COMPRESS_WARP_WARPS_PER_BLOCK + (threadIdx.x >> 5U);
-    if (prb >= nof_prbs) {
-        return;
-    }
+  unsigned prb = blockIdx.x * COMPRESS_WARP_WARPS_PER_BLOCK + (threadIdx.x >> 5U);
+  if (prb >= nof_prbs) {
+    return;
+  }
 
-    compress_prb_warp_t<DATA_WIDTH, BFP>(input + prb * NOF_SUBCARRIERS_PER_RB, output + prb * prb_size, iq_scaling);
+  compress_prb_warp_t<DATA_WIDTH, BFP>(input + prb * NOF_SUBCARRIERS_PER_RB, output + prb * prb_size, iq_scaling);
 }
 
 template <unsigned DATA_WIDTH, bool BFP>
-__global__ void ofh_compress_warp_grid_ports_kernel_t(const uint32_t* input_grid,
-                                                      uint8_t*        output,
-                                                      unsigned        output_port_stride_bytes,
-                                                      unsigned        nof_symbols,
-                                                      unsigned        nof_subc,
-                                                      unsigned        first_port,
-                                                      unsigned        nof_ports,
-                                                      unsigned        symbol,
-                                                      unsigned        start_prb,
-                                                      unsigned        nof_prbs,
-                                                      unsigned        prb_size,
+__global__ void ofh_compress_warp_grid_ports_kernel_t(const uint32_t*                 input_grid,
+                                                      uint8_t*                        output,
+                                                      unsigned                        output_port_stride_bytes,
+                                                      unsigned                        nof_symbols,
+                                                      unsigned                        nof_subc,
+                                                      unsigned                        first_port,
+                                                      unsigned                        nof_ports,
+                                                      unsigned                        symbol,
+                                                      unsigned                        start_prb,
+                                                      unsigned                        nof_prbs,
+                                                      unsigned                        prb_size,
                                                       ocudu_ofh_compression_scaling_t iq_scaling)
 {
-    unsigned prb_index  = blockIdx.x * COMPRESS_WARP_WARPS_PER_BLOCK + (threadIdx.x >> 5U);
-    unsigned total_prbs = nof_ports * nof_prbs;
-    if (prb_index >= total_prbs) {
-        return;
-    }
+  unsigned prb_index  = blockIdx.x * COMPRESS_WARP_WARPS_PER_BLOCK + (threadIdx.x >> 5U);
+  unsigned total_prbs = nof_ports * nof_prbs;
+  if (prb_index >= total_prbs) {
+    return;
+  }
 
-    unsigned port_index = prb_index / nof_prbs;
-    unsigned prb        = prb_index - port_index * nof_prbs;
-    size_t   input_re   = (static_cast<size_t>(first_port + port_index) * nof_symbols + symbol) * nof_subc +
-                        (start_prb + prb) * NOF_SUBCARRIERS_PER_RB;
-    uint8_t* out_prb = output + static_cast<size_t>(port_index) * output_port_stride_bytes + prb * prb_size;
+  unsigned port_index = prb_index / nof_prbs;
+  unsigned prb        = prb_index - port_index * nof_prbs;
+  size_t   input_re   = (static_cast<size_t>(first_port + port_index) * nof_symbols + symbol) * nof_subc +
+                    (start_prb + prb) * NOF_SUBCARRIERS_PER_RB;
+  uint8_t* out_prb = output + static_cast<size_t>(port_index) * output_port_stride_bytes + prb * prb_size;
 
-    compress_prb_warp_t<DATA_WIDTH, BFP>(input_grid + input_re, out_prb, iq_scaling);
+  compress_prb_warp_t<DATA_WIDTH, BFP>(input_grid + input_re, out_prb, iq_scaling);
 }
 
 template <unsigned DATA_WIDTH, bool BFP>
-__global__ void ofh_compress_warp_grid_symbol_batch_kernel_t(const uint32_t* input_grid,
-                                                             uint8_t*        output,
-                                                             unsigned        output_symbol_stride_bytes,
-                                                             unsigned        output_port_stride_bytes,
-                                                             unsigned        nof_grid_symbols,
-                                                             unsigned        nof_subc,
-                                                             unsigned        first_port,
-                                                             unsigned        nof_ports,
-                                                             unsigned        first_symbol,
-                                                             unsigned        nof_symbols,
-                                                             unsigned        start_prb,
-                                                             unsigned        nof_prbs,
-                                                             unsigned        prb_size,
+__global__ void ofh_compress_warp_grid_symbol_batch_kernel_t(const uint32_t*                 input_grid,
+                                                             uint8_t*                        output,
+                                                             unsigned                        output_symbol_stride_bytes,
+                                                             unsigned                        output_port_stride_bytes,
+                                                             unsigned                        nof_grid_symbols,
+                                                             unsigned                        nof_subc,
+                                                             unsigned                        first_port,
+                                                             unsigned                        nof_ports,
+                                                             unsigned                        first_symbol,
+                                                             unsigned                        nof_symbols,
+                                                             unsigned                        start_prb,
+                                                             unsigned                        nof_prbs,
+                                                             unsigned                        prb_size,
                                                              ocudu_ofh_compression_scaling_t iq_scaling)
 {
-    unsigned prb_index  = blockIdx.x * COMPRESS_WARP_WARPS_PER_BLOCK + (threadIdx.x >> 5U);
-    unsigned total_prbs = nof_symbols * nof_ports * nof_prbs;
-    if (prb_index >= total_prbs) {
-        return;
-    }
+  unsigned prb_index  = blockIdx.x * COMPRESS_WARP_WARPS_PER_BLOCK + (threadIdx.x >> 5U);
+  unsigned total_prbs = nof_symbols * nof_ports * nof_prbs;
+  if (prb_index >= total_prbs) {
+    return;
+  }
 
-    unsigned prb        = prb_index % nof_prbs;
-    unsigned port_index = (prb_index / nof_prbs) % nof_ports;
-    unsigned symbol_idx = prb_index / (nof_prbs * nof_ports);
-    unsigned symbol     = first_symbol + symbol_idx;
-    size_t   input_re   = (static_cast<size_t>(first_port + port_index) * nof_grid_symbols + symbol) * nof_subc +
-                        (start_prb + prb) * NOF_SUBCARRIERS_PER_RB;
-    uint8_t* out_prb = output + static_cast<size_t>(symbol_idx) * output_symbol_stride_bytes +
-                       static_cast<size_t>(port_index) * output_port_stride_bytes + prb * prb_size;
+  unsigned prb        = prb_index % nof_prbs;
+  unsigned port_index = (prb_index / nof_prbs) % nof_ports;
+  unsigned symbol_idx = prb_index / (nof_prbs * nof_ports);
+  unsigned symbol     = first_symbol + symbol_idx;
+  size_t   input_re   = (static_cast<size_t>(first_port + port_index) * nof_grid_symbols + symbol) * nof_subc +
+                    (start_prb + prb) * NOF_SUBCARRIERS_PER_RB;
+  uint8_t* out_prb = output + static_cast<size_t>(symbol_idx) * output_symbol_stride_bytes +
+                     static_cast<size_t>(port_index) * output_port_stride_bytes + prb * prb_size;
 
-    compress_prb_warp_t<DATA_WIDTH, BFP>(input_grid + input_re, out_prb, iq_scaling);
+  compress_prb_warp_t<DATA_WIDTH, BFP>(input_grid + input_re, out_prb, iq_scaling);
 }
 
 template <unsigned DATA_WIDTH>
-__global__ void ofh_compress_none_warp_kernel_t(const uint32_t* input,
-                                                uint8_t*        output,
-                                                unsigned        nof_prbs,
-                                                unsigned        prb_size,
+__global__ void ofh_compress_none_warp_kernel_t(const uint32_t*                 input,
+                                                uint8_t*                        output,
+                                                unsigned                        nof_prbs,
+                                                unsigned                        prb_size,
                                                 ocudu_ofh_compression_scaling_t iq_scaling)
 {
-    unsigned prb = blockIdx.x;
-    if (prb >= nof_prbs) {
-        return;
-    }
+  unsigned prb = blockIdx.x;
+  if (prb >= nof_prbs) {
+    return;
+  }
 
-    const unsigned lane = threadIdx.x;
-    __shared__ int16_t quantized[NOF_IQ_SAMPLES_PER_PRB];
+  const unsigned     lane = threadIdx.x;
+  __shared__ int16_t quantized[NOF_IQ_SAMPLES_PER_PRB];
 
-    const uint32_t* in_prb = input + prb * NOF_SUBCARRIERS_PER_RB;
-    float gain = static_cast<float>((1U << (DATA_WIDTH - 1U)) - 1U) * iq_scaling.amplitude;
-    if (lane < NOF_IQ_SAMPLES_PER_PRB) {
-        quantized[lane] = saturate_to_width(quantize_prb_sample_signed(in_prb, lane, gain), DATA_WIDTH);
-    }
-    __syncthreads();
+  const uint32_t* in_prb = input + prb * NOF_SUBCARRIERS_PER_RB;
+  float           gain   = static_cast<float>((1U << (DATA_WIDTH - 1U)) - 1U) * iq_scaling.amplitude;
+  if (lane < NOF_IQ_SAMPLES_PER_PRB) {
+    quantized[lane] = saturate_to_width(quantize_prb_sample_signed(in_prb, lane, gain), DATA_WIDTH);
+  }
+  __syncthreads();
 
-    if (lane == 0U) {
-        pack_prb_samples_msb<DATA_WIDTH, false>(output + prb * prb_size, quantized, 0);
-    }
+  if (lane == 0U) {
+    pack_prb_samples_msb<DATA_WIDTH, false>(output + prb * prb_size, quantized, 0);
+  }
 }
 
 template <unsigned DATA_WIDTH>
-__global__ void ofh_compress_none_warp_grid_ports_kernel_t(const uint32_t* input_grid,
-                                                           uint8_t*        output,
-                                                           unsigned        output_port_stride_bytes,
-                                                           unsigned        nof_symbols,
-                                                           unsigned        nof_subc,
-                                                           unsigned        first_port,
-                                                           unsigned        nof_ports,
-                                                           unsigned        symbol,
-                                                           unsigned        start_prb,
-                                                           unsigned        nof_prbs,
-                                                           unsigned        prb_size,
+__global__ void ofh_compress_none_warp_grid_ports_kernel_t(const uint32_t*                 input_grid,
+                                                           uint8_t*                        output,
+                                                           unsigned                        output_port_stride_bytes,
+                                                           unsigned                        nof_symbols,
+                                                           unsigned                        nof_subc,
+                                                           unsigned                        first_port,
+                                                           unsigned                        nof_ports,
+                                                           unsigned                        symbol,
+                                                           unsigned                        start_prb,
+                                                           unsigned                        nof_prbs,
+                                                           unsigned                        prb_size,
                                                            ocudu_ofh_compression_scaling_t iq_scaling)
 {
-    unsigned prb_index = blockIdx.x;
-    unsigned total_prbs = nof_ports * nof_prbs;
-    if (prb_index >= total_prbs) {
-        return;
-    }
+  unsigned prb_index  = blockIdx.x;
+  unsigned total_prbs = nof_ports * nof_prbs;
+  if (prb_index >= total_prbs) {
+    return;
+  }
 
-    const unsigned lane = threadIdx.x;
-    __shared__ int16_t quantized[NOF_IQ_SAMPLES_PER_PRB];
+  const unsigned     lane = threadIdx.x;
+  __shared__ int16_t quantized[NOF_IQ_SAMPLES_PER_PRB];
 
-    unsigned port_index = prb_index / nof_prbs;
-    unsigned prb        = prb_index - port_index * nof_prbs;
-    size_t   input_re   = (static_cast<size_t>(first_port + port_index) * nof_symbols + symbol) * nof_subc +
-                        (start_prb + prb) * NOF_SUBCARRIERS_PER_RB;
-    const uint32_t* in_prb = input_grid + input_re;
+  unsigned port_index = prb_index / nof_prbs;
+  unsigned prb        = prb_index - port_index * nof_prbs;
+  size_t   input_re   = (static_cast<size_t>(first_port + port_index) * nof_symbols + symbol) * nof_subc +
+                    (start_prb + prb) * NOF_SUBCARRIERS_PER_RB;
+  const uint32_t* in_prb = input_grid + input_re;
 
-    float gain = static_cast<float>((1U << (DATA_WIDTH - 1U)) - 1U) * iq_scaling.amplitude;
-    if (lane < NOF_IQ_SAMPLES_PER_PRB) {
-        quantized[lane] = saturate_to_width(quantize_prb_sample_signed(in_prb, lane, gain), DATA_WIDTH);
-    }
-    __syncthreads();
+  float gain = static_cast<float>((1U << (DATA_WIDTH - 1U)) - 1U) * iq_scaling.amplitude;
+  if (lane < NOF_IQ_SAMPLES_PER_PRB) {
+    quantized[lane] = saturate_to_width(quantize_prb_sample_signed(in_prb, lane, gain), DATA_WIDTH);
+  }
+  __syncthreads();
 
-    if (lane == 0U) {
-        uint8_t* out_prb = output + static_cast<size_t>(port_index) * output_port_stride_bytes + prb * prb_size;
-        pack_prb_samples_msb<DATA_WIDTH, false>(out_prb, quantized, 0);
-    }
+  if (lane == 0U) {
+    uint8_t* out_prb = output + static_cast<size_t>(port_index) * output_port_stride_bytes + prb * prb_size;
+    pack_prb_samples_msb<DATA_WIDTH, false>(out_prb, quantized, 0);
+  }
 }
 
 template <unsigned DATA_WIDTH>
@@ -1875,128 +1866,127 @@ __global__ void ofh_compress_none_warp_grid_symbol_batch_kernel_t(const uint32_t
                                                                   unsigned        prb_size,
                                                                   ocudu_ofh_compression_scaling_t iq_scaling)
 {
-    unsigned prb_index = blockIdx.x;
-    unsigned total_prbs = nof_symbols * nof_ports * nof_prbs;
-    if (prb_index >= total_prbs) {
-        return;
-    }
+  unsigned prb_index  = blockIdx.x;
+  unsigned total_prbs = nof_symbols * nof_ports * nof_prbs;
+  if (prb_index >= total_prbs) {
+    return;
+  }
 
-    const unsigned lane = threadIdx.x;
-    __shared__ int16_t quantized[NOF_IQ_SAMPLES_PER_PRB];
+  const unsigned     lane = threadIdx.x;
+  __shared__ int16_t quantized[NOF_IQ_SAMPLES_PER_PRB];
 
-    unsigned prb        = prb_index % nof_prbs;
-    unsigned port_index = (prb_index / nof_prbs) % nof_ports;
-    unsigned symbol_idx = prb_index / (nof_prbs * nof_ports);
-    unsigned symbol     = first_symbol + symbol_idx;
-    size_t   input_re   = (static_cast<size_t>(first_port + port_index) * nof_grid_symbols + symbol) * nof_subc +
-                        (start_prb + prb) * NOF_SUBCARRIERS_PER_RB;
-    const uint32_t* in_prb = input_grid + input_re;
+  unsigned prb        = prb_index % nof_prbs;
+  unsigned port_index = (prb_index / nof_prbs) % nof_ports;
+  unsigned symbol_idx = prb_index / (nof_prbs * nof_ports);
+  unsigned symbol     = first_symbol + symbol_idx;
+  size_t   input_re   = (static_cast<size_t>(first_port + port_index) * nof_grid_symbols + symbol) * nof_subc +
+                    (start_prb + prb) * NOF_SUBCARRIERS_PER_RB;
+  const uint32_t* in_prb = input_grid + input_re;
 
-    float gain = static_cast<float>((1U << (DATA_WIDTH - 1U)) - 1U) * iq_scaling.amplitude;
-    if (lane < NOF_IQ_SAMPLES_PER_PRB) {
-        quantized[lane] = saturate_to_width(quantize_prb_sample_signed(in_prb, lane, gain), DATA_WIDTH);
-    }
-    __syncthreads();
+  float gain = static_cast<float>((1U << (DATA_WIDTH - 1U)) - 1U) * iq_scaling.amplitude;
+  if (lane < NOF_IQ_SAMPLES_PER_PRB) {
+    quantized[lane] = saturate_to_width(quantize_prb_sample_signed(in_prb, lane, gain), DATA_WIDTH);
+  }
+  __syncthreads();
 
-    if (lane == 0U) {
-        uint8_t* out_prb = output + static_cast<size_t>(symbol_idx) * output_symbol_stride_bytes +
-                           static_cast<size_t>(port_index) * output_port_stride_bytes + prb * prb_size;
-        pack_prb_samples_msb<DATA_WIDTH, false>(out_prb, quantized, 0);
-    }
+  if (lane == 0U) {
+    uint8_t* out_prb = output + static_cast<size_t>(symbol_idx) * output_symbol_stride_bytes +
+                       static_cast<size_t>(port_index) * output_port_stride_bytes + prb * prb_size;
+    pack_prb_samples_msb<DATA_WIDTH, false>(out_prb, quantized, 0);
+  }
 }
 
-__global__ void ofh_compress_kernel(const uint32_t* input,
-                                    uint8_t*        output,
-                                    int             compression_type,
-                                    unsigned        nof_prbs,
-                                    unsigned        data_width,
-                                    unsigned        prb_size,
+__global__ void ofh_compress_kernel(const uint32_t*                 input,
+                                    uint8_t*                        output,
+                                    int                             compression_type,
+                                    unsigned                        nof_prbs,
+                                    unsigned                        data_width,
+                                    unsigned                        prb_size,
                                     ocudu_ofh_compression_scaling_t iq_scaling)
 {
-    unsigned prb = blockIdx.x * blockDim.x + threadIdx.x;
-    if (prb >= nof_prbs) {
-        return;
+  unsigned prb = blockIdx.x * blockDim.x + threadIdx.x;
+  if (prb >= nof_prbs) {
+    return;
+  }
+
+  const uint32_t* in_prb  = input + prb * NOF_SUBCARRIERS_PER_RB;
+  uint8_t*        out_prb = output + prb * prb_size;
+
+  int16_t quantized[NOF_IQ_SAMPLES_PER_PRB];
+  bool    is_bfp = compression_type == OCUDU_OFH_COMPRESSION_TYPE_BFP;
+  float   gain   = static_cast<float>((1U << (is_bfp ? 15U : (data_width - 1U))) - 1U) * iq_scaling.amplitude;
+
+  int16_t max_value = quantize_bf16(static_cast<uint16_t>(in_prb[0] & 0xffffU), gain);
+  int16_t min_value = max_value;
+  for (unsigned sc = 0; sc != NOF_SUBCARRIERS_PER_RB; ++sc) {
+    uint32_t packed = in_prb[sc];
+    int16_t  re     = quantize_bf16(static_cast<uint16_t>(packed & 0xffffU), gain);
+    int16_t  im     = quantize_bf16(static_cast<uint16_t>(packed >> 16U), gain);
+    if (!is_bfp) {
+      re = saturate_to_width(re, data_width);
+      im = saturate_to_width(im, data_width);
     }
+    quantized[2U * sc]      = re;
+    quantized[2U * sc + 1U] = im;
+    max_value               = max(max_value, max(re, im));
+    min_value               = min(min_value, min(re, im));
+  }
 
-    const uint32_t* in_prb  = input + prb * NOF_SUBCARRIERS_PER_RB;
-    uint8_t*        out_prb = output + prb * prb_size;
+  uint8_t* payload  = out_prb;
+  unsigned exponent = 0;
+  if (is_bfp) {
+    // O-RAN.WG4.CUS Annex A.1.2: the most significant bit of a negative value can be one higher. As the minimum
+    // does not exceed the maximum, the result is not negative.
+    int      max_abs_signed = max(static_cast<int>(max_value), abs(static_cast<int>(min_value)) - 1);
+    unsigned max_abs        = static_cast<unsigned>(max_abs_signed);
+    exponent                = determine_bfp_exponent(static_cast<uint16_t>(max_abs), data_width);
+    out_prb[0]              = static_cast<uint8_t>(exponent + iq_scaling.exponent_offset);
+    payload                 = out_prb + 1;
+  }
 
-    int16_t quantized[NOF_IQ_SAMPLES_PER_PRB];
-    bool    is_bfp = compression_type == OCUDU_OFH_COMPRESSION_TYPE_BFP;
-    float   gain = static_cast<float>((1U << (is_bfp ? 15U : (data_width - 1U))) - 1U) * iq_scaling.amplitude;
-
-    int16_t max_value = quantize_bf16(static_cast<uint16_t>(in_prb[0] & 0xffffU), gain);
-    int16_t min_value = max_value;
-    for (unsigned sc = 0; sc != NOF_SUBCARRIERS_PER_RB; ++sc) {
-        uint32_t packed = in_prb[sc];
-        int16_t  re     = quantize_bf16(static_cast<uint16_t>(packed & 0xffffU), gain);
-        int16_t  im     = quantize_bf16(static_cast<uint16_t>(packed >> 16U), gain);
-        if (!is_bfp) {
-            re = saturate_to_width(re, data_width);
-            im = saturate_to_width(im, data_width);
-        }
-        quantized[2U * sc]      = re;
-        quantized[2U * sc + 1U] = im;
-        max_value = max(max_value, max(re, im));
-        min_value = min(min_value, min(re, im));
-    }
-
-    uint8_t* payload = out_prb;
-    unsigned exponent = 0;
-    if (is_bfp) {
-        // O-RAN.WG4.CUS Annex A.1.2: the most significant bit of a negative value can be one higher. As the minimum
-        // does not exceed the maximum, the result is not negative.
-        int max_abs_signed = max(static_cast<int>(max_value), abs(static_cast<int>(min_value)) - 1);
-        unsigned max_abs = static_cast<unsigned>(max_abs_signed);
-        exponent = determine_bfp_exponent(static_cast<uint16_t>(max_abs), data_width);
-        out_prb[0] = static_cast<uint8_t>(exponent + iq_scaling.exponent_offset);
-        payload = out_prb + 1;
-    }
-
-    if (is_bfp) {
-        pack_prb_samples_msb_runtime<true>(payload, quantized, exponent, data_width);
-    } else {
-        pack_prb_samples_msb_runtime<false>(payload, quantized, exponent, data_width);
-    }
+  if (is_bfp) {
+    pack_prb_samples_msb_runtime<true>(payload, quantized, exponent, data_width);
+  } else {
+    pack_prb_samples_msb_runtime<false>(payload, quantized, exponent, data_width);
+  }
 }
 
 template <bool BFP>
 __device__ __forceinline__ uint32_t decompress_9b_re(const uint8_t* in_prb, unsigned sc, float iq_scaling)
 {
-    const uint8_t* payload  = BFP ? in_prb + 1U : in_prb;
-    unsigned       exponent = BFP ? decode_bfp_exponent(in_prb[0]) : 0U;
-    float          gain     = static_cast<float>((1U << (BFP ? 15U : 8U)) - 1U);
-    int            scaler   = 1 << exponent;
+  const uint8_t* payload  = BFP ? in_prb + 1U : in_prb;
+  unsigned       exponent = BFP ? decode_bfp_exponent(in_prb[0]) : 0U;
+  float          gain     = static_cast<float>((1U << (BFP ? 15U : 8U)) - 1U);
+  int            scaler   = 1 << exponent;
 
-    const uint8_t* group = payload + (sc >> 2U) * 9U;
-    uint16_t       re_bits;
-    uint16_t       im_bits;
-    switch (sc & 3U) {
-        case 0:
-            re_bits = static_cast<uint16_t>((static_cast<uint16_t>(group[0]) << 1U) | (group[1] >> 7U));
-            im_bits = static_cast<uint16_t>(((static_cast<uint16_t>(group[1]) & 0x7fU) << 2U) | (group[2] >> 6U));
-            break;
-        case 1:
-            re_bits = static_cast<uint16_t>(((static_cast<uint16_t>(group[2]) & 0x3fU) << 3U) | (group[3] >> 5U));
-            im_bits = static_cast<uint16_t>(((static_cast<uint16_t>(group[3]) & 0x1fU) << 4U) | (group[4] >> 4U));
-            break;
-        case 2:
-            re_bits = static_cast<uint16_t>(((static_cast<uint16_t>(group[4]) & 0x0fU) << 5U) | (group[5] >> 3U));
-            im_bits = static_cast<uint16_t>(((static_cast<uint16_t>(group[5]) & 0x07U) << 6U) | (group[6] >> 2U));
-            break;
-        default:
-            re_bits = static_cast<uint16_t>(((static_cast<uint16_t>(group[6]) & 0x03U) << 7U) | (group[7] >> 1U));
-            im_bits = static_cast<uint16_t>(((static_cast<uint16_t>(group[7]) & 0x01U) << 8U) | group[8]);
-            break;
-    }
+  const uint8_t* group = payload + (sc >> 2U) * 9U;
+  uint16_t       re_bits;
+  uint16_t       im_bits;
+  switch (sc & 3U) {
+    case 0:
+      re_bits = static_cast<uint16_t>((static_cast<uint16_t>(group[0]) << 1U) | (group[1] >> 7U));
+      im_bits = static_cast<uint16_t>(((static_cast<uint16_t>(group[1]) & 0x7fU) << 2U) | (group[2] >> 6U));
+      break;
+    case 1:
+      re_bits = static_cast<uint16_t>(((static_cast<uint16_t>(group[2]) & 0x3fU) << 3U) | (group[3] >> 5U));
+      im_bits = static_cast<uint16_t>(((static_cast<uint16_t>(group[3]) & 0x1fU) << 4U) | (group[4] >> 4U));
+      break;
+    case 2:
+      re_bits = static_cast<uint16_t>(((static_cast<uint16_t>(group[4]) & 0x0fU) << 5U) | (group[5] >> 3U));
+      im_bits = static_cast<uint16_t>(((static_cast<uint16_t>(group[5]) & 0x07U) << 6U) | (group[6] >> 2U));
+      break;
+    default:
+      re_bits = static_cast<uint16_t>(((static_cast<uint16_t>(group[6]) & 0x03U) << 7U) | (group[7] >> 1U));
+      im_bits = static_cast<uint16_t>(((static_cast<uint16_t>(group[7]) & 0x01U) << 8U) | group[8]);
+      break;
+  }
 
-    int16_t re = sign_extend(re_bits, 9U);
-    int16_t im = sign_extend(im_bits, 9U);
+  int16_t re = sign_extend(re_bits, 9U);
+  int16_t im = sign_extend(im_bits, 9U);
 
-    float re_float = static_cast<float>(static_cast<int>(re) * scaler) / gain * iq_scaling;
-    float im_float = static_cast<float>(static_cast<int>(im) * scaler) / gain * iq_scaling;
-    return static_cast<uint32_t>(float_to_bf16(re_float)) |
-           (static_cast<uint32_t>(float_to_bf16(im_float)) << 16U);
+  float re_float = static_cast<float>(static_cast<int>(re) * scaler) / gain * iq_scaling;
+  float im_float = static_cast<float>(static_cast<int>(im) * scaler) / gain * iq_scaling;
+  return static_cast<uint32_t>(float_to_bf16(re_float)) | (static_cast<uint32_t>(float_to_bf16(im_float)) << 16U);
 }
 
 template <bool BFP>
@@ -2006,15 +1996,15 @@ __global__ void ofh_decompress_9b_re_kernel_t(uint32_t*      output,
                                               unsigned       prb_size,
                                               float          iq_scaling)
 {
-    unsigned index = blockIdx.x * blockDim.x + threadIdx.x;
-    unsigned total_re = nof_prbs * NOF_SUBCARRIERS_PER_RB;
-    if (index >= total_re) {
-        return;
-    }
+  unsigned index    = blockIdx.x * blockDim.x + threadIdx.x;
+  unsigned total_re = nof_prbs * NOF_SUBCARRIERS_PER_RB;
+  if (index >= total_re) {
+    return;
+  }
 
-    unsigned prb = index / NOF_SUBCARRIERS_PER_RB;
-    unsigned sc  = index - prb * NOF_SUBCARRIERS_PER_RB;
-    output[index] = decompress_9b_re<BFP>(input + prb * prb_size, sc, iq_scaling);
+  unsigned prb  = index / NOF_SUBCARRIERS_PER_RB;
+  unsigned sc   = index - prb * NOF_SUBCARRIERS_PER_RB;
+  output[index] = decompress_9b_re<BFP>(input + prb * prb_size, sc, iq_scaling);
 }
 
 template <bool BFP>
@@ -2031,21 +2021,21 @@ __global__ void ofh_decompress_9b_re_grid_ports_kernel_t(uint32_t*      output_g
                                                          unsigned       prb_size,
                                                          float          iq_scaling)
 {
-    unsigned index = blockIdx.x * blockDim.x + threadIdx.x;
-    unsigned total_re = nof_ports * nof_prbs * NOF_SUBCARRIERS_PER_RB;
-    if (index >= total_re) {
-        return;
-    }
+  unsigned index    = blockIdx.x * blockDim.x + threadIdx.x;
+  unsigned total_re = nof_ports * nof_prbs * NOF_SUBCARRIERS_PER_RB;
+  if (index >= total_re) {
+    return;
+  }
 
-    unsigned sc         = index % NOF_SUBCARRIERS_PER_RB;
-    unsigned prb_index  = index / NOF_SUBCARRIERS_PER_RB;
-    unsigned port_index = prb_index / nof_prbs;
-    unsigned prb        = prb_index - port_index * nof_prbs;
-    size_t   output_re  = (static_cast<size_t>(first_port + port_index) * nof_symbols + symbol) * nof_subc +
-                         (start_prb + prb) * NOF_SUBCARRIERS_PER_RB + sc;
-    const uint8_t* in_prb = input + static_cast<size_t>(port_index) * input_port_stride_bytes + prb * prb_size;
+  unsigned sc         = index % NOF_SUBCARRIERS_PER_RB;
+  unsigned prb_index  = index / NOF_SUBCARRIERS_PER_RB;
+  unsigned port_index = prb_index / nof_prbs;
+  unsigned prb        = prb_index - port_index * nof_prbs;
+  size_t   output_re  = (static_cast<size_t>(first_port + port_index) * nof_symbols + symbol) * nof_subc +
+                     (start_prb + prb) * NOF_SUBCARRIERS_PER_RB + sc;
+  const uint8_t* in_prb = input + static_cast<size_t>(port_index) * input_port_stride_bytes + prb * prb_size;
 
-    output_grid[output_re] = decompress_9b_re<BFP>(in_prb, sc, iq_scaling);
+  output_grid[output_re] = decompress_9b_re<BFP>(in_prb, sc, iq_scaling);
 }
 
 template <bool BFP>
@@ -2064,24 +2054,24 @@ __global__ void ofh_decompress_9b_re_grid_symbol_batch_kernel_t(uint32_t*      o
                                                                 unsigned       prb_size,
                                                                 float          iq_scaling)
 {
-    unsigned index = blockIdx.x * blockDim.x + threadIdx.x;
-    unsigned total_re = nof_symbols * nof_ports * nof_prbs * NOF_SUBCARRIERS_PER_RB;
-    if (index >= total_re) {
-        return;
-    }
+  unsigned index    = blockIdx.x * blockDim.x + threadIdx.x;
+  unsigned total_re = nof_symbols * nof_ports * nof_prbs * NOF_SUBCARRIERS_PER_RB;
+  if (index >= total_re) {
+    return;
+  }
 
-    unsigned sc         = index % NOF_SUBCARRIERS_PER_RB;
-    unsigned prb_linear = index / NOF_SUBCARRIERS_PER_RB;
-    unsigned prb        = prb_linear % nof_prbs;
-    unsigned port_index = (prb_linear / nof_prbs) % nof_ports;
-    unsigned symbol_idx = prb_linear / (nof_prbs * nof_ports);
-    unsigned symbol     = first_symbol + symbol_idx;
-    size_t   output_re  = (static_cast<size_t>(first_port + port_index) * nof_grid_symbols + symbol) * nof_subc +
-                         (start_prb + prb) * NOF_SUBCARRIERS_PER_RB + sc;
-    const uint8_t* in_prb = input + static_cast<size_t>(symbol_idx) * input_symbol_stride_bytes +
-                            static_cast<size_t>(port_index) * input_port_stride_bytes + prb * prb_size;
+  unsigned sc         = index % NOF_SUBCARRIERS_PER_RB;
+  unsigned prb_linear = index / NOF_SUBCARRIERS_PER_RB;
+  unsigned prb        = prb_linear % nof_prbs;
+  unsigned port_index = (prb_linear / nof_prbs) % nof_ports;
+  unsigned symbol_idx = prb_linear / (nof_prbs * nof_ports);
+  unsigned symbol     = first_symbol + symbol_idx;
+  size_t   output_re  = (static_cast<size_t>(first_port + port_index) * nof_grid_symbols + symbol) * nof_subc +
+                     (start_prb + prb) * NOF_SUBCARRIERS_PER_RB + sc;
+  const uint8_t* in_prb = input + static_cast<size_t>(symbol_idx) * input_symbol_stride_bytes +
+                          static_cast<size_t>(port_index) * input_port_stride_bytes + prb * prb_size;
 
-    output_grid[output_re] = decompress_9b_re<BFP>(in_prb, sc, iq_scaling);
+  output_grid[output_re] = decompress_9b_re<BFP>(in_prb, sc, iq_scaling);
 }
 
 /// Generic RE-parallel decompression for the widths without a dedicated helper (8, 10, 14 and
@@ -2089,39 +2079,38 @@ __global__ void ofh_decompress_9b_re_grid_symbol_batch_kernel_t(uint32_t*      o
 template <unsigned DATA_WIDTH, bool BFP>
 __device__ __forceinline__ uint16_t extract_prb_sample_bits(const uint8_t* payload, unsigned iq_index)
 {
-    if constexpr (DATA_WIDTH == 8U) {
-        return payload[iq_index];
-    }
-    if constexpr (DATA_WIDTH == 16U) {
-        return static_cast<uint16_t>((static_cast<uint16_t>(payload[2U * iq_index]) << 8U) |
-                                     payload[2U * iq_index + 1U]);
-    }
+  if constexpr (DATA_WIDTH == 8U) {
+    return payload[iq_index];
+  }
+  if constexpr (DATA_WIDTH == 16U) {
+    return static_cast<uint16_t>((static_cast<uint16_t>(payload[2U * iq_index]) << 8U) | payload[2U * iq_index + 1U]);
+  }
 
-    const unsigned bit_offset = iq_index * DATA_WIDTH;
-    const unsigned byte       = bit_offset >> 3U;
-    const unsigned shift      = bit_offset & 7U;
-    // The last sample of a PRB never needs a third byte; skip it so the read stays in bounds.
-    uint32_t window = (static_cast<uint32_t>(payload[byte]) << 16U) | (static_cast<uint32_t>(payload[byte + 1U]) << 8U);
-    if (shift + DATA_WIDTH > 16U) {
-        window |= payload[byte + 2U];
-    }
-    return static_cast<uint16_t>((window >> (24U - shift - DATA_WIDTH)) & ((1U << DATA_WIDTH) - 1U));
+  const unsigned bit_offset = iq_index * DATA_WIDTH;
+  const unsigned byte       = bit_offset >> 3U;
+  const unsigned shift      = bit_offset & 7U;
+  // The last sample of a PRB never needs a third byte; skip it so the read stays in bounds.
+  uint32_t window = (static_cast<uint32_t>(payload[byte]) << 16U) | (static_cast<uint32_t>(payload[byte + 1U]) << 8U);
+  if (shift + DATA_WIDTH > 16U) {
+    window |= payload[byte + 2U];
+  }
+  return static_cast<uint16_t>((window >> (24U - shift - DATA_WIDTH)) & ((1U << DATA_WIDTH) - 1U));
 }
 
 template <unsigned DATA_WIDTH, bool BFP>
 __device__ __forceinline__ uint32_t decompress_re_t(const uint8_t* in_prb, unsigned sc, float iq_scaling)
 {
-    const uint8_t* payload  = BFP ? in_prb + 1U : in_prb;
-    unsigned       exponent = BFP ? decode_bfp_exponent(in_prb[0]) : 0U;
-    float          gain     = static_cast<float>((1U << (BFP ? 15U : (DATA_WIDTH - 1U))) - 1U);
-    int            scaler   = 1 << exponent;
+  const uint8_t* payload  = BFP ? in_prb + 1U : in_prb;
+  unsigned       exponent = BFP ? decode_bfp_exponent(in_prb[0]) : 0U;
+  float          gain     = static_cast<float>((1U << (BFP ? 15U : (DATA_WIDTH - 1U))) - 1U);
+  int            scaler   = 1 << exponent;
 
-    int16_t re = sign_extend(extract_prb_sample_bits<DATA_WIDTH, BFP>(payload, 2U * sc), DATA_WIDTH);
-    int16_t im = sign_extend(extract_prb_sample_bits<DATA_WIDTH, BFP>(payload, 2U * sc + 1U), DATA_WIDTH);
+  int16_t re = sign_extend(extract_prb_sample_bits<DATA_WIDTH, BFP>(payload, 2U * sc), DATA_WIDTH);
+  int16_t im = sign_extend(extract_prb_sample_bits<DATA_WIDTH, BFP>(payload, 2U * sc + 1U), DATA_WIDTH);
 
-    float re_float = static_cast<float>(static_cast<int>(re) * scaler) / gain * iq_scaling;
-    float im_float = static_cast<float>(static_cast<int>(im) * scaler) / gain * iq_scaling;
-    return static_cast<uint32_t>(float_to_bf16(re_float)) | (static_cast<uint32_t>(float_to_bf16(im_float)) << 16U);
+  float re_float = static_cast<float>(static_cast<int>(re) * scaler) / gain * iq_scaling;
+  float im_float = static_cast<float>(static_cast<int>(im) * scaler) / gain * iq_scaling;
+  return static_cast<uint32_t>(float_to_bf16(re_float)) | (static_cast<uint32_t>(float_to_bf16(im_float)) << 16U);
 }
 
 template <unsigned DATA_WIDTH, bool BFP>
@@ -2131,15 +2120,15 @@ __global__ void ofh_decompress_re_kernel_t(uint32_t*      output,
                                            unsigned       prb_size,
                                            float          iq_scaling)
 {
-    unsigned index    = blockIdx.x * blockDim.x + threadIdx.x;
-    unsigned total_re = nof_prbs * NOF_SUBCARRIERS_PER_RB;
-    if (index >= total_re) {
-        return;
-    }
+  unsigned index    = blockIdx.x * blockDim.x + threadIdx.x;
+  unsigned total_re = nof_prbs * NOF_SUBCARRIERS_PER_RB;
+  if (index >= total_re) {
+    return;
+  }
 
-    unsigned prb = index / NOF_SUBCARRIERS_PER_RB;
-    unsigned sc  = index - prb * NOF_SUBCARRIERS_PER_RB;
-    output[index] = decompress_re_t<DATA_WIDTH, BFP>(input + prb * prb_size, sc, iq_scaling);
+  unsigned prb  = index / NOF_SUBCARRIERS_PER_RB;
+  unsigned sc   = index - prb * NOF_SUBCARRIERS_PER_RB;
+  output[index] = decompress_re_t<DATA_WIDTH, BFP>(input + prb * prb_size, sc, iq_scaling);
 }
 
 template <unsigned DATA_WIDTH, bool BFP>
@@ -2156,21 +2145,21 @@ __global__ void ofh_decompress_re_grid_ports_kernel_t(uint32_t*      output_grid
                                                       unsigned       prb_size,
                                                       float          iq_scaling)
 {
-    unsigned index    = blockIdx.x * blockDim.x + threadIdx.x;
-    unsigned total_re = nof_ports * nof_prbs * NOF_SUBCARRIERS_PER_RB;
-    if (index >= total_re) {
-        return;
-    }
+  unsigned index    = blockIdx.x * blockDim.x + threadIdx.x;
+  unsigned total_re = nof_ports * nof_prbs * NOF_SUBCARRIERS_PER_RB;
+  if (index >= total_re) {
+    return;
+  }
 
-    unsigned sc         = index % NOF_SUBCARRIERS_PER_RB;
-    unsigned prb_index  = index / NOF_SUBCARRIERS_PER_RB;
-    unsigned port_index = prb_index / nof_prbs;
-    unsigned prb        = prb_index - port_index * nof_prbs;
-    size_t   output_re  = (static_cast<size_t>(first_port + port_index) * nof_symbols + symbol) * nof_subc +
-                         (start_prb + prb) * NOF_SUBCARRIERS_PER_RB + sc;
-    const uint8_t* in_prb = input + static_cast<size_t>(port_index) * input_port_stride_bytes + prb * prb_size;
+  unsigned sc         = index % NOF_SUBCARRIERS_PER_RB;
+  unsigned prb_index  = index / NOF_SUBCARRIERS_PER_RB;
+  unsigned port_index = prb_index / nof_prbs;
+  unsigned prb        = prb_index - port_index * nof_prbs;
+  size_t   output_re  = (static_cast<size_t>(first_port + port_index) * nof_symbols + symbol) * nof_subc +
+                     (start_prb + prb) * NOF_SUBCARRIERS_PER_RB + sc;
+  const uint8_t* in_prb = input + static_cast<size_t>(port_index) * input_port_stride_bytes + prb * prb_size;
 
-    output_grid[output_re] = decompress_re_t<DATA_WIDTH, BFP>(in_prb, sc, iq_scaling);
+  output_grid[output_re] = decompress_re_t<DATA_WIDTH, BFP>(in_prb, sc, iq_scaling);
 }
 
 template <unsigned DATA_WIDTH, bool BFP>
@@ -2189,42 +2178,41 @@ __global__ void ofh_decompress_re_grid_symbol_batch_kernel_t(uint32_t*      outp
                                                              unsigned       prb_size,
                                                              float          iq_scaling)
 {
-    unsigned index    = blockIdx.x * blockDim.x + threadIdx.x;
-    unsigned total_re = nof_symbols * nof_ports * nof_prbs * NOF_SUBCARRIERS_PER_RB;
-    if (index >= total_re) {
-        return;
-    }
+  unsigned index    = blockIdx.x * blockDim.x + threadIdx.x;
+  unsigned total_re = nof_symbols * nof_ports * nof_prbs * NOF_SUBCARRIERS_PER_RB;
+  if (index >= total_re) {
+    return;
+  }
 
-    unsigned sc         = index % NOF_SUBCARRIERS_PER_RB;
-    unsigned prb_linear = index / NOF_SUBCARRIERS_PER_RB;
-    unsigned prb        = prb_linear % nof_prbs;
-    unsigned port_index = (prb_linear / nof_prbs) % nof_ports;
-    unsigned symbol_idx = prb_linear / (nof_prbs * nof_ports);
-    unsigned symbol     = first_symbol + symbol_idx;
-    size_t   output_re  = (static_cast<size_t>(first_port + port_index) * nof_grid_symbols + symbol) * nof_subc +
-                         (start_prb + prb) * NOF_SUBCARRIERS_PER_RB + sc;
-    const uint8_t* in_prb = input + static_cast<size_t>(symbol_idx) * input_symbol_stride_bytes +
-                            static_cast<size_t>(port_index) * input_port_stride_bytes + prb * prb_size;
+  unsigned sc         = index % NOF_SUBCARRIERS_PER_RB;
+  unsigned prb_linear = index / NOF_SUBCARRIERS_PER_RB;
+  unsigned prb        = prb_linear % nof_prbs;
+  unsigned port_index = (prb_linear / nof_prbs) % nof_ports;
+  unsigned symbol_idx = prb_linear / (nof_prbs * nof_ports);
+  unsigned symbol     = first_symbol + symbol_idx;
+  size_t   output_re  = (static_cast<size_t>(first_port + port_index) * nof_grid_symbols + symbol) * nof_subc +
+                     (start_prb + prb) * NOF_SUBCARRIERS_PER_RB + sc;
+  const uint8_t* in_prb = input + static_cast<size_t>(symbol_idx) * input_symbol_stride_bytes +
+                          static_cast<size_t>(port_index) * input_port_stride_bytes + prb * prb_size;
 
-    output_grid[output_re] = decompress_re_t<DATA_WIDTH, BFP>(in_prb, sc, iq_scaling);
+  output_grid[output_re] = decompress_re_t<DATA_WIDTH, BFP>(in_prb, sc, iq_scaling);
 }
 
 template <bool BFP>
 __device__ __forceinline__ uint32_t decompress_12b_re(const uint8_t* in_prb, unsigned sc, float iq_scaling)
 {
-    const uint8_t* payload  = BFP ? in_prb + 1U : in_prb;
-    unsigned       exponent = BFP ? decode_bfp_exponent(in_prb[0]) : 0U;
-    float          gain     = static_cast<float>((1U << (BFP ? 15U : 11U)) - 1U);
-    int            scaler   = 1 << exponent;
+  const uint8_t* payload  = BFP ? in_prb + 1U : in_prb;
+  unsigned       exponent = BFP ? decode_bfp_exponent(in_prb[0]) : 0U;
+  float          gain     = static_cast<float>((1U << (BFP ? 15U : 11U)) - 1U);
+  int            scaler   = 1 << exponent;
 
-    const uint8_t* group = payload + sc * 3U;
-    int16_t        re = sign_extend(static_cast<uint16_t>((static_cast<uint16_t>(group[0]) << 4U) | (group[1] >> 4U)), 12U);
-    int16_t        im = sign_extend(static_cast<uint16_t>(((static_cast<uint16_t>(group[1]) & 0x0fU) << 8U) | group[2]), 12U);
+  const uint8_t* group = payload + sc * 3U;
+  int16_t re = sign_extend(static_cast<uint16_t>((static_cast<uint16_t>(group[0]) << 4U) | (group[1] >> 4U)), 12U);
+  int16_t im = sign_extend(static_cast<uint16_t>(((static_cast<uint16_t>(group[1]) & 0x0fU) << 8U) | group[2]), 12U);
 
-    float re_float = static_cast<float>(static_cast<int>(re) * scaler) / gain * iq_scaling;
-    float im_float = static_cast<float>(static_cast<int>(im) * scaler) / gain * iq_scaling;
-    return static_cast<uint32_t>(float_to_bf16(re_float)) |
-           (static_cast<uint32_t>(float_to_bf16(im_float)) << 16U);
+  float re_float = static_cast<float>(static_cast<int>(re) * scaler) / gain * iq_scaling;
+  float im_float = static_cast<float>(static_cast<int>(im) * scaler) / gain * iq_scaling;
+  return static_cast<uint32_t>(float_to_bf16(re_float)) | (static_cast<uint32_t>(float_to_bf16(im_float)) << 16U);
 }
 
 template <bool BFP>
@@ -2234,15 +2222,15 @@ __global__ void ofh_decompress_12b_re_kernel_t(uint32_t*      output,
                                                unsigned       prb_size,
                                                float          iq_scaling)
 {
-    unsigned index = blockIdx.x * blockDim.x + threadIdx.x;
-    unsigned total_re = nof_prbs * NOF_SUBCARRIERS_PER_RB;
-    if (index >= total_re) {
-        return;
-    }
+  unsigned index    = blockIdx.x * blockDim.x + threadIdx.x;
+  unsigned total_re = nof_prbs * NOF_SUBCARRIERS_PER_RB;
+  if (index >= total_re) {
+    return;
+  }
 
-    unsigned prb = index / NOF_SUBCARRIERS_PER_RB;
-    unsigned sc  = index - prb * NOF_SUBCARRIERS_PER_RB;
-    output[index] = decompress_12b_re<BFP>(input + prb * prb_size, sc, iq_scaling);
+  unsigned prb  = index / NOF_SUBCARRIERS_PER_RB;
+  unsigned sc   = index - prb * NOF_SUBCARRIERS_PER_RB;
+  output[index] = decompress_12b_re<BFP>(input + prb * prb_size, sc, iq_scaling);
 }
 
 template <bool BFP>
@@ -2259,21 +2247,21 @@ __global__ void ofh_decompress_12b_re_grid_ports_kernel_t(uint32_t*      output_
                                                           unsigned       prb_size,
                                                           float          iq_scaling)
 {
-    unsigned index = blockIdx.x * blockDim.x + threadIdx.x;
-    unsigned total_re = nof_ports * nof_prbs * NOF_SUBCARRIERS_PER_RB;
-    if (index >= total_re) {
-        return;
-    }
+  unsigned index    = blockIdx.x * blockDim.x + threadIdx.x;
+  unsigned total_re = nof_ports * nof_prbs * NOF_SUBCARRIERS_PER_RB;
+  if (index >= total_re) {
+    return;
+  }
 
-    unsigned sc         = index % NOF_SUBCARRIERS_PER_RB;
-    unsigned prb_index  = index / NOF_SUBCARRIERS_PER_RB;
-    unsigned port_index = prb_index / nof_prbs;
-    unsigned prb        = prb_index - port_index * nof_prbs;
-    size_t   output_re  = (static_cast<size_t>(first_port + port_index) * nof_symbols + symbol) * nof_subc +
-                         (start_prb + prb) * NOF_SUBCARRIERS_PER_RB + sc;
-    const uint8_t* in_prb = input + static_cast<size_t>(port_index) * input_port_stride_bytes + prb * prb_size;
+  unsigned sc         = index % NOF_SUBCARRIERS_PER_RB;
+  unsigned prb_index  = index / NOF_SUBCARRIERS_PER_RB;
+  unsigned port_index = prb_index / nof_prbs;
+  unsigned prb        = prb_index - port_index * nof_prbs;
+  size_t   output_re  = (static_cast<size_t>(first_port + port_index) * nof_symbols + symbol) * nof_subc +
+                     (start_prb + prb) * NOF_SUBCARRIERS_PER_RB + sc;
+  const uint8_t* in_prb = input + static_cast<size_t>(port_index) * input_port_stride_bytes + prb * prb_size;
 
-    output_grid[output_re] = decompress_12b_re<BFP>(in_prb, sc, iq_scaling);
+  output_grid[output_re] = decompress_12b_re<BFP>(in_prb, sc, iq_scaling);
 }
 
 template <bool BFP>
@@ -2292,81 +2280,78 @@ __global__ void ofh_decompress_12b_re_grid_symbol_batch_kernel_t(uint32_t*      
                                                                  unsigned       prb_size,
                                                                  float          iq_scaling)
 {
-    unsigned index = blockIdx.x * blockDim.x + threadIdx.x;
-    unsigned total_re = nof_symbols * nof_ports * nof_prbs * NOF_SUBCARRIERS_PER_RB;
-    if (index >= total_re) {
-        return;
-    }
+  unsigned index    = blockIdx.x * blockDim.x + threadIdx.x;
+  unsigned total_re = nof_symbols * nof_ports * nof_prbs * NOF_SUBCARRIERS_PER_RB;
+  if (index >= total_re) {
+    return;
+  }
 
-    unsigned sc         = index % NOF_SUBCARRIERS_PER_RB;
-    unsigned prb_linear = index / NOF_SUBCARRIERS_PER_RB;
-    unsigned prb        = prb_linear % nof_prbs;
-    unsigned port_index = (prb_linear / nof_prbs) % nof_ports;
-    unsigned symbol_idx = prb_linear / (nof_prbs * nof_ports);
-    unsigned symbol     = first_symbol + symbol_idx;
-    size_t   output_re  = (static_cast<size_t>(first_port + port_index) * nof_grid_symbols + symbol) * nof_subc +
-                         (start_prb + prb) * NOF_SUBCARRIERS_PER_RB + sc;
-    const uint8_t* in_prb = input + static_cast<size_t>(symbol_idx) * input_symbol_stride_bytes +
-                            static_cast<size_t>(port_index) * input_port_stride_bytes + prb * prb_size;
+  unsigned sc         = index % NOF_SUBCARRIERS_PER_RB;
+  unsigned prb_linear = index / NOF_SUBCARRIERS_PER_RB;
+  unsigned prb        = prb_linear % nof_prbs;
+  unsigned port_index = (prb_linear / nof_prbs) % nof_ports;
+  unsigned symbol_idx = prb_linear / (nof_prbs * nof_ports);
+  unsigned symbol     = first_symbol + symbol_idx;
+  size_t   output_re  = (static_cast<size_t>(first_port + port_index) * nof_grid_symbols + symbol) * nof_subc +
+                     (start_prb + prb) * NOF_SUBCARRIERS_PER_RB + sc;
+  const uint8_t* in_prb = input + static_cast<size_t>(symbol_idx) * input_symbol_stride_bytes +
+                          static_cast<size_t>(port_index) * input_port_stride_bytes + prb * prb_size;
 
-    output_grid[output_re] = decompress_12b_re<BFP>(in_prb, sc, iq_scaling);
+  output_grid[output_re] = decompress_12b_re<BFP>(in_prb, sc, iq_scaling);
 }
 
 template <unsigned DATA_WIDTH, bool BFP>
 __device__ __forceinline__ void decompress_prb_t(uint32_t* out_prb, const uint8_t* in_prb, float iq_scaling)
 {
-    const uint8_t*  payload = in_prb;
-    unsigned        exponent = 0;
-    if constexpr (BFP) {
-        exponent = decode_bfp_exponent(in_prb[0]);
-        payload  = in_prb + 1;
-    }
+  const uint8_t* payload  = in_prb;
+  unsigned       exponent = 0;
+  if constexpr (BFP) {
+    exponent = decode_bfp_exponent(in_prb[0]);
+    payload  = in_prb + 1;
+  }
 
-    float gain = static_cast<float>((1U << (BFP ? 15U : (DATA_WIDTH - 1U))) - 1U);
-    int scaler = 1 << exponent;
+  float gain   = static_cast<float>((1U << (BFP ? 15U : (DATA_WIDTH - 1U))) - 1U);
+  int   scaler = 1 << exponent;
 
-    if constexpr (DATA_WIDTH == 16U) {
-        for (unsigned sc = 0; sc != NOF_SUBCARRIERS_PER_RB; ++sc) {
-            int16_t re = sign_extend(read_packed_prb_sample<DATA_WIDTH>(payload, 2U * sc), DATA_WIDTH);
-            int16_t im = sign_extend(read_packed_prb_sample<DATA_WIDTH>(payload, 2U * sc + 1U), DATA_WIDTH);
-
-            float re_float = static_cast<float>(static_cast<int>(re) * scaler) / gain * iq_scaling;
-            float im_float = static_cast<float>(static_cast<int>(im) * scaler) / gain * iq_scaling;
-            uint32_t packed = static_cast<uint32_t>(float_to_bf16(re_float)) |
-                              (static_cast<uint32_t>(float_to_bf16(im_float)) << 16U);
-            out_prb[sc] = packed;
-        }
-        return;
-    }
-
-    uint32_t acc      = 0;
-    unsigned acc_bits = 0;
-    unsigned in_idx   = 0;
+  if constexpr (DATA_WIDTH == 16U) {
     for (unsigned sc = 0; sc != NOF_SUBCARRIERS_PER_RB; ++sc) {
-        int16_t re = sign_extend(unpack_prb_sample_msb<DATA_WIDTH>(payload, in_idx, acc, acc_bits), DATA_WIDTH);
-        int16_t im = sign_extend(unpack_prb_sample_msb<DATA_WIDTH>(payload, in_idx, acc, acc_bits), DATA_WIDTH);
+      int16_t re = sign_extend(read_packed_prb_sample<DATA_WIDTH>(payload, 2U * sc), DATA_WIDTH);
+      int16_t im = sign_extend(read_packed_prb_sample<DATA_WIDTH>(payload, 2U * sc + 1U), DATA_WIDTH);
 
-        float re_float = static_cast<float>(static_cast<int>(re) * scaler) / gain * iq_scaling;
-        float im_float = static_cast<float>(static_cast<int>(im) * scaler) / gain * iq_scaling;
-        uint32_t packed = static_cast<uint32_t>(float_to_bf16(re_float)) |
-                          (static_cast<uint32_t>(float_to_bf16(im_float)) << 16U);
-        out_prb[sc] = packed;
+      float    re_float = static_cast<float>(static_cast<int>(re) * scaler) / gain * iq_scaling;
+      float    im_float = static_cast<float>(static_cast<int>(im) * scaler) / gain * iq_scaling;
+      uint32_t packed =
+          static_cast<uint32_t>(float_to_bf16(re_float)) | (static_cast<uint32_t>(float_to_bf16(im_float)) << 16U);
+      out_prb[sc] = packed;
     }
+    return;
+  }
+
+  uint32_t acc      = 0;
+  unsigned acc_bits = 0;
+  unsigned in_idx   = 0;
+  for (unsigned sc = 0; sc != NOF_SUBCARRIERS_PER_RB; ++sc) {
+    int16_t re = sign_extend(unpack_prb_sample_msb<DATA_WIDTH>(payload, in_idx, acc, acc_bits), DATA_WIDTH);
+    int16_t im = sign_extend(unpack_prb_sample_msb<DATA_WIDTH>(payload, in_idx, acc, acc_bits), DATA_WIDTH);
+
+    float    re_float = static_cast<float>(static_cast<int>(re) * scaler) / gain * iq_scaling;
+    float    im_float = static_cast<float>(static_cast<int>(im) * scaler) / gain * iq_scaling;
+    uint32_t packed =
+        static_cast<uint32_t>(float_to_bf16(re_float)) | (static_cast<uint32_t>(float_to_bf16(im_float)) << 16U);
+    out_prb[sc] = packed;
+  }
 }
 
 template <unsigned DATA_WIDTH, bool BFP>
-__global__ void ofh_decompress_kernel_t(uint32_t*      output,
-                                        const uint8_t* input,
-                                        unsigned       nof_prbs,
-                                        unsigned       prb_size,
-                                        float          iq_scaling)
+__global__ void
+ofh_decompress_kernel_t(uint32_t* output, const uint8_t* input, unsigned nof_prbs, unsigned prb_size, float iq_scaling)
 {
-    unsigned prb = blockIdx.x * blockDim.x + threadIdx.x;
-    if (prb >= nof_prbs) {
-        return;
-    }
+  unsigned prb = blockIdx.x * blockDim.x + threadIdx.x;
+  if (prb >= nof_prbs) {
+    return;
+  }
 
-    decompress_prb_t<DATA_WIDTH, BFP>(output + prb * NOF_SUBCARRIERS_PER_RB, input + prb * prb_size, iq_scaling);
+  decompress_prb_t<DATA_WIDTH, BFP>(output + prb * NOF_SUBCARRIERS_PER_RB, input + prb * prb_size, iq_scaling);
 }
 
 template <unsigned DATA_WIDTH, bool BFP>
@@ -2383,19 +2368,19 @@ __global__ void ofh_decompress_grid_ports_kernel_t(uint32_t*      output_grid,
                                                    unsigned       prb_size,
                                                    float          iq_scaling)
 {
-    unsigned index = blockIdx.x * blockDim.x + threadIdx.x;
-    unsigned total_prbs = nof_ports * nof_prbs;
-    if (index >= total_prbs) {
-        return;
-    }
+  unsigned index      = blockIdx.x * blockDim.x + threadIdx.x;
+  unsigned total_prbs = nof_ports * nof_prbs;
+  if (index >= total_prbs) {
+    return;
+  }
 
-    unsigned port_index = index / nof_prbs;
-    unsigned prb        = index - port_index * nof_prbs;
-    size_t   output_re  = (static_cast<size_t>(first_port + port_index) * nof_symbols + symbol) * nof_subc +
-                         (start_prb + prb) * NOF_SUBCARRIERS_PER_RB;
-    const uint8_t* in_prb = input + static_cast<size_t>(port_index) * input_port_stride_bytes + prb * prb_size;
+  unsigned port_index = index / nof_prbs;
+  unsigned prb        = index - port_index * nof_prbs;
+  size_t   output_re  = (static_cast<size_t>(first_port + port_index) * nof_symbols + symbol) * nof_subc +
+                     (start_prb + prb) * NOF_SUBCARRIERS_PER_RB;
+  const uint8_t* in_prb = input + static_cast<size_t>(port_index) * input_port_stride_bytes + prb * prb_size;
 
-    decompress_prb_t<DATA_WIDTH, BFP>(output_grid + output_re, in_prb, iq_scaling);
+  decompress_prb_t<DATA_WIDTH, BFP>(output_grid + output_re, in_prb, iq_scaling);
 }
 
 template <unsigned DATA_WIDTH, bool BFP>
@@ -2414,22 +2399,22 @@ __global__ void ofh_decompress_grid_symbol_batch_kernel_t(uint32_t*      output_
                                                           unsigned       prb_size,
                                                           float          iq_scaling)
 {
-    unsigned index = blockIdx.x * blockDim.x + threadIdx.x;
-    unsigned total_prbs = nof_symbols * nof_ports * nof_prbs;
-    if (index >= total_prbs) {
-        return;
-    }
+  unsigned index      = blockIdx.x * blockDim.x + threadIdx.x;
+  unsigned total_prbs = nof_symbols * nof_ports * nof_prbs;
+  if (index >= total_prbs) {
+    return;
+  }
 
-    unsigned prb        = index % nof_prbs;
-    unsigned port_index = (index / nof_prbs) % nof_ports;
-    unsigned symbol_idx = index / (nof_prbs * nof_ports);
-    unsigned symbol     = first_symbol + symbol_idx;
-    size_t   output_re  = (static_cast<size_t>(first_port + port_index) * nof_grid_symbols + symbol) * nof_subc +
-                         (start_prb + prb) * NOF_SUBCARRIERS_PER_RB;
-    const uint8_t* in_prb = input + static_cast<size_t>(symbol_idx) * input_symbol_stride_bytes +
-                            static_cast<size_t>(port_index) * input_port_stride_bytes + prb * prb_size;
+  unsigned prb        = index % nof_prbs;
+  unsigned port_index = (index / nof_prbs) % nof_ports;
+  unsigned symbol_idx = index / (nof_prbs * nof_ports);
+  unsigned symbol     = first_symbol + symbol_idx;
+  size_t   output_re  = (static_cast<size_t>(first_port + port_index) * nof_grid_symbols + symbol) * nof_subc +
+                     (start_prb + prb) * NOF_SUBCARRIERS_PER_RB;
+  const uint8_t* in_prb = input + static_cast<size_t>(symbol_idx) * input_symbol_stride_bytes +
+                          static_cast<size_t>(port_index) * input_port_stride_bytes + prb * prb_size;
 
-    decompress_prb_t<DATA_WIDTH, BFP>(output_grid + output_re, in_prb, iq_scaling);
+  decompress_prb_t<DATA_WIDTH, BFP>(output_grid + output_re, in_prb, iq_scaling);
 }
 
 __global__ void ofh_decompress_kernel(uint32_t*      output,
@@ -2440,129 +2425,128 @@ __global__ void ofh_decompress_kernel(uint32_t*      output,
                                       unsigned       prb_size,
                                       float          iq_scaling)
 {
-    unsigned prb = blockIdx.x * blockDim.x + threadIdx.x;
-    if (prb >= nof_prbs) {
-        return;
-    }
+  unsigned prb = blockIdx.x * blockDim.x + threadIdx.x;
+  if (prb >= nof_prbs) {
+    return;
+  }
 
-    uint32_t*       out_prb = output + prb * NOF_SUBCARRIERS_PER_RB;
-    const uint8_t*  in_prb  = input + prb * prb_size;
-    const uint8_t*  payload = in_prb;
-    unsigned        exponent = 0;
-    bool            is_bfp = compression_type == OCUDU_OFH_COMPRESSION_TYPE_BFP;
-    if (is_bfp) {
-        exponent = decode_bfp_exponent(in_prb[0]);
-        payload  = in_prb + 1;
-    }
+  uint32_t*      out_prb  = output + prb * NOF_SUBCARRIERS_PER_RB;
+  const uint8_t* in_prb   = input + prb * prb_size;
+  const uint8_t* payload  = in_prb;
+  unsigned       exponent = 0;
+  bool           is_bfp   = compression_type == OCUDU_OFH_COMPRESSION_TYPE_BFP;
+  if (is_bfp) {
+    exponent = decode_bfp_exponent(in_prb[0]);
+    payload  = in_prb + 1;
+  }
 
-    float gain = static_cast<float>((1U << (is_bfp ? 15U : (data_width - 1U))) - 1U);
-    int scaler = 1 << exponent;
+  float gain   = static_cast<float>((1U << (is_bfp ? 15U : (data_width - 1U))) - 1U);
+  int   scaler = 1 << exponent;
 
-    uint32_t acc      = 0;
-    unsigned acc_bits = 0;
-    unsigned in_idx   = 0;
-    for (unsigned sc = 0; sc != NOF_SUBCARRIERS_PER_RB; ++sc) {
-        int16_t re = sign_extend(unpack_prb_sample_msb_runtime(payload, in_idx, acc, acc_bits, data_width), data_width);
-        int16_t im = sign_extend(unpack_prb_sample_msb_runtime(payload, in_idx, acc, acc_bits, data_width), data_width);
+  uint32_t acc      = 0;
+  unsigned acc_bits = 0;
+  unsigned in_idx   = 0;
+  for (unsigned sc = 0; sc != NOF_SUBCARRIERS_PER_RB; ++sc) {
+    int16_t re = sign_extend(unpack_prb_sample_msb_runtime(payload, in_idx, acc, acc_bits, data_width), data_width);
+    int16_t im = sign_extend(unpack_prb_sample_msb_runtime(payload, in_idx, acc, acc_bits, data_width), data_width);
 
-        float re_float = static_cast<float>(static_cast<int>(re) * scaler) / gain * iq_scaling;
-        float im_float = static_cast<float>(static_cast<int>(im) * scaler) / gain * iq_scaling;
-        uint32_t packed = static_cast<uint32_t>(float_to_bf16(re_float)) |
-                          (static_cast<uint32_t>(float_to_bf16(im_float)) << 16U);
-        out_prb[sc] = packed;
-    }
+    float    re_float = static_cast<float>(static_cast<int>(re) * scaler) / gain * iq_scaling;
+    float    im_float = static_cast<float>(static_cast<int>(im) * scaler) / gain * iq_scaling;
+    uint32_t packed =
+        static_cast<uint32_t>(float_to_bf16(re_float)) | (static_cast<uint32_t>(float_to_bf16(im_float)) << 16U);
+    out_prb[sc] = packed;
+  }
 }
 
 template <bool BFP>
-static void launch_compress_width(const uint32_t* input,
-                                  uint8_t*        output,
-                                  unsigned        nof_prbs,
-                                  unsigned        data_width,
-                                  unsigned        prb_size,
+static void launch_compress_width(const uint32_t*                 input,
+                                  uint8_t*                        output,
+                                  unsigned                        nof_prbs,
+                                  unsigned                        data_width,
+                                  unsigned                        prb_size,
                                   ocudu_ofh_compression_scaling_t iq_scaling,
-                                  cudaStream_t    stream)
+                                  cudaStream_t                    stream)
 {
-    dim3 block(128);
-    dim3 grid((nof_prbs + block.x - 1U) / block.x);
-    dim3 warp_gen_block(COMPRESS_WARP_WARPS_PER_BLOCK * 32U);
-    dim3 warp_gen_grid((nof_prbs + COMPRESS_WARP_WARPS_PER_BLOCK - 1U) / COMPRESS_WARP_WARPS_PER_BLOCK);
-    switch (data_width) {
-        case 8:
-            if constexpr (BFP) {
-                ofh_compress_warp_kernel_t<8, BFP><<<warp_gen_grid, warp_gen_block, 0, stream>>>(
-                    input, output, nof_prbs, prb_size, iq_scaling);
-            } else {
-                ofh_compress_kernel_t<8, BFP><<<grid, block, 0, stream>>>(
-                    input, output, nof_prbs, prb_size, iq_scaling);
-            }
-            return;
-        case 9:
-        {
-            if constexpr (BFP) {
-                dim3 warp_block(COMPRESS_9B_WARPS_PER_BLOCK * 32U);
-                dim3 warp_grid((nof_prbs + COMPRESS_9B_WARPS_PER_BLOCK - 1U) / COMPRESS_9B_WARPS_PER_BLOCK);
-                ofh_compress_9b_warp_kernel_t<BFP><<<warp_grid, warp_block, 0, stream>>>(
-                    input, output, nof_prbs, prb_size, iq_scaling);
-            } else {
-                if (use_9b_none_group_compressor(nof_prbs)) {
-                    unsigned total_groups = nof_prbs * 3U;
-                    dim3     group_block(256);
-                    dim3     group_grid((total_groups + group_block.x - 1U) / group_block.x);
-                    ofh_compress_9b_none_group_kernel_t<<<group_grid, group_block, 0, stream>>>(
-                        input, output, nof_prbs, prb_size, iq_scaling);
-                } else {
-                    dim3 warp_block(COMPRESS_9B_WARPS_PER_BLOCK * 32U);
-                    dim3 warp_grid((nof_prbs + COMPRESS_9B_WARPS_PER_BLOCK - 1U) / COMPRESS_9B_WARPS_PER_BLOCK);
-                    ofh_compress_9b_warp_kernel_t<BFP><<<warp_grid, warp_block, 0, stream>>>(
-                        input, output, nof_prbs, prb_size, iq_scaling);
-                }
-            }
-            return;
+  dim3 block(128);
+  dim3 grid((nof_prbs + block.x - 1U) / block.x);
+  dim3 warp_gen_block(COMPRESS_WARP_WARPS_PER_BLOCK * 32U);
+  dim3 warp_gen_grid((nof_prbs + COMPRESS_WARP_WARPS_PER_BLOCK - 1U) / COMPRESS_WARP_WARPS_PER_BLOCK);
+  switch (data_width) {
+    case 8:
+      if constexpr (BFP) {
+        ofh_compress_warp_kernel_t<8, BFP>
+            <<<warp_gen_grid, warp_gen_block, 0, stream>>>(input, output, nof_prbs, prb_size, iq_scaling);
+      } else {
+        ofh_compress_kernel_t<8, BFP><<<grid, block, 0, stream>>>(input, output, nof_prbs, prb_size, iq_scaling);
+      }
+      return;
+    case 9: {
+      if constexpr (BFP) {
+        dim3 warp_block(COMPRESS_9B_WARPS_PER_BLOCK * 32U);
+        dim3 warp_grid((nof_prbs + COMPRESS_9B_WARPS_PER_BLOCK - 1U) / COMPRESS_9B_WARPS_PER_BLOCK);
+        ofh_compress_9b_warp_kernel_t<BFP>
+            <<<warp_grid, warp_block, 0, stream>>>(input, output, nof_prbs, prb_size, iq_scaling);
+      } else {
+        if (use_9b_none_group_compressor(nof_prbs)) {
+          unsigned total_groups = nof_prbs * 3U;
+          dim3     group_block(256);
+          dim3     group_grid((total_groups + group_block.x - 1U) / group_block.x);
+          ofh_compress_9b_none_group_kernel_t<<<group_grid, group_block, 0, stream>>>(
+              input, output, nof_prbs, prb_size, iq_scaling);
+        } else {
+          dim3 warp_block(COMPRESS_9B_WARPS_PER_BLOCK * 32U);
+          dim3 warp_grid((nof_prbs + COMPRESS_9B_WARPS_PER_BLOCK - 1U) / COMPRESS_9B_WARPS_PER_BLOCK);
+          ofh_compress_9b_warp_kernel_t<BFP>
+              <<<warp_grid, warp_block, 0, stream>>>(input, output, nof_prbs, prb_size, iq_scaling);
         }
-        case 10:
-            if constexpr (BFP) {
-                ofh_compress_warp_kernel_t<10, BFP><<<warp_gen_grid, warp_gen_block, 0, stream>>>(
-                    input, output, nof_prbs, prb_size, iq_scaling);
-            } else {
-                ofh_compress_kernel_t<10, BFP><<<grid, block, 0, stream>>>(
-                    input, output, nof_prbs, prb_size, iq_scaling);
-            }
-            return;
-        case 12:
-        {
-            if constexpr (BFP) {
-                dim3 warp_block(COMPRESS_12B_WARPS_PER_BLOCK * 32U);
-                dim3 warp_grid((nof_prbs + COMPRESS_12B_WARPS_PER_BLOCK - 1U) / COMPRESS_12B_WARPS_PER_BLOCK);
-                ofh_compress_12b_warp_kernel_t<BFP><<<warp_grid, warp_block, 0, stream>>>(
-                    input, output, nof_prbs, prb_size, iq_scaling);
-            } else {
-                ofh_compress_kernel_t<12, BFP><<<grid, block, 0, stream>>>(
-                    input, output, nof_prbs, prb_size, iq_scaling);
-            }
-            return;
-        }
-        case 14:
-            if constexpr (BFP) {
-                ofh_compress_warp_kernel_t<14, BFP><<<warp_gen_grid, warp_gen_block, 0, stream>>>(
-                    input, output, nof_prbs, prb_size, iq_scaling);
-            } else {
-                ofh_compress_none_warp_kernel_t<14><<<nof_prbs, 32, 0, stream>>>(
-                    input, output, nof_prbs, prb_size, iq_scaling);
-            }
-            return;
-        case 16:
-        {
-            dim3 re16_block(256);
-            dim3 re16_grid((nof_prbs * NOF_SUBCARRIERS_PER_RB + re16_block.x - 1U) / re16_block.x);
-            ofh_compress_16b_kernel_t<BFP><<<re16_grid, re16_block, 0, stream>>>(
-                input, output, nof_prbs, prb_size, iq_scaling);
-            return;
-        }
-        default:
-            ofh_compress_kernel<<<grid, block, 0, stream>>>(
-                input, output, BFP ? OCUDU_OFH_COMPRESSION_TYPE_BFP : OCUDU_OFH_COMPRESSION_TYPE_NONE, nof_prbs, data_width, prb_size, iq_scaling);
-            return;
+      }
+      return;
     }
+    case 10:
+      if constexpr (BFP) {
+        ofh_compress_warp_kernel_t<10, BFP>
+            <<<warp_gen_grid, warp_gen_block, 0, stream>>>(input, output, nof_prbs, prb_size, iq_scaling);
+      } else {
+        ofh_compress_kernel_t<10, BFP><<<grid, block, 0, stream>>>(input, output, nof_prbs, prb_size, iq_scaling);
+      }
+      return;
+    case 12: {
+      if constexpr (BFP) {
+        dim3 warp_block(COMPRESS_12B_WARPS_PER_BLOCK * 32U);
+        dim3 warp_grid((nof_prbs + COMPRESS_12B_WARPS_PER_BLOCK - 1U) / COMPRESS_12B_WARPS_PER_BLOCK);
+        ofh_compress_12b_warp_kernel_t<BFP>
+            <<<warp_grid, warp_block, 0, stream>>>(input, output, nof_prbs, prb_size, iq_scaling);
+      } else {
+        ofh_compress_kernel_t<12, BFP><<<grid, block, 0, stream>>>(input, output, nof_prbs, prb_size, iq_scaling);
+      }
+      return;
+    }
+    case 14:
+      if constexpr (BFP) {
+        ofh_compress_warp_kernel_t<14, BFP>
+            <<<warp_gen_grid, warp_gen_block, 0, stream>>>(input, output, nof_prbs, prb_size, iq_scaling);
+      } else {
+        ofh_compress_none_warp_kernel_t<14><<<nof_prbs, 32, 0, stream>>>(input, output, nof_prbs, prb_size, iq_scaling);
+      }
+      return;
+    case 16: {
+      dim3 re16_block(256);
+      dim3 re16_grid((nof_prbs * NOF_SUBCARRIERS_PER_RB + re16_block.x - 1U) / re16_block.x);
+      ofh_compress_16b_kernel_t<BFP>
+          <<<re16_grid, re16_block, 0, stream>>>(input, output, nof_prbs, prb_size, iq_scaling);
+      return;
+    }
+    default:
+      ofh_compress_kernel<<<grid, block, 0, stream>>>(input,
+                                                      output,
+                                                      BFP ? OCUDU_OFH_COMPRESSION_TYPE_BFP
+                                                          : OCUDU_OFH_COMPRESSION_TYPE_NONE,
+                                                      nof_prbs,
+                                                      data_width,
+                                                      prb_size,
+                                                      iq_scaling);
+      return;
+  }
 }
 
 template <bool BFP>
@@ -2574,89 +2558,93 @@ static void launch_decompress_width(uint32_t*      output,
                                     float          iq_scaling,
                                     cudaStream_t   stream)
 {
-    dim3 block(128);
-    dim3 grid((nof_prbs + block.x - 1U) / block.x);
-    dim3 re_gen_block(256);
-    dim3 re_gen_grid((nof_prbs * NOF_SUBCARRIERS_PER_RB + re_gen_block.x - 1U) / re_gen_block.x);
-    const bool use_re_parallel = nof_prbs >= DECOMPRESS_RE_PARALLEL_PRB_THRESHOLD;
-    switch (data_width) {
-        case 8:
-            if (use_re_parallel) {
-                ofh_decompress_re_kernel_t<8, BFP><<<re_gen_grid, re_gen_block, 0, stream>>>(
-                    output, input, nof_prbs, prb_size, iq_scaling);
-            } else {
-                ofh_decompress_kernel_t<8, BFP><<<grid, block, 0, stream>>>(output, input, nof_prbs, prb_size, iq_scaling);
-            }
-            return;
-        case 9:
-        {
-            if (nof_prbs >= DECOMPRESS_9B_RE_PARALLEL_PRB_THRESHOLD) {
-                dim3 re_block(256);
-                dim3 re_grid((nof_prbs * NOF_SUBCARRIERS_PER_RB + re_block.x - 1U) / re_block.x);
-                ofh_decompress_9b_re_kernel_t<BFP><<<re_grid, re_block, 0, stream>>>(
-                    output, input, nof_prbs, prb_size, iq_scaling);
-            } else {
-                ofh_decompress_kernel_t<9, BFP><<<grid, block, 0, stream>>>(output, input, nof_prbs, prb_size, iq_scaling);
-            }
-            return;
-        }
-        case 10:
-            if (use_re_parallel) {
-                ofh_decompress_re_kernel_t<10, BFP><<<re_gen_grid, re_gen_block, 0, stream>>>(
-                    output, input, nof_prbs, prb_size, iq_scaling);
-            } else {
-                ofh_decompress_kernel_t<10, BFP><<<grid, block, 0, stream>>>(output, input, nof_prbs, prb_size, iq_scaling);
-            }
-            return;
-        case 12:
-        {
-            if (nof_prbs >= DECOMPRESS_12B_RE_PARALLEL_PRB_THRESHOLD) {
-                dim3 re_block(256);
-                dim3 re_grid((nof_prbs * NOF_SUBCARRIERS_PER_RB + re_block.x - 1U) / re_block.x);
-                ofh_decompress_12b_re_kernel_t<BFP><<<re_grid, re_block, 0, stream>>>(
-                    output, input, nof_prbs, prb_size, iq_scaling);
-            } else {
-                ofh_decompress_kernel_t<12, BFP><<<grid, block, 0, stream>>>(output, input, nof_prbs, prb_size, iq_scaling);
-            }
-            return;
-        }
-        case 14:
-            if (use_re_parallel) {
-                ofh_decompress_re_kernel_t<14, BFP><<<re_gen_grid, re_gen_block, 0, stream>>>(
-                    output, input, nof_prbs, prb_size, iq_scaling);
-            } else {
-                ofh_decompress_kernel_t<14, BFP><<<grid, block, 0, stream>>>(output, input, nof_prbs, prb_size, iq_scaling);
-            }
-            return;
-        case 16:
-            if (use_re_parallel) {
-                ofh_decompress_re_kernel_t<16, BFP><<<re_gen_grid, re_gen_block, 0, stream>>>(
-                    output, input, nof_prbs, prb_size, iq_scaling);
-            } else {
-                ofh_decompress_kernel_t<16, BFP><<<grid, block, 0, stream>>>(output, input, nof_prbs, prb_size, iq_scaling);
-            }
-            return;
-        default:
-            ofh_decompress_kernel<<<grid, block, 0, stream>>>(
-                output, input, BFP ? OCUDU_OFH_COMPRESSION_TYPE_BFP : OCUDU_OFH_COMPRESSION_TYPE_NONE, nof_prbs, data_width, prb_size, iq_scaling);
-            return;
+  dim3       block(128);
+  dim3       grid((nof_prbs + block.x - 1U) / block.x);
+  dim3       re_gen_block(256);
+  dim3       re_gen_grid((nof_prbs * NOF_SUBCARRIERS_PER_RB + re_gen_block.x - 1U) / re_gen_block.x);
+  const bool use_re_parallel = nof_prbs >= DECOMPRESS_RE_PARALLEL_PRB_THRESHOLD;
+  switch (data_width) {
+    case 8:
+      if (use_re_parallel) {
+        ofh_decompress_re_kernel_t<8, BFP>
+            <<<re_gen_grid, re_gen_block, 0, stream>>>(output, input, nof_prbs, prb_size, iq_scaling);
+      } else {
+        ofh_decompress_kernel_t<8, BFP><<<grid, block, 0, stream>>>(output, input, nof_prbs, prb_size, iq_scaling);
+      }
+      return;
+    case 9: {
+      if (nof_prbs >= DECOMPRESS_9B_RE_PARALLEL_PRB_THRESHOLD) {
+        dim3 re_block(256);
+        dim3 re_grid((nof_prbs * NOF_SUBCARRIERS_PER_RB + re_block.x - 1U) / re_block.x);
+        ofh_decompress_9b_re_kernel_t<BFP>
+            <<<re_grid, re_block, 0, stream>>>(output, input, nof_prbs, prb_size, iq_scaling);
+      } else {
+        ofh_decompress_kernel_t<9, BFP><<<grid, block, 0, stream>>>(output, input, nof_prbs, prb_size, iq_scaling);
+      }
+      return;
     }
+    case 10:
+      if (use_re_parallel) {
+        ofh_decompress_re_kernel_t<10, BFP>
+            <<<re_gen_grid, re_gen_block, 0, stream>>>(output, input, nof_prbs, prb_size, iq_scaling);
+      } else {
+        ofh_decompress_kernel_t<10, BFP><<<grid, block, 0, stream>>>(output, input, nof_prbs, prb_size, iq_scaling);
+      }
+      return;
+    case 12: {
+      if (nof_prbs >= DECOMPRESS_12B_RE_PARALLEL_PRB_THRESHOLD) {
+        dim3 re_block(256);
+        dim3 re_grid((nof_prbs * NOF_SUBCARRIERS_PER_RB + re_block.x - 1U) / re_block.x);
+        ofh_decompress_12b_re_kernel_t<BFP>
+            <<<re_grid, re_block, 0, stream>>>(output, input, nof_prbs, prb_size, iq_scaling);
+      } else {
+        ofh_decompress_kernel_t<12, BFP><<<grid, block, 0, stream>>>(output, input, nof_prbs, prb_size, iq_scaling);
+      }
+      return;
+    }
+    case 14:
+      if (use_re_parallel) {
+        ofh_decompress_re_kernel_t<14, BFP>
+            <<<re_gen_grid, re_gen_block, 0, stream>>>(output, input, nof_prbs, prb_size, iq_scaling);
+      } else {
+        ofh_decompress_kernel_t<14, BFP><<<grid, block, 0, stream>>>(output, input, nof_prbs, prb_size, iq_scaling);
+      }
+      return;
+    case 16:
+      if (use_re_parallel) {
+        ofh_decompress_re_kernel_t<16, BFP>
+            <<<re_gen_grid, re_gen_block, 0, stream>>>(output, input, nof_prbs, prb_size, iq_scaling);
+      } else {
+        ofh_decompress_kernel_t<16, BFP><<<grid, block, 0, stream>>>(output, input, nof_prbs, prb_size, iq_scaling);
+      }
+      return;
+    default:
+      ofh_decompress_kernel<<<grid, block, 0, stream>>>(output,
+                                                        input,
+                                                        BFP ? OCUDU_OFH_COMPRESSION_TYPE_BFP
+                                                            : OCUDU_OFH_COMPRESSION_TYPE_NONE,
+                                                        nof_prbs,
+                                                        data_width,
+                                                        prb_size,
+                                                        iq_scaling);
+      return;
+  }
 }
 
-static void launch_compress(const uint32_t* input,
-                            uint8_t*        output,
-                            int             compression_type,
-                            unsigned        nof_prbs,
-                            unsigned        data_width,
-                            unsigned        prb_size,
+static void launch_compress(const uint32_t*                 input,
+                            uint8_t*                        output,
+                            int                             compression_type,
+                            unsigned                        nof_prbs,
+                            unsigned                        data_width,
+                            unsigned                        prb_size,
                             ocudu_ofh_compression_scaling_t iq_scaling,
-                            cudaStream_t    stream)
+                            cudaStream_t                    stream)
 {
-    if (compression_type == OCUDU_OFH_COMPRESSION_TYPE_BFP) {
-        launch_compress_width<true>(input, output, nof_prbs, data_width, prb_size, iq_scaling, stream);
-    } else {
-        launch_compress_width<false>(input, output, nof_prbs, data_width, prb_size, iq_scaling, stream);
-    }
+  if (compression_type == OCUDU_OFH_COMPRESSION_TYPE_BFP) {
+    launch_compress_width<true>(input, output, nof_prbs, data_width, prb_size, iq_scaling, stream);
+  } else {
+    launch_compress_width<false>(input, output, nof_prbs, data_width, prb_size, iq_scaling, stream);
+  }
 }
 
 static void launch_decompress(uint32_t*      output,
@@ -2668,28 +2656,28 @@ static void launch_decompress(uint32_t*      output,
                               float          iq_scaling,
                               cudaStream_t   stream)
 {
-    if (compression_type == OCUDU_OFH_COMPRESSION_TYPE_BFP) {
-        launch_decompress_width<true>(output, input, nof_prbs, data_width, prb_size, iq_scaling, stream);
-    } else {
-        launch_decompress_width<false>(output, input, nof_prbs, data_width, prb_size, iq_scaling, stream);
-    }
+  if (compression_type == OCUDU_OFH_COMPRESSION_TYPE_BFP) {
+    launch_decompress_width<true>(output, input, nof_prbs, data_width, prb_size, iq_scaling, stream);
+  } else {
+    launch_decompress_width<false>(output, input, nof_prbs, data_width, prb_size, iq_scaling, stream);
+  }
 }
 
 /// Kernel parameters of a batched decompression: the regions and the prefix sum of their PRB counts.
 struct ofh_decompress_regions_params {
-    ocudu_ofh_grid_region_t regions[OCUDU_OFH_MAX_GRID_REGIONS];
-    unsigned                first_prb[OCUDU_OFH_MAX_GRID_REGIONS + 1];
-    unsigned                nof_regions;
+  ocudu_ofh_grid_region_t regions[OCUDU_OFH_MAX_GRID_REGIONS];
+  unsigned                first_prb[OCUDU_OFH_MAX_GRID_REGIONS + 1];
+  unsigned                nof_regions;
 };
 
 /// Locates the region that holds PRB `index` of the batch (the regions are consecutive in first_prb order).
 __device__ __forceinline__ unsigned decompress_regions_find(const ofh_decompress_regions_params& params, unsigned index)
 {
-    unsigned region = 0;
-    while (index >= params.first_prb[region + 1]) {
-        ++region;
-    }
-    return region;
+  unsigned region = 0;
+  while (index >= params.first_prb[region + 1]) {
+    ++region;
+  }
+  return region;
 }
 
 /// One thread per PRB over every region of the batch (OCUDU_OFH_REGIONS_PRB_PARALLEL=1, A/B reference).
@@ -2701,22 +2689,22 @@ __global__ void ofh_decompress_regions_prb_kernel_t(uint32_t*                   
                                                     unsigned                            prb_size,
                                                     float                               iq_scaling)
 {
-    unsigned index = blockIdx.x * blockDim.x + threadIdx.x;
-    if (index >= params.first_prb[params.nof_regions]) {
-        return;
-    }
-    const unsigned                 region = decompress_regions_find(params, index);
-    const ocudu_ofh_grid_region_t& r      = params.regions[region];
-    const unsigned                 prb    = index - params.first_prb[region];
-    const size_t                   dst    = r.grid_offset_re + prb * NOF_SUBCARRIERS_PER_RB;
-    decompress_prb_t<DATA_WIDTH, BFP>(
-        output_grid + dst, input + r.input_offset + static_cast<size_t>(prb) * prb_size, iq_scaling);
-    if (mirror_grid != nullptr) {
+  unsigned index = blockIdx.x * blockDim.x + threadIdx.x;
+  if (index >= params.first_prb[params.nof_regions]) {
+    return;
+  }
+  const unsigned                 region = decompress_regions_find(params, index);
+  const ocudu_ofh_grid_region_t& r      = params.regions[region];
+  const unsigned                 prb    = index - params.first_prb[region];
+  const size_t                   dst    = r.grid_offset_re + prb * NOF_SUBCARRIERS_PER_RB;
+  decompress_prb_t<DATA_WIDTH, BFP>(
+      output_grid + dst, input + r.input_offset + static_cast<size_t>(prb) * prb_size, iq_scaling);
+  if (mirror_grid != nullptr) {
 #pragma unroll
-        for (unsigned sc = 0; sc != NOF_SUBCARRIERS_PER_RB; ++sc) {
-            mirror_grid[dst + sc] = output_grid[dst + sc];
-        }
+    for (unsigned sc = 0; sc != NOF_SUBCARRIERS_PER_RB; ++sc) {
+      mirror_grid[dst + sc] = output_grid[dst + sc];
     }
+  }
 }
 
 /// One thread per RE over every region of the batch: the lanes of a PRB decode its twelve REs side by side with
@@ -2729,30 +2717,30 @@ __global__ void ofh_decompress_regions_re_kernel_t(uint32_t*                    
                                                    unsigned                            prb_size,
                                                    float                               iq_scaling)
 {
-    unsigned index = blockIdx.x * blockDim.x + threadIdx.x;
-    if (index >= params.first_prb[params.nof_regions] * NOF_SUBCARRIERS_PER_RB) {
-        return;
-    }
-    const unsigned sc        = index % NOF_SUBCARRIERS_PER_RB;
-    const unsigned prb_index = index / NOF_SUBCARRIERS_PER_RB;
-    const unsigned region    = decompress_regions_find(params, prb_index);
+  unsigned index = blockIdx.x * blockDim.x + threadIdx.x;
+  if (index >= params.first_prb[params.nof_regions] * NOF_SUBCARRIERS_PER_RB) {
+    return;
+  }
+  const unsigned sc        = index % NOF_SUBCARRIERS_PER_RB;
+  const unsigned prb_index = index / NOF_SUBCARRIERS_PER_RB;
+  const unsigned region    = decompress_regions_find(params, prb_index);
 
-    const ocudu_ofh_grid_region_t& r      = params.regions[region];
-    const unsigned                 prb    = prb_index - params.first_prb[region];
-    const uint8_t*                 in_prb = input + r.input_offset + static_cast<size_t>(prb) * prb_size;
-    uint32_t                       value;
-    if constexpr (DATA_WIDTH == 9U) {
-        value = decompress_9b_re<BFP>(in_prb, sc, iq_scaling);
-    } else if constexpr (DATA_WIDTH == 12U) {
-        value = decompress_12b_re<BFP>(in_prb, sc, iq_scaling);
-    } else {
-        value = decompress_re_t<DATA_WIDTH, BFP>(in_prb, sc, iq_scaling);
-    }
-    const size_t dst = r.grid_offset_re + prb * NOF_SUBCARRIERS_PER_RB + sc;
-    output_grid[dst] = value;
-    if (mirror_grid != nullptr) {
-        mirror_grid[dst] = value;
-    }
+  const ocudu_ofh_grid_region_t& r      = params.regions[region];
+  const unsigned                 prb    = prb_index - params.first_prb[region];
+  const uint8_t*                 in_prb = input + r.input_offset + static_cast<size_t>(prb) * prb_size;
+  uint32_t                       value;
+  if constexpr (DATA_WIDTH == 9U) {
+    value = decompress_9b_re<BFP>(in_prb, sc, iq_scaling);
+  } else if constexpr (DATA_WIDTH == 12U) {
+    value = decompress_12b_re<BFP>(in_prb, sc, iq_scaling);
+  } else {
+    value = decompress_re_t<DATA_WIDTH, BFP>(in_prb, sc, iq_scaling);
+  }
+  const size_t dst = r.grid_offset_re + prb * NOF_SUBCARRIERS_PER_RB + sc;
+  output_grid[dst] = value;
+  if (mirror_grid != nullptr) {
+    mirror_grid[dst] = value;
+  }
 }
 
 /// Launches the regions decompression of one data width: one thread per RE, or per PRB for the A/B reference.
@@ -2766,18 +2754,18 @@ static void launch_decompress_regions_kernel(uint32_t*                          
                                              float                                iq_scaling,
                                              cudaStream_t                         stream)
 {
-    const unsigned nof_prbs = params.first_prb[params.nof_regions];
-    if (prb_parallel) {
-        const dim3 block(128);
-        const dim3 grid((nof_prbs + block.x - 1U) / block.x);
-        ofh_decompress_regions_prb_kernel_t<DATA_WIDTH, BFP><<<grid, block, 0, stream>>>(
-            output_grid, mirror_grid, input, params, prb_size, iq_scaling);
-    } else {
-        const dim3 block(256);
-        const dim3 grid((nof_prbs * NOF_SUBCARRIERS_PER_RB + block.x - 1U) / block.x);
-        ofh_decompress_regions_re_kernel_t<DATA_WIDTH, BFP><<<grid, block, 0, stream>>>(
-            output_grid, mirror_grid, input, params, prb_size, iq_scaling);
-    }
+  const unsigned nof_prbs = params.first_prb[params.nof_regions];
+  if (prb_parallel) {
+    const dim3 block(128);
+    const dim3 grid((nof_prbs + block.x - 1U) / block.x);
+    ofh_decompress_regions_prb_kernel_t<DATA_WIDTH, BFP>
+        <<<grid, block, 0, stream>>>(output_grid, mirror_grid, input, params, prb_size, iq_scaling);
+  } else {
+    const dim3 block(256);
+    const dim3 grid((nof_prbs * NOF_SUBCARRIERS_PER_RB + block.x - 1U) / block.x);
+    ofh_decompress_regions_re_kernel_t<DATA_WIDTH, BFP>
+        <<<grid, block, 0, stream>>>(output_grid, mirror_grid, input, params, prb_size, iq_scaling);
+  }
 }
 
 template <bool BFP>
@@ -2790,38 +2778,38 @@ static bool launch_decompress_regions_width(uint32_t*                           
                                             float                                iq_scaling,
                                             cudaStream_t                         stream)
 {
-    static const bool prb_parallel = [] {
-        const char* v = std::getenv("OCUDU_OFH_REGIONS_PRB_PARALLEL");
-        return (v != nullptr) && (v[0] == '1');
-    }();
-    switch (data_width) {
-        case 8:
-            launch_decompress_regions_kernel<8, BFP>(
-                output_grid, mirror_grid, input, params, prb_size, prb_parallel, iq_scaling, stream);
-            return true;
-        case 9:
-            launch_decompress_regions_kernel<9, BFP>(
-                output_grid, mirror_grid, input, params, prb_size, prb_parallel, iq_scaling, stream);
-            return true;
-        case 10:
-            launch_decompress_regions_kernel<10, BFP>(
-                output_grid, mirror_grid, input, params, prb_size, prb_parallel, iq_scaling, stream);
-            return true;
-        case 12:
-            launch_decompress_regions_kernel<12, BFP>(
-                output_grid, mirror_grid, input, params, prb_size, prb_parallel, iq_scaling, stream);
-            return true;
-        case 14:
-            launch_decompress_regions_kernel<14, BFP>(
-                output_grid, mirror_grid, input, params, prb_size, prb_parallel, iq_scaling, stream);
-            return true;
-        case 16:
-            launch_decompress_regions_kernel<16, BFP>(
-                output_grid, mirror_grid, input, params, prb_size, prb_parallel, iq_scaling, stream);
-            return true;
-        default:
-            return false;
-    }
+  static const bool prb_parallel = [] {
+    const char* v = std::getenv("OCUDU_OFH_REGIONS_PRB_PARALLEL");
+    return (v != nullptr) && (v[0] == '1');
+  }();
+  switch (data_width) {
+    case 8:
+      launch_decompress_regions_kernel<8, BFP>(
+          output_grid, mirror_grid, input, params, prb_size, prb_parallel, iq_scaling, stream);
+      return true;
+    case 9:
+      launch_decompress_regions_kernel<9, BFP>(
+          output_grid, mirror_grid, input, params, prb_size, prb_parallel, iq_scaling, stream);
+      return true;
+    case 10:
+      launch_decompress_regions_kernel<10, BFP>(
+          output_grid, mirror_grid, input, params, prb_size, prb_parallel, iq_scaling, stream);
+      return true;
+    case 12:
+      launch_decompress_regions_kernel<12, BFP>(
+          output_grid, mirror_grid, input, params, prb_size, prb_parallel, iq_scaling, stream);
+      return true;
+    case 14:
+      launch_decompress_regions_kernel<14, BFP>(
+          output_grid, mirror_grid, input, params, prb_size, prb_parallel, iq_scaling, stream);
+      return true;
+    case 16:
+      launch_decompress_regions_kernel<16, BFP>(
+          output_grid, mirror_grid, input, params, prb_size, prb_parallel, iq_scaling, stream);
+      return true;
+    default:
+      return false;
+  }
 }
 
 /// Fused single-launch PRACH decompressor: decodes only the requested [input_start_re, input_start_re + nof_re)
@@ -2834,23 +2822,23 @@ __global__ void ofh_decompress_prach_re_kernel_t(uint32_t*      output_prach,
                                                  unsigned       prb_size,
                                                  float          iq_scaling)
 {
-    unsigned idx = blockIdx.x * blockDim.x + threadIdx.x;
-    if (idx >= nof_re) {
-        return;
-    }
-    const unsigned src_re = input_start_re + idx;
-    const unsigned prb    = src_re / NOF_SUBCARRIERS_PER_RB;
-    const unsigned sc     = src_re - prb * NOF_SUBCARRIERS_PER_RB;
-    const uint8_t* in_prb = input + static_cast<size_t>(prb) * prb_size;
-    uint32_t       value;
-    if constexpr (DATA_WIDTH == 9U) {
-        value = decompress_9b_re<BFP>(in_prb, sc, iq_scaling);
-    } else if constexpr (DATA_WIDTH == 12U) {
-        value = decompress_12b_re<BFP>(in_prb, sc, iq_scaling);
-    } else {
-        value = decompress_re_t<DATA_WIDTH, BFP>(in_prb, sc, iq_scaling);
-    }
-    output_prach[idx] = value;
+  unsigned idx = blockIdx.x * blockDim.x + threadIdx.x;
+  if (idx >= nof_re) {
+    return;
+  }
+  const unsigned src_re = input_start_re + idx;
+  const unsigned prb    = src_re / NOF_SUBCARRIERS_PER_RB;
+  const unsigned sc     = src_re - prb * NOF_SUBCARRIERS_PER_RB;
+  const uint8_t* in_prb = input + static_cast<size_t>(prb) * prb_size;
+  uint32_t       value;
+  if constexpr (DATA_WIDTH == 9U) {
+    value = decompress_9b_re<BFP>(in_prb, sc, iq_scaling);
+  } else if constexpr (DATA_WIDTH == 12U) {
+    value = decompress_12b_re<BFP>(in_prb, sc, iq_scaling);
+  } else {
+    value = decompress_re_t<DATA_WIDTH, BFP>(in_prb, sc, iq_scaling);
+  }
+  output_prach[idx] = value;
 }
 
 template <bool BFP>
@@ -2863,49 +2851,47 @@ static bool launch_decompress_prach_width(uint32_t*      output_prach,
                                           float          iq_scaling,
                                           cudaStream_t   stream)
 {
-    constexpr unsigned threads = 256U;
-    const dim3         block(threads);
-    const dim3         grid((nof_re + threads - 1U) / threads);
-    switch (data_width) {
-        case 8:
-            ofh_decompress_prach_re_kernel_t<8, BFP><<<grid, block, 0, stream>>>(
-                output_prach, input, input_start_re, nof_re, prb_size, iq_scaling);
-            return true;
-        case 9:
-            ofh_decompress_prach_re_kernel_t<9, BFP><<<grid, block, 0, stream>>>(
-                output_prach, input, input_start_re, nof_re, prb_size, iq_scaling);
-            return true;
-        case 10:
-            ofh_decompress_prach_re_kernel_t<10, BFP><<<grid, block, 0, stream>>>(
-                output_prach, input, input_start_re, nof_re, prb_size, iq_scaling);
-            return true;
-        case 12:
-            ofh_decompress_prach_re_kernel_t<12, BFP><<<grid, block, 0, stream>>>(
-                output_prach, input, input_start_re, nof_re, prb_size, iq_scaling);
-            return true;
-        case 14:
-            ofh_decompress_prach_re_kernel_t<14, BFP><<<grid, block, 0, stream>>>(
-                output_prach, input, input_start_re, nof_re, prb_size, iq_scaling);
-            return true;
-        case 16:
-            ofh_decompress_prach_re_kernel_t<16, BFP><<<grid, block, 0, stream>>>(
-                output_prach, input, input_start_re, nof_re, prb_size, iq_scaling);
-            return true;
-        default:
-            return false;
-    }
+  constexpr unsigned threads = 256U;
+  const dim3         block(threads);
+  const dim3         grid((nof_re + threads - 1U) / threads);
+  switch (data_width) {
+    case 8:
+      ofh_decompress_prach_re_kernel_t<8, BFP>
+          <<<grid, block, 0, stream>>>(output_prach, input, input_start_re, nof_re, prb_size, iq_scaling);
+      return true;
+    case 9:
+      ofh_decompress_prach_re_kernel_t<9, BFP>
+          <<<grid, block, 0, stream>>>(output_prach, input, input_start_re, nof_re, prb_size, iq_scaling);
+      return true;
+    case 10:
+      ofh_decompress_prach_re_kernel_t<10, BFP>
+          <<<grid, block, 0, stream>>>(output_prach, input, input_start_re, nof_re, prb_size, iq_scaling);
+      return true;
+    case 12:
+      ofh_decompress_prach_re_kernel_t<12, BFP>
+          <<<grid, block, 0, stream>>>(output_prach, input, input_start_re, nof_re, prb_size, iq_scaling);
+      return true;
+    case 14:
+      ofh_decompress_prach_re_kernel_t<14, BFP>
+          <<<grid, block, 0, stream>>>(output_prach, input, input_start_re, nof_re, prb_size, iq_scaling);
+      return true;
+    case 16:
+      ofh_decompress_prach_re_kernel_t<16, BFP>
+          <<<grid, block, 0, stream>>>(output_prach, input, input_start_re, nof_re, prb_size, iq_scaling);
+      return true;
+    default:
+      return false;
+  }
 }
 
-__global__ void copy_decompressed_re_kernel(uint32_t*       output,
-                                            const uint32_t* input,
-                                            unsigned        input_start_re,
-                                            unsigned        nof_re)
+__global__ void
+copy_decompressed_re_kernel(uint32_t* output, const uint32_t* input, unsigned input_start_re, unsigned nof_re)
 {
-    unsigned idx = blockIdx.x * blockDim.x + threadIdx.x;
-    if (idx >= nof_re) {
-        return;
-    }
-    output[idx] = input[input_start_re + idx];
+  unsigned idx = blockIdx.x * blockDim.x + threadIdx.x;
+  if (idx >= nof_re) {
+    return;
+  }
+  output[idx] = input[input_start_re + idx];
 }
 
 static void launch_copy_decompressed_re(uint32_t*       output,
@@ -2914,122 +2900,71 @@ static void launch_copy_decompressed_re(uint32_t*       output,
                                         unsigned        nof_re,
                                         cudaStream_t    stream)
 {
-    if (nof_re == 0U) {
-        return;
-    }
-    constexpr unsigned threads = 256;
-    unsigned           blocks  = (nof_re + threads - 1U) / threads;
-    copy_decompressed_re_kernel<<<blocks, threads, 0, stream>>>(output, input, input_start_re, nof_re);
+  if (nof_re == 0U) {
+    return;
+  }
+  constexpr unsigned threads = 256;
+  unsigned           blocks  = (nof_re + threads - 1U) / threads;
+  copy_decompressed_re_kernel<<<blocks, threads, 0, stream>>>(output, input, input_start_re, nof_re);
 }
 
 template <bool BFP>
-static void launch_compress_ports_width(const uint32_t* input_grid,
-                                        uint8_t*        output,
-                                        unsigned        output_port_stride_bytes,
-                                        unsigned        nof_symbols,
-                                        unsigned        nof_subc,
-                                        unsigned        first_port,
-                                        unsigned        nof_ports,
-                                        unsigned        symbol,
-                                        unsigned        start_prb,
-                                        unsigned        nof_prbs,
-                                        unsigned        data_width,
-                                        unsigned        prb_size,
+static void launch_compress_ports_width(const uint32_t*                 input_grid,
+                                        uint8_t*                        output,
+                                        unsigned                        output_port_stride_bytes,
+                                        unsigned                        nof_symbols,
+                                        unsigned                        nof_subc,
+                                        unsigned                        first_port,
+                                        unsigned                        nof_ports,
+                                        unsigned                        symbol,
+                                        unsigned                        start_prb,
+                                        unsigned                        nof_prbs,
+                                        unsigned                        data_width,
+                                        unsigned                        prb_size,
                                         ocudu_ofh_compression_scaling_t iq_scaling,
-                                        cudaStream_t    stream)
+                                        cudaStream_t                    stream)
 {
-    unsigned total_prbs = nof_ports * nof_prbs;
-    dim3 block(128);
-    dim3 grid((total_prbs + block.x - 1U) / block.x);
-    dim3 warp_gen_block(COMPRESS_WARP_WARPS_PER_BLOCK * 32U);
-    dim3 warp_gen_grid((total_prbs + COMPRESS_WARP_WARPS_PER_BLOCK - 1U) / COMPRESS_WARP_WARPS_PER_BLOCK);
-    switch (data_width) {
-        case 8:
-            if constexpr (BFP) {
-                ofh_compress_warp_grid_ports_kernel_t<8, BFP><<<warp_gen_grid, warp_gen_block, 0, stream>>>(
-                    input_grid, output, output_port_stride_bytes, nof_symbols, nof_subc, first_port, nof_ports, symbol,
-                    start_prb, nof_prbs, prb_size, iq_scaling);
-            } else {
-                ofh_compress_grid_ports_kernel_t<8, BFP><<<grid, block, 0, stream>>>(
-                    input_grid, output, output_port_stride_bytes, nof_symbols, nof_subc, first_port, nof_ports, symbol,
-                    start_prb, nof_prbs, prb_size, iq_scaling);
-            }
-            return;
-        case 9:
-        {
-            if constexpr (BFP) {
-                dim3 warp_block(COMPRESS_9B_WARPS_PER_BLOCK * 32U);
-                dim3 warp_grid((total_prbs + COMPRESS_9B_WARPS_PER_BLOCK - 1U) / COMPRESS_9B_WARPS_PER_BLOCK);
-                ofh_compress_9b_warp_grid_ports_kernel_t<BFP><<<warp_grid, warp_block, 0, stream>>>(
-                    input_grid, output, output_port_stride_bytes, nof_symbols, nof_subc, first_port, nof_ports, symbol,
-                    start_prb, nof_prbs, prb_size, iq_scaling);
-            } else if (use_9b_none_group_compressor(total_prbs)) {
-                unsigned total_groups = total_prbs * 3U;
-                dim3     group_block(256);
-                dim3     group_grid((total_groups + group_block.x - 1U) / group_block.x);
-                ofh_compress_9b_none_group_grid_ports_kernel_t<<<group_grid, group_block, 0, stream>>>(
-                    input_grid, output, output_port_stride_bytes, nof_symbols, nof_subc, first_port, nof_ports, symbol,
-                    start_prb, nof_prbs, prb_size, iq_scaling);
-            } else {
-                dim3 warp_block(COMPRESS_9B_WARPS_PER_BLOCK * 32U);
-                dim3 warp_grid((total_prbs + COMPRESS_9B_WARPS_PER_BLOCK - 1U) / COMPRESS_9B_WARPS_PER_BLOCK);
-                ofh_compress_9b_warp_grid_ports_kernel_t<BFP><<<warp_grid, warp_block, 0, stream>>>(
-                    input_grid, output, output_port_stride_bytes, nof_symbols, nof_subc, first_port, nof_ports, symbol,
-                    start_prb, nof_prbs, prb_size, iq_scaling);
-            }
-            return;
-        }
-        case 10:
-            if constexpr (BFP) {
-                ofh_compress_warp_grid_ports_kernel_t<10, BFP><<<warp_gen_grid, warp_gen_block, 0, stream>>>(
-                    input_grid, output, output_port_stride_bytes, nof_symbols, nof_subc, first_port, nof_ports, symbol,
-                    start_prb, nof_prbs, prb_size, iq_scaling);
-            } else {
-                ofh_compress_grid_ports_kernel_t<10, BFP><<<grid, block, 0, stream>>>(
-                    input_grid, output, output_port_stride_bytes, nof_symbols, nof_subc, first_port, nof_ports, symbol,
-                    start_prb, nof_prbs, prb_size, iq_scaling);
-            }
-            return;
-        case 12:
-        {
-            if constexpr (BFP) {
-                dim3 warp_block(COMPRESS_12B_WARPS_PER_BLOCK * 32U);
-                dim3 warp_grid((total_prbs + COMPRESS_12B_WARPS_PER_BLOCK - 1U) / COMPRESS_12B_WARPS_PER_BLOCK);
-                ofh_compress_12b_warp_grid_ports_kernel_t<BFP><<<warp_grid, warp_block, 0, stream>>>(
-                    input_grid, output, output_port_stride_bytes, nof_symbols, nof_subc, first_port, nof_ports, symbol,
-                    start_prb, nof_prbs, prb_size, iq_scaling);
-            } else {
-                ofh_compress_grid_ports_kernel_t<12, BFP><<<grid, block, 0, stream>>>(
-                    input_grid, output, output_port_stride_bytes, nof_symbols, nof_subc, first_port, nof_ports, symbol,
-                    start_prb, nof_prbs, prb_size, iq_scaling);
-            }
-            return;
-        }
-        case 14:
-            if constexpr (BFP) {
-                ofh_compress_warp_grid_ports_kernel_t<14, BFP><<<warp_gen_grid, warp_gen_block, 0, stream>>>(
-                    input_grid, output, output_port_stride_bytes, nof_symbols, nof_subc, first_port, nof_ports, symbol,
-                    start_prb, nof_prbs, prb_size, iq_scaling);
-            } else {
-                ofh_compress_none_warp_grid_ports_kernel_t<14><<<total_prbs, 32, 0, stream>>>(input_grid,
-                                                                                              output,
-                                                                                              output_port_stride_bytes,
-                                                                                              nof_symbols,
-                                                                                              nof_subc,
-                                                                                              first_port,
-                                                                                              nof_ports,
-                                                                                              symbol,
-                                                                                              start_prb,
-                                                                                              nof_prbs,
-                                                                                              prb_size,
-                                                                                              iq_scaling);
-            }
-            return;
-        case 16:
-        {
-            dim3 re16_block(256);
-            dim3 re16_grid((total_prbs * NOF_SUBCARRIERS_PER_RB + re16_block.x - 1U) / re16_block.x);
-            ofh_compress_16b_grid_ports_kernel_t<BFP><<<re16_grid, re16_block, 0, stream>>>(input_grid,
+  unsigned total_prbs = nof_ports * nof_prbs;
+  dim3     block(128);
+  dim3     grid((total_prbs + block.x - 1U) / block.x);
+  dim3     warp_gen_block(COMPRESS_WARP_WARPS_PER_BLOCK * 32U);
+  dim3     warp_gen_grid((total_prbs + COMPRESS_WARP_WARPS_PER_BLOCK - 1U) / COMPRESS_WARP_WARPS_PER_BLOCK);
+  switch (data_width) {
+    case 8:
+      if constexpr (BFP) {
+        ofh_compress_warp_grid_ports_kernel_t<8, BFP>
+            <<<warp_gen_grid, warp_gen_block, 0, stream>>>(input_grid,
+                                                           output,
+                                                           output_port_stride_bytes,
+                                                           nof_symbols,
+                                                           nof_subc,
+                                                           first_port,
+                                                           nof_ports,
+                                                           symbol,
+                                                           start_prb,
+                                                           nof_prbs,
+                                                           prb_size,
+                                                           iq_scaling);
+      } else {
+        ofh_compress_grid_ports_kernel_t<8, BFP><<<grid, block, 0, stream>>>(input_grid,
+                                                                             output,
+                                                                             output_port_stride_bytes,
+                                                                             nof_symbols,
+                                                                             nof_subc,
+                                                                             first_port,
+                                                                             nof_ports,
+                                                                             symbol,
+                                                                             start_prb,
+                                                                             nof_prbs,
+                                                                             prb_size,
+                                                                             iq_scaling);
+      }
+      return;
+    case 9: {
+      if constexpr (BFP) {
+        dim3 warp_block(COMPRESS_9B_WARPS_PER_BLOCK * 32U);
+        dim3 warp_grid((total_prbs + COMPRESS_9B_WARPS_PER_BLOCK - 1U) / COMPRESS_9B_WARPS_PER_BLOCK);
+        ofh_compress_9b_warp_grid_ports_kernel_t<BFP><<<warp_grid, warp_block, 0, stream>>>(input_grid,
                                                                                             output,
                                                                                             output_port_stride_bytes,
                                                                                             nof_symbols,
@@ -3041,334 +2976,504 @@ static void launch_compress_ports_width(const uint32_t* input_grid,
                                                                                             nof_prbs,
                                                                                             prb_size,
                                                                                             iq_scaling);
-            return;
-        }
-        default:
-            return;
-    }
-}
-
-static void launch_compress_ports(const uint32_t* input_grid,
-                                  uint8_t*        output,
-                                  unsigned        output_port_stride_bytes,
-                                  int             compression_type,
-                                  unsigned        nof_symbols,
-                                  unsigned        nof_subc,
-                                  unsigned        first_port,
-                                  unsigned        nof_ports,
-                                  unsigned        symbol,
-                                  unsigned        start_prb,
-                                  unsigned        nof_prbs,
-                                  unsigned        data_width,
-                                  unsigned        prb_size,
-                                  ocudu_ofh_compression_scaling_t iq_scaling,
-                                  cudaStream_t    stream)
-{
-    if (compression_type == OCUDU_OFH_COMPRESSION_TYPE_BFP) {
-        launch_compress_ports_width<true>(input_grid,
-                                          output,
-                                          output_port_stride_bytes,
-                                          nof_symbols,
-                                          nof_subc,
-                                          first_port,
-                                          nof_ports,
-                                          symbol,
-                                          start_prb,
-                                          nof_prbs,
-                                          data_width,
-                                          prb_size,
-                                          iq_scaling,
-                                          stream);
-    } else {
-        launch_compress_ports_width<false>(input_grid,
-                                           output,
-                                           output_port_stride_bytes,
-                                           nof_symbols,
-                                           nof_subc,
-                                           first_port,
-                                           nof_ports,
-                                           symbol,
-                                           start_prb,
-                                           nof_prbs,
-                                           data_width,
-                                           prb_size,
-                                           iq_scaling,
-                                           stream);
-    }
-}
-
-template <bool BFP>
-static void launch_compress_symbol_batch_width(const uint32_t* input_grid,
-                                               uint8_t*        output,
-                                               unsigned        output_symbol_stride_bytes,
-                                               unsigned        output_port_stride_bytes,
-                                               unsigned        nof_grid_symbols,
-                                               unsigned        nof_subc,
-                                               unsigned        first_port,
-                                               unsigned        nof_ports,
-                                               unsigned        first_symbol,
-                                               unsigned        nof_symbols,
-                                               unsigned        start_prb,
-                                               unsigned        nof_prbs,
-                                               unsigned        data_width,
-                                               unsigned        prb_size,
-                                               ocudu_ofh_compression_scaling_t iq_scaling,
-                                               cudaStream_t    stream)
-{
-    unsigned total_prbs = nof_symbols * nof_ports * nof_prbs;
-    dim3 block(128);
-    dim3 grid((total_prbs + block.x - 1U) / block.x);
-    dim3 warp_gen_block(COMPRESS_WARP_WARPS_PER_BLOCK * 32U);
-    dim3 warp_gen_grid((total_prbs + COMPRESS_WARP_WARPS_PER_BLOCK - 1U) / COMPRESS_WARP_WARPS_PER_BLOCK);
-    switch (data_width) {
-        case 8:
-            if constexpr (BFP) {
-                ofh_compress_warp_grid_symbol_batch_kernel_t<8, BFP><<<warp_gen_grid, warp_gen_block, 0, stream>>>(
-                    input_grid, output, output_symbol_stride_bytes, output_port_stride_bytes, nof_grid_symbols,
-                    nof_subc, first_port, nof_ports, first_symbol, nof_symbols, start_prb, nof_prbs, prb_size,
-                    iq_scaling);
-            } else {
-                ofh_compress_grid_symbol_batch_kernel_t<8, BFP><<<grid, block, 0, stream>>>(input_grid,
+      } else if (use_9b_none_group_compressor(total_prbs)) {
+        unsigned total_groups = total_prbs * 3U;
+        dim3     group_block(256);
+        dim3     group_grid((total_groups + group_block.x - 1U) / group_block.x);
+        ofh_compress_9b_none_group_grid_ports_kernel_t<<<group_grid, group_block, 0, stream>>>(input_grid,
+                                                                                               output,
+                                                                                               output_port_stride_bytes,
+                                                                                               nof_symbols,
+                                                                                               nof_subc,
+                                                                                               first_port,
+                                                                                               nof_ports,
+                                                                                               symbol,
+                                                                                               start_prb,
+                                                                                               nof_prbs,
+                                                                                               prb_size,
+                                                                                               iq_scaling);
+      } else {
+        dim3 warp_block(COMPRESS_9B_WARPS_PER_BLOCK * 32U);
+        dim3 warp_grid((total_prbs + COMPRESS_9B_WARPS_PER_BLOCK - 1U) / COMPRESS_9B_WARPS_PER_BLOCK);
+        ofh_compress_9b_warp_grid_ports_kernel_t<BFP><<<warp_grid, warp_block, 0, stream>>>(input_grid,
                                                                                             output,
-                                                                                            output_symbol_stride_bytes,
                                                                                             output_port_stride_bytes,
-                                                                                            nof_grid_symbols,
+                                                                                            nof_symbols,
                                                                                             nof_subc,
                                                                                             first_port,
                                                                                             nof_ports,
-                                                                                            first_symbol,
-                                                                                            nof_symbols,
+                                                                                            symbol,
                                                                                             start_prb,
                                                                                             nof_prbs,
                                                                                             prb_size,
                                                                                             iq_scaling);
-            }
-            return;
-        case 9:
-        {
-            if constexpr (BFP) {
-                dim3 warp_block(COMPRESS_9B_WARPS_PER_BLOCK * 32U);
-                dim3 warp_grid((total_prbs + COMPRESS_9B_WARPS_PER_BLOCK - 1U) / COMPRESS_9B_WARPS_PER_BLOCK);
-                ofh_compress_9b_warp_grid_symbol_batch_kernel_t<BFP><<<warp_grid, warp_block, 0, stream>>>(
-                    input_grid,
-                    output,
-                    output_symbol_stride_bytes,
-                    output_port_stride_bytes,
-                    nof_grid_symbols,
-                    nof_subc,
-                    first_port,
-                    nof_ports,
-                    first_symbol,
-                    nof_symbols,
-                    start_prb,
-                    nof_prbs,
-                    prb_size,
-                    iq_scaling);
-            } else if (use_9b_none_group_compressor(total_prbs)) {
-                unsigned total_groups = total_prbs * 3U;
-                dim3     group_block(256);
-                dim3     group_grid((total_groups + group_block.x - 1U) / group_block.x);
-                ofh_compress_9b_none_group_grid_symbol_batch_kernel_t<<<group_grid, group_block, 0, stream>>>(
-                    input_grid,
-                    output,
-                    output_symbol_stride_bytes,
-                    output_port_stride_bytes,
-                    nof_grid_symbols,
-                    nof_subc,
-                    first_port,
-                    nof_ports,
-                    first_symbol,
-                    nof_symbols,
-                    start_prb,
-                    nof_prbs,
-                    prb_size,
-                    iq_scaling);
-            } else {
-                dim3 warp_block(COMPRESS_9B_WARPS_PER_BLOCK * 32U);
-                dim3 warp_grid((total_prbs + COMPRESS_9B_WARPS_PER_BLOCK - 1U) / COMPRESS_9B_WARPS_PER_BLOCK);
-                ofh_compress_9b_warp_grid_symbol_batch_kernel_t<BFP><<<warp_grid, warp_block, 0, stream>>>(
-                    input_grid,
-                    output,
-                    output_symbol_stride_bytes,
-                    output_port_stride_bytes,
-                    nof_grid_symbols,
-                    nof_subc,
-                    first_port,
-                    nof_ports,
-                    first_symbol,
-                    nof_symbols,
-                    start_prb,
-                    nof_prbs,
-                    prb_size,
-                    iq_scaling);
-            }
-            return;
-        }
-        case 10:
-            if constexpr (BFP) {
-                ofh_compress_warp_grid_symbol_batch_kernel_t<10, BFP><<<warp_gen_grid, warp_gen_block, 0, stream>>>(
-                    input_grid, output, output_symbol_stride_bytes, output_port_stride_bytes, nof_grid_symbols,
-                    nof_subc, first_port, nof_ports, first_symbol, nof_symbols, start_prb, nof_prbs, prb_size,
-                    iq_scaling);
-            } else {
-                ofh_compress_grid_symbol_batch_kernel_t<10, BFP><<<grid, block, 0, stream>>>(input_grid,
-                                                                                             output,
-                                                                                             output_symbol_stride_bytes,
-                                                                                             output_port_stride_bytes,
-                                                                                             nof_grid_symbols,
-                                                                                             nof_subc,
-                                                                                             first_port,
-                                                                                             nof_ports,
-                                                                                             first_symbol,
-                                                                                             nof_symbols,
-                                                                                             start_prb,
-                                                                                             nof_prbs,
-                                                                                             prb_size,
-                                                                                             iq_scaling);
-            }
-            return;
-        case 12:
-        {
-            if constexpr (BFP) {
-                dim3 warp_block(COMPRESS_12B_WARPS_PER_BLOCK * 32U);
-                dim3 warp_grid((total_prbs + COMPRESS_12B_WARPS_PER_BLOCK - 1U) / COMPRESS_12B_WARPS_PER_BLOCK);
-                ofh_compress_12b_warp_grid_symbol_batch_kernel_t<BFP><<<warp_grid, warp_block, 0, stream>>>(
-                    input_grid,
-                    output,
-                    output_symbol_stride_bytes,
-                    output_port_stride_bytes,
-                    nof_grid_symbols,
-                    nof_subc,
-                    first_port,
-                    nof_ports,
-                    first_symbol,
-                    nof_symbols,
-                    start_prb,
-                    nof_prbs,
-                    prb_size,
-                    iq_scaling);
-            } else {
-                ofh_compress_grid_symbol_batch_kernel_t<12, BFP><<<grid, block, 0, stream>>>(input_grid,
-                                                                                             output,
-                                                                                             output_symbol_stride_bytes,
-                                                                                             output_port_stride_bytes,
-                                                                                             nof_grid_symbols,
-                                                                                             nof_subc,
-                                                                                             first_port,
-                                                                                             nof_ports,
-                                                                                             first_symbol,
-                                                                                             nof_symbols,
-                                                                                             start_prb,
-                                                                                             nof_prbs,
-                                                                                             prb_size,
-                                                                                             iq_scaling);
-            }
-            return;
-        }
-        case 14:
-            if constexpr (BFP) {
-                ofh_compress_warp_grid_symbol_batch_kernel_t<14, BFP><<<warp_gen_grid, warp_gen_block, 0, stream>>>(
-                    input_grid, output, output_symbol_stride_bytes, output_port_stride_bytes, nof_grid_symbols,
-                    nof_subc, first_port, nof_ports, first_symbol, nof_symbols, start_prb, nof_prbs, prb_size,
-                    iq_scaling);
-                return;
-            } else {
-                ofh_compress_none_warp_grid_symbol_batch_kernel_t<14><<<total_prbs, 32, 0, stream>>>(input_grid,
-                                                                                                     output,
-                                                                                                     output_symbol_stride_bytes,
-                                                                                                     output_port_stride_bytes,
-                                                                                                     nof_grid_symbols,
-                                                                                                     nof_subc,
-                                                                                                     first_port,
-                                                                                                     nof_ports,
-                                                                                                     first_symbol,
-                                                                                                     nof_symbols,
-                                                                                                     start_prb,
-                                                                                                     nof_prbs,
-                                                                                                     prb_size,
-                                                                                                     iq_scaling);
-                return;
-            }
-            return;
-        case 16:
-        {
-            dim3 re16_block(256);
-            dim3 re16_grid((total_prbs * NOF_SUBCARRIERS_PER_RB + re16_block.x - 1U) / re16_block.x);
-            ofh_compress_16b_grid_symbol_batch_kernel_t<BFP><<<re16_grid, re16_block, 0, stream>>>(
-                input_grid,
-                output,
-                output_symbol_stride_bytes,
-                output_port_stride_bytes,
-                nof_grid_symbols,
-                nof_subc,
-                first_port,
-                nof_ports,
-                first_symbol,
-                nof_symbols,
-                start_prb,
-                nof_prbs,
-                prb_size,
-                iq_scaling);
-            return;
-        }
-        default:
-            return;
+      }
+      return;
     }
+    case 10:
+      if constexpr (BFP) {
+        ofh_compress_warp_grid_ports_kernel_t<10, BFP>
+            <<<warp_gen_grid, warp_gen_block, 0, stream>>>(input_grid,
+                                                           output,
+                                                           output_port_stride_bytes,
+                                                           nof_symbols,
+                                                           nof_subc,
+                                                           first_port,
+                                                           nof_ports,
+                                                           symbol,
+                                                           start_prb,
+                                                           nof_prbs,
+                                                           prb_size,
+                                                           iq_scaling);
+      } else {
+        ofh_compress_grid_ports_kernel_t<10, BFP><<<grid, block, 0, stream>>>(input_grid,
+                                                                              output,
+                                                                              output_port_stride_bytes,
+                                                                              nof_symbols,
+                                                                              nof_subc,
+                                                                              first_port,
+                                                                              nof_ports,
+                                                                              symbol,
+                                                                              start_prb,
+                                                                              nof_prbs,
+                                                                              prb_size,
+                                                                              iq_scaling);
+      }
+      return;
+    case 12: {
+      if constexpr (BFP) {
+        dim3 warp_block(COMPRESS_12B_WARPS_PER_BLOCK * 32U);
+        dim3 warp_grid((total_prbs + COMPRESS_12B_WARPS_PER_BLOCK - 1U) / COMPRESS_12B_WARPS_PER_BLOCK);
+        ofh_compress_12b_warp_grid_ports_kernel_t<BFP><<<warp_grid, warp_block, 0, stream>>>(input_grid,
+                                                                                             output,
+                                                                                             output_port_stride_bytes,
+                                                                                             nof_symbols,
+                                                                                             nof_subc,
+                                                                                             first_port,
+                                                                                             nof_ports,
+                                                                                             symbol,
+                                                                                             start_prb,
+                                                                                             nof_prbs,
+                                                                                             prb_size,
+                                                                                             iq_scaling);
+      } else {
+        ofh_compress_grid_ports_kernel_t<12, BFP><<<grid, block, 0, stream>>>(input_grid,
+                                                                              output,
+                                                                              output_port_stride_bytes,
+                                                                              nof_symbols,
+                                                                              nof_subc,
+                                                                              first_port,
+                                                                              nof_ports,
+                                                                              symbol,
+                                                                              start_prb,
+                                                                              nof_prbs,
+                                                                              prb_size,
+                                                                              iq_scaling);
+      }
+      return;
+    }
+    case 14:
+      if constexpr (BFP) {
+        ofh_compress_warp_grid_ports_kernel_t<14, BFP>
+            <<<warp_gen_grid, warp_gen_block, 0, stream>>>(input_grid,
+                                                           output,
+                                                           output_port_stride_bytes,
+                                                           nof_symbols,
+                                                           nof_subc,
+                                                           first_port,
+                                                           nof_ports,
+                                                           symbol,
+                                                           start_prb,
+                                                           nof_prbs,
+                                                           prb_size,
+                                                           iq_scaling);
+      } else {
+        ofh_compress_none_warp_grid_ports_kernel_t<14><<<total_prbs, 32, 0, stream>>>(input_grid,
+                                                                                      output,
+                                                                                      output_port_stride_bytes,
+                                                                                      nof_symbols,
+                                                                                      nof_subc,
+                                                                                      first_port,
+                                                                                      nof_ports,
+                                                                                      symbol,
+                                                                                      start_prb,
+                                                                                      nof_prbs,
+                                                                                      prb_size,
+                                                                                      iq_scaling);
+      }
+      return;
+    case 16: {
+      dim3 re16_block(256);
+      dim3 re16_grid((total_prbs * NOF_SUBCARRIERS_PER_RB + re16_block.x - 1U) / re16_block.x);
+      ofh_compress_16b_grid_ports_kernel_t<BFP><<<re16_grid, re16_block, 0, stream>>>(input_grid,
+                                                                                      output,
+                                                                                      output_port_stride_bytes,
+                                                                                      nof_symbols,
+                                                                                      nof_subc,
+                                                                                      first_port,
+                                                                                      nof_ports,
+                                                                                      symbol,
+                                                                                      start_prb,
+                                                                                      nof_prbs,
+                                                                                      prb_size,
+                                                                                      iq_scaling);
+      return;
+    }
+    default:
+      return;
+  }
 }
 
-static void launch_compress_symbol_batch(const uint32_t* input_grid,
-                                         uint8_t*        output,
-                                         unsigned        output_symbol_stride_bytes,
-                                         unsigned        output_port_stride_bytes,
-                                         int             compression_type,
-                                         unsigned        nof_grid_symbols,
-                                         unsigned        nof_subc,
-                                         unsigned        first_port,
-                                         unsigned        nof_ports,
-                                         unsigned        first_symbol,
-                                         unsigned        nof_symbols,
-                                         unsigned        start_prb,
-                                         unsigned        nof_prbs,
-                                         unsigned        data_width,
-                                         unsigned        prb_size,
-                                         ocudu_ofh_compression_scaling_t iq_scaling,
-                                         cudaStream_t    stream)
+static void launch_compress_ports(const uint32_t*                 input_grid,
+                                  uint8_t*                        output,
+                                  unsigned                        output_port_stride_bytes,
+                                  int                             compression_type,
+                                  unsigned                        nof_symbols,
+                                  unsigned                        nof_subc,
+                                  unsigned                        first_port,
+                                  unsigned                        nof_ports,
+                                  unsigned                        symbol,
+                                  unsigned                        start_prb,
+                                  unsigned                        nof_prbs,
+                                  unsigned                        data_width,
+                                  unsigned                        prb_size,
+                                  ocudu_ofh_compression_scaling_t iq_scaling,
+                                  cudaStream_t                    stream)
 {
-    if (compression_type == OCUDU_OFH_COMPRESSION_TYPE_BFP) {
-        launch_compress_symbol_batch_width<true>(input_grid,
-                                                 output,
-                                                 output_symbol_stride_bytes,
-                                                 output_port_stride_bytes,
-                                                 nof_grid_symbols,
-                                                 nof_subc,
-                                                 first_port,
-                                                 nof_ports,
-                                                 first_symbol,
-                                                 nof_symbols,
-                                                 start_prb,
-                                                 nof_prbs,
-                                                 data_width,
-                                                 prb_size,
-                                                 iq_scaling,
-                                                 stream);
-    } else {
-        launch_compress_symbol_batch_width<false>(input_grid,
-                                                  output,
-                                                  output_symbol_stride_bytes,
-                                                  output_port_stride_bytes,
-                                                  nof_grid_symbols,
-                                                  nof_subc,
-                                                  first_port,
-                                                  nof_ports,
-                                                  first_symbol,
-                                                  nof_symbols,
-                                                  start_prb,
-                                                  nof_prbs,
-                                                  data_width,
-                                                  prb_size,
-                                                  iq_scaling,
-                                                  stream);
+  if (compression_type == OCUDU_OFH_COMPRESSION_TYPE_BFP) {
+    launch_compress_ports_width<true>(input_grid,
+                                      output,
+                                      output_port_stride_bytes,
+                                      nof_symbols,
+                                      nof_subc,
+                                      first_port,
+                                      nof_ports,
+                                      symbol,
+                                      start_prb,
+                                      nof_prbs,
+                                      data_width,
+                                      prb_size,
+                                      iq_scaling,
+                                      stream);
+  } else {
+    launch_compress_ports_width<false>(input_grid,
+                                       output,
+                                       output_port_stride_bytes,
+                                       nof_symbols,
+                                       nof_subc,
+                                       first_port,
+                                       nof_ports,
+                                       symbol,
+                                       start_prb,
+                                       nof_prbs,
+                                       data_width,
+                                       prb_size,
+                                       iq_scaling,
+                                       stream);
+  }
+}
+
+template <bool BFP>
+static void launch_compress_symbol_batch_width(const uint32_t*                 input_grid,
+                                               uint8_t*                        output,
+                                               unsigned                        output_symbol_stride_bytes,
+                                               unsigned                        output_port_stride_bytes,
+                                               unsigned                        nof_grid_symbols,
+                                               unsigned                        nof_subc,
+                                               unsigned                        first_port,
+                                               unsigned                        nof_ports,
+                                               unsigned                        first_symbol,
+                                               unsigned                        nof_symbols,
+                                               unsigned                        start_prb,
+                                               unsigned                        nof_prbs,
+                                               unsigned                        data_width,
+                                               unsigned                        prb_size,
+                                               ocudu_ofh_compression_scaling_t iq_scaling,
+                                               cudaStream_t                    stream)
+{
+  unsigned total_prbs = nof_symbols * nof_ports * nof_prbs;
+  dim3     block(128);
+  dim3     grid((total_prbs + block.x - 1U) / block.x);
+  dim3     warp_gen_block(COMPRESS_WARP_WARPS_PER_BLOCK * 32U);
+  dim3     warp_gen_grid((total_prbs + COMPRESS_WARP_WARPS_PER_BLOCK - 1U) / COMPRESS_WARP_WARPS_PER_BLOCK);
+  switch (data_width) {
+    case 8:
+      if constexpr (BFP) {
+        ofh_compress_warp_grid_symbol_batch_kernel_t<8, BFP>
+            <<<warp_gen_grid, warp_gen_block, 0, stream>>>(input_grid,
+                                                           output,
+                                                           output_symbol_stride_bytes,
+                                                           output_port_stride_bytes,
+                                                           nof_grid_symbols,
+                                                           nof_subc,
+                                                           first_port,
+                                                           nof_ports,
+                                                           first_symbol,
+                                                           nof_symbols,
+                                                           start_prb,
+                                                           nof_prbs,
+                                                           prb_size,
+                                                           iq_scaling);
+      } else {
+        ofh_compress_grid_symbol_batch_kernel_t<8, BFP><<<grid, block, 0, stream>>>(input_grid,
+                                                                                    output,
+                                                                                    output_symbol_stride_bytes,
+                                                                                    output_port_stride_bytes,
+                                                                                    nof_grid_symbols,
+                                                                                    nof_subc,
+                                                                                    first_port,
+                                                                                    nof_ports,
+                                                                                    first_symbol,
+                                                                                    nof_symbols,
+                                                                                    start_prb,
+                                                                                    nof_prbs,
+                                                                                    prb_size,
+                                                                                    iq_scaling);
+      }
+      return;
+    case 9: {
+      if constexpr (BFP) {
+        dim3 warp_block(COMPRESS_9B_WARPS_PER_BLOCK * 32U);
+        dim3 warp_grid((total_prbs + COMPRESS_9B_WARPS_PER_BLOCK - 1U) / COMPRESS_9B_WARPS_PER_BLOCK);
+        ofh_compress_9b_warp_grid_symbol_batch_kernel_t<BFP>
+            <<<warp_grid, warp_block, 0, stream>>>(input_grid,
+                                                   output,
+                                                   output_symbol_stride_bytes,
+                                                   output_port_stride_bytes,
+                                                   nof_grid_symbols,
+                                                   nof_subc,
+                                                   first_port,
+                                                   nof_ports,
+                                                   first_symbol,
+                                                   nof_symbols,
+                                                   start_prb,
+                                                   nof_prbs,
+                                                   prb_size,
+                                                   iq_scaling);
+      } else if (use_9b_none_group_compressor(total_prbs)) {
+        unsigned total_groups = total_prbs * 3U;
+        dim3     group_block(256);
+        dim3     group_grid((total_groups + group_block.x - 1U) / group_block.x);
+        ofh_compress_9b_none_group_grid_symbol_batch_kernel_t<<<group_grid, group_block, 0, stream>>>(
+            input_grid,
+            output,
+            output_symbol_stride_bytes,
+            output_port_stride_bytes,
+            nof_grid_symbols,
+            nof_subc,
+            first_port,
+            nof_ports,
+            first_symbol,
+            nof_symbols,
+            start_prb,
+            nof_prbs,
+            prb_size,
+            iq_scaling);
+      } else {
+        dim3 warp_block(COMPRESS_9B_WARPS_PER_BLOCK * 32U);
+        dim3 warp_grid((total_prbs + COMPRESS_9B_WARPS_PER_BLOCK - 1U) / COMPRESS_9B_WARPS_PER_BLOCK);
+        ofh_compress_9b_warp_grid_symbol_batch_kernel_t<BFP>
+            <<<warp_grid, warp_block, 0, stream>>>(input_grid,
+                                                   output,
+                                                   output_symbol_stride_bytes,
+                                                   output_port_stride_bytes,
+                                                   nof_grid_symbols,
+                                                   nof_subc,
+                                                   first_port,
+                                                   nof_ports,
+                                                   first_symbol,
+                                                   nof_symbols,
+                                                   start_prb,
+                                                   nof_prbs,
+                                                   prb_size,
+                                                   iq_scaling);
+      }
+      return;
     }
+    case 10:
+      if constexpr (BFP) {
+        ofh_compress_warp_grid_symbol_batch_kernel_t<10, BFP>
+            <<<warp_gen_grid, warp_gen_block, 0, stream>>>(input_grid,
+                                                           output,
+                                                           output_symbol_stride_bytes,
+                                                           output_port_stride_bytes,
+                                                           nof_grid_symbols,
+                                                           nof_subc,
+                                                           first_port,
+                                                           nof_ports,
+                                                           first_symbol,
+                                                           nof_symbols,
+                                                           start_prb,
+                                                           nof_prbs,
+                                                           prb_size,
+                                                           iq_scaling);
+      } else {
+        ofh_compress_grid_symbol_batch_kernel_t<10, BFP><<<grid, block, 0, stream>>>(input_grid,
+                                                                                     output,
+                                                                                     output_symbol_stride_bytes,
+                                                                                     output_port_stride_bytes,
+                                                                                     nof_grid_symbols,
+                                                                                     nof_subc,
+                                                                                     first_port,
+                                                                                     nof_ports,
+                                                                                     first_symbol,
+                                                                                     nof_symbols,
+                                                                                     start_prb,
+                                                                                     nof_prbs,
+                                                                                     prb_size,
+                                                                                     iq_scaling);
+      }
+      return;
+    case 12: {
+      if constexpr (BFP) {
+        dim3 warp_block(COMPRESS_12B_WARPS_PER_BLOCK * 32U);
+        dim3 warp_grid((total_prbs + COMPRESS_12B_WARPS_PER_BLOCK - 1U) / COMPRESS_12B_WARPS_PER_BLOCK);
+        ofh_compress_12b_warp_grid_symbol_batch_kernel_t<BFP>
+            <<<warp_grid, warp_block, 0, stream>>>(input_grid,
+                                                   output,
+                                                   output_symbol_stride_bytes,
+                                                   output_port_stride_bytes,
+                                                   nof_grid_symbols,
+                                                   nof_subc,
+                                                   first_port,
+                                                   nof_ports,
+                                                   first_symbol,
+                                                   nof_symbols,
+                                                   start_prb,
+                                                   nof_prbs,
+                                                   prb_size,
+                                                   iq_scaling);
+      } else {
+        ofh_compress_grid_symbol_batch_kernel_t<12, BFP><<<grid, block, 0, stream>>>(input_grid,
+                                                                                     output,
+                                                                                     output_symbol_stride_bytes,
+                                                                                     output_port_stride_bytes,
+                                                                                     nof_grid_symbols,
+                                                                                     nof_subc,
+                                                                                     first_port,
+                                                                                     nof_ports,
+                                                                                     first_symbol,
+                                                                                     nof_symbols,
+                                                                                     start_prb,
+                                                                                     nof_prbs,
+                                                                                     prb_size,
+                                                                                     iq_scaling);
+      }
+      return;
+    }
+    case 14:
+      if constexpr (BFP) {
+        ofh_compress_warp_grid_symbol_batch_kernel_t<14, BFP>
+            <<<warp_gen_grid, warp_gen_block, 0, stream>>>(input_grid,
+                                                           output,
+                                                           output_symbol_stride_bytes,
+                                                           output_port_stride_bytes,
+                                                           nof_grid_symbols,
+                                                           nof_subc,
+                                                           first_port,
+                                                           nof_ports,
+                                                           first_symbol,
+                                                           nof_symbols,
+                                                           start_prb,
+                                                           nof_prbs,
+                                                           prb_size,
+                                                           iq_scaling);
+        return;
+      } else {
+        ofh_compress_none_warp_grid_symbol_batch_kernel_t<14><<<total_prbs, 32, 0, stream>>>(input_grid,
+                                                                                             output,
+                                                                                             output_symbol_stride_bytes,
+                                                                                             output_port_stride_bytes,
+                                                                                             nof_grid_symbols,
+                                                                                             nof_subc,
+                                                                                             first_port,
+                                                                                             nof_ports,
+                                                                                             first_symbol,
+                                                                                             nof_symbols,
+                                                                                             start_prb,
+                                                                                             nof_prbs,
+                                                                                             prb_size,
+                                                                                             iq_scaling);
+        return;
+      }
+      return;
+    case 16: {
+      dim3 re16_block(256);
+      dim3 re16_grid((total_prbs * NOF_SUBCARRIERS_PER_RB + re16_block.x - 1U) / re16_block.x);
+      ofh_compress_16b_grid_symbol_batch_kernel_t<BFP><<<re16_grid, re16_block, 0, stream>>>(input_grid,
+                                                                                             output,
+                                                                                             output_symbol_stride_bytes,
+                                                                                             output_port_stride_bytes,
+                                                                                             nof_grid_symbols,
+                                                                                             nof_subc,
+                                                                                             first_port,
+                                                                                             nof_ports,
+                                                                                             first_symbol,
+                                                                                             nof_symbols,
+                                                                                             start_prb,
+                                                                                             nof_prbs,
+                                                                                             prb_size,
+                                                                                             iq_scaling);
+      return;
+    }
+    default:
+      return;
+  }
+}
+
+static void launch_compress_symbol_batch(const uint32_t*                 input_grid,
+                                         uint8_t*                        output,
+                                         unsigned                        output_symbol_stride_bytes,
+                                         unsigned                        output_port_stride_bytes,
+                                         int                             compression_type,
+                                         unsigned                        nof_grid_symbols,
+                                         unsigned                        nof_subc,
+                                         unsigned                        first_port,
+                                         unsigned                        nof_ports,
+                                         unsigned                        first_symbol,
+                                         unsigned                        nof_symbols,
+                                         unsigned                        start_prb,
+                                         unsigned                        nof_prbs,
+                                         unsigned                        data_width,
+                                         unsigned                        prb_size,
+                                         ocudu_ofh_compression_scaling_t iq_scaling,
+                                         cudaStream_t                    stream)
+{
+  if (compression_type == OCUDU_OFH_COMPRESSION_TYPE_BFP) {
+    launch_compress_symbol_batch_width<true>(input_grid,
+                                             output,
+                                             output_symbol_stride_bytes,
+                                             output_port_stride_bytes,
+                                             nof_grid_symbols,
+                                             nof_subc,
+                                             first_port,
+                                             nof_ports,
+                                             first_symbol,
+                                             nof_symbols,
+                                             start_prb,
+                                             nof_prbs,
+                                             data_width,
+                                             prb_size,
+                                             iq_scaling,
+                                             stream);
+  } else {
+    launch_compress_symbol_batch_width<false>(input_grid,
+                                              output,
+                                              output_symbol_stride_bytes,
+                                              output_port_stride_bytes,
+                                              nof_grid_symbols,
+                                              nof_subc,
+                                              first_port,
+                                              nof_ports,
+                                              first_symbol,
+                                              nof_symbols,
+                                              start_prb,
+                                              nof_prbs,
+                                              data_width,
+                                              prb_size,
+                                              iq_scaling,
+                                              stream);
+  }
 }
 
 template <bool BFP>
@@ -3387,90 +3492,199 @@ static void launch_decompress_ports_width(uint32_t*      output_grid,
                                           float          iq_scaling,
                                           cudaStream_t   stream)
 {
-    unsigned total_prbs = nof_ports * nof_prbs;
-    dim3 block(128);
-    dim3 grid((total_prbs + block.x - 1U) / block.x);
-    dim3 re_gen_block(256);
-    dim3 re_gen_grid((total_prbs * NOF_SUBCARRIERS_PER_RB + re_gen_block.x - 1U) / re_gen_block.x);
-    const bool use_re_parallel = total_prbs >= DECOMPRESS_RE_PARALLEL_PRB_THRESHOLD;
-    switch (data_width) {
-        case 8:
-            if (use_re_parallel) {
-                ofh_decompress_re_grid_ports_kernel_t<8, BFP><<<re_gen_grid, re_gen_block, 0, stream>>>(
-                    output_grid, input, input_port_stride_bytes, nof_symbols, nof_subc, first_port, nof_ports, symbol,
-                    start_prb, nof_prbs, prb_size, iq_scaling);
-            } else {
-                ofh_decompress_grid_ports_kernel_t<8, BFP><<<grid, block, 0, stream>>>(
-                    output_grid, input, input_port_stride_bytes, nof_symbols, nof_subc, first_port, nof_ports, symbol,
-                    start_prb, nof_prbs, prb_size, iq_scaling);
-            }
-            return;
-        case 9:
-        {
-            if (total_prbs >= DECOMPRESS_9B_RE_PARALLEL_PRB_THRESHOLD) {
-                dim3 re_block(256);
-                dim3 re_grid((total_prbs * NOF_SUBCARRIERS_PER_RB + re_block.x - 1U) / re_block.x);
-                ofh_decompress_9b_re_grid_ports_kernel_t<BFP><<<re_grid, re_block, 0, stream>>>(
-                    output_grid, input, input_port_stride_bytes, nof_symbols, nof_subc, first_port, nof_ports, symbol,
-                    start_prb, nof_prbs, prb_size, iq_scaling);
-            } else {
-                ofh_decompress_grid_ports_kernel_t<9, BFP><<<grid, block, 0, stream>>>(
-                    output_grid, input, input_port_stride_bytes, nof_symbols, nof_subc, first_port, nof_ports, symbol,
-                    start_prb, nof_prbs, prb_size, iq_scaling);
-            }
-            return;
-        }
-        case 10:
-            if (use_re_parallel) {
-                ofh_decompress_re_grid_ports_kernel_t<10, BFP><<<re_gen_grid, re_gen_block, 0, stream>>>(
-                    output_grid, input, input_port_stride_bytes, nof_symbols, nof_subc, first_port, nof_ports, symbol,
-                    start_prb, nof_prbs, prb_size, iq_scaling);
-            } else {
-                ofh_decompress_grid_ports_kernel_t<10, BFP><<<grid, block, 0, stream>>>(
-                    output_grid, input, input_port_stride_bytes, nof_symbols, nof_subc, first_port, nof_ports, symbol,
-                    start_prb, nof_prbs, prb_size, iq_scaling);
-            }
-            return;
-        case 12:
-        {
-            if (total_prbs >= DECOMPRESS_12B_RE_PARALLEL_PRB_THRESHOLD) {
-                dim3 re_block(256);
-                dim3 re_grid((total_prbs * NOF_SUBCARRIERS_PER_RB + re_block.x - 1U) / re_block.x);
-                ofh_decompress_12b_re_grid_ports_kernel_t<BFP><<<re_grid, re_block, 0, stream>>>(
-                    output_grid, input, input_port_stride_bytes, nof_symbols, nof_subc, first_port, nof_ports, symbol,
-                    start_prb, nof_prbs, prb_size, iq_scaling);
-            } else {
-                ofh_decompress_grid_ports_kernel_t<12, BFP><<<grid, block, 0, stream>>>(
-                    output_grid, input, input_port_stride_bytes, nof_symbols, nof_subc, first_port, nof_ports, symbol,
-                    start_prb, nof_prbs, prb_size, iq_scaling);
-            }
-            return;
-        }
-        case 14:
-            if (use_re_parallel) {
-                ofh_decompress_re_grid_ports_kernel_t<14, BFP><<<re_gen_grid, re_gen_block, 0, stream>>>(
-                    output_grid, input, input_port_stride_bytes, nof_symbols, nof_subc, first_port, nof_ports, symbol,
-                    start_prb, nof_prbs, prb_size, iq_scaling);
-            } else {
-                ofh_decompress_grid_ports_kernel_t<14, BFP><<<grid, block, 0, stream>>>(
-                    output_grid, input, input_port_stride_bytes, nof_symbols, nof_subc, first_port, nof_ports, symbol,
-                    start_prb, nof_prbs, prb_size, iq_scaling);
-            }
-            return;
-        case 16:
-            if (use_re_parallel) {
-                ofh_decompress_re_grid_ports_kernel_t<16, BFP><<<re_gen_grid, re_gen_block, 0, stream>>>(
-                    output_grid, input, input_port_stride_bytes, nof_symbols, nof_subc, first_port, nof_ports, symbol,
-                    start_prb, nof_prbs, prb_size, iq_scaling);
-            } else {
-                ofh_decompress_grid_ports_kernel_t<16, BFP><<<grid, block, 0, stream>>>(
-                    output_grid, input, input_port_stride_bytes, nof_symbols, nof_subc, first_port, nof_ports, symbol,
-                    start_prb, nof_prbs, prb_size, iq_scaling);
-            }
-            return;
-        default:
-            return;
+  unsigned   total_prbs = nof_ports * nof_prbs;
+  dim3       block(128);
+  dim3       grid((total_prbs + block.x - 1U) / block.x);
+  dim3       re_gen_block(256);
+  dim3       re_gen_grid((total_prbs * NOF_SUBCARRIERS_PER_RB + re_gen_block.x - 1U) / re_gen_block.x);
+  const bool use_re_parallel = total_prbs >= DECOMPRESS_RE_PARALLEL_PRB_THRESHOLD;
+  switch (data_width) {
+    case 8:
+      if (use_re_parallel) {
+        ofh_decompress_re_grid_ports_kernel_t<8, BFP><<<re_gen_grid, re_gen_block, 0, stream>>>(output_grid,
+                                                                                                input,
+                                                                                                input_port_stride_bytes,
+                                                                                                nof_symbols,
+                                                                                                nof_subc,
+                                                                                                first_port,
+                                                                                                nof_ports,
+                                                                                                symbol,
+                                                                                                start_prb,
+                                                                                                nof_prbs,
+                                                                                                prb_size,
+                                                                                                iq_scaling);
+      } else {
+        ofh_decompress_grid_ports_kernel_t<8, BFP><<<grid, block, 0, stream>>>(output_grid,
+                                                                               input,
+                                                                               input_port_stride_bytes,
+                                                                               nof_symbols,
+                                                                               nof_subc,
+                                                                               first_port,
+                                                                               nof_ports,
+                                                                               symbol,
+                                                                               start_prb,
+                                                                               nof_prbs,
+                                                                               prb_size,
+                                                                               iq_scaling);
+      }
+      return;
+    case 9: {
+      if (total_prbs >= DECOMPRESS_9B_RE_PARALLEL_PRB_THRESHOLD) {
+        dim3 re_block(256);
+        dim3 re_grid((total_prbs * NOF_SUBCARRIERS_PER_RB + re_block.x - 1U) / re_block.x);
+        ofh_decompress_9b_re_grid_ports_kernel_t<BFP><<<re_grid, re_block, 0, stream>>>(output_grid,
+                                                                                        input,
+                                                                                        input_port_stride_bytes,
+                                                                                        nof_symbols,
+                                                                                        nof_subc,
+                                                                                        first_port,
+                                                                                        nof_ports,
+                                                                                        symbol,
+                                                                                        start_prb,
+                                                                                        nof_prbs,
+                                                                                        prb_size,
+                                                                                        iq_scaling);
+      } else {
+        ofh_decompress_grid_ports_kernel_t<9, BFP><<<grid, block, 0, stream>>>(output_grid,
+                                                                               input,
+                                                                               input_port_stride_bytes,
+                                                                               nof_symbols,
+                                                                               nof_subc,
+                                                                               first_port,
+                                                                               nof_ports,
+                                                                               symbol,
+                                                                               start_prb,
+                                                                               nof_prbs,
+                                                                               prb_size,
+                                                                               iq_scaling);
+      }
+      return;
     }
+    case 10:
+      if (use_re_parallel) {
+        ofh_decompress_re_grid_ports_kernel_t<10, BFP>
+            <<<re_gen_grid, re_gen_block, 0, stream>>>(output_grid,
+                                                       input,
+                                                       input_port_stride_bytes,
+                                                       nof_symbols,
+                                                       nof_subc,
+                                                       first_port,
+                                                       nof_ports,
+                                                       symbol,
+                                                       start_prb,
+                                                       nof_prbs,
+                                                       prb_size,
+                                                       iq_scaling);
+      } else {
+        ofh_decompress_grid_ports_kernel_t<10, BFP><<<grid, block, 0, stream>>>(output_grid,
+                                                                                input,
+                                                                                input_port_stride_bytes,
+                                                                                nof_symbols,
+                                                                                nof_subc,
+                                                                                first_port,
+                                                                                nof_ports,
+                                                                                symbol,
+                                                                                start_prb,
+                                                                                nof_prbs,
+                                                                                prb_size,
+                                                                                iq_scaling);
+      }
+      return;
+    case 12: {
+      if (total_prbs >= DECOMPRESS_12B_RE_PARALLEL_PRB_THRESHOLD) {
+        dim3 re_block(256);
+        dim3 re_grid((total_prbs * NOF_SUBCARRIERS_PER_RB + re_block.x - 1U) / re_block.x);
+        ofh_decompress_12b_re_grid_ports_kernel_t<BFP><<<re_grid, re_block, 0, stream>>>(output_grid,
+                                                                                         input,
+                                                                                         input_port_stride_bytes,
+                                                                                         nof_symbols,
+                                                                                         nof_subc,
+                                                                                         first_port,
+                                                                                         nof_ports,
+                                                                                         symbol,
+                                                                                         start_prb,
+                                                                                         nof_prbs,
+                                                                                         prb_size,
+                                                                                         iq_scaling);
+      } else {
+        ofh_decompress_grid_ports_kernel_t<12, BFP><<<grid, block, 0, stream>>>(output_grid,
+                                                                                input,
+                                                                                input_port_stride_bytes,
+                                                                                nof_symbols,
+                                                                                nof_subc,
+                                                                                first_port,
+                                                                                nof_ports,
+                                                                                symbol,
+                                                                                start_prb,
+                                                                                nof_prbs,
+                                                                                prb_size,
+                                                                                iq_scaling);
+      }
+      return;
+    }
+    case 14:
+      if (use_re_parallel) {
+        ofh_decompress_re_grid_ports_kernel_t<14, BFP>
+            <<<re_gen_grid, re_gen_block, 0, stream>>>(output_grid,
+                                                       input,
+                                                       input_port_stride_bytes,
+                                                       nof_symbols,
+                                                       nof_subc,
+                                                       first_port,
+                                                       nof_ports,
+                                                       symbol,
+                                                       start_prb,
+                                                       nof_prbs,
+                                                       prb_size,
+                                                       iq_scaling);
+      } else {
+        ofh_decompress_grid_ports_kernel_t<14, BFP><<<grid, block, 0, stream>>>(output_grid,
+                                                                                input,
+                                                                                input_port_stride_bytes,
+                                                                                nof_symbols,
+                                                                                nof_subc,
+                                                                                first_port,
+                                                                                nof_ports,
+                                                                                symbol,
+                                                                                start_prb,
+                                                                                nof_prbs,
+                                                                                prb_size,
+                                                                                iq_scaling);
+      }
+      return;
+    case 16:
+      if (use_re_parallel) {
+        ofh_decompress_re_grid_ports_kernel_t<16, BFP>
+            <<<re_gen_grid, re_gen_block, 0, stream>>>(output_grid,
+                                                       input,
+                                                       input_port_stride_bytes,
+                                                       nof_symbols,
+                                                       nof_subc,
+                                                       first_port,
+                                                       nof_ports,
+                                                       symbol,
+                                                       start_prb,
+                                                       nof_prbs,
+                                                       prb_size,
+                                                       iq_scaling);
+      } else {
+        ofh_decompress_grid_ports_kernel_t<16, BFP><<<grid, block, 0, stream>>>(output_grid,
+                                                                                input,
+                                                                                input_port_stride_bytes,
+                                                                                nof_symbols,
+                                                                                nof_subc,
+                                                                                first_port,
+                                                                                nof_ports,
+                                                                                symbol,
+                                                                                start_prb,
+                                                                                nof_prbs,
+                                                                                prb_size,
+                                                                                iq_scaling);
+      }
+      return;
+    default:
+      return;
+  }
 }
 
 static void launch_decompress_ports(uint32_t*      output_grid,
@@ -3489,37 +3703,37 @@ static void launch_decompress_ports(uint32_t*      output_grid,
                                     float          iq_scaling,
                                     cudaStream_t   stream)
 {
-    if (compression_type == OCUDU_OFH_COMPRESSION_TYPE_BFP) {
-        launch_decompress_ports_width<true>(output_grid,
-                                            input,
-                                            input_port_stride_bytes,
-                                            nof_symbols,
-                                            nof_subc,
-                                            first_port,
-                                            nof_ports,
-                                            symbol,
-                                            start_prb,
-                                            nof_prbs,
-                                            data_width,
-                                            prb_size,
-                                            iq_scaling,
-                                            stream);
-    } else {
-        launch_decompress_ports_width<false>(output_grid,
-                                             input,
-                                             input_port_stride_bytes,
-                                             nof_symbols,
-                                             nof_subc,
-                                             first_port,
-                                             nof_ports,
-                                             symbol,
-                                             start_prb,
-                                             nof_prbs,
-                                             data_width,
-                                             prb_size,
-                                             iq_scaling,
-                                             stream);
-    }
+  if (compression_type == OCUDU_OFH_COMPRESSION_TYPE_BFP) {
+    launch_decompress_ports_width<true>(output_grid,
+                                        input,
+                                        input_port_stride_bytes,
+                                        nof_symbols,
+                                        nof_subc,
+                                        first_port,
+                                        nof_ports,
+                                        symbol,
+                                        start_prb,
+                                        nof_prbs,
+                                        data_width,
+                                        prb_size,
+                                        iq_scaling,
+                                        stream);
+  } else {
+    launch_decompress_ports_width<false>(output_grid,
+                                         input,
+                                         input_port_stride_bytes,
+                                         nof_symbols,
+                                         nof_subc,
+                                         first_port,
+                                         nof_ports,
+                                         symbol,
+                                         start_prb,
+                                         nof_prbs,
+                                         data_width,
+                                         prb_size,
+                                         iq_scaling,
+                                         stream);
+  }
 }
 
 template <bool BFP>
@@ -3540,172 +3754,226 @@ static void launch_decompress_symbol_batch_width(uint32_t*      output_grid,
                                                  float          iq_scaling,
                                                  cudaStream_t   stream)
 {
-    unsigned total_prbs = nof_symbols * nof_ports * nof_prbs;
-    dim3 block(128);
-    dim3 grid((total_prbs + block.x - 1U) / block.x);
-    dim3 re_gen_block(256);
-    dim3 re_gen_grid((total_prbs * NOF_SUBCARRIERS_PER_RB + re_gen_block.x - 1U) / re_gen_block.x);
-    const bool use_re_parallel = total_prbs >= DECOMPRESS_RE_PARALLEL_PRB_THRESHOLD;
-    switch (data_width) {
-        case 8:
-            if (use_re_parallel) {
-                ofh_decompress_re_grid_symbol_batch_kernel_t<8, BFP><<<re_gen_grid, re_gen_block, 0, stream>>>(
-                    output_grid, input, input_symbol_stride_bytes, input_port_stride_bytes, nof_grid_symbols, nof_subc,
-                    first_port, nof_ports, first_symbol, nof_symbols, start_prb, nof_prbs, prb_size, iq_scaling);
-                return;
-            }
-            ofh_decompress_grid_symbol_batch_kernel_t<8, BFP><<<grid, block, 0, stream>>>(output_grid,
-                                                                                          input,
-                                                                                          input_symbol_stride_bytes,
-                                                                                          input_port_stride_bytes,
-                                                                                          nof_grid_symbols,
-                                                                                          nof_subc,
-                                                                                          first_port,
-                                                                                          nof_ports,
-                                                                                          first_symbol,
-                                                                                          nof_symbols,
-                                                                                          start_prb,
-                                                                                          nof_prbs,
-                                                                                          prb_size, iq_scaling);
-            return;
-        case 9:
-        {
-            if (total_prbs >= DECOMPRESS_9B_RE_PARALLEL_PRB_THRESHOLD) {
-                dim3 re_block(256);
-                dim3 re_grid((total_prbs * NOF_SUBCARRIERS_PER_RB + re_block.x - 1U) / re_block.x);
-                ofh_decompress_9b_re_grid_symbol_batch_kernel_t<BFP><<<re_grid, re_block, 0, stream>>>(
-                    output_grid,
-                    input,
-                    input_symbol_stride_bytes,
-                    input_port_stride_bytes,
-                    nof_grid_symbols,
-                    nof_subc,
-                    first_port,
-                    nof_ports,
-                    first_symbol,
-                    nof_symbols,
-                    start_prb,
-                    nof_prbs,
-                    prb_size, iq_scaling);
-            } else {
-                ofh_decompress_grid_symbol_batch_kernel_t<9, BFP><<<grid, block, 0, stream>>>(output_grid,
-                                                                                              input,
-                                                                                              input_symbol_stride_bytes,
-                                                                                              input_port_stride_bytes,
-                                                                                              nof_grid_symbols,
-                                                                                              nof_subc,
-                                                                                              first_port,
-                                                                                              nof_ports,
-                                                                                              first_symbol,
-                                                                                              nof_symbols,
-                                                                                              start_prb,
-                                                                                              nof_prbs,
-                                                                                              prb_size, iq_scaling);
-            }
-            return;
-        }
-        case 10:
-            if (use_re_parallel) {
-                ofh_decompress_re_grid_symbol_batch_kernel_t<10, BFP><<<re_gen_grid, re_gen_block, 0, stream>>>(
-                    output_grid, input, input_symbol_stride_bytes, input_port_stride_bytes, nof_grid_symbols, nof_subc,
-                    first_port, nof_ports, first_symbol, nof_symbols, start_prb, nof_prbs, prb_size, iq_scaling);
-                return;
-            }
-            ofh_decompress_grid_symbol_batch_kernel_t<10, BFP><<<grid, block, 0, stream>>>(output_grid,
-                                                                                           input,
-                                                                                           input_symbol_stride_bytes,
-                                                                                           input_port_stride_bytes,
-                                                                                           nof_grid_symbols,
-                                                                                           nof_subc,
-                                                                                           first_port,
-                                                                                           nof_ports,
-                                                                                           first_symbol,
-                                                                                           nof_symbols,
-                                                                                           start_prb,
-                                                                                           nof_prbs,
-                                                                                           prb_size, iq_scaling);
-            return;
-        case 12:
-        {
-            if (total_prbs >= DECOMPRESS_12B_RE_PARALLEL_PRB_THRESHOLD) {
-                dim3 re_block(256);
-                dim3 re_grid((total_prbs * NOF_SUBCARRIERS_PER_RB + re_block.x - 1U) / re_block.x);
-                ofh_decompress_12b_re_grid_symbol_batch_kernel_t<BFP><<<re_grid, re_block, 0, stream>>>(
-                    output_grid,
-                    input,
-                    input_symbol_stride_bytes,
-                    input_port_stride_bytes,
-                    nof_grid_symbols,
-                    nof_subc,
-                    first_port,
-                    nof_ports,
-                    first_symbol,
-                    nof_symbols,
-                    start_prb,
-                    nof_prbs,
-                    prb_size, iq_scaling);
-            } else {
-                ofh_decompress_grid_symbol_batch_kernel_t<12, BFP><<<grid, block, 0, stream>>>(output_grid,
-                                                                                               input,
-                                                                                               input_symbol_stride_bytes,
-                                                                                               input_port_stride_bytes,
-                                                                                               nof_grid_symbols,
-                                                                                               nof_subc,
-                                                                                               first_port,
-                                                                                               nof_ports,
-                                                                                               first_symbol,
-                                                                                               nof_symbols,
-                                                                                               start_prb,
-                                                                                               nof_prbs,
-                                                                                               prb_size, iq_scaling);
-            }
-            return;
-        }
-        case 14:
-            if (use_re_parallel) {
-                ofh_decompress_re_grid_symbol_batch_kernel_t<14, BFP><<<re_gen_grid, re_gen_block, 0, stream>>>(
-                    output_grid, input, input_symbol_stride_bytes, input_port_stride_bytes, nof_grid_symbols, nof_subc,
-                    first_port, nof_ports, first_symbol, nof_symbols, start_prb, nof_prbs, prb_size, iq_scaling);
-                return;
-            }
-            ofh_decompress_grid_symbol_batch_kernel_t<14, BFP><<<grid, block, 0, stream>>>(output_grid,
-                                                                                           input,
-                                                                                           input_symbol_stride_bytes,
-                                                                                           input_port_stride_bytes,
-                                                                                           nof_grid_symbols,
-                                                                                           nof_subc,
-                                                                                           first_port,
-                                                                                           nof_ports,
-                                                                                           first_symbol,
-                                                                                           nof_symbols,
-                                                                                           start_prb,
-                                                                                           nof_prbs,
-                                                                                           prb_size, iq_scaling);
-            return;
-        case 16:
-            if (use_re_parallel) {
-                ofh_decompress_re_grid_symbol_batch_kernel_t<16, BFP><<<re_gen_grid, re_gen_block, 0, stream>>>(
-                    output_grid, input, input_symbol_stride_bytes, input_port_stride_bytes, nof_grid_symbols, nof_subc,
-                    first_port, nof_ports, first_symbol, nof_symbols, start_prb, nof_prbs, prb_size, iq_scaling);
-                return;
-            }
-            ofh_decompress_grid_symbol_batch_kernel_t<16, BFP><<<grid, block, 0, stream>>>(output_grid,
-                                                                                           input,
-                                                                                           input_symbol_stride_bytes,
-                                                                                           input_port_stride_bytes,
-                                                                                           nof_grid_symbols,
-                                                                                           nof_subc,
-                                                                                           first_port,
-                                                                                           nof_ports,
-                                                                                           first_symbol,
-                                                                                           nof_symbols,
-                                                                                           start_prb,
-                                                                                           nof_prbs,
-                                                                                           prb_size, iq_scaling);
-            return;
-        default:
-            return;
+  unsigned   total_prbs = nof_symbols * nof_ports * nof_prbs;
+  dim3       block(128);
+  dim3       grid((total_prbs + block.x - 1U) / block.x);
+  dim3       re_gen_block(256);
+  dim3       re_gen_grid((total_prbs * NOF_SUBCARRIERS_PER_RB + re_gen_block.x - 1U) / re_gen_block.x);
+  const bool use_re_parallel = total_prbs >= DECOMPRESS_RE_PARALLEL_PRB_THRESHOLD;
+  switch (data_width) {
+    case 8:
+      if (use_re_parallel) {
+        ofh_decompress_re_grid_symbol_batch_kernel_t<8, BFP>
+            <<<re_gen_grid, re_gen_block, 0, stream>>>(output_grid,
+                                                       input,
+                                                       input_symbol_stride_bytes,
+                                                       input_port_stride_bytes,
+                                                       nof_grid_symbols,
+                                                       nof_subc,
+                                                       first_port,
+                                                       nof_ports,
+                                                       first_symbol,
+                                                       nof_symbols,
+                                                       start_prb,
+                                                       nof_prbs,
+                                                       prb_size,
+                                                       iq_scaling);
+        return;
+      }
+      ofh_decompress_grid_symbol_batch_kernel_t<8, BFP><<<grid, block, 0, stream>>>(output_grid,
+                                                                                    input,
+                                                                                    input_symbol_stride_bytes,
+                                                                                    input_port_stride_bytes,
+                                                                                    nof_grid_symbols,
+                                                                                    nof_subc,
+                                                                                    first_port,
+                                                                                    nof_ports,
+                                                                                    first_symbol,
+                                                                                    nof_symbols,
+                                                                                    start_prb,
+                                                                                    nof_prbs,
+                                                                                    prb_size,
+                                                                                    iq_scaling);
+      return;
+    case 9: {
+      if (total_prbs >= DECOMPRESS_9B_RE_PARALLEL_PRB_THRESHOLD) {
+        dim3 re_block(256);
+        dim3 re_grid((total_prbs * NOF_SUBCARRIERS_PER_RB + re_block.x - 1U) / re_block.x);
+        ofh_decompress_9b_re_grid_symbol_batch_kernel_t<BFP>
+            <<<re_grid, re_block, 0, stream>>>(output_grid,
+                                               input,
+                                               input_symbol_stride_bytes,
+                                               input_port_stride_bytes,
+                                               nof_grid_symbols,
+                                               nof_subc,
+                                               first_port,
+                                               nof_ports,
+                                               first_symbol,
+                                               nof_symbols,
+                                               start_prb,
+                                               nof_prbs,
+                                               prb_size,
+                                               iq_scaling);
+      } else {
+        ofh_decompress_grid_symbol_batch_kernel_t<9, BFP><<<grid, block, 0, stream>>>(output_grid,
+                                                                                      input,
+                                                                                      input_symbol_stride_bytes,
+                                                                                      input_port_stride_bytes,
+                                                                                      nof_grid_symbols,
+                                                                                      nof_subc,
+                                                                                      first_port,
+                                                                                      nof_ports,
+                                                                                      first_symbol,
+                                                                                      nof_symbols,
+                                                                                      start_prb,
+                                                                                      nof_prbs,
+                                                                                      prb_size,
+                                                                                      iq_scaling);
+      }
+      return;
     }
+    case 10:
+      if (use_re_parallel) {
+        ofh_decompress_re_grid_symbol_batch_kernel_t<10, BFP>
+            <<<re_gen_grid, re_gen_block, 0, stream>>>(output_grid,
+                                                       input,
+                                                       input_symbol_stride_bytes,
+                                                       input_port_stride_bytes,
+                                                       nof_grid_symbols,
+                                                       nof_subc,
+                                                       first_port,
+                                                       nof_ports,
+                                                       first_symbol,
+                                                       nof_symbols,
+                                                       start_prb,
+                                                       nof_prbs,
+                                                       prb_size,
+                                                       iq_scaling);
+        return;
+      }
+      ofh_decompress_grid_symbol_batch_kernel_t<10, BFP><<<grid, block, 0, stream>>>(output_grid,
+                                                                                     input,
+                                                                                     input_symbol_stride_bytes,
+                                                                                     input_port_stride_bytes,
+                                                                                     nof_grid_symbols,
+                                                                                     nof_subc,
+                                                                                     first_port,
+                                                                                     nof_ports,
+                                                                                     first_symbol,
+                                                                                     nof_symbols,
+                                                                                     start_prb,
+                                                                                     nof_prbs,
+                                                                                     prb_size,
+                                                                                     iq_scaling);
+      return;
+    case 12: {
+      if (total_prbs >= DECOMPRESS_12B_RE_PARALLEL_PRB_THRESHOLD) {
+        dim3 re_block(256);
+        dim3 re_grid((total_prbs * NOF_SUBCARRIERS_PER_RB + re_block.x - 1U) / re_block.x);
+        ofh_decompress_12b_re_grid_symbol_batch_kernel_t<BFP>
+            <<<re_grid, re_block, 0, stream>>>(output_grid,
+                                               input,
+                                               input_symbol_stride_bytes,
+                                               input_port_stride_bytes,
+                                               nof_grid_symbols,
+                                               nof_subc,
+                                               first_port,
+                                               nof_ports,
+                                               first_symbol,
+                                               nof_symbols,
+                                               start_prb,
+                                               nof_prbs,
+                                               prb_size,
+                                               iq_scaling);
+      } else {
+        ofh_decompress_grid_symbol_batch_kernel_t<12, BFP><<<grid, block, 0, stream>>>(output_grid,
+                                                                                       input,
+                                                                                       input_symbol_stride_bytes,
+                                                                                       input_port_stride_bytes,
+                                                                                       nof_grid_symbols,
+                                                                                       nof_subc,
+                                                                                       first_port,
+                                                                                       nof_ports,
+                                                                                       first_symbol,
+                                                                                       nof_symbols,
+                                                                                       start_prb,
+                                                                                       nof_prbs,
+                                                                                       prb_size,
+                                                                                       iq_scaling);
+      }
+      return;
+    }
+    case 14:
+      if (use_re_parallel) {
+        ofh_decompress_re_grid_symbol_batch_kernel_t<14, BFP>
+            <<<re_gen_grid, re_gen_block, 0, stream>>>(output_grid,
+                                                       input,
+                                                       input_symbol_stride_bytes,
+                                                       input_port_stride_bytes,
+                                                       nof_grid_symbols,
+                                                       nof_subc,
+                                                       first_port,
+                                                       nof_ports,
+                                                       first_symbol,
+                                                       nof_symbols,
+                                                       start_prb,
+                                                       nof_prbs,
+                                                       prb_size,
+                                                       iq_scaling);
+        return;
+      }
+      ofh_decompress_grid_symbol_batch_kernel_t<14, BFP><<<grid, block, 0, stream>>>(output_grid,
+                                                                                     input,
+                                                                                     input_symbol_stride_bytes,
+                                                                                     input_port_stride_bytes,
+                                                                                     nof_grid_symbols,
+                                                                                     nof_subc,
+                                                                                     first_port,
+                                                                                     nof_ports,
+                                                                                     first_symbol,
+                                                                                     nof_symbols,
+                                                                                     start_prb,
+                                                                                     nof_prbs,
+                                                                                     prb_size,
+                                                                                     iq_scaling);
+      return;
+    case 16:
+      if (use_re_parallel) {
+        ofh_decompress_re_grid_symbol_batch_kernel_t<16, BFP>
+            <<<re_gen_grid, re_gen_block, 0, stream>>>(output_grid,
+                                                       input,
+                                                       input_symbol_stride_bytes,
+                                                       input_port_stride_bytes,
+                                                       nof_grid_symbols,
+                                                       nof_subc,
+                                                       first_port,
+                                                       nof_ports,
+                                                       first_symbol,
+                                                       nof_symbols,
+                                                       start_prb,
+                                                       nof_prbs,
+                                                       prb_size,
+                                                       iq_scaling);
+        return;
+      }
+      ofh_decompress_grid_symbol_batch_kernel_t<16, BFP><<<grid, block, 0, stream>>>(output_grid,
+                                                                                     input,
+                                                                                     input_symbol_stride_bytes,
+                                                                                     input_port_stride_bytes,
+                                                                                     nof_grid_symbols,
+                                                                                     nof_subc,
+                                                                                     first_port,
+                                                                                     nof_ports,
+                                                                                     first_symbol,
+                                                                                     nof_symbols,
+                                                                                     start_prb,
+                                                                                     nof_prbs,
+                                                                                     prb_size,
+                                                                                     iq_scaling);
+      return;
+    default:
+      return;
+  }
 }
 
 static void launch_decompress_symbol_batch(uint32_t*      output_grid,
@@ -3726,244 +3994,239 @@ static void launch_decompress_symbol_batch(uint32_t*      output_grid,
                                            float          iq_scaling,
                                            cudaStream_t   stream)
 {
-    if (compression_type == OCUDU_OFH_COMPRESSION_TYPE_BFP) {
-        launch_decompress_symbol_batch_width<true>(output_grid,
-                                                   input,
-                                                   input_symbol_stride_bytes,
-                                                   input_port_stride_bytes,
-                                                   nof_grid_symbols,
-                                                   nof_subc,
-                                                   first_port,
-                                                   nof_ports,
-                                                   first_symbol,
-                                                   nof_symbols,
-                                                   start_prb,
-                                                   nof_prbs,
-                                                   data_width,
-                                                   prb_size,
-                                                   iq_scaling,
-                                                   stream);
-    } else {
-        launch_decompress_symbol_batch_width<false>(output_grid,
-                                                    input,
-                                                    input_symbol_stride_bytes,
-                                                    input_port_stride_bytes,
-                                                    nof_grid_symbols,
-                                                    nof_subc,
-                                                    first_port,
-                                                    nof_ports,
-                                                    first_symbol,
-                                                    nof_symbols,
-                                                    start_prb,
-                                                    nof_prbs,
-                                                    data_width,
-                                                    prb_size,
-                                                    iq_scaling,
-                                                    stream);
-    }
+  if (compression_type == OCUDU_OFH_COMPRESSION_TYPE_BFP) {
+    launch_decompress_symbol_batch_width<true>(output_grid,
+                                               input,
+                                               input_symbol_stride_bytes,
+                                               input_port_stride_bytes,
+                                               nof_grid_symbols,
+                                               nof_subc,
+                                               first_port,
+                                               nof_ports,
+                                               first_symbol,
+                                               nof_symbols,
+                                               start_prb,
+                                               nof_prbs,
+                                               data_width,
+                                               prb_size,
+                                               iq_scaling,
+                                               stream);
+  } else {
+    launch_decompress_symbol_batch_width<false>(output_grid,
+                                                input,
+                                                input_symbol_stride_bytes,
+                                                input_port_stride_bytes,
+                                                nof_grid_symbols,
+                                                nof_subc,
+                                                first_port,
+                                                nof_ports,
+                                                first_symbol,
+                                                nof_symbols,
+                                                start_prb,
+                                                nof_prbs,
+                                                data_width,
+                                                prb_size,
+                                                iq_scaling,
+                                                stream);
+  }
 }
 
 } // namespace
 
 extern "C" int ocudu_ofh_compression_available(void)
 {
-    int device = 0;
-    return cudaGetDevice(&device) == cudaSuccess;
+  int device = 0;
+  return cudaGetDevice(&device) == cudaSuccess;
 }
 
 extern "C" int ocudu_ofh_compression_create(ocudu_ofh_compression_handle_t** out)
 {
-    if (out == nullptr) {
-        return 0;
+  if (out == nullptr) {
+    return 0;
+  }
+  *out = nullptr;
+  if (!ocudu_ofh_compression_available()) {
+    return 0;
+  }
+  auto* handle                    = new ocudu_ofh_compression_handle();
+  handle->use_mapped_direct_input = device_supports_coherent_mapped_input();
+  if ((create_realtime_stream(&handle->stream) != cudaSuccess) ||
+      (cudaEventCreateWithFlags(&handle->done_event, cudaEventDisableTiming) != cudaSuccess) ||
+      !create_completion_flag(handle)) {
+    if (handle->h_completion_flag != nullptr) {
+      cudaFreeHost(handle->h_completion_flag);
     }
-    *out = nullptr;
-    if (!ocudu_ofh_compression_available()) {
-        return 0;
+    if (handle->done_event != nullptr) {
+      cudaEventDestroy(handle->done_event);
     }
-    auto* handle = new ocudu_ofh_compression_handle();
-    handle->use_mapped_direct_input = device_supports_coherent_mapped_input();
-    if ((create_realtime_stream(&handle->stream) != cudaSuccess) ||
-        (cudaEventCreateWithFlags(&handle->done_event, cudaEventDisableTiming) != cudaSuccess) ||
-        !create_completion_flag(handle)) {
-      if (handle->h_completion_flag != nullptr) {
-        cudaFreeHost(handle->h_completion_flag);
-      }
-      if (handle->done_event != nullptr) {
-        cudaEventDestroy(handle->done_event);
-      }
-      if (handle->stream != nullptr) {
-        cudaStreamDestroy(handle->stream);
-      }
-      delete handle;
-      return 0;
+    if (handle->stream != nullptr) {
+      cudaStreamDestroy(handle->stream);
     }
-    *out = handle;
-    return 1;
+    delete handle;
+    return 0;
+  }
+  *out = handle;
+  return 1;
 }
 
-extern "C" int
-ocudu_ofh_compression_reserve_host_buffer_compression(ocudu_ofh_compression_handle_t* handle,
-                                                      unsigned                        max_output_bytes)
+extern "C" int ocudu_ofh_compression_reserve_host_buffer_compression(ocudu_ofh_compression_handle_t* handle,
+                                                                     unsigned                        max_output_bytes)
 {
-    if ((handle == nullptr) || (max_output_bytes == 0U)) {
-        return 0;
-    }
-    clear_last_error(handle);
-    return ensure_capacity(handle,
-                           &handle->d_out,
-                           &handle->out_cap,
-                           max_output_bytes,
-                           "reserve device-grid compression output") &&
-           ensure_host_capacity(handle,
-                                &handle->h_out,
-                                &handle->h_out_cap,
-                                max_output_bytes,
-                                "reserve pinned device-grid compression output");
+  if ((handle == nullptr) || (max_output_bytes == 0U)) {
+    return 0;
+  }
+  clear_last_error(handle);
+  return ensure_capacity(
+             handle, &handle->d_out, &handle->out_cap, max_output_bytes, "reserve device-grid compression output") &&
+         ensure_host_capacity(handle,
+                              &handle->h_out,
+                              &handle->h_out_cap,
+                              max_output_bytes,
+                              "reserve pinned device-grid compression output");
 }
 
 extern "C" int ocudu_ofh_compression_reserve_direct_decompression(ocudu_ofh_compression_handle_t* handle,
                                                                   unsigned                        max_input_bytes,
                                                                   unsigned                        max_output_bytes)
 {
-    if ((handle == nullptr) || (max_input_bytes == 0U) || (max_output_bytes == 0U)) {
-        return 0;
-    }
-    clear_last_error(handle);
-    if (!ensure_capacity(
-            handle, &handle->d_in, &handle->in_cap, max_input_bytes, "reserve direct decompression input") ||
-        !ensure_capacity(
-            handle, &handle->d_out, &handle->out_cap, max_output_bytes, "reserve direct decompression output")) {
-        return 0;
-    }
+  if ((handle == nullptr) || (max_input_bytes == 0U) || (max_output_bytes == 0U)) {
+    return 0;
+  }
+  clear_last_error(handle);
+  if (!ensure_capacity(handle, &handle->d_in, &handle->in_cap, max_input_bytes, "reserve direct decompression input") ||
+      !ensure_capacity(
+          handle, &handle->d_out, &handle->out_cap, max_output_bytes, "reserve direct decompression output")) {
+    return 0;
+  }
 
-    if (handle->use_mapped_direct_input) {
-      return ensure_mapped_host_capacity(handle,
-                                         &handle->h_direct_in,
-                                         &handle->d_direct_in_mapped,
-                                         &handle->h_direct_in_cap,
-                                         max_input_bytes,
-                                         "reserve mapped direct decompression input") &&
-             warm_mapped_input_copy(handle);
-    }
-    return ensure_host_capacity(handle,
-                                &handle->h_direct_in,
-                                &handle->h_direct_in_cap,
-                                max_input_bytes,
-                                "reserve pinned direct decompression input");
+  if (handle->use_mapped_direct_input) {
+    return ensure_mapped_host_capacity(handle,
+                                       &handle->h_direct_in,
+                                       &handle->d_direct_in_mapped,
+                                       &handle->h_direct_in_cap,
+                                       max_input_bytes,
+                                       "reserve mapped direct decompression input") &&
+           warm_mapped_input_copy(handle);
+  }
+  return ensure_host_capacity(handle,
+                              &handle->h_direct_in,
+                              &handle->h_direct_in_cap,
+                              max_input_bytes,
+                              "reserve pinned direct decompression input");
 }
 
 extern "C" void ocudu_ofh_compression_destroy(ocudu_ofh_compression_handle_t* handle)
 {
-    if (handle == nullptr) {
-        return;
+  if (handle == nullptr) {
+    return;
+  }
+  if (handle->stream != nullptr) {
+    cudaStreamSynchronize(handle->stream);
+  }
+  if (handle->done_event != nullptr) {
+    cudaEventDestroy(handle->done_event);
+  }
+  if (handle->h_completion_flag != nullptr) {
+    cudaFreeHost(handle->h_completion_flag);
+  }
+  if (handle->d_in != nullptr) {
+    cudaFree(handle->d_in);
+  }
+  if (handle->d_out != nullptr) {
+    cudaFree(handle->d_out);
+  }
+  if (handle->h_out != nullptr) {
+    cudaFreeHost(handle->h_out);
+  }
+  if (handle->h_direct_in != nullptr) {
+    cudaFreeHost(handle->h_direct_in);
+  }
+  for (unsigned slot = 0; slot != ocudu_ofh_compression_handle::HOST_INPUT_STAGING_SLOTS; ++slot) {
+    if (handle->h_in_ready_events[slot] != nullptr) {
+      cudaEventDestroy(handle->h_in_ready_events[slot]);
     }
-    if (handle->stream != nullptr) {
-        cudaStreamSynchronize(handle->stream);
+    if (handle->h_in[slot] != nullptr) {
+      cudaFreeHost(handle->h_in[slot]);
     }
-    if (handle->done_event != nullptr) {
-        cudaEventDestroy(handle->done_event);
-    }
-    if (handle->h_completion_flag != nullptr) {
-      cudaFreeHost(handle->h_completion_flag);
-    }
-    if (handle->d_in != nullptr) {
-        cudaFree(handle->d_in);
-    }
-    if (handle->d_out != nullptr) {
-        cudaFree(handle->d_out);
-    }
-    if (handle->h_out != nullptr) {
-        cudaFreeHost(handle->h_out);
-    }
-    if (handle->h_direct_in != nullptr) {
-      cudaFreeHost(handle->h_direct_in);
-    }
-    for (unsigned slot = 0; slot != ocudu_ofh_compression_handle::HOST_INPUT_STAGING_SLOTS; ++slot) {
-        if (handle->h_in_ready_events[slot] != nullptr) {
-            cudaEventDestroy(handle->h_in_ready_events[slot]);
-        }
-        if (handle->h_in[slot] != nullptr) {
-            cudaFreeHost(handle->h_in[slot]);
-        }
-    }
-    if (handle->stream != nullptr) {
-        cudaStreamDestroy(handle->stream);
-    }
-    delete handle;
+  }
+  if (handle->stream != nullptr) {
+    cudaStreamDestroy(handle->stream);
+  }
+  delete handle;
 }
 
 extern "C" void* ocudu_ofh_compression_get_stream(ocudu_ofh_compression_handle_t* handle)
 {
-    return (handle == nullptr) ? nullptr : static_cast<void*>(handle->stream);
+  return (handle == nullptr) ? nullptr : static_cast<void*>(handle->stream);
 }
 
 extern "C" int ocudu_ofh_compression_query_completion(ocudu_ofh_compression_handle_t* handle)
 {
-    if (handle == nullptr) {
-        return -1;
-    }
-
-    if ((handle->h_completion_flag != nullptr) && handle->completion_flag_armed.load(std::memory_order_acquire)) {
-      if (__atomic_load_n(handle->h_completion_flag, __ATOMIC_ACQUIRE) == 0U) {
-        return 0;
-      }
-      handle->completion_flag_armed.store(false, std::memory_order_release);
-      return 1;
-    }
-
-    cudaError_t status = cudaStreamQuery(handle->stream);
-    if (status == cudaSuccess) {
-        return 1;
-    }
-    if (status == cudaErrorNotReady) {
-        return 0;
-    }
-    record_cuda_status(handle, status, "query compression stream completion");
+  if (handle == nullptr) {
     return -1;
+  }
+
+  if ((handle->h_completion_flag != nullptr) && handle->completion_flag_armed.load(std::memory_order_acquire)) {
+    if (__atomic_load_n(handle->h_completion_flag, __ATOMIC_ACQUIRE) == 0U) {
+      return 0;
+    }
+    handle->completion_flag_armed.store(false, std::memory_order_release);
+    return 1;
+  }
+
+  cudaError_t status = cudaStreamQuery(handle->stream);
+  if (status == cudaSuccess) {
+    return 1;
+  }
+  if (status == cudaErrorNotReady) {
+    return 0;
+  }
+  record_cuda_status(handle, status, "query compression stream completion");
+  return -1;
 }
 
 extern "C" int ocudu_ofh_compression_query_stream_idle(ocudu_ofh_compression_handle_t* handle)
 {
-    if ((handle == nullptr) || (handle->stream == nullptr)) {
-        return -1;
-    }
-    cudaError_t status = cudaStreamQuery(handle->stream);
-    if (status == cudaSuccess) {
-        return 1;
-    }
-    if (status == cudaErrorNotReady) {
-        return 0;
-    }
-    record_cuda_status(handle, status, "query compression stream idle");
+  if ((handle == nullptr) || (handle->stream == nullptr)) {
     return -1;
+  }
+  cudaError_t status = cudaStreamQuery(handle->stream);
+  if (status == cudaSuccess) {
+    return 1;
+  }
+  if (status == cudaErrorNotReady) {
+    return 0;
+  }
+  record_cuda_status(handle, status, "query compression stream idle");
+  return -1;
 }
 
 extern "C" int ocudu_ofh_compression_get_last_error(const ocudu_ofh_compression_handle_t* handle,
-                                                     ocudu_ofh_compression_error_info_t*    error_info)
+                                                    ocudu_ofh_compression_error_info_t*   error_info)
 {
-    if ((handle == nullptr) || (error_info == nullptr)) {
-        return 0;
-    }
-    error_info->cuda_error_code   = static_cast<int>(handle->last_error);
-    error_info->operation         = handle->last_error_operation;
-    error_info->error_name        = cudaGetErrorName(handle->last_error);
-    error_info->error_description = cudaGetErrorString(handle->last_error);
-    return 1;
+  if ((handle == nullptr) || (error_info == nullptr)) {
+    return 0;
+  }
+  error_info->cuda_error_code   = static_cast<int>(handle->last_error);
+  error_info->operation         = handle->last_error_operation;
+  error_info->error_name        = cudaGetErrorName(handle->last_error);
+  error_info->error_description = cudaGetErrorString(handle->last_error);
+  return 1;
 }
 
 extern "C" int ocudu_ofh_compression_synchronize(ocudu_ofh_compression_handle_t* handle)
 {
-    if (handle == nullptr) {
-        return 0;
-    }
-    if (handle->done_event == nullptr) {
-        return record_cuda_status(handle, ocudu_cuda_stream_wait_bounded(handle->stream), "synchronize compression stream");
-    }
-    if (!record_cuda_status(
-            handle, cudaEventRecord(handle->done_event, handle->stream), "record compression completion event")) {
-        return 0;
-    }
-    return record_cuda_status(handle, wait_event_yielding(handle->done_event), "wait for compression completion event");
+  if (handle == nullptr) {
+    return 0;
+  }
+  if (handle->done_event == nullptr) {
+    return record_cuda_status(handle, ocudu_cuda_stream_wait_bounded(handle->stream), "synchronize compression stream");
+  }
+  if (!record_cuda_status(
+          handle, cudaEventRecord(handle->done_event, handle->stream), "record compression completion event")) {
+    return 0;
+  }
+  return record_cuda_status(handle, wait_event_yielding(handle->done_event), "wait for compression completion event");
 }
 
 extern "C" int ocudu_ofh_compress(ocudu_ofh_compression_handle_t* handle,
@@ -3974,45 +4237,45 @@ extern "C" int ocudu_ofh_compress(ocudu_ofh_compression_handle_t* handle,
                                   unsigned                        data_width,
                                   ocudu_ofh_compression_scaling_t iq_scaling)
 {
-    if (handle == nullptr) {
-        return 0;
+  if (handle == nullptr) {
+    return 0;
+  }
+  clear_last_error(handle);
+  if ((output_bytes == nullptr) || (input_cbf16 == nullptr)) {
+    record_cuda_status(handle, cudaErrorInvalidValue, "validate compression arguments");
+    return 0;
+  }
+  if (!valid_request(compression_type, nof_prbs, data_width)) {
+    if (nof_prbs == 0U) {
+      return 1;
     }
-    clear_last_error(handle);
-    if ((output_bytes == nullptr) || (input_cbf16 == nullptr)) {
-        record_cuda_status(handle, cudaErrorInvalidValue, "validate compression arguments");
-        return 0;
-    }
-    if (!valid_request(compression_type, nof_prbs, data_width)) {
-        if (nof_prbs == 0U) {
-            return 1;
-        }
-        record_cuda_status(handle, cudaErrorInvalidValue, "validate compression request");
-        return 0;
-    }
+    record_cuda_status(handle, cudaErrorInvalidValue, "validate compression request");
+    return 0;
+  }
 
-    unsigned prb_size = compressed_prb_size(compression_type, data_width);
-    size_t in_bytes   = static_cast<size_t>(nof_prbs) * NOF_SUBCARRIERS_PER_RB * sizeof(uint32_t);
-    size_t out_bytes  = static_cast<size_t>(nof_prbs) * prb_size;
-    if (!ensure_capacity(handle, &handle->d_in, &handle->in_cap, in_bytes, "allocate compression input") ||
-        !ensure_capacity(handle, &handle->d_out, &handle->out_cap, out_bytes, "allocate compression output")) {
-        return 0;
-    }
+  unsigned prb_size  = compressed_prb_size(compression_type, data_width);
+  size_t   in_bytes  = static_cast<size_t>(nof_prbs) * NOF_SUBCARRIERS_PER_RB * sizeof(uint32_t);
+  size_t   out_bytes = static_cast<size_t>(nof_prbs) * prb_size;
+  if (!ensure_capacity(handle, &handle->d_in, &handle->in_cap, in_bytes, "allocate compression input") ||
+      !ensure_capacity(handle, &handle->d_out, &handle->out_cap, out_bytes, "allocate compression output")) {
+    return 0;
+  }
 
-    if (!copy_host_to_device(handle, handle->d_in, input_cbf16, in_bytes)) {
-        return 0;
-    }
-    launch_compress(reinterpret_cast<const uint32_t*>(handle->d_in),
-                    handle->d_out,
-                    compression_type,
-                    nof_prbs,
-                    data_width,
-                    prb_size,
-                    iq_scaling,
-                    handle->stream);
-    if (!record_cuda_status(handle, cudaGetLastError(), "launch compression kernel")) {
-        return 0;
-    }
-    return copy_device_to_host(handle, output_bytes, handle->d_out, out_bytes);
+  if (!copy_host_to_device(handle, handle->d_in, input_cbf16, in_bytes)) {
+    return 0;
+  }
+  launch_compress(reinterpret_cast<const uint32_t*>(handle->d_in),
+                  handle->d_out,
+                  compression_type,
+                  nof_prbs,
+                  data_width,
+                  prb_size,
+                  iq_scaling,
+                  handle->stream);
+  if (!record_cuda_status(handle, cudaGetLastError(), "launch compression kernel")) {
+    return 0;
+  }
+  return copy_device_to_host(handle, output_bytes, handle->d_out, out_bytes);
 }
 
 extern "C" int ocudu_ofh_decompress(ocudu_ofh_compression_handle_t* handle,
@@ -4023,45 +4286,45 @@ extern "C" int ocudu_ofh_decompress(ocudu_ofh_compression_handle_t* handle,
                                     unsigned                        data_width,
                                     float                           iq_scaling)
 {
-    if (handle == nullptr) {
-        return 0;
+  if (handle == nullptr) {
+    return 0;
+  }
+  clear_last_error(handle);
+  if ((output_cbf16 == nullptr) || (input_bytes == nullptr)) {
+    record_cuda_status(handle, cudaErrorInvalidValue, "validate decompression arguments");
+    return 0;
+  }
+  if (!valid_request(compression_type, nof_prbs, data_width)) {
+    if (nof_prbs == 0U) {
+      return 1;
     }
-    clear_last_error(handle);
-    if ((output_cbf16 == nullptr) || (input_bytes == nullptr)) {
-        record_cuda_status(handle, cudaErrorInvalidValue, "validate decompression arguments");
-        return 0;
-    }
-    if (!valid_request(compression_type, nof_prbs, data_width)) {
-        if (nof_prbs == 0U) {
-            return 1;
-        }
-        record_cuda_status(handle, cudaErrorInvalidValue, "validate decompression request");
-        return 0;
-    }
+    record_cuda_status(handle, cudaErrorInvalidValue, "validate decompression request");
+    return 0;
+  }
 
-    unsigned prb_size = compressed_prb_size(compression_type, data_width);
-    size_t in_bytes   = static_cast<size_t>(nof_prbs) * prb_size;
-    size_t out_bytes  = static_cast<size_t>(nof_prbs) * NOF_SUBCARRIERS_PER_RB * sizeof(uint32_t);
-    if (!ensure_capacity(handle, &handle->d_in, &handle->in_cap, in_bytes, "allocate decompression input") ||
-        !ensure_capacity(handle, &handle->d_out, &handle->out_cap, out_bytes, "allocate decompression output")) {
-        return 0;
-    }
+  unsigned prb_size  = compressed_prb_size(compression_type, data_width);
+  size_t   in_bytes  = static_cast<size_t>(nof_prbs) * prb_size;
+  size_t   out_bytes = static_cast<size_t>(nof_prbs) * NOF_SUBCARRIERS_PER_RB * sizeof(uint32_t);
+  if (!ensure_capacity(handle, &handle->d_in, &handle->in_cap, in_bytes, "allocate decompression input") ||
+      !ensure_capacity(handle, &handle->d_out, &handle->out_cap, out_bytes, "allocate decompression output")) {
+    return 0;
+  }
 
-    if (!copy_host_to_device(handle, handle->d_in, input_bytes, in_bytes)) {
-        return 0;
-    }
-    launch_decompress(reinterpret_cast<uint32_t*>(handle->d_out),
-                      handle->d_in,
-                      compression_type,
-                      nof_prbs,
-                      data_width,
-                      prb_size,
-                      iq_scaling,
-                      handle->stream);
-    if (!record_cuda_status(handle, cudaGetLastError(), "launch decompression kernel")) {
-        return 0;
-    }
-    return copy_device_to_host(handle, output_cbf16, handle->d_out, out_bytes);
+  if (!copy_host_to_device(handle, handle->d_in, input_bytes, in_bytes)) {
+    return 0;
+  }
+  launch_decompress(reinterpret_cast<uint32_t*>(handle->d_out),
+                    handle->d_in,
+                    compression_type,
+                    nof_prbs,
+                    data_width,
+                    prb_size,
+                    iq_scaling,
+                    handle->stream);
+  if (!record_cuda_status(handle, cudaGetLastError(), "launch decompression kernel")) {
+    return 0;
+  }
+  return copy_device_to_host(handle, output_cbf16, handle->d_out, out_bytes);
 }
 
 extern "C" int ocudu_ofh_compress_device_grid(ocudu_ofh_compression_handle_t* handle,
@@ -4077,35 +4340,29 @@ extern "C" int ocudu_ofh_compress_device_grid(ocudu_ofh_compression_handle_t* ha
                                               unsigned                        data_width,
                                               ocudu_ofh_compression_scaling_t iq_scaling)
 {
-    if ((handle == nullptr) || (output_bytes == nullptr) || (input_grid_cbf16 == nullptr)) {
-        return 0;
-    }
-    if (!valid_grid_request(compression_type, nof_symbols, nof_subc, symbol, start_prb, nof_prbs, data_width)) {
-        return nof_prbs == 0U;
-    }
+  if ((handle == nullptr) || (output_bytes == nullptr) || (input_grid_cbf16 == nullptr)) {
+    return 0;
+  }
+  if (!valid_grid_request(compression_type, nof_symbols, nof_subc, symbol, start_prb, nof_prbs, data_width)) {
+    return nof_prbs == 0U;
+  }
 
-    unsigned prb_size = compressed_prb_size(compression_type, data_width);
-    size_t out_bytes  = static_cast<size_t>(nof_prbs) * prb_size;
-    if (!ensure_capacity(handle, &handle->d_out, &handle->out_cap, out_bytes, "allocate grid compression output")) {
-        return 0;
-    }
+  unsigned prb_size  = compressed_prb_size(compression_type, data_width);
+  size_t   out_bytes = static_cast<size_t>(nof_prbs) * prb_size;
+  if (!ensure_capacity(handle, &handle->d_out, &handle->out_cap, out_bytes, "allocate grid compression output")) {
+    return 0;
+  }
 
-    size_t grid_offset_re =
-        (static_cast<size_t>(port) * nof_symbols + symbol) * nof_subc + start_prb * NOF_SUBCARRIERS_PER_RB;
-    const uint32_t* input_prbs = reinterpret_cast<const uint32_t*>(input_grid_cbf16) + grid_offset_re;
+  size_t grid_offset_re =
+      (static_cast<size_t>(port) * nof_symbols + symbol) * nof_subc + start_prb * NOF_SUBCARRIERS_PER_RB;
+  const uint32_t* input_prbs = reinterpret_cast<const uint32_t*>(input_grid_cbf16) + grid_offset_re;
 
-    launch_compress(input_prbs,
-                    handle->d_out,
-                    compression_type,
-                    nof_prbs,
-                    data_width,
-                    prb_size,
-                    iq_scaling,
-                    handle->stream);
-    if (!record_cuda_status(handle, cudaGetLastError(), "launch O-FH compression backend kernel")) {
-        return 0;
-    }
-    return copy_device_to_host(handle, output_bytes, handle->d_out, out_bytes);
+  launch_compress(
+      input_prbs, handle->d_out, compression_type, nof_prbs, data_width, prb_size, iq_scaling, handle->stream);
+  if (!record_cuda_status(handle, cudaGetLastError(), "launch O-FH compression backend kernel")) {
+    return 0;
+  }
+  return copy_device_to_host(handle, output_bytes, handle->d_out, out_bytes);
 }
 
 extern "C" int ocudu_ofh_decompress_to_device_grid(ocudu_ofh_compression_handle_t* handle,
@@ -4121,21 +4378,21 @@ extern "C" int ocudu_ofh_decompress_to_device_grid(ocudu_ofh_compression_handle_
                                                    unsigned                        data_width,
                                                    float                           iq_scaling)
 {
-    if (!ocudu_ofh_decompress_to_device_grid_async(handle,
-                                                   compression_type,
-                                                   output_grid_cbf16,
-                                                   input_bytes,
-                                                   nof_symbols,
-                                                   nof_subc,
-                                                   port,
-                                                   symbol,
-                                                   start_prb,
-                                                   nof_prbs,
-                                                   data_width,
-                                                   iq_scaling)) {
-        return 0;
-    }
-    return ocudu_ofh_compression_synchronize(handle);
+  if (!ocudu_ofh_decompress_to_device_grid_async(handle,
+                                                 compression_type,
+                                                 output_grid_cbf16,
+                                                 input_bytes,
+                                                 nof_symbols,
+                                                 nof_subc,
+                                                 port,
+                                                 symbol,
+                                                 start_prb,
+                                                 nof_prbs,
+                                                 data_width,
+                                                 iq_scaling)) {
+    return 0;
+  }
+  return ocudu_ofh_compression_synchronize(handle);
 }
 
 extern "C" int ocudu_ofh_decompress_to_device_grid_async(ocudu_ofh_compression_handle_t* handle,
@@ -4151,104 +4408,98 @@ extern "C" int ocudu_ofh_decompress_to_device_grid_async(ocudu_ofh_compression_h
                                                          unsigned                        data_width,
                                                          float                           iq_scaling)
 {
-    if ((handle == nullptr) || (output_grid_cbf16 == nullptr) || (input_bytes == nullptr)) {
-        return 0;
-    }
-    if (!valid_grid_request(compression_type, nof_symbols, nof_subc, symbol, start_prb, nof_prbs, data_width)) {
-        return nof_prbs == 0U;
-    }
+  if ((handle == nullptr) || (output_grid_cbf16 == nullptr) || (input_bytes == nullptr)) {
+    return 0;
+  }
+  if (!valid_grid_request(compression_type, nof_symbols, nof_subc, symbol, start_prb, nof_prbs, data_width)) {
+    return nof_prbs == 0U;
+  }
 
-    unsigned prb_size = compressed_prb_size(compression_type, data_width);
-    size_t in_bytes   = static_cast<size_t>(nof_prbs) * prb_size;
-    if (!ensure_capacity(handle, &handle->d_in, &handle->in_cap, in_bytes, "allocate grid decompression input")) {
-        return 0;
-    }
+  unsigned prb_size = compressed_prb_size(compression_type, data_width);
+  size_t   in_bytes = static_cast<size_t>(nof_prbs) * prb_size;
+  if (!ensure_capacity(handle, &handle->d_in, &handle->in_cap, in_bytes, "allocate grid decompression input")) {
+    return 0;
+  }
 
-    arm_async_completion(handle);
-    if (!copy_transient_host_to_device(handle, handle->d_in, input_bytes, in_bytes)) {
-        return 0;
-    }
+  arm_async_completion(handle);
+  if (!copy_transient_host_to_device(handle, handle->d_in, input_bytes, in_bytes)) {
+    return 0;
+  }
 
-    size_t grid_offset_re =
-        (static_cast<size_t>(port) * nof_symbols + symbol) * nof_subc + start_prb * NOF_SUBCARRIERS_PER_RB;
-    uint32_t* output_prbs = reinterpret_cast<uint32_t*>(output_grid_cbf16) + grid_offset_re;
+  size_t grid_offset_re =
+      (static_cast<size_t>(port) * nof_symbols + symbol) * nof_subc + start_prb * NOF_SUBCARRIERS_PER_RB;
+  uint32_t* output_prbs = reinterpret_cast<uint32_t*>(output_grid_cbf16) + grid_offset_re;
 
-    launch_decompress(output_prbs,
-                      handle->d_in,
-                      compression_type,
-                      nof_prbs,
-                      data_width,
-                      prb_size,
-                      iq_scaling,
-                      handle->stream);
-    if (!record_cuda_status(handle, cudaGetLastError(), "launch O-FH compression backend kernel")) {
-        return 0;
-    }
-    return enqueue_async_completion(handle);
+  launch_decompress(
+      output_prbs, handle->d_in, compression_type, nof_prbs, data_width, prb_size, iq_scaling, handle->stream);
+  if (!record_cuda_status(handle, cudaGetLastError(), "launch O-FH compression backend kernel")) {
+    return 0;
+  }
+  return enqueue_async_completion(handle);
 }
 
 extern "C" void* ocudu_ofh_batch_input_reserve(ocudu_ofh_compression_handle_t* handle, size_t nof_bytes)
 {
-    if ((handle == nullptr) || !handle->use_mapped_direct_input) {
-        return nullptr;
-    }
-    if (!ensure_mapped_host_capacity(handle,
-                                     &handle->h_direct_in,
-                                     &handle->d_direct_in_mapped,
-                                     &handle->h_direct_in_cap,
-                                     nof_bytes,
-                                     "allocate mapped batch decompression input")) {
-        return nullptr;
-    }
-    return handle->h_direct_in;
+  if ((handle == nullptr) || !handle->use_mapped_direct_input) {
+    return nullptr;
+  }
+  if (!ensure_mapped_host_capacity(handle,
+                                   &handle->h_direct_in,
+                                   &handle->d_direct_in_mapped,
+                                   &handle->h_direct_in_cap,
+                                   nof_bytes,
+                                   "allocate mapped batch decompression input")) {
+    return nullptr;
+  }
+  return handle->h_direct_in;
 }
 
 extern "C" int ocudu_ofh_decompress_regions_to_device_grid_mirrored_async(ocudu_ofh_compression_handle_t* handle,
-                                                                          int                             compression_type,
-                                                                          void*                           output_grid_cbf16,
-                                                                          void*                           output_mirror_cbf16,
-                                                                          const ocudu_ofh_grid_region_t*  regions,
-                                                                          unsigned                        nof_regions,
-                                                                          unsigned                        data_width,
-                                                                          float                           iq_scaling)
+                                                                          int   compression_type,
+                                                                          void* output_grid_cbf16,
+                                                                          void* output_mirror_cbf16,
+                                                                          const ocudu_ofh_grid_region_t* regions,
+                                                                          unsigned                       nof_regions,
+                                                                          unsigned                       data_width,
+                                                                          float                          iq_scaling)
 {
-    if ((handle == nullptr) || (output_grid_cbf16 == nullptr) || (regions == nullptr) || (nof_regions == 0) ||
-        (nof_regions > OCUDU_OFH_MAX_GRID_REGIONS) || !handle->use_mapped_direct_input ||
-        (handle->d_direct_in_mapped == nullptr)) {
-        return 0;
-    }
-    if ((compression_type != OCUDU_OFH_COMPRESSION_TYPE_NONE) && (compression_type != OCUDU_OFH_COMPRESSION_TYPE_BFP)) {
-        return 0;
-    }
+  if ((handle == nullptr) || (output_grid_cbf16 == nullptr) || (regions == nullptr) || (nof_regions == 0) ||
+      (nof_regions > OCUDU_OFH_MAX_GRID_REGIONS) || !handle->use_mapped_direct_input ||
+      (handle->d_direct_in_mapped == nullptr)) {
+    return 0;
+  }
+  if ((compression_type != OCUDU_OFH_COMPRESSION_TYPE_NONE) && (compression_type != OCUDU_OFH_COMPRESSION_TYPE_BFP)) {
+    return 0;
+  }
 
-    unsigned                      prb_size = compressed_prb_size(compression_type, data_width);
-    ofh_decompress_regions_params params   = {};
-    params.nof_regions                     = nof_regions;
-    for (unsigned i = 0; i != nof_regions; ++i) {
-        if ((regions[i].nof_prbs == 0) ||
-            (regions[i].input_offset + static_cast<size_t>(regions[i].nof_prbs) * prb_size > handle->h_direct_in_cap)) {
-            return 0;
-        }
-        params.regions[i]       = regions[i];
-        params.first_prb[i + 1] = params.first_prb[i] + regions[i].nof_prbs;
+  unsigned                      prb_size = compressed_prb_size(compression_type, data_width);
+  ofh_decompress_regions_params params   = {};
+  params.nof_regions                     = nof_regions;
+  for (unsigned i = 0; i != nof_regions; ++i) {
+    if ((regions[i].nof_prbs == 0) ||
+        (regions[i].input_offset + static_cast<size_t>(regions[i].nof_prbs) * prb_size > handle->h_direct_in_cap)) {
+      return 0;
     }
+    params.regions[i]       = regions[i];
+    params.first_prb[i + 1] = params.first_prb[i] + regions[i].nof_prbs;
+  }
 
-    arm_async_completion(handle);
-    uint32_t* output = static_cast<uint32_t*>(output_grid_cbf16);
-    uint32_t* mirror = static_cast<uint32_t*>(output_mirror_cbf16);
-    bool      launched =
-        (compression_type == OCUDU_OFH_COMPRESSION_TYPE_BFP)
-                 ? launch_decompress_regions_width<true>(
-                  output, mirror, handle->d_direct_in_mapped, params, data_width, prb_size, iq_scaling, handle->stream)
-                 : launch_decompress_regions_width<false>(
-                  output, mirror, handle->d_direct_in_mapped, params, data_width, prb_size, iq_scaling, handle->stream);
-    if (!launched) {
-        return 0;
-    }
-    if (!record_cuda_status(handle, cudaGetLastError(), "launch batched O-FH decompression kernel")) {
-        return 0;
-    }
-    return enqueue_async_completion(handle);
+  arm_async_completion(handle);
+  uint32_t* output = static_cast<uint32_t*>(output_grid_cbf16);
+  uint32_t* mirror = static_cast<uint32_t*>(output_mirror_cbf16);
+  bool      launched =
+      (compression_type == OCUDU_OFH_COMPRESSION_TYPE_BFP)
+               ? launch_decompress_regions_width<true>(
+                output, mirror, handle->d_direct_in_mapped, params, data_width, prb_size, iq_scaling, handle->stream)
+               : launch_decompress_regions_width<false>(
+                output, mirror, handle->d_direct_in_mapped, params, data_width, prb_size, iq_scaling, handle->stream);
+  if (!launched) {
+    return 0;
+  }
+  if (!record_cuda_status(handle, cudaGetLastError(), "launch batched O-FH decompression kernel")) {
+    return 0;
+  }
+  return enqueue_async_completion(handle);
 }
 
 extern "C" int ocudu_ofh_decompress_regions_to_device_grid_async(ocudu_ofh_compression_handle_t* handle,
@@ -4259,8 +4510,8 @@ extern "C" int ocudu_ofh_decompress_regions_to_device_grid_async(ocudu_ofh_compr
                                                                  unsigned                        data_width,
                                                                  float                           iq_scaling)
 {
-    return ocudu_ofh_decompress_regions_to_device_grid_mirrored_async(
-        handle, compression_type, output_grid_cbf16, nullptr, regions, nof_regions, data_width, iq_scaling);
+  return ocudu_ofh_decompress_regions_to_device_grid_mirrored_async(
+      handle, compression_type, output_grid_cbf16, nullptr, regions, nof_regions, data_width, iq_scaling);
 }
 
 extern "C" int ocudu_ofh_decompress_to_device_prach_buffer_async(ocudu_ofh_compression_handle_t* handle,
@@ -4274,61 +4525,57 @@ extern "C" int ocudu_ofh_decompress_to_device_prach_buffer_async(ocudu_ofh_compr
                                                                  unsigned                        data_width,
                                                                  float                           iq_scaling)
 {
-    if ((handle == nullptr) || (output_prach_cbf16 == nullptr) || (input_bytes == nullptr)) {
-        return 0;
-    }
-    if (!valid_request(compression_type, nof_prbs, data_width)) {
-        return nof_prbs == 0U;
-    }
-    if (nof_re == 0U) {
-        return 1;
-    }
-    if (input_start_re + nof_re > nof_prbs * NOF_SUBCARRIERS_PER_RB) {
-        return 0;
-    }
+  if ((handle == nullptr) || (output_prach_cbf16 == nullptr) || (input_bytes == nullptr)) {
+    return 0;
+  }
+  if (!valid_request(compression_type, nof_prbs, data_width)) {
+    return nof_prbs == 0U;
+  }
+  if (nof_re == 0U) {
+    return 1;
+  }
+  if (input_start_re + nof_re > nof_prbs * NOF_SUBCARRIERS_PER_RB) {
+    return 0;
+  }
 
-    unsigned prb_size = compressed_prb_size(compression_type, data_width);
-    size_t   in_bytes = static_cast<size_t>(nof_prbs) * prb_size;
-    if (!ensure_capacity(handle, &handle->d_in, &handle->in_cap, in_bytes, "allocate PRACH decompression input")) {
-        return 0;
-    }
+  unsigned prb_size = compressed_prb_size(compression_type, data_width);
+  size_t   in_bytes = static_cast<size_t>(nof_prbs) * prb_size;
+  if (!ensure_capacity(handle, &handle->d_in, &handle->in_cap, in_bytes, "allocate PRACH decompression input")) {
+    return 0;
+  }
 
-    arm_async_completion(handle);
-    if (!copy_transient_host_to_device(handle, handle->d_in, input_bytes, in_bytes)) {
-        return 0;
-    }
+  arm_async_completion(handle);
+  if (!copy_transient_host_to_device(handle, handle->d_in, input_bytes, in_bytes)) {
+    return 0;
+  }
 
-    uint32_t* dst_prach = reinterpret_cast<uint32_t*>(output_prach_cbf16) + output_offset_re;
-    const bool fused_launched =
-        (compression_type == OCUDU_OFH_COMPRESSION_TYPE_BFP)
-            ? launch_decompress_prach_width<true>(
-                  dst_prach, handle->d_in, input_start_re, nof_re, data_width, prb_size, iq_scaling, handle->stream)
-            : launch_decompress_prach_width<false>(
-                  dst_prach, handle->d_in, input_start_re, nof_re, data_width, prb_size, iq_scaling, handle->stream);
-    if (!fused_launched) {
-        size_t out_bytes = static_cast<size_t>(nof_prbs) * NOF_SUBCARRIERS_PER_RB * sizeof(uint32_t);
-        if (!ensure_capacity(
-                handle, &handle->d_out, &handle->out_cap, out_bytes, "allocate PRACH decompression output")) {
-            return 0;
-        }
-        launch_decompress(reinterpret_cast<uint32_t*>(handle->d_out),
-                          handle->d_in,
-                          compression_type,
-                          nof_prbs,
-                          data_width,
-                          prb_size,
-                          iq_scaling,
-                          handle->stream);
-        launch_copy_decompressed_re(dst_prach,
-                                    reinterpret_cast<const uint32_t*>(handle->d_out),
-                                    input_start_re,
-                                    nof_re,
-                                    handle->stream);
+  uint32_t*  dst_prach = reinterpret_cast<uint32_t*>(output_prach_cbf16) + output_offset_re;
+  const bool fused_launched =
+      (compression_type == OCUDU_OFH_COMPRESSION_TYPE_BFP)
+          ? launch_decompress_prach_width<true>(
+                dst_prach, handle->d_in, input_start_re, nof_re, data_width, prb_size, iq_scaling, handle->stream)
+          : launch_decompress_prach_width<false>(
+                dst_prach, handle->d_in, input_start_re, nof_re, data_width, prb_size, iq_scaling, handle->stream);
+  if (!fused_launched) {
+    size_t out_bytes = static_cast<size_t>(nof_prbs) * NOF_SUBCARRIERS_PER_RB * sizeof(uint32_t);
+    if (!ensure_capacity(handle, &handle->d_out, &handle->out_cap, out_bytes, "allocate PRACH decompression output")) {
+      return 0;
     }
-    if (!record_cuda_status(handle, cudaGetLastError(), "launch O-FH compression backend kernel")) {
-        return 0;
-    }
-    return enqueue_async_completion(handle);
+    launch_decompress(reinterpret_cast<uint32_t*>(handle->d_out),
+                      handle->d_in,
+                      compression_type,
+                      nof_prbs,
+                      data_width,
+                      prb_size,
+                      iq_scaling,
+                      handle->stream);
+    launch_copy_decompressed_re(
+        dst_prach, reinterpret_cast<const uint32_t*>(handle->d_out), input_start_re, nof_re, handle->stream);
+  }
+  if (!record_cuda_status(handle, cudaGetLastError(), "launch O-FH compression backend kernel")) {
+    return 0;
+  }
+  return enqueue_async_completion(handle);
 }
 
 extern "C" int ocudu_ofh_compress_device_grid_ports(ocudu_ofh_compression_handle_t* handle,
@@ -4346,49 +4593,49 @@ extern "C" int ocudu_ofh_compress_device_grid_ports(ocudu_ofh_compression_handle
                                                     unsigned                        data_width,
                                                     ocudu_ofh_compression_scaling_t iq_scaling)
 {
-    if ((handle == nullptr) || (output_bytes == nullptr) || (input_grid_cbf16 == nullptr) || (nof_ports == 0U)) {
-        return 0;
-    }
-    if (!valid_grid_request(compression_type, nof_symbols, nof_subc, symbol, start_prb, nof_prbs, data_width)) {
-        return nof_prbs == 0U;
-    }
+  if ((handle == nullptr) || (output_bytes == nullptr) || (input_grid_cbf16 == nullptr) || (nof_ports == 0U)) {
+    return 0;
+  }
+  if (!valid_grid_request(compression_type, nof_symbols, nof_subc, symbol, start_prb, nof_prbs, data_width)) {
+    return nof_prbs == 0U;
+  }
 
-    unsigned prb_size = compressed_prb_size(compression_type, data_width);
-    size_t port_bytes = static_cast<size_t>(nof_prbs) * prb_size;
-    if (output_port_stride_bytes < port_bytes) {
-        return 0;
-    }
-    size_t out_bytes = static_cast<size_t>(nof_ports - 1U) * output_port_stride_bytes + port_bytes;
-    if (!ensure_capacity(handle, &handle->d_out, &handle->out_cap, out_bytes, "allocate port compression output")) {
-        return 0;
-    }
+  unsigned prb_size   = compressed_prb_size(compression_type, data_width);
+  size_t   port_bytes = static_cast<size_t>(nof_prbs) * prb_size;
+  if (output_port_stride_bytes < port_bytes) {
+    return 0;
+  }
+  size_t out_bytes = static_cast<size_t>(nof_ports - 1U) * output_port_stride_bytes + port_bytes;
+  if (!ensure_capacity(handle, &handle->d_out, &handle->out_cap, out_bytes, "allocate port compression output")) {
+    return 0;
+  }
 
-    launch_compress_ports(reinterpret_cast<const uint32_t*>(input_grid_cbf16),
-                          handle->d_out,
-                          output_port_stride_bytes,
-                          compression_type,
-                          nof_symbols,
-                          nof_subc,
-                          first_port,
-                          nof_ports,
-                          symbol,
-                          start_prb,
-                          nof_prbs,
-                          data_width,
-                          prb_size,
-                          iq_scaling,
-                          handle->stream);
-    if (!record_cuda_status(handle, cudaGetLastError(), "launch O-FH compression backend kernel")) {
-        return 0;
-    }
-    return copy_device_to_host(handle, output_bytes, handle->d_out, out_bytes);
+  launch_compress_ports(reinterpret_cast<const uint32_t*>(input_grid_cbf16),
+                        handle->d_out,
+                        output_port_stride_bytes,
+                        compression_type,
+                        nof_symbols,
+                        nof_subc,
+                        first_port,
+                        nof_ports,
+                        symbol,
+                        start_prb,
+                        nof_prbs,
+                        data_width,
+                        prb_size,
+                        iq_scaling,
+                        handle->stream);
+  if (!record_cuda_status(handle, cudaGetLastError(), "launch O-FH compression backend kernel")) {
+    return 0;
+  }
+  return copy_device_to_host(handle, output_bytes, handle->d_out, out_bytes);
 }
 
 extern "C" int ocudu_ofh_compress_device_grid_ports_to_host_buffers(ocudu_ofh_compression_handle_t* handle,
                                                                     int                             compression_type,
                                                                     void* const*                    output_host_buffers,
-                                                                    unsigned nof_output_buffers,
-                                                                    unsigned output_buffer_size_bytes,
+                                                                    unsigned                        nof_output_buffers,
+                                                                    unsigned    output_buffer_size_bytes,
                                                                     const void* input_grid_cbf16,
                                                                     unsigned    nof_symbols,
                                                                     unsigned    nof_subc,
@@ -4400,101 +4647,100 @@ extern "C" int ocudu_ofh_compress_device_grid_ports_to_host_buffers(ocudu_ofh_co
                                                                     unsigned    data_width,
                                                                     ocudu_ofh_compression_scaling_t iq_scaling)
 {
-    if ((handle == nullptr) || (output_host_buffers == nullptr) || (input_grid_cbf16 == nullptr) ||
-        (nof_ports == 0U) || (nof_output_buffers < nof_ports)) {
-        return 0;
+  if ((handle == nullptr) || (output_host_buffers == nullptr) || (input_grid_cbf16 == nullptr) || (nof_ports == 0U) ||
+      (nof_output_buffers < nof_ports)) {
+    return 0;
+  }
+  for (unsigned i = 0; i != nof_ports; ++i) {
+    if (output_host_buffers[i] == nullptr) {
+      return 0;
     }
-    for (unsigned i = 0; i != nof_ports; ++i) {
-        if (output_host_buffers[i] == nullptr) {
-            return 0;
-        }
-    }
-    if (!valid_grid_request(compression_type, nof_symbols, nof_subc, symbol, start_prb, nof_prbs, data_width)) {
-        return nof_prbs == 0U;
-    }
+  }
+  if (!valid_grid_request(compression_type, nof_symbols, nof_subc, symbol, start_prb, nof_prbs, data_width)) {
+    return nof_prbs == 0U;
+  }
 
-    unsigned prb_size   = compressed_prb_size(compression_type, data_width);
-    unsigned port_bytes = nof_prbs * prb_size;
-    if (output_buffer_size_bytes < port_bytes) {
-        return 0;
-    }
+  unsigned prb_size   = compressed_prb_size(compression_type, data_width);
+  unsigned port_bytes = nof_prbs * prb_size;
+  if (output_buffer_size_bytes < port_bytes) {
+    return 0;
+  }
 
-    size_t out_bytes = static_cast<size_t>(nof_ports) * port_bytes;
-    if (!ensure_capacity(
-            handle, &handle->d_out, &handle->out_cap, out_bytes, "allocate host-buffer compression output")) {
-        return 0;
-    }
+  size_t out_bytes = static_cast<size_t>(nof_ports) * port_bytes;
+  if (!ensure_capacity(
+          handle, &handle->d_out, &handle->out_cap, out_bytes, "allocate host-buffer compression output")) {
+    return 0;
+  }
 
-    launch_compress_ports(reinterpret_cast<const uint32_t*>(input_grid_cbf16),
-                          handle->d_out,
-                          port_bytes,
-                          compression_type,
-                          nof_symbols,
-                          nof_subc,
-                          first_port,
-                          nof_ports,
-                          symbol,
-                          start_prb,
-                          nof_prbs,
-                          data_width,
-                          prb_size,
-                          iq_scaling,
-                          handle->stream);
-    if (!record_cuda_status(handle, cudaGetLastError(), "launch O-FH compression backend kernel")) {
-        return 0;
-    }
+  launch_compress_ports(reinterpret_cast<const uint32_t*>(input_grid_cbf16),
+                        handle->d_out,
+                        port_bytes,
+                        compression_type,
+                        nof_symbols,
+                        nof_subc,
+                        first_port,
+                        nof_ports,
+                        symbol,
+                        start_prb,
+                        nof_prbs,
+                        data_width,
+                        prb_size,
+                        iq_scaling,
+                        handle->stream);
+  if (!record_cuda_status(handle, cudaGetLastError(), "launch O-FH compression backend kernel")) {
+    return 0;
+  }
 
-    return copy_device_to_host_buffers(handle, output_host_buffers, nof_ports, port_bytes, handle->d_out);
+  return copy_device_to_host_buffers(handle, output_host_buffers, nof_ports, port_bytes, handle->d_out);
 }
 
 extern "C" int ocudu_ofh_compress_device_grid_ports_to_device_async(ocudu_ofh_compression_handle_t* handle,
                                                                     int                             compression_type,
                                                                     void*                           output_device_bytes,
-                                                                    unsigned                        output_port_stride_bytes,
-                                                                    const void*                     input_grid_cbf16,
-                                                                    unsigned                        nof_symbols,
-                                                                    unsigned                        nof_subc,
-                                                                    unsigned                        first_port,
-                                                                    unsigned                        nof_ports,
-                                                                    unsigned                        symbol,
-                                                                    unsigned                        start_prb,
-                                                                    unsigned                        nof_prbs,
-                                                                    unsigned                        data_width,
+                                                                    unsigned    output_port_stride_bytes,
+                                                                    const void* input_grid_cbf16,
+                                                                    unsigned    nof_symbols,
+                                                                    unsigned    nof_subc,
+                                                                    unsigned    first_port,
+                                                                    unsigned    nof_ports,
+                                                                    unsigned    symbol,
+                                                                    unsigned    start_prb,
+                                                                    unsigned    nof_prbs,
+                                                                    unsigned    data_width,
                                                                     ocudu_ofh_compression_scaling_t iq_scaling)
 {
-    if ((handle == nullptr) || (output_device_bytes == nullptr) || (input_grid_cbf16 == nullptr) ||
-        (nof_ports == 0U)) {
-        return 0;
-    }
-    if (!valid_grid_request(compression_type, nof_symbols, nof_subc, symbol, start_prb, nof_prbs, data_width)) {
-        return nof_prbs == 0U;
-    }
+  if ((handle == nullptr) || (output_device_bytes == nullptr) || (input_grid_cbf16 == nullptr) || (nof_ports == 0U)) {
+    return 0;
+  }
+  if (!valid_grid_request(compression_type, nof_symbols, nof_subc, symbol, start_prb, nof_prbs, data_width)) {
+    return nof_prbs == 0U;
+  }
 
-    unsigned prb_size = compressed_prb_size(compression_type, data_width);
-    size_t port_bytes = static_cast<size_t>(nof_prbs) * prb_size;
-    if (output_port_stride_bytes < port_bytes) {
-        return 0;
-    }
+  unsigned prb_size   = compressed_prb_size(compression_type, data_width);
+  size_t   port_bytes = static_cast<size_t>(nof_prbs) * prb_size;
+  if (output_port_stride_bytes < port_bytes) {
+    return 0;
+  }
 
-    launch_compress_ports(reinterpret_cast<const uint32_t*>(input_grid_cbf16),
-                          reinterpret_cast<uint8_t*>(output_device_bytes),
-                          output_port_stride_bytes,
-                          compression_type,
-                          nof_symbols,
-                          nof_subc,
-                          first_port,
-                          nof_ports,
-                          symbol,
-                          start_prb,
-                          nof_prbs,
-                          data_width,
-                          prb_size,
-                          iq_scaling,
-                          handle->stream);
-    if (!record_cuda_status(handle, cudaGetLastError(), "launch O-FH compression backend kernel")) {
-        return 0;
-    }
-    return 1;
+  launch_compress_ports(reinterpret_cast<const uint32_t*>(input_grid_cbf16),
+                        reinterpret_cast<uint8_t*>(output_device_bytes),
+                        output_port_stride_bytes,
+                        compression_type,
+                        nof_symbols,
+                        nof_subc,
+                        first_port,
+                        nof_ports,
+                        symbol,
+                        start_prb,
+                        nof_prbs,
+                        data_width,
+                        prb_size,
+                        iq_scaling,
+                        handle->stream);
+  if (!record_cuda_status(handle, cudaGetLastError(), "launch O-FH compression backend kernel")) {
+    return 0;
+  }
+  return 1;
 }
 
 extern "C" int ocudu_ofh_compress_device_grid_ports_to_device(ocudu_ofh_compression_handle_t* handle,
@@ -4512,23 +4758,23 @@ extern "C" int ocudu_ofh_compress_device_grid_ports_to_device(ocudu_ofh_compress
                                                               unsigned                        data_width,
                                                               ocudu_ofh_compression_scaling_t iq_scaling)
 {
-    if (!ocudu_ofh_compress_device_grid_ports_to_device_async(handle,
-                                                              compression_type,
-                                                              output_device_bytes,
-                                                              output_port_stride_bytes,
-                                                              input_grid_cbf16,
-                                                              nof_symbols,
-                                                              nof_subc,
-                                                              first_port,
-                                                              nof_ports,
-                                                              symbol,
-                                                              start_prb,
-                                                              nof_prbs,
-                                                              data_width,
-                                                              iq_scaling)) {
-        return 0;
-    }
-    return ocudu_ofh_compression_synchronize(handle);
+  if (!ocudu_ofh_compress_device_grid_ports_to_device_async(handle,
+                                                            compression_type,
+                                                            output_device_bytes,
+                                                            output_port_stride_bytes,
+                                                            input_grid_cbf16,
+                                                            nof_symbols,
+                                                            nof_subc,
+                                                            first_port,
+                                                            nof_ports,
+                                                            symbol,
+                                                            start_prb,
+                                                            nof_prbs,
+                                                            data_width,
+                                                            iq_scaling)) {
+    return 0;
+  }
+  return ocudu_ofh_compression_synchronize(handle);
 }
 
 extern "C" int ocudu_ofh_compress_device_grid_symbol_batch(ocudu_ofh_compression_handle_t* handle,
@@ -4548,264 +4794,263 @@ extern "C" int ocudu_ofh_compress_device_grid_symbol_batch(ocudu_ofh_compression
                                                            unsigned                        data_width,
                                                            ocudu_ofh_compression_scaling_t iq_scaling)
 {
-    if ((handle == nullptr) || (output_bytes == nullptr) || (input_grid_cbf16 == nullptr) || (nof_ports == 0U)) {
-        return 0;
-    }
-    if (!valid_grid_symbol_batch_request(
-            compression_type, nof_grid_symbols, nof_subc, first_symbol, nof_symbols, start_prb, nof_prbs, data_width)) {
-        return (nof_prbs == 0U) || (nof_symbols == 0U);
-    }
+  if ((handle == nullptr) || (output_bytes == nullptr) || (input_grid_cbf16 == nullptr) || (nof_ports == 0U)) {
+    return 0;
+  }
+  if (!valid_grid_symbol_batch_request(
+          compression_type, nof_grid_symbols, nof_subc, first_symbol, nof_symbols, start_prb, nof_prbs, data_width)) {
+    return (nof_prbs == 0U) || (nof_symbols == 0U);
+  }
 
-    unsigned prb_size   = compressed_prb_size(compression_type, data_width);
-    size_t   port_bytes = static_cast<size_t>(nof_prbs) * prb_size;
-    if ((output_port_stride_bytes < port_bytes) ||
-        (output_symbol_stride_bytes < static_cast<size_t>(nof_ports - 1U) * output_port_stride_bytes + port_bytes)) {
-        return 0;
-    }
-    size_t out_bytes = static_cast<size_t>(nof_symbols - 1U) * output_symbol_stride_bytes +
-                       static_cast<size_t>(nof_ports - 1U) * output_port_stride_bytes + port_bytes;
-    if (!ensure_capacity(handle, &handle->d_out, &handle->out_cap, out_bytes, "allocate symbol-batch output")) {
-        return 0;
-    }
+  unsigned prb_size   = compressed_prb_size(compression_type, data_width);
+  size_t   port_bytes = static_cast<size_t>(nof_prbs) * prb_size;
+  if ((output_port_stride_bytes < port_bytes) ||
+      (output_symbol_stride_bytes < static_cast<size_t>(nof_ports - 1U) * output_port_stride_bytes + port_bytes)) {
+    return 0;
+  }
+  size_t out_bytes = static_cast<size_t>(nof_symbols - 1U) * output_symbol_stride_bytes +
+                     static_cast<size_t>(nof_ports - 1U) * output_port_stride_bytes + port_bytes;
+  if (!ensure_capacity(handle, &handle->d_out, &handle->out_cap, out_bytes, "allocate symbol-batch output")) {
+    return 0;
+  }
 
-    launch_compress_symbol_batch(reinterpret_cast<const uint32_t*>(input_grid_cbf16),
-                                 handle->d_out,
-                                 output_symbol_stride_bytes,
-                                 output_port_stride_bytes,
-                                 compression_type,
-                                 nof_grid_symbols,
-                                 nof_subc,
-                                 first_port,
-                                 nof_ports,
-                                 first_symbol,
-                                 nof_symbols,
-                                 start_prb,
-                                 nof_prbs,
-                                 data_width,
-                                 prb_size,
-                                 iq_scaling,
-                                 handle->stream);
-    if (!record_cuda_status(handle, cudaGetLastError(), "launch O-FH compression backend kernel")) {
-        return 0;
-    }
-    return copy_device_to_host(handle, output_bytes, handle->d_out, out_bytes);
+  launch_compress_symbol_batch(reinterpret_cast<const uint32_t*>(input_grid_cbf16),
+                               handle->d_out,
+                               output_symbol_stride_bytes,
+                               output_port_stride_bytes,
+                               compression_type,
+                               nof_grid_symbols,
+                               nof_subc,
+                               first_port,
+                               nof_ports,
+                               first_symbol,
+                               nof_symbols,
+                               start_prb,
+                               nof_prbs,
+                               data_width,
+                               prb_size,
+                               iq_scaling,
+                               handle->stream);
+  if (!record_cuda_status(handle, cudaGetLastError(), "launch O-FH compression backend kernel")) {
+    return 0;
+  }
+  return copy_device_to_host(handle, output_bytes, handle->d_out, out_bytes);
 }
 
-extern "C" int ocudu_ofh_compress_device_grid_symbol_batch_to_host_buffers(
-    ocudu_ofh_compression_handle_t* handle,
-    int                             compression_type,
-    void* const*                    output_host_buffers,
-    unsigned                        nof_output_buffers,
-    unsigned                        output_buffer_size_bytes,
-    const void*                     input_grid_cbf16,
-    unsigned                        nof_grid_symbols,
-    unsigned                        nof_subc,
-    unsigned                        first_port,
-    unsigned                        nof_ports,
-    unsigned                        first_symbol,
-    unsigned                        nof_symbols,
-    unsigned                        start_prb,
-    unsigned                        nof_prbs,
-    unsigned                        data_width,
-    ocudu_ofh_compression_scaling_t iq_scaling)
+extern "C" int ocudu_ofh_compress_device_grid_symbol_batch_to_host_buffers(ocudu_ofh_compression_handle_t* handle,
+                                                                           int          compression_type,
+                                                                           void* const* output_host_buffers,
+                                                                           unsigned     nof_output_buffers,
+                                                                           unsigned     output_buffer_size_bytes,
+                                                                           const void*  input_grid_cbf16,
+                                                                           unsigned     nof_grid_symbols,
+                                                                           unsigned     nof_subc,
+                                                                           unsigned     first_port,
+                                                                           unsigned     nof_ports,
+                                                                           unsigned     first_symbol,
+                                                                           unsigned     nof_symbols,
+                                                                           unsigned     start_prb,
+                                                                           unsigned     nof_prbs,
+                                                                           unsigned     data_width,
+                                                                           ocudu_ofh_compression_scaling_t iq_scaling)
 {
-    if ((handle == nullptr) || (output_host_buffers == nullptr) || (input_grid_cbf16 == nullptr) ||
-        (nof_ports == 0U)) {
-        return 0;
-    }
-    if (!valid_grid_symbol_batch_request(
-            compression_type, nof_grid_symbols, nof_subc, first_symbol, nof_symbols, start_prb, nof_prbs, data_width)) {
-        return (nof_prbs == 0U) || (nof_symbols == 0U);
-    }
+  if ((handle == nullptr) || (output_host_buffers == nullptr) || (input_grid_cbf16 == nullptr) || (nof_ports == 0U)) {
+    return 0;
+  }
+  if (!valid_grid_symbol_batch_request(
+          compression_type, nof_grid_symbols, nof_subc, first_symbol, nof_symbols, start_prb, nof_prbs, data_width)) {
+    return (nof_prbs == 0U) || (nof_symbols == 0U);
+  }
 
-    unsigned nof_buffers = nof_symbols * nof_ports;
-    if (nof_output_buffers < nof_buffers) {
-        return 0;
+  unsigned nof_buffers = nof_symbols * nof_ports;
+  if (nof_output_buffers < nof_buffers) {
+    return 0;
+  }
+  for (unsigned i = 0; i != nof_buffers; ++i) {
+    if (output_host_buffers[i] == nullptr) {
+      return 0;
     }
-    for (unsigned i = 0; i != nof_buffers; ++i) {
-        if (output_host_buffers[i] == nullptr) {
-            return 0;
-        }
-    }
+  }
 
-    unsigned prb_size      = compressed_prb_size(compression_type, data_width);
-    unsigned port_bytes    = nof_prbs * prb_size;
-    unsigned port_stride   = port_bytes;
-    unsigned symbol_stride = nof_ports * port_stride;
-    if (output_buffer_size_bytes < port_bytes) {
-        return 0;
-    }
+  unsigned prb_size      = compressed_prb_size(compression_type, data_width);
+  unsigned port_bytes    = nof_prbs * prb_size;
+  unsigned port_stride   = port_bytes;
+  unsigned symbol_stride = nof_ports * port_stride;
+  if (output_buffer_size_bytes < port_bytes) {
+    return 0;
+  }
 
-    size_t out_bytes = static_cast<size_t>(nof_symbols) * symbol_stride;
-    if (!ensure_capacity(
-            handle, &handle->d_out, &handle->out_cap, out_bytes, "allocate host-buffer symbol-batch output")) {
-        return 0;
-    }
+  size_t out_bytes = static_cast<size_t>(nof_symbols) * symbol_stride;
+  if (!ensure_capacity(
+          handle, &handle->d_out, &handle->out_cap, out_bytes, "allocate host-buffer symbol-batch output")) {
+    return 0;
+  }
 
-    launch_compress_symbol_batch(reinterpret_cast<const uint32_t*>(input_grid_cbf16),
-                                 handle->d_out,
-                                 symbol_stride,
-                                 port_stride,
-                                 compression_type,
-                                 nof_grid_symbols,
-                                 nof_subc,
-                                 first_port,
-                                 nof_ports,
-                                 first_symbol,
-                                 nof_symbols,
-                                 start_prb,
-                                 nof_prbs,
-                                 data_width,
-                                 prb_size,
-                                 iq_scaling,
-                                 handle->stream);
-    if (!record_cuda_status(handle, cudaGetLastError(), "launch O-FH compression backend kernel")) {
-        return 0;
-    }
+  launch_compress_symbol_batch(reinterpret_cast<const uint32_t*>(input_grid_cbf16),
+                               handle->d_out,
+                               symbol_stride,
+                               port_stride,
+                               compression_type,
+                               nof_grid_symbols,
+                               nof_subc,
+                               first_port,
+                               nof_ports,
+                               first_symbol,
+                               nof_symbols,
+                               start_prb,
+                               nof_prbs,
+                               data_width,
+                               prb_size,
+                               iq_scaling,
+                               handle->stream);
+  if (!record_cuda_status(handle, cudaGetLastError(), "launch O-FH compression backend kernel")) {
+    return 0;
+  }
 
-    return copy_device_to_host_buffers(handle, output_host_buffers, nof_buffers, port_bytes, handle->d_out);
+  return copy_device_to_host_buffers(handle, output_host_buffers, nof_buffers, port_bytes, handle->d_out);
 }
 
 /// Regions per launch of the region kernels; passed by value (16 bytes each, 2 KiB of kernel parameters).
 constexpr unsigned OFH_COMPRESSION_REGIONS_PER_LAUNCH = 128U;
 
 struct ofh_compression_region_batch {
-    ocudu_ofh_compression_region_t regions[OFH_COMPRESSION_REGIONS_PER_LAUNCH];
+  ocudu_ofh_compression_region_t regions[OFH_COMPRESSION_REGIONS_PER_LAUNCH];
 };
 
 /// One thread per PRB of one region (blockIdx.y): reads the grid, writes the region's destination directly.
 template <unsigned DATA_WIDTH, bool BFP>
-__global__ void ofh_compress_grid_regions_kernel_t(const uint32_t*              input_grid,
-                                                   unsigned                     nof_grid_symbols,
-                                                   unsigned                     nof_subc,
-                                                   ofh_compression_region_batch batch,
-                                                   unsigned                     nof_regions,
-                                                   unsigned                     prb_size,
+__global__ void ofh_compress_grid_regions_kernel_t(const uint32_t*                 input_grid,
+                                                   unsigned                        nof_grid_symbols,
+                                                   unsigned                        nof_subc,
+                                                   ofh_compression_region_batch    batch,
+                                                   unsigned                        nof_regions,
+                                                   unsigned                        prb_size,
                                                    ocudu_ofh_compression_scaling_t iq_scaling)
 {
-    unsigned region_index = blockIdx.y;
-    if (region_index >= nof_regions) {
-        return;
-    }
-    const ocudu_ofh_compression_region_t& region = batch.regions[region_index];
-    unsigned prb = blockIdx.x * blockDim.x + threadIdx.x;
-    if (prb >= region.nof_prbs) {
-        return;
-    }
-    size_t input_re = (static_cast<size_t>(region.port) * nof_grid_symbols + region.symbol) * nof_subc +
-                      (static_cast<size_t>(region.start_prb) + prb) * NOF_SUBCARRIERS_PER_RB;
-    compress_prb_t<DATA_WIDTH, BFP>(input_grid + input_re, region.output + static_cast<size_t>(prb) * prb_size, iq_scaling);
+  unsigned region_index = blockIdx.y;
+  if (region_index >= nof_regions) {
+    return;
+  }
+  const ocudu_ofh_compression_region_t& region = batch.regions[region_index];
+  unsigned                              prb    = blockIdx.x * blockDim.x + threadIdx.x;
+  if (prb >= region.nof_prbs) {
+    return;
+  }
+  size_t input_re = (static_cast<size_t>(region.port) * nof_grid_symbols + region.symbol) * nof_subc +
+                    (static_cast<size_t>(region.start_prb) + prb) * NOF_SUBCARRIERS_PER_RB;
+  compress_prb_t<DATA_WIDTH, BFP>(
+      input_grid + input_re, region.output + static_cast<size_t>(prb) * prb_size, iq_scaling);
 }
 
 /// One thread per RE for 16-bit (NONE or BFP) region compression.
 template <bool BFP>
-__global__ void ofh_compress_16b_grid_regions_kernel_t(const uint32_t*              input_grid,
-                                                       unsigned                     nof_grid_symbols,
-                                                       unsigned                     nof_subc,
-                                                       ofh_compression_region_batch batch,
-                                                       unsigned                     nof_regions,
-                                                       unsigned                     prb_size,
+__global__ void ofh_compress_16b_grid_regions_kernel_t(const uint32_t*                 input_grid,
+                                                       unsigned                        nof_grid_symbols,
+                                                       unsigned                        nof_subc,
+                                                       ofh_compression_region_batch    batch,
+                                                       unsigned                        nof_regions,
+                                                       unsigned                        prb_size,
                                                        ocudu_ofh_compression_scaling_t iq_scaling)
 {
-    unsigned region_index = blockIdx.y;
-    if (region_index >= nof_regions) {
-        return;
+  unsigned region_index = blockIdx.y;
+  if (region_index >= nof_regions) {
+    return;
+  }
+  const ocudu_ofh_compression_region_t& region = batch.regions[region_index];
+  unsigned                              re_idx = blockIdx.x * blockDim.x + threadIdx.x;
+  if (re_idx >= static_cast<unsigned>(region.nof_prbs) * NOF_SUBCARRIERS_PER_RB) {
+    return;
+  }
+  unsigned prb      = re_idx / NOF_SUBCARRIERS_PER_RB;
+  unsigned sc       = re_idx - prb * NOF_SUBCARRIERS_PER_RB;
+  size_t   input_re = (static_cast<size_t>(region.port) * nof_grid_symbols + region.symbol) * nof_subc +
+                    (static_cast<size_t>(region.start_prb) + prb) * NOF_SUBCARRIERS_PER_RB + sc;
+  uint8_t* out_prb = region.output + static_cast<size_t>(prb) * prb_size;
+  if constexpr (BFP) {
+    if (sc == 0U) {
+      out_prb[0] = static_cast<uint8_t>(iq_scaling.exponent_offset);
     }
-    const ocudu_ofh_compression_region_t& region = batch.regions[region_index];
-    unsigned re_idx = blockIdx.x * blockDim.x + threadIdx.x;
-    if (re_idx >= static_cast<unsigned>(region.nof_prbs) * NOF_SUBCARRIERS_PER_RB) {
-        return;
-    }
-    unsigned prb = re_idx / NOF_SUBCARRIERS_PER_RB;
-    unsigned sc  = re_idx - prb * NOF_SUBCARRIERS_PER_RB;
-    size_t   input_re = (static_cast<size_t>(region.port) * nof_grid_symbols + region.symbol) * nof_subc +
-                        (static_cast<size_t>(region.start_prb) + prb) * NOF_SUBCARRIERS_PER_RB + sc;
-    uint8_t* out_prb = region.output + static_cast<size_t>(prb) * prb_size;
-    if constexpr (BFP) {
-        if (sc == 0U) {
-            out_prb[0] = static_cast<uint8_t>(iq_scaling.exponent_offset);
-        }
-    }
-    float    gain   = 32767.0F * iq_scaling.amplitude;
-    uint32_t packed = input_grid[input_re];
-    int16_t  re     = quantize_bf16(static_cast<uint16_t>(packed), gain);
-    int16_t  im     = quantize_bf16(static_cast<uint16_t>(packed >> 16U), gain);
-    uint8_t* out_re = out_prb + (BFP ? 1U : 0U) + sc * 4U;
-    store_i16_msb(out_re, re);
-    store_i16_msb(out_re + 2U, im);
+  }
+  float    gain   = 32767.0F * iq_scaling.amplitude;
+  uint32_t packed = input_grid[input_re];
+  int16_t  re     = quantize_bf16(static_cast<uint16_t>(packed), gain);
+  int16_t  im     = quantize_bf16(static_cast<uint16_t>(packed >> 16U), gain);
+  uint8_t* out_re = out_prb + (BFP ? 1U : 0U) + sc * 4U;
+  store_i16_msb(out_re, re);
+  store_i16_msb(out_re + 2U, im);
 }
 
 /// Warp-per-PRB 9-bit region compressor.
 template <bool BFP>
-__global__ void ofh_compress_9b_warp_grid_regions_kernel_t(const uint32_t*              input_grid,
-                                                           unsigned                     nof_grid_symbols,
-                                                           unsigned                     nof_subc,
-                                                           ofh_compression_region_batch batch,
-                                                           unsigned                     nof_regions,
-                                                           unsigned                     prb_size,
+__global__ void ofh_compress_9b_warp_grid_regions_kernel_t(const uint32_t*                 input_grid,
+                                                           unsigned                        nof_grid_symbols,
+                                                           unsigned                        nof_subc,
+                                                           ofh_compression_region_batch    batch,
+                                                           unsigned                        nof_regions,
+                                                           unsigned                        prb_size,
                                                            ocudu_ofh_compression_scaling_t iq_scaling)
 {
-    unsigned region_index = blockIdx.y;
-    if (region_index >= nof_regions) {
-        return;
-    }
-    const ocudu_ofh_compression_region_t& region = batch.regions[region_index];
-    unsigned prb = blockIdx.x * COMPRESS_9B_WARPS_PER_BLOCK + (threadIdx.x >> 5U);
-    if (prb >= region.nof_prbs) {
-        return;
-    }
-    size_t input_re = (static_cast<size_t>(region.port) * nof_grid_symbols + region.symbol) * nof_subc +
-                      (static_cast<size_t>(region.start_prb) + prb) * NOF_SUBCARRIERS_PER_RB;
-    compress_9b_prb_warp<BFP>(input_grid + input_re, region.output + static_cast<size_t>(prb) * prb_size, iq_scaling);
+  unsigned region_index = blockIdx.y;
+  if (region_index >= nof_regions) {
+    return;
+  }
+  const ocudu_ofh_compression_region_t& region = batch.regions[region_index];
+  unsigned                              prb    = blockIdx.x * COMPRESS_9B_WARPS_PER_BLOCK + (threadIdx.x >> 5U);
+  if (prb >= region.nof_prbs) {
+    return;
+  }
+  size_t input_re = (static_cast<size_t>(region.port) * nof_grid_symbols + region.symbol) * nof_subc +
+                    (static_cast<size_t>(region.start_prb) + prb) * NOF_SUBCARRIERS_PER_RB;
+  compress_9b_prb_warp<BFP>(input_grid + input_re, region.output + static_cast<size_t>(prb) * prb_size, iq_scaling);
 }
 
 /// Warp-per-PRB 12-bit region compressor.
 template <bool BFP>
-__global__ void ofh_compress_12b_warp_grid_regions_kernel_t(const uint32_t*              input_grid,
-                                                            unsigned                     nof_grid_symbols,
-                                                            unsigned                     nof_subc,
-                                                            ofh_compression_region_batch batch,
-                                                            unsigned                     nof_regions,
-                                                            unsigned                     prb_size,
+__global__ void ofh_compress_12b_warp_grid_regions_kernel_t(const uint32_t*                 input_grid,
+                                                            unsigned                        nof_grid_symbols,
+                                                            unsigned                        nof_subc,
+                                                            ofh_compression_region_batch    batch,
+                                                            unsigned                        nof_regions,
+                                                            unsigned                        prb_size,
                                                             ocudu_ofh_compression_scaling_t iq_scaling)
 {
-    unsigned region_index = blockIdx.y;
-    if (region_index >= nof_regions) {
-        return;
-    }
-    const ocudu_ofh_compression_region_t& region = batch.regions[region_index];
-    unsigned prb = blockIdx.x * COMPRESS_12B_WARPS_PER_BLOCK + (threadIdx.x >> 5U);
-    if (prb >= region.nof_prbs) {
-        return;
-    }
-    size_t input_re = (static_cast<size_t>(region.port) * nof_grid_symbols + region.symbol) * nof_subc +
-                      (static_cast<size_t>(region.start_prb) + prb) * NOF_SUBCARRIERS_PER_RB;
-    compress_12b_prb_warp<BFP>(input_grid + input_re, region.output + static_cast<size_t>(prb) * prb_size, iq_scaling);
+  unsigned region_index = blockIdx.y;
+  if (region_index >= nof_regions) {
+    return;
+  }
+  const ocudu_ofh_compression_region_t& region = batch.regions[region_index];
+  unsigned                              prb    = blockIdx.x * COMPRESS_12B_WARPS_PER_BLOCK + (threadIdx.x >> 5U);
+  if (prb >= region.nof_prbs) {
+    return;
+  }
+  size_t input_re = (static_cast<size_t>(region.port) * nof_grid_symbols + region.symbol) * nof_subc +
+                    (static_cast<size_t>(region.start_prb) + prb) * NOF_SUBCARRIERS_PER_RB;
+  compress_12b_prb_warp<BFP>(input_grid + input_re, region.output + static_cast<size_t>(prb) * prb_size, iq_scaling);
 }
 
 /// Warp-per-PRB generic BFP region compressor for widths 8, 10, 14.
 template <unsigned DATA_WIDTH, bool BFP>
-__global__ void ofh_compress_warp_grid_regions_kernel_t(const uint32_t*              input_grid,
-                                                        unsigned                     nof_grid_symbols,
-                                                        unsigned                     nof_subc,
-                                                        ofh_compression_region_batch batch,
-                                                        unsigned                     nof_regions,
-                                                        unsigned                     prb_size,
+__global__ void ofh_compress_warp_grid_regions_kernel_t(const uint32_t*                 input_grid,
+                                                        unsigned                        nof_grid_symbols,
+                                                        unsigned                        nof_subc,
+                                                        ofh_compression_region_batch    batch,
+                                                        unsigned                        nof_regions,
+                                                        unsigned                        prb_size,
                                                         ocudu_ofh_compression_scaling_t iq_scaling)
 {
-    unsigned region_index = blockIdx.y;
-    if (region_index >= nof_regions) {
-        return;
-    }
-    const ocudu_ofh_compression_region_t& region = batch.regions[region_index];
-    unsigned prb = blockIdx.x * COMPRESS_WARP_WARPS_PER_BLOCK + (threadIdx.x >> 5U);
-    if (prb >= region.nof_prbs) {
-        return;
-    }
-    size_t input_re = (static_cast<size_t>(region.port) * nof_grid_symbols + region.symbol) * nof_subc +
-                      (static_cast<size_t>(region.start_prb) + prb) * NOF_SUBCARRIERS_PER_RB;
-    compress_prb_warp_t<DATA_WIDTH, BFP>(
-        input_grid + input_re, region.output + static_cast<size_t>(prb) * prb_size, iq_scaling);
+  unsigned region_index = blockIdx.y;
+  if (region_index >= nof_regions) {
+    return;
+  }
+  const ocudu_ofh_compression_region_t& region = batch.regions[region_index];
+  unsigned                              prb    = blockIdx.x * COMPRESS_WARP_WARPS_PER_BLOCK + (threadIdx.x >> 5U);
+  if (prb >= region.nof_prbs) {
+    return;
+  }
+  size_t input_re = (static_cast<size_t>(region.port) * nof_grid_symbols + region.symbol) * nof_subc +
+                    (static_cast<size_t>(region.start_prb) + prb) * NOF_SUBCARRIERS_PER_RB;
+  compress_prb_warp_t<DATA_WIDTH, BFP>(
+      input_grid + input_re, region.output + static_cast<size_t>(prb) * prb_size, iq_scaling);
 }
 
 template <unsigned DATA_WIDTH, bool BFP>
@@ -4819,38 +5064,38 @@ static void launch_compress_grid_regions_t(const uint32_t*                     i
                                            ocudu_ofh_compression_scaling_t     iq_scaling,
                                            cudaStream_t                        stream)
 {
-    if constexpr (DATA_WIDTH == 16U) {
-        constexpr unsigned threads = 256U;
-        dim3               block(threads);
-        dim3               grid((max_nof_prbs * NOF_SUBCARRIERS_PER_RB + threads - 1U) / threads, nof_regions);
-        ofh_compress_16b_grid_regions_kernel_t<BFP><<<grid, block, 0, stream>>>(
-            input_grid, nof_grid_symbols, nof_subc, batch, nof_regions, prb_size, iq_scaling);
-        return;
-    } else if constexpr (DATA_WIDTH == 9U && BFP) {
-        dim3 block(COMPRESS_9B_WARPS_PER_BLOCK * 32U);
-        dim3 grid((max_nof_prbs + COMPRESS_9B_WARPS_PER_BLOCK - 1U) / COMPRESS_9B_WARPS_PER_BLOCK, nof_regions);
-        ofh_compress_9b_warp_grid_regions_kernel_t<BFP><<<grid, block, 0, stream>>>(
-            input_grid, nof_grid_symbols, nof_subc, batch, nof_regions, prb_size, iq_scaling);
-        return;
-    } else if constexpr (DATA_WIDTH == 12U && BFP) {
-        dim3 block(COMPRESS_12B_WARPS_PER_BLOCK * 32U);
-        dim3 grid((max_nof_prbs + COMPRESS_12B_WARPS_PER_BLOCK - 1U) / COMPRESS_12B_WARPS_PER_BLOCK, nof_regions);
-        ofh_compress_12b_warp_grid_regions_kernel_t<BFP><<<grid, block, 0, stream>>>(
-            input_grid, nof_grid_symbols, nof_subc, batch, nof_regions, prb_size, iq_scaling);
-        return;
-    } else if constexpr (BFP && ((DATA_WIDTH == 8U) || (DATA_WIDTH == 10U) || (DATA_WIDTH == 14U))) {
-        dim3 block(COMPRESS_WARP_WARPS_PER_BLOCK * 32U);
-        dim3 grid((max_nof_prbs + COMPRESS_WARP_WARPS_PER_BLOCK - 1U) / COMPRESS_WARP_WARPS_PER_BLOCK, nof_regions);
-        ofh_compress_warp_grid_regions_kernel_t<DATA_WIDTH, BFP><<<grid, block, 0, stream>>>(
-            input_grid, nof_grid_symbols, nof_subc, batch, nof_regions, prb_size, iq_scaling);
-        return;
-    } else {
-        constexpr unsigned threads = 64U;
-        dim3               block(threads);
-        dim3               grid((max_nof_prbs + threads - 1U) / threads, nof_regions);
-        ofh_compress_grid_regions_kernel_t<DATA_WIDTH, BFP><<<grid, block, 0, stream>>>(
-            input_grid, nof_grid_symbols, nof_subc, batch, nof_regions, prb_size, iq_scaling);
-    }
+  if constexpr (DATA_WIDTH == 16U) {
+    constexpr unsigned threads = 256U;
+    dim3               block(threads);
+    dim3               grid((max_nof_prbs * NOF_SUBCARRIERS_PER_RB + threads - 1U) / threads, nof_regions);
+    ofh_compress_16b_grid_regions_kernel_t<BFP>
+        <<<grid, block, 0, stream>>>(input_grid, nof_grid_symbols, nof_subc, batch, nof_regions, prb_size, iq_scaling);
+    return;
+  } else if constexpr (DATA_WIDTH == 9U && BFP) {
+    dim3 block(COMPRESS_9B_WARPS_PER_BLOCK * 32U);
+    dim3 grid((max_nof_prbs + COMPRESS_9B_WARPS_PER_BLOCK - 1U) / COMPRESS_9B_WARPS_PER_BLOCK, nof_regions);
+    ofh_compress_9b_warp_grid_regions_kernel_t<BFP>
+        <<<grid, block, 0, stream>>>(input_grid, nof_grid_symbols, nof_subc, batch, nof_regions, prb_size, iq_scaling);
+    return;
+  } else if constexpr (DATA_WIDTH == 12U && BFP) {
+    dim3 block(COMPRESS_12B_WARPS_PER_BLOCK * 32U);
+    dim3 grid((max_nof_prbs + COMPRESS_12B_WARPS_PER_BLOCK - 1U) / COMPRESS_12B_WARPS_PER_BLOCK, nof_regions);
+    ofh_compress_12b_warp_grid_regions_kernel_t<BFP>
+        <<<grid, block, 0, stream>>>(input_grid, nof_grid_symbols, nof_subc, batch, nof_regions, prb_size, iq_scaling);
+    return;
+  } else if constexpr (BFP && ((DATA_WIDTH == 8U) || (DATA_WIDTH == 10U) || (DATA_WIDTH == 14U))) {
+    dim3 block(COMPRESS_WARP_WARPS_PER_BLOCK * 32U);
+    dim3 grid((max_nof_prbs + COMPRESS_WARP_WARPS_PER_BLOCK - 1U) / COMPRESS_WARP_WARPS_PER_BLOCK, nof_regions);
+    ofh_compress_warp_grid_regions_kernel_t<DATA_WIDTH, BFP>
+        <<<grid, block, 0, stream>>>(input_grid, nof_grid_symbols, nof_subc, batch, nof_regions, prb_size, iq_scaling);
+    return;
+  } else {
+    constexpr unsigned threads = 64U;
+    dim3               block(threads);
+    dim3               grid((max_nof_prbs + threads - 1U) / threads, nof_regions);
+    ofh_compress_grid_regions_kernel_t<DATA_WIDTH, BFP>
+        <<<grid, block, 0, stream>>>(input_grid, nof_grid_symbols, nof_subc, batch, nof_regions, prb_size, iq_scaling);
+  }
 }
 
 template <bool BFP>
@@ -4865,61 +5110,67 @@ static bool launch_compress_grid_regions(const uint32_t*                     inp
                                          ocudu_ofh_compression_scaling_t     iq_scaling,
                                          cudaStream_t                        stream)
 {
-    switch (data_width) {
-        case 8:
-            launch_compress_grid_regions_t<8, BFP>(input_grid, nof_grid_symbols, nof_subc, batch, nof_regions, max_nof_prbs, prb_size, iq_scaling, stream);
-            return true;
-        case 9:
-            launch_compress_grid_regions_t<9, BFP>(input_grid, nof_grid_symbols, nof_subc, batch, nof_regions, max_nof_prbs, prb_size, iq_scaling, stream);
-            return true;
-        case 10:
-            launch_compress_grid_regions_t<10, BFP>(input_grid, nof_grid_symbols, nof_subc, batch, nof_regions, max_nof_prbs, prb_size, iq_scaling, stream);
-            return true;
-        case 12:
-            launch_compress_grid_regions_t<12, BFP>(input_grid, nof_grid_symbols, nof_subc, batch, nof_regions, max_nof_prbs, prb_size, iq_scaling, stream);
-            return true;
-        case 14:
-            launch_compress_grid_regions_t<14, BFP>(input_grid, nof_grid_symbols, nof_subc, batch, nof_regions, max_nof_prbs, prb_size, iq_scaling, stream);
-            return true;
-        case 16:
-            launch_compress_grid_regions_t<16, BFP>(input_grid, nof_grid_symbols, nof_subc, batch, nof_regions, max_nof_prbs, prb_size, iq_scaling, stream);
-            return true;
-        default:
-            return false;
-    }
+  switch (data_width) {
+    case 8:
+      launch_compress_grid_regions_t<8, BFP>(
+          input_grid, nof_grid_symbols, nof_subc, batch, nof_regions, max_nof_prbs, prb_size, iq_scaling, stream);
+      return true;
+    case 9:
+      launch_compress_grid_regions_t<9, BFP>(
+          input_grid, nof_grid_symbols, nof_subc, batch, nof_regions, max_nof_prbs, prb_size, iq_scaling, stream);
+      return true;
+    case 10:
+      launch_compress_grid_regions_t<10, BFP>(
+          input_grid, nof_grid_symbols, nof_subc, batch, nof_regions, max_nof_prbs, prb_size, iq_scaling, stream);
+      return true;
+    case 12:
+      launch_compress_grid_regions_t<12, BFP>(
+          input_grid, nof_grid_symbols, nof_subc, batch, nof_regions, max_nof_prbs, prb_size, iq_scaling, stream);
+      return true;
+    case 14:
+      launch_compress_grid_regions_t<14, BFP>(
+          input_grid, nof_grid_symbols, nof_subc, batch, nof_regions, max_nof_prbs, prb_size, iq_scaling, stream);
+      return true;
+    case 16:
+      launch_compress_grid_regions_t<16, BFP>(
+          input_grid, nof_grid_symbols, nof_subc, batch, nof_regions, max_nof_prbs, prb_size, iq_scaling, stream);
+      return true;
+    default:
+      return false;
+  }
 }
 
 extern "C" int ocudu_ofh_compression_device_writes_host_memory(void)
 {
-    int device = 0;
-    int pageable_access = 0;
-    return (cudaGetDevice(&device) == cudaSuccess) &&
-           (cudaDeviceGetAttribute(&pageable_access, cudaDevAttrPageableMemoryAccess, device) == cudaSuccess) &&
-           (pageable_access != 0);
+  int device          = 0;
+  int pageable_access = 0;
+  return (cudaGetDevice(&device) == cudaSuccess) &&
+         (cudaDeviceGetAttribute(&pageable_access, cudaDevAttrPageableMemoryAccess, device) == cudaSuccess) &&
+         (pageable_access != 0);
 }
 
 extern "C" int ocudu_ofh_compression_register_host_memory(void* memory, size_t bytes)
 {
-    if ((memory == nullptr) || (bytes == 0)) {
-        return 0;
-    }
-    const cudaError_t status = cudaHostRegister(memory, bytes, cudaHostRegisterDefault);
-    if (status == cudaErrorHostMemoryAlreadyRegistered) {
-        (void)cudaGetLastError();
-        return 1;
-    }
-    if (status != cudaSuccess) {
-        (void)cudaGetLastError();
-        return 0;
-    }
+  if ((memory == nullptr) || (bytes == 0)) {
+    return 0;
+  }
+  const cudaError_t status = cudaHostRegister(memory, bytes, cudaHostRegisterDefault);
+  if (status == cudaErrorHostMemoryAlreadyRegistered) {
+    (void)cudaGetLastError();
     return 1;
+  }
+  if (status != cudaSuccess) {
+    (void)cudaGetLastError();
+    return 0;
+  }
+  return 1;
 }
 
 extern "C" void ocudu_ofh_compression_unregister_host_memory(void* memory)
 {
-    if ((memory != nullptr) && (cudaHostUnregister(memory) != cudaSuccess)) {
-        (void)cudaGetLastError();
-    }
+  if ((memory != nullptr) && (cudaHostUnregister(memory) != cudaSuccess)) {
+    (void)cudaGetLastError();
+  }
 }
 
 extern "C" int ocudu_ofh_compress_device_grid_regions_async(ocudu_ofh_compression_handle_t*       handle,
@@ -4933,109 +5184,122 @@ extern "C" int ocudu_ofh_compress_device_grid_regions_async(ocudu_ofh_compressio
                                                             unsigned                              data_width,
                                                             ocudu_ofh_compression_scaling_t       iq_scaling)
 {
-    if ((handle == nullptr) || (input_grid_cbf16 == nullptr) || ((regions == nullptr) && (nof_regions != 0U)) ||
-        (nof_grid_ports == 0U) || (nof_grid_symbols == 0U) || (nof_subc == 0U) ||
-        ((nof_subc % NOF_SUBCARRIERS_PER_RB) != 0U) || !valid_request(compression_type, 1U, data_width)) {
-        return 0;
+  if ((handle == nullptr) || (input_grid_cbf16 == nullptr) || ((regions == nullptr) && (nof_regions != 0U)) ||
+      (nof_grid_ports == 0U) || (nof_grid_symbols == 0U) || (nof_subc == 0U) ||
+      ((nof_subc % NOF_SUBCARRIERS_PER_RB) != 0U) || !valid_request(compression_type, 1U, data_width)) {
+    return 0;
+  }
+  const unsigned grid_nof_prbs = nof_subc / NOF_SUBCARRIERS_PER_RB;
+  for (unsigned i = 0; i != nof_regions; ++i) {
+    const ocudu_ofh_compression_region_t& region = regions[i];
+    if ((region.output == nullptr) || (region.nof_prbs == 0U) || (region.port >= nof_grid_ports) ||
+        (region.symbol >= nof_grid_symbols) ||
+        (static_cast<unsigned>(region.start_prb) + region.nof_prbs > grid_nof_prbs)) {
+      return 0;
     }
-    const unsigned grid_nof_prbs = nof_subc / NOF_SUBCARRIERS_PER_RB;
-    for (unsigned i = 0; i != nof_regions; ++i) {
-        const ocudu_ofh_compression_region_t& region = regions[i];
-        if ((region.output == nullptr) || (region.nof_prbs == 0U) || (region.port >= nof_grid_ports) ||
-            (region.symbol >= nof_grid_symbols) ||
-            (static_cast<unsigned>(region.start_prb) + region.nof_prbs > grid_nof_prbs)) {
-            return 0;
-        }
-    }
+  }
 
-    const bool     bfp      = compression_type == OCUDU_OFH_COMPRESSION_TYPE_BFP;
-    const unsigned prb_size = compressed_prb_size(compression_type, data_width);
-    for (unsigned first = 0; first < nof_regions; first += OFH_COMPRESSION_REGIONS_PER_LAUNCH) {
-        const unsigned               count = std::min(nof_regions - first, OFH_COMPRESSION_REGIONS_PER_LAUNCH);
-        ofh_compression_region_batch batch = {};
-        unsigned                     max_nof_prbs = 0;
-        for (unsigned i = 0; i != count; ++i) {
-            batch.regions[i] = regions[first + i];
-            max_nof_prbs     = std::max(max_nof_prbs, static_cast<unsigned>(regions[first + i].nof_prbs));
-        }
-        const bool supported =
-            bfp ? launch_compress_grid_regions<true>(reinterpret_cast<const uint32_t*>(input_grid_cbf16),
-                                                     nof_grid_symbols, nof_subc, batch, count, max_nof_prbs,
-                                                     data_width, prb_size, iq_scaling, handle->stream)
-                : launch_compress_grid_regions<false>(reinterpret_cast<const uint32_t*>(input_grid_cbf16),
-                                                      nof_grid_symbols, nof_subc, batch, count, max_nof_prbs,
-                                                      data_width, prb_size, iq_scaling, handle->stream);
-        if (!supported) {
-            return 0;
-        }
-        if (!record_cuda_status(handle, cudaGetLastError(), "launch O-FH region compression kernel")) {
-            return 0;
-        }
+  const bool     bfp      = compression_type == OCUDU_OFH_COMPRESSION_TYPE_BFP;
+  const unsigned prb_size = compressed_prb_size(compression_type, data_width);
+  for (unsigned first = 0; first < nof_regions; first += OFH_COMPRESSION_REGIONS_PER_LAUNCH) {
+    const unsigned               count        = std::min(nof_regions - first, OFH_COMPRESSION_REGIONS_PER_LAUNCH);
+    ofh_compression_region_batch batch        = {};
+    unsigned                     max_nof_prbs = 0;
+    for (unsigned i = 0; i != count; ++i) {
+      batch.regions[i] = regions[first + i];
+      max_nof_prbs     = std::max(max_nof_prbs, static_cast<unsigned>(regions[first + i].nof_prbs));
     }
-    return 1;
+    const bool supported =
+        bfp ? launch_compress_grid_regions<true>(reinterpret_cast<const uint32_t*>(input_grid_cbf16),
+                                                 nof_grid_symbols,
+                                                 nof_subc,
+                                                 batch,
+                                                 count,
+                                                 max_nof_prbs,
+                                                 data_width,
+                                                 prb_size,
+                                                 iq_scaling,
+                                                 handle->stream)
+            : launch_compress_grid_regions<false>(reinterpret_cast<const uint32_t*>(input_grid_cbf16),
+                                                  nof_grid_symbols,
+                                                  nof_subc,
+                                                  batch,
+                                                  count,
+                                                  max_nof_prbs,
+                                                  data_width,
+                                                  prb_size,
+                                                  iq_scaling,
+                                                  handle->stream);
+    if (!supported) {
+      return 0;
+    }
+    if (!record_cuda_status(handle, cudaGetLastError(), "launch O-FH region compression kernel")) {
+      return 0;
+    }
+  }
+  return 1;
 }
 
 extern "C" int ocudu_ofh_compress_device_grid_symbol_batch_to_device_async(ocudu_ofh_compression_handle_t* handle,
-                                                                          int                             compression_type,
-                                                                          void*                           output_device_bytes,
-                                                                          unsigned output_symbol_stride_bytes,
-                                                                          unsigned output_port_stride_bytes,
-                                                                          const void* input_grid_cbf16,
-                                                                          unsigned    nof_grid_symbols,
-                                                                          unsigned    nof_subc,
-                                                                          unsigned    first_port,
-                                                                          unsigned    nof_ports,
-                                                                          unsigned    first_symbol,
-                                                                          unsigned    nof_symbols,
-                                                                          unsigned    start_prb,
-                                                                          unsigned    nof_prbs,
-                                                                          unsigned    data_width,
-                                                                          ocudu_ofh_compression_scaling_t iq_scaling)
+                                                                           int         compression_type,
+                                                                           void*       output_device_bytes,
+                                                                           unsigned    output_symbol_stride_bytes,
+                                                                           unsigned    output_port_stride_bytes,
+                                                                           const void* input_grid_cbf16,
+                                                                           unsigned    nof_grid_symbols,
+                                                                           unsigned    nof_subc,
+                                                                           unsigned    first_port,
+                                                                           unsigned    nof_ports,
+                                                                           unsigned    first_symbol,
+                                                                           unsigned    nof_symbols,
+                                                                           unsigned    start_prb,
+                                                                           unsigned    nof_prbs,
+                                                                           unsigned    data_width,
+                                                                           ocudu_ofh_compression_scaling_t iq_scaling)
 {
-    if ((handle == nullptr) || (output_device_bytes == nullptr) || (input_grid_cbf16 == nullptr) ||
-        (nof_ports == 0U)) {
-        return 0;
-    }
-    if (!valid_grid_symbol_batch_request(
-            compression_type, nof_grid_symbols, nof_subc, first_symbol, nof_symbols, start_prb, nof_prbs, data_width)) {
-        return (nof_prbs == 0U) || (nof_symbols == 0U);
-    }
+  if ((handle == nullptr) || (output_device_bytes == nullptr) || (input_grid_cbf16 == nullptr) || (nof_ports == 0U)) {
+    return 0;
+  }
+  if (!valid_grid_symbol_batch_request(
+          compression_type, nof_grid_symbols, nof_subc, first_symbol, nof_symbols, start_prb, nof_prbs, data_width)) {
+    return (nof_prbs == 0U) || (nof_symbols == 0U);
+  }
 
-    unsigned prb_size   = compressed_prb_size(compression_type, data_width);
-    size_t   port_bytes = static_cast<size_t>(nof_prbs) * prb_size;
-    if ((output_port_stride_bytes < port_bytes) ||
-        (output_symbol_stride_bytes < static_cast<size_t>(nof_ports - 1U) * output_port_stride_bytes + port_bytes)) {
-        return 0;
-    }
+  unsigned prb_size   = compressed_prb_size(compression_type, data_width);
+  size_t   port_bytes = static_cast<size_t>(nof_prbs) * prb_size;
+  if ((output_port_stride_bytes < port_bytes) ||
+      (output_symbol_stride_bytes < static_cast<size_t>(nof_ports - 1U) * output_port_stride_bytes + port_bytes)) {
+    return 0;
+  }
 
-    launch_compress_symbol_batch(reinterpret_cast<const uint32_t*>(input_grid_cbf16),
-                                 reinterpret_cast<uint8_t*>(output_device_bytes),
-                                 output_symbol_stride_bytes,
-                                 output_port_stride_bytes,
-                                 compression_type,
-                                 nof_grid_symbols,
-                                 nof_subc,
-                                 first_port,
-                                 nof_ports,
-                                 first_symbol,
-                                 nof_symbols,
-                                 start_prb,
-                                 nof_prbs,
-                                 data_width,
-                                 prb_size,
-                                 iq_scaling,
-                                 handle->stream);
-    if (!record_cuda_status(handle, cudaGetLastError(), "launch O-FH compression backend kernel")) {
-        return 0;
-    }
-    return 1;
+  launch_compress_symbol_batch(reinterpret_cast<const uint32_t*>(input_grid_cbf16),
+                               reinterpret_cast<uint8_t*>(output_device_bytes),
+                               output_symbol_stride_bytes,
+                               output_port_stride_bytes,
+                               compression_type,
+                               nof_grid_symbols,
+                               nof_subc,
+                               first_port,
+                               nof_ports,
+                               first_symbol,
+                               nof_symbols,
+                               start_prb,
+                               nof_prbs,
+                               data_width,
+                               prb_size,
+                               iq_scaling,
+                               handle->stream);
+  if (!record_cuda_status(handle, cudaGetLastError(), "launch O-FH compression backend kernel")) {
+    return 0;
+  }
+  return 1;
 }
 
 extern "C" int ocudu_ofh_compress_device_grid_symbol_batch_to_device(ocudu_ofh_compression_handle_t* handle,
                                                                      int                             compression_type,
-                                                                     void*                           output_device_bytes,
-                                                                     unsigned output_symbol_stride_bytes,
-                                                                     unsigned output_port_stride_bytes,
+                                                                     void*       output_device_bytes,
+                                                                     unsigned    output_symbol_stride_bytes,
+                                                                     unsigned    output_port_stride_bytes,
                                                                      const void* input_grid_cbf16,
                                                                      unsigned    nof_grid_symbols,
                                                                      unsigned    nof_subc,
@@ -5048,25 +5312,25 @@ extern "C" int ocudu_ofh_compress_device_grid_symbol_batch_to_device(ocudu_ofh_c
                                                                      unsigned    data_width,
                                                                      ocudu_ofh_compression_scaling_t iq_scaling)
 {
-    if (!ocudu_ofh_compress_device_grid_symbol_batch_to_device_async(handle,
-                                                                     compression_type,
-                                                                     output_device_bytes,
-                                                                     output_symbol_stride_bytes,
-                                                                     output_port_stride_bytes,
-                                                                     input_grid_cbf16,
-                                                                     nof_grid_symbols,
-                                                                     nof_subc,
-                                                                     first_port,
-                                                                     nof_ports,
-                                                                     first_symbol,
-                                                                     nof_symbols,
-                                                                     start_prb,
-                                                                     nof_prbs,
-                                                                     data_width,
-                                                                     iq_scaling)) {
-        return 0;
-    }
-    return ocudu_ofh_compression_synchronize(handle);
+  if (!ocudu_ofh_compress_device_grid_symbol_batch_to_device_async(handle,
+                                                                   compression_type,
+                                                                   output_device_bytes,
+                                                                   output_symbol_stride_bytes,
+                                                                   output_port_stride_bytes,
+                                                                   input_grid_cbf16,
+                                                                   nof_grid_symbols,
+                                                                   nof_subc,
+                                                                   first_port,
+                                                                   nof_ports,
+                                                                   first_symbol,
+                                                                   nof_symbols,
+                                                                   start_prb,
+                                                                   nof_prbs,
+                                                                   data_width,
+                                                                   iq_scaling)) {
+    return 0;
+  }
+  return ocudu_ofh_compression_synchronize(handle);
 }
 
 extern "C" int ocudu_ofh_decompress_to_device_grid_ports(ocudu_ofh_compression_handle_t* handle,
@@ -5084,214 +5348,210 @@ extern "C" int ocudu_ofh_decompress_to_device_grid_ports(ocudu_ofh_compression_h
                                                          unsigned                        data_width,
                                                          float                           iq_scaling)
 {
-    if ((handle == nullptr) || (output_grid_cbf16 == nullptr) || (input_bytes == nullptr) || (nof_ports == 0U)) {
-        return 0;
-    }
-    if (!valid_grid_request(compression_type, nof_symbols, nof_subc, symbol, start_prb, nof_prbs, data_width)) {
-        return nof_prbs == 0U;
-    }
+  if ((handle == nullptr) || (output_grid_cbf16 == nullptr) || (input_bytes == nullptr) || (nof_ports == 0U)) {
+    return 0;
+  }
+  if (!valid_grid_request(compression_type, nof_symbols, nof_subc, symbol, start_prb, nof_prbs, data_width)) {
+    return nof_prbs == 0U;
+  }
 
-    unsigned prb_size = compressed_prb_size(compression_type, data_width);
-    size_t port_bytes = static_cast<size_t>(nof_prbs) * prb_size;
-    if (input_port_stride_bytes < port_bytes) {
-        return 0;
-    }
-    size_t in_bytes = static_cast<size_t>(nof_ports - 1U) * input_port_stride_bytes + port_bytes;
-    if (!ensure_capacity(handle, &handle->d_in, &handle->in_cap, in_bytes, "allocate port decompression input")) {
-        return 0;
-    }
+  unsigned prb_size   = compressed_prb_size(compression_type, data_width);
+  size_t   port_bytes = static_cast<size_t>(nof_prbs) * prb_size;
+  if (input_port_stride_bytes < port_bytes) {
+    return 0;
+  }
+  size_t in_bytes = static_cast<size_t>(nof_ports - 1U) * input_port_stride_bytes + port_bytes;
+  if (!ensure_capacity(handle, &handle->d_in, &handle->in_cap, in_bytes, "allocate port decompression input")) {
+    return 0;
+  }
 
-    if (!copy_host_to_device(handle, handle->d_in, input_bytes, in_bytes)) {
-        return 0;
-    }
-    launch_decompress_ports(reinterpret_cast<uint32_t*>(output_grid_cbf16),
-                            handle->d_in,
-                            input_port_stride_bytes,
-                            compression_type,
-                            nof_symbols,
-                            nof_subc,
-                            first_port,
-                            nof_ports,
-                            symbol,
-                            start_prb,
-                            nof_prbs,
-                            data_width,
-                            prb_size,
-                            iq_scaling,
-                            handle->stream);
-    if (!record_cuda_status(handle, cudaGetLastError(), "launch O-FH compression backend kernel")) {
-        return 0;
-    }
-    return ocudu_ofh_compression_synchronize(handle);
+  if (!copy_host_to_device(handle, handle->d_in, input_bytes, in_bytes)) {
+    return 0;
+  }
+  launch_decompress_ports(reinterpret_cast<uint32_t*>(output_grid_cbf16),
+                          handle->d_in,
+                          input_port_stride_bytes,
+                          compression_type,
+                          nof_symbols,
+                          nof_subc,
+                          first_port,
+                          nof_ports,
+                          symbol,
+                          start_prb,
+                          nof_prbs,
+                          data_width,
+                          prb_size,
+                          iq_scaling,
+                          handle->stream);
+  if (!record_cuda_status(handle, cudaGetLastError(), "launch O-FH compression backend kernel")) {
+    return 0;
+  }
+  return ocudu_ofh_compression_synchronize(handle);
 }
 
 extern "C" int ocudu_ofh_decompress_device_bytes_to_device_grid_ports(ocudu_ofh_compression_handle_t* handle,
                                                                       int                             compression_type,
                                                                       void*                           output_grid_cbf16,
-                                                                      const void*                     input_device_bytes,
-                                                                      unsigned                        input_port_stride_bytes,
-                                                                      unsigned                        nof_symbols,
-                                                                      unsigned                        nof_subc,
-                                                                      unsigned                        first_port,
-                                                                      unsigned                        nof_ports,
-                                                                      unsigned                        symbol,
-                                                                      unsigned                        start_prb,
-                                                                      unsigned                        nof_prbs,
-                                                                      unsigned                        data_width,
-                                                                      float                           iq_scaling)
+                                                                      const void* input_device_bytes,
+                                                                      unsigned    input_port_stride_bytes,
+                                                                      unsigned    nof_symbols,
+                                                                      unsigned    nof_subc,
+                                                                      unsigned    first_port,
+                                                                      unsigned    nof_ports,
+                                                                      unsigned    symbol,
+                                                                      unsigned    start_prb,
+                                                                      unsigned    nof_prbs,
+                                                                      unsigned    data_width,
+                                                                      float       iq_scaling)
 {
-    if ((handle == nullptr) || (output_grid_cbf16 == nullptr) || (input_device_bytes == nullptr) ||
-        (nof_ports == 0U)) {
-        return 0;
-    }
-    if (!valid_grid_request(compression_type, nof_symbols, nof_subc, symbol, start_prb, nof_prbs, data_width)) {
-        return nof_prbs == 0U;
-    }
+  if ((handle == nullptr) || (output_grid_cbf16 == nullptr) || (input_device_bytes == nullptr) || (nof_ports == 0U)) {
+    return 0;
+  }
+  if (!valid_grid_request(compression_type, nof_symbols, nof_subc, symbol, start_prb, nof_prbs, data_width)) {
+    return nof_prbs == 0U;
+  }
 
-    unsigned prb_size = compressed_prb_size(compression_type, data_width);
-    size_t port_bytes = static_cast<size_t>(nof_prbs) * prb_size;
-    if (input_port_stride_bytes < port_bytes) {
-        return 0;
-    }
+  unsigned prb_size   = compressed_prb_size(compression_type, data_width);
+  size_t   port_bytes = static_cast<size_t>(nof_prbs) * prb_size;
+  if (input_port_stride_bytes < port_bytes) {
+    return 0;
+  }
 
-    launch_decompress_ports(reinterpret_cast<uint32_t*>(output_grid_cbf16),
-                            reinterpret_cast<const uint8_t*>(input_device_bytes),
-                            input_port_stride_bytes,
-                            compression_type,
-                            nof_symbols,
-                            nof_subc,
-                            first_port,
-                            nof_ports,
-                            symbol,
-                            start_prb,
-                            nof_prbs,
-                            data_width,
-                            prb_size,
-                            iq_scaling,
-                            handle->stream);
-    if (!record_cuda_status(handle, cudaGetLastError(), "launch O-FH compression backend kernel")) {
-        return 0;
-    }
-    return ocudu_ofh_compression_synchronize(handle);
+  launch_decompress_ports(reinterpret_cast<uint32_t*>(output_grid_cbf16),
+                          reinterpret_cast<const uint8_t*>(input_device_bytes),
+                          input_port_stride_bytes,
+                          compression_type,
+                          nof_symbols,
+                          nof_subc,
+                          first_port,
+                          nof_ports,
+                          symbol,
+                          start_prb,
+                          nof_prbs,
+                          data_width,
+                          prb_size,
+                          iq_scaling,
+                          handle->stream);
+  if (!record_cuda_status(handle, cudaGetLastError(), "launch O-FH compression backend kernel")) {
+    return 0;
+  }
+  return ocudu_ofh_compression_synchronize(handle);
 }
 
 extern "C" int ocudu_ofh_decompress_to_device_grid_symbol_batch(ocudu_ofh_compression_handle_t* handle,
                                                                 int                             compression_type,
                                                                 void*                           output_grid_cbf16,
                                                                 const void*                     input_bytes,
-                                                                unsigned                        input_symbol_stride_bytes,
-                                                                unsigned                        input_port_stride_bytes,
-                                                                unsigned                        nof_grid_symbols,
-                                                                unsigned                        nof_subc,
-                                                                unsigned                        first_port,
-                                                                unsigned                        nof_ports,
-                                                                unsigned                        first_symbol,
-                                                                unsigned                        nof_symbols,
-                                                                unsigned                        start_prb,
-                                                                unsigned                        nof_prbs,
-                                                                unsigned                        data_width,
-                                                                float                           iq_scaling)
+                                                                unsigned input_symbol_stride_bytes,
+                                                                unsigned input_port_stride_bytes,
+                                                                unsigned nof_grid_symbols,
+                                                                unsigned nof_subc,
+                                                                unsigned first_port,
+                                                                unsigned nof_ports,
+                                                                unsigned first_symbol,
+                                                                unsigned nof_symbols,
+                                                                unsigned start_prb,
+                                                                unsigned nof_prbs,
+                                                                unsigned data_width,
+                                                                float    iq_scaling)
 {
-    if ((handle == nullptr) || (output_grid_cbf16 == nullptr) || (input_bytes == nullptr) || (nof_ports == 0U)) {
-        return 0;
-    }
-    if (!valid_grid_symbol_batch_request(
-            compression_type, nof_grid_symbols, nof_subc, first_symbol, nof_symbols, start_prb, nof_prbs, data_width)) {
-        return (nof_prbs == 0U) || (nof_symbols == 0U);
-    }
+  if ((handle == nullptr) || (output_grid_cbf16 == nullptr) || (input_bytes == nullptr) || (nof_ports == 0U)) {
+    return 0;
+  }
+  if (!valid_grid_symbol_batch_request(
+          compression_type, nof_grid_symbols, nof_subc, first_symbol, nof_symbols, start_prb, nof_prbs, data_width)) {
+    return (nof_prbs == 0U) || (nof_symbols == 0U);
+  }
 
-    unsigned prb_size   = compressed_prb_size(compression_type, data_width);
-    size_t   port_bytes = static_cast<size_t>(nof_prbs) * prb_size;
-    if ((input_port_stride_bytes < port_bytes) ||
-        (input_symbol_stride_bytes < static_cast<size_t>(nof_ports - 1U) * input_port_stride_bytes + port_bytes)) {
-        return 0;
-    }
-    size_t in_bytes = static_cast<size_t>(nof_symbols - 1U) * input_symbol_stride_bytes +
-                      static_cast<size_t>(nof_ports - 1U) * input_port_stride_bytes + port_bytes;
-    if (!ensure_capacity(
-            handle, &handle->d_in, &handle->in_cap, in_bytes, "allocate symbol-batch decompression input")) {
-        return 0;
-    }
+  unsigned prb_size   = compressed_prb_size(compression_type, data_width);
+  size_t   port_bytes = static_cast<size_t>(nof_prbs) * prb_size;
+  if ((input_port_stride_bytes < port_bytes) ||
+      (input_symbol_stride_bytes < static_cast<size_t>(nof_ports - 1U) * input_port_stride_bytes + port_bytes)) {
+    return 0;
+  }
+  size_t in_bytes = static_cast<size_t>(nof_symbols - 1U) * input_symbol_stride_bytes +
+                    static_cast<size_t>(nof_ports - 1U) * input_port_stride_bytes + port_bytes;
+  if (!ensure_capacity(handle, &handle->d_in, &handle->in_cap, in_bytes, "allocate symbol-batch decompression input")) {
+    return 0;
+  }
 
-    if (!copy_host_to_device(handle, handle->d_in, input_bytes, in_bytes)) {
-        return 0;
-    }
-    launch_decompress_symbol_batch(reinterpret_cast<uint32_t*>(output_grid_cbf16),
-                                   handle->d_in,
-                                   input_symbol_stride_bytes,
-                                   input_port_stride_bytes,
-                                   compression_type,
-                                   nof_grid_symbols,
-                                   nof_subc,
-                                   first_port,
-                                   nof_ports,
-                                   first_symbol,
-                                   nof_symbols,
-                                   start_prb,
-                                   nof_prbs,
-                                   data_width,
-                                   prb_size,
-                                   iq_scaling,
-                                   handle->stream);
-    if (!record_cuda_status(handle, cudaGetLastError(), "launch O-FH compression backend kernel")) {
-        return 0;
-    }
-    return ocudu_ofh_compression_synchronize(handle);
+  if (!copy_host_to_device(handle, handle->d_in, input_bytes, in_bytes)) {
+    return 0;
+  }
+  launch_decompress_symbol_batch(reinterpret_cast<uint32_t*>(output_grid_cbf16),
+                                 handle->d_in,
+                                 input_symbol_stride_bytes,
+                                 input_port_stride_bytes,
+                                 compression_type,
+                                 nof_grid_symbols,
+                                 nof_subc,
+                                 first_port,
+                                 nof_ports,
+                                 first_symbol,
+                                 nof_symbols,
+                                 start_prb,
+                                 nof_prbs,
+                                 data_width,
+                                 prb_size,
+                                 iq_scaling,
+                                 handle->stream);
+  if (!record_cuda_status(handle, cudaGetLastError(), "launch O-FH compression backend kernel")) {
+    return 0;
+  }
+  return ocudu_ofh_compression_synchronize(handle);
 }
 
-extern "C" int ocudu_ofh_decompress_device_bytes_to_device_grid_symbol_batch(
-    ocudu_ofh_compression_handle_t* handle,
-    int                             compression_type,
-    void*                           output_grid_cbf16,
-    const void*                     input_device_bytes,
-    unsigned                        input_symbol_stride_bytes,
-    unsigned                        input_port_stride_bytes,
-    unsigned                        nof_grid_symbols,
-    unsigned                        nof_subc,
-    unsigned                        first_port,
-    unsigned                        nof_ports,
-    unsigned                        first_symbol,
-    unsigned                        nof_symbols,
-    unsigned                        start_prb,
-    unsigned                        nof_prbs,
-    unsigned                        data_width,
-    float                           iq_scaling)
+extern "C" int ocudu_ofh_decompress_device_bytes_to_device_grid_symbol_batch(ocudu_ofh_compression_handle_t* handle,
+                                                                             int         compression_type,
+                                                                             void*       output_grid_cbf16,
+                                                                             const void* input_device_bytes,
+                                                                             unsigned    input_symbol_stride_bytes,
+                                                                             unsigned    input_port_stride_bytes,
+                                                                             unsigned    nof_grid_symbols,
+                                                                             unsigned    nof_subc,
+                                                                             unsigned    first_port,
+                                                                             unsigned    nof_ports,
+                                                                             unsigned    first_symbol,
+                                                                             unsigned    nof_symbols,
+                                                                             unsigned    start_prb,
+                                                                             unsigned    nof_prbs,
+                                                                             unsigned    data_width,
+                                                                             float       iq_scaling)
 {
-    if ((handle == nullptr) || (output_grid_cbf16 == nullptr) || (input_device_bytes == nullptr) ||
-        (nof_ports == 0U)) {
-        return 0;
-    }
-    if (!valid_grid_symbol_batch_request(
-            compression_type, nof_grid_symbols, nof_subc, first_symbol, nof_symbols, start_prb, nof_prbs, data_width)) {
-        return (nof_prbs == 0U) || (nof_symbols == 0U);
-    }
+  if ((handle == nullptr) || (output_grid_cbf16 == nullptr) || (input_device_bytes == nullptr) || (nof_ports == 0U)) {
+    return 0;
+  }
+  if (!valid_grid_symbol_batch_request(
+          compression_type, nof_grid_symbols, nof_subc, first_symbol, nof_symbols, start_prb, nof_prbs, data_width)) {
+    return (nof_prbs == 0U) || (nof_symbols == 0U);
+  }
 
-    unsigned prb_size   = compressed_prb_size(compression_type, data_width);
-    size_t   port_bytes = static_cast<size_t>(nof_prbs) * prb_size;
-    if ((input_port_stride_bytes < port_bytes) ||
-        (input_symbol_stride_bytes < static_cast<size_t>(nof_ports - 1U) * input_port_stride_bytes + port_bytes)) {
-        return 0;
-    }
+  unsigned prb_size   = compressed_prb_size(compression_type, data_width);
+  size_t   port_bytes = static_cast<size_t>(nof_prbs) * prb_size;
+  if ((input_port_stride_bytes < port_bytes) ||
+      (input_symbol_stride_bytes < static_cast<size_t>(nof_ports - 1U) * input_port_stride_bytes + port_bytes)) {
+    return 0;
+  }
 
-    launch_decompress_symbol_batch(reinterpret_cast<uint32_t*>(output_grid_cbf16),
-                                   reinterpret_cast<const uint8_t*>(input_device_bytes),
-                                   input_symbol_stride_bytes,
-                                   input_port_stride_bytes,
-                                   compression_type,
-                                   nof_grid_symbols,
-                                   nof_subc,
-                                   first_port,
-                                   nof_ports,
-                                   first_symbol,
-                                   nof_symbols,
-                                   start_prb,
-                                   nof_prbs,
-                                   data_width,
-                                   prb_size,
-                                   iq_scaling,
-                                   handle->stream);
-    if (!record_cuda_status(handle, cudaGetLastError(), "launch O-FH compression backend kernel")) {
-        return 0;
-    }
-    return ocudu_ofh_compression_synchronize(handle);
+  launch_decompress_symbol_batch(reinterpret_cast<uint32_t*>(output_grid_cbf16),
+                                 reinterpret_cast<const uint8_t*>(input_device_bytes),
+                                 input_symbol_stride_bytes,
+                                 input_port_stride_bytes,
+                                 compression_type,
+                                 nof_grid_symbols,
+                                 nof_subc,
+                                 first_port,
+                                 nof_ports,
+                                 first_symbol,
+                                 nof_symbols,
+                                 start_prb,
+                                 nof_prbs,
+                                 data_width,
+                                 prb_size,
+                                 iq_scaling,
+                                 handle->stream);
+  if (!record_cuda_status(handle, cudaGetLastError(), "launch O-FH compression backend kernel")) {
+    return 0;
+  }
+  return ocudu_ofh_compression_synchronize(handle);
 }

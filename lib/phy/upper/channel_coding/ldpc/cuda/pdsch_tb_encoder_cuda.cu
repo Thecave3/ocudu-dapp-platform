@@ -485,12 +485,10 @@ public:
           // 324
           constexpr unsigned rar_nof_re = rar_G / rar_Qm;
 
-          const unsigned rar_nof_cb =
-              compute_nof_codeblocks(rar_tbs_bits, ldpc_base_graph_type::BG2);
-          const unsigned rar_Z =
-              compute_lifting_size(rar_tbs_bits, ldpc_base_graph_type::BG2, rar_nof_cb);
-          const units::bits rar_K = compute_codeblock_size(ldpc_base_graph_type::BG2, rar_Z);
-          const units::bits rar_B = rar_tbs_bits + compute_tb_crc_size(rar_tbs_bits);
+          const unsigned    rar_nof_cb = compute_nof_codeblocks(rar_tbs_bits, ldpc_base_graph_type::BG2);
+          const unsigned    rar_Z      = compute_lifting_size(rar_tbs_bits, ldpc_base_graph_type::BG2, rar_nof_cb);
+          const units::bits rar_K      = compute_codeblock_size(ldpc_base_graph_type::BG2, rar_Z);
+          const units::bits rar_B      = rar_tbs_bits + compute_tb_crc_size(rar_tbs_bits);
           // C=1: no per-CB CRC; filler fills K - B.
           const unsigned rar_filler =
               (rar_K.value() > rar_B.value()) ? static_cast<unsigned>(rar_K.value() - rar_B.value()) : 0U;
@@ -533,8 +531,7 @@ public:
           rar_warm.E_long             = rar_G;
 
           std::array<uint8_t, 9> dummy_tb{};
-          const unsigned         warm_symbols =
-              encode(span<const uint8_t>(dummy_tb.data(), dummy_tb.size()), rar_warm);
+          const unsigned         warm_symbols = encode(span<const uint8_t>(dummy_tb.data(), dummy_tb.size()), rar_warm);
           cudaStreamSynchronize(stream_);
 
           // Direct-grid path: allocate tiny device scratch matching RAR RE count.
@@ -550,11 +547,9 @@ public:
               for (unsigned i = 0; i < rar_nof_re; ++i) {
                 h_offs[i] = i;
               }
-              if (cudaMemcpyAsync(d_re_offsets,
-                                  h_offs.data(),
-                                  rar_nof_re * sizeof(uint32_t),
-                                  cudaMemcpyHostToDevice,
-                                  stream_) == cudaSuccess) {
+              if (cudaMemcpyAsync(
+                      d_re_offsets, h_offs.data(), rar_nof_re * sizeof(uint32_t), cudaMemcpyHostToDevice, stream_) ==
+                  cudaSuccess) {
                 grid_warm_ok = encode_to_device_grid(span<const uint8_t>(dummy_tb.data(), dummy_tb.size()),
                                                      rar_warm,
                                                      d_re_offsets,
@@ -1012,10 +1007,10 @@ private:
 
   static bool are_encode_graph_keys_equal(const encode_graph_key& left, const encode_graph_key& right)
   {
-    return (left.cfg == right.cfg) && (left.tb_encoder == right.tb_encoder) &&
-           (left.d_tb_input == right.d_tb_input) && (left.d_tb_crc == right.d_tb_crc) &&
-           (left.d_symbols_int8 == right.d_symbols_int8) && (left.stream == right.stream) &&
-           (left.tb_bytes_count == right.tb_bytes_count) && (left.host_tb_crc == right.host_tb_crc);
+    return (left.cfg == right.cfg) && (left.tb_encoder == right.tb_encoder) && (left.d_tb_input == right.d_tb_input) &&
+           (left.d_tb_crc == right.d_tb_crc) && (left.d_symbols_int8 == right.d_symbols_int8) &&
+           (left.stream == right.stream) && (left.tb_bytes_count == right.tb_bytes_count) &&
+           (left.host_tb_crc == right.host_tb_crc);
   }
 
   void destroy_encode_graph_entry(encode_graph_entry& entry)
@@ -1259,8 +1254,7 @@ private:
     // Exact match including RNTI / n_ID: nothing to do.
     if (resident_cfg_valid_ && (resident_cfg_ == cfg)) {
       if (log_small) {
-        const double us =
-            std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t0).count();
+        const double us = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t0).count();
         ocudulog::fetch_basic_logger("PHY").info(
             "CUDA PDSCH resident HIT exact rnti=0x{:x} n_id={} Z={} F={} G={} us={:.1f}",
             cfg.n_rnti,
@@ -1283,8 +1277,7 @@ private:
       }
       resident_cfg_ = cfg;
       if (log_small) {
-        const double us =
-            std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t0).count();
+        const double us = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t0).count();
         ocudulog::fetch_basic_logger("PHY").info(
             "CUDA PDSCH resident HIT shape+scramble rnti=0x{:x} n_id={} Z={} F={} G={} us={:.1f}",
             cfg.n_rnti,
@@ -1321,8 +1314,7 @@ private:
     resident_cfg_       = cfg;
     resident_cfg_valid_ = true;
     if (log_small) {
-      const double us =
-          std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t0).count();
+      const double us = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t0).count();
       ocudulog::fetch_basic_logger("PHY").info(
           "CUDA PDSCH resident RECONFIG shape rnti=0x{:x} n_id={} Z={} F={} G={} us={:.1f}",
           cfg.n_rnti,
@@ -1507,9 +1499,9 @@ private:
 
   // CUDA handles.
   /// One resident TB encoder per lane (created at startup, never on the slot path).
-  tb_encoder_handle_t resident_tb_encoder_ = nullptr;
-  config              resident_cfg_        = {};
-  bool                resident_cfg_valid_  = false;
+  tb_encoder_handle_t             resident_tb_encoder_ = nullptr;
+  config                          resident_cfg_        = {};
+  bool                            resident_cfg_valid_  = false;
   std::mutex                      encode_graph_mutex_;
   std::vector<encode_graph_entry> encode_graphs_;
   encode_graph_key                pending_encode_graph_key_;

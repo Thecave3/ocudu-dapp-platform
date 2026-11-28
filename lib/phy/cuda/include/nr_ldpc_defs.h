@@ -96,39 +96,39 @@ typedef enum {
 // LDPC Configuration structure
 typedef struct {
   // 1 or 2
-  int  base_graph;
+  int base_graph;
   // Z value
-  int  lifting_size;
+  int lifting_size;
   // iLS (0-7)
-  int  lifting_set_index;
+  int lifting_set_index;
   // K (information bits including CRC)
-  int  num_info_bits;
+  int num_info_bits;
   // N - K
-  int  num_parity_bits;
+  int num_parity_bits;
   // F (filler bits)
-  int  num_filler_bits;
+  int num_filler_bits;
   // N (total codeword bits)
-  int  num_codeword_bits;
+  int num_codeword_bits;
   // Whether to puncture first 2*Z bits
   bool puncture;
   // Number of parity check rows
-  int  max_parity_nodes;
+  int max_parity_nodes;
   // rv (0-3)
-  int  redundancy_version;
+  int redundancy_version;
 } nr_ldpc_config_t;
 
 // Transport Block Configuration
 typedef struct {
   // A (transport block size in bits)
-  int              tb_size_bits;
+  int tb_size_bits;
   // C (number of code blocks)
-  int              num_code_blocks;
+  int num_code_blocks;
   // K (code block size including CRC)
-  int              cb_size_bits;
+  int cb_size_bits;
   // F (filler bits per CB)
-  int              filler_bits;
+  int filler_bits;
   // L (16 or 24)
-  int              tb_crc_bits;
+  int tb_crc_bits;
   // Always 24 for multiple CBs
   int              cb_crc_bits;
   nr_ldpc_config_t ldpc_cfg;
@@ -137,15 +137,15 @@ typedef struct {
 // Rate Matching Configuration
 typedef struct {
   // Rate matched output length
-  int  E;
+  int E;
   // Modulation order (bits per symbol)
-  int  Q_m;
+  int Q_m;
   // Redundancy version (0-3)
-  int  rv;
+  int rv;
   // Circular buffer size
-  int  N_cb;
+  int N_cb;
   // Starting position in circular buffer
-  int  k0;
+  int k0;
   // Limited buffer rate matching
   bool limited_buffer;
 } nr_rate_match_config_t;
@@ -160,7 +160,7 @@ typedef enum {
   NR_LDPC_ERROR_ALLOC_FAILED   = 5,
   NR_LDPC_ERROR_SIZE_MISMATCH  = 6,
   /// A wait for GPU work gave up after the GPU wait timeout.
-  NR_LDPC_ERROR_TIMEOUT        = 7
+  NR_LDPC_ERROR_TIMEOUT = 7
 } nr_ldpc_status_t;
 
 // Helper function declarations

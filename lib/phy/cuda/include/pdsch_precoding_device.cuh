@@ -14,9 +14,9 @@
  */
 __device__ __forceinline__ uint16_t pdsch_precoding_float_to_bf16_bits(float value)
 {
-    uint32_t as_u32 = __float_as_uint(value);
-    as_u32 += 0x7fffU + ((as_u32 >> 16U) & 1U);
-    return static_cast<uint16_t>(as_u32 >> 16U);
+  uint32_t as_u32 = __float_as_uint(value);
+  as_u32 += 0x7fffU + ((as_u32 >> 16U) & 1U);
+  return static_cast<uint16_t>(as_u32 >> 16U);
 }
 
 /**
@@ -30,34 +30,33 @@ __device__ __forceinline__ uint16_t pdsch_precoding_float_to_bf16_bits(float val
 __device__ __forceinline__ void pdsch_precode_re_to_bf16_grid(const float* __restrict__ layer_re,
                                                               const float* __restrict__ layer_im,
                                                               const pdsch_precoding_weights_t& weights,
-                                                              uint32_t re_offset,
-                                                              int nof_grid_re_per_port,
+                                                              uint32_t                         re_offset,
+                                                              int                              nof_grid_re_per_port,
                                                               uint16_t* __restrict__ d_grid_bf16)
 {
-    for (int i_port = 0; i_port != weights.nof_ports; ++i_port) {
-        float sum_re = 0.0F;
-        float sum_im = 0.0F;
-        for (int i_layer = 0; i_layer != weights.nof_layers; ++i_layer) {
-            float w_re = weights.re[i_port][i_layer];
-            float w_im = weights.im[i_port][i_layer];
-            float x_re = layer_re[i_layer];
-            float x_im = layer_im[i_layer];
-            float p_re = __fmaf_rn(x_re, w_re, -__fmul_rn(x_im, w_im));
-            float p_im = __fmaf_rn(x_im, w_re, __fmul_rn(x_re, w_im));
-            if (i_layer == 0) {
-                sum_re = p_re;
-                sum_im = p_im;
-            } else {
-                sum_re = __fadd_rn(sum_re, p_re);
-                sum_im = __fadd_rn(sum_im, p_im);
-            }
-        }
-        uint16_t re_bf16 = pdsch_precoding_float_to_bf16_bits(sum_re);
-        uint16_t im_bf16 = pdsch_precoding_float_to_bf16_bits(sum_im);
-        uint32_t packed  = static_cast<uint32_t>(re_bf16) | (static_cast<uint32_t>(im_bf16) << 16U);
-        reinterpret_cast<uint32_t*>(d_grid_bf16)[static_cast<size_t>(i_port) * nof_grid_re_per_port + re_offset] =
-            packed;
+  for (int i_port = 0; i_port != weights.nof_ports; ++i_port) {
+    float sum_re = 0.0F;
+    float sum_im = 0.0F;
+    for (int i_layer = 0; i_layer != weights.nof_layers; ++i_layer) {
+      float w_re = weights.re[i_port][i_layer];
+      float w_im = weights.im[i_port][i_layer];
+      float x_re = layer_re[i_layer];
+      float x_im = layer_im[i_layer];
+      float p_re = __fmaf_rn(x_re, w_re, -__fmul_rn(x_im, w_im));
+      float p_im = __fmaf_rn(x_im, w_re, __fmul_rn(x_re, w_im));
+      if (i_layer == 0) {
+        sum_re = p_re;
+        sum_im = p_im;
+      } else {
+        sum_re = __fadd_rn(sum_re, p_re);
+        sum_im = __fadd_rn(sum_im, p_im);
+      }
     }
+    uint16_t re_bf16 = pdsch_precoding_float_to_bf16_bits(sum_re);
+    uint16_t im_bf16 = pdsch_precoding_float_to_bf16_bits(sum_im);
+    uint32_t packed  = static_cast<uint32_t>(re_bf16) | (static_cast<uint32_t>(im_bf16) << 16U);
+    reinterpret_cast<uint32_t*>(d_grid_bf16)[static_cast<size_t>(i_port) * nof_grid_re_per_port + re_offset] = packed;
+  }
 }
 
 /**
@@ -67,7 +66,6 @@ __device__ __forceinline__ void pdsch_precode_re_to_bf16_grid(const float* __res
  */
 inline bool pdsch_precoding_weights_are_valid(const pdsch_precoding_weights_t* weights)
 {
-    return (weights != nullptr) && (weights->nof_layers >= 1) &&
-           (weights->nof_layers <= PDSCH_PRECODING_MAX_LAYERS) && (weights->nof_ports >= weights->nof_layers) &&
-           (weights->nof_ports <= PDSCH_PRECODING_MAX_PORTS);
+  return (weights != nullptr) && (weights->nof_layers >= 1) && (weights->nof_layers <= PDSCH_PRECODING_MAX_LAYERS) &&
+         (weights->nof_ports >= weights->nof_layers) && (weights->nof_ports <= PDSCH_PRECODING_MAX_PORTS);
 }

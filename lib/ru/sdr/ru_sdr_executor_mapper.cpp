@@ -173,8 +173,8 @@ public:
       // A dedicated PRACH executor, if configured, keeps the PRACH demodulation off the downlink modulation executor.
       std::reference_wrapper<task_executor> prach_exec =
           (baseband_exec.prach_exec != nullptr) ? *baseband_exec.prach_exec : *config.high_prio_executor;
-      std::reference_wrapper<task_executor> tx_exec       = *baseband_exec.tx_exec;
-      std::reference_wrapper<task_executor> rx_exec       = *baseband_exec.rx_exec;
+      std::reference_wrapper<task_executor> tx_exec = *baseband_exec.tx_exec;
+      std::reference_wrapper<task_executor> rx_exec = *baseband_exec.rx_exec;
 
       if (config.exec_metrics_channel_registry || config.executor_tracing_enable) {
         dl_exec = decorator.decorate(
@@ -213,8 +213,8 @@ public:
       // A dedicated PRACH executor, if configured, keeps the PRACH demodulation off the downlink modulation executor.
       std::reference_wrapper<task_executor> prach_exec =
           (baseband_exec.prach_exec != nullptr) ? *baseband_exec.prach_exec : *config.high_prio_executor;
-      std::reference_wrapper<task_executor> tx_exec       = *baseband_exec.tx_exec;
-      std::reference_wrapper<task_executor> rx_exec       = *baseband_exec.rx_exec;
+      std::reference_wrapper<task_executor> tx_exec = *baseband_exec.tx_exec;
+      std::reference_wrapper<task_executor> rx_exec = *baseband_exec.rx_exec;
 
       if (config.exec_metrics_channel_registry || config.executor_tracing_enable) {
         dl_exec = decorator.decorate(

@@ -39,15 +39,15 @@ typedef struct tb_decoder_ctx* tb_decoder_handle_t;
  */
 typedef struct {
   // Transport block size A
-  int   tb_size_bits;
+  int tb_size_bits;
   // Number of layers (for rate matching)
-  int   num_layers;
+  int num_layers;
   // Q_m (2,4,6,8)
-  int   modulation_order;
+  int modulation_order;
   // G - number of coded bits
-  int   num_allocated_res;
+  int num_allocated_res;
   // rv (0-3)
-  int   redundancy_version;
+  int redundancy_version;
   // Target code rate
   float code_rate;
 
@@ -57,9 +57,9 @@ typedef struct {
   // Scrambling identity (0-1023)
   uint16_t n_ID;
   // Codeword index (0 or 1)
-  uint8_t  q;
+  uint8_t q;
   // Enable scrambling (default: true for 5G NR)
-  bool     enable_scrambling;
+  bool enable_scrambling;
 
   // LDPC parameters (from CPU segmenter for consistency)
   // LDPC base graph (1 or 2, 0 = compute internally)
@@ -89,19 +89,19 @@ typedef struct {
  */
 typedef struct {
   // Expected transport block size
-  int   tb_size_bits;
+  int tb_size_bits;
   // Number of layers
-  int   num_layers;
+  int num_layers;
   // Q_m
-  int   modulation_order;
+  int modulation_order;
   // E - number of received LLRs
-  int   num_received_bits;
+  int num_received_bits;
   // rv
-  int   redundancy_version;
+  int redundancy_version;
   // Code rate
   float code_rate;
   // LDPC decoder iterations
-  int   max_iterations;
+  int max_iterations;
   // LLR clipping value
   float llr_clamp;
 
@@ -111,9 +111,9 @@ typedef struct {
   // Scrambling identity (0-1023)
   uint16_t n_ID;
   // Codeword index (0 or 1)
-  uint8_t  q;
+  uint8_t q;
   // Enable descrambling (default: true for 5G NR)
-  bool     enable_scrambling;
+  bool enable_scrambling;
 
   // Offset min-sum for high erasure ratio decoding (default: false)
   // Enable when using perfect LLRs with low code rates (>35% erasure columns)
@@ -131,11 +131,11 @@ typedef struct {
  */
 typedef struct {
   // 1 if TB CRC passed, 0 otherwise
-  int   crc_pass;
+  int crc_pass;
   // Number of CBs with passing CRC
-  int   num_cb_crc_pass;
+  int num_cb_crc_pass;
   // Total number of code blocks
-  int   num_code_blocks;
+  int num_code_blocks;
   // Average LDPC iterations
   float avg_iterations;
 } tb_decode_result_t;
@@ -408,7 +408,7 @@ typedef struct {
   // Per-TB config (all TBs in batch use same config)
   tb_encoder_config_t tb_cfg;
   // Maximum number of TBs to process in one batch
-  int                 max_batch_size;
+  int max_batch_size;
 } tb_batch_encoder_config_t;
 
 /**

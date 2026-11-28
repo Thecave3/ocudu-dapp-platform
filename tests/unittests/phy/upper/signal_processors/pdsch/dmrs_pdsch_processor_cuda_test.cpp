@@ -15,8 +15,8 @@
 #include "ocudu/ran/precoding/precoding_codebooks.h"
 #include "ocudu/ran/precoding_beamforming_configuration.h"
 #include "ocudu/ran/resource_block.h"
-#include <cuda_runtime.h>
 #include <cstdlib>
+#include <cuda_runtime.h>
 #include <gtest/gtest.h>
 #include <optional>
 #include <random>
@@ -82,7 +82,7 @@ protected:
       saved_grid_mode = grid_mode;
     }
     setenv("OCUDU_DL_CUDA_VISIBLE_GRID", "managed", 1);
-    std::shared_ptr<pseudo_random_generator_factory> prg_factory = create_pseudo_random_generator_sw_factory();
+    std::shared_ptr<pseudo_random_generator_factory> prg_factory      = create_pseudo_random_generator_sw_factory();
     std::shared_ptr<channel_precoder_factory>        precoder_factory = create_channel_precoder_factory("auto");
     std::shared_ptr<resource_grid_mapper_factory>    mapper_factory =
         create_resource_grid_mapper_factory(precoder_factory);
@@ -123,8 +123,8 @@ protected:
       config.rb_mask.set(rb);
     }
 
-    precoding_weight_matrix weights(tc.nof_layers, tc.nof_ports);
-    std::mt19937            rgen(7);
+    precoding_weight_matrix               weights(tc.nof_layers, tc.nof_ports);
+    std::mt19937                          rgen(7);
     std::uniform_real_distribution<float> dist(-1.0F, 1.0F);
     for (unsigned i_layer = 0; i_layer != tc.nof_layers; ++i_layer) {
       for (unsigned i_port = 0; i_port != tc.nof_ports; ++i_port) {
@@ -158,7 +158,8 @@ TEST_P(DmrsPdschProcessorCudaTest, DeviceGridMatchesHost)
 {
   const test_case& tc = GetParam();
 
-  std::unique_ptr<resource_grid> host_grid = create_resource_grid_factory()->create(tc.nof_ports, nof_symbols, nof_subc);
+  std::unique_ptr<resource_grid> host_grid =
+      create_resource_grid_factory()->create(tc.nof_ports, nof_symbols, nof_subc);
   resource_grid_cuda_visible_factory cuda_factory(resource_grid_cuda_visible_factory::direction::downlink);
   std::unique_ptr<resource_grid>     cuda_grid = cuda_factory.create(tc.nof_ports, nof_symbols, nof_subc);
   ASSERT_TRUE(cuda_grid->get_writer().supports_device_grid_mapping());
@@ -191,19 +192,20 @@ TEST_P(DmrsPdschProcessorCudaTest, DeviceGridMatchesHost)
   ASSERT_GT(nof_written, 0U);
 }
 
-INSTANTIATE_TEST_SUITE_P(DmrsPdschProcessorCuda,
-                         DmrsPdschProcessorCudaTest,
-                         ::testing::Values(test_case{dmrs_config_type::type1, 1, 1, {2}, 0, 52, false, false, 0, false},
-                                           test_case{dmrs_config_type::type1, 2, 2, {2, 11}, 10, 100, false, true, 0, false},
-                                           test_case{dmrs_config_type::type1, 4, 4, {2, 3}, 0, 273, false, false, 0, false},
-                                           test_case{dmrs_config_type::type1, 4, 4, {2, 3, 10, 11}, 20, 150, true, true, 20, true},
-                                           test_case{dmrs_config_type::type1, 2, 4, {2, 7, 11}, 5, 60, true, false, 0, true},
-                                           test_case{dmrs_config_type::type2, 1, 2, {2}, 0, 52, false, true, 0, true},
-                                           test_case{dmrs_config_type::type2, 4, 4, {2, 3}, 30, 200, false, false, 30, false},
-                                           test_case{dmrs_config_type::type2, 3, 4, {2, 9}, 0, 273, true, true, 0, true},
-                                           test_case{dmrs_config_type::type1, 2, 2, {2}, 0, 106, false, false, 0, true, {1, 3}},
-                                           test_case{dmrs_config_type::type1, 2, 4, {2, 3}, 0, 106, false, true, 0, true, {2, 5}},
-                                           test_case{dmrs_config_type::type2, 2, 2, {2}, 0, 106, false, false, 0, true, {3, 4}},
-                                           test_case{dmrs_config_type::type2, 3, 4, {2, 3}, 0, 106, true, false, 0, true, {0, 7, 10}}));
+INSTANTIATE_TEST_SUITE_P(
+    DmrsPdschProcessorCuda,
+    DmrsPdschProcessorCudaTest,
+    ::testing::Values(test_case{dmrs_config_type::type1, 1, 1, {2}, 0, 52, false, false, 0, false},
+                      test_case{dmrs_config_type::type1, 2, 2, {2, 11}, 10, 100, false, true, 0, false},
+                      test_case{dmrs_config_type::type1, 4, 4, {2, 3}, 0, 273, false, false, 0, false},
+                      test_case{dmrs_config_type::type1, 4, 4, {2, 3, 10, 11}, 20, 150, true, true, 20, true},
+                      test_case{dmrs_config_type::type1, 2, 4, {2, 7, 11}, 5, 60, true, false, 0, true},
+                      test_case{dmrs_config_type::type2, 1, 2, {2}, 0, 52, false, true, 0, true},
+                      test_case{dmrs_config_type::type2, 4, 4, {2, 3}, 30, 200, false, false, 30, false},
+                      test_case{dmrs_config_type::type2, 3, 4, {2, 9}, 0, 273, true, true, 0, true},
+                      test_case{dmrs_config_type::type1, 2, 2, {2}, 0, 106, false, false, 0, true, {1, 3}},
+                      test_case{dmrs_config_type::type1, 2, 4, {2, 3}, 0, 106, false, true, 0, true, {2, 5}},
+                      test_case{dmrs_config_type::type2, 2, 2, {2}, 0, 106, false, false, 0, true, {3, 4}},
+                      test_case{dmrs_config_type::type2, 3, 4, {2, 3}, 0, 106, true, false, 0, true, {0, 7, 10}}));
 
 } // namespace

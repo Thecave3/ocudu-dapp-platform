@@ -66,27 +66,27 @@ void ldpc_encoder_destroy(ldpc_encoder_handle_t handle);
  */
 typedef struct {
   /// Entries of row r are [d_row_ptr[r], d_row_ptr[r + 1]).
-  const int*     d_row_ptr;
+  const int* d_row_ptr;
   /// Column of each entry.
-  const int8_t*  d_col_idx;
+  const int8_t* d_col_idx;
   /// Circulant shift of each entry, negative when the entry is absent.
   const int16_t* d_shifts;
   /// 1 or 2.
-  int            base_graph;
+  int base_graph;
   /// Lifting set index of Z.
-  int            lifting_set_idx;
+  int lifting_set_idx;
   /// Lifting size.
-  int            Z;
+  int Z;
   /// Systematic columns.
-  int            Kb;
+  int Kb;
   /// Columns of the codeword.
-  int            N;
+  int N;
   /// Rows of the base graph.
-  int            M;
+  int M;
   /// Words per codeblock in the encoder input.
-  int            input_words;
+  int input_words;
   /// Words per codeword in the encoder output.
-  int            output_words;
+  int output_words;
 } ldpc_encoder_graph_t;
 
 /**

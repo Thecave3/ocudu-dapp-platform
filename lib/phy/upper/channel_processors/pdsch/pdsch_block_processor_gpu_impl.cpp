@@ -417,8 +417,8 @@ bool pdsch_block_processor_gpu_impl::map_ports_in_order(span<const uint32_t>    
   }
 
   // A single real weight keeps the scalar mappers. Any other matrix is applied in full, as the host precoder does.
-  float                     weight_real    = 0.0F;
-  bool                      scalar_weight  = get_scalar_weight(weights, weight_real);
+  float weight_real   = 0.0F;
+  bool  scalar_weight = get_scalar_weight(weights, weight_real);
   if (!scalar_weight && !is_device_precoding_enabled()) {
     return false;
   }
@@ -891,7 +891,8 @@ span<const ci8_t> pdsch_block_processor_gpu_impl::pop_symbols(unsigned block_siz
   // Return view of symbols (directly from pinned staging when available, avoiding a full-TB host copy).
   span<const ci8_t> source_view =
       current_slice_uses_symbol_cache
-          ? (!cached_pinned_symbols_view.empty() ? cached_pinned_symbols_view : span<const ci8_t>(cached_symbols_buffer))
+          ? (!cached_pinned_symbols_view.empty() ? cached_pinned_symbols_view
+                                                 : span<const ci8_t>(cached_symbols_buffer))
           : (!direct_pinned_symbols_view.empty() ? direct_pinned_symbols_view : span<const ci8_t>(symbols_buffer));
   const unsigned    base_offset = current_slice_uses_symbol_cache ? current_slice_symbol_offset : 0U;
   span<const ci8_t> result      = source_view.subspan(base_offset + read_offset, block_size);

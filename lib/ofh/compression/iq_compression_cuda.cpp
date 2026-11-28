@@ -1534,7 +1534,7 @@ iq_decompression_result iq_compression_cuda::decompress_to_resource_grid(resourc
       return iq_decompression_result::destination_failure;
     }
 
-    bool injected        = should_inject_gpu_failure();
+    bool injected = should_inject_gpu_failure();
     bool backend_success =
         !injected &&
         (ocudu_ofh_decompress_to_device_grid_async(handle,
@@ -1828,7 +1828,7 @@ iq_decompression_result iq_compression_cuda::decompress_to_prach_buffer(prach_bu
 
     unsigned output_offset_re =
         buffer.get_device_prach_symbol_offset(port, td_occasion, fd_occasion, symbol) + start_re;
-    bool injected = should_inject_gpu_failure();
+    bool injected        = should_inject_gpu_failure();
     bool backend_success = !injected && (ocudu_ofh_decompress_to_device_prach_buffer_async(
                                              handle,
                                              to_cuda_compression_type(type),

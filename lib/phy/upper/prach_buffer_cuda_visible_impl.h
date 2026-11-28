@@ -425,7 +425,6 @@ private:
     return event;
   }
 
-
   void advise_managed_memory() const
   {
     if (managed_data == nullptr) {

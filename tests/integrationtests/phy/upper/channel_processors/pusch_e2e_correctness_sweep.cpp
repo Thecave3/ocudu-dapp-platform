@@ -367,10 +367,10 @@ test_results run_single_config(unsigned         nof_prb,
         cpu_pool->get_pool().reserve(pusch_pdu.slot, trx_buffer_identifier(to_rnti(rnti), 0), nof_codeblocks, true);
 
     pusch_processor_notifier_adaptor cpu_notifier;
-    auto                             cpu_start = std::chrono::high_resolution_clock::now();
+    auto                             cpu_start = std::chrono::steady_clock::now();
     cpu_proc.process(cpu_rx_data, std::move(cpu_buffer), cpu_notifier, rx_grid.get_reader(), pusch_pdu);
     const auto& cpu_result = cpu_notifier.wait_for_completion();
-    auto        cpu_end    = std::chrono::high_resolution_clock::now();
+    auto        cpu_end    = std::chrono::steady_clock::now();
     double      cpu_us     = std::chrono::duration_cast<std::chrono::microseconds>(cpu_end - cpu_start).count();
     results.cpu_latency.add(cpu_us);
 
@@ -379,10 +379,10 @@ test_results run_single_config(unsigned         nof_prb,
         gpu_pool->get_pool().reserve(pusch_pdu.slot, trx_buffer_identifier(to_rnti(rnti), 1), nof_codeblocks, true);
 
     pusch_processor_notifier_adaptor gpu_notifier;
-    auto                             gpu_start = std::chrono::high_resolution_clock::now();
+    auto                             gpu_start = std::chrono::steady_clock::now();
     gpu_proc.process(gpu_rx_data, std::move(gpu_buffer), gpu_notifier, rx_grid.get_reader(), pusch_pdu);
     const auto& gpu_result = gpu_notifier.wait_for_completion();
-    auto        gpu_end    = std::chrono::high_resolution_clock::now();
+    auto        gpu_end    = std::chrono::steady_clock::now();
     double      gpu_us     = std::chrono::duration_cast<std::chrono::microseconds>(gpu_end - gpu_start).count();
     results.gpu_latency.add(gpu_us);
 

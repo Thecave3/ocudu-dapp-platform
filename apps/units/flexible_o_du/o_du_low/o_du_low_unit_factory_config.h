@@ -29,10 +29,10 @@ struct o_du_low_unit_config {
     unsigned                               prach_config_index;
     unsigned                               pusch_max_nof_layers;
     /// Highest modulation of the PUSCH MCS table.
-    modulation_scheme                      pusch_max_modulation = modulation_scheme::QAM256;
-    unsigned                               nof_rx_antennas;
-    unsigned                               nof_tx_antennas;
-    antenna_topology                       tx_ant_topology = antenna_topology::one_port;
+    modulation_scheme pusch_max_modulation = modulation_scheme::QAM256;
+    unsigned          nof_rx_antennas;
+    unsigned          nof_tx_antennas;
+    antenna_topology  tx_ant_topology = antenna_topology::one_port;
     /// NTN cell-specific K-offset. Empty for terrestrial cells.
     std::optional<std::chrono::milliseconds> ntn_cs_koffset;
     /// NTN k_mac offset. Empty for terrestrial cells and for NTN cells with aligned DL/UL frame timing at the gNB.

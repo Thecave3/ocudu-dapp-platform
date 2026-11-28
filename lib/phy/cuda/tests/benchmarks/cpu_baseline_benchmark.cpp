@@ -98,13 +98,13 @@ struct StageTiming {
 
 class Timer
 {
-  std::chrono::high_resolution_clock::time_point start_;
+  std::chrono::steady_clock::time_point start_;
 
 public:
-  void   start() { start_ = std::chrono::high_resolution_clock::now(); }
+  void   start() { start_ = std::chrono::steady_clock::now(); }
   double elapsed_us() const
   {
-    auto end = std::chrono::high_resolution_clock::now();
+    auto end = std::chrono::steady_clock::now();
     return std::chrono::duration<double, std::micro>(end - start_).count();
   }
 };
@@ -172,8 +172,8 @@ void cpu_ldpc_decode_reference(const int8_t* llrs, uint8_t* output, int N_bits, 
         }
       }
       for (int v = 0; v < 10; v++) {
-        float val            = (fabsf(messages[c * 10 + v]) == min1) ? min2 : min1;
-        int   s              = sign * ((messages[c * 10 + v] >= 0) ? 1 : -1);
+        float val = (fabsf(messages[c * 10 + v]) == min1) ? min2 : min1;
+        int   s   = sign * ((messages[c * 10 + v] >= 0) ? 1 : -1);
         // Scaling factor
         messages[c * 10 + v] = s * val * 0.75f;
       }
@@ -388,7 +388,7 @@ MultiThreadResult benchmark_cpu_multithread_rx(int nof_prb, int num_threads, int
   }
 
   CpuTimes cpu_start  = read_cpu_times();
-  auto     wall_start = std::chrono::high_resolution_clock::now();
+  auto     wall_start = std::chrono::steady_clock::now();
 
   // Run parallel workload
   std::vector<std::thread> threads;
@@ -422,7 +422,7 @@ MultiThreadResult benchmark_cpu_multithread_rx(int nof_prb, int num_threads, int
   for (auto& t : threads)
     t.join();
 
-  auto     wall_end = std::chrono::high_resolution_clock::now();
+  auto     wall_end = std::chrono::steady_clock::now();
   CpuTimes cpu_end  = read_cpu_times();
 
   double wall_time_us = std::chrono::duration<double, std::micro>(wall_end - wall_start).count();
@@ -482,7 +482,7 @@ MultiThreadResult benchmark_cpu_multithread_tx(int nof_prb, int num_threads, int
   }
 
   CpuTimes cpu_start  = read_cpu_times();
-  auto     wall_start = std::chrono::high_resolution_clock::now();
+  auto     wall_start = std::chrono::steady_clock::now();
 
   std::vector<std::thread> threads;
   std::atomic<int>         total_slots_processed{0};
@@ -517,7 +517,7 @@ MultiThreadResult benchmark_cpu_multithread_tx(int nof_prb, int num_threads, int
   for (auto& t : threads)
     t.join();
 
-  auto     wall_end = std::chrono::high_resolution_clock::now();
+  auto     wall_end = std::chrono::steady_clock::now();
   CpuTimes cpu_end  = read_cpu_times();
 
   double wall_time_us = std::chrono::duration<double, std::micro>(wall_end - wall_start).count();
@@ -562,7 +562,7 @@ CpuBenchmarkResult benchmark_cpu_pipeline(int nof_prb, int iterations)
   int K_bits = tbs;
   int N_bits = (int)(K_bits / code_rate);
   // Align to lifting size
-  N_bits     = ((N_bits + 383) / 384) * 384;
+  N_bits = ((N_bits + 383) / 384) * 384;
 
   // Allocate buffers
   std::vector<uint8_t> info_bits(K_bits / 8 + 1);

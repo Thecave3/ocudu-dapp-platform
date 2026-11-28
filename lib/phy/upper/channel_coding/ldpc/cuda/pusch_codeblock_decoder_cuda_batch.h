@@ -11,8 +11,8 @@
 
 #pragma once
 
-#include "pusch_decoder_capacity.h"
 #include "cuda_rt_utils.h"
+#include "pusch_decoder_capacity.h"
 #include "ocudu/phy/upper/channel_coding/crc_calculator.h"
 #include "ocudu/phy/upper/channel_coding/ldpc/ldpc_decoder.h"
 #include "ocudu/phy/upper/channel_coding/ldpc/ldpc_rate_dematcher.h"
@@ -308,9 +308,10 @@ private:
   int8_t* h_export_i8_        = nullptr;
   bool    export_direct_host_ = false;
 
-  /// Pre-allocated events for chunked pipelined D2H soft-bit export on discrete PCIe GPUs (zero per-slot create/destroy).
-  static constexpr unsigned                    EXPORT_D2H_CHUNKS    = 4;
-  std::array<cudaEvent_t, EXPORT_D2H_CHUNKS>   export_chunk_events_ = {};
+  /// Pre-allocated events for chunked pipelined D2H soft-bit export on discrete PCIe GPUs (zero per-slot
+  /// create/destroy).
+  static constexpr unsigned                  EXPORT_D2H_CHUNKS    = 4;
+  std::array<cudaEvent_t, EXPORT_D2H_CHUNKS> export_chunk_events_ = {};
 
   /// Host staging for exported fp16 dematched LLRs.
   cuda_pinned_host_buffer<uint16_t> h_export_half_;
@@ -381,10 +382,10 @@ private:
   int* d_cb_crc_out_ = nullptr;
   /// In-kernel TB CRC: per-codeblock multipliers x^(bits after the codeblock) mod CRC24A (device and pinned host),
   /// per-codeblock partial CRCs and the completion counter of the decode.
-  uint32_t*     d_tb_shift_mul_        = nullptr;
-  uint32_t*     h_tb_shift_mul_pinned_ = nullptr;
-  uint32_t*     d_tb_cb_partials_      = nullptr;
-  unsigned int* d_tb_done_counter_     = nullptr;
+  uint32_t*     d_tb_shift_mul_          = nullptr;
+  uint32_t*     h_tb_shift_mul_pinned_   = nullptr;
+  uint32_t*     d_tb_cb_partials_        = nullptr;
+  unsigned int* d_tb_done_counter_       = nullptr;
   unsigned      cached_tb_shift_nof_cbs_ = 0;
   unsigned      cached_tb_shift_tb_bits_ = 0;
   unsigned      cached_tb_shift_cb_bits_ = 0;
@@ -461,11 +462,12 @@ private:
   /// Destroy timing events.
   void destroy_timing_events();
 
-  /// Flags the codeblocks whose soft bits carry information (separate dematch path; the fused kernel flags them itself).
-  void launch_information_flags(const void*                                            d_llrs_half,
+  /// Flags the codeblocks whose soft bits carry information (separate dematch path; the fused kernel flags them
+  /// itself).
+  void launch_information_flags(const void*                                          d_llrs_half,
                                 span<const codeblock_metadata::cb_specific_metadata> cb_specific,
-                                unsigned                                               num_llrs,
-                                cudaStream_t                                           stream);
+                                unsigned                                             num_llrs,
+                                cudaStream_t                                         stream);
 
   /// Uploads the per-codeblock TB CRC multipliers x^(bits after the codeblock) when the TB layout changes.
   void update_tb_crc_multipliers(unsigned nof_cbs, unsigned tb_bits_total, unsigned cb_info_bits, cudaStream_t stream);

@@ -678,9 +678,9 @@ static std::vector<test_case_type> generate_test_cases(const test_profile& profi
                                          .freq_alloc         = rb_allocation::make_type1(config.bwp_start_rb, nof_prb),
                                          .start_symbol_index = profile.start_symbol,
                                          .nof_symbols        = profile.nof_symbols,
-                                         .tbs_lbrm = tbs_lbrm_default,
-                                         .reserved = {},
-                                         .ptrs     = std::nullopt,
+                                         .tbs_lbrm           = tbs_lbrm_default,
+                                         .reserved           = {},
+                                         .ptrs               = std::nullopt,
                                          .ratio_pdsch_dmrs_to_sss_dB = 0.0,
                                          .ratio_pdsch_data_to_sss_dB = 0.0,
                                          .precoding_and_beamforming  = precoding_config};

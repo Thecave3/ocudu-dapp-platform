@@ -100,10 +100,10 @@ private:
   bool should_ecpri_packet_be_filtered(const ecpri::packet_parameters& ecpri_params) const;
 
 private:
-  ocudulog::basic_logger&                               logger;
-  const unsigned                                        sector_id;
-  const unsigned                                        nof_symbols;
-  const subcarrier_spacing                              scs;
+  ocudulog::basic_logger&  logger;
+  const unsigned           sector_id;
+  const unsigned           nof_symbols;
+  const subcarrier_spacing scs;
   /// Average OFDM symbol duration (cyclic prefix included) in nanoseconds.
   const uint64_t                                        symbol_duration_ns;
   const ether::vlan_frame_params                        vlan_params;

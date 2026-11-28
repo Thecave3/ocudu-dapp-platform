@@ -6,8 +6,8 @@
 #include "ocudu/phy/upper/signal_processors/pdsch/factories.h"
 #include "dmrs_pdsch_processor_impl.h"
 #ifdef ENABLE_CUDA
-#include "dmrs_pdsch_processor_cuda_impl.h"
 #include "../../phy_acceleration_runtime_options.h"
+#include "dmrs_pdsch_processor_cuda_impl.h"
 #endif
 #include "ocudu/adt/format.h"
 
@@ -51,7 +51,8 @@ namespace {
 class dmrs_pdsch_processor_cuda_factory : public dmrs_pdsch_processor_factory
 {
 public:
-  dmrs_pdsch_processor_cuda_factory(std::shared_ptr<dmrs_pdsch_processor_factory> host_factory_, int nvcuda_device_id_) :
+  dmrs_pdsch_processor_cuda_factory(std::shared_ptr<dmrs_pdsch_processor_factory> host_factory_,
+                                    int                                           nvcuda_device_id_) :
     host_factory(std::move(host_factory_)), nvcuda_device_id(nvcuda_device_id_)
   {
     ocudu_assert(host_factory, "Invalid host DM-RS PDSCH factory.");

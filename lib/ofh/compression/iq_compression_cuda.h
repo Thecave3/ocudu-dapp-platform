@@ -265,8 +265,8 @@ private:
                                   void*                         stream,
                                   bool                          payload_handover = false);
   /// Counts a compression request that the quarantine sends to the CPU path or refuses, and logs it at a bounded rate.
-  void                          note_quarantined_request(const char* operation);
-  void                          run_async_handle_reclaimer();
+  void note_quarantined_request(const char* operation);
+  void run_async_handle_reclaimer();
 
   /// Consumes the one-shot failure injection hook used to exercise fresh-handle recovery.
   bool should_inject_gpu_failure();
@@ -333,18 +333,18 @@ private:
   /// Submits the regions of the given batch one by one through decompress_to_resource_grid().
   iq_decompression_result resubmit_grid_batch(const grid_decompression_batch& failed_batch);
 
-  compression_type                           type;
-  ocudulog::basic_logger&                    logger;
-  float                                      iq_scaling;
+  compression_type        type;
+  ocudulog::basic_logger& logger;
+  float                   iq_scaling;
   /// O-RAN FS_Offset of the IQ full scale; the OCUDU IQ full scale when not set.
   std::optional<unsigned> fs_offset;
   /// Compression and decompression scaling of every IQ bit width.
-  iq_scaling_table                           scaling_table;
-  bool                                       force_fallback;
+  iq_scaling_table scaling_table;
+  bool             force_fallback;
   /// Whether host-resident IQ (compress() / decompress()) goes to the GPU (OCUDU_OFH_CUDA_HOST_IQ=1) or the CPU.
-  bool                                       host_iq_on_gpu;
+  bool host_iq_on_gpu;
   /// Whether the kernels can write host payload buffers directly (pageable memory access), enabling the region path.
-  bool                                       direct_payload_writes = false;
+  bool direct_payload_writes = false;
   /// Whether registered payload memory is bound to the NUMA nodes with CPUs, out of automatic NUMA balancing.
   bool bind_payload_memory = true;
   /// Whether a failed binding of payload memory has been reported.
@@ -376,13 +376,13 @@ private:
   /// Failed handles waiting for the asynchronous reclaimer. They no longer count in \c nof_handles; no handle is
   /// created while \c handle_capacity of them are waiting, which bounds this list to twice the capacity (reserved
   /// up-front).
-  std::vector<discarded_handle>              discarded_handles;
-  unsigned                                   handle_capacity = max_nof_handles;
-  unsigned                                   nof_handles     = 0;
-  bool                                       shutting_down   = false;
-  mutable std::mutex                         mutex;
-  std::condition_variable                    reclaimer_cv;
-  unique_thread                              reclaimer_thread;
+  std::vector<discarded_handle> discarded_handles;
+  unsigned                      handle_capacity = max_nof_handles;
+  unsigned                      nof_handles     = 0;
+  bool                          shutting_down   = false;
+  mutable std::mutex            mutex;
+  std::condition_variable       reclaimer_cv;
+  unique_thread                 reclaimer_thread;
 };
 
 } // namespace ofh

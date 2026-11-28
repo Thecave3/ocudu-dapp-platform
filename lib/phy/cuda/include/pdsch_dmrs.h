@@ -32,37 +32,37 @@ typedef struct {
   /// Device grid.
   uint16_t* d_grid_bf16;
   /// REs per grid port (symbols times subcarriers).
-  int       nof_grid_re_per_port;
+  int nof_grid_re_per_port;
   /// Subcarriers per grid symbol.
-  int       nof_subc;
+  int nof_subc;
   /// Grid ports written, one per precoding port.
-  int       nof_ports;
+  int nof_ports;
   /// Grid port of each precoding port.
-  int       grid_ports[PDSCH_PRECODING_MAX_PORTS];
+  int grid_ports[PDSCH_PRECODING_MAX_PORTS];
   /// Wideband precoding: layer l on port p is (re[p][l], im[p][l]).
   pdsch_precoding_weights_t weights;
   /// DM-RS antenna port of each layer, 0 for port 1000.
-  int       dmrs_ports[PDSCH_PRECODING_MAX_LAYERS];
+  int dmrs_ports[PDSCH_PRECODING_MAX_LAYERS];
   /// 1 or 2.
-  int       dmrs_type;
+  int dmrs_type;
   /// DM-RS symbols of the transmission.
-  int       nof_symbols;
+  int nof_symbols;
   /// Slot symbol index of each DM-RS symbol.
-  int       symbols[OCUDU_PDSCH_DMRS_MAX_SYMBOLS];
+  int symbols[OCUDU_PDSCH_DMRS_MAX_SYMBOLS];
   /// 1 when the symbol is the second of a double symbol.
-  int       l_prime[OCUDU_PDSCH_DMRS_MAX_SYMBOLS];
+  int l_prime[OCUDU_PDSCH_DMRS_MAX_SYMBOLS];
   /// Sequence initialisation of each DM-RS symbol.
-  uint32_t  c_init[OCUDU_PDSCH_DMRS_MAX_SYMBOLS];
+  uint32_t c_init[OCUDU_PDSCH_DMRS_MAX_SYMBOLS];
   /// First resource block of the allocation.
-  int       first_crb;
+  int first_crb;
   /// Resource blocks spanned by the allocation, from first_crb.
-  int       nof_crb;
+  int nof_crb;
   /// Allocated resource blocks, bit i for CRB i.
-  uint64_t  crb_mask[OCUDU_PDSCH_DMRS_CRB_WORDS];
+  uint64_t crb_mask[OCUDU_PDSCH_DMRS_CRB_WORDS];
   /// Resource block the sequence starts at.
-  int       reference_point_k_rb;
+  int reference_point_k_rb;
   /// Linear amplitude of the signal.
-  float     amplitude;
+  float amplitude;
 } ocudu_pdsch_dmrs_params_t;
 
 /**

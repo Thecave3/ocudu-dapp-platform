@@ -7,8 +7,8 @@
 // File implements a complete UCI short-block Reed-Muller-style decoder
 //
 
-#include "pusch_uci_short_block_decoder.cuh"
 #include "ercheck.cuh"
+#include "pusch_uci_short_block_decoder.cuh"
 
 __device__ float detect_2_device(uint8_t* output, const float* input, unsigned input_size)
 {
@@ -92,7 +92,8 @@ __device__ float detect_3_11_device(uint8_t* output, const float* input, unsigne
   }
   float metric_sqr = max_metric * max_metric;
   float denom      = static_cast<float>(cuocudu::MAX_UCI_SHORT_CODE_BITS) * norm_sqr - metric_sqr;
-  return (denom > 0.0F) ? ((static_cast<float>(cuocudu::MAX_UCI_SHORT_CODE_BITS - 1) * metric_sqr) / denom) : CUDART_INF_F;
+  return (denom > 0.0F) ? ((static_cast<float>(cuocudu::MAX_UCI_SHORT_CODE_BITS - 1) * metric_sqr) / denom)
+                        : CUDART_INF_F;
 }
 
 __device__ void rate_dematch_short_half(float* output, unsigned output_size, const __half* input, unsigned input_size)
@@ -165,8 +166,8 @@ __device__ void decode_short_block_indexed(const __half*                  full_l
     result->payload[i] = 1;
   }
 
-  if (!full_llrs || !re_indices || nof_re == 0 || nof_payload_bits == 0 || nof_payload_bits > cuocudu::MAX_UCI_SHORT_BITS ||
-      nof_bits_per_re == 0 || bits_per_symbol == 0) {
+  if (!full_llrs || !re_indices || nof_re == 0 || nof_payload_bits == 0 ||
+      nof_payload_bits > cuocudu::MAX_UCI_SHORT_BITS || nof_bits_per_re == 0 || bits_per_symbol == 0) {
     return;
   }
 
@@ -185,7 +186,7 @@ __device__ void decode_short_block_indexed(const __half*                  full_l
   }
 
   float   tmp[cuocudu::MAX_UCI_SHORT_CODE_BITS] = {};
-  float   metric                       = 0.0F;
+  float   metric                                = 0.0F;
   uint8_t payload[cuocudu::MAX_UCI_SHORT_BITS]  = {};
   if (nof_payload_bits == 1) {
     rate_dematch_short_half_indexed(tmp, bits_per_symbol, full_llrs, re_indices, nof_llrs, nof_bits_per_re);
@@ -199,7 +200,8 @@ __device__ void decode_short_block_indexed(const __half*                  full_l
     rate_dematch_short_half_indexed(tmp, tmp_size, full_llrs, re_indices, nof_llrs, nof_bits_per_re);
     metric = detect_2_device(payload, tmp, tmp_size);
   } else {
-    rate_dematch_short_half_indexed(tmp, cuocudu::MAX_UCI_SHORT_CODE_BITS, full_llrs, re_indices, nof_llrs, nof_bits_per_re);
+    rate_dematch_short_half_indexed(
+        tmp, cuocudu::MAX_UCI_SHORT_CODE_BITS, full_llrs, re_indices, nof_llrs, nof_bits_per_re);
     metric = detect_3_11_device(payload, tmp, nof_payload_bits);
   }
 
@@ -247,7 +249,7 @@ __global__ void pusch_decode_uci_short_block_half_kernel(const __half* __restric
   }
 
   float   tmp[cuocudu::MAX_UCI_SHORT_CODE_BITS] = {};
-  float   metric                       = 0.0F;
+  float   metric                                = 0.0F;
   uint8_t payload[cuocudu::MAX_UCI_SHORT_BITS]  = {};
   if (nof_payload_bits == 1) {
     rate_dematch_short_half(tmp, bits_per_symbol, llrs, nof_llrs);
@@ -291,6 +293,5 @@ void pusch_decode_uci_short_block_half(const void*  d_llrs_half,
                                                                 bits_per_symbol,
                                                                 static_cast<pusch_uci_short_decode_result*>(d_result));
 
-  CHECK_NVFAILURE (cudaPeekAtLastError());                                                                
+  CHECK_NVFAILURE(cudaPeekAtLastError());
 }
-

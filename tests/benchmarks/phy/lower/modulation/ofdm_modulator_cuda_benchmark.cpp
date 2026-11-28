@@ -101,13 +101,13 @@ void benchmark_case(benchmarker& perf, const bench_case& bc, unsigned nof_ports)
 
   std::vector<unsigned> symbol_sizes(nof_symbols);
   for (unsigned i_symbol = 0; i_symbol != nof_symbols; ++i_symbol) {
-    unsigned i_symbol_sf  = slot_index_sf * nof_symbols + i_symbol;
+    unsigned i_symbol_sf   = slot_index_sf * nof_symbols + i_symbol;
     symbol_sizes[i_symbol] = srate.get_dft_size(scs) + cp.get_length(i_symbol_sf, scs).to_samples(srate.to_Hz());
   }
   const unsigned nof_samples = std::accumulate(symbol_sizes.begin(), symbol_sizes.end(), 0U);
 
-  std::unique_ptr<resource_grid> grid = create_resource_grid_factory()->create(nof_ports, nof_symbols, rg_size);
-  std::mt19937                   rgen(0);
+  std::unique_ptr<resource_grid>     grid = create_resource_grid_factory()->create(nof_ports, nof_symbols, rg_size);
+  std::mt19937                       rgen(0);
   std::uniform_int_distribution<int> bit_dist(0, 1);
   std::vector<cf_t>                  symbols(rg_size);
   for (unsigned port = 0; port != nof_ports; ++port) {
@@ -121,7 +121,8 @@ void benchmark_case(benchmarker& perf, const bench_case& bc, unsigned nof_ports)
 
   std::unique_ptr<pdxch_baseband_modulator_accelerator> accelerator =
       create_pdxch_baseband_modulator_accelerator_cuda(scs, cp, srate, bc.nof_prb, 3.5e9, nof_ports, gain_dB);
-  if ((accelerator == nullptr) || !accelerator->set_beam_weights(generate_beam_weights_codebook(topology_for(nof_ports)))) {
+  if ((accelerator == nullptr) ||
+      !accelerator->set_beam_weights(generate_beam_weights_codebook(topology_for(nof_ports)))) {
     fmt::print("{} {}p: the CUDA modulator declined the configuration.\n", bc.name, nof_ports);
     return;
   }
@@ -140,9 +141,11 @@ void benchmark_case(benchmarker& perf, const bench_case& bc, unsigned nof_ports)
   for (unsigned i = 0; i != 10; ++i) {
     modulate_slot();
   }
-  perf.new_measure(fmt::format("{} {}p GPU slot ({} IDFTs of {})", bc.name, nof_ports, nof_ports * nof_symbols, srate.get_dft_size(scs)),
-                   nof_samples * nof_ports,
-                   modulate_slot);
+  perf.new_measure(
+      fmt::format(
+          "{} {}p GPU slot ({} IDFTs of {})", bc.name, nof_ports, nof_ports * nof_symbols, srate.get_dft_size(scs)),
+      nof_samples * nof_ports,
+      modulate_slot);
 }
 
 } // namespace

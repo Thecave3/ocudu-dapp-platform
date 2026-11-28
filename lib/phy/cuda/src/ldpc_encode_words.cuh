@@ -68,12 +68,12 @@ __device__ __forceinline__ void stage_words(uint32_t* s_dst, const uint32_t* d_s
   constexpr int BATCH = 8;
   for (int base = threadIdx.x; base < n; base += BATCH * THREADS) {
     uint32_t v[BATCH];
-    #pragma unroll
+#pragma unroll
     for (int i = 0; i < BATCH; ++i) {
       const int idx = base + i * THREADS;
       v[i]          = (idx < n) ? d_src[idx] : 0u;
     }
-    #pragma unroll
+#pragma unroll
     for (int i = 0; i < BATCH; ++i) {
       const int idx = base + i * THREADS;
       if (idx < n) {
@@ -93,9 +93,9 @@ pack_graph(uint32_t* d_packed, const int* row_ptr, const int8_t* col_idx, const 
     d_packed[i] = static_cast<uint32_t>(row_ptr[i]);
   }
   for (int e = threadIdx.x; e < nnz; e += THREADS) {
-    const int shift              = shifts[e];
-    d_packed[(MAX_ROWS + 1) + e] = (static_cast<uint32_t>(col_idx[e]) << 16) |
-                                   ((shift < 0) ? NO_SHIFT : static_cast<uint32_t>(shift));
+    const int shift = shifts[e];
+    d_packed[(MAX_ROWS + 1) + e] =
+        (static_cast<uint32_t>(col_idx[e]) << 16) | ((shift < 0) ? NO_SHIFT : static_cast<uint32_t>(shift));
   }
 }
 
@@ -121,8 +121,8 @@ __device__ __forceinline__ uint32_t reverse_bits_in_bytes(uint32_t x)
 __device__ __forceinline__ uint32_t rotated(const uint32_t* col, int w, int shift)
 {
   // q < 2 * WORDS.
-  int q = w + (shift >> 5);
-  q     = (q >= WORDS) ? q - WORDS : q;
+  int q             = w + (shift >> 5);
+  q                 = (q >= WORDS) ? q - WORDS : q;
   const int      q1 = (q + 1 == WORDS) ? 0 : q + 1;
   const uint32_t lo = col[q];
   const uint32_t hi = col[q1];
@@ -141,17 +141,17 @@ __device__ __forceinline__ uint32_t row_sum(const uint32_t* code,
                                             int             entry_step,
                                             uint64_t        col_mask)
 {
-  const int      end = g.row_ptr[row + 1];
+  const int      end  = g.row_ptr[row + 1];
   const uint32_t none = (static_cast<uint32_t>(col_limit) << 16) | NO_SHIFT;
   uint32_t       acc  = 0;
   for (int begin = g.row_ptr[row] + first_entry; begin < end; begin += CHUNK * entry_step) {
     uint32_t entry[CHUNK];
-    #pragma unroll
+#pragma unroll
     for (int i = 0; i < CHUNK; ++i) {
       const int e = begin + i * entry_step;
       entry[i]    = (e < end) ? g.entries[e] : none;
     }
-    #pragma unroll
+#pragma unroll
     for (int i = 0; i < CHUNK; ++i) {
       const int col   = entry_col(entry[i]);
       const int shift = entry_shift(entry[i]);
@@ -176,14 +176,14 @@ encode_z384(uint32_t* code, uint32_t* scratch, const graph& g, uint64_t col_mask
   // Core syndromes: s_r = sum of the rotated systematic columns of row r, r < 4. Eight slices of entries per
   // (row, word) output keep every thread busy, then the slices are reduced.
   {
-    const int o     = t % (CORE_ROWS * WORDS);
-    const int slice = t / (CORE_ROWS * WORDS);
+    const int o                            = t % (CORE_ROWS * WORDS);
+    const int slice                        = t / (CORE_ROWS * WORDS);
     partial[slice * CORE_ROWS * WORDS + o] = row_sum<3>(code, g, o / WORDS, o % WORDS, g.Kb, slice, SLICES, col_mask);
   }
   __syncthreads();
   if (t < CORE_ROWS * WORDS) {
     uint32_t acc = 0;
-    #pragma unroll
+#pragma unroll
     for (int slice = 0; slice < SLICES; ++slice) {
       acc ^= partial[slice * CORE_ROWS * WORDS + t];
     }
@@ -195,25 +195,25 @@ encode_z384(uint32_t* code, uint32_t* scratch, const graph& g, uint64_t col_mask
   // per lane: p0 is the sum of the syndromes rotated as the lifting set requires, p1 and p3 follow from p0
   // rotated by one where required, and p2 from p3 (BG1) or p1 (BG2). A rotation reads the neighbour lane.
   if (t < 32) {
-    const bool bg1     = (g.base_graph == 1);
-    const bool bg1_i6  = bg1 && (g.lifting_set_idx == 6);
-    const bool bg2_i37 = !bg1 && ((g.lifting_set_idx == 3) || (g.lifting_set_idx == 7));
-    const int  w       = (t < WORDS) ? t : 0;
-    const uint32_t* s0 = syn + 0 * WORDS;
-    const uint32_t* s1 = syn + 1 * WORDS;
-    const uint32_t* s2 = syn + 2 * WORDS;
-    const uint32_t* s3 = syn + 3 * WORDS;
-    auto rotate = [](uint32_t value, int w, int shift) {
+    const bool      bg1     = (g.base_graph == 1);
+    const bool      bg1_i6  = bg1 && (g.lifting_set_idx == 6);
+    const bool      bg2_i37 = !bg1 && ((g.lifting_set_idx == 3) || (g.lifting_set_idx == 7));
+    const int       w       = (t < WORDS) ? t : 0;
+    const uint32_t* s0      = syn + 0 * WORDS;
+    const uint32_t* s1      = syn + 1 * WORDS;
+    const uint32_t* s2      = syn + 2 * WORDS;
+    const uint32_t* s3      = syn + 3 * WORDS;
+    auto            rotate  = [](uint32_t value, int w, int shift) {
       // Word w of the vector whose word i is lane i's value, rotated by shift.
-      int q = w + (shift >> 5);
-      q     = (q >= WORDS) ? q - WORDS : q;
+      int q             = w + (shift >> 5);
+      q                 = (q >= WORDS) ? q - WORDS : q;
       const int      q1 = (q + 1 == WORDS) ? 0 : q + 1;
       const uint32_t lo = __shfl_sync(0xFFFFFFFFu, value, q);
       const uint32_t hi = __shfl_sync(0xFFFFFFFFu, value, q1);
       return __funnelshift_r(lo, hi, shift & 31);
     };
-    const uint32_t sum = s0[w] ^ s1[w] ^ s2[w] ^ s3[w];
-    int p0_shift       = 0;
+    const uint32_t sum      = s0[w] ^ s1[w] ^ s2[w] ^ s3[w];
+    int            p0_shift = 0;
     if (bg1_i6) {
       p0_shift = Z - (105 % Z);
     } else if (!bg1 && !bg2_i37) {
@@ -235,12 +235,12 @@ encode_z384(uint32_t* code, uint32_t* scratch, const graph& g, uint64_t col_mask
 
   // Remaining parities: row r >= 4 defines column Kb + r as the sum of its other entries, all of which are
   // systematic or core parity columns, so every (row, word) is independent.
-  const int      core_cols = g.Kb + CORE_ROWS;
+  const int core_cols = g.Kb + CORE_ROWS;
   // The core parities are never skipped.
-  const uint64_t row_mask  = col_mask | (0xFull << g.Kb);
+  const uint64_t row_mask = col_mask | (0xFull << g.Kb);
   for (int o = t; o < (g.M - CORE_ROWS) * WORDS; o += THREADS) {
-    const int row = CORE_ROWS + o / WORDS;
-    const int w   = o % WORDS;
+    const int row        = CORE_ROWS + o / WORDS;
+    const int w          = o % WORDS;
     int       parity_col = -1;
     const int end        = g.row_ptr[row + 1];
     for (int e = g.row_ptr[row]; e < end; ++e) {

@@ -12,6 +12,7 @@
 
 #include "pusch_codeblock_decoder_cuda_batch.h"
 #include "ocudu/adt/bit_buffer.h"
+#include "ocudu/ocuduvec/bit.h"
 #include "ocudu/phy/upper/channel_coding/channel_coding_factories.h"
 #include "ocudu/phy/upper/channel_coding/ldpc/ldpc_encoder_buffer.h"
 #include "ocudu/phy/upper/channel_coding/ldpc/ldpc_segmenter_buffer.h"
@@ -21,7 +22,6 @@
 #include "ocudu/ran/pusch/pusch_mcs.h"
 #include "ocudu/ran/sch/ldpc_base_graph.h"
 #include "ocudu/ran/sch/tbs_calculator.h"
-#include "ocudu/ocuduvec/bit.h"
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -63,24 +63,25 @@ struct options {
 
 void usage(const char* prog)
 {
-  std::printf("Usage: %s [options]\n"
-              "  --prb N            PRBs (default 273)\n"
-              "  --mcs N            MCS index (default 20)\n"
-              "  --mcs-table T      qam64|qam256|qam64LowSe (default qam64)\n"
-              "  --layers N         Layers (default 4)\n"
-              "  --snr DB           Per-bit BPSK-equivalent SNR of the soft bits (default 25)\n"
-              "  --iterations N     Measured decodes (default 100)\n"
-              "  --warmup N         Warmup decodes (default 10)\n"
-              "  --max-iters N      Max LDPC iterations (default 6)\n"
-              "  --no-scramble      Skip scrambling (no descramble in the fused path)\n"
-              "  --no-timing        Disable per-stage CUDA event timing (wall clock only)\n"
-              "  --rv N             Redundancy version (default 0)\n"
-              "  --seed N           RNG seed (default 1)\n"
-              "  --llr-scale F      Multiply the true LLRs before FP16 conversion (default 1)\n"
-              "  --algorithm A      auto|boxplus|min_sum (default auto)\n"
-              "  --rotate-rnti      Use a different RNTI every decode (regenerates the scrambling sequence; decodes fail)\n"
-              "  --check-export     After the loop, export the resident soft bits and compare with the host dematcher\n",
-              prog);
+  std::printf(
+      "Usage: %s [options]\n"
+      "  --prb N            PRBs (default 273)\n"
+      "  --mcs N            MCS index (default 20)\n"
+      "  --mcs-table T      qam64|qam256|qam64LowSe (default qam64)\n"
+      "  --layers N         Layers (default 4)\n"
+      "  --snr DB           Per-bit BPSK-equivalent SNR of the soft bits (default 25)\n"
+      "  --iterations N     Measured decodes (default 100)\n"
+      "  --warmup N         Warmup decodes (default 10)\n"
+      "  --max-iters N      Max LDPC iterations (default 6)\n"
+      "  --no-scramble      Skip scrambling (no descramble in the fused path)\n"
+      "  --no-timing        Disable per-stage CUDA event timing (wall clock only)\n"
+      "  --rv N             Redundancy version (default 0)\n"
+      "  --seed N           RNG seed (default 1)\n"
+      "  --llr-scale F      Multiply the true LLRs before FP16 conversion (default 1)\n"
+      "  --algorithm A      auto|boxplus|min_sum (default auto)\n"
+      "  --rotate-rnti      Use a different RNTI every decode (regenerates the scrambling sequence; decodes fail)\n"
+      "  --check-export     After the loop, export the resident soft bits and compare with the host dematcher\n",
+      prog);
 }
 
 struct stat_series {
@@ -110,7 +111,7 @@ void print_row(const char* name, const stat_series& s)
 
 int main(int argc, char** argv)
 {
-  options opt;
+  options                    opt;
   static const struct option long_opts[] = {{"prb", required_argument, nullptr, 'p'},
                                             {"mcs", required_argument, nullptr, 'm'},
                                             {"mcs-table", required_argument, nullptr, 't'},
@@ -129,7 +130,7 @@ int main(int argc, char** argv)
                                             {"check-export", no_argument, nullptr, 'X'},
                                             {"help", no_argument, nullptr, 'h'},
                                             {nullptr, 0, nullptr, 0}};
-  int                         c;
+  int                        c;
   while ((c = getopt_long(argc, argv, "h", long_opts, nullptr)) != -1) {
     switch (c) {
       case 'p':
@@ -211,10 +212,11 @@ int main(int argc, char** argv)
   const unsigned tbs_bits                 = tbs_calculator_calculate(tbs_config).to_bits().value();
   const unsigned tbs_bytes                = tbs_bits / 8;
 
-  const ldpc_base_graph_type bg = get_ldpc_base_graph(mcs_descr.get_normalised_target_code_rate(), units::bits(tbs_bits));
-  const modulation_scheme    mod   = mcs_descr.modulation;
-  const unsigned             nof_re = opt.nof_prb * (12 * nof_ofdm_symbols - nof_dmrs_re_prb);
-  const unsigned             nof_ch_symbols = nof_re * opt.nof_layers;
+  const ldpc_base_graph_type bg =
+      get_ldpc_base_graph(mcs_descr.get_normalised_target_code_rate(), units::bits(tbs_bits));
+  const modulation_scheme mod            = mcs_descr.modulation;
+  const unsigned          nof_re         = opt.nof_prb * (12 * nof_ofdm_symbols - nof_dmrs_re_prb);
+  const unsigned          nof_ch_symbols = nof_re * opt.nof_layers;
 
   std::shared_ptr<crc_calculator_factory> crc_factory = create_crc_calculator_factory_sw("auto");
   auto                                    seg_factory = create_ldpc_segmenter_tx_factory_sw(crc_factory);
@@ -279,12 +281,12 @@ int main(int argc, char** argv)
   }
 
   // Soft bits: BPSK-equivalent AWGN at the requested SNR, true LLR = 2y/sigma^2.
-  const float                       sigma2 = std::pow(10.0f, -opt.snr_db / 10.0f);
-  std::normal_distribution<float>   noise(0.0f, std::sqrt(sigma2));
-  std::vector<__half>               llrs_half(cw_length);
+  const float                     sigma2 = std::pow(10.0f, -opt.snr_db / 10.0f);
+  std::normal_distribution<float> noise(0.0f, std::sqrt(sigma2));
+  std::vector<__half>             llrs_half(cw_length);
   for (unsigned i = 0; i != cw_length; ++i) {
-    float y   = (codeword[i] ? -1.0f : 1.0f) + noise(rgen);
-    float llr = 2.0f * y / sigma2 * opt.llr_scale;
+    float y      = (codeword[i] ? -1.0f : 1.0f) + noise(rgen);
+    float llr    = 2.0f * y / sigma2 * opt.llr_scale;
     llrs_half[i] = __float2half(llr);
   }
 
@@ -296,9 +298,9 @@ int main(int argc, char** argv)
   }
 
   pusch_codeblock_decoder_cuda_batch::sch_crc crcs;
-  crcs.crc16  = crc_factory->create(crc_generator_poly::CRC16);
-  crcs.crc24A = crc_factory->create(crc_generator_poly::CRC24A);
-  crcs.crc24B = crc_factory->create(crc_generator_poly::CRC24B);
+  crcs.crc16   = crc_factory->create(crc_generator_poly::CRC16);
+  crcs.crc24A  = crc_factory->create(crc_generator_poly::CRC24A);
+  crcs.crc24B  = crc_factory->create(crc_generator_poly::CRC24B);
   auto decoder = std::make_unique<pusch_codeblock_decoder_cuda_batch>(dem_factory->create(), std::move(crcs), 0);
   decoder->set_ldpc_decoder_algorithm(opt.algorithm);
 
@@ -309,7 +311,7 @@ int main(int argc, char** argv)
   scr_cfg.n_s                                                   = 0;
   scr_cfg.bit_offset                                            = 0;
 
-  const crc_generator_poly cb_crc_poly = (nof_cbs > 1) ? crc_generator_poly::CRC24B
+  const crc_generator_poly cb_crc_poly = (nof_cbs > 1)       ? crc_generator_poly::CRC24B
                                          : (tbs_bits > 3824) ? crc_generator_poly::CRC24A
                                                              : crc_generator_poly::CRC16;
 
@@ -404,17 +406,22 @@ int main(int argc, char** argv)
       prg->init((static_cast<unsigned>(scr_cfg.n_rnti) << 15) + n_id);
       prg->apply_xor(host_llrs, host_llrs);
     }
-    auto                                    host_dematcher = dem_factory->create();
-    const unsigned                          N_full         = cb_specific.front().full_length;
+    auto                                           host_dematcher = dem_factory->create();
+    const unsigned                                 N_full         = cb_specific.front().full_length;
     std::vector<std::vector<log_likelihood_ratio>> host_buffers(nof_cbs, std::vector<log_likelihood_ratio>(N_full));
-    std::vector<std::vector<log_likelihood_ratio>> exported(nof_cbs, std::vector<log_likelihood_ratio>(N_full, log_likelihood_ratio(77)));
-    std::vector<span<log_likelihood_ratio>>        exported_spans;
-    unsigned                                       cw_offset = 0;
+    std::vector<std::vector<log_likelihood_ratio>> exported(
+        nof_cbs, std::vector<log_likelihood_ratio>(N_full, log_likelihood_ratio(77)));
+    std::vector<span<log_likelihood_ratio>> exported_spans;
+    unsigned                                cw_offset = 0;
     for (unsigned cb = 0; cb != nof_cbs; ++cb) {
       codeblock_metadata md = {};
       md.tb_common          = tb_common;
       md.cb_specific        = cb_specific[cb];
-      host_dematcher->rate_dematch(host_buffers[cb], span<const log_likelihood_ratio>(host_llrs).subspan(cw_offset, cb_specific[cb].rm_length), true, md);
+      host_dematcher->rate_dematch(
+          host_buffers[cb],
+          span<const log_likelihood_ratio>(host_llrs).subspan(cw_offset, cb_specific[cb].rm_length),
+          true,
+          md);
       cw_offset += cb_specific[cb].rm_length;
       exported_spans.emplace_back(exported[cb]);
     }
@@ -428,29 +435,45 @@ int main(int argc, char** argv)
       for (unsigned i = 0; i != N_full; ++i) {
         int diff = std::abs(exported[cb][i].to_int() - host_buffers[cb][i].to_int());
         max_diff = std::max(max_diff, diff);
-        if (diff > 1) ++mismatches;
+        if (diff > 1)
+          ++mismatches;
       }
     }
-    std::printf("export: %s, mismatches(>1 LSB): %u of %u, max diff %d\n", ok ? "ok" : "FAILED", mismatches, nof_cbs * N_full, max_diff);
+    std::printf("export: %s, mismatches(>1 LSB): %u of %u, max diff %d\n",
+                ok ? "ok" : "FAILED",
+                mismatches,
+                nof_cbs * N_full,
+                max_diff);
   }
 
   if (std::getenv("OCUDU_LDPC_SPLIT_TRACE") != nullptr) {
     std::vector<unsigned long long> tr(128 * 8);
-    int nb = ldpc_decoder_split_read_trace(tr.data(), 128);
-    int nof_pairs = static_cast<int>((nof_cbs + 1) / 2);
-    if (nb > nof_pairs) nb = nof_pairs;
-    const char* names[] = {"start->prefill", "prefill->loaded", "loaded->iter0", "iter0->crc0",
-                           "crc0->hard",     "hard->tbfold",    "tbfold->combined"};
+    int                             nb        = ldpc_decoder_split_read_trace(tr.data(), 128);
+    int                             nof_pairs = static_cast<int>((nof_cbs + 1) / 2);
+    if (nb > nof_pairs)
+      nb = nof_pairs;
+    const char* names[] = {"start->prefill",
+                           "prefill->loaded",
+                           "loaded->iter0",
+                           "iter0->crc0",
+                           "crc0->hard",
+                           "hard->tbfold",
+                           "tbfold->combined"};
     std::printf("split kernel trace (last launch, us): per-phase mean over %d blocks, and block span\n", nb);
     for (int k = 0; k < 7; ++k) {
       double acc = 0;
-      for (int bI = 0; bI < nb; ++bI) acc += static_cast<double>(tr[bI * 8 + k + 1] - tr[bI * 8 + k]) / 1000.0;
+      for (int bI = 0; bI < nb; ++bI)
+        acc += static_cast<double>(tr[bI * 8 + k + 1] - tr[bI * 8 + k]) / 1000.0;
       std::printf("  %-16s %7.1f\n", names[k], acc / nb);
     }
     unsigned long long t0 = ~0ull, t1 = 0;
-    for (int bI = 0; bI < nb; ++bI) { t0 = std::min(t0, tr[bI * 8]); t1 = std::max(t1, tr[bI * 8 + 7]); }
+    for (int bI = 0; bI < nb; ++bI) {
+      t0 = std::min(t0, tr[bI * 8]);
+      t1 = std::max(t1, tr[bI * 8 + 7]);
+    }
     double max_block = 0;
-    for (int bI = 0; bI < nb; ++bI) max_block = std::max(max_block, (tr[bI * 8 + 7] - tr[bI * 8]) / 1000.0);
+    for (int bI = 0; bI < nb; ++bI)
+      max_block = std::max(max_block, (tr[bI * 8 + 7] - tr[bI * 8]) / 1000.0);
     std::printf("  first start -> last end: %.1f us, longest block: %.1f us\n", (t1 - t0) / 1000.0, max_block);
   }
 

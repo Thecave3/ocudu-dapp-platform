@@ -326,7 +326,7 @@ private:
       unsigned cp_len                = cp.get_length(i_symbol, scs).to_samples(srate.to_Hz());
       initial_symbol_sizes[i_symbol] = dft_size + cp_len;
     }
-    span<const unsigned>     symbol_sizes(initial_symbol_sizes.data(), nof_symbols_per_slot);
+    span<const unsigned> symbol_sizes(initial_symbol_sizes.data(), nof_symbols_per_slot);
     // Until the codebook is set, the grid ports map onto the antenna ports.
     ocudu_lowphy_tx_config_t cfg = make_config(0, symbol_sizes, beam_selection{});
     if (handle == nullptr) {

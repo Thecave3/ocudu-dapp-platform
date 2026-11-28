@@ -34,12 +34,12 @@
 #include "ocudu/support/error_handling.h"
 #include "ocudu/support/executors/inline_task_executor.h"
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
-#include <array>
 #include <gtest/gtest.h>
 #include <limits>
 #include <numeric>
@@ -2518,15 +2518,15 @@ struct tb_segmentation {
 
 tb_segmentation segment(const pdsch_gpu_e2e_params& params)
 {
-  const sch_mcs_description mcs_descr = pdsch_mcs_get_config(params.mcs_table, params.mcs_index);
-  const units::bits         tbs(calculate_tbs(mcs_descr,
+  const sch_mcs_description  mcs_descr = pdsch_mcs_get_config(params.mcs_table, params.mcs_index);
+  const units::bits          tbs(calculate_tbs(mcs_descr,
                                       params.nof_prb,
                                       params.nof_layers,
                                       params.dmrs_cfg_type,
                                       make_dmrs_symbol_mask(params.dmrs_symbols),
                                       params.nof_cdm_groups_without_data,
                                       params.nof_symbols));
-  const ldpc_base_graph_type bg = get_ldpc_base_graph(mcs_descr.get_normalised_target_code_rate(), tbs);
+  const ldpc_base_graph_type bg             = get_ldpc_base_graph(mcs_descr.get_normalised_target_code_rate(), tbs);
   const unsigned             nof_codeblocks = compute_nof_codeblocks(tbs, bg);
   return {bg, nof_codeblocks, compute_lifting_size(tbs, bg, nof_codeblocks)};
 }

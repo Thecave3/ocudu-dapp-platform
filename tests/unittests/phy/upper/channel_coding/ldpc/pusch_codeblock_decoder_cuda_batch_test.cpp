@@ -173,7 +173,7 @@ TEST_P(PuschCodeblockDecoderCudaBatchExportTest, ExportMatchesHostDematcherAndCo
   // Out-of-envelope input must not expose a previous decode's resident softbits,
   // touch caller output, or submit work using the deliberately null device pointer.
   const auto           capacity = *make_pusch_decoder_capacity(51, 1);
-  std::vector<uint8_t> rejected_output(tb.size(), 0xA5);
+  std::vector<uint8_t> rejected_output(tb.size(), 0xa5);
   auto                 rejected = decoder->decode_resident_softbits(nullptr,
                                                     capacity.codeword_llrs + 1,
                                                     nullptr,
@@ -187,7 +187,7 @@ TEST_P(PuschCodeblockDecoderCudaBatchExportTest, ExportMatchesHostDematcherAndCo
   EXPECT_FALSE(rejected.tb_crc_ok);
   EXPECT_FALSE(rejected.all_cb_crcs_ok);
   EXPECT_EQ(rejected.nof_iterations, 0U);
-  EXPECT_EQ(rejected_output, std::vector<uint8_t>(tb.size(), 0xA5));
+  EXPECT_EQ(rejected_output, std::vector<uint8_t>(tb.size(), 0xa5));
   std::vector<log_likelihood_ratio>       rejected_export(N_full, log_likelihood_ratio(77));
   std::vector<span<log_likelihood_ratio>> rejected_buffers = {rejected_export};
   EXPECT_FALSE(decoder->export_resident_softbits(rejected_buffers));
@@ -195,13 +195,13 @@ TEST_P(PuschCodeblockDecoderCudaBatchExportTest, ExportMatchesHostDematcherAndCo
 
   const auto expect_rejected =
       [&](size_t count, const std::vector<codeblock_metadata::cb_specific_metadata>& metadata, size_t bytes) {
-        std::vector<uint8_t> output(bytes, 0xA5);
+        std::vector<uint8_t> output(bytes, 0xa5);
         auto                 invalid = decoder->decode_resident_softbits(
             nullptr, count, nullptr, cfg.tb_common, metadata, output, crc_generator_poly::CRC24A, 6, nullptr, -1);
         EXPECT_FALSE(invalid.tb_crc_ok);
         EXPECT_FALSE(invalid.all_cb_crcs_ok);
         EXPECT_EQ(invalid.nof_iterations, 0U);
-        EXPECT_EQ(output, std::vector<uint8_t>(bytes, 0xA5));
+        EXPECT_EQ(output, std::vector<uint8_t>(bytes, 0xa5));
         EXPECT_FALSE(decoder->export_resident_softbits(rejected_buffers));
       };
   expect_rejected(E, {}, tb.size());
@@ -228,7 +228,7 @@ TEST_P(PuschCodeblockDecoderCudaBatchExportTest, ExportMatchesHostDematcherAndCo
       EXPECT_FALSE(failure.crc_ok);
       EXPECT_EQ(failure.nof_iterations, 0U);
     }
-    EXPECT_EQ(rejected_output, std::vector<uint8_t>(tb.size(), 0xA5));
+    EXPECT_EQ(rejected_output, std::vector<uint8_t>(tb.size(), 0xa5));
     EXPECT_EQ(rejected_export, std::vector<log_likelihood_ratio>(N_full, log_likelihood_ratio(77)));
   };
   described[0].second.cb_specific.rm_length = E + 1;

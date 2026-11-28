@@ -225,12 +225,13 @@ public:
             const auto& evicted = std::find_if(retired_contexts.begin(), retired_contexts.end(), [](const auto& c) {
                                     return !c.empty();
                                   })->get_grid_context();
-            logger.warning("Sector#{}: {} uplink symbol(s) of slot '{}' were neither received nor reported missing when "
-                           "slot '{}' reused their repository entries: the reception window check is running late",
-                           evicted.sector,
-                           nof_evicted,
-                           evicted.slot,
-                           context.slot);
+            logger.warning(
+                "Sector#{}: {} uplink symbol(s) of slot '{}' were neither received nor reported missing when "
+                "slot '{}' reused their repository entries: the reception window check is running late",
+                evicted.sector,
+                nof_evicted,
+                evicted.slot,
+                context.slot);
           }
         })) {
       logger.warning("Failed to enqueue task to add the uplink context to the repository");

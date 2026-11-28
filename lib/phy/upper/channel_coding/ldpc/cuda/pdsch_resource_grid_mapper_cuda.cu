@@ -72,10 +72,10 @@ __global__ void map_layers_int8_to_bf16_real_grid_kernel(const int8_t* __restric
   }
 
   for (unsigned i_layer = 0; i_layer != nof_layers; ++i_layer) {
-    unsigned symbol_index = i_re * nof_layers + i_layer;
-    float    real         = static_cast<float>(d_symbols_int8[2U * symbol_index]) * weight_real;
-    float    imag         = static_cast<float>(d_symbols_int8[2U * symbol_index + 1U]) * weight_real;
-    unsigned out_index    = 2U * (i_layer * nof_grid_re_per_port + re_offset);
+    unsigned symbol_index      = i_re * nof_layers + i_layer;
+    float    real              = static_cast<float>(d_symbols_int8[2U * symbol_index]) * weight_real;
+    float    imag              = static_cast<float>(d_symbols_int8[2U * symbol_index + 1U]) * weight_real;
+    unsigned out_index         = 2U * (i_layer * nof_grid_re_per_port + re_offset);
     d_grid_bf16[out_index]     = float_to_bf16_bits(real);
     d_grid_bf16[out_index + 1] = float_to_bf16_bits(imag);
   }
@@ -218,7 +218,7 @@ bool ocudu::pdsch_place_ports_bf16_grid(const uint16_t*            d_compact_gri
     return false;
   }
 
-  static constexpr unsigned block_size  = 256;
+  static constexpr unsigned block_size = 256;
   dim3                      grid_size((nof_re + block_size - 1U) / block_size, port_map.nof_ports);
   auto                      cuda_stream = reinterpret_cast<cudaStream_t>(stream);
   place_ports_bf16_grid_kernel<<<grid_size, block_size, 0, cuda_stream>>>(

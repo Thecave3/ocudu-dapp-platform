@@ -104,15 +104,15 @@ public:
   /// Notifier checked at flush time: queued writes must be submitted before the symbol is notified.
   const uplane_rx_symbol_notifier_spy* symbol_notifier = nullptr;
 
-  bool     direct_decompression_enabled = false;
-  bool     assemble_fragments           = false;
+  bool     direct_decompression_enabled   = false;
+  bool     assemble_fragments             = false;
   bool     symbol_notified_at_flush       = false;
   unsigned nof_queued_writes              = 0;
   unsigned nof_flushes_with_queued_writes = 0;
-  bool     compressed_decode_succeeds   = true;
-  unsigned host_decode_count            = 0;
-  unsigned compressed_decode_count      = 0;
-  unsigned direct_decompression_count   = 0;
+  bool     compressed_decode_succeeds     = true;
+  unsigned host_decode_count              = 0;
+  unsigned compressed_decode_count        = 0;
+  unsigned direct_decompression_count     = 0;
 };
 
 } // namespace

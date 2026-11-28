@@ -9,7 +9,10 @@
 #include "pdxch_processor_impl.h"
 #include "ocudu/ran/beamforming/beam_weights_codebook_generator.h"
 #include "ocudu/ran/resource_block.h"
+#include "ocudu/support/error_handling.h"
 #include "ocudu/support/math/math_utils.h"
+#include <cstdlib>
+#include <cstring>
 #ifdef ENABLE_CUDA
 #include <cuda_runtime.h>
 #endif
@@ -110,6 +113,38 @@ private:
 };
 #endif
 
+bool is_disabled_value(const char* value)
+{
+  return (value != nullptr) &&
+         ((std::strcmp(value, "0") == 0) || (std::strcmp(value, "false") == 0) || (std::strcmp(value, "off") == 0) ||
+          (std::strcmp(value, "no") == 0) || (std::strcmp(value, "disabled") == 0));
+}
+
+bool is_enabled_value(const char* value)
+{
+  return (value != nullptr) &&
+         ((std::strcmp(value, "1") == 0) || (std::strcmp(value, "true") == 0) || (std::strcmp(value, "on") == 0) ||
+          (std::strcmp(value, "yes") == 0) || (std::strcmp(value, "enabled") == 0));
+}
+
+std::string resolve_lowphy_tx_acceleration_mode(const std::string& configured_mode)
+{
+  if (configured_mode != "auto") {
+    return configured_mode;
+  }
+  const char* value = std::getenv("OCUDU_LOWPHY_TX_ACCELERATION");
+  if (is_disabled_value(value)) {
+    return "disabled";
+  }
+  if (is_enabled_value(value)) {
+    return "enabled";
+  }
+  if ((value != nullptr) && ((std::strcmp(value, "auto") == 0) || (std::strcmp(value, "AUTO") == 0))) {
+    return "auto";
+  }
+  return configured_mode;
+}
+
 } // namespace
 
 std::shared_ptr<pdxch_processor_factory>
@@ -117,6 +152,29 @@ ocudu::create_pdxch_processor_factory_sw(std::shared_ptr<ofdm_modulator_factory>
                                          float                                   gain_backoff_dB)
 {
   return std::make_shared<pdxch_processor_factory_sw>(std::move(ofdm_mod_factory), gain_backoff_dB);
+}
+
+std::shared_ptr<pdxch_processor_factory>
+ocudu::create_pdxch_processor_factory_accelerated(std::shared_ptr<ofdm_modulator_factory> ofdm_mod_factory,
+                                                  float                                   gain_backoff_dB,
+                                                  std::string                             acceleration_mode)
+{
+  const std::string resolved_mode = resolve_lowphy_tx_acceleration_mode(acceleration_mode);
+#ifdef ENABLE_CUDA
+  if (resolved_mode == "enabled") {
+    report_fatal_error_if_not(is_pdxch_processor_factory_cuda_available(),
+                              "Accelerated lower-PHY TX requested but CUDA is not available.");
+    return create_pdxch_processor_factory_cuda(std::move(ofdm_mod_factory), gain_backoff_dB);
+  }
+  if ((resolved_mode == "auto") && is_pdxch_processor_factory_cuda_available()) {
+    return create_pdxch_processor_factory_cuda(std::move(ofdm_mod_factory), gain_backoff_dB);
+  }
+#else
+  if (resolved_mode == "enabled") {
+    report_fatal_error("Accelerated lower-PHY TX requested but CUDA support is not compiled.");
+  }
+#endif
+  return create_pdxch_processor_factory_sw(std::move(ofdm_mod_factory), gain_backoff_dB);
 }
 
 bool ocudu::is_pdxch_processor_factory_cuda_available()

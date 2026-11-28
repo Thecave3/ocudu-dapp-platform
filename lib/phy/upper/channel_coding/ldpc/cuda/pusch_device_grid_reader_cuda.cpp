@@ -248,8 +248,8 @@ bool pusch_device_grid_reader_cuda::stage_host_grid_symbols_async(void*         
       return false;
     }
     for (uint8_t port : rx_ports) {
-      const size_t range_offset = static_cast<size_t>(port) * grid_stride +
-                                  static_cast<size_t>(start_symbol) * device_grid_nof_subc;
+      const size_t range_offset =
+          static_cast<size_t>(port) * grid_stride + static_cast<size_t>(start_symbol) * device_grid_nof_subc;
       for (unsigned symbol = start_symbol, symbol_end = start_symbol + nof_symbols; symbol != symbol_end; ++symbol) {
         span<const cbf16_t> src    = host_reader->get_view(port, symbol);
         unsigned            nof_re = std::min<unsigned>(device_grid_nof_subc, src.size());
@@ -276,17 +276,16 @@ bool pusch_device_grid_reader_cuda::stage_host_grid_symbols_async(void*         
       }
 
       if (is_contiguous) {
-        const size_t dst_offset = (static_cast<size_t>(port) * grid_stride +
-                                   static_cast<size_t>(start_symbol) * device_grid_nof_subc) *
-                                  sizeof(cbf16_t);
-        cudaMemcpyAsync(
-            device_bytes + dst_offset, first_view.data(), range_bytes, cudaMemcpyHostToDevice, cuda_stream);
+        const size_t dst_offset =
+            (static_cast<size_t>(port) * grid_stride + static_cast<size_t>(start_symbol) * device_grid_nof_subc) *
+            sizeof(cbf16_t);
+        cudaMemcpyAsync(device_bytes + dst_offset, first_view.data(), range_bytes, cudaMemcpyHostToDevice, cuda_stream);
       } else {
         for (unsigned symbol = start_symbol, symbol_end = start_symbol + nof_symbols; symbol != symbol_end; ++symbol) {
-          span<const cbf16_t> src    = host_reader->get_view(port, symbol);
-          const size_t        offset = (static_cast<size_t>(port) * grid_stride +
-                                 static_cast<size_t>(symbol) * device_grid_nof_subc) *
-                                sizeof(cbf16_t);
+          span<const cbf16_t> src = host_reader->get_view(port, symbol);
+          const size_t        offset =
+              (static_cast<size_t>(port) * grid_stride + static_cast<size_t>(symbol) * device_grid_nof_subc) *
+              sizeof(cbf16_t);
           cudaMemcpyAsync(device_bytes + offset,
                           src.data(),
                           std::min<unsigned>(device_grid_nof_subc, src.size()) * sizeof(cbf16_t),

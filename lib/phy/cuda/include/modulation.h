@@ -24,15 +24,15 @@ extern "C" {
 // Modulation orders
 typedef enum {
   // 1 bit/symbol
-  MOD_BPSK    = 1,
+  MOD_BPSK = 1,
   // 2 bits/symbol
-  MOD_QPSK    = 2,
+  MOD_QPSK = 2,
   // 4 bits/symbol
-  MOD_16QAM   = 4,
+  MOD_16QAM = 4,
   // 6 bits/symbol
-  MOD_64QAM   = 6,
+  MOD_64QAM = 6,
   // 8 bits/symbol
-  MOD_256QAM  = 8,
+  MOD_256QAM = 8,
   // 10 bits/symbol (modulation only; soft demodulation is not implemented)
   MOD_1024QAM = 10
 } modulation_order_t;

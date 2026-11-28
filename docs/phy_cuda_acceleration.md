@@ -71,6 +71,35 @@ paths while preserving CPU fallback paths and explicit configuration controls.
   reduce host/device copies in the PUSCH, PDSCH, PRACH, lower-PHY, and OFH
   paths.
 
+### Topology-Aware Placement And Kernel Highlights
+
+Runtime defaults adapt automatically to the detected GPU memory topology so the
+same binary runs out of the box across all three platform classes:
+
+- **Unified integrated GPUs** (e.g. DGX Spark / GB10, Jetson Thor): managed UL
+  and DL resource grids with direct device-grid mapping and zero-copy host
+  staging, without redundant `cudaMemPrefetchAsync` calls.
+- **Coherent NVLink-C2C superchips** (e.g. GH200 / GB200): `direct_managed`
+  coherent grids for both UL and DL, enabling direct device-grid PDSCH mapping
+  and lower-PHY TX modulation over coherent memory.
+- **Discrete PCIe GPUs** (e.g. RTX 4090 / H100 / L40S): pinned host resource
+  grids by default, zero-copy pinned PDSCH symbol views for host-grid mapping,
+  active-symbol/port-only SRS staging, and pipelined HARQ soft-bit D2H export
+  overlapped with tail clearing.
+
+Key kernel and numerical improvements on the accelerated paths include:
+
+- **PUSCH**: 39 KiB shared-memory active-parity split BG1 LDPC decoder,
+  vectorized HARQ export, coalesced 2-phase tiled MIMO equalization, and
+  scale-invariant 2x2/3x3 Hermitian MIMO inversion with a `1e-10` noise floor
+  for realistic RF and Open Fronthaul signal amplitudes.
+- **PDSCH**: full 68-column BG1 codeword buffer sizing for Rel-17 1024-QAM
+  compatibility alongside fused transport-block encoding and direct DM-RS
+  generation.
+- **SRS & OFH**: 16-entry CUDA graph cache in the SRS estimator, per-process
+  VkFFT binary caching for transform-precoded PUSCH, inline UL grid mirroring,
+  and fused PRACH decompression.
+
 ## DGX Spark Quick Numbers
 
 These are smoke measurements from this DGX Spark/GB10 system after running the
@@ -104,14 +133,23 @@ CPU versus 262.3 us GPU, and 20 MHz 1-layer PDSCH latency at 29.4 us CPU versus
 
 ## Build for the right NVIDIA architecture
 
-You must specify the correct CUDA architecture (CMAKE_CUDA_ARCHITECTURES) because NVIDIA’s compiler needs it to generate hardware-specific binary code (SASS) and forward-compatible virtual code (PTX) for your exact GPU model. Failing to set it correctly will cause your application to crash at runtime, take a massive performance hit, or throw build-time errors. For example, if you attempt to execute that compiled binary on a newer GPU, the GPU will not recognize the instructions and crash with runtime error: 'CUDA Error: no kernel image is available for execution on the device'.
+You must specify the correct CUDA architecture (`CMAKE_CUDA_ARCHITECTURES`) because
+NVIDIA's compiler needs it to generate hardware-specific binary code (SASS) and
+forward-compatible virtual code (PTX) for your exact GPU model. Failing to set it
+correctly can cause runtime crashes, severe performance degradation, or build-time
+errors (such as `CUDA Error: no kernel image is available for execution on the device`
+when executing on a newer GPU).
 
-You can learn the maximum supported architecture of your specific NVIDIA GPU by running the following command:
+You can learn the maximum supported architecture of your specific NVIDIA GPU by
+running the following command:
 
 ```bash
 nvidia-smi --query-gpu=gpu_name,compute_cap --format=csv
 ```
-It reports the runtime state and identity of GPU card(s) in a system. The column 'compute_cap' shows the compute capability that can be converted into an architecture code. For example,
+
+It reports the runtime state and identity of GPU card(s) in a system. The
+`compute_cap` column shows the compute capability that converts into an
+architecture code. For example:
 
 ```
 name, compute_cap
@@ -355,26 +393,32 @@ Current production support boundaries:
 
 ## Support of multi-GPU hosts
 
-A single, externally-configurable option ```nvcuda_device_id``` now threads from operator config down into every CUDA-accelerated component. Default is 0. The option is registered in the static library ```ocudu_o_du_low_unit_helpers```, so any executable that links the DU-low config unit gets it.
+A single, externally configurable option `nvcuda_device_id` threads from
+operator config down into every CUDA-accelerated component (default `0`). The
+option is registered in `ocudu_o_du_low_unit_helpers`, so any executable that
+links the DU-low config unit gets it.
 
-It can be set in YAML via the nesting ```du_low``` → ```expert_phy``` → ```nvcuda_device_id```:
+It can be set in YAML via `du_low` -> `expert_phy` -> `nvcuda_device_id`:
 
-```
+```yaml
 du_low:
   expert_phy:
     nvcuda_device_id: 2 # using GPU device ID=2
 ```
 
-and then run: ```gnb -c your_config.yml```. The command line flag ```expert_phy --nvcuda_device_id <N>``` and this YAML key populate the identical field. If both are given, the command line overrides the config file.
+Then run `gnb -c your_config.yml`. The CLI flag
+`expert_phy --nvcuda_device_id <N>` populates the same field and overrides the
+YAML value when both are given.
 
-The following applications support option ```nvcuda_device_id```:
+The following applications support `nvcuda_device_id`:
 
-- apps/du_low/odu_low
-- apps/du/odu
-- apps/gnb/gnb
+- `apps/du_low/odu_low`
+- `apps/du/odu`
+- `apps/gnb/gnb`
 
-Example: running gNB on a NVIDIA-enabled host via GPU device ID=2
-```
+Example: running gNB on a multi-GPU host with GPU device ID 2:
+
+```bash
 sudo apps/gnb/gnb -c /path/to/configfile.yaml expert_phy --nvcuda_device_id 2
 ```
 

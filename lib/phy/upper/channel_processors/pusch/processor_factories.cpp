@@ -316,8 +316,8 @@ private:
   unsigned                                                    nof_layers;
   std::string                                                 ldpc_decoder_algorithm;
 #ifdef ENABLE_CUDA
-  bool                                                        enable_resident_acceleration_decoder;
-  int                                                         nvcuda_device_id = 0;
+  bool enable_resident_acceleration_decoder;
+  int  nvcuda_device_id = 0;
   /// Highest modulation the resident GPU decoders size their buffers for.
   modulation_scheme                                           max_modulation;
   std::shared_ptr<pusch_decoder_impl::batch_gpu_decoder_pool> batch_gpu_decoder_pool;

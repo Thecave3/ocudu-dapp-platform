@@ -21,9 +21,9 @@
 
 #pragma once
 
+#include <cstdlib>
 #include <cuComplex.h>
 #include <cuda_runtime.h>
-#include <cstdlib>
 #include <type_traits>
 
 namespace shared_fft {
@@ -55,8 +55,8 @@ struct geometry {
   static_assert(size_supported(N), "shared_fft handles DFT sizes of 2^k or 3 x 2^k");
   static constexpr bool RADIX3_HEAD = (N % 3) == 0;
   // the power-of-two part
-  static constexpr int  P2          = RADIX3_HEAD ? N / 3 : N;
-  static constexpr int  LOG2P2      = __builtin_ctz(P2);
+  static constexpr int P2     = RADIX3_HEAD ? N / 3 : N;
+  static constexpr int LOG2P2 = __builtin_ctz(P2);
   /// Large sizes use radix-16 stages (N/16 threads); small ones keep more threads busy with radix-4 stages.
   static constexpr int    RADIX16_STAGES = (N >= 2048) ? LOG2P2 / 4 : 0;
   static constexpr int    RADIX4_STAGES  = (LOG2P2 - 4 * RADIX16_STAGES) / 2;
@@ -88,20 +88,34 @@ template <typename F>
 inline bool dispatch_size(int n, F&& f)
 {
   switch (n) {
-    case 128: return f(std::integral_constant<int, 128>{});
-    case 192: return f(std::integral_constant<int, 192>{});
-    case 256: return f(std::integral_constant<int, 256>{});
-    case 384: return f(std::integral_constant<int, 384>{});
-    case 512: return f(std::integral_constant<int, 512>{});
-    case 768: return f(std::integral_constant<int, 768>{});
-    case 1024: return f(std::integral_constant<int, 1024>{});
-    case 1536: return f(std::integral_constant<int, 1536>{});
-    case 2048: return f(std::integral_constant<int, 2048>{});
-    case 3072: return f(std::integral_constant<int, 3072>{});
-    case 4096: return f(std::integral_constant<int, 4096>{});
-    case 6144: return f(std::integral_constant<int, 6144>{});
-    case 8192: return f(std::integral_constant<int, 8192>{});
-    default: return false;
+    case 128:
+      return f(std::integral_constant<int, 128>{});
+    case 192:
+      return f(std::integral_constant<int, 192>{});
+    case 256:
+      return f(std::integral_constant<int, 256>{});
+    case 384:
+      return f(std::integral_constant<int, 384>{});
+    case 512:
+      return f(std::integral_constant<int, 512>{});
+    case 768:
+      return f(std::integral_constant<int, 768>{});
+    case 1024:
+      return f(std::integral_constant<int, 1024>{});
+    case 1536:
+      return f(std::integral_constant<int, 1536>{});
+    case 2048:
+      return f(std::integral_constant<int, 2048>{});
+    case 3072:
+      return f(std::integral_constant<int, 3072>{});
+    case 4096:
+      return f(std::integral_constant<int, 4096>{});
+    case 6144:
+      return f(std::integral_constant<int, 6144>{});
+    case 8192:
+      return f(std::integral_constant<int, 8192>{});
+    default:
+      return false;
   }
 }
 
@@ -110,8 +124,8 @@ inline bool dispatch_size(int n, F&& f)
 template <int N, typename Kernel>
 inline bool enable_dynamic_shared_memory(Kernel kernel)
 {
-  if (cudaFuncSetAttribute(kernel, cudaFuncAttributeMaxDynamicSharedMemorySize,
-                           static_cast<int>(geometry<N>::SHMEM)) != cudaSuccess) {
+  if (cudaFuncSetAttribute(kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, static_cast<int>(geometry<N>::SHMEM)) !=
+      cudaSuccess) {
     (void)cudaGetLastError();
     return false;
   }
@@ -203,10 +217,10 @@ __device__ __forceinline__ void dft3(cuFloatComplex& a, cuFloatComplex& b, cuFlo
   const cuFloatComplex d     = csub(b, c);
   const cuFloatComplex m     = make_cuFloatComplex(a.x - 0.5f * s.x, a.y - 0.5f * s.y);
   // -j sin60 (b - c)
-  const cuFloatComplex r     = make_cuFloatComplex(SIN60 * d.y, -SIN60 * d.x);
-  a                          = cadd(a, s);
-  b                          = cadd(m, r);
-  c                          = csub(m, r);
+  const cuFloatComplex r = make_cuFloatComplex(SIN60 * d.y, -SIN60 * d.x);
+  a                      = cadd(a, s);
+  b                      = cadd(m, r);
+  c                      = csub(m, r);
 }
 
 /// 4-point DFT in place.
@@ -232,35 +246,35 @@ __device__ __forceinline__ void dft16(cuFloatComplex a[16])
   constexpr float S1 = 0.38268343236508978f;
   // cos(pi/4)
   constexpr float C2 = 0.70710678118654752f;
-  #pragma unroll
+#pragma unroll
   for (int i = 0; i < 4; ++i) {
     dft4(a[i], a[i + 4], a[i + 8], a[i + 12]);
   }
   // W16^1
-  a[1 + 4]  = cmul(a[1 + 4], make_cuFloatComplex(C1, -S1));
+  a[1 + 4] = cmul(a[1 + 4], make_cuFloatComplex(C1, -S1));
   // W16^2
-  a[1 + 8]  = cmul(a[1 + 8], make_cuFloatComplex(C2, -C2));
+  a[1 + 8] = cmul(a[1 + 8], make_cuFloatComplex(C2, -C2));
   // W16^3
   a[1 + 12] = cmul(a[1 + 12], make_cuFloatComplex(S1, -C1));
   // W16^2
-  a[2 + 4]  = cmul(a[2 + 4], make_cuFloatComplex(C2, -C2));
+  a[2 + 4] = cmul(a[2 + 4], make_cuFloatComplex(C2, -C2));
   // W16^4
-  a[2 + 8]  = cmul_neg_j(a[2 + 8]);
+  a[2 + 8] = cmul_neg_j(a[2 + 8]);
   // W16^6
   a[2 + 12] = cmul(a[2 + 12], make_cuFloatComplex(-C2, -C2));
   // W16^3
-  a[3 + 4]  = cmul(a[3 + 4], make_cuFloatComplex(S1, -C1));
+  a[3 + 4] = cmul(a[3 + 4], make_cuFloatComplex(S1, -C1));
   // W16^6
-  a[3 + 8]  = cmul(a[3 + 8], make_cuFloatComplex(-C2, -C2));
+  a[3 + 8] = cmul(a[3 + 8], make_cuFloatComplex(-C2, -C2));
   // W16^9
   a[3 + 12] = cmul(a[3 + 12], make_cuFloatComplex(-C1, S1));
-  #pragma unroll
+#pragma unroll
   for (int q = 0; q < 4; ++q) {
     dft4(a[4 * q], a[1 + 4 * q], a[2 + 4 * q], a[3 + 4 * q]);
   }
-  #pragma unroll
+#pragma unroll
   for (int p = 0; p < 4; ++p) {
-    #pragma unroll
+#pragma unroll
     for (int q = p + 1; q < 4; ++q) {
       const cuFloatComplex t = a[p + 4 * q];
       a[p + 4 * q]           = a[q + 4 * p];
@@ -298,12 +312,12 @@ transform(cuFloatComplex* x, cuFloatComplex* y, const cuFloatComplex* __restrict
     y                 = t;
     Ns                = 3;
   }
-  #pragma unroll 1
+#pragma unroll 1
   for (int stage = 0; stage < G::RADIX16_STAGES; ++stage) {
     for (int n = threadIdx.x; n < N / 16; n += G::THREADS) {
       const int      k = n % Ns;
       cuFloatComplex a[16];
-      #pragma unroll
+#pragma unroll
       for (int m = 0; m < 16; ++m) {
         a[m] = x[pad(n + m * (N / 16))];
       }
@@ -311,7 +325,7 @@ transform(cuFloatComplex* x, cuFloatComplex* y, const cuFloatComplex* __restrict
         // W_(16Ns)^(k m) = W_N^(k m N / 16Ns): successive powers of W_(16Ns)^k.
         const cuFloatComplex w  = twiddle[k * (N / (16 * Ns))];
         cuFloatComplex       wm = w;
-        #pragma unroll
+#pragma unroll
         for (int m = 1; m < 16; ++m) {
           a[m] = cmul(a[m], wm);
           wm   = cmul(wm, w);
@@ -320,7 +334,7 @@ transform(cuFloatComplex* x, cuFloatComplex* y, const cuFloatComplex* __restrict
       dft16(a);
       // (n / Ns) 16Ns + k
       const int out = (n - k) * 16 + k;
-      #pragma unroll
+#pragma unroll
       for (int m = 0; m < 16; ++m) {
         y[pad(out + m * Ns)] = a[m];
       }
@@ -331,7 +345,7 @@ transform(cuFloatComplex* x, cuFloatComplex* y, const cuFloatComplex* __restrict
     y                 = t;
     Ns *= 16;
   }
-  #pragma unroll 1
+#pragma unroll 1
   for (int stage = 0; stage < G::RADIX4_STAGES; ++stage) {
     for (int n = threadIdx.x; n < N / 4; n += G::THREADS) {
       const int      k  = n % Ns;
@@ -346,9 +360,9 @@ transform(cuFloatComplex* x, cuFloatComplex* y, const cuFloatComplex* __restrict
         a3           = cmul(a3, twiddle[3 * tw]);
       }
       dft4(a0, a1, a2, a3);
-      const int out      = (n - k) * 4 + k;
-      y[pad(out)]        = a0;
-      y[pad(out + Ns)]   = a1;
+      const int out        = (n - k) * 4 + k;
+      y[pad(out)]          = a0;
+      y[pad(out + Ns)]     = a1;
       y[pad(out + 2 * Ns)] = a2;
       y[pad(out + 3 * Ns)] = a3;
     }

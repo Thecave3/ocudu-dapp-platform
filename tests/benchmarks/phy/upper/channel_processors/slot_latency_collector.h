@@ -21,7 +21,7 @@ namespace ocudu {
 class slot_latency_collector
 {
 public:
-  using clock_type = std::chrono::high_resolution_clock;
+  using clock_type = std::chrono::steady_clock;
 
   /// \brief Constructs a latency collector with pre-allocated storage.
   /// \param nof_threads Number of threads that will record latencies.

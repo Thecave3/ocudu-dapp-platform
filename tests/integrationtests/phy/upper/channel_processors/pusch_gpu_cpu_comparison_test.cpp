@@ -469,15 +469,14 @@ private:
     pusch_common.cp                                 = cy_prefix;
     pusch_common.rx_ports                           = rx_ports;
     pusch_common.dmrs_symbol_mask                   = dmrs_symbols_mask;
-    pusch_common.dmrs                               = pusch_processor::dmrs_configuration{
-                                      .dmrs                        = dmrs,
-                                      .scrambling_id               = scrambling_id,
-                                      .n_scid                      = n_scid,
-                                      .nof_cdm_groups_without_data = nof_cdm_groups_without_data};
-    pusch_common.freq_alloc         = freq_alloc;
-    pusch_common.start_symbol_index = 0;
-    pusch_common.nof_symbols        = nof_ofdm_symbols;
-    pusch_common.dc_position        = {};
+    pusch_common.dmrs                               = pusch_processor::dmrs_configuration{.dmrs                        = dmrs,
+                                                                                          .scrambling_id               = scrambling_id,
+                                                                                          .n_scid                      = n_scid,
+                                                                                          .nof_cdm_groups_without_data = nof_cdm_groups_without_data};
+    pusch_common.freq_alloc                         = freq_alloc;
+    pusch_common.start_symbol_index                 = 0;
+    pusch_common.nof_symbols                        = nof_ofdm_symbols;
+    pusch_common.dc_position                        = {};
 
     pusch_processor::ue_grant pusch_ue_grant = {};
     pusch_ue_grant.context.rnti              = to_rnti(rnti);
@@ -547,14 +546,14 @@ private:
       report_error_if_not(gpu_buffer, "Invalid GPU buffer.");
 
       // Process CPU PUSCH
-      pusch_processor_notifier_adaptor                             cpu_notifier;
+      pusch_processor_notifier_adaptor                       cpu_notifier;
       std::array<pusch_processor::ue_specific_parameters, 1> cpu_ues = {
           pusch_processor::ue_specific_parameters{pusch_ue_grant, std::move(cpu_buffer), cpu_rx_data}};
       cpu_receiver->process(cpu_notifier, rx_grid->get_reader(), pusch_common, cpu_ues);
       const pusch_processor_result_data& cpu_result = cpu_notifier.wait_for_completion();
 
       // Process GPU PUSCH (using same rx_grid)
-      pusch_processor_notifier_adaptor                             gpu_notifier;
+      pusch_processor_notifier_adaptor                       gpu_notifier;
       std::array<pusch_processor::ue_specific_parameters, 1> gpu_ues = {
           pusch_processor::ue_specific_parameters{pusch_ue_grant, std::move(gpu_buffer), gpu_rx_data}};
       gpu_receiver->process(gpu_notifier, rx_grid->get_reader(), pusch_common, gpu_ues);

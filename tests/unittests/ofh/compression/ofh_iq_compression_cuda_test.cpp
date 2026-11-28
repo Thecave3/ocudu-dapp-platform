@@ -1665,10 +1665,10 @@ TEST_P(ofh_iq_compression_cuda_test, cuda_transient_failure_retries_on_fresh_han
   static constexpr unsigned nof_prbs = 106;
   static constexpr float    iq_scale = 0.27F;
 
-  ofh::compression_type                 type = GetParam();
-  std::vector<cbf16_t>                  data = generate_iq(nof_prbs);
-  ofh::ru_compression_params            params{type, 9U};
-  std::unique_ptr<ofh::iq_compressor>   cpu_compressor =
+  ofh::compression_type               type = GetParam();
+  std::vector<cbf16_t>                data = generate_iq(nof_prbs);
+  ofh::ru_compression_params          params{type, 9U};
+  std::unique_ptr<ofh::iq_compressor> cpu_compressor =
       ofh::create_iq_compressor(type, logger, iq_scale, std::nullopt, "generic");
   std::unique_ptr<ofh::iq_decompressor> cpu_decompressor =
       ofh::create_iq_decompressor(type, logger, std::nullopt, "generic");
@@ -1717,8 +1717,8 @@ TEST_P(ofh_iq_compression_cuda_test, cuda_direct_grid_transient_failure_retries_
 
   std::unique_ptr<ofh::iq_compressor> cpu_compressor =
       ofh::create_iq_compressor(type, logger, 1.0F, std::nullopt, "generic");
-  unsigned                            prb_size       = ofh::get_compressed_prb_size(params).value();
-  std::vector<uint8_t>                compressed(nof_prbs * prb_size);
+  unsigned             prb_size = ofh::get_compressed_prb_size(params).value();
+  std::vector<uint8_t> compressed(nof_prbs * prb_size);
   cpu_compressor->compress(compressed, data, params);
 
   ASSERT_EQ(::setenv("OCUDU_OFH_COMPRESSION_FORCE_FIRST_GPU_FAILURE", "1", 1), 0);
@@ -2161,7 +2161,7 @@ TEST_P(ofh_iq_compression_cuda_test, cuda_device_grid_regions_match_cpu_referenc
 
   std::unique_ptr<ofh::iq_compressor> cpu_compressor =
       ofh::create_iq_compressor(type, logger, iq_scale, std::nullopt, "generic");
-  ocudu_ofh_compression_handle_t*     handle         = nullptr;
+  ocudu_ofh_compression_handle_t* handle = nullptr;
   ASSERT_NE(ocudu_ofh_compression_create(&handle), 0);
   const int cuda_type =
       (type == ofh::compression_type::BFP) ? OCUDU_OFH_COMPRESSION_TYPE_BFP : OCUDU_OFH_COMPRESSION_TYPE_NONE;
@@ -2302,7 +2302,7 @@ TEST_P(ofh_iq_compression_cuda_test, cuda_compressor_device_grid_regions_match_c
 
   // Payload memory registered with the compressor, as the downlink transmitter registers its frame pool. The
   // registration is declared after the memory, so that it is released first.
-  static constexpr size_t max_prb_size  = 64;
+  static constexpr size_t max_prb_size   = 64;
   size_t                  total_nof_prbs = 0;
   for (const region_layout& layout : layouts) {
     total_nof_prbs += layout.nof_prbs;
@@ -2406,14 +2406,14 @@ TEST_P(ofh_iq_compression_cuda_test, cuda_grid_batch_matches_cpu_reference)
   static const std::vector<grid_write> writes        = {
       {0, 0, grid_nof_prbs}, {1, 0, 40}, {1, 40, grid_nof_prbs - 40}, {2, 10, 20}, {3, 0, grid_nof_prbs}};
 
-  ofh::compression_type                 type              = GetParam();
-  std::unique_ptr<ofh::iq_compressor>   cpu_compressor =
+  ofh::compression_type               type = GetParam();
+  std::unique_ptr<ofh::iq_compressor> cpu_compressor =
       ofh::create_iq_compressor(type, logger, 1.0F, std::nullopt, "generic");
   std::unique_ptr<ofh::iq_decompressor> cpu_decompressor =
       ofh::create_iq_decompressor(type, logger, std::nullopt, "generic");
   std::unique_ptr<ofh::iq_decompressor> cuda_decompressor =
       ofh::create_iq_decompressor(type, logger, std::nullopt, "cuda");
-  auto&                                 cuda_impl         = static_cast<ofh::iq_compression_cuda&>(*cuda_decompressor);
+  auto& cuda_impl = static_cast<ofh::iq_compression_cuda&>(*cuda_decompressor);
 
   std::unique_ptr<resource_grid> grid = create_device_mapped_uplink_grid(nof_ports, nof_symbols, grid_nof_prbs);
   ASSERT_NE(grid, nullptr);
@@ -2488,8 +2488,8 @@ TEST_P(ofh_iq_compression_cuda_test, cuda_grid_batch_disabled_writes_immediately
 
   std::unique_ptr<ofh::iq_compressor> cpu_compressor =
       ofh::create_iq_compressor(type, logger, 1.0F, std::nullopt, "generic");
-  std::vector<cbf16_t>                iq             = generate_iq(nof_prbs);
-  std::vector<uint8_t>                compressed(nof_prbs * ofh::get_compressed_prb_size(params).value());
+  std::vector<cbf16_t> iq = generate_iq(nof_prbs);
+  std::vector<uint8_t> compressed(nof_prbs * ofh::get_compressed_prb_size(params).value());
   cpu_compressor->compress(compressed, iq, params);
   std::vector<cbf16_t>                  expected(iq.size());
   std::unique_ptr<ofh::iq_decompressor> cpu_decompressor =
@@ -2526,8 +2526,8 @@ TEST_P(ofh_iq_compression_cuda_test, cuda_grid_batch_rejects_invalid_requests)
 
   std::unique_ptr<ofh::iq_compressor> cpu_compressor =
       ofh::create_iq_compressor(type, logger, 1.0F, std::nullopt, "generic");
-  std::vector<cbf16_t>                iq             = generate_iq(nof_prbs);
-  std::vector<uint8_t>                compressed(nof_prbs * ofh::get_compressed_prb_size(params).value());
+  std::vector<cbf16_t> iq = generate_iq(nof_prbs);
+  std::vector<uint8_t> compressed(nof_prbs * ofh::get_compressed_prb_size(params).value());
   cpu_compressor->compress(compressed, iq, params);
   std::vector<cbf16_t>                  expected(iq.size());
   std::unique_ptr<ofh::iq_decompressor> cpu_decompressor =
@@ -2536,7 +2536,7 @@ TEST_P(ofh_iq_compression_cuda_test, cuda_grid_batch_rejects_invalid_requests)
 
   std::unique_ptr<ofh::iq_decompressor> cuda_decompressor =
       ofh::create_iq_decompressor(type, logger, std::nullopt, "cuda");
-  std::unique_ptr<resource_grid>        grid              = create_device_mapped_uplink_grid(1, 1, nof_prbs);
+  std::unique_ptr<resource_grid> grid = create_device_mapped_uplink_grid(1, 1, nof_prbs);
   ASSERT_NE(grid, nullptr);
   if (!grid->get_writer().supports_device_grid_mapping()) {
     GTEST_SKIP() << "Device-mapped uplink grids are not available.";

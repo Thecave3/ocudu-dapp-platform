@@ -1936,7 +1936,6 @@ private:
   /// home first. Queried per device so one binary stays correct on all four.
   bool host_reads_device_memory_directly{false};
 
-
   static cudaError_t create_realtime_stream(cudaStream_t* stream)
   {
     int         least_priority    = 0;

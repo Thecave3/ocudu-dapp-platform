@@ -70,28 +70,29 @@ std::shared_ptr<dft_processor_factory> make_dft_factory()
 
 void benchmark_case(benchmarker& perf, const bench_case& bc)
 {
-  const sampling_rate                  srate  = sampling_rate::from_MHz(bc.srate_MHz);
-  const ofdm_prach_demodulator::configuration config = {.slot             = slot_point(1, 0, 0),
-                                                        .format           = bc.format,
-                                                        .nof_td_occasions = 1,
-                                                        .nof_fd_occasions = 1,
-                                                        .start_symbol     = 0,
-                                                        .rb_offset        = 0,
-                                                        .nof_prb_ul_grid  = bc.nof_prb_ul_grid,
-                                                        .port             = 0};
-  const subcarrier_spacing pusch_scs = to_subcarrier_spacing(config.slot.numerology());
-  const unsigned           nof_samples =
+  const sampling_rate                         srate     = sampling_rate::from_MHz(bc.srate_MHz);
+  const ofdm_prach_demodulator::configuration config    = {.slot             = slot_point(1, 0, 0),
+                                                           .format           = bc.format,
+                                                           .nof_td_occasions = 1,
+                                                           .nof_fd_occasions = 1,
+                                                           .start_symbol     = 0,
+                                                           .rb_offset        = 0,
+                                                           .nof_prb_ul_grid  = bc.nof_prb_ul_grid,
+                                                           .port             = 0};
+  const subcarrier_spacing                    pusch_scs = to_subcarrier_spacing(config.slot.numerology());
+  const unsigned                              nof_samples =
       get_prach_window_duration(config.format, pusch_scs, config.start_symbol, config.nof_td_occasions)
           .to_samples(srate.to_Hz());
 
-  std::vector<ci16_t>                   input(nof_samples);
-  std::mt19937                          rgen(0);
+  std::vector<ci16_t>                    input(nof_samples);
+  std::mt19937                           rgen(0);
   std::uniform_int_distribution<int16_t> dist(-1000, 1000);
   for (ci16_t& sample : input) {
     sample = ci16_t(dist(rgen), dist(rgen));
   }
 
-  auto factory = create_ofdm_prach_demodulator_factory_accelerated(make_dft_factory(), srate, frequency_range::FR1, "enabled");
+  auto factory =
+      create_ofdm_prach_demodulator_factory_accelerated(make_dft_factory(), srate, frequency_range::FR1, "enabled");
   std::unique_ptr<ofdm_prach_demodulator> demodulator = (factory != nullptr) ? factory->create() : nullptr;
   std::unique_ptr<prach_buffer>           buffer      = is_long_preamble(bc.format)
                                                             ? create_phy_acceleration_prach_buffer_long(1, 1, true)
@@ -111,8 +112,10 @@ void benchmark_case(benchmarker& perf, const bench_case& bc)
   for (unsigned i = 0; i != 10; ++i) {
     demodulate_occasion();
   }
-  const unsigned dft_size = srate.get_dft_size(is_long_preamble(bc.format) ? ra_scs_to_Hz(get_prach_preamble_long_info(bc.format).scs)
-                                                                          : ra_scs_to_Hz(get_prach_preamble_short_info(bc.format, to_ra_subcarrier_spacing(pusch_scs), true).scs));
+  const unsigned dft_size = srate.get_dft_size(
+      is_long_preamble(bc.format)
+          ? ra_scs_to_Hz(get_prach_preamble_long_info(bc.format).scs)
+          : ra_scs_to_Hz(get_prach_preamble_short_info(bc.format, to_ra_subcarrier_spacing(pusch_scs), true).scs));
   perf.new_measure(fmt::format("{} GPU occasion (DFT {})", bc.name, dft_size), nof_samples, demodulate_occasion);
 }
 

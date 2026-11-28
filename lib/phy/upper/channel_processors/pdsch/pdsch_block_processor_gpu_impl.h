@@ -42,9 +42,9 @@ public:
   /// \param host_while_gpu_out_of_use True to let the host fallback take every transmission while the GPU is out of use
   ///                                  after a GPU wait timed out; false drops them, as in the forced GPU mode.
   explicit pdsch_block_processor_gpu_impl(std::unique_ptr<pdsch_tb_encoder_gpu>  tb_encoder_,
-                                          int                                    nvcuda_device_id         = 0,
-                                          std::unique_ptr<pdsch_block_processor> host_fallback_           = nullptr,
-                                          bool                                   device_grid_mapping      = false,
+                                          int                                    nvcuda_device_id          = 0,
+                                          std::unique_ptr<pdsch_block_processor> host_fallback_            = nullptr,
+                                          bool                                   device_grid_mapping       = false,
                                           bool                                   host_while_gpu_out_of_use = true);
 
   /// Gets the number of transmissions dropped because the GPU did not produce their symbols.

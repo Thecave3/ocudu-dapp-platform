@@ -219,8 +219,8 @@ public:
         return false;
       }
       unsigned nof_pending_pdu_in_queue = get_nof_pending_pdu_in_queue(current_state);
-      next_state = (nof_pending_pdu_in_queue == 0) ? pending_pdu_count_idle
-                                                   : (nof_pending_pdu_in_queue | wait_completion_state_mask);
+      next_state                        = (nof_pending_pdu_in_queue == 0) ? pending_pdu_count_idle
+                                                                          : (nof_pending_pdu_in_queue | wait_completion_state_mask);
     } while (!pending_pdu_count.compare_exchange_weak(current_state, next_state));
 
     return true;

@@ -14,14 +14,14 @@
 #include "ocudu/ofh/serdes/ofh_message_properties.h"
 #include "ocudu/ofh/timing/slot_symbol_point.h"
 #include "ocudu/ran/frame_types.h"
-#include "ocudu/support/error_handling.h"
-#include <cstdlib>
-#include <cstring>
-#include <unistd.h>
 #include "ocudu/ran/slot_point.h"
+#include "ocudu/support/error_handling.h"
 #include "ocudu/support/units.h"
 #include <atomic>
+#include <cstdlib>
+#include <cstring>
 #include <mutex>
+#include <unistd.h>
 
 namespace ocudu {
 namespace ether {
@@ -194,8 +194,8 @@ public:
     report_fatal_error_if_not(storage != nullptr, "Ethernet frame pool: failed to allocate {} bytes", storage_bytes);
     std::memset(storage.get(), 0, storage_bytes);
     for (unsigned i = 0; i != number_of_buffers; ++i) {
-      entries.emplace_back(
-          std::make_unique<frame_buffer>(span<uint8_t>(storage.get() + static_cast<size_t>(i) * buffer_size, buffer_size)));
+      entries.emplace_back(std::make_unique<frame_buffer>(
+          span<uint8_t>(storage.get() + static_cast<size_t>(i) * buffer_size, buffer_size)));
       while (!free_list.try_push(i)) {
       }
     }
@@ -374,15 +374,15 @@ private:
   /// Returns the given size rounded up to a whole number of memory pages.
   static size_t page_aligned_size(size_t bytes) { return ((bytes + page_size() - 1) / page_size()) * page_size(); }
 
-  const unsigned                                  number_of_buffers;
-  ocudulog::basic_logger&                         logger;
+  const unsigned          number_of_buffers;
+  ocudulog::basic_logger& logger;
   /// Size of the storage, in bytes.
-  const size_t                                    storage_bytes;
+  const size_t storage_bytes;
   /// Page-aligned storage of every buffer of the pool.
   std::unique_ptr<uint8_t, decltype(&std::free)> storage;
-  std::vector<unique_frame_buffer>                entries;
-  queue_type                       free_list;
-  queue_type                       pending_list;
+  std::vector<unique_frame_buffer>               entries;
+  queue_type                                     free_list;
+  queue_type                                     pending_list;
 };
 
 using scoped_frame_buffer = frame_buffer_pool::scoped_frame_buffer;
@@ -619,9 +619,9 @@ private:
   ocudulog::basic_logger&                         logger;
   std::vector<std::unique_ptr<frame_buffer_pool>> pool;
   /// Objects tied to the lifetime of the frame buffer storage. Declared after the pools, so destroyed before them.
-  std::vector<std::shared_ptr<void>>              storage_objects;
-  ofh::message_type                               pool_frames_type;
-  ofh::data_direction                             pool_frames_data_direction;
+  std::vector<std::shared_ptr<void>> storage_objects;
+  ofh::message_type                  pool_frames_type;
+  ofh::data_direction                pool_frames_data_direction;
   /// Number of frames expired in the transmission path, not yet reported by \ref clear_slot.
   std::atomic<unsigned> nof_pending_expired_frames{0};
 };
