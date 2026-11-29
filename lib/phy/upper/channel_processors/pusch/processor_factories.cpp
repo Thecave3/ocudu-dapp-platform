@@ -218,10 +218,10 @@ public:
     segmenter_factory(std::move(config.segmenter_factory)),
     executor(config.executor),
     nof_prb(config.nof_prb),
-    nof_layers(config.nof_layers),
-    ldpc_decoder_algorithm(config.ldpc_decoder_algorithm)
+    nof_layers(config.nof_layers)
 #ifdef ENABLE_CUDA
     ,
+    ldpc_decoder_algorithm(config.ldpc_decoder_algorithm),
     enable_resident_acceleration_decoder(config.enable_resident_acceleration_decoder),
     nvcuda_device_id(config.nvcuda_device_id),
     max_modulation(config.max_modulation)
@@ -314,10 +314,10 @@ private:
   task_executor*                                              executor;
   unsigned                                                    nof_prb;
   unsigned                                                    nof_layers;
-  std::string                                                 ldpc_decoder_algorithm;
 #ifdef ENABLE_CUDA
-  bool enable_resident_acceleration_decoder;
-  int  nvcuda_device_id = 0;
+  std::string ldpc_decoder_algorithm;
+  bool        enable_resident_acceleration_decoder;
+  int         nvcuda_device_id = 0;
   /// Highest modulation the resident GPU decoders size their buffers for.
   modulation_scheme                                           max_modulation;
   std::shared_ptr<pusch_decoder_impl::batch_gpu_decoder_pool> batch_gpu_decoder_pool;

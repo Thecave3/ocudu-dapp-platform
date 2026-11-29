@@ -1294,8 +1294,7 @@ __device__ __forceinline__ half2 hmax2_scalar(half2 a, __half b)
 // Memory: M*Z*8 bytes per CB vs M*max_deg*Z*2 (~4.75x reduction for BG1)
 // ============================================================================
 
-struct __align__(8) c2v_compressed_half
-{
+struct __align__(8) c2v_compressed_half {
   // NMS-scaled smallest |new_c2v| (2 bytes)
   __half min1;
   // NMS-scaled second smallest    (2 bytes)
@@ -1337,8 +1336,7 @@ __device__ __forceinline__ int c2v_meta_sign_parity(uint32_t meta)
 // Memory reduction: 19*Z → 8*Z bytes per row (~2.4x for BG1).
 // ============================================================================
 
-struct __align__(8) c2v_compressed_i8
-{
+struct __align__(8) c2v_compressed_i8 {
   // NMS-scaled smallest |V2C|
   int8_t min1;
   // NMS-scaled second smallest |V2C|

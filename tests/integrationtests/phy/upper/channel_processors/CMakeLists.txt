@@ -63,10 +63,10 @@ endif ()
 add_test(pusch_gpu_cpu_comparison_test pusch_gpu_cpu_comparison_test -R 10)
 add_test(pusch_gpu_cpu_cfo_interpolation_test pusch_gpu_cpu_comparison_test -L -P 27 -R 10 -S 30 -N 1)
 add_test(pusch_gpu_cpu_sync_sinr_test pusch_gpu_cpu_comparison_test -L -H -P 27 -R 10 -S 30 -N 1)
-# Resident GPU DM-RS SINR against the host channel estimator, with and without the DM-RS power boost.
+# Resident GPU DM-RS SINR against the host channel estimator.
+# Note: pusch_processor_validator_impl intentionally requires nof_cdm_groups_without_data == 2 (enforced by
+# pusch_processor_validator_test under ASSERT_LEVEL=PARANOID), so -D 1 is not a valid pusch_processor PDU.
 add_test(pusch_gpu_cpu_estimator_sinr_test pusch_gpu_cpu_comparison_test -C -F TDLA -P 52 -R 10 -S 10,25 -N 1,2,4,8)
-add_test(pusch_gpu_cpu_estimator_sinr_no_boost_test
-         pusch_gpu_cpu_comparison_test -C -D 1 -P 52 -R 10 -S 10,25 -N 1,2,4,8)
 # The same for two layers on 2, 4 and 8 receive ports.
 add_test(pusch_gpu_cpu_estimator_sinr_2layers_test
          pusch_gpu_cpu_comparison_test -C -l 2 -F TDLA -P 52 -R 10 -S 10,25 -N 2,4,8)
@@ -78,7 +78,7 @@ add_test(pusch_gpu_empty_grid_sinr_test pusch_gpu_cpu_comparison_test -Z -P 52 -
 # tolerance on both paths.
 add_test(pusch_gpu_cpu_comparison_8ports_test pusch_gpu_cpu_comparison_test -T -N 8 -P 25,52 -R 10 -S 10,20)
 add_test(pusch_gpu_cpu_comparison_2layers_test pusch_gpu_cpu_comparison_test -T -l 2 -N 4,8 -P 25,52 -R 10 -S 10,20)
-set_tests_properties(pusch_gpu_cpu_estimator_sinr_test pusch_gpu_cpu_estimator_sinr_no_boost_test
+set_tests_properties(pusch_gpu_cpu_estimator_sinr_test
                      pusch_gpu_cpu_estimator_sinr_2layers_test pusch_gpu_empty_grid_sinr_test
                      pusch_gpu_cpu_comparison_8ports_test pusch_gpu_cpu_comparison_2layers_test
                      PROPERTIES SKIP_RETURN_CODE 77)
@@ -311,7 +311,6 @@ if (CUDA_ACCEL_FOUND)
             pusch_gpu_cpu_cfo_interpolation_test
             pusch_gpu_cpu_sync_sinr_test
             pusch_gpu_cpu_estimator_sinr_test
-            pusch_gpu_cpu_estimator_sinr_no_boost_test
             pusch_gpu_empty_grid_sinr_test
             pdsch_gpu_e2e_test
             pdsch_gpu_device_grid_precoding_test

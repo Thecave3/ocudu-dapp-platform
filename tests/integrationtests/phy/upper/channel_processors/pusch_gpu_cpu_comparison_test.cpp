@@ -134,6 +134,10 @@ public:
   void run()
   {
     report_error_if_not(!sync_sinr_regression || live_cfo_regression, "-H requires -L");
+    if (!gpu_build && (enforce_tolerances || empty_grid || channel_estimator_sinr)) {
+      fmt::print("GPU PUSCH comparison check: SKIP (built without CUDA)\n");
+      std::exit(skip_return_code);
+    }
     print_header();
 
     // Run tests for each configuration

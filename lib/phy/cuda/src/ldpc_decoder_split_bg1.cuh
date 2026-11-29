@@ -1,5 +1,6 @@
 // SPDX-FileCopyrightText: Copyright (C) 2021-2026 DeepSig Inc
 // SPDX-FileCopyrightText: Copyright (C) 2021-2026 Software Radio Systems Limited
+// SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
 // SPDX-License-Identifier: BSD-3-Clause-Open-MPI
 // Portions of this file may implement 3GPP specifications, which may be subject to additional licensing requirements.
 
@@ -196,8 +197,7 @@ struct ldpc_split_results {
 // Compressed C2V summary of one row and one lane (both codeblocks, 16 bytes): NMS-scaled |min1| and |min2| as
 // half2, and the C2V signs: sgn_lo bit e / 16+e = sign of edge e < 16 (CB0 / CB1); sgn_hi bits 0-2 / 16-18 =
 // edges 16-18, bits 4-8 / 20-24 = min1 edge index (CB0 / CB1).
-struct __align__(16) c2v_split_summary
-{
+struct __align__(16) c2v_split_summary {
   uint32_t min1;
   uint32_t min2;
   uint32_t sgn_lo;

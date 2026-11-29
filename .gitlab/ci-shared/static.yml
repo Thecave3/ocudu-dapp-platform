@@ -23,6 +23,8 @@ include:
   extends: .static
   rules:
     - if: $ON_MR
+    - if: $ON_DEFAULT_BRANCH
+    - if: $ON_WEB
   script:
     - |
       check_headers() {

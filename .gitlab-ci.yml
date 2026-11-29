@@ -30,10 +30,8 @@ stages:
   - extended
   - documentation
 
-# variables:
-#   SKIP_OCUDU_BUILDING_CONTAINERS_CI: true # set to any value to skip building ocudu containers in CI
-
 variables:
+  SKIP_OCUDU_BUILDING_CONTAINERS_CI: "true" # skip upstream OCUDU container publish/deploy triggers in WG CI
   FUZZ_IMAGE_VERSION: "1"  # bump when tests/fuzz/Dockerfile changes
 
 ################################################################################
@@ -303,6 +301,8 @@ full-code-format:
         - .clang-format
         - .prettierrc
         - .markdownlint-cli2.jsonc
+    - if: $ON_DEFAULT_BRANCH
+    - if: $ON_WEB
   needs:
     - job: trigger static
       optional: true
@@ -337,6 +337,8 @@ high-resolution-clock:
   extends: .high-resolution-clock
   rules:
     - if: $ON_MR
+    - if: $ON_DEFAULT_BRANCH
+    - if: $ON_WEB
   needs:
     - job: trigger static
       optional: true
