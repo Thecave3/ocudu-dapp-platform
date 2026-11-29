@@ -20,3 +20,18 @@ path = [
 precedence = "override"
 SPDX-FileCopyrightText = "Copyright (c) O-RAN ALLIANCE e.V."
 SPDX-License-Identifier = "LicenseRef-O-RAN-SCCL-1.0"
+
+[[annotations]]
+path = [
+    ".prettierignore",
+    "cmake/modules/asn1c-patches/*.patch",
+    "python/tests/fixtures/libe3_vectors.json",
+    "schemas/dapp/*.json",
+    "schemas/e2/e2sm_dapp-1.0.0.asn",
+    "tests/benchmarks/dapp/*.json",
+    "tests/interop/libe3/patches/*.patch",
+    "tests/unittests/dapp/*.inc",
+]
+precedence = "override"
+SPDX-FileCopyrightText = "Copyright (C) 2026 DeepSig Inc."
+SPDX-License-Identifier = "BSD-3-Clause-Clear"

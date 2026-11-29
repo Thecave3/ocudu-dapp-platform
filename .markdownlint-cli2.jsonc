@@ -3,6 +3,12 @@
 // SPDX-License-Identifier: BSD-3-Clause-Open-MPI
 
 {
+    "ignores": [
+        "docs/conformance.md",
+        "docs/e2/kpm_measurement_audit.md",
+        "third_party/**"
+    ],
+
     "config": {
         // Nested list indentation, matching prettier's default tabWidth.
         "MD007": { "indent": 2 },

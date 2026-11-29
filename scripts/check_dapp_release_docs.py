@@ -40,7 +40,9 @@ def main() -> int:
             errors.append(f"missing dApp release document: {name}")
             continue
         text = path.read_text(encoding="utf-8")
+        # REUSE-IgnoreStart
         if "SPDX-License-Identifier:" not in text:
+            # REUSE-IgnoreEnd
             errors.append(f"missing SPDX identifier: docs/dapp/{name}")
         for match in LINK_PATTERN.finditer(text):
             target = match.group(1).strip().split(maxsplit=1)[0].strip("<>")

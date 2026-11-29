@@ -7,3 +7,9 @@ REUSE\.toml$
 ^docs/doxygen/
 ^external/
 ^plugins/
+^third_party/
+^include/ocudu/dapp/abi/v1/
+^schemas/conformance/
+^schemas/e3/interop/libe3/
+^schemas/e3/protobuf/
+^\.prettierignore$

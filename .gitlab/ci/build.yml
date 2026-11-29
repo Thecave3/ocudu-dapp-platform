@@ -64,6 +64,7 @@ variables:
       optional: true
       artifacts: false
   variables:
+    GIT_SUBMODULE_STRATEGY: recursive
     TEST_EXECUTION_TIMEOUT: 0
     ENABLE_SPLIT_DWARF: "True"
     UBSAN_OPTIONS: "print_stacktrace=1"

@@ -3,12 +3,10 @@
 
 # OCUDU dApp Quickstart (Git Markdown)
 
-Guided path: the [step-by-step tutorial series](README.md#start-here) walks
-every workflow this reference covers.
+Guided path: the [step-by-step tutorial series](README.md#start-here) walks every workflow this reference covers.
 
-Working version **v1**. This is the Git-rendered host-tree walkthrough. Matching
-Doxygen: page `dapp_quickstart` (`docs/doxygen/dapp_quickstart.dox`). The
-standalone SDK ships the same workflow with scaffold detail in
+Working version **v1**. This is the Git-rendered host-tree walkthrough. Matching Doxygen: page `dapp_quickstart`
+(`docs/doxygen/dapp_quickstart.dox`). The standalone SDK ships the same workflow with scaffold detail in
 `ocudu-dapp-sdk/docs/ocudu_dapp_quickstart.md`.
 
 ## Mental model
@@ -21,14 +19,14 @@ out-of-tree package  →  catalog (artifact + manifest-v1 + SPDX)
                      →  metrics / health / incidents
 ```
 
-| Class | Role | Placement |
-|-------|------|-----------|
-| A | Resident inline L1 | In-process only |
-| B | Bounded RT scheduler decision | In-process |
-| C | Async observation | Native or supervised process |
+| Class | Role                          | Placement                    |
+| ----- | ----------------------------- | ---------------------------- |
+| A     | Resident inline L1            | In-process only              |
+| B     | Bounded RT scheduler decision | In-process                   |
+| C     | Async observation             | Native or supervised process |
 
-Rules: no peer dApp calls; E3 never supplies paths/argv/routes; conventional
-fallback remains; production signatures required by default.
+Rules: no peer dApp calls; E3 never supplies paths/argv/routes; conventional fallback remains; production signatures
+required by default.
 
 ## Build OCUDU with plugins
 
@@ -39,9 +37,9 @@ cmake -S . -B build-dapp -DCMAKE_BUILD_TYPE=Release \
 cmake --build build-dapp -j && cmake --install build-dapp
 ```
 
-Build the SDK against the install prefix; run `ctest` there. Scaffold a Class-A
-CUDA package with `tools/scaffold_class_a_cuda.py`, or copy Class B/C references.
-Certify Class-A CUDA with `certify_class_a_cuda` before catalog staging.
+Build the SDK against the install prefix; run `ctest` there. Scaffold a Class-A CUDA package with
+`tools/scaffold_class_a_cuda.py`, or copy Class B/C references. Certify Class-A CUDA with `certify_class_a_cuda` before
+catalog staging.
 
 ## Catalog and YAML
 
@@ -52,9 +50,9 @@ cp my_pkg.so my_pkg.manifest.json my_pkg.spdx.json /opt/ocudu/dapps/
 ```yaml
 dapp:
   catalog_root: /opt/ocudu/dapps
-  native_preflight_helper: /opt/ocudu/bin/ocudu-dapp-preflight  # absolute path, required
-  package_signature_mode: allow_unsigned   # lab only; production: required + trust
-  minimum_trust_policy_epoch: 0     # must be 0 when no trust store is configured
+  native_preflight_helper: /opt/ocudu/bin/ocudu-dapp-preflight # absolute path, required
+  package_signature_mode: allow_unsigned # lab only; production: required + trust
+  minimum_trust_policy_epoch: 0 # must be 0 when no trust store is configured
   package_manifests:
     - my_pkg.manifest.json
   local_e3:
@@ -62,25 +60,22 @@ dapp:
     request_timeout_ms: 1000
 ```
 
-Full keys: [yaml_configuration.md](yaml_configuration.md). `catalog_root` and
-`native_preflight_helper` are required whenever a `dapp:` block exists. Signing:
-`dapp_release_provisioning` Doxygen / `ocudu-dapp-package`.
+Full keys: [yaml_configuration.md](yaml_configuration.md). `catalog_root` and `native_preflight_helper` are required
+whenever a `dapp:` block exists. Signing: `dapp_release_provisioning` Doxygen / `ocudu-dapp-package`.
 
-Optional `initial_instances` start shadow/active instances before E3 ingress
-(fail-closed reverse rollback).
+Optional `initial_instances` start shadow/active instances before E3 ingress (fail-closed reverse rollback).
 
 ## Run and verify
 
-Enable the E3AP SCTP endpoint next to the local socket to use the Python
-clients without root:
+Enable the E3AP SCTP endpoint next to the local socket to use the Python clients without root:
 
 ```yaml
 dapp:
   catalog_root: /opt/ocudu/dapps
-  package_signature_mode: allow_unsigned    # lab posture; see the signing tutorial
+  package_signature_mode: allow_unsigned # lab posture; see the signing tutorial
   minimum_trust_policy_epoch: 0
   native_preflight_helper: /usr/local/bin/ocudu-dapp-preflight
-  package_manifests: [ ... ]
+  package_manifests: [...]
   local_e3:
     socket_path: /run/ocudu/dapp-management.sock
   e3ap_sctp:
@@ -88,11 +83,9 @@ dapp:
     port: 36423
 ```
 
-> **Security note:** `dapp.e3ap_sctp` has **no authentication** — any peer that
-> can reach the port (subject only to the literal `allowed_peers` address list)
-> gets full management authority: UE release/handover, RF gain changes, and
-> dApp lifecycle control. Keep it on loopback or behind a network boundary; see
-> [security_model.md](security_model.md).
+> **Security note:** `dapp.e3ap_sctp` has **no authentication** — any peer that can reach the port (subject only to the
+> literal `allowed_peers` address list) gets full management authority: UE release/handover, RF gain changes, and dApp
+> lifecycle control. Keep it on loopback or behind a network boundary; see [security_model.md](security_model.md).
 
 Then launch the gNB with that YAML and verify:
 
@@ -128,56 +121,46 @@ Mutations are async jobs. See [e3_management.md](e3_management.md).
 metrics schema/get · health · incidents list · jobs list
 ```
 
-The quiet reservations that the host granted are listed by the `sensingTasks`
-product of E3SM-ISAC: `python3 -m ocudu_e3 --port 36423 sensing-tasks`.
+The quiet reservations that the host granted are listed by the `sensingTasks` product of E3SM-ISAC:
+`python3 -m ocudu_e3 --port 36423 sensing-tasks`.
 
-Working: package in inventory; active state; invoke/publication counters advance
-without spike fallbacks for in-profile traffic; process heartbeats healthy.
-Containment: failure gallery ctest and conventional fallback.
+Working: package in inventory; active state; invoke/publication counters advance without spike fallbacks for in-profile
+traffic; process heartbeats healthy. Containment: failure gallery ctest and conventional fallback.
 
 ### Class-A equalizer health under UL traffic
 
 When an **equalizer** package is active (not only CE or full receiver), check:
 
-| Signal | Expected when healthy |
-|--------|------------------------|
-| `class_a.fallback.*` | Near zero for admitted shapes (spikes ⇒ soft fallback) |
-| `class_a.completion.deadline_misses` | Soft GPU completion budget; distinct from breaker-open |
-| Scheduler UE `pusch_snr_db` | **Present** under UL (not blank/`n/a`) after equalizer-dApp success |
-| UL MCS / CRC | Link adaptation moves with SNR; all-ACK at low MCS with missing SNR is a host CSI bug |
+| Signal                               | Expected when healthy                                                                 |
+| ------------------------------------ | ------------------------------------------------------------------------------------- |
+| `class_a.fallback.*`                 | Near zero for admitted shapes (spikes ⇒ soft fallback)                                |
+| `class_a.completion.deadline_misses` | Soft GPU completion budget; distinct from breaker-open                                |
+| Scheduler UE `pusch_snr_db`          | **Present** under UL (not blank/`n/a`) after equalizer-dApp success                   |
+| UL MCS / CRC                         | Link adaptation moves with SNR; all-ACK at low MCS with missing SNR is a host CSI bug |
 
-**Why SNR matters:** after a successful equalizer-dApp inline path the resident
-CE stub leaves CSI empty and the host skips conventional E2E SINR D2H. The host
-derives SINR from **mean post-EQ noise** written by the package
-(`SINR_dB = -10 log10(mean σ²)`), then publishes it on CRC for the scheduler.
-Packages that fill valid post-EQ noise need no ABI change.
+**Why SNR matters:** after a successful equalizer-dApp inline path the resident CE stub leaves CSI empty and the host
+skips conventional E2E SINR D2H. The host derives SINR from **mean post-EQ noise** written by the package
+(`SINR_dB = -10 log10(mean σ²)`), then publishes it on CRC for the scheduler. Packages that fill valid post-EQ noise
+need no ABI change.
 
-**Optional DMRS hint:** host may set `dmrs.reserved[0]` to an OFDM-symbol
-bitmask (bit *s* set if symbol *s* has DMRS). Packages may ignore it and use
-coordinates. Layout remains ABI v1.
+**Optional DMRS hint:** host may set `dmrs.reserved[0]` to an OFDM-symbol bitmask (bit _s_ set if symbol _s_ has DMRS).
+Packages may ignore it and use coordinates. Layout remains ABI v1.
 
-**Optional DC hint:** when the UE signals a transmitter DC location inside the
-carrier, the host sets `pusch.reserved[3]`
-(`OCUDU_DAPP_PUSCH_RESERVED_DC_SUBCARRIER_PLUS_ONE_V1`) to that grid
-subcarrier + 1 (zero = unknown) and raises `OCUDU_DAPP_PUSCH_DC_OVERLAP_V1`
-when it falls inside the grant. The pilot on that RE is LO leakage, not
-channel; the SDK's Class-A CUDA contract excludes it from estimation and
-erases the data RE. Layout remains ABI v1.
+**Optional DC hint:** when the UE signals a transmitter DC location inside the carrier, the host sets
+`pusch.reserved[3]` (`OCUDU_DAPP_PUSCH_RESERVED_DC_SUBCARRIER_PLUS_ONE_V1`) to that grid subcarrier + 1 (zero = unknown)
+and raises `OCUDU_DAPP_PUSCH_DC_OVERLAP_V1` when it falls inside the grant. The pilot on that RE is LO leakage, not
+channel; the SDK's Class-A CUDA contract excludes it from estimation and erases the data RE. Layout remains ABI v1.
 
-**Default soft wall budgets** (overridable in tests): demodulator **2000 µs**,
-channel estimator **800 µs** (the CE completion measurement includes
-same-stream host consumer work after the dApp returns, so the budget allows
-one 30 kHz slot plus scheduling jitter). One divergence: the resident CUDA
-adapter's `create_pusch_resident_dapp` factory defaults its CE deadline
-parameter to **100 µs**; the production upper-PHY factory path always passes
-the 800 µs budget explicitly
-(`include/ocudu/phy/upper/dapp/upper_phy_dapp_hook_provider.h`,
-`pusch_dapp_demodulator.h`, `pusch_resident_dapp.h`). Recoverable misses latch
-a worker after 8 consecutive observations. Soft deadline ≠ 5G slot clock; see
-[e3_system_design.md](e3_system_design.md) § Class A.
+**Default soft wall budgets** (overridable in tests): demodulator **2000 µs**, channel estimator **800 µs** (the CE
+completion measurement includes same-stream host consumer work after the dApp returns, so the budget allows one 30 kHz
+slot plus scheduling jitter). One divergence: the resident CUDA adapter's `create_pusch_resident_dapp` factory defaults
+its CE deadline parameter to **100 µs**; the production upper-PHY factory path always passes the 800 µs budget
+explicitly (`include/ocudu/phy/upper/dapp/upper_phy_dapp_hook_provider.h`, `pusch_dapp_demodulator.h`,
+`pusch_resident_dapp.h`). Recoverable misses latch a worker after 8 consecutive observations. Soft deadline ≠ 5G slot
+clock; see [e3_system_design.md](e3_system_design.md) § Class A.
 
-Activate/deactivate A/B (same catalog, lifecycle only) is the supported way to
-compare equalizer-dApp vs conventional path without changing YAML OLLA tables.
+Activate/deactivate A/B (same catalog, lifecycle only) is the supported way to compare equalizer-dApp vs conventional
+path without changing YAML OLLA tables.
 
 ## Related
 

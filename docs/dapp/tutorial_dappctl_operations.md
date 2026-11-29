@@ -3,15 +3,13 @@
 
 # Tutorial: operating dApps with `dappctl`
 
-Once packages are in the catalog (see the
-[install/YAML tutorial](tutorial_install_and_yaml.md)), this covers the daily
-operator loop: **load → prepare → arm → shadow → activate**, swapping a
-package for a new version, deactivating and unloading, and dealing with
-circuit breakers. Everything here works identically over the local UNIX socket
-or over E3AP/SCTP.
+Once packages are in the catalog (see the [install/YAML tutorial](tutorial_install_and_yaml.md)), this covers the daily
+operator loop: **load → prepare → arm → shadow → activate**, swapping a package for a new version, deactivating and
+unloading, and dealing with circuit breakers. Everything here works identically over the local UNIX socket or over
+E3AP/SCTP.
 
-Reference: [e3_management.md](e3_management.md) (full operation catalog and the
-generation model). Recipes: [operations_cookbook.md](operations_cookbook.md).
+Reference: [e3_management.md](e3_management.md) (full operation catalog and the generation model). Recipes:
+[operations_cookbook.md](operations_cookbook.md).
 
 ## The two clients
 
@@ -24,14 +22,13 @@ python3 apps/tools/dappctl/ocudu_dappctl.py --socket /run/ocudu/dapp-management.
 python3 apps/tools/dappctl/ocudu_dappctl.py --sctp 127.0.0.1:36423 <command> ...
 ```
 
-The examples below use the Python client with `--socket`; substitute `--sctp
-host:port` for remote management. Defaults: `--socket` falls back to
-`OCUDU_DAPP_E3_SOCKET` or `/run/ocudu/dapp-management.sock`; `--sctp` falls back to
+The examples below use the Python client with `--socket`; substitute `--sctp host:port` for remote management. Defaults:
+`--socket` falls back to `OCUDU_DAPP_E3_SOCKET` or `/run/ocudu/dapp-management.sock`; `--sctp` falls back to
 `OCUDU_DAPP_E3_SCTP`.
 
 ## The lifecycle, in one picture
 
-```
+```text
         load                prepare      arm       enter-shadow   activate
 DISCOVERED ─▶ LOADED ─▶ PREPARED ─▶ ARMED ─▶ SHADOW ─────────▶ ACTIVE
                 │            │         │        │                  │
@@ -42,15 +39,14 @@ DISCOVERED ─▶ LOADED ─▶ PREPARED ─▶ ARMED ─▶ SHADOW ────
 
 - **prepare** does the heavy one-time work (device state, weight upload).
 - **arm** wires the hooks but leaves the gate disabled.
-- **enter-shadow** admits invocations that are *measured but never applied* —
-  the counterfactual-evidence state. Configuration and model operations are
-  legal here, so this is where you warm a model against live traffic shape
-  with zero exposure.
+- **enter-shadow** admits invocations that are _measured but never applied_ — the counterfactual-evidence state.
+  Configuration and model operations are legal here, so this is where you warm a model against live traffic shape with
+  zero exposure.
 - **activate** flips the gate; the dApp now affects the radio.
 - **deactivate** returns to `INACTIVE`; **unload** removes it.
 
-Every mutating command supports `--dry-run` (validate, don't commit) and
-optimistic concurrency via `--expected-generation`.
+Every mutating command supports `--dry-run` (validate, don't commit) and optimistic concurrency via
+`--expected-generation`.
 
 ## 1. Load and drive to active
 
@@ -71,9 +67,8 @@ python3 .../ocudu_dappctl.py --socket $SOCK lifecycle enter-shadow --instance <i
 python3 .../ocudu_dappctl.py --socket $SOCK lifecycle activate     --instance <id>
 ```
 
-Accepted `lifecycle` actions (aliases in parentheses): `prepare`, `arm`,
-`enter-shadow` (`shadow`), `activate` (`enable`), `deactivate` (`disable`),
-`retry-quiescence` (`retry`), `unload`, `breaker-probe` (`probe`).
+Accepted `lifecycle` actions (aliases in parentheses): `prepare`, `arm`, `enter-shadow` (`shadow`), `activate`
+(`enable`), `deactivate` (`disable`), `retry-quiescence` (`retry`), `unload`, `breaker-probe` (`probe`).
 
 ## 2. Configure and read metrics
 
@@ -94,9 +89,8 @@ python3 .../ocudu_dappctl.py --socket $SOCK metrics get --instance <id>
 
 ## 3. Swap a package for a new version (the A/B workflow)
 
-The safe pattern is **shadow the new version alongside the old active one,
-compare, then flip** — this is exactly how the over-the-air receiver A/B
-comparisons are run.
+The safe pattern is **shadow the new version alongside the old active one, compare, then flip** — this is exactly how
+the over-the-air receiver A/B comparisons are run.
 
 ```bash
 # 1. Stage the new bundle in the catalog and add it to package_manifests
@@ -117,11 +111,10 @@ python3 .../ocudu_dappctl.py --socket $SOCK lifecycle deactivate --instance <old
 python3 .../ocudu_dappctl.py --socket $SOCK lifecycle unload     --instance <old>
 ```
 
-If the new version regresses, the reverse is one command each — deactivate the
-new, re-activate the old. For a **model** swap within one instance (rather than
-a whole package), use the model operations (stage → validate → warm → activate
-→ rollback) documented in [e3_management.md](e3_management.md); rollback
-retains the previous model, so reverting is atomic.
+If the new version regresses, the reverse is one command each — deactivate the new, re-activate the old. For a **model**
+swap within one instance (rather than a whole package), use the model operations (stage → validate → warm → activate →
+rollback) documented in [e3_management.md](e3_management.md); rollback retains the previous model, so reverting is
+atomic.
 
 ## 4. Deactivate and unload cleanly
 
@@ -130,10 +123,8 @@ python3 .../ocudu_dappctl.py --socket $SOCK lifecycle deactivate --instance <id>
 python3 .../ocudu_dappctl.py --socket $SOCK lifecycle unload     --instance <id>
 ```
 
-`unload` proves quiescence first (in-flight invocations drained). If the
-module doesn't drain within the deadline it is **quarantined** rather than
-force-removed — `retry-quiescence` is the operator escape hatch to attempt the
-drain again:
+`unload` proves quiescence first (in-flight invocations drained). If the module doesn't drain within the deadline it is
+**quarantined** rather than force-removed — `retry-quiescence` is the operator escape hatch to attempt the drain again:
 
 ```bash
 python3 .../ocudu_dappctl.py --socket $SOCK lifecycle retry-quiescence --instance <id>
@@ -141,11 +132,9 @@ python3 .../ocudu_dappctl.py --socket $SOCK lifecycle retry-quiescence --instanc
 
 ## 5. Watch and reset circuit breakers
 
-A dApp that faults (`EXCEPTION`/`DEVICE_ERROR`/`INTERNAL_ERROR` — immediate) or
-repeatedly misses (8 consecutive recoverable failures, incl. deadline misses)
-trips its **circuit breaker**: the host bypasses to the conventional path and
-records the reason. Breakers are **per lane** plus one per-instance lifecycle
-breaker.
+A dApp that faults (`EXCEPTION`/`DEVICE_ERROR`/`INTERNAL_ERROR` — immediate) or repeatedly misses (8 consecutive
+recoverable failures, incl. deadline misses) trips its **circuit breaker**: the host bypasses to the conventional path
+and records the reason. Breakers are **per lane** plus one per-instance lifecycle breaker.
 
 ```bash
 # Health rollup: reports 'open' if the lifecycle or ANY lane breaker is open,
@@ -156,14 +145,12 @@ python3 .../ocudu_dappctl.py --socket $SOCK health
 python3 .../ocudu_dappctl.py --socket $SOCK incidents list --limit 50
 ```
 
-> **Important today:** an open breaker does **not** change the instance's
-> reported lifecycle state for native dApps — a fully-bypassing Class-A
-> instance still shows `ACTIVE` in `inventory`. Use `health` (not `inventory`)
-> to see that a breaker is open.
+> **Important today:** an open breaker does **not** change the instance's reported lifecycle state for native dApps — a
+> fully-bypassing Class-A instance still shows `ACTIVE` in `inventory`. Use `health` (not `inventory`) to see that a
+> breaker is open.
 
-To reset after you've addressed the cause, the `breaker-probe` action
-**force-closes every breaker on the instance at once** (there is no per-lane
-reset today):
+To reset after you've addressed the cause, the `breaker-probe` action **force-closes every breaker on the instance at
+once** (there is no per-lane reset today):
 
 ```bash
 python3 .../ocudu_dappctl.py --socket $SOCK lifecycle breaker-probe --instance <id>
@@ -188,17 +175,18 @@ python3 .../ocudu_dappctl.py --socket $SOCK ue-handover --pci <pci> --rnti <rnti
 
 ## Command cheat-sheet
 
-| Goal | Command |
-|------|---------|
-| See catalog + instances | `inventory` |
-| Load a package | `load --package <id> --placement … --backend …` |
-| Walk lifecycle | `lifecycle {prepare,arm,enter-shadow,activate,deactivate,unload} --instance <id>` |
-| Configure | `config set --instance <id> --config-generation <g> --set k=kind:v` / `config get` / `config schema` |
-| Metrics | `metrics schema` / `metrics get --instance <id>` |
-| Breaker status | `health` (not `inventory`) |
-| Reset breakers | `lifecycle breaker-probe --instance <id>` |
-| Incidents | `incidents list` / `incidents clear --through <last-incident-id>` |
-| Async jobs | `jobs list` / `jobs get --job <id>` |
-| Validate without committing | add `--dry-run` |
+| Goal                        | Command                                                                                              |
+| --------------------------- | ---------------------------------------------------------------------------------------------------- |
+| See catalog + instances     | `inventory`                                                                                          |
+| Load a package              | `load --package <id> --placement … --backend …`                                                      |
+| Walk lifecycle              | `lifecycle {prepare,arm,enter-shadow,activate,deactivate,unload} --instance <id>`                    |
+| Configure                   | `config set --instance <id> --config-generation <g> --set k=kind:v` / `config get` / `config schema` |
+| Metrics                     | `metrics schema` / `metrics get --instance <id>`                                                     |
+| Breaker status              | `health` (not `inventory`)                                                                           |
+| Reset breakers              | `lifecycle breaker-probe --instance <id>`                                                            |
+| Incidents                   | `incidents list` / `incidents clear --through <last-incident-id>`                                    |
+| Async jobs                  | `jobs list` / `jobs get --job <id>`                                                                  |
+| Validate without committing | add `--dry-run`                                                                                      |
 
-Next: [driving all of this from an LLM agent over MCP](https://gitlab.com/ocudu/work_groups/wg2_ai_ran/ocudu-dapp-sdk/-/blob/main/docs/tutorial_mcp_monitoring.md).
+Next:
+[driving all of this from an LLM agent over MCP](https://gitlab.com/ocudu/work_groups/wg2_ai_ran/ocudu-dapp-sdk/-/blob/main/docs/tutorial_mcp_monitoring.md).
