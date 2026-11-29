@@ -2675,6 +2675,9 @@ __global__ void __launch_bounds__(384, 2)
 // No index caches: recomputes from __constant__ memory.
 // ============================================================================
 
+/// Row skipping of the layered, box-plus, and split decoders; OCUDU_LDPC_ROW_SKIP=0 disables it (read on create).
+__device__ int d_ldpc_row_skip_enabled = 1;
+
 template <int BG, bool FULL_SHMEM = true>
 __global__ void __launch_bounds__(384, 2)
     ldpc_decode_layered_half_kernel(const __half* __restrict__ d_channel_llrs,
@@ -2738,10 +2741,28 @@ __global__ void __launch_bounds__(384, 2)
   __half zero  = __float2half(0.0f);
   __half large = __float2half(1e4f);
 
+  // Extension rows (4 and up) each own a degree-1 parity column, PARITY_BASE + row, that no other row uses. When that
+  // column holds no received LLR (rate matching punctured it), the row's check-to-variable messages towards every
+  // other column are exactly zero, so skipping it leaves the decoded bits, CRC and iteration count unchanged. Mark
+  // active rows during the channel LLR load so no second global pass or extra barrier is needed.
+  __shared__ unsigned char s_row_active[BG1_M];
+  const bool               skip_enabled = (d_ldpc_row_skip_enabled != 0);
+  for (int r = tid; r < M; r += Z) {
+    s_row_active[r] = ((r < 4) || !skip_enabled) ? 1 : 0;
+  }
+  __syncthreads();
+
+  constexpr int PARITY_BASE = (BG == 1) ? 22 : 10;
+
   // Initialize APP values from channel LLRs
   for (int col = 0; col < N; col++) {
-    int    idx = col * Z + tid;
-    __half llr = (idx < llr_stride) ? clamp_half(__ldg(&channel[idx]), clamp) : zero;
+    int    idx     = col * Z + tid;
+    __half raw_llr = (idx < llr_stride) ? __ldg(&channel[idx]) : zero;
+    __half llr     = (idx < llr_stride) ? clamp_half(raw_llr, clamp) : zero;
+
+    if (skip_enabled && (col >= PARITY_BASE + 4) && !__heq(raw_llr, zero)) {
+      s_row_active[col - PARITY_BASE] = 1;
+    }
 
     if (filler_count > 0 && idx >= filler_start && idx < filler_start + filler_count) {
       llr = large;
@@ -2780,6 +2801,9 @@ __global__ void __launch_bounds__(384, 2)
     bool check_syndrome = true;
 
     for (int row = 0; row < M; row++) {
+      if (!s_row_active[row]) {
+        continue;
+      }
       int row_start = row_ptr[row];
       int row_end   = row_ptr[row + 1];
       int degree    = row_end - row_start;
@@ -3640,10 +3664,28 @@ __global__ void __launch_bounds__(384, 2)
   __half zero  = __float2half(0.0f);
   __half large = __float2half(1e4f);
 
+  // Extension rows (4 and up) each own a degree-1 parity column, PARITY_BASE + row, that no other row uses. When that
+  // column holds no received LLR (rate matching punctured it), the row's check-to-variable messages towards every
+  // other column are exactly zero, so skipping it leaves the decoded bits, CRC and iteration count unchanged. Mark
+  // active rows during the channel LLR load so no second global pass or extra barrier is needed.
+  __shared__ unsigned char s_row_active[BG1_M];
+  const bool               skip_enabled = (d_ldpc_row_skip_enabled != 0);
+  for (int r = tid; r < M; r += Z) {
+    s_row_active[r] = ((r < 4) || !skip_enabled) ? 1 : 0;
+  }
+  __syncthreads();
+
+  constexpr int PARITY_BASE = (BG == 1) ? 22 : 10;
+
   // Initialize APP values from channel LLRs
   for (int col = 0; col < N; col++) {
-    int    idx = col * Z + tid;
-    __half llr = (idx < llr_stride) ? clamp_half(__ldg(&channel[idx]), clamp) : zero;
+    int    idx     = col * Z + tid;
+    __half raw_llr = (idx < llr_stride) ? __ldg(&channel[idx]) : zero;
+    __half llr     = (idx < llr_stride) ? clamp_half(raw_llr, clamp) : zero;
+
+    if (skip_enabled && (col >= PARITY_BASE + 4) && !__heq(raw_llr, zero)) {
+      s_row_active[col - PARITY_BASE] = 1;
+    }
 
     if (filler_count > 0 && idx >= filler_start && idx < filler_start + filler_count) {
       llr = large;
@@ -3687,6 +3729,9 @@ __global__ void __launch_bounds__(384, 2)
     bool check_syndrome = true;
 
     for (int row = 0; row < M; row++) {
+      if (!s_row_active[row]) {
+        continue;
+      }
       int row_start = row_ptr[row];
       int row_end   = row_ptr[row + 1];
       int degree    = row_end - row_start;
@@ -5170,6 +5215,14 @@ void ldpc_decoder_params_init(ldpc_decoder_params_t* params)
   params->use_boxplus = false;
 }
 
+nr_ldpc_status_t ldpc_decoder_set_row_skip(int enabled)
+{
+  const int value = (enabled != 0) ? 1 : 0;
+  return (cudaMemcpyToSymbol(d_ldpc_row_skip_enabled, &value, sizeof(value)) == cudaSuccess)
+             ? NR_LDPC_SUCCESS
+             : NR_LDPC_ERROR_CUDA_FAILED;
+}
+
 nr_ldpc_status_t ldpc_decoder_create(ldpc_decoder_handle_t* handle)
 {
   FlexibleLdpcDecoder* dec = new (std::nothrow) FlexibleLdpcDecoder;
@@ -5181,6 +5234,13 @@ nr_ldpc_status_t ldpc_decoder_create(ldpc_decoder_handle_t* handle)
   // Initialize CRC24B table for early termination (one-time init, thread-safe)
   init_crc24b_table_ldpc();
   init_crc_bit_weights_ldpc();
+
+  // Row skipping of the box-plus and split decoders, on unless OCUDU_LDPC_ROW_SKIP=0 (A/B measurements).
+  static const nr_ldpc_status_t row_skip_set = []() {
+    const char* v = std::getenv("OCUDU_LDPC_ROW_SKIP");
+    return ldpc_decoder_set_row_skip(((v != nullptr) && (v[0] == '0')) ? 0 : 1);
+  }();
+  (void)row_skip_set;
 
   // Initialize Φ LUT for true box-plus (sum-product) decoding
   init_phi_lut();

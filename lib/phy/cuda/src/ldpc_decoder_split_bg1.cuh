@@ -1009,13 +1009,14 @@ __global__ void __launch_bounds__(LDPC_SPLIT_MAX_THREADS, 2)
       for (int w = 0; w < nof_warps; w++) {
         full_rmask |= s_row_mask_warp[w];
       }
-      int cnt              = 0;
-      s_active_rows[cnt++] = 0;
-      s_active_rows[cnt++] = 1;
-      s_active_rows[cnt++] = 2;
-      s_active_rows[cnt++] = 3;
+      int        cnt         = 0;
+      const bool row_skip_on = (d_ldpc_row_skip_enabled != 0);
+      s_active_rows[cnt++]   = 0;
+      s_active_rows[cnt++]   = 1;
+      s_active_rows[cnt++]   = 2;
+      s_active_rows[cnt++]   = 3;
       for (int r = 4; r < M; r++) {
-        if ((full_rmask >> (r - 4)) & 1ull) {
+        if (!row_skip_on || (((full_rmask >> (r - 4)) & 1ull) != 0ull)) {
           s_active_rows[cnt++] = static_cast<uint8_t>(r);
         }
       }

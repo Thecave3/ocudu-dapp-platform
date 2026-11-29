@@ -114,6 +114,18 @@ void ldpc_decoder_params_init(ldpc_decoder_params_t* params);
 nr_ldpc_status_t ldpc_decoder_create(ldpc_decoder_handle_t* handle);
 
 /**
+ * @brief Enables or disables row skipping in the box-plus and split decoders, for every decoder of the process.
+ *
+ * With row skipping, an extension row whose degree-1 parity column holds no input LLR is not processed. The decoded
+ * bits, the CRC status and the iteration count are the same either way. It is on by default; OCUDU_LDPC_ROW_SKIP=0
+ * turns it off when the first decoder is created. Call it while no decode is in flight.
+ *
+ * @param enabled Nonzero to skip the rows, zero to process every row.
+ * @return NR_LDPC_SUCCESS, or NR_LDPC_ERROR_CUDA_FAILED if the device flag could not be written.
+ */
+nr_ldpc_status_t ldpc_decoder_set_row_skip(int enabled);
+
+/**
  * @brief Configure LDPC decoder
  */
 nr_ldpc_status_t
