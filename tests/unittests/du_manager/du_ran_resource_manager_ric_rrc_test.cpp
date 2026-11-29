@@ -297,8 +297,7 @@ TEST_F(du_ran_resource_manager_ric_rrc_test, a_cqi_table_sets_the_mcs_table_and_
   ric.mcs_table = pdsch_mcs_table::qam64LowSe;
   ASSERT_TRUE(ue->prepare_ric_rrc_config(ric).has_value());
   ue->commit_ric_rrc_config();
-  ASSERT_TRUE(pcell().serv_cell_cfg.init_dl_bwp.pdsch_cfg.has_value());
-  EXPECT_EQ(pcell().serv_cell_cfg.init_dl_bwp.pdsch_cfg->mcs_table, pdsch_mcs_table::qam64LowSe);
+  EXPECT_EQ(pcell().rrm.pdsch.mcs_table, pdsch_mcs_table::qam64LowSe);
   ASSERT_TRUE(pcell().serv_cell_cfg.csi_meas_cfg.has_value());
   for (const auto& rep : pcell().serv_cell_cfg.csi_meas_cfg->csi_report_cfg_list) {
     EXPECT_EQ(rep.cqi_table, cqi_table_t::table3);
@@ -309,7 +308,7 @@ TEST_F(du_ran_resource_manager_ric_rrc_test, a_cqi_table_sets_the_mcs_table_and_
   req.ue_index        = ue_index;
   req.ue_cap_rat_list = make_ue_cap_rat_list(false, true, true);
   ASSERT_FALSE(ue->update(to_du_cell_index(0), req).failed());
-  EXPECT_EQ(pcell().serv_cell_cfg.init_dl_bwp.pdsch_cfg->mcs_table, pdsch_mcs_table::qam64LowSe);
+  EXPECT_EQ(pcell().rrm.pdsch.mcs_table, pdsch_mcs_table::qam64LowSe);
 }
 
 TEST_F(du_ran_resource_manager_ric_rrc_test, a_configured_grant_needs_a_cell_that_configures_one)
@@ -356,8 +355,7 @@ TEST_F(du_ran_resource_manager_ric_rrc_test, the_64qam_table_is_accepted_and_an_
   ric.mcs_table = pdsch_mcs_table::qam64;
   ASSERT_TRUE(ue->prepare_ric_rrc_config(ric).has_value());
   ue->commit_ric_rrc_config();
-  ASSERT_TRUE(pcell().serv_cell_cfg.init_dl_bwp.pdsch_cfg.has_value());
-  EXPECT_EQ(pcell().serv_cell_cfg.init_dl_bwp.pdsch_cfg->mcs_table, pdsch_mcs_table::qam64);
+  EXPECT_EQ(pcell().rrm.pdsch.mcs_table, pdsch_mcs_table::qam64);
 
   ric.mcs_table                                        = pdsch_mcs_table::qam64LowSe;
   expected<du_ue_resource_config, std::string> refused = ue->prepare_ric_rrc_config(ric);
@@ -369,7 +367,7 @@ TEST_F(du_ran_resource_manager_ric_rrc_test, the_64qam_table_is_accepted_and_an_
   refused       = ue->prepare_ric_rrc_config(ric);
   ASSERT_FALSE(refused.has_value());
   EXPECT_EQ(refused.error(), "The MCS table is not supported");
-  EXPECT_EQ(pcell().serv_cell_cfg.init_dl_bwp.pdsch_cfg->mcs_table, pdsch_mcs_table::qam64);
+  EXPECT_EQ(pcell().rrm.pdsch.mcs_table, pdsch_mcs_table::qam64);
 }
 
 TEST_F(du_ran_resource_manager_ric_rrc_test, a_drx_that_the_ue_no_longer_supports_is_dropped_on_a_gnb_cu_update)

@@ -83,11 +83,8 @@ dummy_ue_resource_configurator_factory::dummy_resource_updater::prepare_ric_rrc_
     next.cell_group.cells.at(SERVING_PCELL_IDX).rrm.pucch.sr_period = ric_cfg.sr_period;
   }
   if (ric_cfg.mcs_table.has_value()) {
-    next.ric_rrc_cfg.mcs_table = ric_cfg.mcs_table;
-    auto& pdsch                = next.cell_group.cells.at(SERVING_PCELL_IDX).serv_cell_cfg.init_dl_bwp.pdsch_cfg;
-    if (pdsch.has_value()) {
-      pdsch->mcs_table = *ric_cfg.mcs_table;
-    }
+    next.ric_rrc_cfg.mcs_table                                      = ric_cfg.mcs_table;
+    next.cell_group.cells.at(SERVING_PCELL_IDX).rrm.pdsch.mcs_table = *ric_cfg.mcs_table;
   }
   if (ric_cfg.configured_grant.has_value()) {
     next.ric_rrc_cfg.configured_grant = ric_cfg.configured_grant;
