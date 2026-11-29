@@ -45,6 +45,12 @@ if(CUDA_ACCEL_FOUND)
                           GTest::gtest_main)
     gtest_discover_tests(ldpc_decoder_row_skip_test PROPERTIES RESOURCE_LOCK ocudu_cuda_device)
 
+    add_executable(pusch_softbit_export_test pusch_softbit_export_test.cpp)
+    target_include_directories(pusch_softbit_export_test PRIVATE
+        ${CMAKE_SOURCE_DIR}/lib/phy/upper/channel_coding/ldpc/cuda)
+    target_link_libraries(pusch_softbit_export_test ocudu_ldpc_cuda CUDA::cudart GTest::gtest GTest::gtest_main)
+    gtest_discover_tests(pusch_softbit_export_test PROPERTIES RESOURCE_LOCK ocudu_cuda_device)
+
     add_executable(gold_sequence_cache_cuda_test gold_sequence_cache_cuda_test.cpp)
     target_link_libraries(gold_sequence_cache_cuda_test ocudu_ldpc_cuda CUDA::cudart CUDA::cuda_driver GTest::gtest
                           GTest::gtest_main)

@@ -8,6 +8,7 @@
 #include "../ldpc_luts_impl.h"
 #include "cuda_rt_utils.h"
 #include "pusch_codeblock_information_cuda.h"
+#include "pusch_softbit_export.h"
 #include "ocudu/ocudulog/ocudulog.h"
 #include "ocudu/support/error_handling.h"
 #include "ocudu/support/ocudu_assert.h"
@@ -316,8 +317,7 @@ pusch_codeblock_decoder_cuda_batch::pusch_codeblock_decoder_cuda_batch(
   // Pinned staging sized for the configured capacity, so that no copy goes to or from pageable memory.
   bool pinned_ok = h_received_llr_batch_.reserve(capacity_.codeword_llrs) &&
                    h_llr_batch_.reserve(capacity_.codeblocks * MAX_CB_LLRS) &&
-                   h_output_batch_.reserve(capacity_.codeblocks * MAX_CB_OUTPUT_WORDS) &&
-                   h_export_half_.reserve(capacity_.codeword_llrs);
+                   h_output_batch_.reserve(capacity_.codeblocks * MAX_CB_OUTPUT_WORDS);
   report_fatal_error_if_not(pinned_ok, "Failed to allocate the pinned LLR staging of the GPU PUSCH decoder.");
   h_bits_per_cb_.resize(capacity_.codeblocks);
 
@@ -1031,33 +1031,6 @@ void pusch_codeblock_decoder_cuda_batch::rate_dematch_only(span<const log_likeli
   dematcher_->rate_dematch(rm_buffer, cb_llrs, new_data, metadata);
 }
 
-namespace {
-
-/// Converts a device fp16 LLR to the host int8 LLR scale. Must stay bit-for-bit consistent with the demodulator's D2H
-/// conversion (pusch_demodulator_gpu_impl fp16_to_int8_lut: value x 4, rounded, clipped to +/-LLR_MAX), otherwise a
-/// retransmission demodulated on the host would be combined with first-transmission soft bits on a different scale.
-inline log_likelihood_ratio fp16_llr_to_host(uint16_t bits)
-{
-  constexpr int  host_max = log_likelihood_ratio::max().to_int();
-  const uint32_t sign     = (bits >> 15) & 0x1;
-  const uint32_t exp      = (bits >> 10) & 0x1f;
-  const uint32_t mant     = bits & 0x3ff;
-  float          val;
-  if (exp == 0) {
-    val = (sign ? -1.0f : 1.0f) * (static_cast<float>(mant) / 1024.0f) * (1.0f / 16384.0f);
-  } else if (exp == 31) {
-    val = sign ? -static_cast<float>(host_max) : static_cast<float>(host_max);
-  } else {
-    val = (sign ? -1.0f : 1.0f) * (1.0f + static_cast<float>(mant) / 1024.0f) *
-          std::ldexp(1.0f, static_cast<int>(exp) - 15);
-  }
-  int scaled = static_cast<int>(std::lround(val * 4.0f));
-  scaled     = std::max(-host_max, std::min(host_max, scaled));
-  return log_likelihood_ratio(static_cast<int8_t>(scaled));
-}
-
-} // namespace
-
 bool pusch_codeblock_decoder_cuda_batch::export_resident_softbits(span<span<log_likelihood_ratio>> rm_buffers)
 {
   const resident_export_state state = resident_export_;
@@ -1070,26 +1043,7 @@ bool pusch_codeblock_decoder_cuda_batch::export_resident_softbits(span<span<log_
   if (state.pair_layout) {
     return export_pair_layout_softbits(state, rm_buffers);
   }
-  if (d_llr_batch_half_[state.buffer] == nullptr) {
-    return false;
-  }
-
-  const size_t total = static_cast<size_t>(state.nof_cbs) * state.stride;
-  if (!h_export_half_.reserve(total)) {
-    return false;
-  }
-  // The resident decode already synchronised this stream, so the dematched LLRs are final; this copy only has to
-  // wait for itself.
-  cudaError_t cuda_status = cudaMemcpyAsync(h_export_half_.data(),
-                                            d_llr_batch_half_[state.buffer],
-                                            total * sizeof(uint16_t),
-                                            cudaMemcpyDeviceToHost,
-                                            state.stream);
-  if (cuda_status != cudaSuccess) {
-    static_cast<void>(cudaGetLastError());
-    return false;
-  }
-  if (!check_gpu_wait(cuda_stream_wait_bounded(state.stream), state.stream, "soft-bit export")) {
+  if (d_llr_batch_half_[state.buffer] == nullptr || d_export_i8_ == nullptr || h_export_i8_ == nullptr) {
     return false;
   }
 
@@ -1100,18 +1054,51 @@ bool pusch_codeblock_decoder_cuda_batch::export_resident_softbits(span<span<log_
   if (state.stride <= puncture_offset) {
     return false;
   }
-  const unsigned available = state.stride - puncture_offset;
+  const unsigned available    = state.stride - puncture_offset;
+  const size_t   total        = static_cast<size_t>(state.nof_cbs) * available;
+  const size_t   export_bytes = static_cast<size_t>(MAX_BATCH_SIZE) * 66U * 384U;
+  if (total > export_bytes) {
+    return false;
+  }
+
+  // The resident decode already synchronised this stream, so the dematched LLRs are final. Convert fp16 LLRs to the
+  // host int8 scale on the device; on integrated/coherent GPUs (export_direct_host_), d_export_i8_ aliases mapped
+  // h_export_i8_ directly so no D2H copy is needed.
+  constexpr float host_llr_scale = 4.0f;
+  cudaError_t     cuda_status    = pusch_softbit_export(static_cast<const uint16_t*>(d_llr_batch_half_[state.buffer]),
+                                                 state.nof_cbs,
+                                                 state.stride,
+                                                 puncture_offset,
+                                                 available,
+                                                 host_llr_scale,
+                                                 d_export_i8_,
+                                                 state.stream);
+  if (cuda_status == cudaSuccess && !export_direct_host_) {
+    cuda_status = cudaMemcpyAsync(h_export_i8_, d_export_i8_, total, cudaMemcpyDeviceToHost, state.stream);
+  }
+  if (cuda_status != cudaSuccess) {
+    static_cast<void>(cudaGetLastError());
+    return false;
+  }
+
+  // Overlap host zeroing of unreceived buffer tails (limited buffer) with the in-flight device conversion and D2H copy.
+  static_assert(sizeof(log_likelihood_ratio) == sizeof(int8_t), "LLR must be a byte");
   for (unsigned cb = 0; cb != state.nof_cbs; ++cb) {
     span<log_likelihood_ratio> rm_buffer = rm_buffers[cb];
-    const uint16_t*            src   = h_export_half_.data() + static_cast<size_t>(cb) * state.stride + puncture_offset;
-    const unsigned             count = std::min<unsigned>(rm_buffer.size(), available);
-    for (unsigned i = 0; i != count; ++i) {
-      rm_buffer[i] = fp16_llr_to_host(src[i]);
-    }
-    // Positions the device never produced (limited buffer) start clean.
+    const unsigned             count     = std::min<unsigned>(rm_buffer.size(), available);
     if (count < rm_buffer.size()) {
-      std::fill(rm_buffer.begin() + count, rm_buffer.end(), log_likelihood_ratio(0));
+      std::memset(reinterpret_cast<int8_t*>(rm_buffer.data()) + count, 0, rm_buffer.size() - count);
     }
+  }
+  if (!check_gpu_wait(cuda_stream_wait_bounded(state.stream), state.stream, "soft-bit export")) {
+    return false;
+  }
+
+  for (unsigned cb = 0; cb != state.nof_cbs; ++cb) {
+    span<log_likelihood_ratio> rm_buffer = rm_buffers[cb];
+    const unsigned             count     = std::min<unsigned>(rm_buffer.size(), available);
+    const int8_t*              src       = h_export_i8_ + static_cast<size_t>(cb) * available;
+    std::memcpy(reinterpret_cast<int8_t*>(rm_buffer.data()), src, count);
   }
   return true;
 }

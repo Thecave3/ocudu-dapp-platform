@@ -301,9 +301,9 @@ private:
   /// Soft-bit export from the two-codeblock fused kernel's pair regions.
   bool export_pair_layout_softbits(const resident_export_state& state, span<span<log_likelihood_ratio>> rm_buffers);
 
-  /// Device and pinned host staging of the int8 soft bits exported from the fused kernel (66*Z bytes per codeblock).
-  /// On integrated/coherent unified memory GPUs (GB10, GH200), d_export_i8_ aliases mapped h_export_i8_ directly
-  /// to eliminate the D2H copy.
+  /// Device and pinned host staging of the int8 soft bits exported from failed resident decodes (66*Z bytes per CB).
+  /// Shared by both the fused pair-layout path and the separate rate-dematch path. On integrated/coherent unified
+  /// memory GPUs (GB10, GH200), d_export_i8_ aliases mapped h_export_i8_ directly to eliminate the D2H copy.
   int8_t* d_export_i8_        = nullptr;
   int8_t* h_export_i8_        = nullptr;
   bool    export_direct_host_ = false;
@@ -312,9 +312,6 @@ private:
   /// create/destroy).
   static constexpr unsigned                  EXPORT_D2H_CHUNKS    = 4;
   std::array<cudaEvent_t, EXPORT_D2H_CHUNKS> export_chunk_events_ = {};
-
-  /// Host staging for exported fp16 dematched LLRs.
-  cuda_pinned_host_buffer<uint16_t> h_export_half_;
 
   /// Device memory for batched output bits (all CBs contiguous).
   uint32_t* d_output_batch_ = nullptr;
