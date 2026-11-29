@@ -370,14 +370,46 @@ protected:
     return count;
   }
 
-  static precoding_configuration
-  make_repeated_prg_precoding(const precoding_weight_matrix& weights, unsigned nof_prg, unsigned prg_size)
+  static void map_symbol_buffer_reference(resource_grid_writer&                                 writer,
+                                          span<const ci8_t>                                     symbols,
+                                          const resource_grid_mapper::allocation_configuration& allocation,
+                                          const re_pattern_list&                                reserved,
+                                          const precoding_weight_matrix&                        weights,
+                                          unsigned                                              re_skip = 0)
   {
-    precoding_configuration config(weights.get_nof_layers(), weights.get_nof_ports(), nof_prg, prg_size);
-    for (unsigned i_prg = 0; i_prg != nof_prg; ++i_prg) {
-      config.set_prg_coefficients(weights, i_prg);
+    const unsigned nof_layers  = weights.get_nof_layers();
+    const unsigned nof_ports   = weights.get_nof_ports();
+    auto           crb_indices = allocation.freq_alloc.get_crb_indices(allocation.bwp.start(), allocation.bwp.length());
+
+    bounded_bitset<MAX_NOF_SUBCARRIERS> base_crb_re_mask(allocation.bwp.stop() * NOF_SUBCARRIERS_PER_RB);
+    std::for_each(crb_indices.begin(), crb_indices.end(), [&base_crb_re_mask](uint16_t crb_idx) {
+      base_crb_re_mask.fill(crb_idx * NOF_SUBCARRIERS_PER_RB, (crb_idx + 1) * NOF_SUBCARRIERS_PER_RB);
+    });
+
+    unsigned re_count  = 0;
+    unsigned sym_index = 0;
+    for (unsigned i_symbol = allocation.time_alloc.start(), i_symbol_end = allocation.time_alloc.stop();
+         i_symbol != i_symbol_end;
+         ++i_symbol) {
+      bounded_bitset<MAX_NOF_SUBCARRIERS> symbol_re_mask = base_crb_re_mask;
+      reserved.get_exclusion_mask(symbol_re_mask, i_symbol);
+      symbol_re_mask.for_each(0, symbol_re_mask.size(), [&](unsigned i_subc) {
+        if (re_count++ < re_skip) {
+          return;
+        }
+        if (nof_layers * (sym_index + 1) > symbols.size()) {
+          return;
+        }
+        for (unsigned i_port = 0; i_port != nof_ports; ++i_port) {
+          cf_t val(0.0F, 0.0F);
+          for (unsigned i_layer = 0; i_layer != nof_layers; ++i_layer) {
+            val += to_cf(symbols[nof_layers * sym_index + i_layer]) * weights.get_coefficient(i_layer, i_port);
+          }
+          writer.put(i_port, i_symbol, i_subc, span<const cf_t>(&val, 1));
+        }
+        ++sym_index;
+      });
     }
-    return config;
   }
 
 private:
@@ -584,9 +616,8 @@ TEST_F(ResourceGridMapperFixture, SymbolBufferOneLayerAllPortsMatchesGenericWith
   std::vector<ci8_t> symbols;
   generate_symbol_buffer_data(symbols, nof_layers, nof_data_re - re_skip);
 
-  precoding_weight_matrix weights           = make_one_layer_all_ports(nof_ports);
-  precoding_configuration fast_precoding    = precoding_configuration::make_wideband(weights);
-  precoding_configuration generic_precoding = make_repeated_prg_precoding(weights, nof_rb / prg_size, prg_size);
+  precoding_weight_matrix weights        = make_one_layer_all_ports(nof_ports);
+  precoding_configuration fast_precoding = precoding_configuration::make_wideband(weights);
 
   std::unique_ptr<resource_grid> fast_grid    = rg_factory->create(nof_ports, MAX_NSYMB_PER_SLOT, nof_subc);
   std::unique_ptr<resource_grid> generic_grid = rg_factory->create(nof_ports, MAX_NSYMB_PER_SLOT, nof_subc);
@@ -594,7 +625,6 @@ TEST_F(ResourceGridMapperFixture, SymbolBufferOneLayerAllPortsMatchesGenericWith
   generic_grid->set_all_zero();
 
   resource_grid_mapper::symbol_buffer_adapter fast_buffer{span<const ci8_t>(symbols)};
-  resource_grid_mapper::symbol_buffer_adapter generic_buffer{span<const ci8_t>(symbols)};
 
   std::unique_ptr<resource_grid_mapper> mapper = mapper_factory->create();
   mapper->map(fast_grid->get_writer(),
@@ -603,12 +633,7 @@ TEST_F(ResourceGridMapperFixture, SymbolBufferOneLayerAllPortsMatchesGenericWith
               reserved,
               to_precoding_beamforming_configuration(fast_precoding),
               re_skip);
-  mapper->map(generic_grid->get_writer(),
-              generic_buffer,
-              allocation,
-              reserved,
-              to_precoding_beamforming_configuration(generic_precoding),
-              re_skip);
+  map_symbol_buffer_reference(generic_grid->get_writer(), symbols, allocation, reserved, weights, re_skip);
 
   assert_grids_equal(generic_grid->get_reader(), fast_grid->get_reader(), nof_ports, MAX_NSYMB_PER_SLOT, nof_subc);
 }
@@ -628,9 +653,8 @@ TEST_F(ResourceGridMapperFixture, SymbolBufferOneLayerOnePortClearsInactivePorts
   std::vector<ci8_t> symbols;
   generate_symbol_buffer_data(symbols, nof_layers, nof_data_re);
 
-  precoding_weight_matrix weights           = make_one_layer_one_port(nof_ports, 2);
-  precoding_configuration fast_precoding    = precoding_configuration::make_wideband(weights);
-  precoding_configuration generic_precoding = make_repeated_prg_precoding(weights, nof_rb / prg_size, prg_size);
+  precoding_weight_matrix weights        = make_one_layer_one_port(nof_ports, 2);
+  precoding_configuration fast_precoding = precoding_configuration::make_wideband(weights);
 
   std::unique_ptr<resource_grid> fast_grid    = rg_factory->create(nof_ports, MAX_NSYMB_PER_SLOT, nof_subc);
   std::unique_ptr<resource_grid> generic_grid = rg_factory->create(nof_ports, MAX_NSYMB_PER_SLOT, nof_subc);
@@ -644,7 +668,6 @@ TEST_F(ResourceGridMapperFixture, SymbolBufferOneLayerOnePortClearsInactivePorts
   }
 
   resource_grid_mapper::symbol_buffer_adapter fast_buffer{span<const ci8_t>(symbols)};
-  resource_grid_mapper::symbol_buffer_adapter generic_buffer{span<const ci8_t>(symbols)};
 
   std::unique_ptr<resource_grid_mapper> mapper = mapper_factory->create();
   mapper->map(fast_grid->get_writer(),
@@ -652,11 +675,7 @@ TEST_F(ResourceGridMapperFixture, SymbolBufferOneLayerOnePortClearsInactivePorts
               allocation,
               re_pattern_list(),
               to_precoding_beamforming_configuration(fast_precoding));
-  mapper->map(generic_grid->get_writer(),
-              generic_buffer,
-              allocation,
-              re_pattern_list(),
-              to_precoding_beamforming_configuration(generic_precoding));
+  map_symbol_buffer_reference(generic_grid->get_writer(), symbols, allocation, re_pattern_list(), weights);
 
   assert_grids_equal(generic_grid->get_reader(), fast_grid->get_reader(), nof_ports, MAX_NSYMB_PER_SLOT, nof_subc);
 }
@@ -683,9 +702,8 @@ TEST_F(ResourceGridMapperFixture, SymbolBufferDiagonalLayersMatchesGeneric)
   std::vector<ci8_t> symbols;
   generate_symbol_buffer_data(symbols, nof_layers, nof_data_re);
 
-  precoding_weight_matrix weights           = make_identity(nof_layers);
-  precoding_configuration fast_precoding    = precoding_configuration::make_wideband(weights);
-  precoding_configuration generic_precoding = make_repeated_prg_precoding(weights, nof_rb / prg_size, prg_size);
+  precoding_weight_matrix weights        = make_identity(nof_layers);
+  precoding_configuration fast_precoding = precoding_configuration::make_wideband(weights);
 
   std::unique_ptr<resource_grid> fast_grid    = rg_factory->create(nof_ports, MAX_NSYMB_PER_SLOT, nof_subc);
   std::unique_ptr<resource_grid> generic_grid = rg_factory->create(nof_ports, MAX_NSYMB_PER_SLOT, nof_subc);
@@ -693,7 +711,6 @@ TEST_F(ResourceGridMapperFixture, SymbolBufferDiagonalLayersMatchesGeneric)
   generic_grid->set_all_zero();
 
   resource_grid_mapper::symbol_buffer_adapter fast_buffer{span<const ci8_t>(symbols)};
-  resource_grid_mapper::symbol_buffer_adapter generic_buffer{span<const ci8_t>(symbols)};
 
   std::unique_ptr<resource_grid_mapper> mapper = mapper_factory->create();
   mapper->map(fast_grid->get_writer(),
@@ -701,11 +718,7 @@ TEST_F(ResourceGridMapperFixture, SymbolBufferDiagonalLayersMatchesGeneric)
               allocation,
               reserved,
               to_precoding_beamforming_configuration(fast_precoding));
-  mapper->map(generic_grid->get_writer(),
-              generic_buffer,
-              allocation,
-              reserved,
-              to_precoding_beamforming_configuration(generic_precoding));
+  map_symbol_buffer_reference(generic_grid->get_writer(), symbols, allocation, reserved, weights);
 
   assert_grids_equal(generic_grid->get_reader(), fast_grid->get_reader(), nof_ports, MAX_NSYMB_PER_SLOT, nof_subc);
 }

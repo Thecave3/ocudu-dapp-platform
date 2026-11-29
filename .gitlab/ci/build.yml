@@ -457,7 +457,7 @@ smoke relwithdeb cached:
     - if: $CI_MERGE_REQUEST_LABELS =~ /ci-no-cache/
       when: never
     - if: $ON_MR
-    - if: $ON_DEFAULT_BRANCH
+    - if: $ON_DEFAULT_BRANCH || $CI_COMMIT_BRANCH == "main"
     - if: $ON_WEB
   cache:
     - *cache_build_get
@@ -569,7 +569,7 @@ smoke cuda cached:
     - if: $ON_MR
       when: manual
       allow_failure: true
-    - if: $ON_DEFAULT_BRANCH
+    - if: $ON_DEFAULT_BRANCH || $CI_COMMIT_BRANCH == "main"
     - if: $ON_WEB
   cache:
     - *cache_build_get

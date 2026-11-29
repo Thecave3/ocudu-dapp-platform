@@ -339,36 +339,41 @@ test_results run_single_config(unsigned         nof_prb,
     static_vector<uint8_t, MAX_PORTS> rx_ports(nof_rx_ports);
     std::iota(rx_ports.begin(), rx_ports.end(), 0U);
 
-    pusch_processor::pdu_t pusch_pdu = {};
-    pusch_pdu.slot                   = slot_point(to_numerology_value(scs), iter);
-    pusch_pdu.rnti                   = to_rnti(rnti);
-    pusch_pdu.bwp_size_rb            = nof_prb;
-    pusch_pdu.bwp_start_rb           = bwp_start_rb;
-    pusch_pdu.cp                     = cy_prefix;
-    pusch_pdu.mcs_descr              = mcs_descr;
-    pusch_pdu.codeword               = {rv, ldpc_base_graph, true, true};
-    pusch_pdu.uci                    = {};
-    pusch_pdu.n_id                   = n_id;
-    pusch_pdu.nof_tx_layers          = test_nof_layers;
-    pusch_pdu.rx_ports               = rx_ports;
-    pusch_pdu.dmrs_symbol_mask       = dmrs_symbols_mask;
-    pusch_pdu.dmrs                   = pusch_processor::dmrs_configuration{.dmrs                        = dmrs,
-                                                                           .scrambling_id               = scrambling_id,
-                                                                           .n_scid                      = n_scid,
-                                                                           .nof_cdm_groups_without_data = nof_cdm_groups_without_data};
-    pusch_pdu.tbs_lbrm               = tbs_lbrm_default;
-    pusch_pdu.freq_alloc             = freq_alloc;
-    pusch_pdu.start_symbol_index     = 0;
-    pusch_pdu.nof_symbols            = nof_ofdm_symbols;
-    pusch_pdu.dc_position            = std::nullopt;
+    pusch_processor::common_parameters pusch_common = {};
+    pusch_common.slot                               = slot_point(to_numerology_value(scs), iter);
+    pusch_common.bwp_size_rb                        = nof_prb;
+    pusch_common.bwp_start_rb                       = bwp_start_rb;
+    pusch_common.cp                                 = cy_prefix;
+    pusch_common.rx_ports                           = rx_ports;
+    pusch_common.dmrs_symbol_mask                   = dmrs_symbols_mask;
+    pusch_common.dmrs                               = pusch_processor::dmrs_configuration{.dmrs                        = dmrs,
+                                                                                          .scrambling_id               = scrambling_id,
+                                                                                          .n_scid                      = n_scid,
+                                                                                          .nof_cdm_groups_without_data = nof_cdm_groups_without_data};
+    pusch_common.freq_alloc                         = freq_alloc;
+    pusch_common.start_symbol_index                 = 0;
+    pusch_common.nof_symbols                        = nof_ofdm_symbols;
+    pusch_common.dc_position                        = std::nullopt;
+
+    pusch_processor::ue_grant pusch_ue_grant = {};
+    pusch_ue_grant.context.rnti              = to_rnti(rnti);
+    pusch_ue_grant.mcs_descr                 = mcs_descr;
+    pusch_ue_grant.codeword                  = {rv, ldpc_base_graph, true, true};
+    pusch_ue_grant.uci                       = {};
+    pusch_ue_grant.n_id                      = n_id;
+    pusch_ue_grant.dmrs_ports                = dmrs_port_mask(DMRS_MAX_NPORTS);
+    pusch_ue_grant.dmrs_ports.fill(0, test_nof_layers);
+    pusch_ue_grant.tbs_lbrm = tbs_lbrm_default;
 
     // CPU decode
     unique_rx_buffer cpu_buffer =
-        cpu_pool->get_pool().reserve(pusch_pdu.slot, trx_buffer_identifier(to_rnti(rnti), 0), nof_codeblocks, true);
+        cpu_pool->get_pool().reserve(pusch_common.slot, trx_buffer_identifier(to_rnti(rnti), 0), nof_codeblocks, true);
 
-    pusch_processor_notifier_adaptor cpu_notifier;
-    auto                             cpu_start = std::chrono::steady_clock::now();
-    cpu_proc.process(cpu_rx_data, std::move(cpu_buffer), cpu_notifier, rx_grid.get_reader(), pusch_pdu);
+    pusch_processor_notifier_adaptor                       cpu_notifier;
+    std::array<pusch_processor::ue_specific_parameters, 1> cpu_ues{
+        {{pusch_ue_grant, std::move(cpu_buffer), cpu_rx_data}}};
+    auto cpu_start = std::chrono::steady_clock::now();
+    cpu_proc.process(cpu_notifier, rx_grid.get_reader(), pusch_common, cpu_ues);
     const auto& cpu_result = cpu_notifier.wait_for_completion();
     auto        cpu_end    = std::chrono::steady_clock::now();
     double      cpu_us     = std::chrono::duration_cast<std::chrono::microseconds>(cpu_end - cpu_start).count();
@@ -376,11 +381,13 @@ test_results run_single_config(unsigned         nof_prb,
 
     // GPU decode
     unique_rx_buffer gpu_buffer =
-        gpu_pool->get_pool().reserve(pusch_pdu.slot, trx_buffer_identifier(to_rnti(rnti), 1), nof_codeblocks, true);
+        gpu_pool->get_pool().reserve(pusch_common.slot, trx_buffer_identifier(to_rnti(rnti), 1), nof_codeblocks, true);
 
-    pusch_processor_notifier_adaptor gpu_notifier;
-    auto                             gpu_start = std::chrono::steady_clock::now();
-    gpu_proc.process(gpu_rx_data, std::move(gpu_buffer), gpu_notifier, rx_grid.get_reader(), pusch_pdu);
+    pusch_processor_notifier_adaptor                       gpu_notifier;
+    std::array<pusch_processor::ue_specific_parameters, 1> gpu_ues{
+        {{pusch_ue_grant, std::move(gpu_buffer), gpu_rx_data}}};
+    auto gpu_start = std::chrono::steady_clock::now();
+    gpu_proc.process(gpu_notifier, rx_grid.get_reader(), pusch_common, gpu_ues);
     const auto& gpu_result = gpu_notifier.wait_for_completion();
     auto        gpu_end    = std::chrono::steady_clock::now();
     double      gpu_us     = std::chrono::duration_cast<std::chrono::microseconds>(gpu_end - gpu_start).count();
@@ -509,6 +516,14 @@ int main(int argc, char** argv)
   } else if (nof_rx_ports < test_nof_layers) {
     nof_rx_ports = test_nof_layers;
   }
+
+#ifdef ASSERTS_ENABLED
+  if (dmrs == dmrs_config_type::type2) {
+    fmt::print("Skipping DM-RS Type 2 E2E correctness sweep when assertions are enabled "
+               "(upstream PDSCH/PUSCH validator enforces DM-RS Type 1).\n");
+    return 0;
+  }
+#endif
 
   ocudulog::init();
   ocudulog::fetch_basic_logger("ALL").set_level(ocudulog::basic_levels::warning);

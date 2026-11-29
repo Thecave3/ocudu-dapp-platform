@@ -23,7 +23,7 @@ include:
   extends: .static
   rules:
     - if: $ON_MR
-    - if: $ON_DEFAULT_BRANCH
+    - if: $ON_DEFAULT_BRANCH || $CI_COMMIT_BRANCH == "main"
     - if: $ON_WEB
   script:
     - |

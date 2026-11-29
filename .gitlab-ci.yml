@@ -301,7 +301,7 @@ full-code-format:
         - .clang-format
         - .prettierrc
         - .markdownlint-cli2.jsonc
-    - if: $ON_DEFAULT_BRANCH
+    - if: $ON_DEFAULT_BRANCH || $CI_COMMIT_BRANCH == "main"
     - if: $ON_WEB
   needs:
     - job: trigger static
@@ -337,7 +337,7 @@ high-resolution-clock:
   extends: .high-resolution-clock
   rules:
     - if: $ON_MR
-    - if: $ON_DEFAULT_BRANCH
+    - if: $ON_DEFAULT_BRANCH || $CI_COMMIT_BRANCH == "main"
     - if: $ON_WEB
   needs:
     - job: trigger static

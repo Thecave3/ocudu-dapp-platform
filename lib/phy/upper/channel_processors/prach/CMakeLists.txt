@@ -23,7 +23,7 @@ else (ENABLE_CUDA)
 endif (ENABLE_CUDA)
 
 add_library(ocudu_prach_detector STATIC ${OCUDU_PRACH_DETECTOR_SOURCES})
-target_link_libraries(ocudu_prach_detector ocudu_ran ocuduvec)
+target_link_libraries(ocudu_prach_detector ocudu_ran ocuduvec ocudu_support)
 
 if (ENABLE_CUDA)
     target_link_libraries(ocudu_prach_detector ocudu_cuda_prach ocudu_cuda_adt)

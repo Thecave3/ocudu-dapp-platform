@@ -327,27 +327,30 @@ void run_frames(snr_bler_point&  point,
   static_vector<uint8_t, MAX_PORTS> rx_ports(nof_rx_ports);
   std::iota(rx_ports.begin(), rx_ports.end(), 0U);
 
-  pusch_processor::pdu_t pusch_pdu = {};
-  pusch_pdu.rnti                   = to_rnti(rnti);
-  pusch_pdu.bwp_size_rb            = ctx.nof_prb;
-  pusch_pdu.bwp_start_rb           = bwp_start_rb;
-  pusch_pdu.cp                     = cy_prefix;
-  pusch_pdu.mcs_descr              = ctx.mcs_descr;
-  pusch_pdu.codeword               = {rv, ctx.ldpc_base_graph, true, true};
-  pusch_pdu.uci                    = {};
-  pusch_pdu.n_id                   = n_id;
-  pusch_pdu.nof_tx_layers          = test_nof_layers;
-  pusch_pdu.rx_ports               = rx_ports;
-  pusch_pdu.dmrs_symbol_mask       = dmrs_symbols_mask;
-  pusch_pdu.dmrs                   = pusch_processor::dmrs_configuration{.dmrs                        = dmrs,
-                                                                         .scrambling_id               = scrambling_id,
-                                                                         .n_scid                      = n_scid,
-                                                                         .nof_cdm_groups_without_data = nof_cdm_groups_without_data};
-  pusch_pdu.tbs_lbrm               = tbs_lbrm_default;
-  pusch_pdu.freq_alloc             = ctx.freq_alloc;
-  pusch_pdu.start_symbol_index     = 0;
-  pusch_pdu.nof_symbols            = nof_ofdm_symbols;
-  pusch_pdu.dc_position            = std::nullopt;
+  pusch_processor::common_parameters pusch_common = {};
+  pusch_common.bwp_size_rb                        = ctx.nof_prb;
+  pusch_common.bwp_start_rb                       = bwp_start_rb;
+  pusch_common.cp                                 = cy_prefix;
+  pusch_common.rx_ports                           = rx_ports;
+  pusch_common.dmrs_symbol_mask                   = dmrs_symbols_mask;
+  pusch_common.dmrs                               = pusch_processor::dmrs_configuration{.dmrs                        = dmrs,
+                                                                                        .scrambling_id               = scrambling_id,
+                                                                                        .n_scid                      = n_scid,
+                                                                                        .nof_cdm_groups_without_data = nof_cdm_groups_without_data};
+  pusch_common.freq_alloc                         = ctx.freq_alloc;
+  pusch_common.start_symbol_index                 = 0;
+  pusch_common.nof_symbols                        = nof_ofdm_symbols;
+  pusch_common.dc_position                        = std::nullopt;
+
+  pusch_processor::ue_grant pusch_ue_grant = {};
+  pusch_ue_grant.context.rnti              = to_rnti(rnti);
+  pusch_ue_grant.mcs_descr                 = ctx.mcs_descr;
+  pusch_ue_grant.codeword                  = {rv, ctx.ldpc_base_graph, true, true};
+  pusch_ue_grant.uci                       = {};
+  pusch_ue_grant.n_id                      = n_id;
+  pusch_ue_grant.dmrs_ports                = dmrs_port_mask(DMRS_MAX_NPORTS);
+  pusch_ue_grant.dmrs_ports.fill(0, test_nof_layers);
+  pusch_ue_grant.tbs_lbrm = tbs_lbrm_default;
 
   for (unsigned f = 0; f < num_frames; ++f) {
     unsigned slot_idx = slot_counter++;
@@ -359,8 +362,8 @@ void run_frames(snr_bler_point&  point,
 
     // Update slot in PDU templates.
     slot_point slot(to_numerology_value(scs), slot_idx);
-    pdsch_pdu.slot = slot;
-    pusch_pdu.slot = slot;
+    pdsch_pdu.slot    = slot;
+    pusch_common.slot = slot;
 
     // --- TX (PDSCH) ---
     pdsch_processor_notifier_adaptor tx_notifier;
@@ -382,13 +385,17 @@ void run_frames(snr_bler_point&  point,
     // Launch CPU on a separate thread so it overlaps with GPU.
     bool        cpu_crc_ok = false;
     std::thread cpu_thread([&]() {
-      cpu_proc.process(cpu_rx_data, std::move(cpu_buffer), cpu_notifier, rx_grid.get_reader(), pusch_pdu);
+      std::array<pusch_processor::ue_specific_parameters, 1> cpu_ues{
+          {{pusch_ue_grant, std::move(cpu_buffer), cpu_rx_data}}};
+      cpu_proc.process(cpu_notifier, rx_grid.get_reader(), pusch_common, cpu_ues);
       const auto& result = cpu_notifier.wait_for_completion();
       cpu_crc_ok         = result.data.tb_crc_ok;
     });
 
     // GPU on main thread.
-    gpu_proc.process(gpu_rx_data, std::move(gpu_buffer), gpu_notifier, rx_grid.get_reader(), pusch_pdu);
+    std::array<pusch_processor::ue_specific_parameters, 1> gpu_ues{
+        {{pusch_ue_grant, std::move(gpu_buffer), gpu_rx_data}}};
+    gpu_proc.process(gpu_notifier, rx_grid.get_reader(), pusch_common, gpu_ues);
     const auto& gpu_result = gpu_notifier.wait_for_completion();
 
     cpu_thread.join();

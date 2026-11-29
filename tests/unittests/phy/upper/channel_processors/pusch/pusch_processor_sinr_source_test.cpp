@@ -46,7 +46,7 @@ std::optional<float> get_reported_sinr(channel_state_information::sinr_type     
   pusch_processor_result_notifier_spy result_notifier;
   csi_part1_feedback_dummy            csi_part1_feedback;
   pusch_processor_notifier_adaptor    adaptor;
-  adaptor.new_transmission(result_notifier, csi_part1_feedback, csi);
+  adaptor.new_transmission(result_notifier, csi_part1_feedback, csi, pusch_processor::ue_context{});
 
   pusch_demodulator_notifier& demod_notifier = adaptor.get_demodulator_notifier();
   for (unsigned i_symbol = 0; i_symbol != nof_provisional_symbols; ++i_symbol) {
