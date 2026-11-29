@@ -27,6 +27,7 @@
 #ifdef OCUDU_DAPP_PACKAGE_SIGNATURE_CRYPTO
 #include <mbedtls/ecp.h>
 #include <mbedtls/pk.h>
+#include <mbedtls/version.h>
 #endif
 
 using namespace ocudu::dapp;
@@ -230,9 +231,19 @@ bool valid_p256_public_key(const std::vector<uint8_t>& bytes)
 {
   mbedtls_pk_context key;
   mbedtls_pk_init(&key);
-  const int  parsed = mbedtls_pk_parse_public_key(&key, bytes.data(), bytes.size());
-  const bool valid  = parsed == 0 && mbedtls_pk_can_do(&key, MBEDTLS_PK_ECDSA) != 0 &&
+  const int parsed = mbedtls_pk_parse_public_key(&key, bytes.data(), bytes.size());
+#if MBEDTLS_VERSION_MAJOR >= 3
+  bool valid = false;
+  if (parsed == 0 && mbedtls_pk_can_do(&key, MBEDTLS_PK_ECDSA) != 0) {
+    mbedtls_ecp_group grp;
+    mbedtls_ecp_group_init(&grp);
+    valid = mbedtls_ecp_export(mbedtls_pk_ec(key), &grp, nullptr, nullptr) == 0 && grp.id == MBEDTLS_ECP_DP_SECP256R1;
+    mbedtls_ecp_group_free(&grp);
+  }
+#else
+  const bool valid = parsed == 0 && mbedtls_pk_can_do(&key, MBEDTLS_PK_ECDSA) != 0 &&
                      mbedtls_pk_ec(key)->grp.id == MBEDTLS_ECP_DP_SECP256R1;
+#endif
   mbedtls_pk_free(&key);
   return valid;
 }

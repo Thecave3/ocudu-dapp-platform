@@ -23,6 +23,7 @@
 #include <mbedtls/entropy.h>
 #include <mbedtls/pk.h>
 #include <mbedtls/platform_util.h>
+#include <mbedtls/version.h>
 #include <nlohmann/json.hpp>
 #include <set>
 #include <sstream>
@@ -240,7 +241,19 @@ std::string identifier_text(const identifier& value)
 
 bool valid_p256_key(const mbedtls_pk_context& key)
 {
-  return mbedtls_pk_can_do(&key, MBEDTLS_PK_ECDSA) != 0 && mbedtls_pk_ec(key)->grp.id == MBEDTLS_ECP_DP_SECP256R1;
+  if (mbedtls_pk_can_do(&key, MBEDTLS_PK_ECDSA) == 0) {
+    return false;
+  }
+#if MBEDTLS_VERSION_MAJOR >= 3
+  mbedtls_ecp_group grp;
+  mbedtls_ecp_group_init(&grp);
+  const bool valid =
+      mbedtls_ecp_export(mbedtls_pk_ec(key), &grp, nullptr, nullptr) == 0 && grp.id == MBEDTLS_ECP_DP_SECP256R1;
+  mbedtls_ecp_group_free(&grp);
+  return valid;
+#else
+  return mbedtls_pk_ec(key)->grp.id == MBEDTLS_ECP_DP_SECP256R1;
+#endif
 }
 
 std::vector<uint8_t> canonical_public_der(const mbedtls_pk_context& key)
@@ -257,7 +270,13 @@ void read_private_key(const std::filesystem::path& path, key_guard& key)
 {
   auto bytes = read_controlled_file(path, maximum_key_bytes, true);
   bytes.push_back(0);
+#if MBEDTLS_VERSION_MAJOR >= 3
+  random_source random;
+  const int     status = mbedtls_pk_parse_key(
+      &key.value, bytes.data(), bytes.size(), nullptr, 0, mbedtls_ctr_drbg_random, &random.generator);
+#else
   const int status = mbedtls_pk_parse_key(&key.value, bytes.data(), bytes.size(), nullptr, 0);
+#endif
   mbedtls_platform_zeroize(bytes.data(), bytes.size());
   if (status != 0 || !valid_p256_key(key.value)) {
     throw std::runtime_error("private key must be an unencrypted P-256 PEM or DER key");
@@ -361,6 +380,17 @@ void sign_manifest(const std::string& catalog_root_text,
   random_source                                      random;
   std::array<uint8_t, MBEDTLS_PK_SIGNATURE_MAX_SIZE> signature{};
   std::size_t                                        signature_size = 0;
+#if MBEDTLS_VERSION_MAJOR >= 3
+  if (mbedtls_pk_sign(&key.value,
+                      MBEDTLS_MD_SHA256,
+                      signed_hash.data(),
+                      signed_hash.size(),
+                      signature.data(),
+                      signature.size(),
+                      &signature_size,
+                      mbedtls_ctr_drbg_random,
+                      &random.generator) != 0) {
+#else
   if (mbedtls_pk_sign(&key.value,
                       MBEDTLS_MD_SHA256,
                       signed_hash.data(),
@@ -369,6 +399,7 @@ void sign_manifest(const std::string& catalog_root_text,
                       &signature_size,
                       mbedtls_ctr_drbg_random,
                       &random.generator) != 0) {
+#endif
     throw std::runtime_error("unable to sign manifest");
   }
   const nlohmann::json sidecar = {

@@ -26,6 +26,7 @@
 #include <mbedtls/ctr_drbg.h>
 #include <mbedtls/entropy.h>
 #include <mbedtls/pk.h>
+#include <mbedtls/version.h>
 #endif
 
 using namespace ocudu::dapp;
@@ -127,12 +128,35 @@ signed_fixture sign(const artifact_digest& digest)
                                            &entropy,
                                            reinterpret_cast<const uint8_t*>(personalization),
                                            sizeof(personalization) - 1);
-  const int                                          parsed =
+#if MBEDTLS_VERSION_MAJOR >= 3
+  const int parsed = seeded == 0 ? mbedtls_pk_parse_key(&key,
+                                                        reinterpret_cast<const uint8_t*>(private_key),
+                                                        sizeof(private_key),
+                                                        nullptr,
+                                                        0,
+                                                        mbedtls_ctr_drbg_random,
+                                                        &random)
+                                 : seeded;
+#else
+  const int parsed =
       seeded == 0
-                                                   ? mbedtls_pk_parse_key(&key, reinterpret_cast<const uint8_t*>(private_key), sizeof(private_key), nullptr, 0)
-                                                   : seeded;
+          ? mbedtls_pk_parse_key(&key, reinterpret_cast<const uint8_t*>(private_key), sizeof(private_key), nullptr, 0)
+          : seeded;
+#endif
   const int public_size =
       parsed == 0 ? mbedtls_pk_write_pubkey_der(&key, public_buffer.data(), public_buffer.size()) : parsed;
+#if MBEDTLS_VERSION_MAJOR >= 3
+  const int signed_status = public_size > 0 ? mbedtls_pk_sign(&key,
+                                                              MBEDTLS_MD_SHA256,
+                                                              digest.data(),
+                                                              digest.size(),
+                                                              signature_buffer.data(),
+                                                              signature_buffer.size(),
+                                                              &signature_size,
+                                                              mbedtls_ctr_drbg_random,
+                                                              &random)
+                                            : public_size;
+#else
   const int signed_status = public_size > 0 ? mbedtls_pk_sign(&key,
                                                               MBEDTLS_MD_SHA256,
                                                               digest.data(),
@@ -142,6 +166,7 @@ signed_fixture sign(const artifact_digest& digest)
                                                               mbedtls_ctr_drbg_random,
                                                               &random)
                                             : public_size;
+#endif
   if (signed_status == 0) {
     result.public_key.assign(public_buffer.end() - public_size, public_buffer.end());
     result.key_id = sha256_bytes(result.public_key.data(), result.public_key.size());
