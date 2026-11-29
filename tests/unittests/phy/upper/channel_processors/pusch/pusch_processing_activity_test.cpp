@@ -54,15 +54,15 @@ public:
   bool                             synchronous{};
   std::function<void()>            process_tail;
   pusch_processor_result_notifier* target{};
-  void                             process(span<uint8_t>,
-                                           unique_rx_buffer,
-                                           pusch_processor_result_notifier& notifier,
+  void                             process(pusch_processor_result_notifier& notifier,
                                            const resource_grid_reader&,
-                                           const pdu_t&) override
+                                           const common_parameters&     common,
+                                           span<ue_specific_parameters> ues) override
   {
+    ASSERT_FALSE(ues.empty());
     target = &notifier;
-    adaptor.new_transmission(notifier, *this, {});
-    adaptor.set_crc_diag(&diag, slot_point(0, 1), 0x4607);
+    adaptor.new_transmission(notifier, *this, {}, ues.front().grant.context);
+    adaptor.set_crc_diag(&diag, common.slot, static_cast<uint16_t>(ues.front().grant.context.rnti));
     if (synchronous)
       emit();
     if (process_tail)
@@ -100,16 +100,22 @@ struct harness {
     pool = std::make_unique<pusch_processor_wrapper::pool>(span<std::unique_ptr<pusch_processor_wrapper>>(wrappers));
   }
   bool available() { return bool(pool->get()); }
-  void start(pusch_processor_result_notifier* target = nullptr)
+  void start(pusch_processor_result_notifier* target = nullptr,
+             slot_point                       slot   = slot_point(0, 1),
+             rnti_t                           rnti   = to_rnti(0x4607),
+             harq_id_t                        harq   = to_harq_id(0))
   {
     auto lease = pool->get();
     ASSERT_TRUE(lease);
     auto& wrapper = *lease;
     wrapper.set_unique_ptr(std::move(lease));
-    pusch_processor::pdu_t pdu{};
-    pdu.slot = slot_point(0, 1);
-    pdu.codeword.emplace();
-    wrapper.process({}, unique_rx_buffer{}, target ? *target : result, grid, pdu);
+    pusch_processor::common_parameters common{};
+    common.slot = slot;
+    std::array<pusch_processor::ue_specific_parameters, 1> ues{{{{}, unique_rx_buffer{}, {}}}};
+    ues[0].grant.context.rnti    = rnti;
+    ues[0].grant.context.harq_id = harq;
+    ues[0].grant.codeword.emplace();
+    wrapper.process(target ? *target : result, grid, common, ues);
   }
 };
 } // namespace
@@ -257,6 +263,14 @@ public:
   }
 };
 
+std::array<pusch_processor::ue_specific_parameters, 1>
+make_ue_array(rnti_t rnti, harq_id_t harq_id, span<uint8_t> data = {}, std::optional<unsigned> n_rapid = std::nullopt)
+{
+  pusch_processor::ue_grant grant{};
+  grant.context = {.rnti = rnti, .harq_id = harq_id, .n_rapid = n_rapid};
+  return {{{grant, unique_rx_buffer{}, data}}};
+}
+
 void begin_slot(uplink_processor_fsm& fsm, slot_point slot, unsigned pdus = 1)
 {
   ASSERT_TRUE(fsm.start_new_slot(slot));
@@ -287,10 +301,11 @@ TEST(pusch_slot_activity, task_loan_retains_slot_without_delaying_data_or_changi
   detail::pusch_processor_result_notifier_adaptor adaptor;
   upper_sink                                      upper;
   const slot_point                                slot(0, 1);
-  const std::array<uint8_t, 3>                    payload{1, 2, 3};
+  std::array<uint8_t, 3>                          payload{1, 2, 3};
+  auto                                            ues = make_ue_array(to_rnti(0x4607), to_harq_id(3), payload, 7);
   unsigned                                        completions = 0;
   begin_slot(fsm, slot);
-  auto& notifier  = adaptor.configure(upper, to_rnti(0x4607), slot, to_harq_id(3), payload, 7, [&] {
+  auto& notifier  = adaptor.configure(upper, slot, ues, [&] {
     ++completions;
     fsm.on_finish_processing_pdu();
   });
@@ -300,6 +315,7 @@ TEST(pusch_slot_activity, task_loan_retains_slot_without_delaying_data_or_changi
     expect_slot_busy(fsm, slot);
   };
   pusch_processor_result_control uci{};
+  uci.context  = ues[0].grant.context;
   uci.harq_ack = {uci_payload_type(2), uci_status::valid};
   uci.csi.set_sinr_dB(channel_state_information::sinr_type::channel_estimator, 12.5F);
   notifier.on_uci(uci);
@@ -311,6 +327,7 @@ TEST(pusch_slot_activity, task_loan_retains_slot_without_delaying_data_or_changi
   expect_slot_busy(fsm, slot);
 
   pusch_processor_result_data result{};
+  result.context        = ues[0].grant.context;
   result.data.tb_crc_ok = true;
   result.csi            = uci.csi;
   notifier.on_sch(result);
@@ -335,9 +352,10 @@ TEST(pusch_slot_activity, terminal_notification_tail_retains_slot_without_explic
   detail::pusch_processor_result_notifier_adaptor adaptor;
   upper_sink                                      upper;
   const slot_point                                slot(0, 1);
+  auto                                            ues         = make_ue_array(to_rnti(0x4607), to_harq_id(0));
   unsigned                                        completions = 0;
   begin_slot(fsm, slot);
-  auto& notifier  = adaptor.configure(upper, to_rnti(0x4607), slot, to_harq_id(0), {}, {}, [&] {
+  auto& notifier  = adaptor.configure(upper, slot, ues, [&] {
     ++completions;
     fsm.on_finish_processing_pdu();
   });
@@ -345,7 +363,7 @@ TEST(pusch_slot_activity, terminal_notification_tail_retains_slot_without_explic
     EXPECT_EQ(completions, 0U);
     expect_slot_busy(fsm, slot);
   };
-  notifier.on_sch({});
+  notifier.on_sch({.context = ues[0].grant.context});
   EXPECT_EQ(upper.results, 1U);
   EXPECT_EQ(completions, 1U);
   EXPECT_TRUE(upper.data.payload.empty());
@@ -362,9 +380,10 @@ TEST(pusch_slot_activity, pooled_process_and_actual_diagnostic_tails_retain_orig
       upper_sink                                      upper;
       harness                                         h(decorators);
       const slot_point                                slot(0, 1);
+      auto                                            ues         = make_ue_array(to_rnti(0x4607), to_harq_id(0));
       unsigned                                        completions = 0;
       begin_slot(fsm, slot);
-      auto& notifier        = adaptor.configure(upper, to_rnti(0x4607), slot, to_harq_id(0), {}, {}, [&] {
+      auto& notifier        = adaptor.configure(upper, slot, ues, [&] {
         EXPECT_TRUE(h.available());
         ++completions;
         fsm.on_finish_processing_pdu();
@@ -398,9 +417,10 @@ TEST(pusch_slot_activity, last_cross_thread_consumer_returns_inner_pool_before_o
   upper_sink                                      upper;
   harness                                         h(3);
   const slot_point                                slot(0, 1);
+  auto                                            ues         = make_ue_array(to_rnti(0x4607), to_harq_id(0));
   unsigned                                        completions = 0;
   begin_slot(fsm, slot);
-  auto& notifier = adaptor.configure(upper, to_rnti(0x4607), slot, to_harq_id(0), {}, {}, [&] {
+  auto& notifier = adaptor.configure(upper, slot, ues, [&] {
     EXPECT_TRUE(h.available());
     ++completions;
     fsm.on_finish_processing_pdu();
@@ -427,19 +447,21 @@ TEST(pusch_slot_activity, completion_can_reconfigure_same_adaptor_immediately)
   detail::pusch_processor_result_notifier_adaptor adaptor;
   upper_sink                                      upper;
   const slot_point                                slot(0, 1);
+  auto                                            first_ues   = make_ue_array(to_rnti(0x4607), to_harq_id(0));
+  auto                                            next_ues    = make_ue_array(to_rnti(0x4601), to_harq_id(1));
   unsigned                                        completions = 0;
   begin_slot(fsm, slot);
-  auto& notifier = adaptor.configure(upper, to_rnti(0x4607), slot, to_harq_id(0), {}, {}, [&] {
+  auto& notifier = adaptor.configure(upper, slot, first_ues, [&] {
     ++completions;
     fsm.on_finish_processing_pdu();
     begin_slot(fsm, slot + 1);
-    auto& next = adaptor.configure(upper, to_rnti(0x4601), slot + 1, to_harq_id(1), {}, {}, [&] {
+    auto& next = adaptor.configure(upper, slot + 1, next_ues, [&] {
       ++completions;
       fsm.on_finish_processing_pdu();
     });
-    next.on_sch({});
+    next.on_sch({.context = next_ues[0].grant.context});
   });
-  notifier.on_sch({});
+  notifier.on_sch({.context = first_ues[0].grant.context});
   EXPECT_EQ(completions, 2U);
   EXPECT_EQ(upper.results, 2U);
   EXPECT_EQ(upper.data.rnti, to_rnti(0x4601));
@@ -457,14 +479,15 @@ TEST(pusch_slot_activity, repeated_slot_reuse_waits_for_both_task_and_deferred_c
   unsigned                                        completions = 0;
   for (unsigned i = 0; i != 1000; ++i) {
     const slot_point slot(0, i);
+    auto             ues = make_ue_array(to_rnti(0x4607), to_harq_id(0));
     begin_slot(fsm, slot);
-    auto& notifier = adaptor.configure(upper, to_rnti(0x4607), slot, to_harq_id(0), {}, {}, [&] {
+    auto& notifier = adaptor.configure(upper, slot, ues, [&] {
       EXPECT_TRUE(h.available());
       ++completions;
       fsm.on_finish_processing_pdu();
     });
     auto  task     = notifier.acquire_processing_activity();
-    h.start(&notifier);
+    h.start(&notifier, slot);
     auto consumer = h.model->target->acquire_processing_activity();
     h.model->emit();
     EXPECT_EQ(upper.results, i + 1);
@@ -484,20 +507,24 @@ TEST(pusch_slot_activity, repeated_slot_reuse_waits_for_both_task_and_deferred_c
 
 TEST(pusch_slot_activity, multiple_pdus_prevent_reuse_until_all_activities_finish)
 {
-  uplink_processor_fsm                                           fsm;
-  std::array<detail::pusch_processor_result_notifier_adaptor, 2> adaptors;
-  upper_sink                                                     upper;
-  const slot_point                                               slot(0, 1);
-  std::array<pusch_processing_activity, 2>                       tasks;
-  unsigned                                                       completions = 0;
+  uplink_processor_fsm                                                  fsm;
+  std::array<detail::pusch_processor_result_notifier_adaptor, 2>        adaptors;
+  std::array<std::array<pusch_processor::ue_specific_parameters, 1>, 2> ues = {
+      make_ue_array(to_rnti(0x4607), to_harq_id(0)),
+      make_ue_array(to_rnti(0x4607), to_harq_id(1)),
+  };
+  upper_sink                               upper;
+  const slot_point                         slot(0, 1);
+  std::array<pusch_processing_activity, 2> tasks;
+  unsigned                                 completions = 0;
   begin_slot(fsm, slot, 2);
   for (unsigned i = 0; i != 2; ++i) {
-    auto& notifier = adaptors[i].configure(upper, to_rnti(0x4607), slot, to_harq_id(i), {}, {}, [&] {
+    auto& notifier = adaptors[i].configure(upper, slot, ues[i], [&] {
       ++completions;
       fsm.on_finish_processing_pdu();
     });
     tasks[i]       = notifier.acquire_processing_activity();
-    notifier.on_sch({});
+    notifier.on_sch({.context = ues[i][0].grant.context});
     expect_slot_busy(fsm, slot);
   }
   EXPECT_EQ(upper.results, 2U);

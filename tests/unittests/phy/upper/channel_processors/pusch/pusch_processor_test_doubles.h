@@ -19,7 +19,7 @@ public:
                span<ue_specific_parameters>     ues) override
   {
     processed_method_been_called = true;
-    last_cell_id                 = pdu.cell_id;
+    last_cell_id                 = common.cell_id;
 
     // Notify the results of each UE.
     for (const ue_specific_parameters& ue_params : ues) {

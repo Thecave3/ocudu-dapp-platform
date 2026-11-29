@@ -388,7 +388,7 @@ TEST(resident_acceptance_notifier, rejection_discards_csi_and_settles_uci_withou
   pusch_processor_notifier_adaptor adaptor;
   channel_state_information        csi;
   csi.set_sinr_dB(channel_state_information::sinr_type::post_equalization, 33);
-  adaptor.new_transmission(sink, sink, csi);
+  adaptor.new_transmission(sink, sink, csi, {});
   adaptor.get_harq_ack_notifier();
   adaptor.get_csi_part1_notifier();
   adaptor.discard_resident_outputs(2, 4);

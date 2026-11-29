@@ -63,7 +63,7 @@ pusch_processor_result_data report(sinr_type                                    
   if (prior_ch_est) {
     csi.set_sinr_dB(sinr_type::channel_estimator, *prior_ch_est);
   }
-  adaptor.new_transmission(sink, sink, csi);
+  adaptor.new_transmission(sink, sink, csi, {});
   if (provisional) {
     adaptor.get_demodulator_notifier().on_provisional_stats(3, stats);
   } else {
@@ -135,11 +135,11 @@ TEST(pusch_metric_provenance, new_grant_clears_previous_demodulation_metrics)
   result_sink                      sink;
   pusch_processor_notifier_adaptor adaptor;
   for (auto type : {sinr_type::channel_estimator, sinr_type::post_equalization, sinr_type::evm}) {
-    adaptor.new_transmission(sink, sink, channel_state_information(type));
+    adaptor.new_transmission(sink, sink, channel_state_information(type), {});
     adaptor.get_demodulator_notifier().on_end_stats(make_pusch_e2e_demodulation_stats(11, 4, -23, -25, 0, 81, 0.1F));
     adaptor.get_sch_data_notifier().on_sch_data({});
     ASSERT_TRUE(sink.last.csi.get_sinr_dB());
-    adaptor.new_transmission(sink, sink, channel_state_information(type));
+    adaptor.new_transmission(sink, sink, channel_state_information(type), {});
     adaptor.get_demodulator_notifier().on_end_stats({});
     adaptor.get_sch_data_notifier().on_sch_data({});
     EXPECT_FALSE(sink.last.csi.get_sinr_dB());

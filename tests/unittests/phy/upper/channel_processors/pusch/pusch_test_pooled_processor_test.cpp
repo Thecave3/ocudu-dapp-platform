@@ -24,11 +24,10 @@ public:
   bool                             synchronous = true;
   pusch_processor_result_notifier* target{};
   std::function<void()>            tail;
-  void                             process(span<uint8_t>,
-                                           unique_rx_buffer,
-                                           pusch_processor_result_notifier& notifier,
+  void                             process(pusch_processor_result_notifier& notifier,
                                            const resource_grid_reader&,
-                                           const pdu_t&) override
+                                           const common_parameters&,
+                                           span<ue_specific_parameters>) override
   {
     target = &notifier;
     if (synchronous) {
@@ -51,7 +50,11 @@ struct fixture {
     inner          = processor.get();
     return processor;
   }
-  void process() { owner.process({}, unique_rx_buffer{}, sink, grid, {}); }
+  void process()
+  {
+    std::array<pusch_processor::ue_specific_parameters, 1> ues{{{{}, unique_rx_buffer{}, {}}}};
+    owner.process(sink, grid, {}, ues);
+  }
 };
 } // namespace
 

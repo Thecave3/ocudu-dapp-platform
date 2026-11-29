@@ -39,11 +39,10 @@ public:
     }
   }
 
-  void process(span<uint8_t>                    data,
-               unique_rx_buffer                 rm_buffer,
-               pusch_processor_result_notifier& notifier,
+  void process(pusch_processor_result_notifier& notifier,
                const resource_grid_reader&      grid,
-               const pdu_t&                     pdu) override
+               const common_parameters&         common,
+               span<ue_specific_parameters>     ues) override
   {
     auto lease = processors->get();
     if (!lease) {
@@ -51,7 +50,7 @@ public:
     }
     auto& processor = *lease;
     processor.set_unique_ptr(std::move(lease));
-    processor.process(data, std::move(rm_buffer), notifier, grid, pdu);
+    processor.process(notifier, grid, common, ues);
   }
 
   void require_idle()

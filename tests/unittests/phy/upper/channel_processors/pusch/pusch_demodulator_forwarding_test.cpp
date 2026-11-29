@@ -83,11 +83,10 @@ class loan_processor final : public pusch_processor
 {
 public:
   explicit loan_processor(demodulator_spy& receiver_) : receiver(receiver_) {}
-  void process(span<uint8_t>,
-               unique_rx_buffer,
-               pusch_processor_result_notifier& notifier,
+  void process(pusch_processor_result_notifier& notifier,
                const resource_grid_reader&,
-               const pdu_t&) override
+               const common_parameters&,
+               span<ue_specific_parameters>) override
   {
     receiver.loan = notifier.acquire_processing_activity();
     EXPECT_TRUE(receiver.loan);
@@ -167,7 +166,8 @@ TEST(pusch_demodulator_forwarding, nested_finish_returns_real_processor_pool_aft
   result_sink                 sink;
   pusch_test_pooled_processor owner(std::make_unique<loan_processor>(*f.gpu));
   for (unsigned grant = 0; grant != 1000; ++grant) {
-    owner.process({}, unique_rx_buffer{}, sink, grid, {});
+    std::array<pusch_processor::ue_specific_parameters, 1> ues{{{{}, unique_rx_buffer{}, {}}}};
+    owner.process(sink, grid, {}, ues);
     EXPECT_EQ(sink.results, grant + 1);
     EXPECT_THROW(owner.require_idle(), std::runtime_error);
     f.chain->finish_resident_consumers();

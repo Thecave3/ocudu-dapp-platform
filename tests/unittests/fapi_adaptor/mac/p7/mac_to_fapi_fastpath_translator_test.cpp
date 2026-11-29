@@ -175,51 +175,71 @@ TEST_F(mac_to_fapi_translator_fixture, dl_tti_seam_emits_one_record_per_pdu_of_t
   ASSERT_TRUE(gateway_spy.dl_tti_msg.has_value());
   const fapi::dl_tti_request& msg = *gateway_spy.dl_tti_msg;
 
-  ASSERT_EQ(seam.drain(), msg.pdus.size());
-  unsigned nof_pdsch = 0;
-  unsigned nof_pdcch = 0;
-  for (unsigned i = 0; i != msg.pdus.size(); ++i) {
-    const seams::fapi_dl_tti_record& record = seam.records[i];
-    const seams::seam_record_header& header = seam.headers[i];
+  const unsigned total_pdus = msg.pdcch_pdus.size() + msg.pdsch_pdus.size() + msg.csi_rs_pdus.size() +
+                              msg.ssb_pdus.size() + msg.prs_pdus.size();
+  ASSERT_EQ(seam.drain(), total_pdus);
+
+  auto check_common = [&](unsigned idx, uint8_t pdu_type) {
+    const seams::fapi_dl_tti_record& record = seam.records[idx];
+    const seams::seam_record_header& header = seam.headers[idx];
     EXPECT_EQ(header.cell, sector_id);
     EXPECT_EQ(header.sfn, msg.slot.sfn());
     EXPECT_EQ(header.slot, msg.slot.slot_index());
     EXPECT_EQ(header.numerology, msg.slot.numerology());
-    EXPECT_EQ(record.pdu_index, i);
-    EXPECT_EQ(record.pdu_type, static_cast<uint8_t>(std::visit(pdu_kind_visitor{}, msg.pdus[i].pdu)));
-    if (const auto* pdsch = std::get_if<fapi::dl_pdsch_pdu>(&msg.pdus[i].pdu)) {
-      ++nof_pdsch;
-      EXPECT_EQ(record.rnti, static_cast<uint16_t>(pdsch->rnti));
-      EXPECT_EQ(header.rnti, static_cast<uint16_t>(pdsch->rnti));
-      EXPECT_EQ(record.bwp_start, pdsch->bwp.start());
-      EXPECT_EQ(record.bwp_size, pdsch->bwp.length());
-      const auto& vrbs = std::get<fapi::resource_allocation_type_1>(pdsch->resource_alloc).vrbs;
-      EXPECT_EQ(record.rb_start, vrbs.start());
-      EXPECT_EQ(record.nof_rbs, vrbs.length());
-      EXPECT_EQ(record.symbol_start, pdsch->symbols.start());
-      EXPECT_EQ(record.nof_symbols, pdsch->symbols.length());
-      EXPECT_EQ(record.nof_layers, pdsch->num_layers);
-      ASSERT_FALSE(pdsch->cws.empty());
-      EXPECT_EQ(record.nof_codewords, pdsch->cws.size());
-      EXPECT_EQ(record.mcs, pdsch->cws[0].mcs_index.value());
-      EXPECT_EQ(record.mcs_table, static_cast<uint8_t>(pdsch->cws[0].mcs_table));
-      EXPECT_EQ(record.modulation_bits, get_bits_per_symbol(pdsch->cws[0].qam_mod_order));
-      EXPECT_EQ(record.rv, pdsch->cws[0].rv_index);
-      EXPECT_EQ(record.tbs_bytes, pdsch->cws[0].tb_size.value());
-    } else if (const auto* pdcch = std::get_if<fapi::dl_pdcch_pdu>(&msg.pdus[i].pdu)) {
-      ++nof_pdcch;
-      EXPECT_EQ(record.rnti, static_cast<uint16_t>(pdcch->dl_dci.rnti));
-      EXPECT_EQ(record.cce_index, pdcch->dl_dci.cce_index);
-      EXPECT_EQ(record.aggregation_level, to_nof_cces(pdcch->dl_dci.dci_aggregation_level));
-      EXPECT_EQ(record.dci_payload_bits, pdcch->dl_dci.payload.size());
-      EXPECT_EQ(record.bwp_start, pdcch->coreset_bwp.start());
-      EXPECT_EQ(record.nof_symbols, pdcch->symbols.length());
-    } else {
-      EXPECT_EQ(header.rnti, seams::seam_point::none);
-    }
+    EXPECT_EQ(record.pdu_index, idx);
+    EXPECT_EQ(record.pdu_type, pdu_type);
+  };
+
+  unsigned idx = 0;
+  for (const fapi::dl_pdcch_pdu& pdcch : msg.pdcch_pdus) {
+    check_common(idx, seams::fapi_dl_tti_record::pdu_pdcch);
+    const seams::fapi_dl_tti_record& record = seam.records[idx];
+    EXPECT_EQ(record.rnti, static_cast<uint16_t>(pdcch.dl_dci.rnti));
+    EXPECT_EQ(record.cce_index, pdcch.dl_dci.cce_index);
+    EXPECT_EQ(record.aggregation_level, to_nof_cces(pdcch.dl_dci.dci_aggregation_level));
+    EXPECT_EQ(record.dci_payload_bits, pdcch.dl_dci.payload.size());
+    EXPECT_EQ(record.bwp_start, pdcch.coreset_bwp.start());
+    EXPECT_EQ(record.nof_symbols, pdcch.symbols.length());
+    ++idx;
   }
-  EXPECT_GT(nof_pdsch, 0U);
-  EXPECT_GT(nof_pdcch, 0U);
+  for (const fapi::dl_pdsch_pdu& pdsch : msg.pdsch_pdus) {
+    check_common(idx, seams::fapi_dl_tti_record::pdu_pdsch);
+    const seams::fapi_dl_tti_record& record = seam.records[idx];
+    const seams::seam_record_header& header = seam.headers[idx];
+    EXPECT_EQ(record.rnti, static_cast<uint16_t>(pdsch.rnti));
+    EXPECT_EQ(header.rnti, static_cast<uint16_t>(pdsch.rnti));
+    EXPECT_EQ(record.bwp_start, pdsch.bwp.start());
+    EXPECT_EQ(record.bwp_size, pdsch.bwp.length());
+    const auto& vrbs = std::get<fapi::resource_allocation_type_1>(pdsch.resource_alloc).vrbs;
+    EXPECT_EQ(record.rb_start, vrbs.start());
+    EXPECT_EQ(record.nof_rbs, vrbs.length());
+    EXPECT_EQ(record.symbol_start, pdsch.symbols.start());
+    EXPECT_EQ(record.nof_symbols, pdsch.symbols.length());
+    EXPECT_EQ(record.nof_layers, pdsch.num_layers);
+    ASSERT_FALSE(pdsch.cws.empty());
+    EXPECT_EQ(record.nof_codewords, pdsch.cws.size());
+    EXPECT_EQ(record.mcs, pdsch.cws[0].mcs_index.value());
+    EXPECT_EQ(record.mcs_table, static_cast<uint8_t>(pdsch.cws[0].mcs_table));
+    EXPECT_EQ(record.modulation_bits, get_bits_per_symbol(pdsch.cws[0].qam_mod_order));
+    EXPECT_EQ(record.rv, pdsch.cws[0].rv_index);
+    EXPECT_EQ(record.tbs_bytes, pdsch.cws[0].tb_size.value());
+    ++idx;
+  }
+  for (unsigned i = 0; i != msg.csi_rs_pdus.size(); ++i, ++idx) {
+    check_common(idx, seams::fapi_dl_tti_record::pdu_csi_rs);
+    EXPECT_EQ(seam.headers[idx].rnti, seams::seam_point::none);
+  }
+  for (unsigned i = 0; i != msg.ssb_pdus.size(); ++i, ++idx) {
+    check_common(idx, seams::fapi_dl_tti_record::pdu_ssb);
+    EXPECT_EQ(seam.headers[idx].rnti, seams::seam_point::none);
+  }
+  for (unsigned i = 0; i != msg.prs_pdus.size(); ++i, ++idx) {
+    check_common(idx, seams::fapi_dl_tti_record::pdu_prs);
+    EXPECT_EQ(seam.headers[idx].rnti, seams::seam_point::none);
+  }
+  EXPECT_EQ(idx, total_pdus);
+  EXPECT_FALSE(msg.pdsch_pdus.empty());
+  EXPECT_FALSE(msg.pdcch_pdus.empty());
 }
 
 TEST_F(mac_to_fapi_translator_fixture, ul_dci_seam_emits_one_record_per_pdcch_of_the_request)
@@ -252,61 +272,76 @@ TEST_F(mac_to_fapi_translator_fixture, ul_tti_seam_emits_one_record_per_pdu_of_t
   ASSERT_TRUE(gateway_spy.ul_tti_msg.has_value());
   const fapi::ul_tti_request& msg = *gateway_spy.ul_tti_msg;
 
-  ASSERT_EQ(seam.drain(), msg.pdus.size());
-  unsigned nof_pusch = 0;
-  unsigned nof_pucch = 0;
-  unsigned nof_srs   = 0;
-  for (unsigned i = 0; i != msg.pdus.size(); ++i) {
-    const seams::fapi_ul_tti_record& record = seam.records[i];
-    EXPECT_EQ(seam.headers[i].cell, sector_id);
-    EXPECT_EQ(seam.headers[i].slot, msg.slot.slot_index());
-    EXPECT_EQ(record.pdu_index, i);
-    EXPECT_EQ(record.pdu_type, static_cast<uint8_t>(std::visit(pdu_kind_visitor{}, msg.pdus[i].pdu)));
-    if (const auto* pusch = std::get_if<fapi::ul_pusch_pdu>(&msg.pdus[i].pdu)) {
-      ++nof_pusch;
-      EXPECT_EQ(record.rnti, static_cast<uint16_t>(pusch->rnti));
-      EXPECT_EQ(seam.headers[i].rnti, static_cast<uint16_t>(pusch->rnti));
-      EXPECT_EQ(record.handle, pusch->handle);
-      EXPECT_EQ(record.rb_start, pusch->resource_allocation_1.vrbs.start());
-      EXPECT_EQ(record.nof_rbs, pusch->resource_allocation_1.vrbs.length());
-      EXPECT_EQ(record.nof_symbols, pusch->symbols.length());
-      EXPECT_EQ(record.mcs, pusch->mcs_index);
-      EXPECT_EQ(record.nof_layers, pusch->num_layers);
-      EXPECT_EQ((record.flags & seams::fapi_ul_tti_record::flag_has_pusch_data) != 0, pusch->pusch_data.has_value());
-      if (pusch->pusch_data.has_value()) {
-        EXPECT_EQ(record.harq_id, static_cast<uint8_t>(pusch->pusch_data->harq_process_id));
-        EXPECT_EQ(record.rv, pusch->pusch_data->rv_index);
-        EXPECT_EQ(record.tbs_bytes, pusch->pusch_data->tb_size.value());
-        EXPECT_EQ((record.flags & seams::fapi_ul_tti_record::flag_new_data) != 0, pusch->pusch_data->new_data);
-      }
-    } else if (const auto* pucch = std::get_if<fapi::ul_pucch_pdu>(&msg.pdus[i].pdu)) {
-      ++nof_pucch;
-      EXPECT_EQ(record.rnti, static_cast<uint16_t>(pucch->rnti));
-      EXPECT_EQ(record.rb_start, pucch->prbs.start());
-      EXPECT_EQ(record.nof_rbs, pucch->prbs.length());
-      EXPECT_EQ(record.format + 1U, pucch->format.index()) << "The variant holds no format at index zero";
-    } else if (const auto* prach = std::get_if<fapi::ul_prach_pdu>(&msg.pdus[i].pdu)) {
-      EXPECT_EQ(record.format, static_cast<uint8_t>(prach->prach_format));
-      EXPECT_EQ(record.prach_nof_occasions, prach->num_prach_ocas);
-      EXPECT_EQ(record.prach_nof_preambles, prach->preambles.length());
-    } else if (const auto* srs = std::get_if<fapi::ul_srs_pdu>(&msg.pdus[i].pdu)) {
-      EXPECT_EQ(record.rnti, static_cast<uint16_t>(srs->rnti));
-      EXPECT_EQ(record.nof_symbols, srs->ofdm_symbols.length());
-      EXPECT_EQ(record.srs_nof_repetitions, static_cast<uint8_t>(srs->num_repetitions));
-      EXPECT_EQ(record.srs_resource_type, static_cast<uint8_t>(srs->resource_type));
-      EXPECT_EQ(record.srs_periodicity_slots, static_cast<uint16_t>(srs->t_srs));
-      EXPECT_EQ(record.srs_slot_offset, srs->t_offset);
-      EXPECT_GT(record.srs_nof_repetitions, 0U);
-      ++nof_srs;
-    }
-    if (record.pdu_type != seams::fapi_ul_tti_record::pdu_srs) {
+  const unsigned total_pdus =
+      msg.prach_pdus.size() + msg.pusch_pdus.size() + msg.pucch_pdus.size() + msg.srs_pdus.size();
+  ASSERT_EQ(seam.drain(), total_pdus);
+
+  auto check_common = [&](unsigned idx, uint8_t pdu_type) {
+    const seams::fapi_ul_tti_record& record = seam.records[idx];
+    EXPECT_EQ(seam.headers[idx].cell, sector_id);
+    EXPECT_EQ(seam.headers[idx].slot, msg.slot.slot_index());
+    EXPECT_EQ(record.pdu_index, idx);
+    EXPECT_EQ(record.pdu_type, pdu_type);
+    if (pdu_type != seams::fapi_ul_tti_record::pdu_srs) {
       EXPECT_EQ(record.srs_nof_repetitions, 0U) << "Only an SRS PDU states the SRS resource parameters";
       EXPECT_EQ(record.srs_periodicity_slots, 0U);
     }
+  };
+
+  unsigned idx = 0;
+  for (const fapi::ul_prach_pdu& prach : msg.prach_pdus) {
+    check_common(idx, seams::fapi_ul_tti_record::pdu_prach);
+    const seams::fapi_ul_tti_record& record = seam.records[idx];
+    EXPECT_EQ(record.format, static_cast<uint8_t>(prach.prach_format));
+    EXPECT_EQ(record.prach_nof_occasions, prach.num_prach_ocas);
+    EXPECT_EQ(record.prach_nof_preambles, prach.preambles.length());
+    ++idx;
   }
-  EXPECT_GT(nof_pusch, 0U);
-  EXPECT_GT(nof_pucch, 0U);
-  EXPECT_GT(nof_srs, 0U);
+  for (const fapi::ul_pusch_pdu& pusch : msg.pusch_pdus) {
+    check_common(idx, seams::fapi_ul_tti_record::pdu_pusch);
+    const seams::fapi_ul_tti_record& record = seam.records[idx];
+    EXPECT_EQ(record.rnti, static_cast<uint16_t>(pusch.rnti));
+    EXPECT_EQ(seam.headers[idx].rnti, static_cast<uint16_t>(pusch.rnti));
+    EXPECT_EQ(record.handle, pusch.handle);
+    EXPECT_EQ(record.rb_start, pusch.resource_allocation_1.vrbs.start());
+    EXPECT_EQ(record.nof_rbs, pusch.resource_allocation_1.vrbs.length());
+    EXPECT_EQ(record.nof_symbols, pusch.symbols.length());
+    EXPECT_EQ(record.mcs, pusch.mcs_index);
+    EXPECT_EQ(record.nof_layers, pusch.num_layers);
+    EXPECT_EQ((record.flags & seams::fapi_ul_tti_record::flag_has_pusch_data) != 0, pusch.pusch_data.has_value());
+    if (pusch.pusch_data.has_value()) {
+      EXPECT_EQ(record.harq_id, static_cast<uint8_t>(pusch.pusch_data->harq_process_id));
+      EXPECT_EQ(record.rv, pusch.pusch_data->rv_index);
+      EXPECT_EQ(record.tbs_bytes, pusch.pusch_data->tb_size.value());
+      EXPECT_EQ((record.flags & seams::fapi_ul_tti_record::flag_new_data) != 0, pusch.pusch_data->new_data);
+    }
+    ++idx;
+  }
+  for (const fapi::ul_pucch_pdu& pucch : msg.pucch_pdus) {
+    check_common(idx, seams::fapi_ul_tti_record::pdu_pucch);
+    const seams::fapi_ul_tti_record& record = seam.records[idx];
+    EXPECT_EQ(record.rnti, static_cast<uint16_t>(pucch.rnti));
+    EXPECT_EQ(record.rb_start, pucch.prbs.start());
+    EXPECT_EQ(record.nof_rbs, pucch.prbs.length());
+    EXPECT_EQ(record.format + 1U, pucch.format.index()) << "The variant holds no format at index zero";
+    ++idx;
+  }
+  for (const fapi::ul_srs_pdu& srs : msg.srs_pdus) {
+    check_common(idx, seams::fapi_ul_tti_record::pdu_srs);
+    const seams::fapi_ul_tti_record& record = seam.records[idx];
+    EXPECT_EQ(record.rnti, static_cast<uint16_t>(srs.rnti));
+    EXPECT_EQ(record.nof_symbols, srs.ofdm_symbols.length());
+    EXPECT_EQ(record.srs_nof_repetitions, static_cast<uint8_t>(srs.num_repetitions));
+    EXPECT_EQ(record.srs_resource_type, static_cast<uint8_t>(srs.resource_type));
+    EXPECT_EQ(record.srs_periodicity_slots, static_cast<uint16_t>(srs.t_srs));
+    EXPECT_EQ(record.srs_slot_offset, srs.t_offset);
+    EXPECT_GT(record.srs_nof_repetitions, 0U);
+    ++idx;
+  }
+  EXPECT_EQ(idx, total_pdus);
+  EXPECT_FALSE(msg.pusch_pdus.empty());
+  EXPECT_FALSE(msg.pucch_pdus.empty());
+  EXPECT_FALSE(msg.srs_pdus.empty());
 }
 
 TEST_F(mac_to_fapi_translator_fixture, tx_data_seam_emits_the_size_of_every_transport_block)
@@ -322,7 +357,7 @@ TEST_F(mac_to_fapi_translator_fixture, tx_data_seam_emits_the_size_of_every_tran
   ASSERT_EQ(seam.drain(), msg.pdus.size());
   ASSERT_FALSE(msg.pdus.empty());
   for (unsigned i = 0; i != msg.pdus.size(); ++i) {
-    EXPECT_EQ(seam.records[i].pdu_index, msg.pdus[i].pdu_index);
+    EXPECT_EQ(seam.records[i].pdu_index, i);
     EXPECT_EQ(seam.records[i].cw_index, msg.pdus[i].cw_index);
     EXPECT_EQ(seam.records[i].tb_bytes, msg.pdus[i].pdu.get_buffer().size());
     EXPECT_EQ(seam.headers[i].cell, sector_id);

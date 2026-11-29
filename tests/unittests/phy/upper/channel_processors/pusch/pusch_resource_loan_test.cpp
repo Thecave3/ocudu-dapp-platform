@@ -19,16 +19,18 @@ namespace {
 using pool_type = pusch_processor_impl::concurrent_dependencies_pool_type;
 
 struct fixture {
-  uplink_processor_fsm                            fsm;
-  detail::pusch_processor_result_notifier_adaptor adaptor;
-  upper_phy_rx_results_notifier_spy               upper;
-  std::shared_ptr<pool_type>                      pool;
-  unsigned                                        completions{};
-  bool                                            check_pool = true;
-  const slot_point                                slot{0, 1};
+  uplink_processor_fsm                                   fsm;
+  detail::pusch_processor_result_notifier_adaptor        adaptor;
+  upper_phy_rx_results_notifier_spy                      upper;
+  std::shared_ptr<pool_type>                             pool;
+  unsigned                                               completions{};
+  bool                                                   check_pool = true;
+  const slot_point                                       slot{0, 1};
+  std::array<pusch_processor::ue_specific_parameters, 1> ues{{{{}, unique_rx_buffer{}, {}}}};
 
   fixture()
   {
+    ues[0].grant.context = {.rnti = to_rnti(0x4607), .harq_id = to_harq_id(0)};
     pusch_processor::channel_size dimensions{};
     dimensions.nof_prb       = 4;
     dimensions.nof_symbols   = 14;
@@ -43,6 +45,7 @@ struct fixture {
                                                                         dimensions);
     pool = std::make_shared<pool_type>(span<std::unique_ptr<pusch_processor_impl::concurrent_dependencies>>(objects));
   }
+  pusch_processor_result_data      make_sch() const { return {.context = ues[0].grant.context}; }
   pusch_processor_result_notifier& start()
   {
     EXPECT_TRUE(fsm.start_new_slot(slot));
@@ -51,7 +54,7 @@ struct fixture {
     // Receive the whole slot: the PDU task is created and the slot then waits for it to complete.
     EXPECT_TRUE(fsm.on_handle_rx_symbol(true));
     fsm.on_processed_last_symbol();
-    return adaptor.configure(upper, to_rnti(0x4607), slot, to_harq_id(0), {}, {}, [this] {
+    return adaptor.configure(upper, slot, ues, [this] {
       // Last resource loan must return the actual dependency entry before releasing its outer slot.
       if (check_pool) {
         EXPECT_TRUE(pool->get());
@@ -121,7 +124,7 @@ TEST(pusch_resource_loan, actual_dependency_entry_survives_provider_and_stack_le
     EXPECT_FALSE(entry.unique());
   }
   entry.reset();
-  notifier.on_sch({});
+  notifier.on_sch(f.make_sch());
   EXPECT_TRUE(f.upper.has_pusch_data_result_been_notified());
   EXPECT_EQ(f.completions, 0U);
   f.expect_busy();
@@ -144,7 +147,7 @@ TEST(pusch_resource_loan, two_consumers_release_dependency_before_slot_on_anothe
   auto                                      second = provider.acquire();
   ASSERT_TRUE(first && second);
   entry.reset();
-  notifier.on_sch({});
+  notifier.on_sch(f.make_sch());
   first.reset();
   f.expect_busy();
   EXPECT_EQ(f.completions, 0U);
@@ -169,7 +172,7 @@ TEST(pusch_resource_loan, rejects_missing_slot_or_dependency_ownership_without_c
   pooled_pusch_resource_provider<pool_type> mismatched(other.pool, entry, owned_notifier);
   EXPECT_FALSE(mismatched.acquire());
   EXPECT_TRUE(entry.unique());
-  owned_notifier.on_sch({});
+  owned_notifier.on_sch(other.make_sch());
   EXPECT_EQ(other.completions, 1U);
   entry.reset();
   EXPECT_FALSE(provider.acquire());
@@ -189,7 +192,7 @@ TEST(pusch_resource_loan, retained_pool_survives_external_owner_release)
   ASSERT_TRUE(retained);
   std::weak_ptr<pool_type> lifetime = f.pool;
   entry.reset();
-  notifier.on_sch({});
+  notifier.on_sch(f.make_sch());
   f.pool.reset();
   EXPECT_FALSE(lifetime.expired());
   EXPECT_TRUE(f.slot_in_use());
@@ -208,7 +211,7 @@ TEST(pusch_resource_loan, repeated_generations_do_not_accumulate_dependency_refe
     pooled_pusch_resource_provider<pool_type> provider(f.pool, entry, notifier);
     auto                                      retained = provider.acquire();
     ASSERT_TRUE(retained);
-    notifier.on_sch({});
+    notifier.on_sch(f.make_sch());
     EXPECT_EQ(f.completions, i);
     entry.reset();
     f.expect_busy();

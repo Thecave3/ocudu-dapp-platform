@@ -58,8 +58,15 @@ namespace {
 class p7_requests_gateway_sink : public fapi::p7_requests_gateway
 {
 public:
-  void send_dl_tti_request(const fapi::dl_tti_request& msg) override { sum += msg.pdus.size(); }
-  void send_ul_tti_request(const fapi::ul_tti_request& msg) override { sum += msg.pdus.size(); }
+  void send_dl_tti_request(const fapi::dl_tti_request& msg) override
+  {
+    sum += msg.pdcch_pdus.size() + msg.pdsch_pdus.size() + msg.ssb_pdus.size() + msg.csi_rs_pdus.size() +
+           msg.prs_pdus.size();
+  }
+  void send_ul_tti_request(const fapi::ul_tti_request& msg) override
+  {
+    sum += msg.prach_pdus.size() + msg.pusch_pdus.size() + msg.pucch_pdus.size() + msg.srs_pdus.size();
+  }
   void send_ul_dci_request(const fapi::ul_dci_request& msg) override { sum += msg.pdus.size(); }
   void send_tx_data_request(const fapi::tx_data_request& msg) override { sum += msg.pdus.size(); }
 

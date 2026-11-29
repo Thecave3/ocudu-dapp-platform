@@ -161,7 +161,7 @@ TEST_F(du_manager_du_rrm_config_update_test, when_slot_control_is_given_then_it_
   ASSERT_TRUE(dependencies.mac.mac_cell.last_cell_recfg_req.has_value());
   const auto& slice_req = dependencies.mac.mac_cell.last_cell_recfg_req->slice_reconf_req;
   ASSERT_TRUE(slice_req.has_value());
-  ASSERT_EQ(slice_req->rrm_policies.size(), 1U);
+  ASSERT_EQ(slice_req->policies_to_modify.size(), 1U);
   ASSERT_TRUE(slice_req->slot_control.has_value());
   EXPECT_EQ(slice_req->slot_control->target.kind, slot_target::kind_t::absolute);
   EXPECT_EQ(slice_req->slot_control->target.sfn, 512U);
