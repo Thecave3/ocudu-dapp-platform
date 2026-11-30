@@ -463,6 +463,12 @@ public:
 
 TEST(e2_tx_queue_sctp_test, the_e2_executor_does_not_stall_on_a_ric_that_does_not_read)
 {
+  const int sctp_probe = ::socket(AF_INET, SOCK_STREAM, IPPROTO_SCTP);
+  if (sctp_probe < 0) {
+    GTEST_SKIP() << "SCTP sockets are unavailable in this kernel (load the sctp module)";
+  }
+  ::close(sctp_probe);
+
   ocudulog::init();
   auto                 broker = create_io_broker(io_broker_type::epoll);
   inline_task_executor rx_executor;
