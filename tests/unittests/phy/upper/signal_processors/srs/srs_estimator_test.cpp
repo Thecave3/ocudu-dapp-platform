@@ -302,21 +302,25 @@ TEST(srs_estimator_test, the_comb_4_sounding_of_the_loopback_cell_is_measured_at
 {
   constexpr unsigned         nof_prb = 106;
   srs_resource_configuration resource;
-  resource.nof_antenna_ports = srs_resource_configuration::one_two_four_enum::one;
-  resource.nof_symbols       = srs_nof_symbols::n1;
-  resource.start_symbol      = 13;
-  resource.sequence_id       = 1;
-  resource.bandwidth_index   = 0;
-  resource.comb_size         = tx_comb_size::n4;
-  resource.comb_offset       = 0;
-  resource.cyclic_shift      = 0;
-  resource.freq_position     = 0;
-  resource.freq_shift        = 0;
-  resource.freq_hopping      = 0;
-  resource.hopping           = srs_group_or_sequence_hopping::neither;
-  resource.periodicity       = srs_resource_configuration::periodicity_and_offset{0, 0};
-  for (unsigned c = 0; c != 64 && get_srs_information(resource, 0).sequence_length != 288; ++c) {
+  resource.nof_antenna_ports   = srs_resource_configuration::one_two_four_enum::one;
+  resource.nof_symbols         = srs_nof_symbols::n1;
+  resource.start_symbol        = 13;
+  resource.sequence_id         = 1;
+  resource.bandwidth_index     = 0;
+  resource.comb_size           = tx_comb_size::n4;
+  resource.comb_offset         = 0;
+  resource.cyclic_shift        = 0;
+  resource.freq_position       = 0;
+  resource.freq_shift          = 0;
+  resource.freq_hopping        = 0;
+  resource.hopping             = srs_group_or_sequence_hopping::neither;
+  resource.periodicity         = srs_resource_configuration::periodicity_and_offset{0, 0};
+  resource.configuration_index = 0;
+  for (unsigned c = 0; c != 64; ++c) {
     resource.configuration_index = c;
+    if (get_srs_information(resource, 0).sequence_length == 288) {
+      break;
+    }
   }
   srs_estimator_configuration config;
   config.slot                = slot_point(to_numerology_value(scs), 0);

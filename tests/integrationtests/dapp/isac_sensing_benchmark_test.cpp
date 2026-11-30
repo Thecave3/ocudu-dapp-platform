@@ -198,7 +198,7 @@ public:
       }
       grid->get_writer().put(antenna, 13, info.mapping_initial_subcarrier, info.comb_size, received);
     }
-    srs_config.slot                   = slot_point(to_numerology_value(scs), 100 + index, 19);
+    srs_config.slot                   = slot_point(to_numerology_value(scs), (100 + index) % NOF_SFNS, 19);
     const srs_estimator_result result = estimator->estimate(grid->get_reader(), srs_config);
     router->publish_srs_isac({0, 0, 0}, grid->get_reader(), srs_config, result);
   }
@@ -228,7 +228,7 @@ public:
     plan.assign(nof_symbols * nof_prbs, OCUDU_DAPP_UL_USE_PLANNED_EMPTY_V1);
     router->publish_spectrum({0, 0, 0},
                              grid->get_reader(),
-                             slot_point(to_numerology_value(scs), 300 + index, 9),
+                             slot_point(to_numerology_value(scs), (300 + index) % NOF_SFNS, 9),
                              {plan, nof_symbols, nof_prbs, true});
   }
 
