@@ -305,16 +305,14 @@ if (ENABLE_E3)
   endif ()
 endif ()
 
-find_program(FLATC_EXECUTABLE flatc)
-find_path(FLATBUFFERS_INCLUDE_DIR flatbuffers/verifier.h)
-if (FLATC_EXECUTABLE AND FLATBUFFERS_INCLUDE_DIR)
+if (ENABLE_SCHEDTRACE)
   set(CLASS_C_SCHEMA ${PROJECT_SOURCE_DIR}/schemas/dapp/class-c-publication-v1.fbs)
   set(CLASS_C_GENERATED_DIR ${CMAKE_CURRENT_BINARY_DIR}/generated)
   set(CLASS_C_GENERATED_HEADER ${CLASS_C_GENERATED_DIR}/class-c-publication-v1_generated.h)
   add_custom_command(
     OUTPUT ${CLASS_C_GENERATED_HEADER}
     COMMAND ${CMAKE_COMMAND} -E make_directory ${CLASS_C_GENERATED_DIR}
-    COMMAND ${FLATC_EXECUTABLE} --cpp --scoped-enums -o ${CLASS_C_GENERATED_DIR} ${CLASS_C_SCHEMA}
+    COMMAND $<TARGET_FILE:flatc> --cpp --scoped-enums -o ${CLASS_C_GENERATED_DIR} ${CLASS_C_SCHEMA}
     DEPENDS ${CLASS_C_SCHEMA}
     COMMENT "Validating OCUDU Class-C publication FlatBuffers schema")
   add_custom_target(ocudu_dapp_class_c_schema DEPENDS ${CLASS_C_GENERATED_HEADER})
@@ -322,10 +320,31 @@ if (FLATC_EXECUTABLE AND FLATBUFFERS_INCLUDE_DIR)
   target_sources(ocudu_dapp_runtime PRIVATE
     ipc/class_c_metadata.cpp
     ipc/class_c_publication_encoder.cpp)
-  target_include_directories(ocudu_dapp_runtime PRIVATE ${CLASS_C_GENERATED_DIR} ${FLATBUFFERS_INCLUDE_DIR})
+  target_include_directories(ocudu_dapp_runtime PRIVATE ${CLASS_C_GENERATED_DIR})
+  target_link_libraries(ocudu_dapp_runtime PRIVATE flatbuffers)
 else ()
-  target_sources(ocudu_dapp_runtime PRIVATE ipc/class_c_publication_encoder_unavailable.cpp)
-  message(WARNING "flatc or FlatBuffers headers not found; OCUDU Class-C metadata validation is unavailable")
+  find_program(FLATC_EXECUTABLE flatc)
+  find_path(FLATBUFFERS_INCLUDE_DIR flatbuffers/verifier.h)
+  if (FLATC_EXECUTABLE AND FLATBUFFERS_INCLUDE_DIR)
+    set(CLASS_C_SCHEMA ${PROJECT_SOURCE_DIR}/schemas/dapp/class-c-publication-v1.fbs)
+    set(CLASS_C_GENERATED_DIR ${CMAKE_CURRENT_BINARY_DIR}/generated)
+    set(CLASS_C_GENERATED_HEADER ${CLASS_C_GENERATED_DIR}/class-c-publication-v1_generated.h)
+    add_custom_command(
+      OUTPUT ${CLASS_C_GENERATED_HEADER}
+      COMMAND ${CMAKE_COMMAND} -E make_directory ${CLASS_C_GENERATED_DIR}
+      COMMAND ${FLATC_EXECUTABLE} --cpp --scoped-enums -o ${CLASS_C_GENERATED_DIR} ${CLASS_C_SCHEMA}
+      DEPENDS ${CLASS_C_SCHEMA}
+      COMMENT "Validating OCUDU Class-C publication FlatBuffers schema")
+    add_custom_target(ocudu_dapp_class_c_schema DEPENDS ${CLASS_C_GENERATED_HEADER})
+    add_dependencies(ocudu_dapp_runtime ocudu_dapp_class_c_schema)
+    target_sources(ocudu_dapp_runtime PRIVATE
+      ipc/class_c_metadata.cpp
+      ipc/class_c_publication_encoder.cpp)
+    target_include_directories(ocudu_dapp_runtime PRIVATE ${CLASS_C_GENERATED_DIR} ${FLATBUFFERS_INCLUDE_DIR})
+  else ()
+    target_sources(ocudu_dapp_runtime PRIVATE ipc/class_c_publication_encoder_unavailable.cpp)
+    message(WARNING "flatc or FlatBuffers headers not found; OCUDU Class-C metadata validation is unavailable")
+  endif ()
 endif ()
 
 if (ENABLE_EXPORT)

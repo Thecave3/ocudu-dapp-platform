@@ -274,7 +274,11 @@ if (OCUDU_DAPP_CLASS_C_METADATA)
   target_sources(dapp_runtime_test PRIVATE
     class_c_metadata_test.cpp
     class_c_publication_encoder_test.cpp)
+  add_dependencies(dapp_runtime_test ocudu_dapp_class_c_schema)
   target_include_directories(dapp_runtime_test PRIVATE ${PROJECT_BINARY_DIR}/lib/dapp/generated)
+  if (ENABLE_SCHEDTRACE)
+    target_link_libraries(dapp_runtime_test flatbuffers)
+  endif ()
 endif ()
 target_link_libraries(dapp_runtime_test
   ocudu_dapp_runtime

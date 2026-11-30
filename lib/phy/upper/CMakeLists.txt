@@ -25,25 +25,38 @@ if(ENABLE_DAPP)
 endif()
 
 # ZMQ / OCDG upper-PHY diagnostics.
-find_program(OCUDU_FLATC_EXECUTABLE flatc)
-find_path(OCUDU_FLATBUFFERS_INCLUDE_DIR flatbuffers/flatbuffers.h)
-find_library(OCUDU_FLATBUFFERS_LIBRARY flatbuffers)
-if(NOT OCUDU_FLATC_EXECUTABLE OR NOT OCUDU_FLATBUFFERS_INCLUDE_DIR)
-    message(FATAL_ERROR "FlatBuffers flatc and headers are required for ZMQ diagnostics.")
-endif()
 set(OCUDU_ZMQ_DIAG_FLATBUFFERS_GENERATED_DIR ${CMAKE_CURRENT_BINARY_DIR}/diagnostics/generated)
 set(OCUDU_ZMQ_DIAG_FLATBUFFERS_GENERATED_HEADER
         ${OCUDU_ZMQ_DIAG_FLATBUFFERS_GENERATED_DIR}/zmq_diag_generated.h)
-add_custom_command(
-        OUTPUT ${OCUDU_ZMQ_DIAG_FLATBUFFERS_GENERATED_HEADER}
-        COMMAND ${CMAKE_COMMAND} -E make_directory ${OCUDU_ZMQ_DIAG_FLATBUFFERS_GENERATED_DIR}
-        COMMAND ${OCUDU_FLATC_EXECUTABLE}
-                --cpp
-                --scoped-enums
-                -o ${OCUDU_ZMQ_DIAG_FLATBUFFERS_GENERATED_DIR}
-                ${CMAKE_CURRENT_SOURCE_DIR}/diagnostics/zmq_diag.fbs
-        DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/diagnostics/zmq_diag.fbs
-        COMMENT "Generating FlatBuffers bindings for ZMQ diagnostics")
+if(ENABLE_SCHEDTRACE)
+    add_custom_command(
+            OUTPUT ${OCUDU_ZMQ_DIAG_FLATBUFFERS_GENERATED_HEADER}
+            COMMAND ${CMAKE_COMMAND} -E make_directory ${OCUDU_ZMQ_DIAG_FLATBUFFERS_GENERATED_DIR}
+            COMMAND $<TARGET_FILE:flatc>
+                    --cpp
+                    --scoped-enums
+                    -o ${OCUDU_ZMQ_DIAG_FLATBUFFERS_GENERATED_DIR}
+                    ${CMAKE_CURRENT_SOURCE_DIR}/diagnostics/zmq_diag.fbs
+            DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/diagnostics/zmq_diag.fbs
+            COMMENT "Generating FlatBuffers bindings for ZMQ diagnostics")
+else()
+    find_program(OCUDU_FLATC_EXECUTABLE flatc)
+    find_path(OCUDU_FLATBUFFERS_INCLUDE_DIR flatbuffers/flatbuffers.h)
+    find_library(OCUDU_FLATBUFFERS_LIBRARY flatbuffers)
+    if(NOT OCUDU_FLATC_EXECUTABLE OR NOT OCUDU_FLATBUFFERS_INCLUDE_DIR)
+        message(FATAL_ERROR "FlatBuffers flatc and headers are required for ZMQ diagnostics.")
+    endif()
+    add_custom_command(
+            OUTPUT ${OCUDU_ZMQ_DIAG_FLATBUFFERS_GENERATED_HEADER}
+            COMMAND ${CMAKE_COMMAND} -E make_directory ${OCUDU_ZMQ_DIAG_FLATBUFFERS_GENERATED_DIR}
+            COMMAND ${OCUDU_FLATC_EXECUTABLE}
+                    --cpp
+                    --scoped-enums
+                    -o ${OCUDU_ZMQ_DIAG_FLATBUFFERS_GENERATED_DIR}
+                    ${CMAKE_CURRENT_SOURCE_DIR}/diagnostics/zmq_diag.fbs
+            DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/diagnostics/zmq_diag.fbs
+            COMMENT "Generating FlatBuffers bindings for ZMQ diagnostics")
+endif()
 add_custom_target(ocudu_zmq_diag_flatbuffers_generated
         DEPENDS ${OCUDU_ZMQ_DIAG_FLATBUFFERS_GENERATED_HEADER})
 
@@ -111,12 +124,17 @@ if(ZEROMQ_FOUND AND ENABLE_ZEROMQ)
     target_link_libraries(ocudu_upper_phy ${ZEROMQ_LIBRARIES})
 endif()
 add_dependencies(ocudu_upper_phy ocudu_zmq_diag_flatbuffers_generated)
-target_include_directories(ocudu_upper_phy
-        PUBLIC
-        ${OCUDU_ZMQ_DIAG_FLATBUFFERS_GENERATED_DIR}
-        ${OCUDU_FLATBUFFERS_INCLUDE_DIR})
-if(OCUDU_FLATBUFFERS_LIBRARY)
-    target_link_libraries(ocudu_upper_phy ${OCUDU_FLATBUFFERS_LIBRARY})
+if(ENABLE_SCHEDTRACE)
+    target_include_directories(ocudu_upper_phy PUBLIC ${OCUDU_ZMQ_DIAG_FLATBUFFERS_GENERATED_DIR})
+    target_link_libraries(ocudu_upper_phy flatbuffers)
+else()
+    target_include_directories(ocudu_upper_phy
+            PUBLIC
+            ${OCUDU_ZMQ_DIAG_FLATBUFFERS_GENERATED_DIR}
+            ${OCUDU_FLATBUFFERS_INCLUDE_DIR})
+    if(OCUDU_FLATBUFFERS_LIBRARY)
+        target_link_libraries(ocudu_upper_phy ${OCUDU_FLATBUFFERS_LIBRARY})
+    endif()
 endif()
 target_link_libraries(ocudu_upper_phy ${CMAKE_DL_LIBS})
 
