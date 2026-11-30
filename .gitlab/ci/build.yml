@@ -70,11 +70,12 @@ variables:
     UBSAN_OPTIONS: "print_stacktrace=1"
   before_script:
     - |
-      if command -v apt-get >/dev/null 2>&1 && { ! command -v autoreconf >/dev/null 2>&1 || ! command -v flatc >/dev/null 2>&1 || ! command -v protoc >/dev/null 2>&1; }; then
+      if command -v apt-get >/dev/null 2>&1 && { ! command -v autoreconf >/dev/null 2>&1 || ! command -v flatc >/dev/null 2>&1 || ! command -v protoc >/dev/null 2>&1 || ! python3 -c "import jsonschema" >/dev/null 2>&1; }; then
         apt-get update && apt-get install -y --no-install-recommends \
           patch autoconf automake libtool bison flex \
           flatbuffers-compiler libflatbuffers-dev \
-          libprotobuf-dev protobuf-compiler libmbedtls-dev
+          libprotobuf-dev protobuf-compiler libmbedtls-dev \
+          python3-jsonschema python3-numpy
       fi
     - !reference [.build_and_unit_template, before_script]
   script:
@@ -436,6 +437,7 @@ variables:
       apt-get install -y --no-install-recommends
       ccache ninja-build lld patch autoconf automake libtool bison flex
       flatbuffers-compiler libflatbuffers-dev libprotobuf-dev protobuf-compiler libmbedtls-dev
+      python3-jsonschema python3-numpy
     - cp ${CI_PROJECT_DIR}/docker/scripts/builder.sh ${CI_PROJECT_DIR}/docker/scripts/dependency_runtime_paths.sh ${CI_PROJECT_DIR}/.gitlab/ci/builders/add_junit_properties.py /usr/local/bin/ && chmod +x /usr/local/bin/builder.sh /usr/local/bin/add_junit_properties.py
     - |
       command -v curl >/dev/null 2>&1 || { apt-get update && apt-get install -y --no-install-recommends ca-certificates curl; }

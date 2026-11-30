@@ -548,11 +548,11 @@ TEST_F(e2sm_kpm_labels_test, a_label_is_admitted_only_where_it_is_served)
       meas_label_s mixed     = slice_label(embb);
       mixed.no_label_present = true;
       EXPECT_FALSE(admits(name, mixed, level)) << name;
-      meas_label_s qfi;
+      meas_label_s qfi{};
       qfi.qfi_present = true;
       qfi.qfi         = 1;
       EXPECT_FALSE(admits(name, qfi, level)) << name;
-      meas_label_s sum;
+      meas_label_s sum{};
       sum.sum_present = true;
       EXPECT_FALSE(admits(name, sum, level)) << name;
       EXPECT_FALSE(admits(name, bin_label(1), level)) << name;
@@ -1002,7 +1002,7 @@ TEST_F(e2sm_kpm_labels_core_test, a_label_that_is_not_served_is_refused)
   format1.granul_period = 100;
   meas_info_item_s item;
   item.meas_type.set_meas_name().from_string("DRB.PdcpSduVolumeDL");
-  meas_label_s qfi;
+  meas_label_s qfi{};
   qfi.qfi_present      = true;
   qfi.qfi              = 1;
   item.label_info_list = labels_of({slice_label(embb), qfi});
