@@ -128,6 +128,7 @@ public:
                      const std::optional<asn1::e2sm::cgi_c>       cell_global_id,
                      std::vector<asn1::e2sm::meas_record_item_c>& items) override;
 
+  using e2sm_kpm_meas_provider::start_stream;
   bool start_stream(uint64_t stream_id, e2sm_kpm_metric_level_enum level, span<const std::string> meas_names) override;
   void stop_stream(uint64_t stream_id) override;
   void begin_collection(uint64_t stream_id) override;

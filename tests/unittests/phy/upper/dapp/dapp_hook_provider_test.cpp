@@ -93,6 +93,7 @@ public:
 class estimator_factory_spy final : public srs_estimator_factory
 {
 public:
+  using srs_estimator_factory::create;
   std::unique_ptr<srs_estimator> create() override
   {
     auto result    = std::make_unique<estimator_spy>();

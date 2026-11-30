@@ -1118,6 +1118,7 @@ public:
   }
 
   // The logging create(logger) of the base class wraps the processors made here.
+  using pucch_processor_factory::create;
   std::unique_ptr<pucch_processor> create() override
   {
     std::unique_ptr<pucch_processor> processor = fallback->create();

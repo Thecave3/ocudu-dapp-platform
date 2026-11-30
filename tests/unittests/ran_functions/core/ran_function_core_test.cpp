@@ -502,6 +502,7 @@ namespace {
 class test_region_pool final : public e3_region_pool
 {
 public:
+  using e3_region_pool::create_region;
   std::shared_ptr<e3_shared_region> create_region(uint64_t row_payload_bytes, std::string& detail) noexcept override
   {
     e3_shared_region_config config;

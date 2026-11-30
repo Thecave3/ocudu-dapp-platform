@@ -20,6 +20,9 @@ class e2sm_kpm_impl : public e2sm_interface
 public:
   e2sm_kpm_impl(ocudulog::basic_logger& logger_, e2sm_handler& e2sm_packer_, e2sm_kpm_meas_provider& du_meas_provider_);
 
+  using e2sm_interface::action_supported;
+  using e2sm_interface::get_e2sm_report_service;
+
   e2sm_handler& get_e2sm_packer() override;
 
   bool action_supported(const asn1::e2ap::ric_action_to_be_setup_item_s& ric_action) override;

@@ -405,6 +405,8 @@ public:
     decoder_factory->warmup();
   }
 
+  using pusch_processor_factory::create;
+
   std::unique_ptr<pusch_processor> create() override
   {
     pusch_processor_impl::configuration config;
@@ -449,6 +451,8 @@ public:
     ocudu_assert(regular_factory, "Invalid PUSCH factory.");
     ocudu_assert(uci_factory, "Invalid PUSCH factory for UCI.");
   }
+
+  using pusch_processor_factory::create;
 
   std::unique_ptr<pusch_processor> create() override
   {

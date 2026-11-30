@@ -183,6 +183,7 @@ private:
 class fallback_factory final : public prach_detector_factory
 {
 public:
+  using prach_detector_factory::create;
   std::unique_ptr<prach_detector>           create() override { return std::make_unique<fallback_detector>(calls); }
   std::unique_ptr<prach_detector_validator> create_validator() override { return nullptr; }
 

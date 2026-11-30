@@ -399,6 +399,7 @@ public:
 class process_srs_factory final : public srs_estimator_factory
 {
 public:
+  using srs_estimator_factory::create;
   std::unique_ptr<srs_estimator> create() override { return std::make_unique<process_srs_estimator>(); }
   std::unique_ptr<srs_estimator_configuration_validator> create_validator() override
   {

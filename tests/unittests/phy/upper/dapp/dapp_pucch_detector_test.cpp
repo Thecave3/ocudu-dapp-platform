@@ -195,6 +195,7 @@ private:
 class fallback_factory final : public pucch_processor_factory
 {
 public:
+  using pucch_processor_factory::create;
   std::unique_ptr<pucch_processor>     create() override { return std::make_unique<fallback_processor>(calls); }
   std::unique_ptr<pucch_pdu_validator> create_validator() override { return nullptr; }
 

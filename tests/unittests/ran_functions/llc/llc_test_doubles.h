@@ -32,6 +32,8 @@ public:
     reading = clock;
     return true;
   }
+  using slot_cell_control::subscribe_snapshot;
+  using slot_cell_control::unsubscribe_snapshot;
   void     subscribe_snapshot() noexcept override {}
   void     unsubscribe_snapshot() noexcept override {}
   bool     read_snapshot(slot_snapshot&) const noexcept override { return false; }

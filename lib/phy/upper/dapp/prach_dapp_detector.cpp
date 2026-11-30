@@ -1153,6 +1153,7 @@ public:
   }
 
   // The logging create(logger, log_all_opportunities) of the base class wraps the detectors made here.
+  using prach_detector_factory::create;
   std::unique_ptr<prach_detector> create() override
   {
     std::unique_ptr<prach_detector> detector = fallback->create();

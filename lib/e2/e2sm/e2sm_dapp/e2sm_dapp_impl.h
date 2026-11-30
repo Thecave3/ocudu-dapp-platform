@@ -36,6 +36,8 @@ public:
   ~e2sm_dapp_impl() override;
 
   // e2sm_interface.
+  using e2sm_interface::action_supported;
+  using e2sm_interface::get_e2sm_report_service;
   e2sm_handler& get_e2sm_packer() override;
   bool          action_supported(const asn1::e2ap::ric_action_to_be_setup_item_s& ric_action) override;
   std::unique_ptr<e2sm_report_service> get_e2sm_report_service(const byte_buffer& action_definition) override;

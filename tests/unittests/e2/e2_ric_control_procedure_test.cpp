@@ -996,6 +996,9 @@ class call_process_serving_e2sm final : public e2sm_interface
 public:
   explicit call_process_serving_e2sm(e2sm_interface& inner_) : inner(inner_) {}
 
+  using e2sm_interface::action_supported;
+  using e2sm_interface::get_e2sm_report_service;
+
   e2sm_handler& get_e2sm_packer() override { return inner.get_e2sm_packer(); }
   bool          action_supported(const asn1::e2ap::ric_action_to_be_setup_item_s& ric_action) override
   {

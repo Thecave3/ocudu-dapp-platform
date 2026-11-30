@@ -51,16 +51,21 @@ public:
     return !claim->empty();
   }
 
+  using upper_phy_dapp_publication_target::publish;
+
   void publish(const ocudu_dapp_spectrum_input_v1& input) noexcept override
   {
-    publish(input, input.uplink_resource_grid);
+    publish_tensor(input, input.uplink_resource_grid);
   }
 
-  void publish(const ocudu_dapp_srs_isac_input_v1& input) noexcept override { publish(input, input.channel_estimates); }
+  void publish(const ocudu_dapp_srs_isac_input_v1& input) noexcept override
+  {
+    publish_tensor(input, input.channel_estimates);
+  }
 
 private:
   template <typename Input>
-  void publish(const Input& input, const ocudu_dapp_tensor_view_v1& tensor) noexcept
+  void publish_tensor(const Input& input, const ocudu_dapp_tensor_view_v1& tensor) noexcept
   {
     // Every publish consumes the claim made for it, also one that returns early.
     const std::optional<dapp::e3::portable_publication_claim> taken = std::exchange(claim, std::nullopt);

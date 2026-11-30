@@ -32,6 +32,8 @@ public:
   uint32_t interface_id() const noexcept override { return id; }
   bool     active() const noexcept override { return enabled; }
 
+  using upper_phy_dapp_publication_target::publish;
+
   void publish(const ocudu_dapp_spectrum_input_v1& input) noexcept override
   {
     ++publications;
@@ -145,6 +147,7 @@ class counting_srs_reader final : public resource_grid_reader_spy
 public:
   counting_srs_reader() : resource_grid_reader_spy(1, 14, 275) {}
 
+  using resource_grid_reader::get;
   void get(span<cf_t> output, unsigned port, unsigned symbol, unsigned first_subcarrier, unsigned stride) const override
   {
     ++get_calls;
@@ -159,6 +162,7 @@ class throwing_reader final : public resource_grid_reader_spy
 public:
   throwing_reader() : resource_grid_reader_spy(1, 14, 275) {}
 
+  using resource_grid_reader::get;
   void get(span<cf_t>, unsigned, unsigned, unsigned, unsigned) const override
   {
     throw std::runtime_error("test grid failure");
