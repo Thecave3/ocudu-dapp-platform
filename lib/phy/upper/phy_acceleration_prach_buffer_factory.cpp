@@ -59,17 +59,31 @@ bool mode_uses_managed_prach_buffer(int device_id)
   }
   return should_use_managed_prach_buffer_auto(device_id);
 }
+bool resolve_use_managed_prach_buffer(phy_acceleration_resource_grid_memory_mode memory_mode, int device_id)
+{
+  switch (memory_mode) {
+    case phy_acceleration_resource_grid_memory_mode::managed:
+      return true;
+    case phy_acceleration_resource_grid_memory_mode::pinned:
+      return false;
+    case phy_acceleration_resource_grid_memory_mode::auto_select:
+      return mode_uses_managed_prach_buffer(device_id);
+  }
+  return mode_uses_managed_prach_buffer(device_id);
+}
 #endif
 
 } // namespace
 
-std::unique_ptr<prach_buffer> ocudu::create_phy_acceleration_prach_buffer_long(unsigned max_nof_ports,
-                                                                               unsigned max_nof_fd_occasions,
-                                                                               bool     enable_accelerated_buffer,
-                                                                               int      nvcuda_device_id)
+std::unique_ptr<prach_buffer>
+ocudu::create_phy_acceleration_prach_buffer_long(unsigned                                   max_nof_ports,
+                                                 unsigned                                   max_nof_fd_occasions,
+                                                 bool                                       enable_accelerated_buffer,
+                                                 int                                        nvcuda_device_id,
+                                                 phy_acceleration_resource_grid_memory_mode memory_mode)
 {
 #ifdef ENABLE_CUDA
-  if (enable_accelerated_buffer && mode_uses_managed_prach_buffer(nvcuda_device_id)) {
+  if (enable_accelerated_buffer && resolve_use_managed_prach_buffer(memory_mode, nvcuda_device_id)) {
     auto buffer = std::make_unique<cuda_visible_prach_buffer>(max_nof_ports,
                                                               1,
                                                               max_nof_fd_occasions,
@@ -83,19 +97,22 @@ std::unique_ptr<prach_buffer> ocudu::create_phy_acceleration_prach_buffer_long(u
 #else
   (void)enable_accelerated_buffer;
   (void)nvcuda_device_id;
+  (void)memory_mode;
 #endif
 
   return create_prach_buffer_long(max_nof_ports, max_nof_fd_occasions);
 }
 
-std::unique_ptr<prach_buffer> ocudu::create_phy_acceleration_prach_buffer_short(unsigned max_nof_ports,
-                                                                                unsigned max_nof_td_occasions,
-                                                                                unsigned max_nof_fd_occasions,
-                                                                                bool     enable_accelerated_buffer,
-                                                                                int      nvcuda_device_id)
+std::unique_ptr<prach_buffer>
+ocudu::create_phy_acceleration_prach_buffer_short(unsigned                                   max_nof_ports,
+                                                  unsigned                                   max_nof_td_occasions,
+                                                  unsigned                                   max_nof_fd_occasions,
+                                                  bool                                       enable_accelerated_buffer,
+                                                  int                                        nvcuda_device_id,
+                                                  phy_acceleration_resource_grid_memory_mode memory_mode)
 {
 #ifdef ENABLE_CUDA
-  if (enable_accelerated_buffer && mode_uses_managed_prach_buffer(nvcuda_device_id)) {
+  if (enable_accelerated_buffer && resolve_use_managed_prach_buffer(memory_mode, nvcuda_device_id)) {
     auto buffer = std::make_unique<cuda_visible_prach_buffer>(max_nof_ports,
                                                               max_nof_td_occasions,
                                                               max_nof_fd_occasions,
@@ -109,6 +126,7 @@ std::unique_ptr<prach_buffer> ocudu::create_phy_acceleration_prach_buffer_short(
 #else
   (void)enable_accelerated_buffer;
   (void)nvcuda_device_id;
+  (void)memory_mode;
 #endif
 
   return create_prach_buffer_short(max_nof_ports, max_nof_td_occasions, max_nof_fd_occasions);

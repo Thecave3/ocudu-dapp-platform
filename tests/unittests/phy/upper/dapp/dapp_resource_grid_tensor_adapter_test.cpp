@@ -313,8 +313,8 @@ TEST(dapp_resource_grid_tensor_adapter, real_cuda_visible_grid_stages_owned_snap
     }
   }
 
-  // 2. Pinned placement (discrete PCIe): host tensor view borrows the pinned buffer zero-copy, while
-  //    accelerator-device lease cleanly reports unsupported (never exposes a live host pointer as device memory).
+  // 2. Pinned placement (discrete PCIe): host tensor view borrows the pinned buffer zero-copy, and
+  //    accelerator-device lease stages an owned cudaMalloc snapshot via H2D DMA (never exposes the host pointer).
   {
     auto pinned_factory =
         create_phy_acceleration_resource_grid_factory(fallback,
@@ -345,7 +345,27 @@ TEST(dapp_resource_grid_tensor_adapter, real_cuda_visible_grid_stages_owned_snap
     ASSERT_TRUE(stream.valid);
     auto lease           = valid_accelerator_lease(stream.handle());
     lease.device_ordinal = 0;
-    EXPECT_EQ(make_accelerator_resource_grid_tensor(reader, lease).status, OCUDU_DAPP_UNSUPPORTED_V1);
+    auto dev_result      = make_accelerator_resource_grid_tensor(reader, lease);
+    ASSERT_TRUE(dev_result) << "pinned device status=" << dev_result.status;
+    EXPECT_EQ(validate_tensor_view(dev_result.tensor), validation_error::none);
+    EXPECT_EQ(dev_result.tensor.domain, OCUDU_DAPP_MEM_ACCELERATOR_DEVICE_V1);
+    EXPECT_EQ(dev_result.tensor.backend_id, OCUDU_DAPP_BACKEND_CUDA_V1);
+    EXPECT_NE(dev_result.tensor.native_handle, 0U);
+    EXPECT_NE(dev_result.tensor.native_handle, host_result.tensor.native_handle);
+    EXPECT_NE(dev_result.tensor.ready_token, 0U);
+
+    std::vector<cbf16_t> readback(nof_ports * nof_symbols * nof_subc);
+    ASSERT_EQ(cudaMemcpyAsync(readback.data(),
+                              reinterpret_cast<const void*>(dev_result.tensor.native_handle),
+                              readback.size() * sizeof(cbf16_t),
+                              cudaMemcpyDeviceToHost,
+                              static_cast<cudaStream_t>(stream.handle())),
+              cudaSuccess);
+    EXPECT_TRUE(finish_accelerator_resource_grid_read(reader, stream.handle()));
+    ASSERT_EQ(cudaStreamSynchronize(static_cast<cudaStream_t>(stream.handle())), cudaSuccess);
+    for (unsigned sc = 0; sc != nof_subc; ++sc) {
+      EXPECT_EQ(readback[row_offset + sc], pattern[sc]) << "pinned device readback sc=" << sc;
+    }
   }
 }
 #endif

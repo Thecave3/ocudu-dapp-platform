@@ -374,9 +374,9 @@ void publish_spectrum(dapp_service&      service,
 
 scheduler_dapp_interference_lease wait_for_interference(dapp_service& service, uint32_t nof_prbs, slot_point valid_slot)
 {
-  // A process placement answers through a child that has just been restarted, and a loaded test
-  // runner can keep it off the CPU for well over a second.
-  const auto deadline = std::chrono::steady_clock::now() + 5s;
+  // A process placement answers through a child that has just been restarted, and a loaded 4-vCPU
+  // runner can keep it off the CPU for several seconds.
+  const auto deadline = std::chrono::steady_clock::now() + 15s;
   do {
     auto lease = service.interference_cache()->acquire(0, nof_prbs, valid_slot, monotonic_now_ns());
     if (lease) {

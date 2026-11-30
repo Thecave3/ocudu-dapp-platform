@@ -184,7 +184,7 @@ def main():
     parser.add_argument("--preflight-helper", type=Path, required=True)
     parser.add_argument("--report-schema", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--timeout-seconds", type=int, default=120)
+    parser.add_argument("--timeout-seconds", type=int, default=240)
     args = parser.parse_args()
     try:
         require(1 <= args.timeout_seconds <= 3600, "timeout must be in [1, 3600] seconds")

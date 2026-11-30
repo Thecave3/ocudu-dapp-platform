@@ -889,10 +889,11 @@ create_ul_processor_factory(const upper_phy_factory_configuration& config,
                                            resolved_srs_acceleration_mode,
                                            use_srs_acceleration ? "CUDA" : "host");
 
-  // Create SRS estimator pool factory if more than one thread is used.
-  if (dependencies.executors.srs_executor.max_concurrency > 1) {
-    srs_factory =
-        create_srs_estimator_pool(std::move(srs_factory), dependencies.executors.srs_executor.max_concurrency);
+  // Create SRS estimator pool factory if more than one thread is used, or when dApp hooks limit the number of
+  // decorated SRS lanes so multi-cell DUs on low-core hosts share the single decorated lane instead of exhausting it.
+  if (dependencies.executors.srs_executor.max_concurrency > 1 || dependencies.dapp_hooks != nullptr) {
+    srs_factory = create_srs_estimator_pool(std::move(srs_factory),
+                                            std::max(1U, dependencies.executors.srs_executor.max_concurrency));
     report_fatal_error_if_not(srs_factory, "Invalid SRS estimator pool factory.");
   }
 

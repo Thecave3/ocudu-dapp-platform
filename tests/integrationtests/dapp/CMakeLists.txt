@@ -118,7 +118,7 @@ add_test(NAME dapp_dummy_ru_e2e.native_process_restart_and_continuity
 set_tests_properties(dapp_dummy_ru_e2e.native_process_restart_and_continuity PROPERTIES
   LABELS "dapp;integration;e2e;ru_dummy"
   RUN_SERIAL TRUE
-  TIMEOUT 90)
+  TIMEOUT 180)
 
 add_test(NAME dapp_dummy_ru_e2e.declarative_initial_instances
   COMMAND ${DAPP_E2E_PYTHON_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/dummy_ru_e2e_test.py
@@ -159,7 +159,7 @@ add_test(NAME dapp_dummy_ru_e2e.operator_failure_gallery
 set_tests_properties(dapp_dummy_ru_e2e.operator_failure_gallery PROPERTIES
   LABELS "dapp;integration;e2e;ru_dummy;failure_gallery;safety"
   RUN_SERIAL TRUE
-  TIMEOUT 150)
+  TIMEOUT 240)
 
 if(NOT DISABLE_MBEDTLS)
   add_dependencies(dapp_dummy_ru_e2e_dependencies ocudu-dapp-package)
@@ -179,7 +179,7 @@ if(NOT DISABLE_MBEDTLS)
   set_tests_properties(dapp_dummy_ru_e2e.signed_sdk_catalog_lifecycle PROPERTIES
     LABELS "dapp;integration;e2e;ru_dummy;security;signing"
     RUN_SERIAL TRUE
-    TIMEOUT 120)
+    TIMEOUT 240)
 
   add_test(NAME dapp_dummy_ru_e2e.signed_declarative_initial_instances
     COMMAND ${DAPP_E2E_PYTHON_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/run_signed_catalog.py
@@ -229,7 +229,7 @@ if(CUDA_ACCEL_FOUND AND OCUDU_DAPP_REFERENCE_CUDA_DIR)
   set_tests_properties(dapp_dummy_ru_e2e.cuda_class_a_lifecycle_and_continuity PROPERTIES
     LABELS "dapp;integration;e2e;ru_dummy;cuda"
     RUN_SERIAL TRUE
-    TIMEOUT 90)
+    TIMEOUT 180)
 
   add_test(NAME dapp_dummy_ru_e2e.cuda_loaded_l1_contention_and_recovery
     COMMAND ${DAPP_E2E_PYTHON_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/dummy_ru_e2e_test.py

@@ -41,9 +41,11 @@ std::unique_ptr<prach_buffer> create_test_buffer(const test_case& test)
 std::unique_ptr<prach_buffer> create_device_test_buffer(const test_case& test)
 {
   if (is_long_preamble(test.format)) {
-    return create_phy_acceleration_prach_buffer_long(test.nof_rx_ports, 1, true);
+    return create_phy_acceleration_prach_buffer_long(
+        test.nof_rx_ports, 1, true, 0, phy_acceleration_resource_grid_memory_mode::managed);
   }
-  return create_phy_acceleration_prach_buffer_short(test.nof_rx_ports, 1, 1, true);
+  return create_phy_acceleration_prach_buffer_short(
+      test.nof_rx_ports, 1, 1, true, 0, phy_acceleration_resource_grid_memory_mode::managed);
 }
 
 void fill_detectable_preamble(prach_buffer& buffer, const test_case& test)

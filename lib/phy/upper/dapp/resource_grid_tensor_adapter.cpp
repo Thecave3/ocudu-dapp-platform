@@ -93,15 +93,13 @@ ocudu::dapp::make_accelerator_resource_grid_tensor(const resource_grid_reader&  
       lease.completion_token == 0 || !grid_byte_size(reader, byte_size)) {
     return {OCUDU_DAPP_INVALID_INPUT_V1, {}};
   }
-  if (!reader.supports_device_grid_reading()) {
-    return {OCUDU_DAPP_UNSUPPORTED_V1, {}};
-  }
   // Class-C may only read an owned cudaMalloc snapshot. Falling through to the
   // live managed UL VA is Xid 31 FAULT_PTE @ 0x140000 on GB10 (prepare can
   // succeed while the GPU PTE is still unusable). Miss the frame instead.
-  // Staging reuses the current snapshot when nothing was written to the grid after it, and copies the grid otherwise.
+  // Staging reuses the current snapshot on managed grids when nothing was written after it,
+  // and DMAs from host-pinned grids on discrete PCIe GPUs.
   if (!reader.stage_owned_snapshot_from_host()) {
-    return {OCUDU_DAPP_BYPASS_V1, {}};
+    return {reader.supports_device_grid_reading() ? OCUDU_DAPP_BYPASS_V1 : OCUDU_DAPP_UNSUPPORTED_V1, {}};
   }
   const void* owned       = reader.get_owned_device_snapshot_cbf16();
   void*       owned_ready = reader.get_owned_device_snapshot_ready_event();

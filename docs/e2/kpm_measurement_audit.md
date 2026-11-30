@@ -12,13 +12,13 @@ the RAN function definition of each node ([conformance tracking](conformance_tra
 
 ## Result
 
-- The catalogue holds 288 measurement names (279 of TS 28.552 and 9 of E2SM-KPM clause 7.10).
+- The catalogue holds 289 measurement names (280 of TS 28.552 and 9 of E2SM-KPM clause 7.10).
 - The catalogue is a table of definitions. A node advertises the names its provider registers, not
   the catalogue, so a catalogue name without a provider is not advertised and a subscription that
   names it is not admitted.
 - 93 names are advertised and filled: 43 by the DU, 48 by the CU-CP, 2 by the CU-UP.
 - Admitted without being advertised: none.
-- 195 catalogue names are not filled by any provider.
+- 196 catalogue names are not filled by any provider.
 - 26 advertised names are served with
   labels other than `noLabel`, as the Labels column lists them: the bins of a
   distribution (`distBinX`), and the `sliceID`, `fiveQI` and `plmnID` of the DRBs or the slices. A label
@@ -233,6 +233,7 @@ None of these is advertised or admitted.
 | `QF.ModNbrAtt` | TS 28.552 5.1.1.13.4.1 | none | no | No source: the CU-CP and the CU-UP count per DRB, not per QoS flow; no layer counts the QoS flows that the SDAP maps. |
 | `QF.ModNbrSucc` | TS 28.552 5.1.1.13.4.2 | none | no | No source: the CU-CP and the CU-UP count per DRB, not per QoS flow; no layer counts the QoS flows that the SDAP maps. |
 | `QF.ModNbrFail` | TS 28.552 5.1.1.13.4.3 | none | no | No source: the CU-CP and the CU-UP count per DRB, not per QoS flow; no layer counts the QoS flows that the SDAP maps. |
+| `RRC.RelWithoutSuspendConfig` | TS 28.552 5.1.1.15.4 | none | no | In the measurement catalogue; the CU-CP KPM provider does not yet expose an idle-state RRC release without suspend configuration counter. |
 | `PEE.AvgPower` | TS 28.552 5.1.1.19.2.1 | none | no | No source: the radio units of the tree report no power, energy, temperature, voltage, current or humidity, and the DU states no carrier transmit power. |
 | `PEE.MinPower` | TS 28.552 5.1.119.2.2 | none | no | No source: the radio units of the tree report no power, energy, temperature, voltage, current or humidity, and the DU states no carrier transmit power. |
 | `PEE.MaxPower` | TS 28.552 5.1.1.19.2.3 | none | no | No source: the radio units of the tree report no power, energy, temperature, voltage, current or humidity, and the DU states no carrier transmit power. |

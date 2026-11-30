@@ -15,7 +15,7 @@ when the notes say what is missing, `not implemented` when the code does not ser
 | Specification | Version | Status | Items | Implemented | Partial | Not implemented | Not planned |
 |---|---|---|---|---|---|---|---|
 | E2AP | v08.00 (2025-10) | partial | 35 | 24 | 1 | 1 | 9 |
-| E2SM-KPM | v07.00 (2025-10) | partial | 336 | 119 | 0 | 214 | 3 |
+| E2SM-KPM | v07.00 (2025-10) | partial | 337 | 119 | 0 | 215 | 3 |
 | E2SM-RC | v07.00 (2025-10) | partial | 67 | 37 | 3 | 22 | 5 |
 | E2SM-CCC | v08.00 (2026-10) | partial | 75 | 53 | 3 | 18 | 1 |
 | E2SM-LLC | v01.00.05 (ASN.1 r005-v01.01) | partial | 36 | 24 | 7 | 5 | 0 |
@@ -123,7 +123,7 @@ still has. Each is the part of a note of the matrix that follows `Divergence:`.
 | Formats | 13 | 10 | 0 | 3 | 0 |
 | Test conditions | 11 | 3 | 0 | 6 | 2 |
 | Behaviours | 17 | 6 | 0 | 10 | 1 |
-| Measurements | 288 | 93 | 0 | 195 | 0 |
+| Measurements | 289 | 93 | 0 | 196 | 0 |
 
 ### E2SM-KPM: ran function
 
@@ -200,7 +200,7 @@ still has. Each is the part of a note of the matrix that follows `Divergence:`.
 
 ### E2SM-KPM: measurements
 
-195 catalogue names that no provider fills are `not implemented`; they are listed
+196 catalogue names that no provider fills are `not implemented`; they are listed
 in the [measurement catalogue audit](e2/kpm_measurement_audit.md) with the other columns of
 the audit.
 

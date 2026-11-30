@@ -8,22 +8,27 @@
 
 #pragma once
 
+#include "phy_acceleration_resource_grid_factory.h"
 #include "ocudu/phy/support/prach_buffer.h"
 #include <memory>
 
 namespace ocudu {
 
 /// Returns a PRACH buffer suitable for accelerated uplink processing when requested and available.
-std::unique_ptr<prach_buffer> create_phy_acceleration_prach_buffer_long(unsigned max_nof_ports,
-                                                                        unsigned max_nof_fd_occasions,
-                                                                        bool     enable_accelerated_buffer,
-                                                                        int      nvcuda_device_id = 0);
+std::unique_ptr<prach_buffer> create_phy_acceleration_prach_buffer_long(
+    unsigned                                   max_nof_ports,
+    unsigned                                   max_nof_fd_occasions,
+    bool                                       enable_accelerated_buffer,
+    int                                        nvcuda_device_id = 0,
+    phy_acceleration_resource_grid_memory_mode memory_mode = phy_acceleration_resource_grid_memory_mode::auto_select);
 
 /// Returns a PRACH buffer suitable for accelerated uplink processing when requested and available.
-std::unique_ptr<prach_buffer> create_phy_acceleration_prach_buffer_short(unsigned max_nof_ports,
-                                                                         unsigned max_nof_td_occasions,
-                                                                         unsigned max_nof_fd_occasions,
-                                                                         bool     enable_accelerated_buffer,
-                                                                         int      nvcuda_device_id = 0);
+std::unique_ptr<prach_buffer> create_phy_acceleration_prach_buffer_short(
+    unsigned                                   max_nof_ports,
+    unsigned                                   max_nof_td_occasions,
+    unsigned                                   max_nof_fd_occasions,
+    bool                                       enable_accelerated_buffer,
+    int                                        nvcuda_device_id = 0,
+    phy_acceleration_resource_grid_memory_mode memory_mode = phy_acceleration_resource_grid_memory_mode::auto_select);
 
 } // namespace ocudu

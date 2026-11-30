@@ -21,6 +21,7 @@
 #include <cstring>
 #include <initializer_list>
 #include <mutex>
+#include <vector>
 #ifdef ENABLE_CUDA
 #include <cuda_runtime_api.h>
 #endif
@@ -123,6 +124,11 @@ struct channel_emulator_hook::impl {
     // Uplink: symbols already processed for the in-flight slot (one sector).
     slot_point last_slot;
     unsigned   next_symbol = 0;
+#ifdef ENABLE_CUDA
+    // Lazy device staging buffer for discrete GPUs whose grids/PRACH buffers are host-pinned rather than managed.
+    void*  staging_dev   = nullptr;
+    size_t staging_bytes = 0;
+#endif
 
     uint64_t unwrap(slot_point slot)
     {
@@ -148,6 +154,104 @@ struct channel_emulator_hook::impl {
   {
     return (uint64_t{0xce} << 32U) | (static_cast<uint64_t>(lane) << 8U) | (which + 1U);
   }
+
+#ifdef ENABLE_CUDA
+  bool ensure_staging_locked(direction_state& st, size_t bytes) const
+  {
+    if (bytes == 0) {
+      return false;
+    }
+    if (st.staging_dev != nullptr && st.staging_bytes >= bytes) {
+      return true;
+    }
+    if (st.staging_dev != nullptr) {
+      static_cast<void>(cudaFree(st.staging_dev));
+      st.staging_dev   = nullptr;
+      st.staging_bytes = 0;
+    }
+    if (cudaMalloc(&st.staging_dev, bytes) != cudaSuccess) {
+      static_cast<void>(cudaGetLastError());
+      st.staging_dev   = nullptr;
+      st.staging_bytes = 0;
+      return false;
+    }
+    st.staging_bytes = bytes;
+    return true;
+  }
+
+  /// Stages a host-pinned resource grid onto the GPU, runs the CUDA channel emulator, and copies back.
+  bool apply_staged_device_grid(resource_grid_writer& wr,
+                                slot_point            slot,
+                                unsigned              first_symbol,
+                                unsigned              end_symbol,
+                                channel_emulator_lane lane,
+                                void*                 stream)
+  {
+    const unsigned nof_ports       = wr.get_nof_ports();
+    const unsigned nof_subcarriers = wr.get_nof_subc();
+    const unsigned nof_symbols     = wr.get_nof_symbols();
+    if (stream == nullptr || nof_ports == 0 || nof_symbols == 0 || nof_subcarriers == 0 || first_symbol >= end_symbol ||
+        end_symbol > nof_symbols) {
+      return false;
+    }
+    cbf16_t* const base = wr.get_view(0, 0).data();
+    if (base == nullptr) {
+      return false;
+    }
+    const size_t symbol_stride = nof_subcarriers;
+    const size_t port_stride   = static_cast<size_t>(nof_symbols) * nof_subcarriers;
+    for (unsigned port = 0; port != nof_ports; ++port) {
+      for (unsigned symbol = 0; symbol != nof_symbols; ++symbol) {
+        if (wr.get_view(port, symbol).data() != base + port * port_stride + symbol * symbol_stride) {
+          return false;
+        }
+      }
+    }
+    const size_t                total_bytes = static_cast<size_t>(nof_ports) * port_stride * sizeof(cbf16_t);
+    direction_state&            st          = state[static_cast<uint32_t>(lane)];
+    std::lock_guard<std::mutex> lane_lock(st.mutex);
+    if (!ensure_staging_locked(st, total_bytes)) {
+      return false;
+    }
+    auto* cuda_stream = static_cast<cudaStream_t>(stream);
+    if (cudaMemcpyAsync(st.staging_dev, base, total_bytes, cudaMemcpyHostToDevice, cuda_stream) != cudaSuccess) {
+      static_cast<void>(cudaGetLastError());
+      return false;
+    }
+    const bool     uplink     = lane == channel_emulator_lane::uplink;
+    const uint64_t generation = next_invocation.load(std::memory_order_relaxed);
+    const auto     metadata =
+        grid_metadata(uplink ? OCUDU_DAPP_CHANNEL_EMULATOR_UPLINK_V1 : OCUDU_DAPP_CHANNEL_EMULATOR_DOWNLINK_V1,
+                      slot,
+                      st.unwrap(slot),
+                      nof_ports,
+                      first_symbol,
+                      end_symbol - first_symbol,
+                      nof_symbols,
+                      nof_subcarriers);
+    const auto* data = static_cast<const uint32_t*>(st.staging_dev) + static_cast<size_t>(first_symbol) * symbol_stride;
+    const auto  tensor = make_tensor(data,
+                                    true,
+                                    OCUDU_DAPP_LAYOUT_CHANNEL_EMULATOR_GRID_CBF16_V1,
+                                    OCUDU_DAPP_ACCESS_READ_V1 | OCUDU_DAPP_ACCESS_WRITE_V1,
+                                    allocation(lane, 0),
+                                    generation,
+                                    nof_ports,
+                                    end_symbol - first_symbol,
+                                    nof_subcarriers,
+                                    port_stride,
+                                    symbol_stride);
+    if (!invoke(lane, slot, metadata, tensor, ocudu_dapp_tensor_view_v1{}, stream)) {
+      return false;
+    }
+    if (cudaMemcpyAsync(base, st.staging_dev, total_bytes, cudaMemcpyDeviceToHost, cuda_stream) != cudaSuccess ||
+        cudaStreamSynchronize(cuda_stream) != cudaSuccess) {
+      static_cast<void>(cudaGetLastError());
+      return false;
+    }
+    return true;
+  }
+#endif
 
   /// Invokes the module on \p lane with \p grid (and \p mirror when its struct_size is set).
   bool invoke(channel_emulator_lane                          lane,
@@ -352,6 +456,11 @@ void channel_emulator_hook::apply_producer(const shared_resource_grid& grid,
   void*                       stream          = pimpl->streams[static_cast<uint32_t>(lane)];
   auto&                       logger          = ocudulog::fetch_basic_logger("PHY");
   if (!wr.supports_device_grid_mapping() || stream == nullptr) {
+#ifdef ENABLE_CUDA
+    if (stream != nullptr && pimpl->apply_staged_device_grid(wr, slot, 0, nof_symbols, lane, stream)) {
+      return;
+    }
+#endif
     if (!pimpl->warned_no_device_grid) {
       pimpl->warned_no_device_grid = true;
       logger.warning("Channel emulator: the resource grid has no device mapping or no CUDA stream; emulation bypassed");
@@ -491,6 +600,11 @@ void channel_emulator_hook::apply_device(const shared_resource_grid& grid,
   void*                       stream          = pimpl->streams[static_cast<uint32_t>(lane)];
 
   if (!wr.supports_device_grid_mapping() || stream == nullptr) {
+#ifdef ENABLE_CUDA
+    if (stream != nullptr && pimpl->apply_staged_device_grid(wr, slot, first_symbol, end_symbol, lane, stream)) {
+      return;
+    }
+#endif
     if (!pimpl->warned_no_device_grid) {
       pimpl->warned_no_device_grid = true;
       ocudulog::fetch_basic_logger("PHY").warning(
@@ -599,9 +713,19 @@ void channel_emulator_hook::apply_prach(prach_buffer& buffer, const prach_buffer
   if (!is_enabled()) {
     return;
   }
-  const bool device = pimpl->target->backend_id() == OCUDU_DAPP_BACKEND_CUDA_V1;
-  void*      stream = pimpl->streams[static_cast<uint32_t>(channel_emulator_lane::prach)];
-  if (device && (!buffer.supports_device_prach_buffer_mapping() || stream == nullptr)) {
+  const bool device              = pimpl->target->backend_id() == OCUDU_DAPP_BACKEND_CUDA_V1;
+  void*      stream              = pimpl->streams[static_cast<uint32_t>(channel_emulator_lane::prach)];
+  const bool staged_prach_device = device && stream != nullptr && !buffer.supports_device_prach_buffer_mapping();
+  if (device && stream == nullptr) {
+    if (!pimpl->warned_no_prach_device) {
+      pimpl->warned_no_prach_device = true;
+      ocudulog::fetch_basic_logger("PHY").warning(
+          "Channel emulator: the PRACH buffer has no CUDA stream; PRACH stays unprocessed");
+    }
+    return;
+  }
+#ifndef ENABLE_CUDA
+  if (staged_prach_device) {
     if (!pimpl->warned_no_prach_device) {
       pimpl->warned_no_prach_device = true;
       ocudulog::fetch_basic_logger("PHY").warning(
@@ -609,6 +733,7 @@ void channel_emulator_hook::apply_prach(prach_buffer& buffer, const prach_buffer
     }
     return;
   }
+#endif
 
   // Position of the occasion's subcarriers on the grid axis the channel is generated on.
   const double grid_scs_hz =
@@ -623,6 +748,81 @@ void channel_emulator_hook::apply_prach(prach_buffer& buffer, const prach_buffer
   const unsigned nof_ports   = std::min<unsigned>(context.ports.empty() ? buffer.get_max_nof_ports()
                                                                       : static_cast<unsigned>(context.ports.size()),
                                                 OCUDU_DAPP_CHANNEL_EMULATOR_MAX_PORTS_V1);
+
+  if (staged_prach_device) {
+#ifdef ENABLE_CUDA
+    impl::direction_state&      st = pimpl->state[static_cast<uint32_t>(channel_emulator_lane::prach)];
+    std::lock_guard<std::mutex> lane_lock(st.mutex);
+    const uint64_t              slot_count    = st.unwrap(context.slot);
+    const uint64_t              generation    = pimpl->next_invocation.load(std::memory_order_relaxed);
+    const size_t                symbol_stride = length;
+    const size_t                port_stride   = static_cast<size_t>(nof_symbols) * length;
+    const size_t                total_elems   = static_cast<size_t>(nof_ports) * port_stride;
+    const size_t                total_bytes   = total_elems * sizeof(cbf16_t);
+    if (!pimpl->ensure_staging_locked(st, total_bytes)) {
+      return;
+    }
+    auto*                cuda_stream = static_cast<cudaStream_t>(stream);
+    std::vector<cbf16_t> host_staging(total_elems);
+    for (unsigned td = 0; td != context.nof_td_occasions; ++td) {
+      for (unsigned fd = 0; fd != context.nof_fd_occasions; ++fd) {
+        const double first = static_cast<double>(context.rb_offset) * NOF_SUBCARRIERS_PER_RB +
+                             static_cast<double>(fd) * static_cast<double>(length) * step;
+        for (unsigned port = 0; port != nof_ports; ++port) {
+          for (unsigned symbol = 0; symbol != nof_symbols; ++symbol) {
+            span<cbf16_t> dst = buffer.get_symbol(port, td, fd, symbol);
+            std::copy(dst.begin(), dst.end(), host_staging.begin() + port * port_stride + symbol * symbol_stride);
+          }
+        }
+        if (cudaMemcpyAsync(st.staging_dev, host_staging.data(), total_bytes, cudaMemcpyHostToDevice, cuda_stream) !=
+            cudaSuccess) {
+          static_cast<void>(cudaGetLastError());
+          return;
+        }
+        auto metadata                  = pimpl->grid_metadata(OCUDU_DAPP_CHANNEL_EMULATOR_PRACH_V1,
+                                             context.slot,
+                                             slot_count,
+                                             nof_ports,
+                                             context.start_symbol,
+                                             nof_symbols,
+                                             NOF_OFDM_SYM_PER_SLOT_NORMAL_CP,
+                                             length);
+        metadata.subcarrier_spacing_hz = grid_scs_hz;
+        metadata.grid_subcarrier_first = first;
+        metadata.grid_subcarrier_step  = step;
+        metadata.nof_grid_subcarriers  = static_cast<uint32_t>(context.nof_prb_ul_grid) * NOF_SUBCARRIERS_PER_RB;
+        const auto tensor              = make_tensor(st.staging_dev,
+                                        true,
+                                        OCUDU_DAPP_LAYOUT_CHANNEL_EMULATOR_GRID_CBF16_V1,
+                                        OCUDU_DAPP_ACCESS_READ_V1 | OCUDU_DAPP_ACCESS_WRITE_V1,
+                                        impl::allocation(channel_emulator_lane::prach, 0),
+                                        generation,
+                                        nof_ports,
+                                        nof_symbols,
+                                        length,
+                                        static_cast<uint64_t>(port_stride),
+                                        static_cast<uint64_t>(symbol_stride));
+        if (!pimpl->invoke(
+                channel_emulator_lane::prach, context.slot, metadata, tensor, ocudu_dapp_tensor_view_v1{}, stream)) {
+          return;
+        }
+        if (cudaMemcpyAsync(host_staging.data(), st.staging_dev, total_bytes, cudaMemcpyDeviceToHost, cuda_stream) !=
+                cudaSuccess ||
+            cudaStreamSynchronize(cuda_stream) != cudaSuccess) {
+          static_cast<void>(cudaGetLastError());
+          return;
+        }
+        for (unsigned port = 0; port != nof_ports; ++port) {
+          for (unsigned symbol = 0; symbol != nof_symbols; ++symbol) {
+            span<cbf16_t> dst = buffer.get_symbol(port, td, fd, symbol);
+            std::copy_n(host_staging.begin() + port * port_stride + symbol * symbol_stride, dst.size(), dst.begin());
+          }
+        }
+      }
+    }
+#endif
+    return;
+  }
 
   uint32_t* device_base = nullptr;
   if (device) {
