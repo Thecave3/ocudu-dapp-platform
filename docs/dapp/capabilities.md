@@ -69,7 +69,10 @@ processed in place by a simulated propagation channel; see [channel_emulator.md]
 replaces the detection and demodulation of the PUCCH receiver (`pucch_detector.h`, `0x0001000A`), for every format: the
 resource elements of the PUCCH resource and its reference sequences in, the per-UE decisions of formats 0 and 1 or the
 soft bits of formats 2 to 4 out, with the host descrambling and decoding the UCI; see
-[pucch_detector.md](pucch_detector.md). The rest of this section describes the PUSCH interfaces.
+[pucch_detector.md](pucch_detector.md). An eighth provides unified downlink beamforming and precoding
+(`beamformer.h`, `0x0001000B`): per-UE uplink channel matrices, optional candidate beam codebooks, antenna topology,
+and CSI in, complex precoding/beamforming weights and/or codebook beam identifiers out; see
+[beamformer.md](beamformer.md). The rest of this section describes the PUSCH interfaces.
 
 All three consume the same inputs — the received resource grid plus typed PUSCH and DM-RS metadata — and differ in how
 much of the chain they own and what they return. Interface ids are stable v1 constants
