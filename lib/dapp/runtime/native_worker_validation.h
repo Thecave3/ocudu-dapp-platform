@@ -11,6 +11,7 @@
 #include "ocudu/dapp/use_cases/v1/channel_estimator.h"
 #include "ocudu/dapp/use_cases/v1/equalizer.h"
 #include "ocudu/dapp/use_cases/v1/prach_detector.h"
+#include "ocudu/dapp/use_cases/v1/beamformer.h"
 #include "ocudu/dapp/use_cases/v1/pucch_detector.h"
 #include "ocudu/dapp/use_cases/v1/receiver.h"
 #include "ocudu/dapp/use_cases/v1/scheduler.h"
@@ -79,6 +80,16 @@ classify_pucch_detector_input(const ocudu_dapp_pucch_profile_v1&         profile
 /// column and no NaN soft bit.
 bool valid_pucch_detector_output(const ocudu_dapp_pucch_detector_input_v1&  input,
                                  const ocudu_dapp_pucch_detector_output_v1& output) noexcept;
+
+/// Checks a DL beamformer invocation against metadata invariants and the module's declared profile.
+std::optional<class_a_fallback_reason>
+classify_beamformer_input(const ocudu_dapp_beamformer_profile_v1& profile,
+                          const ocudu_dapp_beamformer_input_v1&   input,
+                          const ocudu_dapp_beamformer_output_v1&  output) noexcept;
+
+/// Checks the values a DL beamformer wrote to host-readable outputs (finite weights, valid beam IDs, mode coverage).
+bool valid_beamformer_output(const ocudu_dapp_beamformer_input_v1&  input,
+                             const ocudu_dapp_beamformer_output_v1& output) noexcept;
 
 class_a_fallback_reason status_reason(ocudu_dapp_status_v1 status) noexcept;
 

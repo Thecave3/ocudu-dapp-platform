@@ -105,6 +105,17 @@
         "max_prb": {"type": "integer", "minimum": 1, "maximum": 16}
       }
     },
+    "beamformer_profile": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["max_antennas", "max_layers", "max_prgs", "mode_mask"],
+      "properties": {
+        "max_antennas": {"type": "integer", "minimum": 1, "maximum": 64},
+        "max_layers": {"type": "integer", "minimum": 1, "maximum": 4},
+        "max_prgs": {"type": "integer", "minimum": 1, "maximum": 275},
+        "mode_mask": {"type": "integer", "minimum": 1, "maximum": 3}
+      }
+    },
     "interface": {
       "type": "object",
       "additionalProperties": false,
@@ -125,7 +136,8 @@
         "srs_profile": {"$ref": "#/$defs/srs_profile"},
         "prach_profile": {"$ref": "#/$defs/prach_profile"},
         "channel_emulator_profile": {"$ref": "#/$defs/channel_emulator_profile"},
-        "pucch_profile": {"$ref": "#/$defs/pucch_profile"}
+        "pucch_profile": {"$ref": "#/$defs/pucch_profile"},
+        "beamformer_profile": {"$ref": "#/$defs/beamformer_profile"}
       }
     }
   }

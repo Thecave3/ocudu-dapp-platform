@@ -10,6 +10,7 @@
 #include "ocudu/dapp/use_cases/v1/channel_estimator.h"
 #include "ocudu/dapp/use_cases/v1/equalizer.h"
 #include "ocudu/dapp/use_cases/v1/prach_detector.h"
+#include "ocudu/dapp/use_cases/v1/beamformer.h"
 #include "ocudu/dapp/use_cases/v1/pucch_detector.h"
 #include "ocudu/dapp/use_cases/v1/receiver.h"
 #include "ocudu/dapp/use_cases/v1/scheduler.h"
@@ -266,6 +267,7 @@ bool known_worker_interface(uint32_t interface_id) noexcept
     case OCUDU_DAPP_INTERFACE_PRACH_DETECTOR_V1:
     case OCUDU_DAPP_INTERFACE_CHANNEL_EMULATOR_V1:
     case OCUDU_DAPP_INTERFACE_PUCCH_DETECTOR_V1:
+    case OCUDU_DAPP_INTERFACE_BEAMFORMER_V1:
     case OCUDU_DAPP_INTERFACE_EQUALIZER_V1:
     case OCUDU_DAPP_INTERFACE_RECEIVER_V1:
     case OCUDU_DAPP_INTERFACE_SCHEDULER_V1:
@@ -298,6 +300,9 @@ ocudu_dapp_status_v1 invoke_invalid_vector(const ocudu_dapp_interface_descriptor
           ->invoke(context, nullptr, nullptr);
     case OCUDU_DAPP_INTERFACE_PUCCH_DETECTOR_V1:
       return static_cast<const ocudu_dapp_pucch_detector_interface_v1*>(descriptor.interface_vtable)
+          ->invoke(context, nullptr, nullptr);
+    case OCUDU_DAPP_INTERFACE_BEAMFORMER_V1:
+      return static_cast<const ocudu_dapp_beamformer_interface_v1*>(descriptor.interface_vtable)
           ->invoke(context, nullptr, nullptr);
     case OCUDU_DAPP_INTERFACE_EQUALIZER_V1:
       return static_cast<const ocudu_dapp_equalizer_interface_v1*>(descriptor.interface_vtable)

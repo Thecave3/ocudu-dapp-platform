@@ -160,6 +160,20 @@ struct interface_record {
   };
   /// Set for the PUCCH detector, whose Class-A profile replaces the PUSCH one.
   std::optional<pucch_profile> pucch;
+  struct beamformer_profile {
+    uint32_t max_nof_antennas{};
+    uint32_t max_nof_layers{};
+    uint32_t max_nof_prgs{};
+    uint32_t mode_mask{};
+    bool     operator==(const beamformer_profile& other) const noexcept
+    {
+      return max_nof_antennas == other.max_nof_antennas && max_nof_layers == other.max_nof_layers &&
+             max_nof_prgs == other.max_nof_prgs && mode_mask == other.mode_mask;
+    }
+    bool operator!=(const beamformer_profile& other) const noexcept { return !(*this == other); }
+  };
+  /// Set for the DL beamformer, whose Class-A profile replaces the PUSCH one.
+  std::optional<beamformer_profile> beamformer;
 };
 
 struct package_record {

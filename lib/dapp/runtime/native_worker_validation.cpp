@@ -651,6 +651,159 @@ bool valid_pucch_detector_output(const ocudu_dapp_pucch_detector_input_v1&  inpu
   return std::none_of(soft_bits, soft_bits + pucch.nof_codeword_bits, [](float value) { return std::isnan(value); });
 }
 
+namespace {
+
+bool read_beamformer_metadata(const ocudu_dapp_typed_metadata_v1&       wrapper,
+                              const ocudu_dapp_beamformer_metadata_v1*& metadata) noexcept
+{
+  constexpr uint32_t metadata_minimum = offsetof(ocudu_dapp_beamformer_metadata_v1, reserved);
+  if (wrapper.schema_id != OCUDU_DAPP_METADATA_BEAMFORMER_V1 || wrapper.schema_major != OCUDU_DAPP_ABI_MAJOR_V1 ||
+      wrapper.data == nullptr || wrapper.byte_size < metadata_minimum) {
+    return false;
+  }
+  const auto* candidate = static_cast<const ocudu_dapp_beamformer_metadata_v1*>(wrapper.data);
+  if (!valid_abi(candidate->struct_size, candidate->abi_major, metadata_minimum) ||
+      candidate->struct_size > wrapper.byte_size) {
+    return false;
+  }
+  metadata = candidate;
+  return true;
+}
+
+bool consistent_beamformer_metadata(const ocudu_dapp_beamformer_metadata_v1& bf) noexcept
+{
+  if (bf.nof_antennas == 0 || bf.nof_antennas > OCUDU_DAPP_BEAMFORMER_MAX_ANTENNAS_V1 || bf.nof_layers == 0 ||
+      bf.nof_layers > OCUDU_DAPP_BEAMFORMER_MAX_LAYERS_V1 || bf.nof_layers > bf.nof_antennas || bf.nof_prgs == 0 ||
+      bf.nof_prgs > OCUDU_DAPP_BEAMFORMER_MAX_PRGS_V1 ||
+      bf.nof_codebook_beams > OCUDU_DAPP_BEAMFORMER_MAX_CODEBOOK_BEAMS_V1 || bf.requested_modes == 0 ||
+      (bf.requested_modes & ~OCUDU_DAPP_BEAMFORMER_MODE_ALL_MASK_V1) != 0 ||
+      (bf.flags & ~OCUDU_DAPP_BEAMFORMER_FLAG_KNOWN_MASK_V1) != 0) {
+    return false;
+  }
+  const bool has_channel  = (bf.flags & OCUDU_DAPP_BEAMFORMER_FLAG_CHANNEL_VALID_V1) != 0;
+  const bool has_codebook = (bf.flags & OCUDU_DAPP_BEAMFORMER_FLAG_CODEBOOK_VALID_V1) != 0;
+  const bool want_beam_id = (bf.requested_modes & OCUDU_DAPP_BEAMFORMER_MODE_BEAM_ID_V1) != 0;
+  if (has_channel && (bf.nof_tx_ports == 0 || bf.nof_tx_ports > OCUDU_DAPP_BEAMFORMER_MAX_TX_PORTS_V1)) {
+    return false;
+  }
+  if ((has_codebook || want_beam_id) && bf.nof_codebook_beams == 0) {
+    return false;
+  }
+  return true;
+}
+
+} // namespace
+
+std::optional<class_a_fallback_reason>
+classify_beamformer_input(const ocudu_dapp_beamformer_profile_v1& profile,
+                          const ocudu_dapp_beamformer_input_v1&   input,
+                          const ocudu_dapp_beamformer_output_v1&  output) noexcept
+{
+  constexpr uint32_t output_minimum = offsetof(ocudu_dapp_beamformer_output_v1, reserved);
+  if (!valid_abi(output.struct_size, output.abi_major, output_minimum)) {
+    return class_a_fallback_reason::invalid_input;
+  }
+  const ocudu_dapp_beamformer_metadata_v1* bf = nullptr;
+  if (!read_beamformer_metadata(input.metadata, bf) || !consistent_beamformer_metadata(*bf)) {
+    return class_a_fallback_reason::unsupported_metadata;
+  }
+  const bool has_channel  = (bf->flags & OCUDU_DAPP_BEAMFORMER_FLAG_CHANNEL_VALID_V1) != 0;
+  const bool has_codebook = (bf->flags & OCUDU_DAPP_BEAMFORMER_FLAG_CODEBOOK_VALID_V1) != 0;
+  const bool want_weights = (bf->requested_modes & OCUDU_DAPP_BEAMFORMER_MODE_WEIGHTS_V1) != 0;
+  const bool want_beam_id = (bf->requested_modes & OCUDU_DAPP_BEAMFORMER_MODE_BEAM_ID_V1) != 0;
+
+  const bool channel_ok = !has_channel
+                              ? input.channel_matrix.struct_size == 0
+                              : use_case_tensor(input.channel_matrix,
+                                                OCUDU_DAPP_ELEMENT_CF32_V1,
+                                                OCUDU_DAPP_LAYOUT_BEAMFORMER_CHANNEL_ANT_TX_PRG_CF32_V1,
+                                                {bf->nof_antennas, bf->nof_tx_ports, bf->nof_prgs},
+                                                false);
+  const bool codebook_ok = !has_codebook
+                               ? input.codebook.struct_size == 0
+                               : use_case_tensor(input.codebook,
+                                                 OCUDU_DAPP_ELEMENT_CF32_V1,
+                                                 OCUDU_DAPP_LAYOUT_BEAMFORMER_CODEBOOK_BEAM_ANT_CF32_V1,
+                                                 {bf->nof_codebook_beams, bf->nof_antennas},
+                                                 false);
+  const bool weights_ok = !want_weights
+                              ? output.weights.struct_size == 0
+                              : use_case_tensor(output.weights,
+                                                OCUDU_DAPP_ELEMENT_CF32_V1,
+                                                OCUDU_DAPP_LAYOUT_BEAMFORMER_WEIGHTS_PRG_ANT_LAYER_CF32_V1,
+                                                {bf->nof_prgs, bf->nof_antennas, bf->nof_layers},
+                                                true);
+  const bool beam_ids_ok = !want_beam_id
+                               ? output.beam_ids.struct_size == 0
+                               : use_case_tensor(output.beam_ids,
+                                                 OCUDU_DAPP_ELEMENT_U16_V1,
+                                                 OCUDU_DAPP_LAYOUT_BEAMFORMER_BEAM_IDS_PRG_LAYER_U16_V1,
+                                                 {bf->nof_prgs, bf->nof_layers},
+                                                 true);
+  if (!channel_ok || !codebook_ok || !weights_ok || !beam_ids_ok) {
+    return class_a_fallback_reason::invalid_input;
+  }
+  if (bf->nof_antennas > profile.max_nof_antennas) {
+    return class_a_fallback_reason::unsupported_rx_ports;
+  }
+  if (bf->nof_layers > profile.max_nof_layers) {
+    return class_a_fallback_reason::unsupported_layers;
+  }
+  if (bf->nof_prgs > profile.max_nof_prgs || (bf->requested_modes & ~profile.mode_mask) != 0) {
+    return class_a_fallback_reason::unsupported_allocation;
+  }
+  return std::nullopt;
+}
+
+bool valid_beamformer_output(const ocudu_dapp_beamformer_input_v1&  input,
+                             const ocudu_dapp_beamformer_output_v1& output) noexcept
+{
+  const auto& bf = *static_cast<const ocudu_dapp_beamformer_metadata_v1*>(input.metadata.data);
+  if ((output.valid_modes & ~OCUDU_DAPP_BEAMFORMER_MODE_ALL_MASK_V1) != 0 ||
+      (output.valid_modes & bf.requested_modes) != bf.requested_modes || output.confidence_q16 > 65536U) {
+    return false;
+  }
+  if ((bf.requested_modes & OCUDU_DAPP_BEAMFORMER_MODE_WEIGHTS_V1) != 0) {
+    const auto* values = reinterpret_cast<const float*>(
+        static_cast<uintptr_t>(output.weights.native_handle + output.weights.byte_offset));
+    const size_t nof_complex =
+        static_cast<size_t>(bf.nof_prgs) * static_cast<size_t>(bf.nof_antennas) * static_cast<size_t>(bf.nof_layers);
+    for (size_t i = 0; i != nof_complex * 2U; ++i) {
+      if (!std::isfinite(values[i])) {
+        return false;
+      }
+    }
+    if ((bf.flags & OCUDU_DAPP_BEAMFORMER_FLAG_NORMALIZE_WEIGHTS_V1) != 0) {
+      for (uint32_t prg = 0; prg != bf.nof_prgs; ++prg) {
+        for (uint32_t layer = 0; layer != bf.nof_layers; ++layer) {
+          double norm_sq = 0.0;
+          for (uint32_t ant = 0; ant != bf.nof_antennas; ++ant) {
+            const size_t idx =
+                ((static_cast<size_t>(prg) * bf.nof_antennas + ant) * bf.nof_layers + layer) * 2U;
+            const double re = values[idx];
+            const double im = values[idx + 1U];
+            norm_sq += re * re + im * im;
+          }
+          if (norm_sq < 0.9 || norm_sq > 1.1) {
+            return false;
+          }
+        }
+      }
+    }
+  }
+  if ((bf.requested_modes & OCUDU_DAPP_BEAMFORMER_MODE_BEAM_ID_V1) != 0) {
+    const auto* ids = reinterpret_cast<const uint16_t*>(
+        static_cast<uintptr_t>(output.beam_ids.native_handle + output.beam_ids.byte_offset));
+    const size_t count = static_cast<size_t>(bf.nof_prgs) * static_cast<size_t>(bf.nof_layers);
+    for (size_t i = 0; i != count; ++i) {
+      if (ids[i] >= bf.nof_codebook_beams) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
 class_a_fallback_reason status_reason(ocudu_dapp_status_v1 status) noexcept
 {
   switch (status) {
@@ -857,6 +1010,8 @@ const ocudu_dapp_worker_api_v1* get_worker_api(const ocudu_dapp_interface_descri
       return &static_cast<const ocudu_dapp_channel_emulator_interface_v1*>(descriptor.interface_vtable)->worker;
     case OCUDU_DAPP_INTERFACE_PUCCH_DETECTOR_V1:
       return &static_cast<const ocudu_dapp_pucch_detector_interface_v1*>(descriptor.interface_vtable)->worker;
+    case OCUDU_DAPP_INTERFACE_BEAMFORMER_V1:
+      return &static_cast<const ocudu_dapp_beamformer_interface_v1*>(descriptor.interface_vtable)->worker;
     case OCUDU_DAPP_INTERFACE_EQUALIZER_V1:
       return &static_cast<const ocudu_dapp_equalizer_interface_v1*>(descriptor.interface_vtable)->worker;
     case OCUDU_DAPP_INTERFACE_RECEIVER_V1:
@@ -888,6 +1043,8 @@ bool valid_interface_callback(const ocudu_dapp_interface_descriptor_v1& descript
              nullptr;
     case OCUDU_DAPP_INTERFACE_PUCCH_DETECTOR_V1:
       return static_cast<const ocudu_dapp_pucch_detector_interface_v1*>(descriptor.interface_vtable)->invoke != nullptr;
+    case OCUDU_DAPP_INTERFACE_BEAMFORMER_V1:
+      return static_cast<const ocudu_dapp_beamformer_interface_v1*>(descriptor.interface_vtable)->invoke != nullptr;
     case OCUDU_DAPP_INTERFACE_EQUALIZER_V1:
       return static_cast<const ocudu_dapp_equalizer_interface_v1*>(descriptor.interface_vtable)->invoke != nullptr;
     case OCUDU_DAPP_INTERFACE_RECEIVER_V1:

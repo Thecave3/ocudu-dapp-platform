@@ -11,6 +11,7 @@
 #include "ocudu/dapp/use_cases/v1/channel_emulator.h"
 #include "ocudu/dapp/use_cases/v1/channel_estimator.h"
 #include "ocudu/dapp/use_cases/v1/prach_detector.h"
+#include "ocudu/dapp/use_cases/v1/beamformer.h"
 #include "ocudu/dapp/use_cases/v1/pucch_detector.h"
 #include "ocudu/dapp/use_cases/v1/srs_channel_estimator.h"
 #include <algorithm>
@@ -218,7 +219,8 @@ std::optional<interface_record> parse_interface(const json& value)
                                                                 "srs_profile",
                                                                 "prach_profile",
                                                                 "channel_emulator_profile",
-                                                                "pucch_profile"};
+                                                                "pucch_profile",
+                                                                "beamformer_profile"};
   if (!has_only_fields(value, fields) || !value.contains("interface_id") || !value.contains("major") ||
       !value.contains("minor") || !value.contains("class") || !value.contains("placements") ||
       !value.contains("threading") || !value.at("interface_id").is_number_unsigned() ||
@@ -404,16 +406,45 @@ std::optional<interface_record> parse_interface(const json& value)
       return std::nullopt;
     }
   }
+  std::optional<interface_record::beamformer_profile> beamformer;
+  if (value.contains("beamformer_profile")) {
+    static constexpr std::initializer_list<const char*> profile_fields = {
+        "max_antennas", "max_layers", "max_prgs", "mode_mask"};
+    const auto& profile = value.at("beamformer_profile");
+    if (!profile.is_object() || !has_only_fields(profile, profile_fields)) {
+      return std::nullopt;
+    }
+    for (const char* field : profile_fields) {
+      if (!profile.contains(field) || !profile.at(field).is_number_unsigned() ||
+          profile.at(field).get<uint64_t>() > UINT32_MAX) {
+        return std::nullopt;
+      }
+    }
+    beamformer = interface_record::beamformer_profile{profile.at("max_antennas").get<uint32_t>(),
+                                                      profile.at("max_layers").get<uint32_t>(),
+                                                      profile.at("max_prgs").get<uint32_t>(),
+                                                      profile.at("mode_mask").get<uint32_t>()};
+    if (beamformer->max_nof_antennas == 0 || beamformer->max_nof_antennas > OCUDU_DAPP_BEAMFORMER_MAX_ANTENNAS_V1 ||
+        beamformer->max_nof_layers == 0 || beamformer->max_nof_layers > OCUDU_DAPP_BEAMFORMER_MAX_LAYERS_V1 ||
+        beamformer->max_nof_layers > beamformer->max_nof_antennas || beamformer->max_nof_prgs == 0 ||
+        beamformer->max_nof_prgs > OCUDU_DAPP_BEAMFORMER_MAX_PRGS_V1 || beamformer->mode_mask == 0 ||
+        (beamformer->mode_mask & ~OCUDU_DAPP_BEAMFORMER_MODE_ALL_MASK_V1) != 0) {
+      return std::nullopt;
+    }
+  }
   const bool class_a                    = *dapp_class == OCUDU_DAPP_CLASS_A_INLINE_V1;
   const bool srs_estimator              = interface_id == OCUDU_DAPP_INTERFACE_SRS_CHANNEL_ESTIMATOR_V1;
   const bool prach_detector             = interface_id == OCUDU_DAPP_INTERFACE_PRACH_DETECTOR_V1;
   const bool channel_emulator_interface = interface_id == OCUDU_DAPP_INTERFACE_CHANNEL_EMULATOR_V1;
   const bool pucch_detector             = interface_id == OCUDU_DAPP_INTERFACE_PUCCH_DETECTOR_V1;
-  const bool own_profile = srs_estimator || prach_detector || channel_emulator_interface || pucch_detector;
+  const bool beamformer_interface       = interface_id == OCUDU_DAPP_INTERFACE_BEAMFORMER_V1;
+  const bool own_profile =
+      srs_estimator || prach_detector || channel_emulator_interface || pucch_detector || beamformer_interface;
   if ((own_profile && !class_a) || pusch.has_value() != (class_a && !own_profile) ||
       srs.has_value() != (class_a && srs_estimator) || prach.has_value() != (class_a && prach_detector) ||
       channel_emulator.has_value() != (class_a && channel_emulator_interface) ||
-      pucch.has_value() != (class_a && pucch_detector)) {
+      pucch.has_value() != (class_a && pucch_detector) ||
+      beamformer.has_value() != (class_a && beamformer_interface)) {
     return std::nullopt;
   }
   return interface_record{static_cast<uint32_t>(interface_id),
@@ -429,7 +460,8 @@ std::optional<interface_record> parse_interface(const json& value)
                           srs,
                           prach,
                           channel_emulator,
-                          pucch};
+                          pucch,
+                          beamformer};
 }
 
 package_manifest_result

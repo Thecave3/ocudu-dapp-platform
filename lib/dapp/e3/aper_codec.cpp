@@ -52,6 +52,7 @@ extern "C" {
 #include "OperationResult.h"
 #include "PackageRecord.h"
 #include "PrachProfile.h"
+#include "BeamformerProfile.h"
 #include "PucchProfile.h"
 #include "PuschProfile.h"
 #include "PuschRouteBinding.h"
@@ -1076,6 +1077,13 @@ void set_interface_record(InterfaceRecord_t& destination, const interface_record
     destination.pucchProfile->formatMask = source.pucch->format_mask;
     destination.pucchProfile->maxPrb     = source.pucch->max_nof_prb;
   }
+  if (source.beamformer) {
+    destination.beamformerProfile              = make_asn<BeamformerProfile_t>();
+    destination.beamformerProfile->maxAntennas = source.beamformer->max_nof_antennas;
+    destination.beamformerProfile->maxLayers   = source.beamformer->max_nof_layers;
+    destination.beamformerProfile->maxPrgs     = source.beamformer->max_nof_prgs;
+    destination.beamformerProfile->modeMask    = source.beamformer->mode_mask;
+  }
 }
 
 interface_record read_interface_record(const InterfaceRecord_t& source)
@@ -1163,6 +1171,18 @@ interface_record read_interface_record(const InterfaceRecord_t& source)
                                             static_cast<uint32_t>(profile.formatMask),
                                             static_cast<uint32_t>(profile.maxPrb)};
   }
+  std::optional<interface_record::beamformer_profile> beamformer;
+  if (source.beamformerProfile != nullptr) {
+    const auto& profile = *source.beamformerProfile;
+    if (profile.maxAntennas < 1 || profile.maxAntennas > 64 || profile.maxLayers < 1 || profile.maxLayers > 4 ||
+        profile.maxPrgs < 1 || profile.maxPrgs > 275 || profile.modeMask < 1 || profile.modeMask > 3) {
+      throw std::runtime_error("invalid beamformer profile");
+    }
+    beamformer = interface_record::beamformer_profile{static_cast<uint32_t>(profile.maxAntennas),
+                                                      static_cast<uint32_t>(profile.maxLayers),
+                                                      static_cast<uint32_t>(profile.maxPrgs),
+                                                      static_cast<uint32_t>(profile.modeMask)};
+  }
   return {static_cast<uint32_t>(source.interfaceId),
           static_cast<uint16_t>(source.interfaceMajor),
           static_cast<uint16_t>(source.interfaceMinor),
@@ -1176,7 +1196,8 @@ interface_record read_interface_record(const InterfaceRecord_t& source)
           srs,
           prach,
           channel_emulator,
-          pucch};
+          pucch,
+          beamformer};
 }
 
 void set_package_record(PackageRecord_t& destination, const package_record& source)

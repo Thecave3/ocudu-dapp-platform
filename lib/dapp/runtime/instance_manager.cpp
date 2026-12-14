@@ -9,6 +9,7 @@
 #include "ocudu/dapp/runtime/package_manifest.h"
 #include "ocudu/dapp/use_cases/v1/channel_emulator.h"
 #include "ocudu/dapp/use_cases/v1/prach_detector.h"
+#include "ocudu/dapp/use_cases/v1/beamformer.h"
 #include "ocudu/dapp/use_cases/v1/pucch_detector.h"
 #include "ocudu/dapp/use_cases/v1/scheduler.h"
 #include "ocudu/dapp/use_cases/v1/srs_channel_estimator.h"
@@ -757,7 +758,12 @@ std::vector<interface_record> instance_manager::describe_interfaces(const ocudu_
     std::optional<interface_record::prach_profile>            prach;
     std::optional<interface_record::channel_emulator_profile> channel_emulator;
     std::optional<interface_record::pucch_profile>            pucch;
-    if (source.use_case_profile != nullptr && source.interface_id == OCUDU_DAPP_INTERFACE_PUCCH_DETECTOR_V1) {
+    std::optional<interface_record::beamformer_profile>       beamformer;
+    if (source.use_case_profile != nullptr && source.interface_id == OCUDU_DAPP_INTERFACE_BEAMFORMER_V1) {
+      const auto& profile = *static_cast<const ocudu_dapp_beamformer_profile_v1*>(source.use_case_profile);
+      beamformer          = interface_record::beamformer_profile{
+          profile.max_nof_antennas, profile.max_nof_layers, profile.max_nof_prgs, profile.mode_mask};
+    } else if (source.use_case_profile != nullptr && source.interface_id == OCUDU_DAPP_INTERFACE_PUCCH_DETECTOR_V1) {
       const auto& profile = *static_cast<const ocudu_dapp_pucch_profile_v1*>(source.use_case_profile);
       pucch = interface_record::pucch_profile{profile.max_nof_rx_ports, profile.format_mask, profile.max_nof_prb};
     } else if (source.use_case_profile != nullptr && source.interface_id == OCUDU_DAPP_INTERFACE_CHANNEL_EMULATOR_V1) {
@@ -795,7 +801,8 @@ std::vector<interface_record> instance_manager::describe_interfaces(const ocudu_
                       srs,
                       prach,
                       channel_emulator,
-                      pucch});
+                      pucch,
+                      beamformer});
   }
   return result;
 }

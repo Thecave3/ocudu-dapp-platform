@@ -90,6 +90,9 @@ public:
   native_invocation_result invoke(uint32_t                                  lane,
                                   const ocudu_dapp_pucch_detector_input_v1& input,
                                   ocudu_dapp_pucch_detector_output_v1&      output) noexcept;
+  native_invocation_result invoke(uint32_t                              lane,
+                                  const ocudu_dapp_beamformer_input_v1& input,
+                                  ocudu_dapp_beamformer_output_v1&      output) noexcept;
   native_invocation_result
   invoke(uint32_t lane, const ocudu_dapp_equalizer_input_v1& input, ocudu_dapp_equalizer_output_v1& output) noexcept;
   native_invocation_result

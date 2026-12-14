@@ -101,6 +101,14 @@ PucchProfile ::= SEQUENCE {
   ...
 }
 
+BeamformerProfile ::= SEQUENCE {
+  maxAntennas       INTEGER (1..64),
+  maxLayers         INTEGER (1..4),
+  maxPrgs           INTEGER (1..275),
+  modeMask          INTEGER (1..3),
+  ...
+}
+
 InterfaceRecord ::= SEQUENCE {
   interfaceId      INTEGER (1..4294967295),
   interfaceMajor   INTEGER (0..65535),
@@ -116,7 +124,8 @@ InterfaceRecord ::= SEQUENCE {
   srsProfile         SrsProfile OPTIONAL,
   prachProfile       PrachProfile OPTIONAL,
   channelEmulatorProfile ChannelEmulatorProfile OPTIONAL,
-  pucchProfile       PucchProfile OPTIONAL
+  pucchProfile       PucchProfile OPTIONAL,
+  beamformerProfile  BeamformerProfile OPTIONAL
 }
 
 PackageRecord ::= SEQUENCE {

@@ -8,6 +8,7 @@
 #include "ocudu/dapp/use_cases/v1/channel_estimator.h"
 #include "ocudu/dapp/use_cases/v1/equalizer.h"
 #include "ocudu/dapp/use_cases/v1/prach_detector.h"
+#include "ocudu/dapp/use_cases/v1/beamformer.h"
 #include "ocudu/dapp/use_cases/v1/pucch_detector.h"
 #include "ocudu/dapp/use_cases/v1/pusch_metadata.h"
 #include "ocudu/dapp/use_cases/v1/receiver.h"
@@ -91,19 +92,35 @@ bool valid_pucch_profile(const ocudu_dapp_pucch_profile_v1& profile) noexcept
          profile.max_nof_prb <= OCUDU_DAPP_PUCCH_MAX_PRBS_V1 && profile.flags == 0;
 }
 
-/// A Class-A interface carries the profile of its use case; the SRS estimator's, the PRACH and PUCCH detectors' and
-/// the channel emulator's are mandatory.
+bool valid_beamformer_profile(const ocudu_dapp_beamformer_profile_v1& profile) noexcept
+{
+  constexpr uint32_t minimum = offsetof(ocudu_dapp_beamformer_profile_v1, reserved);
+  return valid_abi(profile.struct_size, profile.abi_major, minimum) &&
+         profile.profile_id == OCUDU_DAPP_BEAMFORMER_PROFILE_V1 && profile.max_nof_antennas != 0 &&
+         profile.max_nof_antennas <= OCUDU_DAPP_BEAMFORMER_MAX_ANTENNAS_V1 && profile.max_nof_layers != 0 &&
+         profile.max_nof_layers <= OCUDU_DAPP_BEAMFORMER_MAX_LAYERS_V1 &&
+         profile.max_nof_layers <= profile.max_nof_antennas && profile.max_nof_prgs != 0 &&
+         profile.max_nof_prgs <= OCUDU_DAPP_BEAMFORMER_MAX_PRGS_V1 && profile.mode_mask != 0 &&
+         (profile.mode_mask & ~OCUDU_DAPP_BEAMFORMER_MODE_ALL_MASK_V1) == 0 && profile.flags == 0;
+}
+
+/// A Class-A interface carries the profile of its use case; the SRS estimator's, the PRACH and PUCCH detectors',
+/// the channel emulator's, and the beamformer's are mandatory.
 bool valid_use_case_profile(const ocudu_dapp_interface_descriptor_v1& interface) noexcept
 {
-  const bool srs     = interface.interface_id == OCUDU_DAPP_INTERFACE_SRS_CHANNEL_ESTIMATOR_V1;
-  const bool prach   = interface.interface_id == OCUDU_DAPP_INTERFACE_PRACH_DETECTOR_V1;
-  const bool channel = interface.interface_id == OCUDU_DAPP_INTERFACE_CHANNEL_EMULATOR_V1;
-  const bool pucch   = interface.interface_id == OCUDU_DAPP_INTERFACE_PUCCH_DETECTOR_V1;
+  const bool srs        = interface.interface_id == OCUDU_DAPP_INTERFACE_SRS_CHANNEL_ESTIMATOR_V1;
+  const bool prach      = interface.interface_id == OCUDU_DAPP_INTERFACE_PRACH_DETECTOR_V1;
+  const bool channel    = interface.interface_id == OCUDU_DAPP_INTERFACE_CHANNEL_EMULATOR_V1;
+  const bool pucch      = interface.interface_id == OCUDU_DAPP_INTERFACE_PUCCH_DETECTOR_V1;
+  const bool beamformer = interface.interface_id == OCUDU_DAPP_INTERFACE_BEAMFORMER_V1;
   if (interface.use_case_profile == nullptr) {
-    return !srs && !prach && !channel && !pucch;
+    return !srs && !prach && !channel && !pucch && !beamformer;
   }
   if (interface.dapp_class != OCUDU_DAPP_CLASS_A_INLINE_V1) {
     return false;
+  }
+  if (beamformer) {
+    return valid_beamformer_profile(*static_cast<const ocudu_dapp_beamformer_profile_v1*>(interface.use_case_profile));
   }
   if (pucch) {
     return valid_pucch_profile(*static_cast<const ocudu_dapp_pucch_profile_v1*>(interface.use_case_profile));
@@ -172,6 +189,10 @@ validation_error validate_known_interface_api(const ocudu_dapp_interface_descrip
     }
     case OCUDU_DAPP_INTERFACE_PUCCH_DETECTOR_V1: {
       const auto& api = *static_cast<const ocudu_dapp_pucch_detector_interface_v1*>(descriptor.interface_vtable);
+      return validate_interface_api(api, descriptor.interface_major, api.invoke != nullptr);
+    }
+    case OCUDU_DAPP_INTERFACE_BEAMFORMER_V1: {
+      const auto& api = *static_cast<const ocudu_dapp_beamformer_interface_v1*>(descriptor.interface_vtable);
       return validate_interface_api(api, descriptor.interface_major, api.invoke != nullptr);
     }
     case OCUDU_DAPP_INTERFACE_EQUALIZER_V1: {
@@ -398,8 +419,8 @@ bool ocudu::dapp::is_class_a_interface(uint32_t interface_id) noexcept
          interface_id == OCUDU_DAPP_INTERFACE_SRS_CHANNEL_ESTIMATOR_V1 ||
          interface_id == OCUDU_DAPP_INTERFACE_PRACH_DETECTOR_V1 ||
          interface_id == OCUDU_DAPP_INTERFACE_CHANNEL_EMULATOR_V1 ||
-         interface_id == OCUDU_DAPP_INTERFACE_PUCCH_DETECTOR_V1 || interface_id == OCUDU_DAPP_INTERFACE_EQUALIZER_V1 ||
-         interface_id == OCUDU_DAPP_INTERFACE_RECEIVER_V1;
+         interface_id == OCUDU_DAPP_INTERFACE_PUCCH_DETECTOR_V1 || interface_id == OCUDU_DAPP_INTERFACE_BEAMFORMER_V1 ||
+         interface_id == OCUDU_DAPP_INTERFACE_EQUALIZER_V1 || interface_id == OCUDU_DAPP_INTERFACE_RECEIVER_V1;
 }
 
 const char* ocudu::dapp::to_string(validation_error error) noexcept

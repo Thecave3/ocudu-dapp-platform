@@ -238,6 +238,7 @@ struct native_worker::implementation {
   std::optional<ocudu_dapp_prach_profile_v1>            prach_profile;
   std::optional<ocudu_dapp_channel_emulator_profile_v1> channel_emulator_profile;
   std::optional<ocudu_dapp_pucch_profile_v1>            pucch_profile;
+  std::optional<ocudu_dapp_beamformer_profile_v1>       beamformer_profile;
   uint32_t                                              selected_backend{};
   void*                                                 host_context{};
   std::shared_ptr<native_control_context>               control_context;
@@ -522,6 +523,9 @@ native_worker_create_result native_worker::create(native_instance& owner, uint32
         implementation_->prach_profile = *static_cast<const ocudu_dapp_prach_profile_v1*>(descriptor->use_case_profile);
       } else if (interface_id == OCUDU_DAPP_INTERFACE_PUCCH_DETECTOR_V1) {
         implementation_->pucch_profile = *static_cast<const ocudu_dapp_pucch_profile_v1*>(descriptor->use_case_profile);
+      } else if (interface_id == OCUDU_DAPP_INTERFACE_BEAMFORMER_V1) {
+        implementation_->beamformer_profile =
+            *static_cast<const ocudu_dapp_beamformer_profile_v1*>(descriptor->use_case_profile);
       } else if (interface_id == OCUDU_DAPP_INTERFACE_CHANNEL_EMULATOR_V1) {
         implementation_->channel_emulator_profile =
             *static_cast<const ocudu_dapp_channel_emulator_profile_v1*>(descriptor->use_case_profile);
@@ -726,6 +730,39 @@ native_invocation_result native_worker::invoke(const ocudu_dapp_pucch_detector_i
           return false;
         }
         return !check_values || valid_pucch_detector_output(input, output);
+      });
+}
+
+native_invocation_result native_worker::invoke(const ocudu_dapp_beamformer_input_v1& input,
+                                               ocudu_dapp_beamformer_output_v1&      output) noexcept
+{
+  if (state->bound_interface_id != OCUDU_DAPP_INTERFACE_BEAMFORMER_V1 || !state->beamformer_profile) {
+    return {OCUDU_DAPP_INVALID_INPUT_V1, true};
+  }
+  if (!valid_invocation(input.invocation, state->bound_worker_id)) {
+    state->incident_source->record(class_a_fallback_reason::invalid_input);
+    return {OCUDU_DAPP_INVALID_INPUT_V1, true};
+  }
+  if (const auto reason = classify_beamformer_input(*state->beamformer_profile, input, output)) {
+    state->incident_source->record(*reason);
+    return {*reason == class_a_fallback_reason::invalid_input ? OCUDU_DAPP_INVALID_INPUT_V1 : OCUDU_DAPP_UNSUPPORTED_V1,
+            true};
+  }
+  const auto  weights_storage  = output.weights;
+  const auto  beam_ids_storage = output.beam_ids;
+  const auto* api              = static_cast<const ocudu_dapp_beamformer_interface_v1*>(state->interface_vtable);
+  const bool  check_values     = state->selected_backend == OCUDU_DAPP_BACKEND_HOST_V1;
+  return state->call(
+      input.invocation,
+      [&]() { return api->invoke(state->worker_context, &input, &output); },
+      [&]() {
+        if ((weights_storage.struct_size == 0 ? output.weights.struct_size != 0
+                                              : !same_tensor_storage(weights_storage, output.weights)) ||
+            (beam_ids_storage.struct_size == 0 ? output.beam_ids.struct_size != 0
+                                               : !same_tensor_storage(beam_ids_storage, output.beam_ids))) {
+          return false;
+        }
+        return !check_values || valid_beamformer_output(input, output);
       });
 }
 

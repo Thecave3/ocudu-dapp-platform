@@ -10,6 +10,7 @@
 #include "ocudu/dapp/use_cases/v1/channel_estimator.h"
 #include "ocudu/dapp/use_cases/v1/equalizer.h"
 #include "ocudu/dapp/use_cases/v1/prach_detector.h"
+#include "ocudu/dapp/use_cases/v1/beamformer.h"
 #include "ocudu/dapp/use_cases/v1/pucch_detector.h"
 #include "ocudu/dapp/use_cases/v1/receiver.h"
 #include "ocudu/dapp/use_cases/v1/receiver_completion.h"
@@ -98,6 +99,8 @@ public:
                                   ocudu_dapp_channel_emulator_output_v1&      output) noexcept;
   native_invocation_result invoke(const ocudu_dapp_pucch_detector_input_v1& input,
                                   ocudu_dapp_pucch_detector_output_v1&      output) noexcept;
+  native_invocation_result invoke(const ocudu_dapp_beamformer_input_v1& input,
+                                  ocudu_dapp_beamformer_output_v1&      output) noexcept;
   native_invocation_result invoke(const ocudu_dapp_equalizer_input_v1& input,
                                   ocudu_dapp_equalizer_output_v1&      output) noexcept;
   native_invocation_result invoke(const ocudu_dapp_receiver_input_v1& input,
