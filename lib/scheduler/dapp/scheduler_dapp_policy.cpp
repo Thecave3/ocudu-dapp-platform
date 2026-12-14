@@ -245,6 +245,9 @@ static uint32_t allowed_flags_from_guardrails(const scheduler_dapp_guardrails& g
   if (g.allow_layers) {
     flags |= OCUDU_DAPP_SCHEDULER_ALLOW_LAYERS_V1;
   }
+  if (g.allow_beam) {
+    flags |= OCUDU_DAPP_SCHEDULER_ALLOW_BEAM_V1;
+  }
   return flags;
 }
 
@@ -778,6 +781,9 @@ private:
     if ((input.allowed_output_flags & OCUDU_DAPP_SCHEDULER_ALLOW_LAYERS_V1) != 0) {
       allowed_intent |= OCUDU_DAPP_SCHEDULER_INTENT_LAYERS_V1;
     }
+    if ((input.allowed_output_flags & OCUDU_DAPP_SCHEDULER_ALLOW_BEAM_V1) != 0) {
+      allowed_intent |= OCUDU_DAPP_SCHEDULER_INTENT_BEAM_V1;
+    }
 
     std::fill_n(workspace->seen.begin(), count, uint8_t{0});
     for (uint32_t index = 0; index != count; ++index) {
@@ -846,6 +852,15 @@ private:
           return false;
         }
         ov.tpc = static_cast<uint8_t>(intent.tpc_command);
+      }
+      if ((intent.flags & OCUDU_DAPP_SCHEDULER_INTENT_BEAM_V1) != 0) {
+        if (input.direction != OCUDU_DAPP_SCHEDULER_DL_V1) {
+          return false;
+        }
+        if (guardrails.max_beam_id != 0 && intent.beam_id > guardrails.max_beam_id) {
+          return false;
+        }
+        ov.beam_id = to_beam_id(intent.beam_id);
       }
       if ((intent.flags & OCUDU_DAPP_SCHEDULER_INTENT_PRB_LIMITS_V1) != 0) {
         if (intent.max_prbs == 0 || intent.min_prbs > intent.max_prbs || intent.max_prbs > input.cell_nof_prbs) {

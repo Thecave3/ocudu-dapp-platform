@@ -1340,6 +1340,8 @@ bool build_hook_topology(const std::shared_ptr<dapp::native_hook_registry>&     
   sched_guardrails.allow_prb_assignment    = config.scheduler_allow_prb_assignment;
   sched_guardrails.allow_tpc               = config.scheduler_allow_tpc;
   sched_guardrails.allow_layers            = config.scheduler_allow_layers;
+  sched_guardrails.allow_beam              = config.scheduler_allow_beam;
+  sched_guardrails.max_beam_id             = config.scheduler_max_beam_id;
   sched_guardrails.max_mcs_delta_from_host = config.scheduler_max_mcs_delta_from_host;
   if (config.sensing_slots && config.sensing_slots->quiet_pusch) {
     sched_guardrails.quiet_slots = config.sensing_slots->schedule;

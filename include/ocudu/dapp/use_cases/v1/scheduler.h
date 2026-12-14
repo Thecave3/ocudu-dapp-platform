@@ -35,14 +35,16 @@ enum {
   /// Hard multi-UE packing: preferred_start_prb/preferred_nof_prbs are exact assignments.
   OCUDU_DAPP_SCHEDULER_ALLOW_PRB_ASSIGNMENT_V1 = 1u << 4,
   OCUDU_DAPP_SCHEDULER_ALLOW_TPC_V1            = 1u << 5,
-  OCUDU_DAPP_SCHEDULER_ALLOW_LAYERS_V1         = 1u << 6
+  OCUDU_DAPP_SCHEDULER_ALLOW_LAYERS_V1         = 1u << 6,
+  /// Allow per-UE DL beam identifier selection (INTENT_BEAM_V1 / beam_id).
+  OCUDU_DAPP_SCHEDULER_ALLOW_BEAM_V1 = 1u << 7
 };
 
 #define OCUDU_DAPP_SCHEDULER_ALLOW_KNOWN_MASK_V1                                                                       \
   (OCUDU_DAPP_SCHEDULER_ALLOW_AVOID_PRB_MASK_V1 | OCUDU_DAPP_SCHEDULER_ALLOW_MCS_V1 |                                  \
    OCUDU_DAPP_SCHEDULER_ALLOW_PRB_LIMITS_V1 | OCUDU_DAPP_SCHEDULER_ALLOW_PRB_PREFERENCE_V1 |                           \
    OCUDU_DAPP_SCHEDULER_ALLOW_PRB_ASSIGNMENT_V1 | OCUDU_DAPP_SCHEDULER_ALLOW_TPC_V1 |                                  \
-   OCUDU_DAPP_SCHEDULER_ALLOW_LAYERS_V1)
+   OCUDU_DAPP_SCHEDULER_ALLOW_LAYERS_V1 | OCUDU_DAPP_SCHEDULER_ALLOW_BEAM_V1)
 
 enum {
   OCUDU_DAPP_SCHEDULER_CANDIDATE_PENDING_SR_V1          = 1u << 0,

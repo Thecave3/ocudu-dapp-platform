@@ -629,6 +629,12 @@ ue_cell_grid_allocator::set_pdsch_params(dl_grant_info& grant, const vrb_alloc& 
       report_fatal_error("Unsupported PDCCH DL DCI format");
   }
 
+  // Apply Class-B dApp beam override on single-layer newTx PDSCH grants.
+  if (OCUDU_UNLIKELY(grant.dapp_overrides != nullptr && grant.dapp_overrides->beam_id.has_value() && not is_retx &&
+                     msg.pdsch_cfg.nof_layers == 1)) {
+    msg.pdsch_cfg.precoding_and_beamforming = make_single_beam_precoding(*grant.dapp_overrides->beam_id);
+  }
+
   // Save set PDCCH and PDSCH PDU parameters in HARQ process.
   dl_harq_alloc_context pdsch_sched_ctx;
   pdsch_sched_ctx.dci_cfg_type    = grant.pdcch->dci.type();

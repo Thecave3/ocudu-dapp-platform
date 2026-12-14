@@ -323,6 +323,9 @@ struct dapp_service_config {
   bool scheduler_allow_prb_assignment{false};
   bool scheduler_allow_tpc{false};
   bool scheduler_allow_layers{false};
+  bool scheduler_allow_beam{false};
+  /// Optional upper bound on Class-B beam_id overrides (0 = unbounded).
+  uint16_t scheduler_max_beam_id{0};
   /// Reject dApp MCS farther than this from host LA when host MCS is valid.
   int16_t                                    scheduler_max_mcs_delta_from_host{28};
   uint64_t                                   host_capabilities{};

@@ -6,6 +6,7 @@
 #pragma once
 
 #include "ocudu/adt/interval.h"
+#include "ocudu/ran/beamforming/beam_identifier.h"
 #include "ocudu/ran/resource_allocation/rb_interval.h"
 #include "ocudu/ran/sch/sch_mcs.h"
 #include "ocudu/scheduler/config/logical_channel_config.h"
@@ -46,6 +47,8 @@ struct ue_newtx_dapp_overrides {
   std::optional<uint8_t> tpc;
   /// Number of DL layers.
   std::optional<uint8_t> layers;
+  /// Downlink beam identifier for UE-specific single-beam PDSCH precoding.
+  std::optional<beam_identifier> beam_id;
 };
 
 /// UE candidate for DL or UL scheduling.

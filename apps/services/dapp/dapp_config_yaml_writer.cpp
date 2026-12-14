@@ -90,6 +90,8 @@ void ocudu::app_services::fill_dapp_service_config_in_yaml_schema(YAML::Node&   
   dapp["scheduler_allow_prb_assignment"]          = config->scheduler_allow_prb_assignment;
   dapp["scheduler_allow_tpc"]                     = config->scheduler_allow_tpc;
   dapp["scheduler_allow_layers"]                  = config->scheduler_allow_layers;
+  dapp["scheduler_allow_beam"]                    = config->scheduler_allow_beam;
+  dapp["scheduler_max_beam_id"]                   = config->scheduler_max_beam_id;
   dapp["scheduler_max_mcs_delta_from_host"]       = config->scheduler_max_mcs_delta_from_host;
   dapp["class_c_process_ring_slots"]              = config->class_c_process.ring_slots;
   dapp["class_c_process_payload_capacity_bytes"]  = config->class_c_process.payload_capacity_bytes;

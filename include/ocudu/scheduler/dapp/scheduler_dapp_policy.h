@@ -42,6 +42,9 @@ struct scheduler_dapp_guardrails {
   bool allow_prb_assignment = false;
   bool allow_tpc            = false;
   bool allow_layers         = false;
+  bool allow_beam           = false;
+  /// Optional upper bound on accepted beam_id values (0 = unbounded uint16_t range).
+  uint16_t max_beam_id = 0;
   /// Reject MCS intents farther than this from host recommended when host MCS is valid.
   int16_t max_mcs_delta_from_host = 28;
   /// Uplink slots kept for spectrum sensing: no new PUSCH on any PRB of them (dapp.sensing_slots, quiet_pusch).

@@ -549,6 +549,12 @@ void ocudu::app_services::configure_cli11_with_dapp_service_config_schema(CLI::A
                  "Allow Class-B hard multi-UE PRB assignments on free-VRB snapshot");
   dapp->add_flag("--scheduler_allow_tpc", config->scheduler_allow_tpc, "Allow Class-B UL TPC command overrides");
   dapp->add_flag("--scheduler_allow_layers", config->scheduler_allow_layers, "Allow Class-B layer/RI overrides");
+  dapp->add_flag(
+      "--scheduler_allow_beam", config->scheduler_allow_beam, "Allow Class-B per-UE DL beam identifier overrides");
+  add_option(*dapp,
+             "--scheduler_max_beam_id",
+             config->scheduler_max_beam_id,
+             "Optional upper bound on Class-B beam_id overrides (0 = unbounded)");
   add_option(*dapp,
              "--scheduler_max_mcs_delta_from_host",
              config->scheduler_max_mcs_delta_from_host,
