@@ -8,7 +8,7 @@ target_include_directories(dapp_c_abi_compile_test PRIVATE ${PROJECT_SOURCE_DIR}
 
 set(DAPP_TEST_CATALOG ${CMAKE_CURRENT_BINARY_DIR}/catalog)
 foreach(fixture
-    valid v1_pre_profile class_a class_a_srs class_a_prach class_a_channel class_a_pucch class_a_receiver class_b class_c class_c_srs multi optional_multi missing_query
+    valid v1_pre_profile class_a class_a_srs class_a_prach class_a_channel class_a_pucch class_a_beamformer class_a_receiver class_b class_c class_c_srs multi optional_multi missing_query
     throwing_query crashing_query hanging_query
     throwing_create crashing_prepare hanging_start throwing_worker throwing_invoke rejected_query invalid_descriptor
     executable_stack sandbox_probe)
@@ -76,6 +76,13 @@ add_executable(dapp_runtime_test
   quiescence_tracker_test.cpp
   lifecycle_test.cpp
   $<TARGET_OBJECTS:dapp_c_abi_compile_test>)
+
+add_executable(dapp_beamformer_test beamformer_dapp_test.cpp)
+target_link_libraries(dapp_beamformer_test ocudu_phy_dapp_adapters ocudu_dapp_runtime ocudu_ran GTest::gtest ocudu_gtest_main)
+target_compile_definitions(dapp_beamformer_test PRIVATE OCUDU_DAPP_TEST_CATALOG="${DAPP_TEST_CATALOG}")
+add_dependencies(dapp_beamformer_test dapp_class_a_beamformer_fixture)
+gtest_discover_tests(dapp_beamformer_test PROPERTIES LABELS "dapp;beamformer")
+
 if (ENABLE_E3)
   target_sources(dapp_runtime_test PRIVATE embedded_agent_test.cpp portable_data_store_test.cpp)
   # Separate executable: allocator instrumentation must not affect unrelated

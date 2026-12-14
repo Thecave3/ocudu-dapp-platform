@@ -14,6 +14,7 @@ endif()
 add_to_exported_libs(ocudu_native_control_context)
 
 add_library(ocudu_phy_dapp_adapters STATIC
+        dl_dapp_beamformer.cpp
         native_pusch_dapp_demodulator_target.cpp
         native_receiver_resident_adapter.cpp
         pusch_dapp_channel_estimator.cpp

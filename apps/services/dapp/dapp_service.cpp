@@ -927,7 +927,8 @@ bool valid_config(const dapp_service_config& config) noexcept
   if (config.catalog_root.empty() || config.native_preflight_helper.empty() || !signature_policy_valid ||
       config.native_preflight_timeout.count() <= 0 || config.native_preflight_timeout > std::chrono::minutes(1) ||
       config.cells.empty() || config.nof_pusch_lanes == 0 || config.nof_srs_lanes == 0 || config.nof_prach_lanes == 0 ||
-      config.nof_pucch_lanes == 0 || config.nof_scheduler_lanes == 0 || config.maximum_transactions == 0 ||
+      config.nof_pucch_lanes == 0 || config.nof_beamformer_lanes == 0 || config.nof_scheduler_lanes == 0 ||
+      config.maximum_transactions == 0 ||
       config.maximum_queued_jobs == 0 || config.maximum_transactions > 65536 || config.maximum_queued_jobs > 4096 ||
       config.maximum_retained_jobs < config.maximum_queued_jobs || config.maximum_retained_jobs > 65536 ||
       config.package_manifests.size() > 256 || process.ring_slots < 2 || process.ring_slots > 64 ||
@@ -1162,7 +1163,8 @@ bool build_hook_topology(const std::shared_ptr<dapp::native_hook_registry>&     
   auto prach    = add_point(registry, OCUDU_DAPP_INTERFACE_PRACH_DETECTOR_V1, config.nof_prach_lanes, detail);
   auto channel  = add_point(registry, OCUDU_DAPP_INTERFACE_CHANNEL_EMULATOR_V1, nof_channel_emulator_lanes, detail);
   auto pucch    = add_point(registry, OCUDU_DAPP_INTERFACE_PUCCH_DETECTOR_V1, config.nof_pucch_lanes, detail);
-  if (!spectrum || !srs || !sched || !srs_ce || !prach || !channel || !pucch) {
+  auto bf       = add_point(registry, OCUDU_DAPP_INTERFACE_BEAMFORMER_V1, config.nof_beamformer_lanes, detail);
+  if (!spectrum || !srs || !sched || !srs_ce || !prach || !channel || !pucch || !bf) {
     return false;
   }
   // One point per route-table slot of each Class-A PUSCH hook; slot 0 is the single-owner point.

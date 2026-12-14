@@ -312,6 +312,8 @@ struct dapp_service_config {
   uint32_t nof_prach_lanes{1};
   /// Lanes of the Class-A PUCCH detector hook: the PUCCH executor concurrency.
   uint32_t                 nof_pucch_lanes{1};
+  /// Lanes of the Class-A DL beamformer hook.
+  uint32_t                 nof_beamformer_lanes{1};
   uint32_t                 nof_scheduler_lanes{};
   uint32_t                 max_scheduler_ul_prbs_avoided{};
   std::chrono::nanoseconds scheduler_deadline{std::chrono::microseconds(100)};

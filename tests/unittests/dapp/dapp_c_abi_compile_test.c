@@ -4,6 +4,7 @@
 // SPDX-License-Identifier: BSD-3-Clause-Open-MPI
 
 #include "ocudu/dapp/abi/v1/module.h"
+#include "ocudu/dapp/use_cases/v1/beamformer.h"
 #include "ocudu/dapp/use_cases/v1/channel_estimator.h"
 #include "ocudu/dapp/use_cases/v1/equalizer.h"
 #include "ocudu/dapp/use_cases/v1/prach_detector.h"
@@ -39,6 +40,8 @@ _Static_assert(sizeof(ocudu_dapp_pucch_entry_v1) == 8, "PUCCH entry layout is fr
 _Static_assert(offsetof(ocudu_dapp_pucch_detector_metadata_v1, entries) == 88, "PUCCH metadata: entries at byte 88");
 _Static_assert(sizeof(ocudu_dapp_pucch_detector_metadata_v1) == 792, "PUCCH metadata layout is frozen in v1");
 _Static_assert(sizeof(ocudu_dapp_pucch_profile_v1) == 64, "PUCCH profile layout is frozen in v1");
+_Static_assert(sizeof(ocudu_dapp_beamformer_metadata_v1) == 96, "Beamformer metadata layout is frozen in v1");
+_Static_assert(sizeof(ocudu_dapp_beamformer_profile_v1) == 64, "Beamformer profile layout is frozen in v1");
 
 uint32_t ocudu_dapp_c_abi_compile_test(void)
 {
@@ -52,5 +55,7 @@ uint32_t ocudu_dapp_c_abi_compile_test(void)
                     sizeof(ocudu_dapp_srs_channel_estimator_metadata_v1) + sizeof(ocudu_dapp_srs_profile_v1) +
                     sizeof(ocudu_dapp_prach_detector_interface_v1) + sizeof(ocudu_dapp_prach_detector_metadata_v1) +
                     sizeof(ocudu_dapp_prach_profile_v1) + sizeof(ocudu_dapp_pucch_detector_interface_v1) +
-                    sizeof(ocudu_dapp_pucch_detector_metadata_v1) + sizeof(ocudu_dapp_pucch_profile_v1));
+                    sizeof(ocudu_dapp_pucch_detector_metadata_v1) + sizeof(ocudu_dapp_pucch_profile_v1) +
+                    sizeof(ocudu_dapp_beamformer_interface_v1) + sizeof(ocudu_dapp_beamformer_metadata_v1) +
+                    sizeof(ocudu_dapp_beamformer_profile_v1));
 }
