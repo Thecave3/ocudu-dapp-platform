@@ -656,18 +656,15 @@ namespace {
 bool read_beamformer_metadata(const ocudu_dapp_typed_metadata_v1&       wrapper,
                               const ocudu_dapp_beamformer_metadata_v1*& metadata) noexcept
 {
+  constexpr uint32_t wrapper_minimum  = offsetof(ocudu_dapp_typed_metadata_v1, metadata) + sizeof(wrapper.metadata);
   constexpr uint32_t metadata_minimum = offsetof(ocudu_dapp_beamformer_metadata_v1, reserved);
-  if (wrapper.schema_id != OCUDU_DAPP_METADATA_BEAMFORMER_V1 || wrapper.schema_major != OCUDU_DAPP_ABI_MAJOR_V1 ||
-      wrapper.data == nullptr || wrapper.byte_size < metadata_minimum) {
+  if (wrapper.struct_size < wrapper_minimum || wrapper.abi_major != OCUDU_DAPP_ABI_MAJOR_V1 ||
+      wrapper.metadata_schema_id != OCUDU_DAPP_METADATA_BEAMFORMER_V1 || wrapper.metadata_schema_version != 1 ||
+      wrapper.metadata.data == nullptr || wrapper.metadata.size < metadata_minimum) {
     return false;
   }
-  const auto* candidate = static_cast<const ocudu_dapp_beamformer_metadata_v1*>(wrapper.data);
-  if (!valid_abi(candidate->struct_size, candidate->abi_major, metadata_minimum) ||
-      candidate->struct_size > wrapper.byte_size) {
-    return false;
-  }
-  metadata = candidate;
-  return true;
+  metadata = static_cast<const ocudu_dapp_beamformer_metadata_v1*>(wrapper.metadata.data);
+  return metadata->struct_size >= metadata_minimum && metadata->abi_major == OCUDU_DAPP_ABI_MAJOR_V1;
 }
 
 bool consistent_beamformer_metadata(const ocudu_dapp_beamformer_metadata_v1& bf) noexcept
@@ -700,7 +697,7 @@ classify_beamformer_input(const ocudu_dapp_beamformer_profile_v1& profile,
                           const ocudu_dapp_beamformer_output_v1&  output) noexcept
 {
   constexpr uint32_t output_minimum = offsetof(ocudu_dapp_beamformer_output_v1, reserved);
-  if (!valid_abi(output.struct_size, output.abi_major, output_minimum)) {
+  if (output.struct_size < output_minimum || output.abi_major != OCUDU_DAPP_ABI_MAJOR_V1) {
     return class_a_fallback_reason::invalid_input;
   }
   const ocudu_dapp_beamformer_metadata_v1* bf = nullptr;
@@ -758,7 +755,7 @@ classify_beamformer_input(const ocudu_dapp_beamformer_profile_v1& profile,
 bool valid_beamformer_output(const ocudu_dapp_beamformer_input_v1&  input,
                              const ocudu_dapp_beamformer_output_v1& output) noexcept
 {
-  const auto& bf = *static_cast<const ocudu_dapp_beamformer_metadata_v1*>(input.metadata.data);
+  const auto& bf = *static_cast<const ocudu_dapp_beamformer_metadata_v1*>(input.metadata.metadata.data);
   if ((output.valid_modes & ~OCUDU_DAPP_BEAMFORMER_MODE_ALL_MASK_V1) != 0 ||
       (output.valid_modes & bf.requested_modes) != bf.requested_modes || output.confidence_q16 > 65536U) {
     return false;

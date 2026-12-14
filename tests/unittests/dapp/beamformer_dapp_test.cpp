@@ -4,6 +4,7 @@
 // SPDX-License-Identifier: BSD-3-Clause-Open-MPI
 
 #include "ocudu/dapp/runtime/abi_validation.h"
+#include "ocudu/dapp/runtime/artifact_verifier.h"
 #include "ocudu/dapp/runtime/module_loader.h"
 #include "ocudu/dapp/runtime/native_hook_point.h"
 #include "ocudu/dapp/runtime/native_instance.h"
@@ -15,104 +16,127 @@
 #include <filesystem>
 #include <fstream>
 #include <gtest/gtest.h>
+#include <sys/stat.h>
 
 using namespace ocudu;
 using namespace ocudu::dapp;
 
 namespace {
 
-std::filesystem::path fixture_path(const char* name)
+std::shared_ptr<native_module_library> load_beamformer_fixture()
 {
-  return std::filesystem::path(OCUDU_DAPP_TEST_CATALOG) / name;
+  const std::string path = (std::filesystem::path(OCUDU_DAPP_TEST_CATALOG) / "dapp_class_a_beamformer_fixture.so").string();
+  artifact_verifier verifier(OCUDU_DAPP_TEST_CATALOG);
+  auto              inspected = verifier.inspect(path);
+  if (!inspected) {
+    return {};
+  }
+  auto approved = verifier.verify(path, inspected.digest);
+  if (!approved) {
+    return {};
+  }
+  ocudu_dapp_host_info_v1 host{};
+  host.struct_size = sizeof(host);
+  host.abi_major   = OCUDU_DAPP_ABI_MAJOR_V1;
+  host.abi_minor   = OCUDU_DAPP_ABI_MINOR_V1;
+  auto loaded      = load_native_module(std::move(*approved.artifact), host);
+  return loaded.library;
 }
 
 TEST(BeamformerDappTest, ValidatesBeamformerInterfaceAndManifest)
 {
-  auto loaded = native_module_library::load(fixture_path("dapp_class_a_beamformer_fixture.so").string());
-  ASSERT_EQ(loaded.error, module_load_error::none) << loaded.detail;
-  ASSERT_NE(loaded.library, nullptr);
-  EXPECT_EQ(validate_module(loaded.library->module()), validation_error::none);
+  auto library = load_beamformer_fixture();
+  ASSERT_NE(library, nullptr);
+  EXPECT_EQ(validate_module_descriptor(&library->descriptor()), validation_error::none);
   EXPECT_TRUE(is_class_a_interface(OCUDU_DAPP_INTERFACE_BEAMFORMER_V1));
 
-  // Verify manifest parsing with beamformer_profile.
-  const std::filesystem::path temp_dir =
-      std::filesystem::temp_directory_path() / "ocudu_dapp_beamformer_manifest_test";
-  std::filesystem::create_directories(temp_dir);
-  const auto artifact = temp_dir / "libbf.so";
-  {
-    std::ofstream out(artifact, std::ios::binary);
-    out << "stub";
-  }
-  const auto manifest_path = temp_dir / "manifest.json";
+  // Verify manifest parsing with beamformer_profile using the built fixture binary.
+  const auto fixture_so =
+      std::filesystem::path(OCUDU_DAPP_TEST_CATALOG) / "dapp_class_a_beamformer_fixture.so";
+  artifact_verifier verifier(OCUDU_DAPP_TEST_CATALOG);
+  const auto        inspected = verifier.inspect(fixture_so.string());
+  ASSERT_TRUE(inspected);
+
+  const auto manifest_path = std::filesystem::path(OCUDU_DAPP_TEST_CATALOG) / "beamformer_manifest_test.json";
+  ::chmod(manifest_path.c_str(), 0644);
+  std::filesystem::remove(manifest_path);
   {
     std::ofstream out(manifest_path);
-    out << R"({
-      "schema_version": 1,
-      "package_id": "11111111-1111-4111-8111-111111111111",
-      "global_name": "org.ocudu.test.beamformer",
-      "vendor": "ocudu",
-      "version": "1.0.0",
-      "artifact": "libbf.so",
-      "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
-      "placements": ["in_process"],
-      "backends": [{"backend": "host", "required": true}],
-      "interfaces": [{
-        "interface_id": 65547,
-        "major": 1,
-        "minor": 0,
-        "class": "A",
-        "placements": ["in_process"],
-        "threading": "per_worker",
-        "binding": "required",
-        "capabilities": 0,
-        "beamformer_profile": {
-          "max_antennas": 8,
-          "max_layers": 2,
-          "max_prgs": 16,
-          "mode_mask": 3
-        }
-      }],
-      "provenance": {"source_commit": "abc123", "build_id": "test"}
-    })";
+    out << "{\n"
+           "  \"schema_version\": 1,\n"
+           "  \"package_id\": \"11111111-1111-4111-8111-111111111111\",\n"
+           "  \"global_name\": \"org.ocudu.test.beamformer\",\n"
+           "  \"vendor\": \"ocudu\",\n"
+           "  \"version\": \"1.0.0\",\n"
+           "  \"artifact\": \"dapp_class_a_beamformer_fixture.so\",\n"
+           "  \"sha256\": \""
+        << to_hex(inspected.digest)
+        << "\",\n"
+           "  \"placements\": [\"in_process\"],\n"
+           "  \"backends\": [\"cpu\"],\n"
+           "  \"interfaces\": [{\n"
+           "    \"interface_id\": 65547,\n"
+           "    \"major\": 1,\n"
+           "    \"minor\": 0,\n"
+           "    \"class\": \"A\",\n"
+           "    \"placements\": [\"in_process\"],\n"
+           "    \"threading\": \"per_worker\",\n"
+           "    \"binding\": \"required\",\n"
+           "    \"capabilities\": 0,\n"
+           "    \"beamformer_profile\": {\n"
+           "      \"max_antennas\": 8,\n"
+           "      \"max_layers\": 2,\n"
+           "      \"max_prgs\": 16,\n"
+           "      \"mode_mask\": 3\n"
+           "    }\n"
+           "  }]\n"
+           "}\n";
   }
-  const auto parsed = load_package_manifest(temp_dir.string(), manifest_path.string());
-  EXPECT_TRUE(parsed.ok()) << parsed.detail;
-  ASSERT_EQ(parsed.record.interfaces.size(), 1U);
-  ASSERT_TRUE(parsed.record.interfaces[0].beamformer.has_value());
-  EXPECT_EQ(parsed.record.interfaces[0].beamformer->max_nof_antennas, 8U);
-  EXPECT_EQ(parsed.record.interfaces[0].beamformer->max_nof_layers, 2U);
-  EXPECT_EQ(parsed.record.interfaces[0].beamformer->max_nof_prgs, 16U);
-  EXPECT_EQ(parsed.record.interfaces[0].beamformer->mode_mask, 3U);
-  std::filesystem::remove_all(temp_dir);
+  ::chmod(manifest_path.c_str(), 0444);
+
+  const auto parsed = read_package_manifest(OCUDU_DAPP_TEST_CATALOG, "beamformer_manifest_test.json");
+  EXPECT_TRUE(parsed) << parsed.detail;
+  if (parsed) {
+    ASSERT_EQ(parsed.package->interfaces.size(), 1U);
+    ASSERT_TRUE(parsed.package->interfaces[0].beamformer.has_value());
+    EXPECT_EQ(parsed.package->interfaces[0].beamformer->max_nof_antennas, 8U);
+    EXPECT_EQ(parsed.package->interfaces[0].beamformer->max_nof_layers, 2U);
+    EXPECT_EQ(parsed.package->interfaces[0].beamformer->max_nof_prgs, 16U);
+    EXPECT_EQ(parsed.package->interfaces[0].beamformer->mode_mask, 3U);
+  }
+  ::chmod(manifest_path.c_str(), 0644);
+  std::filesystem::remove(manifest_path);
 }
 
 TEST(BeamformerDappTest, ComputesWeightsAndSelectsCodebookBeamViaHookPoint)
 {
-  auto loaded = native_module_library::load(fixture_path("dapp_class_a_beamformer_fixture.so").string());
-  ASSERT_EQ(loaded.error, module_load_error::none) << loaded.detail;
+  auto library = load_beamformer_fixture();
+  ASSERT_NE(library, nullptr);
 
   ocudu_dapp_host_api_v1 host_api{};
   host_api.struct_size = sizeof(host_api);
   host_api.abi_major   = OCUDU_DAPP_ABI_MAJOR_V1;
   host_api.abi_minor   = OCUDU_DAPP_ABI_MINOR_V1;
 
-  auto created = native_instance::create(loaded.library, host_api, OCUDU_DAPP_BACKEND_HOST_V1, {});
-  ASSERT_EQ(created.status, OCUDU_DAPP_OK_V1) << created.detail;
-  ASSERT_EQ(created.instance->prepare().status, OCUDU_DAPP_OK_V1);
-  ASSERT_EQ(created.instance->start().status, OCUDU_DAPP_OK_V1);
+  auto created = native_instance::create(library, host_api);
+  ASSERT_TRUE(created) << created.operation.detail;
+  ASSERT_TRUE(created.instance->prepare(nullptr, nullptr));
+  ASSERT_TRUE(created.instance->arm(nullptr));
+  ASSERT_TRUE(created.instance->enter_shadow());
+  ASSERT_TRUE(created.instance->activate());
 
-  auto point = native_hook_point::create(OCUDU_DAPP_INTERFACE_BEAMFORMER_V1, 1);
-  ASSERT_NE(point, nullptr);
-  ASSERT_EQ(point->bind(*created.instance).status, OCUDU_DAPP_OK_V1);
-  ASSERT_EQ(point->activate(), OCUDU_DAPP_OK_V1);
+  auto point_res = native_hook_point::create(OCUDU_DAPP_INTERFACE_BEAMFORMER_V1, 0, 1);
+  ASSERT_TRUE(point_res) << point_res.detail;
+  std::shared_ptr<native_hook_point> point(std::move(point_res.point));
+  ASSERT_EQ(point->activate(*created.instance), OCUDU_DAPP_OK_V1);
 
   auto target = create_native_dl_dapp_beamformer_target(point);
   ASSERT_NE(target, nullptr);
   dl_dapp_beamformer beamformer(target);
 
-  // Build a 4-antenna DFT codebook and pick a channel aligned with beam index 5.
-  antenna_topology topology{1, 1, 4, 1};
-  beam_weights_codebook codebook = generate_beam_weights_codebook(topology);
+  // Build a 4-antenna DFT codebook (single_panel_two_one = 2x1 with 2 pols = 4 antennas) and pick beam index 5.
+  const antenna_topology topology = antenna_topology::single_panel_two_one;
+  beam_weights_codebook  codebook = generate_beam_weights_codebook(topology);
   ASSERT_GT(codebook.get_nof_beams(), 5U);
   const beam_identifier expected_beam = to_beam_id(5);
 
@@ -162,9 +186,10 @@ TEST(BeamformerDappTest, ComputesWeightsAndSelectsCodebookBeamViaHookPoint)
   ASSERT_EQ(fb.weights.size(), 16U);
   EXPECT_NEAR(std::abs(fb.weights[0]), 1.0F, 1e-5F);
 
-  point->deactivate();
-  point->unbind();
-  created.instance->stop();
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+  EXPECT_EQ(point->deactivate(deadline), OCUDU_DAPP_OK_V1);
+  EXPECT_TRUE(created.instance->drain(deadline));
+  EXPECT_TRUE(created.instance->unload());
 }
 
 } // namespace

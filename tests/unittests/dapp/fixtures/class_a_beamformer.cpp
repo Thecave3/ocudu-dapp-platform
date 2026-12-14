@@ -57,7 +57,7 @@ ocudu_dapp_status_v1 invoke(void*                                 context,
     return OCUDU_DAPP_OK_V1;
   }
 
-  const auto& bf = *static_cast<const ocudu_dapp_beamformer_metadata_v1*>(input->metadata.data);
+  const auto& bf = *static_cast<const ocudu_dapp_beamformer_metadata_v1*>(input->metadata.metadata.data);
   const bool  has_channel  = (bf.flags & OCUDU_DAPP_BEAMFORMER_FLAG_CHANNEL_VALID_V1) != 0;
   const bool  has_codebook = (bf.flags & OCUDU_DAPP_BEAMFORMER_FLAG_CODEBOOK_VALID_V1) != 0;
   const auto* ch           = has_channel ? reinterpret_cast<const std::complex<float>*>(

@@ -23,30 +23,34 @@ uint64_t steady_now_ns() noexcept
           .count());
 }
 
-ocudu_dapp_tensor_view_v1 make_host_tensor(void*    data,
-                                           uint32_t element_type,
-                                           uint32_t layout_id,
-                                           uint32_t rank,
-                                           const uint64_t* dims,
-                                           const int64_t*  strides,
-                                           uint64_t        byte_size,
-                                           uint32_t        flags) noexcept
+ocudu_dapp_tensor_view_v1 make_host_tensor(void*           data,
+                                           uint32_t        element_type,
+                                           uint32_t        layout_id,
+                                           uint32_t        rank,
+                                           const uint64_t* dimensions,
+                                           const uint64_t* byte_strides,
+                                           uint64_t        byte_length,
+                                           uint32_t        access) noexcept
 {
   ocudu_dapp_tensor_view_v1 view{};
-  view.struct_size   = sizeof(view);
-  view.abi_major     = OCUDU_DAPP_ABI_MAJOR_V1;
-  view.abi_minor     = OCUDU_DAPP_ABI_MINOR_V1;
-  view.domain        = OCUDU_DAPP_MEM_HOST_V1;
-  view.backend_id    = OCUDU_DAPP_BACKEND_HOST_V1;
-  view.element_type  = element_type;
-  view.rank          = rank;
-  view.layout_id     = layout_id;
-  view.flags         = flags;
-  view.native_handle = reinterpret_cast<uint64_t>(data);
-  view.byte_size     = byte_size;
+  view.struct_size    = sizeof(view);
+  view.abi_major      = OCUDU_DAPP_ABI_MAJOR_V1;
+  view.abi_minor      = OCUDU_DAPP_ABI_MINOR_V1;
+  view.domain         = OCUDU_DAPP_MEM_HOST_V1;
+  view.backend_id     = OCUDU_DAPP_BACKEND_HOST_V1;
+  view.element_type   = element_type;
+  view.rank           = rank;
+  view.access                = access;
+  view.allocation_id         = 1;
+  view.allocation_generation = 1;
+  view.lease_token           = 1;
+  view.native_handle         = reinterpret_cast<uint64_t>(data);
+  view.byte_length    = byte_length;
+  view.layout_id      = layout_id;
+  view.layout_version = 1;
   for (uint32_t i = 0; i != rank; ++i) {
-    view.dims[i]    = dims[i];
-    view.strides[i] = strides[i];
+    view.dimensions[i]   = dimensions[i];
+    view.byte_strides[i] = byte_strides[i];
   }
   return view;
 }
@@ -211,10 +215,11 @@ dl_dapp_beamformer_result dl_dapp_beamformer::compute(const dl_dapp_beamformer_r
   metadata.requested_modes = request.requested_modes;
   metadata.rnti            = request.rnti;
   if (request.topology.has_value()) {
-    metadata.nof_panels   = request.topology->nof_panels;
-    metadata.nof_pols     = request.topology->nof_pols;
-    metadata.nof_ant_dim1 = request.topology->nof_antennas_dim1;
-    metadata.nof_ant_dim2 = request.topology->nof_antennas_dim2;
+    const antenna_topology topo = *request.topology;
+    metadata.nof_panels         = static_cast<uint16_t>(get_nof_antenna_panels(topo));
+    metadata.nof_pols           = static_cast<uint16_t>((static_cast<uint16_t>(topo) & 0xfU) + 1U);
+    metadata.nof_ant_dim1       = static_cast<uint16_t>(get_nof_antenna_elements_dim1(topo));
+    metadata.nof_ant_dim2       = static_cast<uint16_t>(get_nof_antenna_elements_dim2(topo));
   }
   if (request.csi_valid) {
     metadata.flags |= OCUDU_DAPP_BEAMFORMER_FLAG_CSI_VALID_V1;
@@ -243,9 +248,9 @@ dl_dapp_beamformer_result dl_dapp_beamformer::compute(const dl_dapp_beamformer_r
     metadata.flags |= OCUDU_DAPP_BEAMFORMER_FLAG_CHANNEL_VALID_V1;
     channel_buf.assign(request.channel_matrix.begin(), request.channel_matrix.end());
     const uint64_t dims[3]    = {request.nof_antennas, request.nof_tx_ports, request.nof_prgs};
-    const int64_t  strides[3] = {static_cast<int64_t>(request.nof_tx_ports) * request.nof_prgs * 8,
-                                 static_cast<int64_t>(request.nof_prgs) * 8,
-                                 8};
+    const uint64_t strides[3] = {static_cast<uint64_t>(request.nof_tx_ports) * request.nof_prgs * 8U,
+                                 static_cast<uint64_t>(request.nof_prgs) * 8U,
+                                 8U};
     input.channel_matrix      = make_host_tensor(channel_buf.data(),
                                             OCUDU_DAPP_ELEMENT_CF32_V1,
                                             OCUDU_DAPP_LAYOUT_BEAMFORMER_CHANNEL_ANT_TX_PRG_CF32_V1,
@@ -253,7 +258,7 @@ dl_dapp_beamformer_result dl_dapp_beamformer::compute(const dl_dapp_beamformer_r
                                             dims,
                                             strides,
                                             channel_buf.size() * sizeof(cf_t),
-                                            OCUDU_DAPP_TENSOR_READ_ONLY_V1);
+                                            OCUDU_DAPP_ACCESS_READ_V1 | OCUDU_DAPP_ACCESS_HOST_VISIBLE_V1);
   }
 
   std::vector<cf_t> codebook_buf;
@@ -270,7 +275,7 @@ dl_dapp_beamformer_result dl_dapp_beamformer::compute(const dl_dapp_beamformer_r
       }
     }
     const uint64_t dims[2]    = {nof_beams, request.nof_antennas};
-    const int64_t  strides[2] = {static_cast<int64_t>(request.nof_antennas) * 8, 8};
+    const uint64_t strides[2] = {static_cast<uint64_t>(request.nof_antennas) * 8U, 8U};
     input.codebook            = make_host_tensor(codebook_buf.data(),
                                       OCUDU_DAPP_ELEMENT_CF32_V1,
                                       OCUDU_DAPP_LAYOUT_BEAMFORMER_CODEBOOK_BEAM_ANT_CF32_V1,
@@ -278,14 +283,16 @@ dl_dapp_beamformer_result dl_dapp_beamformer::compute(const dl_dapp_beamformer_r
                                       dims,
                                       strides,
                                       codebook_buf.size() * sizeof(cf_t),
-                                      OCUDU_DAPP_TENSOR_READ_ONLY_V1);
+                                      OCUDU_DAPP_ACCESS_READ_V1 | OCUDU_DAPP_ACCESS_HOST_VISIBLE_V1);
   }
 
-  input.metadata.schema_id    = OCUDU_DAPP_METADATA_BEAMFORMER_V1;
-  input.metadata.schema_major = OCUDU_DAPP_ABI_MAJOR_V1;
-  input.metadata.schema_minor = OCUDU_DAPP_ABI_MINOR_V1;
-  input.metadata.byte_size    = sizeof(metadata);
-  input.metadata.data         = &metadata;
+  input.metadata.struct_size             = sizeof(input.metadata);
+  input.metadata.abi_major               = OCUDU_DAPP_ABI_MAJOR_V1;
+  input.metadata.abi_minor               = OCUDU_DAPP_ABI_MINOR_V1;
+  input.metadata.metadata_schema_id      = OCUDU_DAPP_METADATA_BEAMFORMER_V1;
+  input.metadata.metadata_schema_version = 1;
+  input.metadata.metadata.data           = &metadata;
+  input.metadata.metadata.size           = sizeof(metadata);
 
   ocudu_dapp_beamformer_output_v1 output{};
   output.struct_size = sizeof(output);
@@ -296,9 +303,9 @@ dl_dapp_beamformer_result dl_dapp_beamformer::compute(const dl_dapp_beamformer_r
   if ((request.requested_modes & OCUDU_DAPP_BEAMFORMER_MODE_WEIGHTS_V1) != 0) {
     weights_buf.resize(static_cast<size_t>(request.nof_prgs) * request.nof_antennas * request.nof_layers);
     const uint64_t dims[3]    = {request.nof_prgs, request.nof_antennas, request.nof_layers};
-    const int64_t  strides[3] = {static_cast<int64_t>(request.nof_antennas) * request.nof_layers * 8,
-                                 static_cast<int64_t>(request.nof_layers) * 8,
-                                 8};
+    const uint64_t strides[3] = {static_cast<uint64_t>(request.nof_antennas) * request.nof_layers * 8U,
+                                 static_cast<uint64_t>(request.nof_layers) * 8U,
+                                 8U};
     output.weights            = make_host_tensor(weights_buf.data(),
                                       OCUDU_DAPP_ELEMENT_CF32_V1,
                                       OCUDU_DAPP_LAYOUT_BEAMFORMER_WEIGHTS_PRG_ANT_LAYER_CF32_V1,
@@ -306,14 +313,15 @@ dl_dapp_beamformer_result dl_dapp_beamformer::compute(const dl_dapp_beamformer_r
                                       dims,
                                       strides,
                                       weights_buf.size() * sizeof(cf_t),
-                                      OCUDU_DAPP_TENSOR_WRITABLE_V1);
+                                      OCUDU_DAPP_ACCESS_READ_V1 | OCUDU_DAPP_ACCESS_WRITE_V1 |
+                                          OCUDU_DAPP_ACCESS_HOST_VISIBLE_V1);
   }
 
   std::vector<uint16_t> beam_id_buf;
   if ((request.requested_modes & OCUDU_DAPP_BEAMFORMER_MODE_BEAM_ID_V1) != 0) {
     beam_id_buf.resize(static_cast<size_t>(request.nof_prgs) * request.nof_layers);
     const uint64_t dims[2]    = {request.nof_prgs, request.nof_layers};
-    const int64_t  strides[2] = {static_cast<int64_t>(request.nof_layers) * 2, 2};
+    const uint64_t strides[2] = {static_cast<uint64_t>(request.nof_layers) * 2U, 2U};
     output.beam_ids           = make_host_tensor(beam_id_buf.data(),
                                        OCUDU_DAPP_ELEMENT_U16_V1,
                                        OCUDU_DAPP_LAYOUT_BEAMFORMER_BEAM_IDS_PRG_LAYER_U16_V1,
@@ -321,11 +329,12 @@ dl_dapp_beamformer_result dl_dapp_beamformer::compute(const dl_dapp_beamformer_r
                                        dims,
                                        strides,
                                        beam_id_buf.size() * sizeof(uint16_t),
-                                       OCUDU_DAPP_TENSOR_WRITABLE_V1);
+                                       OCUDU_DAPP_ACCESS_READ_V1 | OCUDU_DAPP_ACCESS_WRITE_V1 |
+                                           OCUDU_DAPP_ACCESS_HOST_VISIBLE_V1);
   }
 
   const auto invoke_result = target_->invoke(lane, input, output);
-  if (invoke_result.fallback || invoke_result.status != OCUDU_DAPP_OK_V1) {
+  if (invoke_result.invoke_fallback || invoke_result.status != OCUDU_DAPP_OK_V1) {
     return compute_conventional(request);
   }
 
